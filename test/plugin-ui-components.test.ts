@@ -1655,3 +1655,169 @@ describe("plugin check", () => {
     expect(await messages(await plugin({ "index.html": load }, {}), "warning")).toContainEqual(expect.stringContaining('"major": 1'));
   });
 });
+
+describe("assistant session", () => {
+  const fast = { provider: "p", id: "fast", name: "Fast", images: false, default: true };
+  const eyes = { provider: "p", id: "eyes", name: "Eyes", images: true };
+  async function session(options?: Record<string, unknown>) {
+    const { connect } = await import(/* @vite-ignore */ path.join(served, "_ohmygame/plugin-ui.js"));
+    return (await connect()).assistant.session(options);
+  }
+  // What the app answers each request with; a function gets the request's id and params.
+  function answers(table: Record<string, unknown>) {
+    answer = (id, method, params) => {
+      const value = table[method];
+      if (value instanceof Error) return app.postMessage({ id, error: value.message });
+      if (typeof value === "function") return value(id, params);
+      app.postMessage({ id, result: value ?? null });
+    };
+  }
+
+  it("reads the conversation as turns, runs with the chosen model and remembers the choice", async () => {
+    let asked: Record<string, unknown> | undefined;
+    answers({
+      "models.list": [fast, eyes],
+      "storage.get": { provider: "p", id: "eyes" },
+      "assistant.history": [
+        { role: "user", text: "Make it blue", at: "t" },
+        { role: "assistant", text: "Looking.", tools: [{ id: "1", name: "read_effect", input: { effect: "fire/torch" }, result: "{}" }], at: "t" },
+        { role: "assistant", text: "Done.", at: "t" },
+      ],
+      "assistant.run": (id: number, params: Record<string, unknown>) => {
+        asked = params;
+        app.postMessage({ event: "assistant", call: params.call, type: "text", text: "On it." });
+        app.postMessage({ event: "assistant", call: params.call, type: "tool", id: "2", name: "show_effect", input: { effect: "ice/nova" } });
+        app.postMessage({ event: "assistant", call: params.call, type: "tool.result", id: "2", name: "show_effect", result: "{\"ok\":true}" });
+        setTimeout(() => app.postMessage({ id, result: { text: "Shown.", model: { provider: "p", id: "eyes" }, usage: { input: 1, output: 1 }, steps: 2 } }), 10);
+      },
+    });
+    let shown = "";
+    const chat = await session({ system: () => `Shows ${shown}`, maxTokens: 4096 });
+    const seen: string[] = [];
+    chat.subscribe((state: { status: string }) => seen.push(state.status));
+    await chat.load();
+    expect(chat.state).toMatchObject({ status: "ready", model: { provider: "p", id: "eyes" }, using: eyes, canClear: true });
+    expect(chat.state.turns).toEqual([
+      { role: "user", text: "Make it blue" },
+      { role: "assistant", items: [{ kind: "text", text: "Looking." }, { kind: "tool", id: "1", name: "read_effect", input: { effect: "fire/torch" }, result: "{}", done: true }, { kind: "text", text: "Done." }] },
+    ]);
+    shown = "ice/nova";
+    const image = new Blob(["x"], { type: "image/png" });
+    const result = await chat.send("  Show the nova  ", { images: [{ data: image }] });
+    expect(result.text).toBe("Shown.");
+    expect(asked).toMatchObject({ text: "Show the nova", system: "Shows ice/nova", model: { provider: "p", id: "eyes" }, maxTokens: 4096 });
+    expect((asked!.images as unknown[]).length).toBe(1);
+    expect(chat.state.turns.slice(2)).toEqual([
+      { role: "user", text: "Show the nova", images: 1 },
+      { role: "assistant", items: [{ kind: "text", text: "On it." }, { kind: "tool", id: "2", name: "show_effect", input: { effect: "ice/nova" }, result: "{\"ok\":true}", done: true }, { kind: "text", text: "Shown." }] },
+    ]);
+    expect(seen).toContain("running");
+    expect(chat.state.status).toBe("ready");
+
+    // Back to the default, which doesn't read images: none are sent, and the choice is forgotten.
+    calls = [];
+    await chat.setModel();
+    expect(calls).toContainEqual({ method: "storage.set", params: { key: "assistant.model", value: null } });
+    expect(chat.state.using).toEqual(fast);
+    await chat.send("Again", { images: [{ data: image }] });
+    expect(asked).not.toHaveProperty("images");
+    // Each message names the model its images were checked against.
+    expect(asked).toMatchObject({ model: { provider: "p", id: "fast" } });
+    expect(await chat.send("", { images: [{ data: image }] })).toBeUndefined();
+    await expect(chat.setModel({ provider: "p", id: "gone" })).rejects.toThrow("isn't one of the models set up");
+
+    // A picture alone is a message to a model that reads it.
+    await chat.setModel(eyes);
+    await chat.send("", { images: [{ data: image }] });
+    expect(asked).toMatchObject({ text: "", model: { provider: "p", id: "eyes" } });
+  });
+
+  it("keeps a choice made while it loads, and sends nothing while it clears", async () => {
+    let history: (value: unknown) => void = () => {};
+    answers({
+      "models.list": [fast, eyes],
+      "storage.get": { provider: "p", id: "fast" },
+      "assistant.history": (id: number) => {
+        history = (value) => app.postMessage({ id, result: value });
+      },
+    });
+    const chat = await session();
+    const first = chat.load();
+    await vi.waitFor(() => expect(calls.map((call) => call.method)).toContain("assistant.history"));
+    history([]);
+    await first;
+    // Loaded again, as when a drawer opens; the person picks a model before it's done.
+    calls = [];
+    const loaded = chat.load();
+    await vi.waitFor(() => expect(calls.map((call) => call.method)).toContain("assistant.history"));
+    await chat.setModel(eyes);
+    history([{ role: "user", text: "Earlier", at: "t" }]);
+    await loaded;
+    expect(chat.state).toMatchObject({ status: "ready", model: { provider: "p", id: "eyes" }, using: eyes });
+
+    let finish: () => void = () => {};
+    answers({ "assistant.clear": (id: number) => (finish = () => app.postMessage({ id, result: null })), "assistant.run": new Error("not expected") });
+    const clearing = chat.clear();
+    expect(chat.state.status).toBe("loading");
+    expect(await chat.send("Too soon")).toBeUndefined();
+    await vi.waitFor(() => expect(calls.map((call) => call.method)).toContain("assistant.clear"));
+    finish();
+    await clearing;
+    expect(chat.state).toMatchObject({ status: "ready", turns: [] });
+  });
+
+  it("waits for a model, and clears a conversation it can't read to start again", async () => {
+    // With no model, a kept conversation still shows and can be cleared.
+    answers({ "models.list": [], "assistant.history": [{ role: "user", text: "Earlier", at: "t" }] });
+    const chat = await session();
+    await chat.load();
+    expect(chat.state).toMatchObject({ status: "no-model", turns: [{ role: "user", text: "Earlier" }], canClear: true });
+    expect(await chat.send("hi")).toBeUndefined();
+
+    answers({ "models.list": [fast], "storage.get": { provider: "p", id: "gone" }, "assistant.history": new Error("A newer version kept this conversation") });
+    await chat.load();
+    expect(chat.state).toMatchObject({ status: "error", error: "A newer version kept this conversation", canClear: true, model: undefined, using: fast });
+
+    let cleared = false;
+    answers({
+      "assistant.clear": (id: number) => {
+        cleared = true;
+        answers({ "models.list": [fast], "assistant.history": [] });
+        app.postMessage({ id, result: null });
+      },
+    });
+    await chat.clear();
+    expect(cleared).toBe(true);
+    expect(chat.state).toMatchObject({ status: "ready", turns: [], error: "", canClear: false });
+
+    // A failed clear keeps the conversation going.
+    answers({ "assistant.clear": new Error("The panel isn't showing") });
+    await chat.clear();
+    expect(chat.state).toMatchObject({ status: "ready", error: "The panel isn't showing" });
+  });
+
+  it("marks a stopped run and the tool it was waiting on", async () => {
+    // As the app does, a cancel ends the run it names with an error.
+    let run = 0;
+    answers({
+      "models.list": [fast],
+      "assistant.history": [],
+      "assistant.run": (id: number, params: Record<string, unknown>) => {
+        run = id;
+        app.postMessage({ event: "assistant", call: params.call, type: "tool", id: "9", name: "write_effect", input: {} });
+      },
+      "models.cancel": (id: number) => {
+        app.postMessage({ id: run, error: "Stopped" });
+        app.postMessage({ id, result: null });
+      },
+    });
+    const chat = await session();
+    await chat.load();
+    const running = chat.send("Write it");
+    await vi.waitFor(() => expect(chat.state.live?.items).toHaveLength(1));
+    chat.stop();
+    expect(await running).toBeUndefined();
+    expect(chat.state.turns.at(-1)).toEqual({ role: "assistant", stopped: "user", items: [{ kind: "tool", id: "9", name: "write_effect", input: {}, done: true, error: true, stopped: true }] });
+    expect(calls.map((call) => call.method)).toContain("models.cancel");
+  });
+});

@@ -234,7 +234,7 @@ and the format of an older major is then upgraded where it loads, as
 | 2.35.0 | Commands can go in the Game panel's `game.start` slot, which shows when the panel has no web build to play, such as an engine's project. Library sources can declare `collections`, their own ways to browse them, and `cacheSeconds`, how long their browses are shown again; audio results can carry a `preview` to listen to before adding, and any result an `embed` page from a host the plugin lists in `capabilities.network`, which its details load on request. [Tools a panel's page answers](#page-tools-and-context) (`tools[].panel`, `host.tools.handle`), and what a page says the person is looking at for the next message (`context.set`, with `composer`). A page's writes and deletes under the plugin's `projectFiles` wait while an agent works instead of being refused. Pages and native code ask the language models the person set up ([AI models](#ai-models): `capabilities.models`, `host.models`, `context.models`). Pages import the project's modules from the folders `ui.projectModules` names ([project modules](#project-modules), `host.modules.import`). Commands, pages (`host.panels.open`) and native code (`context.panels.open`) open a panel with a `state` its page hears ([opening a panel](#opening-a-panel): `host.opened`, the `open` event). Pages add what they make to the person's Library ([adding to the Library](#adding-to-the-library): `capabilities.library`, `host.library.add`). Pages `fetch` their own plugin's files ([plugin pages](#plugin-pages)). A panel's assistant runs the person's model with the plugin's tools and keeps its conversation ([panel assistant](#panel-assistant): `host.assistant`). |
 | 2.36.0 | Plugins can give [project templates](#project-templates) (`contributes.templates`). |
 | 2.37.0 | A panel can wait to be opened with `opens: "onRequest"` ([in the app](#in-the-app)). Pages reach the hosts in `capabilities.network` with `net.fetch` ([plugin pages](#plugin-pages)). `context.game` opens a path in the preview (`path`), plays several sessions at once (`actTogether`), reloads a web game page and takes it offline and back (`reload`, `setOnline`, `networkControl`). |
-| 2.38.0 | Pages make images and audio with the models the person set up ([images and audio](#images-and-audio): `capabilities.media`, `host.media`). Image models can declare `params`, settings of their own the Image node shows and the adapter receives as `input.params`, and `referenceImageLabels` for their reference slots ([media provider plugins](media-provider-plugins.md)). A select setting's option, of a canvas node or a model, can be `{ value, title }`. Encoded audio responses support an explicit error-only status field for single JSON objects. A canvas preset can give a `preview` picture; presets moved from the add menu to Asset presets. A project type's `cover`, its picture on Home and in the new project dialog. Project plugins can open a [native editor](#native-editor-sessions). |
+| 2.38.0 | Pages make images and audio with the models the person set up ([images and audio](#images-and-audio): `capabilities.media`, `host.media`). Image models can declare `params`, settings of their own the Image node shows and the adapter receives as `input.params`, and `referenceImageLabels` for their reference slots ([media provider plugins](media-provider-plugins.md)). A select setting's option, of a canvas node or a model, can be `{ value, title }`. Encoded audio responses support an explicit error-only status field for single JSON objects. A canvas preset can give a `preview` picture; presets moved from the add menu to Asset presets. A project type's `cover`, its picture on Home and in the new project dialog. Project plugins can open a [native editor](#native-editor-sessions). A panel draws its assistant from `host.assistant.session()`, which keeps the conversation as turns and the model the person chose ([panel assistant](#panel-assistant)). |
 | 2.30.0 | Image models declare required references and a reference size limit; image adapters can return GIF and key-authenticated result downloads. |
 | 2.24.0 | Speech providers can bind their default voice to a non-secret plugin setting; explicit voices and prompt-audio reference choices remain independent. |
 | 2.23.0 | Recoverable audio can decode bounded JSON/JSON-lines Base64 responses, retain metadata/usage and generate request IDs only at the actual send boundary. |
@@ -2359,6 +2359,31 @@ shows; `signal`, or the page closing or reloading, stops it, and keeps the
 steps it finished, with a tool it stopped answering that it was stopped. A
 conversation another version of the app kept and this one can't read is
 never written over: running or reading it fails until `clear()`.
+
+A page doesn't have to put the conversation together itself.
+`host.assistant.session()` (API 2.38.0) keeps it as turns to draw, with the
+models to choose from:
+
+```js
+const chat = host.assistant.session({ system: () => `You edit pixel effects. The panel shows ${shown}.` });
+chat.subscribe(draw); // each change: { status, turns, live, models, model, using, error, canClear }
+await chat.load();
+await chat.send("Make it bounce twice", { images: [{ data: frame }] });
+chat.stop(); await chat.clear(); await chat.setModel({ provider, id });
+```
+
+Each turn is one of the person's messages or the assistant's steps after it,
+its text and tool calls with their answers; `live` is the turn being
+answered. `status` is `loading` (reading, or clearing), `ready`, `running`,
+`no-model`, which still shows the conversation and looks again on `load()`,
+or `error`, which says why and is tried again with `load()`, or cleared with
+`clear()` when `canClear` says the kept conversation can't be read. Nothing
+is sent while it loads or clears. The model the person chooses is kept in
+the page's storage as `assistant.model`, so a page keeps its own keys apart
+from it; `using` is the model each message names, the default as of the
+last `load()` when none is chosen or the chosen one is gone. Images go only
+when it reads them. A stopped run marks the tool it was waiting on; a failed
+one says why in its turn.
 
 The window runs it at `POST /projects/:id/plugin-assistant/:publisher/:name`,
 which streams each event as a JSON line and then `{ result }` or
