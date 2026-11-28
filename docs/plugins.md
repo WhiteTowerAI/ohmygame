@@ -2374,14 +2374,16 @@ chat.stop(); await chat.clear(); await chat.setModel({ provider, id });
 
 Each turn is one of the person's messages or the assistant's steps after it,
 its text and tool calls with their answers; `live` is the turn being
-answered. `status` is `loading`, `ready`, `running`, `no-model` (`load()`
-looks again) or `error`, which says why and is tried again with `load()`, or
-cleared with `clear()` when `canClear` says the kept conversation can't be
-read. The model the person chooses is kept in the page's storage as
-`assistant.model`, so a page keeps its own keys apart from it; `using` is
-the model a message goes to, the default when none is chosen or the chosen
-one is gone. Images go only when it reads them. A stopped run marks the
-tool it was waiting on; a failed one says why in its turn.
+answered. `status` is `loading` (reading, or clearing), `ready`, `running`,
+`no-model`, which still shows the conversation and looks again on `load()`,
+or `error`, which says why and is tried again with `load()`, or cleared with
+`clear()` when `canClear` says the kept conversation can't be read. Nothing
+is sent while it loads or clears. The model the person chooses is kept in
+the page's storage as `assistant.model`, so a page keeps its own keys apart
+from it; `using` is the model each message names, the default as of the
+last `load()` when none is chosen or the chosen one is gone. Images go only
+when it reads them. A stopped run marks the tool it was waiting on; a failed
+one says why in its turn.
 
 The window runs it at `POST /projects/:id/plugin-assistant/:publisher/:name`,
 which streams each event as a JSON line and then `{ result }` or

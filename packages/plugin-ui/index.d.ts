@@ -320,10 +320,11 @@ export type PluginAssistantTurn =
 
 export interface PluginAssistantSessionState {
   /**
-   * `loading` reads the models and the conversation; `ready` takes a
-   * message; `running` is answering one; `no-model` has no model set up
-   * (`load()` looks again); `error` couldn't read them, says why in
-   * `error`, and `load()` tries again, or `clear()` when `canClear`.
+   * `loading` reads the models and the conversation, or clears it;
+   * `ready` takes a message; `running` is answering one; `no-model` has no
+   * model set up, though the conversation still shows (`load()` looks
+   * again); `error` couldn't read them, says why in `error`, and `load()`
+   * tries again, or `clear()` when `canClear`.
    */
   status: "loading" | "ready" | "running" | "no-model" | "error";
   /** The finished turns, oldest first. */
@@ -334,7 +335,7 @@ export interface PluginAssistantSessionState {
   models: PluginModel[];
   /** The one the person chose, kept in the page's storage as `assistant.model`; the default when left out. */
   model?: { provider: string; id: string };
-  /** The model a message goes to now; images go only when its `images` is true. */
+  /** The model a message goes to, named in each request: the one chosen, else the default as of the last `load()`. Images go only when its `images` is true. */
   using?: PluginModel;
   /** Why it can't go on, or why the last clear failed. */
   error: string;
@@ -350,8 +351,9 @@ export interface PluginAssistantSession {
   load(): Promise<void>;
   /**
    * Says `text` to the assistant when `status` is `ready`, with `images` if
-   * the model reads them. Resolves with the run's result, or undefined when
-   * it didn't run, was stopped or failed; the turn says which.
+   * the model reads them; images alone make a message too. Resolves with the
+   * run's result, or undefined when it didn't run, was stopped or failed;
+   * the turn says which.
    */
   send(
     text: string,

@@ -395,7 +395,11 @@ function ended(turn, { text, stopped, error }) {
 function assistantSession(api, { system, maxTokens } = {}) {
   const listeners = new Set();
   let controller;
+  // Each load or clear takes the next number; a load whose number is no longer the latest drops what it read.
+  let epoch = 0;
   let loading;
+  // The model the person chose here, which wins over what storage said when a load started.
+  let picked;
   // Whether what's kept can't be read, so clearing it is the way on.
   let unreadable = false;
   let state = { status: "loading", turns: [], live: undefined, models: [], model: undefined, using: undefined, error: "", canClear: false };
@@ -418,7 +422,9 @@ function assistantSession(api, { system, maxTokens } = {}) {
   };
 
   function load() {
-    if (state.status === "running" || (state.status === "loading" && loading)) return loading ?? Promise.resolve();
+    if (state.status === "running") return loading ?? Promise.resolve();
+    if (state.status === "loading" && loading) return loading;
+    const mine = ++epoch;
     loading = (async () => {
       update({ status: "loading", error: "" });
       let models;
@@ -426,27 +432,34 @@ function assistantSession(api, { system, maxTokens } = {}) {
       try {
         [models, saved] = await Promise.all([api.models.list(), api.request("storage.get", { key: MODEL_KEY }).catch(() => undefined)]);
       } catch (error) {
-        return update({ status: "error", error: reason(error) });
+        if (mine === epoch) update({ status: "error", error: reason(error) });
+        return;
       }
-      const model = models.some((item) => sameModel(item, saved)) ? { provider: saved.provider, id: saved.id } : undefined;
-      if (!models.length) return update({ status: "no-model", models, model: undefined });
+      let turns;
+      let failure;
+      // The conversation is read even with no model, so it still shows and can be cleared.
       try {
-        const turns = turnsOf(await api.assistant.history());
-        unreadable = false;
-        update({ status: "ready", turns, models, model });
+        turns = turnsOf(await api.assistant.history());
       } catch (error) {
-        unreadable = true;
-        update({ status: "error", error: reason(error), models, model });
+        failure = error;
       }
+      if (mine !== epoch) return;
+      const wanted = picked !== undefined ? picked.model : saved;
+      const model = models.some((item) => sameModel(item, wanted)) ? { provider: wanted.provider, id: wanted.id } : undefined;
+      unreadable = !!failure;
+      if (failure) update({ status: "error", error: reason(failure), turns: [], models, model });
+      else update({ status: models.length ? "ready" : "no-model", turns, models, model });
     })();
     return loading;
   }
 
   async function send(text, { images } = {}) {
+    if (state.status !== "ready") return undefined;
     const said = String(text ?? "").trim();
-    if (!said || state.status !== "ready") return undefined;
+    // The model this message goes to, named in the request, so the images checked against it are the ones it gets.
     const model = state.using;
     const sent = model?.images && images?.length ? images : undefined;
+    if (!said && !sent) return undefined;
     const prompt = typeof system === "function" ? system() : system;
     const run = (controller = new AbortController());
     let live = { role: "assistant", items: [] };
@@ -457,7 +470,7 @@ function assistantSession(api, { system, maxTokens } = {}) {
           text: said,
           ...(sent ? { images: sent } : {}),
           ...(prompt ? { system: String(prompt) } : {}),
-          ...(state.models.some((item) => sameModel(item, state.model)) ? { model: state.model } : {}),
+          ...(model ? { model: { provider: model.provider, id: model.id } } : {}),
           ...(maxTokens ? { maxTokens } : {}),
         },
         {
@@ -495,22 +508,30 @@ function assistantSession(api, { system, maxTokens } = {}) {
     },
     async clear() {
       if (state.status === "running" || state.status === "loading") return;
+      const before = state.status;
+      // Nothing is sent while it clears, and a load still reading drops what it read.
+      const mine = ++epoch;
+      update({ status: "loading" });
       try {
         await api.assistant.clear();
       } catch (error) {
         // The conversation is still there, so the page can go on or clear again.
-        return update({ error: reason(error) });
+        if (mine === epoch) update({ status: before, error: reason(error) });
+        return;
       }
-      if (unreadable || state.status === "error") {
-        update({ turns: [] });
+      if (mine !== epoch) return;
+      if (unreadable || before === "error") {
+        unreadable = false;
+        update({ status: before, turns: [] });
         return load();
       }
-      update({ turns: [], error: "" });
+      update({ status: before, turns: [], error: "" });
     },
     async setModel(model) {
       const chosen = model ? state.models.find((item) => sameModel(item, model)) : undefined;
       if (model && !chosen) throw new Error(`${model.provider}/${model.id} isn't one of the models set up`);
-      update({ model: chosen ? { provider: chosen.provider, id: chosen.id } : undefined });
+      picked = { model: chosen ? { provider: chosen.provider, id: chosen.id } : undefined };
+      update({ model: picked.model });
       await api.request("storage.set", { key: MODEL_KEY, value: chosen ? { provider: chosen.provider, id: chosen.id } : null });
     },
   };

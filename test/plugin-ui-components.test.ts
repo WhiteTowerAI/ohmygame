@@ -1721,15 +1721,57 @@ describe("assistant session", () => {
     expect(chat.state.using).toEqual(fast);
     await chat.send("Again", { images: [{ data: image }] });
     expect(asked).not.toHaveProperty("images");
-    expect(asked).not.toHaveProperty("model");
+    // Each message names the model its images were checked against.
+    expect(asked).toMatchObject({ model: { provider: "p", id: "fast" } });
+    expect(await chat.send("", { images: [{ data: image }] })).toBeUndefined();
     await expect(chat.setModel({ provider: "p", id: "gone" })).rejects.toThrow("isn't one of the models set up");
+
+    // A picture alone is a message to a model that reads it.
+    await chat.setModel(eyes);
+    await chat.send("", { images: [{ data: image }] });
+    expect(asked).toMatchObject({ text: "", model: { provider: "p", id: "eyes" } });
+  });
+
+  it("keeps a choice made while it loads, and sends nothing while it clears", async () => {
+    let history: (value: unknown) => void = () => {};
+    answers({
+      "models.list": [fast, eyes],
+      "storage.get": { provider: "p", id: "fast" },
+      "assistant.history": (id: number) => {
+        history = (value) => app.postMessage({ id, result: value });
+      },
+    });
+    const chat = await session();
+    const first = chat.load();
+    await vi.waitFor(() => expect(calls.map((call) => call.method)).toContain("assistant.history"));
+    history([]);
+    await first;
+    // Loaded again, as when a drawer opens; the person picks a model before it's done.
+    calls = [];
+    const loaded = chat.load();
+    await vi.waitFor(() => expect(calls.map((call) => call.method)).toContain("assistant.history"));
+    await chat.setModel(eyes);
+    history([{ role: "user", text: "Earlier", at: "t" }]);
+    await loaded;
+    expect(chat.state).toMatchObject({ status: "ready", model: { provider: "p", id: "eyes" }, using: eyes });
+
+    let finish: () => void = () => {};
+    answers({ "assistant.clear": (id: number) => (finish = () => app.postMessage({ id, result: null })), "assistant.run": new Error("not expected") });
+    const clearing = chat.clear();
+    expect(chat.state.status).toBe("loading");
+    expect(await chat.send("Too soon")).toBeUndefined();
+    await vi.waitFor(() => expect(calls.map((call) => call.method)).toContain("assistant.clear"));
+    finish();
+    await clearing;
+    expect(chat.state).toMatchObject({ status: "ready", turns: [] });
   });
 
   it("waits for a model, and clears a conversation it can't read to start again", async () => {
-    answers({ "models.list": [] });
+    // With no model, a kept conversation still shows and can be cleared.
+    answers({ "models.list": [], "assistant.history": [{ role: "user", text: "Earlier", at: "t" }] });
     const chat = await session();
     await chat.load();
-    expect(chat.state).toMatchObject({ status: "no-model", canClear: false });
+    expect(chat.state).toMatchObject({ status: "no-model", turns: [{ role: "user", text: "Earlier" }], canClear: true });
     expect(await chat.send("hi")).toBeUndefined();
 
     answers({ "models.list": [fast], "storage.get": { provider: "p", id: "gone" }, "assistant.history": new Error("A newer version kept this conversation") });
