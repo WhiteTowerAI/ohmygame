@@ -403,41 +403,39 @@ async function holdEndpointFile(root: string) {
   const file = path.join(root, "external-mcp", "endpoint.json");
   await rm(file);
   await mkdir(file);
-  return vi.spyOn(console, "warn").mockImplementation(() => {});
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  // Undone before the fixture closes the service, which then has nothing to warn of.
+  cleanup.push(async () => {
+    await rm(file, { recursive: true });
+    warned.mockRestore();
+  });
+  return warned;
 }
 
 it("ends every session when turned off, even if the endpoint file cannot be removed", async () => {
   const { root, game, service, authorization, open, released } = await fixture();
   const session = await open([game]);
   const warned = await holdEndpointFile(root);
-  try {
-    await service.setEnabled(false);
-    expect(released).toEqual([`game:${session}`]);
-    expect(
-      await service.handle({
-        authorization,
-        sessionId: session,
-        roots: undefined,
-        body: { jsonrpc: "2.0", id: 1, method: "ping" },
-      }),
-    ).toMatchObject({ status: 401 });
-    expect(warned).toHaveBeenCalledOnce();
-  } finally {
-    warned.mockRestore();
-  }
+  await service.setEnabled(false);
+  expect(released).toEqual([`game:${session}`]);
+  expect(
+    await service.handle({
+      authorization,
+      sessionId: session,
+      roots: undefined,
+      body: { jsonrpc: "2.0", id: 1, method: "ping" },
+    }),
+  ).toMatchObject({ status: 401 });
+  expect(warned).toHaveBeenCalledOnce();
 });
 
 it("stops running jobs when closing, even if the endpoint file cannot be removed", async () => {
   const { root, game, service, open, call, signals } = await fixture();
   await call(await open([game]), "generate_image", { prompt: "a fox" });
   const warned = await holdEndpointFile(root);
-  try {
-    await service.close();
-    expect(signals[0]!.aborted).toBe(true);
-    expect(warned).toHaveBeenCalledOnce();
-  } finally {
-    warned.mockRestore();
-  }
+  await service.close();
+  expect(signals[0]!.aborted).toBe(true);
+  expect(warned).toHaveBeenCalledOnce();
 });
 
 it("serves the public contract from the daemon without the app token", async () => {
