@@ -401,7 +401,10 @@ export class ExternalMcpService {
   /** Turning the feature off or closing the daemon ends every session; running jobs keep going. */
   async #revoke(): Promise<void> {
     this.#token = undefined;
-    await rm(this.#endpointPath, { force: true });
+    // A file left behind names a token that is no longer accepted, so it must not keep the sessions open.
+    await rm(this.#endpointPath, { force: true }).catch((cause: unknown) =>
+      console.warn("Could not remove the endpoint file for outside agents", cause),
+    );
     await Promise.allSettled(
       [...this.#sessions.values()].map((session) => this.#endSession(session)),
     );
