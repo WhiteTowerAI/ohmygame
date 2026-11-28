@@ -1,3 +1,4 @@
+import type { BrowserDriver } from "../src/shared/browser-use.js";
 import type { AudioGenerationRequest, GeneratedAudio } from "../src/shared/audio.js";
 import { mp3Fixture } from "./audio-fixtures.js";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -117,6 +118,20 @@ describe("daemon", () => {
     } finally {
       streaming.abort();
     }
+  });
+
+  it("finishes closing after one step of it fails", async () => {
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-test-"));
+    const browserDriver: BrowserDriver = { available: false, request: vi.fn<BrowserDriver["request"]>(), close: vi.fn() };
+    const app = createApp({ dataDirectory, browserDriver });
+    await app.ready();
+    // The address for outside agents cannot be withdrawn: a folder stands where its file would be.
+    await mkdir(path.join(dataDirectory, "external-mcp", "endpoint.json"), { recursive: true });
+    const warned = vi.spyOn(app.log, "warn");
+    await expect(app.close()).rejects.toMatchObject({ code: "ERR_FS_EISDIR" });
+    // The browser closes much later than the step that failed.
+    expect(browserDriver.close).toHaveBeenCalledOnce();
+    expect(warned).toHaveBeenCalledWith(expect.objectContaining({ err: expect.objectContaining({ code: "ERR_FS_EISDIR" }) }), "A step of closing the daemon failed");
   });
 
   it("creates an empty isolated Web Game project", async () => {
