@@ -1187,6 +1187,8 @@ const en = {
     allProviders: "All",
     providers: "Providers",
     back: "Back",
+    fast: "Fast",
+    fastHint: "Fast: quicker replies, more usage",
     textModel: "Text model: {{name}}",
     textModelTitle: "Text model: {{provider}} · {{name}}",
     reasoning: "Reasoning: {{level}}",

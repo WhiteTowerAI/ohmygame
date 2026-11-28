@@ -61,6 +61,9 @@ const REQUEST_TIMEOUT_MS = 60_000;
 /** The server explicitly rejected an RPC, rather than losing its response. */
 export class CodexRequestError extends Error {}
 
+/** The service tier Codex lists as "Fast" (more speed, more usage). */
+export const CODEX_FAST_TIER = "priority";
+
 export const CODEX_CLIENT = {
   name: "ohmygame",
   title: "OhMyGame",

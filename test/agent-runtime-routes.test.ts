@@ -51,7 +51,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
   if (message.type !== "control_request") return;
   const response = message.request.subtype === "list_models"
-    ? { models: [{ value: "sonnet", displayName: "Sonnet", supportsEffort: true, supportedEffortLevels: ["low", "high"] }, { value: "haiku", displayName: "Haiku" }] }
+    ? { models: [{ value: "sonnet", displayName: "Sonnet", supportsEffort: true, supportedEffortLevels: ["low", "high"], supportsFastMode: true }, { value: "haiku", displayName: "Haiku" }] }
     : {};
   process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } }) + "\\n");
 });
@@ -1168,6 +1168,7 @@ describe("coding agent routes", () => {
         providerName: "Claude Code",
         reasoningLevels: [],
         nativeReasoningLevels: ["low", "high"],
+        fastMode: true,
       },
       {
         provider: "claude-code-cli",
@@ -1215,6 +1216,20 @@ describe("coding agent routes", () => {
       model: { provider: "claude-code-cli", id: "sonnet" },
       nativeReasoningLevel: "high",
     });
+    // Fast mode stays with the conversation's model and keeps the effort.
+    const fast = await call(
+      "PUT",
+      `/projects/${project.body.id}/conversations/${conversation.body.id}/fast-mode`,
+      { enabled: true },
+    );
+    expect(fast.body).toEqual({ enabled: true });
+    expect(
+      (await call<{ settings: unknown }>("GET", `/projects/${project.body.id}/conversations/${conversation.body.id}`)).body.settings,
+    ).toEqual({
+      model: { provider: "claude-code-cli", id: "sonnet" },
+      nativeReasoningLevel: "high",
+      fastMode: true,
+    });
     const switched = await call(
       "PUT",
       `/projects/${project.body.id}/conversations/${conversation.body.id}/model`,
@@ -1223,6 +1238,15 @@ describe("coding agent routes", () => {
     expect(switched.body).toEqual({
       model: { provider: "claude-code-cli", id: "haiku" },
     });
+    expect(
+      (
+        await call(
+          "PUT",
+          `/projects/${project.body.id}/conversations/${conversation.body.id}/fast-mode`,
+          { enabled: true },
+        )
+      ).status,
+    ).toBe(400);
     expect(
       (
         await call(

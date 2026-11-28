@@ -45,6 +45,8 @@ export interface DriverContext {
   ) => Promise<{ url: string; token: string; revoke: () => void }>;
   model: string;
   reasoningLevel?: string;
+  /** Run the model in the agent's fast mode; set only for a model that offers it. */
+  fastMode?: boolean;
   contextWindow?: number;
   /** The native session to continue, if the conversation has one. */
   resume?: string;

@@ -258,6 +258,8 @@ export class ClaudeCodeDriver implements NativeDriver {
       context.instructions,
     ];
     if (context.reasoningLevel) args.push("--effort", context.reasoningLevel);
+    // Headless Claude Code leaves fast mode off unless a client opts in.
+    if (context.fastMode) args.push("--settings", JSON.stringify({ fastMode: true }));
     // Planning leaves bypassPermissions for plan mode, and Claude Code
     // returns to it afterwards only when the session may use it.
     if (this.#mode(false) === "bypassPermissions")

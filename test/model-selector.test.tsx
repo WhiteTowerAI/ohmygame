@@ -380,6 +380,53 @@ describe("ModelSelector interaction", () => {
     expect(loadRecentModels()[0]).toEqual({ provider: "codex-cli", id: "agent", level: "high" });
   });
 
+  it("offers fast mode beside thinking for an agent model that has it, and brings it back with the model", async () => {
+    const fastModel: AgentModel = { ...model, provider: "codex-cli", providerName: "Codex", id: "fast", name: "Fast", reasoningLevels: [], nativeReasoningLevels: ["low", "high"], fastMode: true };
+    const plain: AgentModel = { ...fastModel, id: "plain", name: "Plain", fastMode: undefined };
+    const onChange = vi.fn(), onFastModeChange = vi.fn();
+    function Selector() {
+      const [selected, setSelected] = useState<AgentModel>(fastModel);
+      const [fast, setFast] = useState(false);
+      return <ModelSelector models={[fastModel, plain]} value={selected} nativeReasoningLevel="low" fastMode={fast}
+        onReasoningChange={() => {}} onNativeReasoningChange={() => {}}
+        onFastModeChange={(enabled) => { onFastModeChange(enabled); setFast(enabled); }}
+        onChange={(next, _level, rememberedLevel, rememberedFast) => { onChange(next.id, rememberedLevel, rememberedFast); setSelected(next); setFast(!!rememberedFast); }} />;
+    }
+    await act(async () => root.render(<Selector />));
+    const trigger = container.querySelector<HTMLButtonElement>(".model-selector-trigger")!;
+    await act(async () => trigger.click());
+    const toggle = document.querySelector<HTMLButtonElement>(".model-picker-fast")!;
+    expect(toggle.getAttribute("aria-label")).toBe("Fast: quicker replies, more usage");
+    expect(toggle.getAttribute("aria-pressed")).toBeNull();
+    await act(async () => toggle.click());
+    expect(onFastModeChange).toHaveBeenCalledExactlyOnceWith(true);
+    expect(document.querySelector(".model-picker")).toBeNull();
+    expect(trigger.querySelector(".model-selector-fast")).not.toBeNull();
+    expect(trigger.getAttribute("aria-description")).toBe("Reasoning: Low, Fast");
+
+    // A model without it shows no toggle; going back turns it on again.
+    await act(async () => trigger.click());
+    await browseAll();
+    await act(async () => document.querySelector<HTMLButtonElement>('[title="codex-cli/plain"]')!.click());
+    expect(onChange).toHaveBeenLastCalledWith("plain", undefined, undefined);
+    expect(trigger.querySelector(".model-selector-fast")).toBeNull();
+    await act(async () => trigger.click());
+    expect(document.querySelector(".model-picker-fast")).toBeNull();
+    const recent = document.querySelector<HTMLButtonElement>('.model-picker-list [role="option"]')!;
+    expect(recent.querySelector(".model-selector-fast")?.getAttribute("aria-label")).toBe("Fast");
+    await act(async () => recent.click());
+    expect(onChange).toHaveBeenLastCalledWith("fast", "low", true);
+    expect(trigger.querySelector(".model-selector-fast")).not.toBeNull();
+  });
+
+  it("leaves fast mode out where the picker isn't given a way to change it", async () => {
+    const fastModel: AgentModel = { ...model, provider: "codex-cli", providerName: "Codex", reasoningLevels: [], nativeReasoningLevels: ["low", "high"], fastMode: true };
+    await act(async () => root.render(<ModelSelector models={[fastModel]} value={fastModel} fastMode onChange={() => {}} onReasoningChange={() => {}} />));
+    expect(container.querySelector(".model-selector-fast")).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>("button")!.click());
+    expect(document.querySelector(".model-picker-fast")).toBeNull();
+  });
+
   it("searches from the card in the same box, filters by provider, and steps back", async () => {
     const other: AgentModel = { ...model, provider: "anthropic", providerName: "Anthropic", id: "claude-test", name: "Claude Test" };
     const onChange = vi.fn();
@@ -401,7 +448,7 @@ describe("ModelSelector interaction", () => {
     expect(document.querySelector(".model-picker-more")).not.toBeNull();
     await type(input, "claude");
     await key(input, "Enter");
-    expect(onChange).toHaveBeenCalledExactlyOnceWith(other, "medium", undefined);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(other, "medium", undefined, undefined);
   });
 
   it("anchors the card and the list beside the button at their own heights", async () => {

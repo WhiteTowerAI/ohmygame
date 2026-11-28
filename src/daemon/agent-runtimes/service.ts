@@ -121,6 +121,7 @@ export interface NativeSessionRequest {
   runtime: AgentRuntimeId;
   model: string;
   reasoningLevel?: string;
+  fastMode?: boolean;
   contextWindow?: number;
   workspacePath: string;
   sessionManager: SessionManager;
@@ -645,6 +646,7 @@ export class AgentRuntimeService {
         ? { contextWindow: request.contextWindow }
         : {}),
       ...(reasoningLevel ? { reasoningLevel } : {}),
+      ...(request.fastMode ? { fastMode: true } : {}),
       ...(resume ? { resume } : {}),
     });
     const createDriver = (

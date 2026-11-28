@@ -1465,6 +1465,14 @@ export async function setConversationModel(
   });
 }
 
+export async function setConversationFastMode(projectId: string, conversationId: string, enabled: boolean): Promise<boolean> {
+  const result = await request<{ enabled: boolean }>(`/projects/${projectId}/conversations/${conversationId}/fast-mode`, {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+  });
+  return result.enabled;
+}
+
 export function setConversationReasoning(projectId: string, conversationId: string, level: AgentReasoningLevel): Promise<AgentReasoningLevel>;
 export function setConversationReasoning(projectId: string, conversationId: string, level: string): Promise<string>;
 export async function setConversationReasoning(projectId: string, conversationId: string, level: string): Promise<string> {

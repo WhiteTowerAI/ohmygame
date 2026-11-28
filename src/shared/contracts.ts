@@ -87,6 +87,8 @@ export interface AgentModel extends AgentModelRef {
   reasoningLevels: AgentReasoningLevel[];
   /** A coding agent model's own effort/variant values, kept separate from Pi's reasoning enum. */
   nativeReasoningLevels?: string[];
+  /** The coding agent can run this model in fast mode: quicker replies that use more of the plan's usage. */
+  fastMode?: boolean;
   contextWindow?: number;
 }
 
@@ -1133,12 +1135,15 @@ export interface UpdateAgentDefaultsRequest {
 export interface RenameConversationRequest { title: string }
 export type SetConversationModelRequest = AgentModelRef;
 /** Validated against the selected model: Pi enum or native effort/variant. */
+export interface SetConversationFastModeRequest { enabled: boolean }
 export interface SetConversationReasoningRequest { level: string }
 export interface ConversationAgentSettings {
   accountProfiles?: AccountProfileIds;
   model?: AgentModelRef;
   reasoningLevel?: AgentReasoningLevel;
   nativeReasoningLevel?: string;
+  /** Fast mode for the conversation's coding agent model; only set while that model offers it. */
+  fastMode?: boolean;
 }
 export interface PromptRequest {
   prompt: string;

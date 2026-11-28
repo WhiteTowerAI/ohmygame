@@ -77,6 +77,12 @@ for each provider. A model chosen anywhere in the picker comes back at its last
 level when it still offers that level. The recent models live in the
 renderer's local storage (`ohmygame:recent-models`), shared by every picker.
 
+Codex and Claude Code models that offer fast mode show a lightning button at
+the end of the **Thinking** row. Fast mode gives quicker replies and uses more
+of your plan's usage; Claude Code needs usage credits for it. A filled bolt on
+the model button and in **Recent** means it is on. It stays with the model it
+was turned on for, and choosing that model again in the picker turns it back on.
+
 The full list shows each agent's models in a group named after the agent.
 Each CLI group shows its brand icon; the conversation's model button keeps the
 same icon beside the selected model name.

@@ -70,6 +70,18 @@ routes that take a default or a new conversation's level accept
 is coerced into the other. Preserve stored native effort while discovery is pending,
 including when a conversation is reopened after daemon restart.
 
+Fast mode is a native setting too. Discovery marks `AgentModel.fastMode` for a
+Codex model that lists the `priority` service tier and a Claude Code model that
+reports `supportsFastMode`. `PUT /projects/:id/conversations/:id/fast-mode`
+with `{ enabled }` stores it for the conversation's current model (custom entry
+`ohmygame-native-fast-mode`, like the native effort entry) and replaces the
+session. `ConversationAgentSettings.fastMode` is set while that model still
+offers it. Codex then sends `serviceTierForTurn: "priority"` with each turn;
+Claude Code starts with `--settings '{"fastMode":true}'`. Off sends nothing, so
+the CLI's own setting (such as Codex's `service_tier`) still applies. Another
+model starts without fast mode; the picker turns it back on for a model it was
+last used with.
+
 The selected conversation model wins. New conversations reuse the project's
 recent model selection, then configured defaults/available models. Global
 native defaults retain model and effort together. An explicitly different
