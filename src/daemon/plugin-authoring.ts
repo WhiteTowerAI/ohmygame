@@ -105,6 +105,7 @@ The app runs the person's model with the plugin's own tools and keeps the conver
 - Put \`"models": true\` in \`capabilities\`, and the panel in \`contributes.panels\` as in [panels.md](panels.md). Give the work to tools the panel answers (\`"panel": "<panel id>"\`): the assistant calls the same tools the agent does.
 - \`system\` may be a function, called for each message, to say what the panel shows now.
 - To let a model that reads images see the work, pass \`images: [{ data: blob }]\` to \`send\`; they go only when \`state.using.images\` is true.
+- The Builder's preview has no assistant: install the plugin and open its panel in a project to try it.
 - Draw every \`status\`: \`loading\`, \`no-model\` (point to Settings), \`error\` (\`state.error\`, with New chat when \`canClear\`), and \`running\`, when Send stops the run.
 
 ### ui/index.html
@@ -196,6 +197,10 @@ function draw(state) {
 chat.subscribe(draw);
 draw(chat.state);
 void chat.load();
+// A model set up in Settings, or a load that failed, is picked up when the person comes back.
+window.addEventListener("focus", () => {
+  if (chat.state.status === "no-model" || chat.state.status === "error") void chat.load();
+});
 
 $("send").addEventListener("click", () => {
   if (chat.state.status === "running") return chat.stop();
