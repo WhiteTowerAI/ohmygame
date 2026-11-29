@@ -392,7 +392,7 @@ it("lists a media provider's models, loads more from the vendor, and turns one o
   expect(api.listPluginMediaModels).toHaveBeenCalledWith("plugin.acme.maker.fal", "image");
   // What was listed is off, under the hidden models, which loading opens.
   expect(section().textContent).toContain("2 models were left out");
-  expect(section().textContent).toContain("Hidden models (1)");
+  expect(section().textContent).toContain("Other models (1)");
   const pro = section().querySelector<HTMLInputElement>("input[aria-label='Enable FLUX pro']")!;
   expect(pro.checked).toBe(false);
   expect(section().textContent).toContain("flux/pro · Sharper pictures");
