@@ -91,6 +91,40 @@
   top: calc((var(--lab-gap) / 2 + 4px) * -1);
 }
 
+/* Relaxed type: a slimmer window bar, roomier card headers, quieter chrome,
+   and a chat that reads at 14px with air between turns. */
+[data-lab-type="relaxed"] .project-frame {
+  --titlebar-height: 42px;
+}
+
+[data-lab-type="relaxed"] .dock-tabs:not(.is-titlebar) {
+  height: 44px;
+  padding: 0 var(--space-2);
+}
+
+[data-lab-type="relaxed"] .dock-tab-button {
+  gap: 7px;
+  padding-inline: 12px;
+  font-size: var(--text-md);
+}
+
+[data-lab-type="relaxed"] :is(.dock-toolbar, .project-top, .dock-tabs) .ui-icon-button:not(:hover) {
+  color: color-mix(in srgb, var(--color-text-secondary) 55%, var(--color-text-tertiary));
+}
+
+[data-lab-type="relaxed"] .agent-body {
+  --chat-inset: 24px;
+}
+
+[data-lab-type="relaxed"] :is(.assistant-message, .user-message) {
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+[data-lab-type="relaxed"] .assistant-response {
+  margin-bottom: 28px;
+}
+
 /* Simulated macOS window buttons, where the desktop app draws them. */
 .lab-lights {
   display: none;
@@ -167,7 +201,7 @@
 
 .lab-presets {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 4px;
 }
 
