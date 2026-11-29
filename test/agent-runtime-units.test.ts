@@ -16,6 +16,7 @@ import {
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { handoffSummary } from "../src/daemon/agent-runtimes/handoff.js";
 import { ToolBridge } from "../src/daemon/agent-runtimes/tool-bridge.js";
+import { JsonRpcProcess } from "../src/daemon/agent-runtimes/json-rpc-process.js";
 import { piToolCall } from "../src/daemon/agent-runtimes/driver-context.js";
 import {
   claudeAlways,
@@ -779,5 +780,31 @@ describe("coding agent discovery", () => {
     expect(nativeEnv).not.toHaveProperty("OPENAI_API_KEY");
     // An ohmygame-mcp launcher the CLI may start must not connect back to OhMyGame.
     expect(env.OHMYGAME_EXTERNAL_MCP_DISABLED).toBe("1");
+  });
+});
+
+describe("JSON-RPC to a CLI", () => {
+  it("drops an answer the CLI can no longer read, as its exit reports it going away", async () => {
+    // A CLI that asks one thing and keeps running, as Codex does while a tool it called settles.
+    const script = `process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "item/tool/call", params: {} }) + "\\n"); setInterval(() => {}, 1000);`;
+    let answer!: (value: unknown) => void;
+    let asked!: () => void;
+    const question = new Promise<void>((resolve) => (asked = resolve));
+    const rpc = new JsonRpcProcess(process.execPath, ["-e", script], os.tmpdir(), { ...process.env } as Record<string, string>, "Fake CLI", {
+      request: () => {
+        asked();
+        return new Promise((resolve) => (answer = resolve));
+      },
+    });
+    try {
+      await question;
+      // Its input closes first, as when its turn is interrupted, while it is still running.
+      rpc.process.child.stdin!.destroy();
+      expect(rpc.process.running).toBe(true);
+      answer({ contentItems: [] });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      await rpc.stop();
+    }
   });
 });
