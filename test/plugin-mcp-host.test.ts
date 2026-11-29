@@ -27,7 +27,7 @@ async function environment() {
   return { directory, agentDir, host };
 }
 describe("plugin MCP host", () => {
-  it("gates every nested script call and reports only actual RPC outcomes", async () => {
+  it("gates every nested script call, by either tool name, and reports only actual RPC outcomes", async () => {
     const { host, directory } = await environment();
     const callsFile = path.join(directory, "calls.jsonl");
     const before = vi.fn(async (call: { args: Record<string, unknown> }) => {
@@ -46,12 +46,13 @@ describe("plugin MCP host", () => {
       await session.bindExtensions({ mode: "rpc" });
       const script = session.getToolDefinition("mcpScript")!;
       expect(toolNames).toContain("mcpScript");
-      const result = await script.execute("batch", { code: 'for (const value of ["first", "denied", "third"]) emit(await tools.local_echo({ value }));' }, undefined, undefined, session.extensionRunner.createToolContext("batch", undefined));
+      const result = await script.execute("batch", { code: 'for (const value of ["first", "denied", "third"]) emit(await tools.local_echo({ value })); emit(await tools.call("local.echo", { value: "dotted" })); emit(await tools.call("local.missing", {}));' }, undefined, undefined, session.extensionRunner.createToolContext("batch", undefined));
       expect(JSON.stringify(result)).toContain("desktop control denied");
-      expect(before).toHaveBeenCalledTimes(3);
-      await vi.waitFor(() => expect(after).toHaveBeenCalledTimes(2));
-      expect((await readFile(callsFile, "utf8")).trim().split("\n").map((line) => JSON.parse(line).value)).toEqual(["first", "third"]);
-      expect(after.mock.calls).toMatchObject([[{ source: "mcp", server: "local", tool: "echo", status: "succeeded", text: "first" }], [{ text: "third" }]]);
+      expect(JSON.stringify(result)).toContain("<server>.<tool>");
+      expect(before).toHaveBeenCalledTimes(4);
+      await vi.waitFor(() => expect(after).toHaveBeenCalledTimes(3));
+      expect((await readFile(callsFile, "utf8")).trim().split("\n").map((line) => JSON.parse(line).value)).toEqual(["first", "third", "dotted"]);
+      expect(after.mock.calls).toMatchObject([[{ source: "mcp", server: "local", tool: "echo", status: "succeeded", text: "first" }], [{ text: "third" }], [{ tool: "echo", text: "dotted" }]]);
       expect((after.mock.calls[0] as unknown as [{ callId: string }])[0].callId).toBe((before.mock.calls[0]![0] as { callId?: string }).callId);
     } finally { await close(); }
   });

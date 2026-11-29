@@ -72,10 +72,32 @@ index 01ce95acb73a630c9c3a4be8e399604819fb1307..db326c31b99679325483616dffcfd001
    
    // Explicitly disabled via auth: false or oauth: false
    if (definition.auth === false) return false
+diff --git a/mcp-code.ts b/mcp-code.ts
+index 4e572145ef21958992405b6a91d4e162049279bc..a9010d3800ee11afd23f03f3a76b1e12e24ba5af 100644
+--- a/mcp-code.ts
++++ b/mcp-code.ts
+@@ -147,7 +147,7 @@ export async function runMcpScript(
+         ? details.suggestions.filter((suggestion): suggestion is string => typeof suggestion === "string")
+         : [];
+       const message = errorCode === "tool_not_found"
+-        ? `Tool "${path}" not found. Use await tools.search({ query: "..." }) inside mcpScript.${suggestions.length > 0 ? ` Did you mean: ${suggestions.join(", ")}` : ""}`
++        ? `Tool "${path}" not found. Call a tool by the path tools.search returns, or as "<server>.<tool>". Use await tools.search({ query: "..." }) inside mcpScript.${suggestions.length > 0 ? ` Did you mean: ${suggestions.join(", ")}` : ""}`
+         : typeof details.message === "string"
+           ? details.message
+           : textFromContent(result.content);
 diff --git a/proxy-modes.ts b/proxy-modes.ts
-index 04c122502709739ef9356c191f6b22d5cbcc7d11..6bb20177df9efadba73fd4cf3b9707e48efeffa0 100644
+index 04c122502709739ef9356c191f6b22d5cbcc7d11..cf5d56b466ca825c2b7f20ad5a7c85aafe8b9059 100644
 --- a/proxy-modes.ts
 +++ b/proxy-modes.ts
+@@ -3,7 +3,7 @@ import { UrlElicitationRequiredError, type Client } from "@modelcontextprotocol/
+ import { createRequire } from "node:module";
+ import type { McpExtensionState } from "./state.ts";
+ import type { ToolMetadata, McpContent } from "./types.ts";
+-import { getServerPrefix, isServerDisabled, parseUiPromptHandoff } from "./types.ts";
++import { formatToolName, getServerPrefix, isServerDisabled, parseUiPromptHandoff, resolveToolPrefix } from "./types.ts";
+ import { lazyConnect, markKeepAliveAfterConnect, notifyToolMetadataUpdated, updateServerMetadata, updateMetadataCache, getFailureAgeSeconds, updateStatusBar, clearFailure, recordFailure } from "./init.ts";
+ import { abortable, throwIfAborted } from "./abort.ts";
+ import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 @@ -17,7 +17,7 @@ import { formatAuthRequiredMessage, formatMcpStatus, normalizeToolArguments, res
  import { authenticate, completeAuthFromInput, startAuth, supportsOAuth } from "./mcp-auth-flow.ts";
  import { SessionRecoveryAuthRequiredError, withSessionRecovery } from "./session-recovery.ts";
@@ -85,7 +107,26 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..6bb20177df9efadba73fd4cf3b9707e4
 
  type ProxyToolResult = AgentToolResult<Record<string, unknown>>;
  type ClientCallToolResult = Awaited<ReturnType<Client["callTool"]>>;
-@@ -1147,9 +1147,9 @@ export async function executeCall(
+@@ -997,6 +997,18 @@ export async function executeCall(
+     }
+   }
+
++  // `<server>.<tool>` names a tool by the server id that mcp({}) and search show, whatever its prefix.
++  if ((!serverName || !toolMeta) && !serverOverride) {
++    const dottedServer = Object.keys(state.config.mcpServers)
++      .filter(name => toolName.startsWith(`${name}.`))
++      .sort((a, b) => b.length - a.length)[0];
++    if (dottedServer) {
++      const prefixedName = formatToolName(toolName.slice(dottedServer.length + 1), dottedServer,
++        resolveToolPrefix(state.config.mcpServers[dottedServer], prefixMode));
++      return executeCall(state, prefixedName, args, dottedServer, getPiTools, signal, origin);
++    }
++  }
++
+   if (!serverName || !toolMeta) {
+     const nativeTool = !serverOverride
+       ? getPiTools?.().find((tool) => tool.name === toolName && tool.name !== "mcp")
+@@ -1147,9 +1159,9 @@ export async function executeCall(
    );
    if (approval.ok === false) {
      const denied = approval.reason === "denied";
@@ -97,7 +138,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..6bb20177df9efadba73fd4cf3b9707e4
      return {
        content: [{ type: "text" as const, text: message }],
        details: {
-@@ -1196,7 +1196,7 @@ export async function executeCall(
+@@ -1196,7 +1208,7 @@ export async function executeCall(
      state.manager.incrementInFlight(serverName);
 
      if (toolMeta.resourceUri) {
@@ -106,7 +147,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..6bb20177df9efadba73fd4cf3b9707e4
          {
            manager: state.manager,
            config: state.config,
-@@ -1205,7 +1205,7 @@ export async function executeCall(
+@@ -1205,7 +1217,7 @@ export async function executeCall(
          },
          serverName,
          (conn) => conn.client.readResource({ uri: toolMeta.resourceUri! }, requestOptions),
@@ -115,7 +156,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..6bb20177df9efadba73fd4cf3b9707e4
        const content = transformMcpResourceContents(result.contents ?? [], state.owner?.signal);
        const guarded = await guardMcpOutput(content.length > 0 ? content : [{ type: "text" as const, text: "(empty resource)" }], outputGuardOptions);
        return {
-@@ -1226,7 +1226,7 @@ export async function executeCall(
+@@ -1226,7 +1238,7 @@ export async function executeCall(
          })
        : null;
 
@@ -124,7 +165,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..6bb20177df9efadba73fd4cf3b9707e4
        {
          manager: state.manager,
          config: state.config,
-@@ -1239,7 +1239,7 @@ export async function executeCall(
+@@ -1239,7 +1251,7 @@ export async function executeCall(
          arguments: normalizedArgs,
          _meta: uiSession?.requestMeta,
        }, requestOptions), ownedSignal),
