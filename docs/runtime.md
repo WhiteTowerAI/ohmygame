@@ -158,7 +158,8 @@ providers**.
 
 Settings → Providers is ordered by what the person already has. Connected
 providers and **From plugins** come first, then **Default models**: the chat
-model (chosen in Agents; the row opens them) and one compact row per media use
+model (chosen in Agents; the row opens them), which also writes Canvas text,
+ideas, project names and plugins' answers, and one compact row per media use
 that has a model to pick. Uses with no supporting provider share one quiet line
 instead of their own rows. **Add a provider** follows with the search box and
 capability tabs that filter it, and a **Custom** button for a custom provider.

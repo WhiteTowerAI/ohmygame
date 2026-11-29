@@ -115,6 +115,7 @@ function GlobalModelDefaultRow({ usage, catalog, loading, disabled, onChange }: 
  * The model new conversations start on, chosen from OhMyGame's own models like
  * the generation defaults. A conversation that switches model moves it too.
  * A coding agent's model chosen elsewhere stays listed while it is the default.
+ * It also answers outside conversations when it can (`TextModels`).
  */
 export function ChatModelDefaultRow({ title = t("settings.providers.chatUsage"), description }: { title?: string; description?: string }) {
   const catalog = useAgentModels({ agentRuntimes: true });
@@ -143,7 +144,8 @@ export function ChatModelDefaultRow({ title = t("settings.providers.chatUsage"),
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setSaving(false); }
   }
-  return <SettingsRow className="is-compact" title={title} description={error ?? description}>
+  const hint = description ?? (own.length || current ? t("settings.agents.chatModelHint") : undefined);
+  return <SettingsRow className="is-compact" title={title} description={error ?? hint}>
     {catalog.status === "loading" && !catalog.models.length ? <span className="settings-muted">{t("common.loading")}</span>
       : !own.length && !current ? <span className="settings-muted">{t("mediaDefaults.connectFirst")}</span>
       : <span className={saving ? "settings-select-busy" : undefined}>

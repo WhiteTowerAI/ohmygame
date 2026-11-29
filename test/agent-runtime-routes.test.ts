@@ -251,8 +251,11 @@ describe("coding agent routes", () => {
     const earlierBase = `/projects/${project.id}/conversations/${earlier.id}`;
     expect((await call<ConversationDetail>("GET", earlierBase)).body.settings.model).toBeUndefined();
     await call("PATCH", "/agent-runtimes/claude-code-cli", { binaryPath: claude, enabled: true });
-    expect((await call<AgentModelCatalog>("GET", "/models?runtimes=1")).body.models[0]).toMatchObject({ provider: "claude-code-cli", id: "sonnet" });
+    const listed = (await call<AgentModelCatalog>("GET", "/models?runtimes=1")).body;
+    expect(listed.models[0]).toMatchObject({ provider: "claude-code-cli", id: "sonnet" });
     const sonnet = { provider: "claude-code-cli", id: "sonnet" };
+    // It also answers canvas text, with no Pi model to prefer.
+    expect(listed.textDefaultModel).toEqual(sonnet);
 
     const created = (await call<ConversationSummary>("POST", `/projects/${project.id}/conversations`, {})).body;
     expect((await call<ConversationDetail>("GET", `/projects/${project.id}/conversations/${created.id}`)).body.settings.model).toEqual(sonnet);

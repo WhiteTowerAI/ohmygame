@@ -1,6 +1,6 @@
-import { useCallback, useSyncExternalStore } from "react";
-import type { AccountProfileIds } from "../shared/agent-runtimes.js";
-import type { AgentModelCatalog } from "../shared/contracts.js";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { isAgentRuntimeId, type AccountProfileIds } from "../shared/agent-runtimes.js";
+import type { AgentModelCatalog, AgentModelRef } from "../shared/contracts.js";
 import { listModels, waitForRuntime } from "./api.js";
 import { subscribeAgentModelsChanged } from "./model-settings-events.js";
 import { runtimeConnection, subscribeRuntimeConnection } from "./runtime-connection.js";
@@ -123,4 +123,27 @@ export function useAgentModels(options: { agentRuntimes?: boolean; accountProfil
   }, listen) : () => {}, [enabled, key, agentRuntimes, claude, codex]);
   const snapshot = useCallback(() => (enabled ? catalogs.get(key)?.snapshot : undefined) ?? EMPTY_CATALOG, [enabled, key]);
   return useSyncExternalStore(subscribe, snapshot, () => EMPTY_CATALOG);
+}
+
+/**
+ * The models that answer outside a conversation, as the canvas offers them:
+ * Pi's and the coding agents' that run sealed (`standalone`), with the chat
+ * default when it is one of them, as the daemon chooses (`TextModels`).
+ */
+export function useTextModels(): AgentModelCatalogState {
+  const catalog = useAgentModels({ agentRuntimes: true });
+  return useMemo(() => {
+    const models = catalog.models.filter((model) => !isAgentRuntimeId(model.provider) || model.standalone);
+    const find = (ref: AgentModelRef | undefined) => ref && models.find((model) => model.provider === ref.provider && model.id === ref.id);
+    const chosen = find(catalog.textDefaultModel) ?? find(catalog.defaultModel) ?? models[0];
+    const { defaultModel, defaultNativeReasoningLevel, textDefaultModel: _text, ...rest } = catalog;
+    // The chat default's effort goes with it only.
+    const isChatDefault = chosen && defaultModel && chosen.provider === defaultModel.provider && chosen.id === defaultModel.id;
+    return {
+      ...rest,
+      models,
+      ...(chosen ? { defaultModel: { provider: chosen.provider, id: chosen.id } } : {}),
+      ...(isChatDefault && defaultNativeReasoningLevel ? { defaultNativeReasoningLevel } : {}),
+    };
+  }, [catalog]);
 }

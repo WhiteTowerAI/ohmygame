@@ -96,7 +96,8 @@ and effort as `defaultModel` in `agent-runtimes.json`; it applies while that
 agent is enabled and offers the model. Choosing a Pi default clears it. Plain
 `GET /models` reports Pi's default as `defaultModel`; answers outside a
 conversation use the
-[default language model](custom-models.md#global-and-project-defaults).
+[default language model](custom-models.md#global-and-project-defaults), which
+`GET /models?runtimes=1` names as `textDefaultModel`.
 An explicitly chosen different model does not inherit an incompatible effort.
 Context usage uses the native context window when reported. Stored assistant
 messages record the latest model request's usage, as Pi's own messages do,
@@ -688,7 +689,7 @@ coding agent with OhMyGame's, after them.
 | `PUT /projects/:p/conversations/:c/account-profile` | Select an account for the conversation |
 | `POST /agent-runtimes/:id/login`                          | Start the CLI's sign-in; returns a browser URL or a command            |
 | `PUT /projects/:p/conversations/:c/reasoning`             | Select a native effort/variant string                                  |
-| `PUT /models/default`, `POST /projects/:p/conversations`  | Take `nativeReasoningLevel` for a native model, never `reasoningLevel` |
+| `PUT /models/default`, `POST /projects/:p/conversations`, Canvas text, document and table `…/generate` | Take `nativeReasoningLevel` for a native model, never `reasoningLevel` |
 | `GET /settings/questions`, `PUT /settings/questions` | Automatic recommendation delay: `delaySeconds` is 0, 60, 180 or 300 |
 | `POST /projects/:p/conversations/:c/questionnaire` | Answer or skip questions; multi-select answers carry explicit `values` |
 | `POST /projects/:p/conversations/:c/questionnaire/:requestId/hold` | Cancel a question's automatic deadline on manual interaction |

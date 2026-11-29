@@ -373,6 +373,7 @@ const zhCN: typeof en = {
       models: "模型",
       modelsHint: "新对话沿用上次的模型。",
       chatModel: "对话模型",
+      chatModelHint: "画布文本、游戏点子、项目命名和插件也用它。",
       instructions: {
         group: "指令",
         title: "Agent 指令",
@@ -1162,7 +1163,7 @@ const zhCN: typeof en = {
   modelSelector: {
     loading: "正在加载模型…",
     error: "无法加载模型",
-    none: "没有语言模型",
+    none: "没有可用的模型",
     depth: "思考深度",
     backToModels: "返回模型列表",
     textModel: "文本模型：{{name}}",
@@ -1347,7 +1348,7 @@ const zhCN: typeof en = {
     agent: "让 agent 执行任务",
     game: "运行并操作项目里的游戏",
     secrets: "保存密钥和登录信息",
-    models: "使用你的 AI 模型，计入你的用量",
+    models: "使用你的 AI 模型（包括编程 agent），计入你的用量",
     media: "用你的模型生成图像和音频，可能产生费用",
     library: "把文件加入你的素材库",
   },

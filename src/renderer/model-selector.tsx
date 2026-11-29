@@ -46,7 +46,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
   const visibleModels = open && status === "ready" ? filterModels(models, query) : [];
   const providerGroups = groupModelsByProvider(visibleModels);
   const effectiveReasoning = clampReasoningLevel(reasoningLevel ?? "medium", current?.reasoningLevels ?? []);
-  const native = isAgentRuntimeId(value?.provider) && variant !== "canvas";
+  const native = isAgentRuntimeId(value?.provider);
   const levels = native ? current?.nativeReasoningLevels ?? [] : current?.reasoningLevels ?? [];
   const effectiveLevel = native ? nativeEffort(current, nativeReasoningLevel) : effectiveReasoning;
   const label = (level: string | undefined) => level && (AGENT_REASONING_LEVELS as readonly string[]).includes(level) ? reasoningLabel(level as AgentReasoningLevel) : level ?? "";
@@ -247,7 +247,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
   );
 }
 
-export { useAgentModels, type AgentModelCatalogState, type AgentModelCatalogStatus } from "./agent-model-catalog.js";
+export { useAgentModels, useTextModels, type AgentModelCatalogState, type AgentModelCatalogStatus } from "./agent-model-catalog.js";
 
 /** A provider's logo, or its initial when it has none (custom providers). */
 /** A model's provider logo at the size canvas chips and their group headings use. */
