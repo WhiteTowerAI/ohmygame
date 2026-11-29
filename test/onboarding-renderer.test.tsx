@@ -1005,6 +1005,33 @@ describe("first-run screens", () => {
     expect(finish).toHaveBeenCalledWith("completed", "prompt");
   });
 
+  it("saves a model typed into the manual form without its own Add", async () => {
+    await showConnection(
+      <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
+    );
+    await openCustomProvider();
+    await fillCustomProvider();
+    await act(async () => container.querySelector<HTMLElement>(".custom-provider-manual summary")!.click());
+    await fillInput("Model ID from your provider", "typed-model");
+    // Without a use it can't be enabled, so saving stops and says so.
+    await act(async () => button("Add provider").click());
+    expect(api.saveCustomProvider).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("Choose a use for typed-model before enabling it.");
+    await act(async () =>
+      [...container.querySelectorAll<HTMLLabelElement>(".custom-provider-manual label")]
+        .find((label) => label.textContent === "Language")!
+        .click(),
+    );
+    await act(async () => button("Add provider").click());
+    expect(api.saveCustomProvider).toHaveBeenCalledWith(
+      expect.objectContaining({
+        models: [expect.objectContaining({ id: "typed-model", name: "typed-model", usages: { language: true } })],
+        hiddenModelIds: [],
+      }),
+      undefined,
+    );
+  });
+
   it("keeps save failures recoverable and prevents leaving while saving", async () => {
     const save = deferred<CustomProviderDetails>();
     api.saveCustomProvider.mockReturnValueOnce(save.promise);

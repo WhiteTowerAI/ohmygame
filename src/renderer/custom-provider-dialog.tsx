@@ -131,15 +131,21 @@ export function CustomProviderForm({ settings, initialProvider, initialFocus = "
     setRows((current) => current.map((row) => matching.has(row.model.id) ? { ...row, enabled } : row));
   }
 
-  function addManualModel(): void {
+  /** The model typed into the manual form as a row to add, or why it can't be added. */
+  function manualRow(): { row: ModelRow } | { error: string } {
     const model = { ...manual, id: manual.id.trim(), name: manual.name.trim() || manual.id.trim() };
-    const invalid = modelError(model, true);
-    if (invalid || rows.some((row) => row.model.id === model.id)) {
-      setError(invalid ?? t("customProvider.duplicateModel"));
+    const error = modelError(model, true) ?? (rows.some((row) => row.model.id === model.id) ? t("customProvider.duplicateModel") : undefined);
+    return error ? { error } : { row: { model, enabled: true } };
+  }
+
+  function addManualModel(): void {
+    const manualModel = manualRow();
+    if ("error" in manualModel) {
+      setError(manualModel.error);
       setManualOpen(true);
       return;
     }
-    setRows((current) => [...current, { model, enabled: true }]);
+    setRows((current) => [...current, manualModel.row]);
     setManual(emptyModel(form));
     setManualOpen(false);
     setQuery("");
@@ -150,11 +156,19 @@ export function CustomProviderForm({ settings, initialProvider, initialFocus = "
     event.preventDefault();
     if (savingRef.current) return;
     if (!nameInput.current?.reportValidity() || !endpointInput.current?.reportValidity() || (keyInput.current && !keyInput.current.reportValidity())) return;
-    for (const row of rows) {
+    // A model typed into the manual form but not added yet is saved with the rest.
+    const manualModel = manual.id.trim() ? manualRow() : undefined;
+    if (manualModel && "error" in manualModel) {
+      setError(manualModel.error);
+      setManualOpen(true);
+      return;
+    }
+    const savedRows = manualModel ? [...rows, manualModel.row] : rows;
+    for (const row of savedRows) {
       const invalid = modelError(row.model, row.enabled);
       if (invalid) { setError(invalid); setQuery(""); setEditing(row.model.id); return; }
     }
-    const models = rows.map((row) => ({ ...row.model, name: row.model.name.trim() || row.model.id }));
+    const models = savedRows.map((row) => ({ ...row.model, name: row.model.name.trim() || row.model.id }));
     cancelDiscovery();
     savingRef.current = true;
     setSaving(true);
@@ -165,7 +179,7 @@ export function CustomProviderForm({ settings, initialProvider, initialFocus = "
         ...form,
         modelConfigurationVersion: 2,
         apiKey: form.authentication === "api_key" ? form.apiKey : undefined,
-        models, hiddenModelIds: rows.filter((row) => !row.enabled).map((row) => row.model.id),
+        models, hiddenModelIds: savedRows.filter((row) => !row.enabled).map((row) => row.model.id),
       }, settings?.id);
       savingRef.current = false;
       setSaving(false);
