@@ -35,8 +35,8 @@
 
 | 后端 | 封闭方式 | 结果 |
 | --- | --- | --- |
-| Claude Code | `-p --tools "" --strict-mcp-config --setting-sources "" --disable-slash-commands --no-session-persistence --system-prompt …` | 没有任何工具，要它读文件，它只能回答 NO-TOOLS；一次回答约 4.9 秒（API 约 2.2 秒）；系统提示只有 637 tokens |
-| Codex | app-server 上开临时线程：沿用 Codex Image 的配置（`features.shell_tool` 等全关，MCP 禁用），`dynamicTools: []`，替换 `baseInstructions` | 工具列表为空，读不了文件；进程就绪约 0.2 秒，一次回答 4–6.5 秒（主要是模型本身的耗时）。`codex exec` 冷启动要 14 秒，所以要用进程池 |
+| Claude Code | `-p --tools "" --strict-mcp-config --setting-sources "" --disable-slash-commands --no-session-persistence --system-prompt …` | 没有任何工具，要它读文件，它只能回答 NO-TOOLS；也不读项目里的 CLAUDE.md；一次回答约 4.9 秒（API 约 2.2 秒）；系统提示只有 637 tokens |
+| Codex | app-server 上开临时线程：沿用 Codex Image 的配置（`features.shell_tool` 等全关，MCP 禁用），`dynamicTools: []`，替换 `baseInstructions`，`agents_md.max_total: 0` | 工具列表为空，读不了文件，也不读项目里的 AGENTS.md；进程就绪约 0.2 秒，一次回答 4–6.5 秒（主要是模型本身的耗时）。`codex exec` 冷启动要 14 秒，所以要用进程池。**已知限制**：`$CODEX_HOME/AGENTS.md` 这份全局指令总会加载，没有配置能关掉；它是用户自己写的指令，不影响封闭。如果另建一个私有的 `CODEX_HOME`，就得复制凭据，那会和 CLI 自己刷新 token 冲突，所以不这样做 |
 | OpenCode | 配置 `agent.<name>.tools {"*": false}`、`permission {"*": "deny"}`，不配 MCP | 读不了文件；冷启动约 5.8 秒 |
 | ACP（用 `opencode acp` 测） | 由 agent 自己的配置来关（这正是决策 3 的依据） | 一个进程能同时开两个会话（耗时 0.5 秒）；并发回答因为 OpenCode 免费额度用完，没能测成 |
 
