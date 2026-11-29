@@ -4336,12 +4336,17 @@ export function createApp(options: AppOptions = {}) {
       : { models: [], loading: [] };
     const nativeDefaults = request.query.runtimes === "1" ? agentRuntimes.settings.defaultModel() : undefined;
     const nativeDefault = nativeDefaults ? findAgentModel(agents.models, nativeDefaults.model) : undefined;
+    // What answers outside a conversation by default, as TextModels chooses it without a project.
+    const textDefault = request.query.runtimes === "1"
+      ? (nativeDefault?.standalone ? nativeDefault : undefined) ?? defaultModel ?? models[0] ?? agents.models.find((model) => model.standalone)
+      : undefined;
     return {
       models: [...models.map(summary), ...agents.models],
       ...(loadingProviders.length ? { loadingProviders } : {}),
       ...(agents.loading.length ? { loadingRuntimes: agents.loading } : {}),
       ...(hidden.length ? { hiddenModels: hidden.map(summary) } : {}),
       ...(nativeDefault ? { defaultModel: { provider: nativeDefault.provider, id: nativeDefault.id }, ...(nativeDefaults?.nativeReasoningLevel ? { defaultNativeReasoningLevel: nativeDefaults.nativeReasoningLevel } : {}) } : defaultModel ? { defaultModel: { provider: defaultModel.provider, id: defaultModel.id } } : {}),
+      ...(textDefault ? { textDefaultModel: { provider: textDefault.provider, id: textDefault.id } } : {}),
       defaultReasoningLevel: defaultReasoningLevel(dataDirectory, piAgentDirectory),
     };
   });

@@ -373,6 +373,7 @@ const en = {
       models: "Models",
       modelsHint: "New conversations start on the last model used.",
       chatModel: "Chat model",
+      chatModelHint: "Also writes Canvas text, ideas, project names and plugin answers.",
       instructions: {
         group: "Instructions",
         title: "Agent instructions",
@@ -1180,7 +1181,7 @@ const en = {
   modelSelector: {
     loading: "Loading models...",
     error: "Could not load models",
-    none: "No language model",
+    none: "No model available",
     depth: "Thinking depth",
     backToModels: "Back to models",
     textModel: "Text model: {{name}}",
@@ -1366,7 +1367,7 @@ const en = {
     agent: "Ask the agent to do work",
     game: "Play the project's game",
     secrets: "Keep keys and sign-ins",
-    models: "Use your AI models, which counts toward your usage",
+    models: "Use your AI models, coding agents included, which counts toward your usage",
     media: "Make images and audio with your models, which may cost you",
     library: "Add files to your Library",
   },

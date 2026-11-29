@@ -70,7 +70,7 @@ const nodes = [
     type: "object",
     additionalProperties: false,
     required: ["text", "instruction"],
-    properties: { text: { type: "string" }, instruction: { type: "string" }, model, reasoningLevel: { enum: AGENT_REASONING_LEVELS }, references: nodeReferences },
+    properties: { text: { type: "string" }, instruction: { type: "string" }, model, reasoningLevel: { enum: AGENT_REASONING_LEVELS }, nativeReasoningLevel: { type: "string", minLength: 1, maxLength: 100, description: "A coding agent model's own effort, instead of reasoningLevel." }, references: nodeReferences },
   }),
   node("image", {
     type: "object",

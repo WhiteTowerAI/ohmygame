@@ -1,15 +1,9 @@
-import type { AgentReasoningLevel, BuiltinProjectType, PromptImage } from "../shared/contracts.js";
+import type { BuiltinProjectType, PromptImage, TextEffort } from "../shared/contracts.js";
 import type { CanvasDocumentGenerationResult, CanvasMarkdownDocument } from "../shared/canvas-document.js";
 import { isCanvasTable, type CanvasTable, type CanvasTableGenerationResult } from "../shared/canvas-table.js";
 import type { TextAnswer, TextMessage, TextModel, TextModels } from "./text-models.js";
 
 export type TextGenerationReference = { type: "text"; label: string; text: string } | { type: "image"; label: string; image: PromptImage };
-
-/** The effort a request asks for: Pi's level for a Pi model, the agent's own for a coding agent's. */
-export interface TextEffort {
-  reasoningLevel?: AgentReasoningLevel;
-  nativeReasoningLevel?: string;
-}
 
 export async function generateProjectName(models: TextModels, model: TextModel, prompt: string, signal: AbortSignal): Promise<string | undefined> {
   const response = await models.answer(model, {

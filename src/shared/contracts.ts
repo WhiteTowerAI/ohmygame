@@ -104,6 +104,11 @@ export interface AgentModelCatalog {
   /** Pi catalogs refreshing in the background; existing models remain available. */
   loadingProviders?: string[];
   defaultModel?: AgentModelRef;
+  /**
+   * With coding agents listed: the model that answers outside a conversation
+   * (canvas text, ideas) without a choice, `defaultModel` when it can.
+   */
+  textDefaultModel?: AgentModelRef;
   defaultReasoningLevel: AgentReasoningLevel;
   defaultNativeReasoningLevel?: string;
 }
@@ -632,13 +637,15 @@ export interface AssetCanvasTextReference {
   nodeId: string;
 }
 
-export interface AssetCanvasTextGenerationRequest {
+/** How hard a model thinks: Pi's level for a Pi model, the agent's own for a coding agent's. */
+export interface TextEffort {
+  reasoningLevel?: AgentReasoningLevel;
+  nativeReasoningLevel?: string;
+}
+
+export interface AssetCanvasTextGenerationRequest extends TextEffort {
   instruction: string;
   model?: AgentModelRef;
-  /** Pi's reasoning level, for a Pi model. */
-  reasoningLevel?: AgentReasoningLevel;
-  /** A coding agent's own effort, for its model. */
-  nativeReasoningLevel?: string;
   referenceSource?: AssetCanvasTextGenerationSource;
 }
 
@@ -668,6 +675,8 @@ export type AssetCanvasNode = (
     instruction: string;
     model?: AgentModelRef;
     reasoningLevel?: AgentReasoningLevel;
+    /** A coding agent's own effort, for its model. */
+    nativeReasoningLevel?: string;
     references?: AssetCanvasTextReference[];
   } }
   | { id: string; type: "image"; position: AssetCanvasPosition; data: {
