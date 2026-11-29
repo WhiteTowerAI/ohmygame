@@ -88,6 +88,12 @@ export interface AgentModel extends AgentModelRef {
   /** A coding agent model's own effort/variant values, kept separate from Pi's reasoning enum. */
   nativeReasoningLevels?: string[];
   contextWindow?: number;
+  /**
+   * A coding agent's model that can also answer outside a conversation, such
+   * as on the canvas or for a plugin, because its agent can run with none of
+   * its own tools.
+   */
+  standalone?: boolean;
 }
 
 export interface AgentModelCatalog {

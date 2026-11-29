@@ -523,6 +523,16 @@ notification hooks remain enabled. See
 [configuration behavior](coding-agents.md#environment-and-isolation) for the
 runtime details.
 
+A turn outside a conversation is sealed (`DriverContext.sealed`,
+`AgentRuntimeService.run`): the CLI's own tools, MCP servers, hooks, Skills,
+commands and configured instructions are left out, OhMyGame's instructions
+replace its system prompt, only the given bridge tools remain, and every
+permission request is refused without asking. It runs in an empty private
+folder, and keeps no native session unless asked to. A plugin ACP agent is
+sealed only by its manifest's `sealed` launch; one without it is not offered
+outside conversations. Each CLI's flags are in
+[sealed turns](coding-agents.md#sealed-turns).
+
 OpenCode v2 adds instructions and staged Skills in memory/private files. Its v2
 MCP registration disables code mode to preserve tool names and results, and
 explicitly connects and verifies the bridge before sending a prompt.
