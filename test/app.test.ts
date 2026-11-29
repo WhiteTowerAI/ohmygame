@@ -6,6 +6,7 @@ import path from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/daemon/app.js";
+import { AgentRuntimeService, type AgentRunRequest } from "../src/daemon/agent-runtimes/service.js";
 import type { CodingSession } from "../src/daemon/agent.js";
 import { CHECKPOINT_ENTRY, TURN_END_ENTRY } from "../src/daemon/checkpoint-extension.js";
 import { ConversationManager } from "../src/daemon/conversations.js";
@@ -1439,16 +1440,17 @@ describe("daemon", () => {
     expect(unchangedProject.json().name).toBe(project.name);
   });
 
-  it("suggests a new game idea with the chosen model, or Pi's default for a coding agent's", async () => {
+  it("suggests a new game idea with the chosen model, else the default, also with only a coding agent", async () => {
     const model = { provider: "provider-one", id: "model-one", name: "Model One", reasoning: false, input: ["text"], maxTokens: 4_000 };
     const completeSimple = vi.fn(async () => ({ role: "assistant", content: [{ type: "text", text: '{"idea":"Make a moth racing game"}' }], stopReason: "stop" }));
-    const runtime = Object.assign(fakeModelRuntime([model]), { completeSimple });
+    let piModels = [model];
+    const runtime = Object.assign(fakeModelRuntime([]), { completeSimple, getAvailable: async () => piModels });
     const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-ideas-")), createModelRuntime: async () => runtime });
     apps.push(app);
     const idea = (payload: object) => app.inject({ method: "POST", url: "/ideas/game", payload });
 
-    // Without a model it can use, the dialog falls back to its own ideas.
-    expect((await idea({ type: "general", locale: "en", model: { provider: "claude-code-cli", id: "opus" } })).statusCode).toBe(409);
+    // A coding agent's model that isn't set up leaves the idea to the default model.
+    expect((await idea({ type: "general", locale: "en", model: { provider: "claude-code-cli", id: "opus" } })).json()).toEqual({ idea: "Make a moth racing game" });
     expect((await idea({ type: "board-game", locale: "en" })).statusCode).toBe(400);
     const chosen = await idea({ type: "web-game", locale: "zh-CN", model: { provider: model.provider, id: model.id }, avoid: "Make a maze" });
     expect(chosen.json()).toEqual({ idea: "Make a moth racing game" });
@@ -1461,6 +1463,17 @@ describe("daemon", () => {
     expect((await idea({ type: "general", locale: "en", model: { provider: "claude-code-cli", id: "opus" } })).json()).toEqual({ idea: "Make a moth racing game" });
     completeSimple.mockResolvedValueOnce({ role: "assistant", content: [{ type: "text", text: "Not JSON" }], stopReason: "stop" });
     expect((await idea({ type: "general", locale: "en" })).statusCode).toBe(502);
+
+    // Without any model, the dialog falls back to its own ideas.
+    piModels = [];
+    expect((await idea({ type: "general", locale: "en" })).statusCode).toBe(409);
+    // With only a coding agent, its model answers as a sealed turn.
+    const sonnet = { provider: "claude-code-cli", id: "sonnet", name: "Sonnet", providerName: "Claude Code", reasoningLevels: [], standalone: true };
+    vi.spyOn(AgentRuntimeService.prototype, "models").mockResolvedValue({ models: [sonnet], loading: [] });
+    const run = vi.spyOn(AgentRuntimeService.prototype, "run").mockImplementation(async () => ({ text: '{"idea":"Make a lantern ferry game"}', stopReason: "stop" }));
+    expect((await idea({ type: "web-game", locale: "en" })).json()).toEqual({ idea: "Make a lantern ferry game" });
+    expect(run.mock.calls[0]![0]).toMatchObject({ runtime: "claude-code-cli", model: "sonnet", instructions: expect.stringContaining("browser game") } satisfies Partial<AgentRunRequest>);
+    vi.restoreAllMocks();
   });
 
   it("lists Pi models and stores a conversation model without starting a session", async () => {

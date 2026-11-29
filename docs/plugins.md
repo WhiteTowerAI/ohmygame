@@ -2318,9 +2318,13 @@ const answer = await host.models.complete({
 // { text, json, model: { provider, id }, usage: { input, output }, stopReason }
 ```
 
-`model` picks one of `list()`; without it the project's default model
-answers, or the app's outside a project, or the first model when neither is
-one of them. A request has at most 40 messages,
+The list has the person's visible language models and the models of their
+coding agents that can answer [sealed](coding-agents.md#sealed-turns), such
+as Claude Code's or Codex's. `model` picks one of `list()`; without it the
+[default language model](custom-models.md#global-and-project-defaults)
+answers, the project's in a project. A coding agent's model answers in one
+sealed turn: it sets its own output limit instead of `maxTokens`, and its
+`usage` is 0 when the agent doesn't report it. A request has at most 40 messages,
 the last of them the user's, 200,000 characters of text in all and 8 images
 (PNG, JPEG, WebP or GIF of at most 5 MB, sent as Blobs from a page), only to a model whose
 `images` is true. `maxTokens` is 1 to 8,192, 2,048 when left out, and `json`

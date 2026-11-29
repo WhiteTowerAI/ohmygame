@@ -76,7 +76,8 @@ import { ConversationImageStore } from "./conversation-images.js";
 import { OwnedPlaytestDriver } from "./owned-playtest.js";
 import { createGameUseTool } from "./playtest-tools.js";
 import { ExternalMcpService } from "./external-mcp.js";
-import { textGenerationModel, generateCreativeText, generateDesignDocumentMarkdown, generateDesignTable, generateGameIdea, generateProjectName } from "./text-generation.js";
+import { generateCreativeText, generateDesignDocumentMarkdown, generateDesignTable, generateGameIdea, generateProjectName } from "./text-generation.js";
+import { TextModels } from "./text-models.js";
 import { ProjectNaming, type ProjectNameGenerator } from "./project-naming.js";
 import { resolveCanvasTextReferences } from "./canvas-text-references.js";
 import type { CanvasDocumentGenerationRequest, CanvasDocumentDetail } from "../shared/canvas-document.js";
@@ -759,10 +760,25 @@ export function createApp(options: AppOptions = {}) {
     const runtime = await getModelRuntime();
     return resolveModel(runtime, (await runtime.getAvailable(provider)).find((model) => model.id === id));
   };
-  const availableTextModel = (model?: AgentModelRef) => {
-    const requested = textGenerationModel(model, () => configuredDefaultModel(dataDirectory, piAgentDirectory));
-    return requested ? availableModel(requested.provider, requested.id) : undefined;
-  };
+  // What canvas text, project names, game ideas and plugins answer with: Pi's
+  // models and the coding agents' that can run sealed.
+  const textModels = new TextModels({
+    runtime: getModelRuntime,
+    piModels: async (runtime) => resolveModels(runtime, (await runtime.getAvailable()).filter((model) => providerEnabled(model.provider)))
+      .filter((model) => providerModelSettings.isVisible(model)),
+    piDefault: () => configuredDefaultModel(dataDirectory, piAgentDirectory),
+    // Either field set by the project makes the default its own; the other may come from the app's.
+    projectDefault: (workspacePath) => {
+      const own = SettingsManager.create(workspacePath, piAgentDirectory).getProjectSettings();
+      return own.defaultProvider || own.defaultModel ? configuredDefaultModel(workspacePath, piAgentDirectory) : undefined;
+    },
+    agents: {
+      models: () => agentRuntimes.models(),
+      model: (ref) => agentRuntimes.model(ref.provider as AgentRuntimeId, ref.id),
+      run: (request) => agentRuntimes.run(request),
+      defaultModel: () => agentRuntimes.settings.defaultModel(),
+    },
+  });
   const publishConversationRenamed = (conversation: StoredConversation["summary"]) => {
     events.publish(
       conversation.projectId,
@@ -775,10 +791,10 @@ export function createApp(options: AppOptions = {}) {
     events.publish(project.id, "project.renamed", { project: { ...project } });
   };
   const projectNaming = new ProjectNaming(projects, options.generateProjectName ?? (async (prompt, model, signal) => {
-    const selected = await availableTextModel(model);
+    // The conversation's model when it can answer outside it, else the default.
+    const selected = (model && await textModels.choose(model)) || await textModels.choose(undefined);
     if (!selected || signal.aborted) return undefined;
-    const runtime = await getModelRuntime();
-    return generateProjectName(runtime, selected, prompt, signal);
+    return generateProjectName(textModels, selected, prompt, signal);
   }), publishProjectRenamed);
   const openAIImages = new OpenAIImageSettingsStore(dataDirectory);
   const imageConnection = openAIImageConnection(openAIImages, getModelRuntime);
@@ -2948,10 +2964,7 @@ export function createApp(options: AppOptions = {}) {
 
   // Plugins asking the person's language models (`capabilities.models`), from a page or native code.
   const pluginModels = new PluginModels({
-    runtime: getModelRuntime,
-    models: async (runtime) => resolveModels(runtime, (await runtime.getAvailable()).filter((model) => providerEnabled(model.provider)))
-      .filter((model) => providerModelSettings.isVisible(model)),
-    defaultModel: (workspacePath) => configuredDefaultModel(workspacePath ?? dataDirectory, piAgentDirectory),
+    models: textModels,
     log: (plugin, text) => pluginServices.logs.add(plugin, { level: "info", source: "host", text }),
   });
   pluginServices.native.serveModels(async (plugin, folder, request, signal) => {
@@ -3766,6 +3779,7 @@ export function createApp(options: AppOptions = {}) {
             },
           },
           reasoningLevel: { type: "string", enum: AGENT_REASONING_LEVELS },
+          nativeReasoningLevel: { type: "string", minLength: 1, maxLength: 100 },
           model: {
             type: "object",
             additionalProperties: false,
@@ -3794,30 +3808,35 @@ export function createApp(options: AppOptions = {}) {
       catch (cause) { return reply.code(cause instanceof CanvasError ? cause.statusCode : 500).send({ error: cause instanceof Error ? cause.message : String(cause) }); }
       if (table.revision !== request.body.revision) return reply.code(409).send({ error: "The table changed. Retry with the latest version." });
     }
-    const runtime = await getModelRuntime();
-    const settings = SettingsManager.create(project.workspacePath, piAgentDirectory);
-    const provider = settings.getDefaultProvider();
-    const id = settings.getDefaultModel();
-    const selected = request.body.model ?? (provider && id ? { provider, id } : undefined);
-    if (!selected) return reply.code(409).send({ error: "No language model is configured" });
-    if (!providerEnabled(selected.provider)) return reply.code(409).send({ error: "The selected provider is disabled. Enable it in Settings to continue." });
-    const model = resolveModel(runtime, runtime.getModel(selected.provider, selected.id));
-    if (!model || !runtime.hasConfiguredAuth(selected.provider)) return reply.code(409).send({ error: "The selected language model is not available" });
-    if (request.body.reasoningLevel && !supportedReasoningLevels(model).includes(request.body.reasoningLevel)) {
-      return reply.code(400).send({ error: "The selected language model does not support this reasoning level" });
+    if (request.body.model && !isAgentRuntimeId(request.body.model.provider) && !providerEnabled(request.body.model.provider))
+      return reply.code(409).send({ error: "The selected provider is disabled. Enable it in Settings to continue." });
+    const model = await textModels.choose(request.body.model, project.workspacePath);
+    if (!model) return reply.code(409).send({ error: request.body.model ? "The selected language model is not available" : "No language model is configured" });
+    const selected = model.ref;
+    let effort: { reasoningLevel?: AgentReasoningLevel; nativeReasoningLevel?: string };
+    if (model.kind === "pi") {
+      if (request.body.nativeReasoningLevel !== undefined) return reply.code(400).send({ error: "Native reasoning is only available for coding agents" });
+      if (request.body.reasoningLevel && !supportedReasoningLevels(model.model).includes(request.body.reasoningLevel)) {
+        return reply.code(400).send({ error: "The selected language model does not support this reasoning level" });
+      }
+      effort = { reasoningLevel: effectiveReasoningLevel(model.model, request.body.reasoningLevel, defaultReasoningLevel(project.workspacePath, piAgentDirectory)) };
+    } else {
+      if (request.body.reasoningLevel !== undefined) return reply.code(400).send({ error: "Use nativeReasoningLevel for a coding agent's model" });
+      const level = request.body.nativeReasoningLevel;
+      if (level && !model.model.nativeReasoningLevels?.includes(level)) return reply.code(400).send({ error: "The selected language model does not support this reasoning level" });
+      effort = level ? { nativeReasoningLevel: level } : {};
     }
-    const reasoningLevel = effectiveReasoningLevel(model, request.body.reasoningLevel, defaultReasoningLevel(project.workspacePath, piAgentDirectory));
     try {
       const references = request.body.referenceSource ? await resolveCanvasTextReferences(project.workspacePath, request.body.referenceSource, request.params.documentId) : [];
       if (document) {
-        const result = await generateDesignDocumentMarkdown(runtime, model, document.document, request.body.instruction, reasoningLevel, references);
+        const result = await generateDesignDocumentMarkdown(textModels, model, document.document, request.body.instruction, effort, references);
         return { ...result, model: selected, revision: document.revision };
       }
       if (table) {
-        const result = await generateDesignTable(runtime, model, table.table, request.body.instruction, reasoningLevel);
+        const result = await generateDesignTable(textModels, model, table.table, request.body.instruction, effort);
         return { ...result, model: selected, revision: table.revision };
       }
-      const text = await generateCreativeText(runtime, model, request.body.instruction, reasoningLevel, references);
+      const text = await generateCreativeText(textModels, model, request.body.instruction, effort, references);
       if (!text) return reply.code(502).send({ error: "The language model returned no text" });
       return { text, model: selected };
     } catch (cause) {
@@ -4311,7 +4330,7 @@ export function createApp(options: AppOptions = {}) {
       name: model.name,
       reasoningLevels: supportedReasoningLevels(model),
     });
-    // Conversations also list coding agents' models; canvas text and other one-off generation use Pi's only.
+    // Coding agents' models marked standalone also answer outside conversations.
     const agents = request.query.runtimes === "1"
       ? await agentRuntimes.models(profiles, { background: request.query.background === "1" })
       : { models: [], loading: [] };
@@ -4355,12 +4374,13 @@ export function createApp(options: AppOptions = {}) {
     return reply.code(204).send();
   });
 
-  // The new game dialog's random idea: from the model the person chose, or Pi's
-  // default when that is a coding agent's; without either, the dialog uses its own.
+  // The new game dialog's random idea: from the model the person chose when it
+  // can answer outside a conversation, else the default; without any, the
+  // dialog uses its own.
   app.post<{ Body: { type: BuiltinProjectType; locale: string; model?: AgentModelRef; avoid?: string } }>("/ideas/game", { schema: gameIdeaSchema }, async (request, reply) => {
-    const model = await availableTextModel(request.body.model);
+    const model = (request.body.model && await textModels.choose(request.body.model)) || await textModels.choose(undefined);
     if (!model) return reply.code(409).send({ error: "No language model is available" });
-    const idea = await generateGameIdea(await getModelRuntime(), model, request.body, AbortSignal.timeout(30_000)).catch(() => undefined);
+    const idea = await generateGameIdea(textModels, model, request.body, AbortSignal.timeout(model.kind === "agent" ? 60_000 : 30_000)).catch(() => undefined);
     if (!idea) return reply.code(502).send({ error: "The language model returned no idea" });
     return { idea };
   });

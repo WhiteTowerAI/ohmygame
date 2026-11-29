@@ -107,6 +107,8 @@ async function start(source = FAKE_CLAUDE) {
     dataDirectory,
     piAgentDirectory: path.join(dataDirectory, "pi-agent"),
     accessToken: "app-token",
+    // Naming a project would run more of the fake CLIs' turns than these tests count.
+    generateProjectName: async () => undefined,
   });
   cleanup.push(() => app.close());
   await app.ready();
