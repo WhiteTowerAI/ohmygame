@@ -2,8 +2,9 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { RuntimeModel } from "./agent.js";
 import { clampReasoningLevel, supportedReasoningLevels } from "../shared/reasoning.js";
 import { PLUGIN_MODEL_LIMITS, type PluginModelInfo, type PluginModelRequest, type PluginModelResult } from "../shared/plugin-models.js";
-import { isAgentRuntimeId } from "../shared/agent-runtimes.js";
 import { modelOptions, piMessage, type TextModel, type TextModels } from "./text-models.js";
+import type { AgentRunRequest, AgentRunResult } from "./agent-runtimes/service.js";
+import type { AgentModel } from "../shared/contracts.js";
 import { PluginLimits } from "./plugin-limits.js";
 
 // Plugins asking the person's models (`capabilities.models`), from a page or
@@ -80,23 +81,20 @@ export class PluginModels {
     return model;
   }
 
+  /** Pi's model runtime, for the panel assistant's own loop. */
+  runtime(): Promise<ModelRuntime> {
+    return this.options.models.runtime();
+  }
+
   /**
-   * A Pi model for the panel assistant, whose loop calls Pi itself: the one
-   * named, or the default among Pi's, also for a coding agent's model, which
-   * an assistant may pick as `models.list`'s default.
-   * TODO(#1204 PR 4): remove when the assistant also runs on coding agents.
+   * One sealed turn of a coding agent's model for a plugin, with its tools:
+   * it counts toward the plugin's limits as one request and is written in its
+   * log. One that timed out or was stopped fails; one its tools stopped
+   * (`stop`) comes back aborted.
    */
-  async choosePi(workspacePath: string | undefined, wanted?: { provider: string; id: string }): Promise<{ runtime: ModelRuntime; model: RuntimeModel }> {
-    const models = await this.options.models.list();
-    const pi = models.filter((model): model is Extract<TextModel, { kind: "pi" }> => model.kind === "pi");
-    const named = wanted && models.find((model) => model.ref.provider === wanted.provider && model.ref.id === wanted.id);
-    // An agent's model may also be missing from the list while its catalog loads.
-    const agent = named ? named.kind === "agent" : wanted !== undefined && isAgentRuntimeId(wanted.provider);
-    const model = named?.kind === "pi" ? named : agent || !wanted ? this.options.models.default(pi, workspacePath) : undefined;
-    if (!model || model.kind !== "pi") throw new PluginModelError(agent
-      ? "The assistant can't use coding agents yet. Ask the person to connect a language model in Settings."
-      : wanted ? "That model isn't one the person set up. Pick one from models.list." : "No language model is set up. Ask the person to choose one in Settings.", 409);
-    return { runtime: await this.options.models.runtime(), model: model.model };
+  act(plugin: string, model: AgentModel, request: Omit<AgentRunRequest, "runtime" | "model" | "reasoningLevel" | "signal">, timeoutMs: number, signal?: AbortSignal, stop?: AbortSignal): Promise<AgentRunResult> {
+    return this.#counted(plugin, model, signal, (stopped) => this.options.models.act(model, { ...request, signal: stop ? AbortSignal.any([stopped, stop]) : stopped }),
+      (result) => ({ stopReason: result.stopReason === "aborted" ? "aborted" : "stop", usage: { input: result.usage?.input ?? 0, output: result.usage?.output ?? 0 } }), timeoutMs);
   }
 
   /**
@@ -124,11 +122,11 @@ export class PluginModels {
    * Runs one request for a plugin: it counts toward the plugin's limits and is
    * written in its log. One that timed out or was stopped fails.
    */
-  async #counted<T>(plugin: string, model: { provider: string; id: string }, signal: AbortSignal | undefined, work: (stop: AbortSignal) => Promise<T>, summary: (result: T) => { stopReason: string; usage: { input: number; output: number } }): Promise<T> {
+  async #counted<T>(plugin: string, model: { provider: string; id: string }, signal: AbortSignal | undefined, work: (stop: AbortSignal) => Promise<T>, summary: (result: T) => { stopReason: string; usage: { input: number; output: number } }, timeoutMs: number = PLUGIN_MODEL_LIMITS.timeoutMs): Promise<T> {
     // Only a request that reaches a provider counts toward the limits.
     const release = this.#take(plugin);
     try {
-      const timeout = AbortSignal.timeout(PLUGIN_MODEL_LIMITS.timeoutMs);
+      const timeout = AbortSignal.timeout(timeoutMs);
       const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
       let result: T;
       try {
@@ -136,13 +134,13 @@ export class PluginModels {
       } catch (cause) {
         // A provider that throws rather than answering with a stop reason, such as on abort.
         this.options.log(plugin, `Asked ${model.provider}/${model.id}: failed`);
-        if (timeout.aborted) throw new PluginModelError(`The model didn't answer in ${PLUGIN_MODEL_LIMITS.timeoutMs / 1000} seconds`, 504);
+        if (timeout.aborted) throw new PluginModelError(`The model didn't answer in ${timeoutMs / 1000} seconds`, 504);
         if (signal?.aborted) throw new PluginModelError("Cancelled", 409);
         throw new PluginModelError(cause instanceof Error && cause.message ? cause.message : "The model couldn't answer. Try again or pick another model.", 502);
       }
       const { stopReason, usage } = summary(result);
       this.options.log(plugin, `Asked ${model.provider}/${model.id}: ${usage.input} tokens in, ${usage.output} out${stopReason === "stop" || stopReason === "length" ? "" : ` (${stopReason})`}`);
-      if (timeout.aborted) throw new PluginModelError(`The model didn't answer in ${PLUGIN_MODEL_LIMITS.timeoutMs / 1000} seconds`, 504);
+      if (timeout.aborted) throw new PluginModelError(`The model didn't answer in ${timeoutMs / 1000} seconds`, 504);
       if (signal?.aborted) throw new PluginModelError("Cancelled", 409);
       return result;
     } finally {
