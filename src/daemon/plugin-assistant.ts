@@ -39,8 +39,8 @@ interface AgentSession {
   runtime: string;
   model: string;
   id: string;
-  /** A hash of the instructions it began with, which a continued session keeps. */
-  system: string;
+  /** A hash of the instructions and tools it began with, which a continued session keeps. */
+  setup: string;
   /** How many entries the conversation had when it was kept, so one changed since starts again. */
   entries: number;
 }
@@ -204,9 +204,10 @@ export class PluginAssistant {
     const { request, signal } = run;
     const kept = thread.entries;
     const system = request.system ?? "";
-    const systemHash = createHash("sha256").update(system).digest("hex");
+    // An agent keeps a session's tools as they were, so a plugin whose tools changed starts a new one.
+    const setup = createHash("sha256").update(JSON.stringify([system, run.tools.map((tool) => [tool.name, tool.description, tool.parameters])])).digest("hex");
     const previous = thread.session;
-    const resumable = previous && previous.runtime === model.provider && previous.model === model.id && previous.system === systemHash && previous.entries === kept.length ? previous.id : undefined;
+    const resumable = previous && previous.runtime === model.provider && previous.model === model.id && previous.setup === setup && previous.entries === kept.length ? previous.id : undefined;
     const at = () => new Date().toISOString();
     const added: PluginAssistantEntry[] = [{ role: "user", text: request.text, ...(request.images?.length ? { images: request.images.length } : {}), at: at() }];
     type Step = Extract<PluginAssistantEntry, { role: "assistant" }> & { tools: PluginAssistantToolUse[] };
@@ -214,6 +215,8 @@ export class PluginAssistant {
     let step: Step = { role: "assistant", text: "", tools: [], at: at() };
     const limit = new AbortController();
     let calls = 0;
+    /** Tools still running, which the turn can end before; their calls are kept once they settle. */
+    const running = new Set<Promise<unknown>>();
     /** The agent's latest text block, and the last one the page heard. */
     let text = "";
     let told = "";
@@ -235,21 +238,23 @@ export class PluginAssistant {
       description: tool.description,
       parameters: tool.parameters as never,
       execute: async (id: string, input: unknown, stop: AbortSignal) => {
-        if (++calls > PLUGIN_ASSISTANT_LIMITS.steps) {
-          limit.abort();
-          throw new Error("The assistant reached the most steps a run takes.");
-        }
+        if (limit.signal.aborted) throw new Error(PAST_STEPS);
         tell();
         run.onEvent({ type: "tool", id, name: tool.name, input });
         const used: PluginAssistantToolUse = { id, name: tool.name, input, result: "" };
-        try {
-          used.result = cut(await tool.run(input, stop));
-        } catch (cause) {
-          used.result = cut(stop.aborted ? STOPPED_TOOL : cause instanceof Error ? cause.message : String(cause));
-          used.error = true;
-        }
-        step.tools.push(used);
-        run.onEvent({ type: "tool.result", id, name: tool.name, result: used.result, ...(used.error ? { error: true as const } : {}) });
+        const using = (async () => {
+          try {
+            used.result = cut(await tool.run(input, stop));
+          } catch (cause) {
+            used.result = cut(stop.aborted ? STOPPED_TOOL : cause instanceof Error ? cause.message : String(cause));
+            used.error = true;
+          }
+          step.tools.push(used);
+          run.onEvent({ type: "tool.result", id, name: tool.name, result: used.result, ...(used.error ? { error: true as const } : {}) });
+        })();
+        running.add(using);
+        await using;
+        running.delete(using);
         if (used.error) throw new Error(used.result);
         return { content: [{ type: "text" as const, text: used.result }], details: {} };
       },
@@ -261,6 +266,10 @@ export class PluginAssistant {
       ...(tools.length ? { tools } : {}),
       ...(resume ? { resume } : {}),
       keepSession: true,
+      // Each call is a step, one refused for its arguments too; the call past the last stops the turn.
+      onToolCall: () => {
+        if (++calls > PLUGIN_ASSISTANT_LIMITS.steps) limit.abort();
+      },
       onText: (said) => {
         text = said;
       },
@@ -274,10 +283,12 @@ export class PluginAssistant {
         if (!resumable || signal.aborted || limit.signal.aborted || calls || text) throw cause;
         result = await turn(undefined);
       }
-      if (result.nativeSession) session = { runtime: model.provider, model: model.id, id: result.nativeSession, system: systemHash, entries: 0 };
+      if (result.nativeSession) session = { runtime: model.provider, model: model.id, id: result.nativeSession, setup, entries: 0 };
     } catch (cause) {
       if (!limit.signal.aborted || signal.aborted) throw cause;
     } finally {
+      // A stopped turn can end before its tool does; the tool's call is kept once it settles.
+      await Promise.all(running);
       if (result?.text) text = result.text;
       tell();
       if (step.text || step.tools.length) steps.push(step);
@@ -372,8 +383,10 @@ export class PluginAssistant {
 function isSession(value: unknown): value is AgentSession {
   if (!value || typeof value !== "object") return false;
   const session = value as Record<string, unknown>;
-  return ["runtime", "model", "id", "system"].every((key) => typeof session[key] === "string") && typeof session.entries === "number";
+  return ["runtime", "model", "id", "setup"].every((key) => typeof session[key] === "string") && typeof session.entries === "number";
 }
+
+const PAST_STEPS = "The assistant reached the most steps a run takes.";
 
 /** How many of the latest entries a new agent session is told, and how much of each. */
 const TOLD_ENTRIES = 20;

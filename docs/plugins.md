@@ -2380,8 +2380,8 @@ plugin's tools and none of its own. The turn is one request under the
 plugin's model limits and has 5 minutes; each tool call is a step, and the
 call past the 8th stops the turn with `stopped: "steps"`. The app keeps the
 agent's session with the conversation, so the next run continues it; when
-the model or `system` changes, or the session can't continue, a new one
-starts and is told the latest of the conversation.
+the model, `system` or the plugin's tools change, or the session can't
+continue, a new one starts and is told the latest of the conversation.
 
 A page doesn't have to put the conversation together itself.
 `host.assistant.session()` (API 2.38.0) keeps it as turns to draw, with the

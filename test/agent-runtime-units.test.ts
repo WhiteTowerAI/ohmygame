@@ -446,6 +446,15 @@ describe("OhMyGame tool bridge", () => {
     ]);
   });
 
+  it("offers a sealed turn every tool its caller gave, whatever its name, and tells each call, refused ones too", async () => {
+    const calls: string[] = [];
+    const sealed = new ToolBridge([echo, bash] as never, undefined, "agent", { onCall: (name) => calls.push(name) });
+    expect(sealed.list().map((tool) => tool.name)).toEqual(["echo_tool", "bash"]);
+    await expect(sealed.call("echo_tool", {}, "call-1")).resolves.toMatchObject({ isError: true });
+    await expect(sealed.call("echo_tool", { value: "hi" }, "call-2")).resolves.toMatchObject({ isError: false });
+    expect(calls).toEqual(["echo_tool", "echo_tool"]);
+  });
+
   it("answers MCP, validates arguments and keeps the tool's own result for the record", async () => {
     const bridge = new ToolBridge([echo, failing] as never);
     expect(

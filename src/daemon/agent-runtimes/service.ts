@@ -159,8 +159,10 @@ export interface AgentRunRequest {
   instructions: string;
   prompt: string;
   images?: PromptImage[];
-  /** The only tools the agent may call; none for a plain answer. */
+  /** The only tools the agent may call, under their own names; none for a plain answer. */
   tools?: ToolDefinition[];
+  /** Hears each call the agent makes to `tools`, including one refused for its arguments. */
+  onToolCall?(name: string): void;
   /** A native session an earlier run kept, to continue it, with the same `instructions`. */
   resume?: string;
   /** Keeps the native session, returned as `nativeSession`, for a later run to continue. */
@@ -788,7 +790,7 @@ export class AgentRuntimeService {
     request.signal?.addEventListener("abort", abort, { once: true });
     try {
       request.signal?.throwIfAborted();
-      const bridge = new ToolBridge(request.tools ?? []);
+      const bridge = new ToolBridge(request.tools ?? [], undefined, "agent", { ...(request.onToolCall ? { onCall: request.onToolCall } : {}) });
       const env = await this.#environment(runtime, binary.path, profileId);
       if (runtime === "claude-code-cli" && settings.identifyAsOhMyGame)
         Object.assign(env, CLAUDE_CLIENT_ENV);

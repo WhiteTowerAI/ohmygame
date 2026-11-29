@@ -367,8 +367,12 @@ describe("plugin assistant", () => {
   describe("on a coding agent's model", () => {
     const sonnet = { provider: "claude-code-cli", id: "sonnet", name: "Sonnet", providerName: "Claude Code", reasoningLevels: [], standalone: true };
     type Tool = NonNullable<AgentRunRequest["tools"]>[number];
-    const use = (request: AgentRunRequest, id: string, input: unknown) =>
-      (request.tools!.find((tool) => tool.name === "show_effect") as Tool).execute(id, input as never, request.signal!, undefined, undefined as never);
+    // As the bridge does: each call is heard, then refused once the turn has stopped.
+    const use = async (request: AgentRunRequest, id: string, input: unknown) => {
+      request.onToolCall?.("show_effect");
+      if (request.signal!.aborted) throw new Error("The turn was cancelled");
+      return (request.tools!.find((tool) => tool.name === "show_effect") as Tool).execute(id, input as never, request.signal!, undefined, undefined as never);
+    };
     const agentRunner = (turn: (request: AgentRunRequest, index: number) => Promise<Awaited<ReturnType<TextModelsOptions["agents"]["run"]>>>, more: PluginAssistantTool[] = []) => {
       const runs: AgentRunRequest[] = [];
       return assistant(async () => answer("unused"), more, {
@@ -428,6 +432,11 @@ describe("plugin assistant", () => {
       if (!read.ok) throw new Error(read.error);
       await runner.run({ projectId: "p", workspacePath: "/w", plugin: "acme/fx", panel: "main", request: read.request, tools: [], onEvent: () => {}, signal: new AbortController().signal });
       expect(runs[3]!.resume).toBeUndefined();
+      // So do other tools, which an agent keeps as its session began with them.
+      await runner.run({ projectId: "p", workspacePath: "/w", plugin: "acme/fx", panel: "main", request: read.request, tools: [], onEvent: () => {}, signal: new AbortController().signal });
+      expect(runs[4]).toMatchObject({ resume: "session-4" });
+      await run("With the tools again").result;
+      expect(runs[5]!.resume).toBeUndefined();
     });
 
     it("stops the turn at the call past the most steps a run takes, and keeps what it did", async () => {
@@ -439,6 +448,29 @@ describe("plugin assistant", () => {
       expect(shown).toHaveLength(PLUGIN_ASSISTANT_LIMITS.steps);
       const history = await runner.history("p", "acme/fx", "main");
       expect(history.at(-1)).toMatchObject({ role: "assistant", tools: expect.arrayContaining([expect.objectContaining({ id: "call-8" })]) });
+    });
+
+    it("counts a call refused for its arguments as a step", async () => {
+      const { run, shown } = await agentRunner(async (request) => {
+        while (!request.signal!.aborted) request.onToolCall?.("show_effect");
+        return { text: "", stopReason: "aborted" };
+      });
+      await expect(run("Loop").result).resolves.toMatchObject({ steps: PLUGIN_ASSISTANT_LIMITS.steps, stopped: "steps" });
+      expect(shown).toEqual([]);
+    });
+
+    it("keeps a tool the turn ended before, once it settles", async () => {
+      const controller = new AbortController();
+      let finish!: () => void;
+      const slow: PluginAssistantTool = { name: "bake_effect", description: "Bakes an effect.", parameters: { type: "object", properties: {} }, run: () => new Promise((resolve) => (finish = () => resolve("baked"))) };
+      const { run, runner } = await agentRunner(async (request) => {
+        void (request.tools!.find((tool) => tool.name === "bake_effect") as Tool).execute("call-1", {} as never, request.signal!, undefined, undefined as never).catch(() => {});
+        controller.abort();
+        setTimeout(() => finish(), 20);
+        return { text: "", stopReason: "aborted" };
+      }, [slow]);
+      await expect(run("Bake it", controller.signal).result).rejects.toThrow("Cancelled");
+      expect((await runner.history("p", "acme/fx", "main")).at(-1)).toMatchObject({ tools: [{ id: "call-1", name: "bake_effect", result: "baked" }] });
     });
 
     it("fails a stopped run as a Pi model's does, keeping the tools it used", async () => {
