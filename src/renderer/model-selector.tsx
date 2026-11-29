@@ -166,7 +166,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
       event.preventDefault();
       event.stopPropagation();
       // On the card, Enter with nothing highlighted opens the list.
-      if (active >= 0 || !listing) chooseRow(Math.max(active, listing ? 0 : recentRows.length));
+      if (active >= 0 || !listing) chooseRow(active >= 0 ? active : recentRows.length);
     } else if (event.key === "Backspace" && browsing && query === "") {
       event.preventDefault();
       backToCard();
@@ -218,7 +218,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
     : status === "error" ? t("modelSelector.error")
     : t("modelSelector.none");
 
-  const row = (index: number, content: ReactNode, onClick: () => void, extra: { className?: string; title?: string; selected?: boolean } = {}) => (
+  const row = (index: number, content: ReactNode, extra: { className?: string; title?: string; selected?: boolean } = {}) => (
     <button
       key={index}
       id={rowId(index)}
@@ -230,7 +230,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
       aria-checked={extra.selected}
       title={extra.title}
       onPointerMove={() => { if (index !== active) setActive(index); }}
-      onClick={onClick}
+      onClick={() => chooseRow(index)}
     >{content}</button>
   );
 
@@ -315,7 +315,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
                         <span className="model-picker-item-name">{name}</span>
                         {source ? <span className="model-picker-item-source">{source}</span> : null}
                         {selected ? <Check className="model-picker-check" aria-hidden="true" size="sm" /> : null}
-                      </>, () => select(model), { title: `${model.provider}/${model.id}`, selected });
+                      </>, { title: `${model.provider}/${model.id}`, selected });
                     })}
                   </div>
                 ));
@@ -337,11 +337,11 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
                   <ProviderMark provider={recent.model.provider} name={recent.model.providerName} />
                   <span className="model-picker-item-name">{modelRowLabel(recent.model).name}</span>
                   {recent.level ? <span className="model-picker-item-level">{label(recent.level)}</span> : null}
-                </>, () => select(recent.model, recent.level), { title: `${recent.model.provider}/${recent.model.id}` }))}
+                </>, { title: `${recent.model.provider}/${recent.model.id}` }))}
                 {row(recentRows.length, <>
                   <span className="model-picker-item-name">{t("modelSelector.allModels")}</span>
                   <ChevronRight aria-hidden="true" size="xs" />
-                </>, () => browse(), { className: "model-picker-more" })}
+                </>, { className: "model-picker-more" })}
               </div>
             ) : <p className="model-picker-empty" role="status">{unavailableLabel}</p>}
           </>)}

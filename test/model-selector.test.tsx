@@ -373,7 +373,9 @@ describe("ModelSelector interaction", () => {
     expect(onChange).toHaveBeenLastCalledWith("gpt-test", "max", "max");
     await act(async () => trigger.click());
     expect([...document.querySelectorAll('.model-picker-list [role="option"]')].map((row) => row.textContent)).toEqual(["AgentHigh", "OtherLow", "All models"]);
-    await act(async () => document.querySelector<HTMLButtonElement>('[title="codex-cli/agent"]')!.click());
+    // Enter picks the highlighted recent model.
+    await key(search(), "ArrowDown");
+    await key(search(), "Enter");
     expect(onChange).toHaveBeenLastCalledWith("agent", "off", "high");
     expect(loadRecentModels()[0]).toEqual({ provider: "codex-cli", id: "agent", level: "high" });
   });

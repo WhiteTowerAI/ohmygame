@@ -26,11 +26,10 @@ export function loadRecentModels(storage: Pick<Storage, "getItem"> | undefined =
 export function rememberModels(
   entries: RecentModel[],
   storage: Pick<Storage, "getItem" | "setItem"> | undefined = globalThis.localStorage,
-): RecentModel[] {
+): void {
   let recents = loadRecentModels(storage);
   for (const entry of entries) {
     recents = [entry, ...recents.filter((item) => item.provider !== entry.provider || item.id !== entry.id)].slice(0, RECENT_MODELS_LIMIT);
   }
   try { storage?.setItem(RECENT_MODELS_KEY, JSON.stringify(recents)); } catch { /* Storage full or blocked: recents are a convenience. */ }
-  return recents;
 }
