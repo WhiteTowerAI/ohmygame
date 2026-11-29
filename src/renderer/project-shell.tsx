@@ -2057,10 +2057,6 @@ export function ProjectShell({
         onContextChange={setDesignContext}
         headerActionsTarget={nodes.canvas.toolbar}
       /></Suspense></ErrorBoundary>, nodes.canvas.body) : null}
-      {project ? [...pluginNodes].flatMap(([id, target]) => {
-        const panel = pluginPanels.get(id);
-        return panel ? [createPortal(pluginPanelContent(panel, visible.includes(id)), target.body, id), createPortal(<PanelTools from={target.toolbar}>{pluginPanelToolbar(panel)}</PanelTools>, target.toolbar, `${id}:toolbar`)] : [];
-      }) : null}
       {project && browserOpenedIn === project.id && window.ohMyGameDesktop?.browser ? createPortal(<ErrorBoundary label={panelTitle("browser")} resetKey={project.id}>
         <BrowserPanel key={project.id} bridge={window.ohMyGameDesktop.browser} projectId={project.id} visible={visible.includes("browser")} pluginsRevision={capabilitiesRevision} openRequests={browserOpenRequests.filter((request) => request.projectId === project.id)} onOpened={(opened) => setBrowserOpenRequests((requests) => requests.filter((request) => request !== opened))} />
       </ErrorBoundary>, nodes.browser.body) : null}
@@ -2073,6 +2069,11 @@ export function ProjectShell({
         </ErrorBoundary>
       </main>, nodes.code.body) : null}
       </ErrorBoundary>
+      {/* Outside the workspace's boundary, which a restore remounts: a page follows the files itself, and reloading would stop its assistant's run. */}
+      {project ? [...pluginNodes].flatMap(([id, target]) => {
+        const panel = pluginPanels.get(id);
+        return panel ? [createPortal(<ErrorBoundary label={panel.title} resetKey={project.id}>{pluginPanelContent(panel, visible.includes(id))}</ErrorBoundary>, target.body, id), createPortal(<PanelTools from={target.toolbar}>{pluginPanelToolbar(panel)}</PanelTools>, target.toolbar, `${id}:toolbar`)] : [];
+      }) : null}
     </ProjectFrame>
     </PluginSlotsContext.Provider>
   );
