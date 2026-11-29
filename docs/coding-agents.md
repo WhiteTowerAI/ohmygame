@@ -593,7 +593,7 @@ discovery chooses the newest SemVer, including prerelease ordering, and retries
 failed version probes. Recheck also invalidates successful probes. Catalog
 refreshes honor their TTL and discard results from a superseded configuration.
 
-All three runtimes load the person's existing CLI configuration, including
+In conversations, all three runtimes load the person's existing CLI configuration, including
 settings, hooks, MCP servers, Skills and instructions supported by that CLI.
 There is no configuration-isolation switch. Stored `isolateUserConfig` values
 from earlier versions are ignored and dropped when settings are next saved.
@@ -615,6 +615,42 @@ retained, alongside XDG roots.
 
 Discovery probes may suppress external MCP servers and hooks while inspecting
 protocol compatibility and model catalogs; they do not send inference prompts.
+
+### Sealed turns
+
+Outside a conversation, such as a canvas answer or a plugin's models, an agent
+runs a **sealed** turn (`AgentRuntimeService.run`). It sees only OhMyGame's
+instructions, the prompt and the tools it is given, works in an empty folder of
+its own (`agent-runtimes/sealed/<agent>`), and every permission it asks for is
+refused without asking:
+
+| Agent       | How it is sealed                                                                                                                                                                                                          |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code | `--tools ""`, `--strict-mcp-config`, `--setting-sources ""`, `--disable-slash-commands`, `--system-prompt`; default mode, and every tool but OhMyGame's refused                                                           |
+| Codex       | A thread with Codex's tool features off (shell, code mode host, plugins, apps, browser and computer use, image viewing, worktrees, hooks; `sealedCodexConfig`), web search, MCP servers and Skill instructions off, no project `AGENTS.md` or configured developer instructions, `baseInstructions`, `:read-only` and `never` |
+| OpenCode    | An agent of OhMyGame's own that denies OpenCode's tools by name, a session rule denying the person's other MCP servers, and no Claude Code or project files (`OPENCODE_DISABLE_CLAUDE_CODE`, `…_PROJECT_CONFIG`)          |
+| Plugin ACP  | Its manifest's `sealed` launch ([plugin coding agents](plugins.md#coding-agents)); a call named like one of OhMyGame's tools is allowed only if it is of no kind the agent's own tools have                                  |
+
+OpenCode 2.1 drops every MCP tool, OhMyGame's included, once a rule denies
+`"*"`, so its own tools are denied by name; one a later version adds is still
+refused if it asks permission. What no setting removes, checked against Codex
+0.162 and OpenCode 2.1:
+
+- Codex reads `$CODEX_HOME/AGENTS.md`, and its models keep a code-mode
+  `exec` and helper-agent tools. `exec` reaches only OhMyGame's tools, and a
+  helper is sealed the same way.
+- OpenCode reads its global `AGENTS.md` and loads the person's plugins, whose
+  tools stay available. Its code mode still lists tools that only manage its
+  own sessions.
+
+A turn keeps no native session unless the caller asks to continue it
+(Claude's `--no-session-persistence`, an ephemeral Codex thread, an OpenCode
+session deleted afterwards); a plugin ACP agent may keep its own history. A
+continued session keeps the instructions it began with. Only agents that can
+be sealed list their models with `standalone: true`; a plugin agent without a
+`sealed` launch is offered only in conversations. Stopping a turn asks the
+agent to stop, then stops its process if the turn hasn't ended within
+a few seconds.
 
 ## Settings and API
 
@@ -659,7 +695,9 @@ image catalog independently probes Codex when checking image providers.
 2. Teach `probeAuth` and `probeModels` how to ask it who it is and what models
    it has.
 3. Write a `NativeDriver` that runs a turn and reports through the
-   `NativeTurnSink`, and create it in `AgentRuntimeService.createSession`.
+   `NativeTurnSink`, honours `DriverContext.sealed` (see
+   [sealed turns](#sealed-turns)), and create it in `driverFor`
+   (`src/daemon/agent-runtimes/service.ts`).
 4. Add an icon to `PROVIDER_ICONS` and test the driver against a fake process
    (`setAgentProcessSpawner`), as `test/agent-runtime-drivers.test.ts` does.
 

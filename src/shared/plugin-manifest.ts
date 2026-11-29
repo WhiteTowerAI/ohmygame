@@ -1007,6 +1007,29 @@ const Agent = Type.Object(
     installUrl: Type.Optional(HttpsUrl),
     /** What to run in a terminal to sign in. */
     loginCommand: Type.Optional(Type.String({ minLength: 1, maxLength: 300 })),
+    /**
+     * How the agent starts with none of its own tools, MCP servers or
+     * configured instructions, so it can answer outside a conversation, such
+     * as for canvas text or a plugin's models (API 2.38.0). An agent without
+     * it is offered only in conversations.
+     */
+    sealed: Type.Optional(
+      Type.Object(
+        {
+          args: Type.Optional(
+            Type.Array(Type.String({ minLength: 1, maxLength: 2000 }), { maxItems: 20 }),
+          ),
+          env: Type.Optional(
+            Type.Record(
+              Type.String({ pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }),
+              Type.String({ maxLength: 4000 }),
+              { additionalProperties: false, maxProperties: 20 },
+            ),
+          ),
+        },
+        { additionalProperties: false },
+      ),
+    ),
   },
   { additionalProperties: false },
 );

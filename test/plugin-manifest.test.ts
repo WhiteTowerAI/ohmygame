@@ -450,6 +450,9 @@ describe("plugin manifest", () => {
     expect(messages({ ...minimal, ...runs, contributes: { agents: [agent] } })).toEqual([]);
     expect(messages({ ...minimal, ...runs, contributes: { agents: [{ ...agent, icon: "./assets/gemini.svg" }] } })).toEqual([]);
     expect(messages({ ...minimal, ...runs, contributes: { agents: [{ ...agent, icon: "./assets/gemini.gif" }] } })).toHaveLength(1);
+    // How it starts with none of its own tools, for answers outside a conversation.
+    expect(messages({ ...minimal, ...runs, contributes: { agents: [{ ...agent, sealed: { args: ["--acp", "--no-tools"], env: { GEMINI_TOOLS: "none" } } }] } })).toEqual([]);
+    expect(messages({ ...minimal, ...runs, contributes: { agents: [{ ...agent, sealed: { env: { "BAD-NAME": "x" } } }] } })).toHaveLength(1);
     expect(messages({ ...minimal, ...runs, contributes: { agents: [agent, agent] } })).toEqual([
       "/contributes/agents/1/id duplicate id gemini",
     ]);

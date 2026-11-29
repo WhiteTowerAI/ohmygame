@@ -25,7 +25,7 @@ import {
 } from "./driver-context.js";
 import { skillInstruction, stageSkills, stagedSkillsRoot } from "./skills.js";
 import { canonicalPath } from "./paths.js";
-import { NativeSessionExpiredError } from "./native-session.js";
+import { bounded, NativeSessionExpiredError } from "./native-session.js";
 import {
   AgentRuntimeCompatibilityError,
   cliProbeError,
@@ -37,6 +37,22 @@ const START_TIMEOUT_MS = 30_000;
 /** The "allow" mode: a session rule after OpenCode's own that allows everything. */
 const ALLOW_ALL = { action: "*", resource: "*", effect: "allow" };
 const SESSION_PREFIX = "opencode-v2:";
+/** The agent a sealed turn runs as: the bridge's tools and nothing of OpenCode's own. */
+const SEALED_AGENT = "ohmygame-sealed";
+/**
+ * OpenCode's own tools and permissions, which a sealed agent denies by name:
+ * OpenCode 2.1 drops every MCP tool, OhMyGame's too, once a rule denies "*".
+ * Tools a later version adds that ask permission are still refused.
+ */
+const OPENCODE_OWN_TOOLS = [
+  "shell", "bash", "read", "write", "edit", "multiedit", "patch", "apply_patch",
+  "glob", "grep", "list", "lsp", "codesearch", "webfetch", "websearch", "task",
+  "subagent", "todowrite", "todoread", "skill", "question", "context", "init",
+  "models", "review", "batch", "session_move", "session_rename",
+  "worktree_create", "worktree_list", "worktree_remove", "list_mcp_resources",
+  "read_mcp_resource", "plan_enter", "plan_exit", "external_directory",
+  "doom_loop",
+];
 const PERMISSION_DENIAL =
   "The person denied this request. Do not retry it through another tool or command. Explain the denial and continue only with permitted work.";
 
@@ -228,6 +244,9 @@ export class OpenCodeDriver implements NativeDriver {
     this.#turn = undefined;
     this.#bridge?.revoke();
     this.#bridge = undefined;
+    // An ephemeral turn leaves no session in OpenCode's history.
+    if (this.context.sealed?.ephemeral && this.#sessionId && this.#server)
+      await bounded(this.#api("DELETE", `/session/${this.#sessionId}`).catch(() => {}), 2_000);
     this.#server?.events.abort();
     await (this.#server?.process ?? this.#launching)?.stop();
     turn?.resolve({ status: "aborted" });
@@ -259,7 +278,7 @@ export class OpenCodeDriver implements NativeDriver {
     });
     signal.throwIfAborted();
     await this.#api("POST", `/session/${sessionId}/agent`, {
-      agent: input.readOnly ? "plan" : "build",
+      agent: this.context.sealed ? SEALED_AGENT : input.readOnly ? "plan" : "build",
     });
     signal.throwIfAborted();
     await this.#api("POST", `/session/${sessionId}/prompt`, {
@@ -314,10 +333,11 @@ export class OpenCodeDriver implements NativeDriver {
    * session adds that this session's staged Skills are readable, and with
    * full access, outside planning, that everything is allowed. Sessions made
    * before carry OhMyGame's former ask-everything rule, which this replaces.
+   * A sealed session denies the tools of the person's other MCP servers.
    */
   async #applySessionRules(sessionId: string, readOnly: boolean): Promise<void> {
     const skills = stagedSkillsRoot("opencode-cli", this.context.privateDirectory);
-    const rules = [
+    const rules = this.context.sealed ? await this.#otherServerRules() : [
       { action: "external_directory", resource: skills, effect: "allow" },
       {
         action: "external_directory",
@@ -332,6 +352,19 @@ export class OpenCodeDriver implements NativeDriver {
     if (this.#sessionRules === key) return;
     await this.#api("PATCH", `/session/${sessionId}`, { permissions: rules });
     this.#sessionRules = key;
+  }
+
+  /** Rules denying every MCP server's tools but OhMyGame's. */
+  async #otherServerRules(): Promise<Array<Record<string, string>>> {
+    const servers = await this.#api("GET", "/mcp");
+    const names = new Set<string>();
+    for (const entry of Array.isArray(servers) ? servers : []) {
+      const name = record(entry)?.name;
+      if (typeof name !== "string" || name === BRIDGE_SERVER_NAME) continue;
+      names.add(name);
+      names.add(name.replace(/[^A-Za-z0-9_-]/g, "_"));
+    }
+    return [...names].map((name) => ({ action: `${name}_*`, resource: "*", effect: "deny" }));
   }
 
   async #start(): Promise<OpenCodeServer> {
@@ -451,7 +484,7 @@ export class OpenCodeDriver implements NativeDriver {
           const agents = await this.#api("GET", "/agent");
           if (
             Array.isArray(agents) &&
-            ["build", "plan"].every((id) =>
+            [...(this.context.sealed ? [SEALED_AGENT] : []), "build", "plan"].every((id) =>
               agents.some((a) => record(a)?.id === id),
             )
           )
@@ -480,6 +513,27 @@ export class OpenCodeDriver implements NativeDriver {
   /** V2 uses the person's CLI configuration, with app instructions and staged Skills added. */
   async #environment(): Promise<Record<string, string>> {
     const { context } = this;
+    if (context.sealed)
+      // An agent of OhMyGame's own, with only the bridge's tools and no
+      // permission to ask for, reading no Claude Code or project files.
+      // The person's global AGENTS.md and plugins still load.
+      return {
+        OPENCODE_DISABLE_CLAUDE_CODE: "1",
+        OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({
+          share: "disabled",
+          snapshots: false,
+          agent: {
+            [SEALED_AGENT]: {
+              mode: "primary",
+              prompt: context.instructions,
+              permission: Object.fromEntries(
+                OPENCODE_OWN_TOOLS.map((tool) => [tool, "deny"]),
+              ),
+            },
+          },
+        }),
+      };
     const skills = stagedSkillsRoot("opencode-cli", context.privateDirectory);
     const staged = context.skillDirectories.length
       ? await stageSkills(context.skillDirectories, skills)
@@ -822,6 +876,7 @@ export class OpenCodeDriver implements NativeDriver {
     request: Record<string, unknown>,
   ): Promise<void> {
     if (
+      this.context.sealed ||
       typeof request.sessionID !== "string" ||
       !(await this.#belongsToSession(request.sessionID)) ||
       turn.signal.aborted ||

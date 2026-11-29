@@ -197,7 +197,7 @@ describe("coding agent routes", () => {
       id: "acme/fake-acp", version: "1.0.0", engines: { "ohmygame-api": "^2.3.0" }, displayName: "Fake ACP", description: "An ACP agent",
       capabilities: { processes: ["fake-acp"] },
       contributes: { agents: [
-        { id: "fake", title: "Fake ACP", icon: "./fake.svg", command: "fake-acp", args: ["--acp", "--note=a b"], loginCommand: "fake-acp login" },
+        { id: "fake", title: "Fake ACP", icon: "./fake.svg", command: "fake-acp", args: ["--acp", "--note=a b"], loginCommand: "fake-acp login", sealed: { args: ["--acp", "--sealed"], env: { FAKE_TOOLS: "none" } } },
         { id: "plain", title: "Plain ACP", command: "fake-acp" },
       ] },
     }));
@@ -225,7 +225,8 @@ describe("coding agent routes", () => {
     const status = await call<AgentRuntimeStatus>("PATCH", `/agent-runtimes/${id}`, { binaryPath: executable, enabled: true, permissionMode: "default" });
     expect(status.body).toMatchObject({ installed: true, version: "1.2.3", enabled: true, permissionMode: "default", diagnostics: [], launch: `${executable} --acp "--note=a b"` });
     const catalog = (await call<AgentModelCatalog>("GET", "/models?runtimes=1")).body;
-    expect(catalog.models.find((model) => model.provider === id)).toMatchObject({ id: "fake-model", name: "Fake model", providerName: "Fake ACP" });
+    // Its declared no-tools launch lets it answer outside conversations too.
+    expect(catalog.models.find((model) => model.provider === id)).toMatchObject({ id: "fake-model", name: "Fake model", providerName: "Fake ACP", standalone: true });
     expect((await call("POST", `/agent-runtimes/${id}/login`)).body).toEqual({ command: "fake-acp login" });
 
     const project = (await call<ProjectState>("POST", "/projects", {})).body;
@@ -1168,6 +1169,7 @@ describe("coding agent routes", () => {
         providerName: "Claude Code",
         reasoningLevels: [],
         nativeReasoningLevels: ["low", "high"],
+        standalone: true,
       },
       {
         provider: "claude-code-cli",
@@ -1176,6 +1178,7 @@ describe("coding agent routes", () => {
         providerName: "Claude Code",
         reasoningLevels: [],
         nativeReasoningLevels: [],
+        standalone: true,
       },
     ]);
 
