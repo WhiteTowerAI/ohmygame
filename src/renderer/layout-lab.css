@@ -125,6 +125,228 @@
   margin-bottom: 28px;
 }
 
+/* The expanded sidebar: on the canvas, like the rail, with names and conversations. */
+[data-lab-nav="sidebar"] .project-frame {
+  --sidebar-width: 248px;
+}
+
+.lab-sidebar {
+  gap: var(--space-3);
+  padding: calc(var(--titlebar-height) + var(--space-1)) var(--space-2) var(--space-3) var(--space-2);
+}
+
+[data-lab-layout="cards"] .lab-sidebar {
+  padding-right: var(--space-1);
+}
+
+.lab-side-group,
+.lab-side-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.lab-side-list {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.lab-side-label {
+  padding: var(--space-2) var(--space-2) 2px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.lab-side-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.lab-side-item > span:not(.lab-side-cover) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lab-side-item > small {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.lab-side-item:hover,
+.lab-side-conversation:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.lab-side-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.lab-side-open {
+  flex: 1;
+  padding-right: 28px;
+}
+
+.lab-side-project.is-current .lab-side-open {
+  color: var(--color-text);
+  font-weight: var(--weight-medium);
+}
+
+.lab-side-cover {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  overflow: hidden;
+  border-radius: 5px;
+}
+
+.lab-side-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* The arrow shows on hover, and stays while the project is unfolded. */
+.lab-side-chevron {
+  position: absolute;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  opacity: 0;
+  cursor: pointer;
+  transition: rotate var(--duration-fast), opacity var(--duration-fast);
+}
+
+.lab-side-row:hover .lab-side-chevron,
+.lab-side-chevron:focus-visible,
+.lab-side-chevron[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.lab-side-chevron[aria-expanded="true"] {
+  rotate: 90deg;
+}
+
+.lab-side-chevron:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.lab-side-conversations {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 1px 0 var(--space-2) 19px;
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--color-border);
+}
+
+.lab-side-conversation {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.lab-side-conversation > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lab-side-conversation.is-current {
+  background: var(--color-selected);
+  color: var(--color-text);
+}
+
+.lab-side-new,
+.lab-side-empty {
+  color: var(--color-text-tertiary);
+}
+
+.lab-side-empty {
+  padding: 4px var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.lab-side-account {
+  padding: 0 var(--space-1);
+}
+
+.lab-side-account .sidebar-item-label {
+  display: block;
+}
+
+/* Soft light: layers told apart by brightness and soft shadow, not by lines.
+   A lighter canvas, an off-white card, a white composer above it, and text a
+   step softer than black. */
+[data-appearance="light"][data-lab-light="soft"] {
+  --lab-canvas: #efefef;
+}
+
+[data-appearance="light"][data-lab-light="soft"] .project-frame {
+  --color-surface: #fbfbfb;
+  --surface: #fbfbfb;
+  --color-surface-raised: #ffffff;
+  --surface-raised: #ffffff;
+  --color-text: #262626;
+}
+
+[data-appearance="light"][data-lab-light="soft"][data-lab-layout="cards"] .dock-area {
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 6%),
+    0 1px 2px rgb(0 0 0 / 3%),
+    0 4px 14px -6px rgb(0 0 0 / 8%);
+}
+
+[data-appearance="light"][data-lab-light="soft"] .prompt-box {
+  border-color: transparent;
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 8%), 0 2px 8px -2px rgb(0 0 0 / 8%);
+}
+
+[data-appearance="light"][data-lab-light="soft"] .user-message {
+  background: color-mix(in srgb, var(--color-surface), black 4%);
+}
+
 /* Simulated macOS window buttons, where the desktop app draws them. */
 .lab-lights {
   display: none;

@@ -31,10 +31,10 @@
     "radius": 1
   },
   "src/renderer/layout-lab.css": {
-    "color": 23,
+    "color": 34,
     "fontSize": 2,
-    "radius": 4,
-    "shadow": 4,
+    "radius": 5,
+    "shadow": 6,
     "zIndex": 2
   },
   "src/renderer/library.css": {

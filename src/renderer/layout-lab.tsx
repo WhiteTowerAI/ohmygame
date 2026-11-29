@@ -13,16 +13,19 @@ export interface LabState {
   edge: "fill" | "ring" | "raised";
   canvas: "default" | "deep";
   type: "current" | "relaxed";
+  nav: "rail" | "sidebar";
+  light: "lines" | "soft";
   mac: boolean;
   open: boolean;
 }
 
 const KEY = "layout-lab";
 const PRESETS: Record<string, Omit<LabState, "mac" | "open">> = {
-  "现在": { layout: "flat", titlebar: "merged", gap: 8, radius: 12, edge: "fill", canvas: "default", type: "current" },
-  "旧版卡片": { layout: "cards", titlebar: "separate", gap: 6, radius: 12, edge: "fill", canvas: "default", type: "current" },
-  "Rune 式": { layout: "cards", titlebar: "separate", gap: 8, radius: 10, edge: "raised", canvas: "deep", type: "current" },
-  "提案": { layout: "cards", titlebar: "separate", gap: 8, radius: 10, edge: "raised", canvas: "deep", type: "relaxed" },
+  "现在": { layout: "flat", titlebar: "merged", gap: 8, radius: 12, edge: "fill", canvas: "default", type: "current", nav: "rail", light: "lines" },
+  "旧版卡片": { layout: "cards", titlebar: "separate", gap: 6, radius: 12, edge: "fill", canvas: "default", type: "current", nav: "rail", light: "lines" },
+  "Rune 式": { layout: "cards", titlebar: "separate", gap: 8, radius: 10, edge: "raised", canvas: "deep", type: "current", nav: "rail", light: "lines" },
+  "提案": { layout: "cards", titlebar: "separate", gap: 8, radius: 10, edge: "raised", canvas: "deep", type: "relaxed", nav: "rail", light: "lines" },
+  "新布局": { layout: "cards", titlebar: "separate", gap: 8, radius: 10, edge: "raised", canvas: "deep", type: "relaxed", nav: "sidebar", light: "soft" },
 };
 let state: LabState = { ...PRESETS["现在"]!, mac: true, open: true, ...JSON.parse((typeof localStorage === "undefined" ? undefined : localStorage.getItem(KEY)) ?? "{}") };
 const listeners = new Set<() => void>();
@@ -35,12 +38,18 @@ function apply() {
   root.dataset.labEdge = state.edge;
   root.dataset.labCanvas = state.canvas;
   root.dataset.labType = state.type;
+  root.dataset.labNav = state.nav;
+  root.dataset.labLight = state.light;
   root.style.setProperty("--lab-gap", `${state.gap}px`);
   root.style.setProperty("--lab-radius", `${state.radius}px`);
   // The desktop app draws its own window buttons; only a browser simulates them.
   if (desktop) return;
   root.classList.toggle("desktop-macos", state.mac);
   root.classList.toggle("lab-mac", state.mac);
+}
+
+export function setLab(next: Partial<LabState>) {
+  set(next);
 }
 
 function set(next: Partial<LabState>) {
@@ -82,6 +91,8 @@ function Panel() {
     <Choice label="卡片边" disabled={!cards} value={lab.edge} options={[["fill", "只靠底色"], ["ring", "细描边"], ["raised", "描边+浅影"]]} onChange={(edge) => set({ edge })} />
     <Choice label="底色" disabled={!cards} value={lab.canvas} options={[["default", "默认"], ["deep", "加深"]]} onChange={(canvas) => set({ canvas })} />
     <Choice label="排版" value={lab.type} options={[["current", "现在"], ["relaxed", "舒展"]]} onChange={(type) => set({ type })} />
+    <Choice label="导航" value={lab.nav} options={[["rail", "图标栏"], ["sidebar", "展开侧栏"]]} onChange={(nav) => set({ nav })} />
+    <Choice label="浅色" value={lab.light} options={[["lines", "描边"], ["soft", "柔和"]]} onChange={(light) => set({ light })} />
     <Choice label="外观" value={appearance === "light" ? "light" : "dark"} options={[["dark", "深色"], ["light", "浅色"]]} onChange={(value) => { setAppearance(value); set({}); }} />
     <Choice label="配色" value={palette} options={[["neutral", "中性"], ["warm", "暖色"], ["contrast", "高对比"]] as Array<[Palette, string]>} onChange={(value) => { setPalette(value); set({}); }} />
     {desktop ? null : <Choice label="窗口按钮" value={lab.mac ? "on" : "off"} options={[["on", "模拟 macOS"], ["off", "无"]]} onChange={(value) => set({ mac: value === "on" })} />}

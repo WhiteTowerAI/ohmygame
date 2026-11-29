@@ -46,6 +46,7 @@ import type { ConversationSummary, ProjectState } from "../shared/contracts.js";
 import { language, t } from "./i18n.js";
 import { openCommandMenu, shortcut, shortcutKeys } from "./command-menu.js";
 import "./app-sidebar.css";
+import { useLab } from "./layout-lab.js"; // LAB ONLY
 
 export type SidebarActive = SidebarPage | "settings";
 
@@ -630,6 +631,11 @@ export function ProjectRail({ projectId, project, conversations, onNavigate, onL
   const shown = !current || listed.some((item) => item.id === current.id) ? listed : [...listed, current];
   const reorder = useProjectReorder(shown);
   const openHash = (hash: string) => onLeave(() => { window.location.hash = hash; });
+  const lab = useLab(); // LAB ONLY
+  if (lab.nav === "sidebar") {
+    return <LabProjectSidebar projectId={projectId} shown={shown} conversations={conversations} open={openHash}
+      onNavigate={(page) => onLeave(() => onNavigate(page))} />;
+  }
   return (
     <AppRail label={t("sidebar.projectNavigation")} onNavigate={onNavigate} onLeave={onLeave}>
       <div {...reorder.listProps}>
@@ -770,5 +776,105 @@ function UpdatePill() {
         {action.icon}<span>{action.name}</span>
       </button>
     </SidebarTip>
+  );
+}
+
+// LAB ONLY — the expanded project sidebar for the layout lab (#1203). The rail
+// is its collapsed state; the title bar's toggle and Cmd/Ctrl+B switch them.
+/**
+ * Home, search and a new project, then the projects by name. The open project
+ * lists its conversations; any other unfolds its own from the arrow.
+ */
+export function LabProjectSidebar({ projectId, shown, conversations, open, onNavigate }: {
+  projectId: string;
+  shown: readonly ProjectState[];
+  conversations?: RailConversations;
+  open: (hash: string) => void;
+  onNavigate: (page: AppNavigationTarget) => void;
+}) {
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set([projectId]));
+  const toggle = (id: string) => setExpanded((current) => {
+    const next = new Set(current);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  });
+  return (
+    <nav className="sidebar project-rail lab-sidebar" aria-label={t("sidebar.projectNavigation")}>
+      <div className="sidebar-titlebar" />
+      <div className="lab-side-group">
+        <button type="button" className="lab-side-item" onClick={() => onNavigate("home")}><House size="md" /><span>{t("sidebar.home")}</span></button>
+        <button type="button" className="lab-side-item" onClick={openCommandMenu}><Search size="md" /><span>{t("sidebar.search")}</span><small>{shortcut("k")}</small></button>
+        <button type="button" className="lab-side-item" onClick={(event) => openNewGame({ from: event.currentTarget })}><CirclePlus size="md" /><span>{t("sidebar.newProject")}</span></button>
+      </div>
+      <div className="lab-side-label">{t("sidebar.projects")}</div>
+      <div className="lab-side-list">
+        {shown.map((project) => (
+          <LabSideProject key={project.id} project={project} current={project.id === projectId} expanded={expanded.has(project.id)}
+            onToggle={() => toggle(project.id)} conversations={project.id === projectId ? conversations : undefined} open={open} />
+        ))}
+      </div>
+      <span className="sidebar-spacer" />
+      <div className="sidebar-account-row lab-side-account">
+        <AccountMenu active={false} avatarSize={24} onNavigate={onNavigate} />
+        <UpdatePill />
+      </div>
+    </nav>
+  );
+}
+
+function LabSideProject({ project, current, expanded, onToggle, conversations, open }: {
+  project: ProjectState;
+  current: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+  conversations?: RailConversations;
+  open: (hash: string) => void;
+}) {
+  const [loaded, setLoaded] = useState<readonly ConversationSummary[]>();
+  useEffect(() => {
+    if (!expanded || conversations || loaded) return;
+    let stopped = false;
+    void listConversations(project.id).then((items) => { if (!stopped) setLoaded(items); }, () => { if (!stopped) setLoaded([]); });
+    return () => { stopped = true; };
+  }, [expanded, conversations, loaded, project.id]);
+  const items = [...(conversations?.items ?? loaded ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 8);
+  return (
+    <div className={`lab-side-project${current ? " is-current" : ""}`}>
+      <div className="lab-side-row">
+        <button type="button" className="lab-side-item lab-side-open" aria-current={current ? "page" : undefined} title={project.name}
+          onClick={() => { if (!current) open(projectHash(project.id)); }}>
+          <SidebarCover project={project} className="lab-side-cover" iconSize={10} />
+          <span>{project.name}</span>
+        </button>
+        <button type="button" className="lab-side-chevron" aria-expanded={expanded} aria-label={project.name} onClick={onToggle}>
+          <ChevronRight size="xs" />
+        </button>
+      </div>
+      {expanded ? (
+        <div className="lab-side-conversations">
+          {items.map((item) => (
+            <LabSideConversation key={item.id} projectId={project.id} item={item} current={item.id === conversations?.current}
+              onClick={() => conversations ? conversations.onOpen(item.id) : open(conversationHash(project.id, item.id))} />
+          ))}
+          {!conversations && loaded && !items.length ? <span className="lab-side-empty">{t("sidebar.noConversations")}</span> : null}
+          {conversations ? (
+            <button type="button" className="lab-side-conversation lab-side-new" onClick={conversations.onNew}>
+              <CirclePlus size="sm" /><span>{t("projectShell.newConversation")}</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function LabSideConversation({ projectId, item, current, onClick }: { projectId: string; item: ConversationSummary; current: boolean; onClick: () => void }) {
+  const attention = useProjectAttention(projectId, item.id);
+  return (
+    <button type="button" className={`lab-side-conversation${current ? " is-current" : ""}`} aria-current={current ? "true" : undefined}
+      title={`${item.title} · ${editedAgo(item.updatedAt)}`} aria-description={attentionLabel(attention)} onClick={onClick}>
+      <span>{item.title}</span>
+      <ProjectAttentionMark attention={attention} />
+    </button>
   );
 }

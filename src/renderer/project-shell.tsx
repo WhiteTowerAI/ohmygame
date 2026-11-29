@@ -177,6 +177,7 @@ import type { IconComponent } from "./icons.js";
 import { BrowserPanel, type BrowserOpenRequest } from "./browser-panel.js";
 import type { AppNavigationTarget } from "./routes.js";
 import { language, t } from "./i18n.js";
+import { useLab } from "./layout-lab.js"; // LAB ONLY
 
 /** How long a plugin panel gets to draw after it is shown, before an agent's capture of it. */
 const PANEL_CAPTURE_SETTLE_MS = 600;
@@ -283,6 +284,7 @@ export function ProjectShell({
   homeLabel = t("navigation.backTo", { page: t("sidebar.projects") }),
   workspace,
 }: ProjectShellProps) {
+  const labType = useLab().type; // LAB ONLY
   const auth = useAuth();
   const runtime = useRuntimeConnection();
   const openedGeneration = useRef(runtime.generation);
@@ -1912,7 +1914,9 @@ export function ProjectShell({
       </ProjectTop>}>
     {layout || !project ? <PanelLayout layout={layout ?? loadingLayout()} onChange={changeLayoutOrAddGame} onReset={project ? () => changeLayout(presetLayout("default", offered, homes, onRequest)) : undefined}
       panels={(project ? listed : ["chat" as const]).map((id) => {
-        const { title, icon: Icon, source } = panelInfo(id);
+        const { title: panelName, icon: Icon, source } = panelInfo(id);
+        // LAB ONLY: with relaxed type, the chat card is named after its conversation.
+        const title = id === "chat" && labType === "relaxed" ? conversations.find((item) => item.id === conversation?.id)?.title || panelName : panelName;
         // A draft's panel names no plugin, but its page is a plugin page all the same.
         const target = pluginPanels.has(id) ? pluginNodes.get(id) : nodes[id as WorkspacePanel];
         return { id, title, icon: <Icon size={14} />, home: homeOf(id, homes), ...(source ? { source } : {}),

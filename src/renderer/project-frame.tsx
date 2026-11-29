@@ -7,7 +7,7 @@ import { place, Titlebar, type TitlebarNodes } from "./panel-layout.js";
 import { DropdownMenu, IconButton, type MenuEntry } from "./ui/index.js";
 import { t } from "./i18n.js";
 import "./project-frame.css";
-import { useLab } from "./layout-lab.js"; // LAB ONLY
+import { setLab, useLab } from "./layout-lab.js"; // LAB ONLY
 
 const RAIL_HIDDEN_KEY = "ohmygame-project-rail-hidden";
 
@@ -30,7 +30,7 @@ function titleNode(className: string): HTMLDivElement {
  */
 export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: ReactNode; children: ReactNode }) {
   const lab = useLab(); // LAB ONLY
-  const [railHidden, setRailHidden] = useState(() => localStorage.getItem(RAIL_HIDDEN_KEY) === "true");
+  const [railHidden] = useState(() => localStorage.getItem(RAIL_HIDDEN_KEY) === "true");
   const startHolder = useRef<HTMLDivElement>(null);
   const endHolder = useRef<HTMLDivElement>(null);
   const [nodes] = useState(() => {
@@ -56,10 +56,8 @@ export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: Re
     if (!nodes.start.parentNode) titlebar.release();
   }, [nodes, titlebar]);
 
-  const toggleRail = () => setRailHidden((hidden) => {
-    localStorage.setItem(RAIL_HIDDEN_KEY, String(!hidden));
-    return !hidden;
-  });
+  // LAB ONLY: the toggle switches the rail and the expanded sidebar.
+  const toggleRail = () => setLab({ nav: lab.nav === "sidebar" ? "rail" : "sidebar" });
   useEffect(() => {
     const mac = isMac();
     const onKey = (event: KeyboardEvent) => {
@@ -74,7 +72,7 @@ export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: Re
 
   const toggleLabel = railHidden ? t("sidebar.showRail") : t("sidebar.hideRail");
   return (
-    <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>
+    <div className={`project-frame${lab.nav === "sidebar" ? "" : " is-sidebar-collapsed"}${railHidden ? " is-rail-hidden" : ""}`}>
       {rail}
       <header className="project-top">
         <div ref={startHolder} className="project-top-start" />

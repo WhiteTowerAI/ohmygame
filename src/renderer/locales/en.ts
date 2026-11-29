@@ -1063,6 +1063,7 @@ const en = {
     plugins: "Plugins",
     quickAccess: "Quick access",
     newProject: "New project",
+    noConversations: "No conversations yet",
     projectConversations: "{{name}} conversations",
     editedAgo: "Edited {{time}}",
     showQuickAccess: "Show quick access",

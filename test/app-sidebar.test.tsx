@@ -517,12 +517,12 @@ describe("in a project", () => {
     expect(container.querySelector(".dock-area-left")!.classList.contains("is-hidden")).toBe(false);
     expect(left.querySelector(".project-name")?.textContent).toBe("Storm Ruins");
 
-    // The toggle hides the rail, and the choice is kept.
+    // LAB ONLY: the toggle switches between the rail and the expanded sidebar.
+    const frameElement = () => container.querySelector(".project-frame")!;
     await act(async () => button("Hide projects")!.click());
-    expect(container.querySelector(".project-frame")!.classList.contains("is-rail-hidden")).toBe(true);
-    expect(localStorage.getItem("ohmygame-project-rail-hidden")).toBe("true");
-    await act(async () => button("Show projects")!.click());
-    expect(container.querySelector(".project-frame")!.classList.contains("is-rail-hidden")).toBe(false);
+    expect(frameElement().classList.contains("is-sidebar-collapsed")).toBe(false);
+    await act(async () => button("Hide projects")!.click());
+    expect(frameElement().classList.contains("is-sidebar-collapsed")).toBe(true);
 
     // Without a layout the frame's own row holds them.
     await act(async () => frame(false));
