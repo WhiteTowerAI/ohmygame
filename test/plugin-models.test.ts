@@ -165,16 +165,9 @@ describe("plugin model requests", () => {
     expect(runs[0]!.prompt).toMatch(/The fire\n\nAttached images: image 2\.$/);
     expect(logs).toEqual(["acme/fx: Asked claude-code-cli/sonnet: 30 tokens in, 4 out"]);
     await expect(models.complete("acme/fx", undefined, ask("x", { model: { provider: "agent.acme.gem.plain", id: "fast" } }))).rejects.toMatchObject({ statusCode: 409 });
-    // The panel assistant still runs on Pi's models until it can run on coding agents.
-    await expect(models.choosePi(undefined, { provider: "claude-code-cli", id: "sonnet" })).rejects.toThrow("can't use coding agents yet");
-    await expect(models.choosePi(undefined)).rejects.toThrow("No language model is set up");
     const both = service(async () => answer("unused"), { provider: "openai", id: "vision" }, [FAST, VISION], agents);
     expect((await both.models.list()).find((model) => model.default)).toMatchObject({ provider: "claude-code-cli" });
-    await expect(both.models.choosePi(undefined)).resolves.toMatchObject({ model: { id: "vision" } });
-    // An assistant that picked the listed default, a coding agent's, gets Pi's.
-    await expect(both.models.choosePi(undefined, { provider: "claude-code-cli", id: "sonnet" })).resolves.toMatchObject({ model: { id: "vision" } });
-    // Also one whose agent's catalog is still loading.
-    await expect(both.models.choosePi(undefined, { provider: "codex-cli", id: "gpt-6.2-sol" })).resolves.toMatchObject({ model: { id: "vision" } });
+    await expect(both.models.choose(undefined)).resolves.toMatchObject({ kind: "agent", ref: { provider: "claude-code-cli", id: "sonnet" } });
   });
 
   it("lets a plugin run a few at a time and so many a minute, and stops one it gives up on", async () => {
@@ -231,10 +224,10 @@ describe("plugin assistant", () => {
   });
   const calling = (calls: Array<{ id: string; name: string; arguments: Record<string, unknown> }>, text = "") =>
     ({ role: "assistant", content: [...(text ? [{ type: "text", text }] : []), ...calls.map((call) => ({ type: "toolCall", ...call }))], stopReason: "toolUse", usage: { input: 10, output: 4 } }) as unknown as Response;
-  async function assistant(complete: ModelRuntime["completeSimple"], more: PluginAssistantTool[] = []) {
+  async function assistant(complete: ModelRuntime["completeSimple"], more: PluginAssistantTool[] = [], agents?: Partial<TextModelsOptions["agents"]>) {
     const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-plugin-assistant-"));
     directories.push(directory);
-    const { models, completeSimple, logs } = service(complete);
+    const { models, completeSimple, logs } = agents ? service(complete, null, [], agents) : service(complete);
     const shown: string[] = [];
     const tools: PluginAssistantTool[] = [{
       name: "show_effect", description: "Shows an effect.", parameters: { type: "object", properties: { id: { type: "string" } } },
@@ -331,9 +324,9 @@ describe("plugin assistant", () => {
     const [folder] = await import("node:fs/promises").then((fs) => fs.readdir(directory));
     const [name] = await import("node:fs/promises").then((fs) => fs.readdir(path.join(directory, folder!)));
     const file = path.join(directory, folder!, name!);
-    await writeFile(file, JSON.stringify({ version: 2, entries: [] }));
+    await writeFile(file, JSON.stringify({ version: 3, entries: [] }));
     await expect(run("Hello").result).rejects.toThrow(/another version of OhMyGame/);
-    expect(JSON.parse(await import("node:fs/promises").then((fs) => fs.readFile(file, "utf8")))).toEqual({ version: 2, entries: [] });
+    expect(JSON.parse(await import("node:fs/promises").then((fs) => fs.readFile(file, "utf8")))).toEqual({ version: 3, entries: [] });
   });
 
   it("keeps a tool stopped while it runs with its call, so the next run reads the turns in order", async () => {
@@ -369,6 +362,142 @@ describe("plugin assistant", () => {
     const messages = completeSimple.mock.calls[1]![1].messages;
     expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "user"]);
     expect(messages[1]).toMatchObject({ content: [{ type: "text", text: "(No answer.)" }] });
+  });
+
+  describe("on a coding agent's model", () => {
+    const sonnet = { provider: "claude-code-cli", id: "sonnet", name: "Sonnet", providerName: "Claude Code", reasoningLevels: [], standalone: true };
+    type Tool = NonNullable<AgentRunRequest["tools"]>[number];
+    // As the bridge does: each call is heard, then refused once the turn has stopped.
+    const use = async (request: AgentRunRequest, id: string, input: unknown) => {
+      request.onToolCall?.("show_effect");
+      if (request.signal!.aborted) throw new Error("The turn was cancelled");
+      return (request.tools!.find((tool) => tool.name === "show_effect") as Tool).execute(id, input as never, request.signal!, undefined, undefined as never);
+    };
+    const agentRunner = (turn: (request: AgentRunRequest, index: number) => Promise<Awaited<ReturnType<TextModelsOptions["agents"]["run"]>>>, more: PluginAssistantTool[] = []) => {
+      const runs: AgentRunRequest[] = [];
+      return assistant(async () => answer("unused"), more, {
+        models: async () => ({ models: [sonnet] }),
+        run: (request) => { runs.push(request); return turn(request, runs.length - 1); },
+      }).then((made) => ({ ...made, runs }));
+    };
+
+    it("runs one sealed turn with the plugin's tools, and continues its session in the next run", async () => {
+      const { runner, run, runs, logs, shown, completeSimple } = await agentRunner(async (request, index) => {
+        if (index === 0) {
+          request.onText?.("Showing it.");
+          await use(request, "call-1", { id: "impacts/ricochet" });
+          request.onText?.("Ricochet");
+          request.onText?.("Ricochet is on screen.");
+          return { text: "Ricochet is on screen.", usage: { input: 30, output: 5, cacheRead: 0, cacheWrite: 0 }, stopReason: "stop", nativeSession: "session-1" };
+        }
+        return { text: "It bounces twice.", stopReason: "stop", nativeSession: "session-1" };
+      });
+      const first = run("Show me ricochet");
+      await expect(first.result).resolves.toEqual({ text: "Ricochet is on screen.", model: { provider: "claude-code-cli", id: "sonnet" }, usage: { input: 30, output: 5 }, steps: 2 });
+      expect(completeSimple).not.toHaveBeenCalled();
+      expect(shown).toEqual(["impacts/ricochet"]);
+      // Each text block is told once, as a Pi model's steps are.
+      expect(first.events).toEqual([
+        { type: "text", text: "Showing it." },
+        { type: "tool", id: "call-1", name: "show_effect", input: { id: "impacts/ricochet" } },
+        { type: "tool.result", id: "call-1", name: "show_effect", result: JSON.stringify({ shown: "impacts/ricochet" }) },
+        { type: "text", text: "Ricochet is on screen." },
+      ]);
+      expect(runs[0]).toMatchObject({ runtime: "claude-code-cli", model: "sonnet", instructions: "You make effects.", prompt: "Show me ricochet", keepSession: true });
+      expect(runs[0]!.resume).toBeUndefined();
+      expect(runs[0]!.tools?.map((tool) => tool.name)).toEqual(["show_effect"]);
+      expect(logs).toEqual(["acme/fx: Asked claude-code-cli/sonnet: 30 tokens in, 5 out"]);
+      const history = await runner.history("p", "acme/fx", "main");
+      expect(history.map((entry) => [entry.role, entry.text])).toEqual([["user", "Show me ricochet"], ["assistant", "Showing it."], ["assistant", "Ricochet is on screen."]]);
+      expect(history[1]).toMatchObject({ tools: [{ id: "call-1", name: "show_effect" }] });
+
+      // The next run continues the agent's session with just the new message.
+      await expect(run("How many bounces?").result).resolves.toMatchObject({ text: "It bounces twice.", steps: 1 });
+      expect(runs[1]).toMatchObject({ resume: "session-1", prompt: "How many bounces?" });
+    });
+
+    it("starts again, told the conversation, when its session can't continue or the instructions changed", async () => {
+      const { run, runs, runner } = await agentRunner(async (request, index) => {
+        if (index === 1) throw new Error("No conversation found with session ID: session-1");
+        return { text: `Answer ${index}`, stopReason: "stop", nativeSession: `session-${index + 1}` };
+      });
+      await run("Show me ricochet").result;
+      await expect(run("And smoke?").result).resolves.toMatchObject({ text: "Answer 2" });
+      expect(runs[1]).toMatchObject({ resume: "session-1" });
+      expect(runs[2]!.resume).toBeUndefined();
+      expect(runs[2]!.prompt).toContain("The conversation in this panel so far:\n\nUser: Show me ricochet\n\nAssistant: Answer 0");
+      expect(runs[2]!.prompt).toMatch(/Answer this message:\n\nAnd smoke\?$/);
+      // Other instructions start a new session too.
+      const read = readPluginAssistantRequest({ text: "Once more", system: "You make trails." });
+      if (!read.ok) throw new Error(read.error);
+      await runner.run({ projectId: "p", workspacePath: "/w", plugin: "acme/fx", panel: "main", request: read.request, tools: [], onEvent: () => {}, signal: new AbortController().signal });
+      expect(runs[3]!.resume).toBeUndefined();
+      // So do other tools, which an agent keeps as its session began with them.
+      await runner.run({ projectId: "p", workspacePath: "/w", plugin: "acme/fx", panel: "main", request: read.request, tools: [], onEvent: () => {}, signal: new AbortController().signal });
+      expect(runs[4]).toMatchObject({ resume: "session-4" });
+      await run("With the tools again").result;
+      expect(runs[5]!.resume).toBeUndefined();
+    });
+
+    it("stops the turn at the call past the most steps a run takes, and keeps what it did", async () => {
+      const { run, runner, shown } = await agentRunner(async (request) => {
+        for (let call = 1; !request.signal!.aborted; call++) await use(request, `call-${call}`, { id: `effect-${call}` }).catch(() => {});
+        return { text: "", stopReason: "aborted" };
+      });
+      await expect(run("Loop").result).resolves.toMatchObject({ steps: PLUGIN_ASSISTANT_LIMITS.steps, stopped: "steps" });
+      expect(shown).toHaveLength(PLUGIN_ASSISTANT_LIMITS.steps);
+      const history = await runner.history("p", "acme/fx", "main");
+      expect(history.at(-1)).toMatchObject({ role: "assistant", tools: expect.arrayContaining([expect.objectContaining({ id: "call-8" })]) });
+    });
+
+    it("counts a call refused for its arguments as a step", async () => {
+      const { run, shown } = await agentRunner(async (request) => {
+        while (!request.signal!.aborted) request.onToolCall?.("show_effect");
+        return { text: "", stopReason: "aborted" };
+      });
+      await expect(run("Loop").result).resolves.toMatchObject({ steps: PLUGIN_ASSISTANT_LIMITS.steps, stopped: "steps" });
+      expect(shown).toEqual([]);
+    });
+
+    it("keeps a tool the turn ended before, once it settles", async () => {
+      const controller = new AbortController();
+      let finish!: () => void;
+      const slow: PluginAssistantTool = { name: "bake_effect", description: "Bakes an effect.", parameters: { type: "object", properties: {} }, run: () => new Promise((resolve) => (finish = () => resolve("baked"))) };
+      const { run, runner } = await agentRunner(async (request) => {
+        void (request.tools!.find((tool) => tool.name === "bake_effect") as Tool).execute("call-1", {} as never, request.signal!, undefined, undefined as never).catch(() => {});
+        controller.abort();
+        setTimeout(() => finish(), 20);
+        return { text: "", stopReason: "aborted" };
+      }, [slow]);
+      await expect(run("Bake it", controller.signal).result).rejects.toThrow("Cancelled");
+      expect((await runner.history("p", "acme/fx", "main")).at(-1)).toMatchObject({ tools: [{ id: "call-1", name: "bake_effect", result: "baked" }] });
+    });
+
+    it("fails a stopped run as a Pi model's does, keeping the tools it used", async () => {
+      const controller = new AbortController();
+      const { run, runner } = await agentRunner(async (request) => {
+        await use(request, "call-1", { id: "trails/smoke" });
+        controller.abort();
+        return { text: "", stopReason: "aborted" };
+      });
+      await expect(run("Show smoke", controller.signal).result).rejects.toThrow("Cancelled");
+      expect((await runner.history("p", "acme/fx", "main")).map((entry) => entry.role)).toEqual(["user", "assistant"]);
+    });
+
+    it("reads a conversation an earlier version kept, and keeps it in the current one", async () => {
+      const { run, runner, directory } = await agentRunner(async () => ({ text: "Hello again", stopReason: "stop", nativeSession: "session-1" }));
+      await run("Hi").result;
+      const [folder] = await import("node:fs/promises").then((fs) => fs.readdir(directory));
+      const [name] = await import("node:fs/promises").then((fs) => fs.readdir(path.join(directory, folder!)));
+      const file = path.join(directory, folder!, name!);
+      const entries = [{ role: "user", text: "Earlier", at: "2026-11-01T00:00:00.000Z" }, { role: "assistant", text: "Sure", at: "2026-11-01T00:00:01.000Z" }];
+      await writeFile(file, JSON.stringify({ version: 1, plugin: "acme/fx", panel: "main", entries }));
+      expect(await runner.history("p", "acme/fx", "main")).toEqual(entries);
+      await run("And now?").result;
+      const written = JSON.parse(await import("node:fs/promises").then((fs) => fs.readFile(file, "utf8")));
+      expect(written).toMatchObject({ version: 2, session: { runtime: "claude-code-cli", model: "sonnet", id: "session-1", entries: 4 } });
+      expect(written.entries).toHaveLength(4);
+    });
   });
 
   it("reads only requests a run can take", () => {

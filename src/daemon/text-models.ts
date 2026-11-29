@@ -131,6 +131,17 @@ export class TextModels {
     return wanted ? models.find((model) => sameRef(model.ref, wanted)) : this.default(models, workspacePath);
   }
 
+  /**
+   * One sealed turn of a coding agent's model with tools, for a caller that
+   * acts rather than answers, with the effort the chat default chose for it.
+   * Failures throw.
+   */
+  act(model: AgentModel, request: Omit<AgentRunRequest, "runtime" | "model" | "reasoningLevel">): Promise<AgentRunResult> {
+    const defaults = this.options.agents.defaultModel();
+    const effort = nativeEffort(model, undefined, defaults && sameRef(defaults.model, model) ? defaults.nativeReasoningLevel : undefined);
+    return this.options.agents.run({ ...request, runtime: model.provider as AgentRuntimeId, model: model.id, ...(effort ? { reasoningLevel: effort } : {}) });
+  }
+
   /** One answer. Failures come back as an `error` stop reason, never thrown. */
   async answer(model: TextModel, request: TextAnswerRequest): Promise<TextAnswer> {
     return model.kind === "pi" ? this.#pi(model.model, request) : this.#agent(model.model, request);

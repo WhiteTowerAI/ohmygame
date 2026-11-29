@@ -3,6 +3,9 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { RuntimeModel } from "./agent.js";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { AgentRunResult } from "./agent-runtimes/service.js";
+import type { AgentModel } from "../shared/contracts.js";
 import { PluginModelError, type PluginModels } from "./plugin-models.js";
 import { responseText } from "./text-models.js";
 import {
@@ -15,19 +18,37 @@ import {
 } from "../shared/plugin-assistant.js";
 
 // A panel's assistant (`host.assistant.run`): the app runs the person's model
-// in a loop with the plugin's own tools and keeps the conversation for each
-// panel of each project, apart from the project's chats. Each step is one
-// request to the model, under the plugin's model limits.
+// with the plugin's own tools and keeps the conversation for each panel of
+// each project, apart from the project's chats. A Pi model runs in a loop,
+// each step one request to the model under the plugin's model limits; a
+// coding agent's model runs one sealed turn, each tool call a step, and
+// continues its own session in the panel's next run.
 
 type Context = Parameters<ModelRuntime["completeSimple"]>[1];
 type Message = Context["messages"][number];
 
-/** A conversation as it is kept: what a later version can tell apart. */
-const THREAD_VERSION = 1;
+/** A conversation as it is kept: what a later version can tell apart. 2 adds the agent's `session`. */
+const THREAD_VERSION = 2;
 /** What a tool stopped with the run answered, as the model reads it again. */
 const STOPPED_TOOL = "Stopped by the person before it finished.";
 /** A kept step that said nothing, as the model reads it again. */
 const NO_ANSWER = "(No answer.)";
+
+/** A coding agent's own session for a panel's conversation, which its next run continues. */
+interface AgentSession {
+  runtime: string;
+  model: string;
+  id: string;
+  /** A hash of the instructions and tools it began with, which a continued session keeps. */
+  setup: string;
+  /** How many entries the conversation had when it was kept, so one changed since starts again. */
+  entries: number;
+}
+
+interface Thread {
+  entries: PluginAssistantEntry[];
+  session?: AgentSession;
+}
 
 export class PluginAssistantError extends Error {
   constructor(message: string, readonly statusCode: 400 | 409 | 500) {
@@ -64,7 +85,7 @@ export class PluginAssistant {
 
   /** A panel's conversation, oldest first. */
   async history(projectId: string, plugin: string, panel: string): Promise<PluginAssistantEntry[]> {
-    return this.#read(this.#file(projectId, plugin, panel));
+    return (await this.#read(this.#file(projectId, plugin, panel))).entries;
   }
 
   /** Forgets a panel's conversation, as the person may ask to start over. */
@@ -88,10 +109,14 @@ export class PluginAssistant {
   async #run(run: PluginAssistantRun, file: string): Promise<PluginAssistantResult> {
     const { request, signal } = run;
     // Read first, so a conversation that can't be read is never written over.
-    const kept = await this.#read(file);
-    const { runtime, model } = await this.options.models.choosePi(run.workspacePath, request.model);
-    if (request.images?.length && !model.input.includes("image"))
-      throw new PluginModelError(`${model.name} doesn't read images. Pick a model from models.list whose images is true.`, 400);
+    const thread = await this.#read(file);
+    const chosen = await this.options.models.choose(run.workspacePath, request.model);
+    if (request.images?.length && !chosen.images)
+      throw new PluginModelError(`${chosen.name} doesn't read images. Pick a model from models.list whose images is true.`, 400);
+    if (chosen.kind === "agent") return this.#runAgent(run, file, thread, chosen.model);
+    const kept = thread.entries;
+    const model = chosen.model;
+    const runtime = await this.options.models.runtime();
     const tools = new Map(run.tools.map((tool) => [tool.name, tool]));
     const context: Context = {
       ...(request.system ? { systemPrompt: request.system } : {}),
@@ -169,6 +194,118 @@ export class PluginAssistant {
     return { text, model: { provider: model.provider, id: model.id }, usage, steps, ...(stopped ? { stopped } : {}) };
   }
 
+  /**
+   * A run on a coding agent's model: one sealed turn with the plugin's tools,
+   * which continues the agent's session from the panel's last run when it
+   * can, or starts one told the conversation so far. Each tool call is a
+   * step; the call past the last step stops the turn.
+   */
+  async #runAgent(run: PluginAssistantRun, file: string, thread: Thread, model: AgentModel): Promise<PluginAssistantResult> {
+    const { request, signal } = run;
+    const kept = thread.entries;
+    const system = request.system ?? "";
+    // An agent keeps a session's tools as they were, so a plugin whose tools changed starts a new one.
+    const setup = createHash("sha256").update(JSON.stringify([system, run.tools.map((tool) => [tool.name, tool.description, tool.parameters])])).digest("hex");
+    const previous = thread.session;
+    const resumable = previous && previous.runtime === model.provider && previous.model === model.id && previous.setup === setup && previous.entries === kept.length ? previous.id : undefined;
+    const at = () => new Date().toISOString();
+    const added: PluginAssistantEntry[] = [{ role: "user", text: request.text, ...(request.images?.length ? { images: request.images.length } : {}), at: at() }];
+    type Step = Extract<PluginAssistantEntry, { role: "assistant" }> & { tools: PluginAssistantToolUse[] };
+    const steps: Step[] = [];
+    let step: Step = { role: "assistant", text: "", tools: [], at: at() };
+    const limit = new AbortController();
+    let calls = 0;
+    /** Tools still running, which the turn can end before; their calls are kept once they settle. */
+    const running = new Set<Promise<unknown>>();
+    /** The agent's latest text block, and the last one the page heard. */
+    let text = "";
+    let told = "";
+    let session: AgentSession | undefined;
+    // Each text block is one step's text, told once it is done: before a tool call or at the end.
+    const tell = () => {
+      if (!text || text === told) return;
+      told = text;
+      run.onEvent({ type: "text", text });
+      if (step.tools.length) {
+        steps.push(step);
+        step = { role: "assistant", text: "", tools: [], at: at() };
+      }
+      step.text = text;
+    };
+    const tools = run.tools.map((tool): ToolDefinition => ({
+      name: tool.name,
+      label: tool.name,
+      description: tool.description,
+      parameters: tool.parameters as never,
+      execute: async (id: string, input: unknown, stop: AbortSignal) => {
+        if (limit.signal.aborted) throw new Error(PAST_STEPS);
+        tell();
+        run.onEvent({ type: "tool", id, name: tool.name, input });
+        const used: PluginAssistantToolUse = { id, name: tool.name, input, result: "" };
+        const using = (async () => {
+          try {
+            used.result = cut(await tool.run(input, stop));
+          } catch (cause) {
+            used.result = cut(stop.aborted ? STOPPED_TOOL : cause instanceof Error ? cause.message : String(cause));
+            used.error = true;
+          }
+          step.tools.push(used);
+          run.onEvent({ type: "tool.result", id, name: tool.name, result: used.result, ...(used.error ? { error: true as const } : {}) });
+        })();
+        running.add(using);
+        await using;
+        running.delete(using);
+        if (used.error) throw new Error(used.result);
+        return { content: [{ type: "text" as const, text: used.result }], details: {} };
+      },
+    }));
+    const turn = (resume: string | undefined) => this.options.models.act(run.plugin, model, {
+      instructions: system,
+      prompt: resume ? request.text : agentPrompt(kept, request.text),
+      ...(request.images?.length ? { images: request.images.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.type })) } : {}),
+      ...(tools.length ? { tools } : {}),
+      ...(resume ? { resume } : {}),
+      keepSession: true,
+      // Each call is a step, one refused for its arguments too; the call past the last stops the turn.
+      onToolCall: () => {
+        if (++calls > PLUGIN_ASSISTANT_LIMITS.steps) limit.abort();
+      },
+      onText: (said) => {
+        text = said;
+      },
+    }, PLUGIN_ASSISTANT_LIMITS.agentTurnMs, signal, limit.signal);
+    let result: AgentRunResult | undefined;
+    try {
+      try {
+        result = await turn(resumable);
+      } catch (cause) {
+        // A session the agent can't continue starts again, if nothing happened in it yet.
+        if (!resumable || signal.aborted || limit.signal.aborted || calls || text) throw cause;
+        result = await turn(undefined);
+      }
+      if (result.nativeSession) session = { runtime: model.provider, model: model.id, id: result.nativeSession, setup, entries: 0 };
+    } catch (cause) {
+      if (!limit.signal.aborted || signal.aborted) throw cause;
+    } finally {
+      // A stopped turn can end before its tool does; the tool's call is kept once it settles.
+      await Promise.all(running);
+      if (result?.text) text = result.text;
+      tell();
+      if (step.text || step.tools.length) steps.push(step);
+      for (const done of steps) added.push(done.tools.length ? done : { role: "assistant", text: done.text, at: done.at });
+      // A run that answered at least once keeps what it did, even if it stopped after.
+      if (added.length > 1) await this.#write(file, run.plugin, run.panel, [...kept, ...added], session);
+    }
+    const stopped = limit.signal.aborted;
+    return {
+      text: told,
+      model: { provider: model.provider, id: model.id },
+      usage: { input: result?.usage?.input ?? 0, output: result?.usage?.output ?? 0 },
+      steps: Math.min(calls, PLUGIN_ASSISTANT_LIMITS.steps) + (stopped ? 0 : 1),
+      ...(stopped ? { stopped: "steps" as const } : {}),
+    };
+  }
+
   /** A kept conversation as the model reads it again. Images aren't kept, so it is told there were some. */
   #messages(model: RuntimeModel, entries: PluginAssistantEntry[]): Message[] {
     const messages: Message[] = [];
@@ -208,17 +345,20 @@ export class PluginAssistant {
     return path.join(this.options.directory, key.slice(0, 2), `${key}.json`);
   }
 
-  async #read(file: string): Promise<PluginAssistantEntry[]> {
+  async #read(file: string): Promise<Thread> {
     let text: string;
     try {
       text = await readFile(file, "utf8");
     } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code === "ENOENT") return [];
+      if ((cause as NodeJS.ErrnoException).code === "ENOENT") return { entries: [] };
       throw cause;
     }
     try {
-      const value = JSON.parse(text) as { version?: unknown; entries?: unknown };
-      if (value.version === THREAD_VERSION && Array.isArray(value.entries)) return value.entries as PluginAssistantEntry[];
+      const value = JSON.parse(text) as { version?: unknown; entries?: unknown; session?: AgentSession };
+      // compat: since beta.5.12, remove from beta.7 and 2026-12-31. Version 1 kept no agent session; it is written back as 2.
+      if (value.version === 1 && Array.isArray(value.entries)) return { entries: value.entries as PluginAssistantEntry[] };
+      if (value.version === THREAD_VERSION && Array.isArray(value.entries))
+        return { entries: value.entries as PluginAssistantEntry[], ...(isSession(value.session) ? { session: value.session } : {}) };
     } catch {
       // Below: it isn't one this version reads.
     }
@@ -226,16 +366,45 @@ export class PluginAssistant {
   }
 
   /** Keeps the newest of a conversation within its limits, starting at one of the person's messages. */
-  async #write(file: string, plugin: string, panel: string, entries: PluginAssistantEntry[]): Promise<void> {
+  async #write(file: string, plugin: string, panel: string, entries: PluginAssistantEntry[], session?: AgentSession): Promise<void> {
     let start = Math.max(0, entries.length - PLUGIN_ASSISTANT_LIMITS.entries);
     const size = (entry: PluginAssistantEntry) => entry.text.length + (entry.role === "assistant" ? (entry.tools ?? []).reduce((sum, tool) => sum + tool.result.length + JSON.stringify(tool.input ?? null).length, 0) : 0);
     let chars = entries.slice(start).reduce((sum, entry) => sum + size(entry), 0);
     while (start < entries.length - 1 && (chars > PLUGIN_ASSISTANT_LIMITS.chars || entries[start]!.role !== "user")) chars -= size(entries[start++]!);
     await mkdir(path.dirname(file), { recursive: true });
     const temporary = `${file}.${randomUUID()}.tmp`;
-    await writeFile(temporary, JSON.stringify({ version: THREAD_VERSION, plugin, panel, entries: entries.slice(start) }));
+    const written = entries.slice(start);
+    // The session matches the conversation as written; a later run that finds it changed starts again.
+    await writeFile(temporary, JSON.stringify({ version: THREAD_VERSION, plugin, panel, entries: written, ...(session ? { session: { ...session, entries: written.length } } : {}) }));
     await rename(temporary, file);
   }
+}
+
+function isSession(value: unknown): value is AgentSession {
+  if (!value || typeof value !== "object") return false;
+  const session = value as Record<string, unknown>;
+  return ["runtime", "model", "id", "setup"].every((key) => typeof session[key] === "string") && typeof session.entries === "number";
+}
+
+const PAST_STEPS = "The assistant reached the most steps a run takes.";
+
+/** How many of the latest entries a new agent session is told, and how much of each. */
+const TOLD_ENTRIES = 20;
+const TOLD_CHARS = 2_000;
+
+/**
+ * What an agent starting a panel's conversation is told: the latest entries,
+ * each cut short, with the tools used, then what the person said now.
+ */
+function agentPrompt(entries: readonly PluginAssistantEntry[], text: string): string {
+  if (!entries.length) return text;
+  const short = (value: string) => value.length > TOLD_CHARS ? `${value.slice(0, TOLD_CHARS)}…` : value;
+  const lines = entries.slice(-TOLD_ENTRIES).map((entry) => {
+    if (entry.role === "user") return `User: ${short(entry.text)}${entry.images ? ` [${entry.images} image${entry.images === 1 ? "" : "s"}, not kept]` : ""}`;
+    const tools = (entry.tools ?? []).map((tool) => `  - used ${tool.name}${tool.error ? " (failed)" : ""}: ${short(tool.result)}`);
+    return [`Assistant: ${short(entry.text || NO_ANSWER)}`, ...tools].join("\n");
+  });
+  return `The conversation in this panel so far:\n\n${lines.join("\n\n")}\n\nAnswer this message:\n\n${text}`;
 }
 
 function cut(text: string): string {
