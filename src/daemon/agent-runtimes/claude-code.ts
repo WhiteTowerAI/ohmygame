@@ -643,8 +643,8 @@ export class ClaudeCodeDriver implements NativeDriver {
     try {
       response = await this.#control_response(request, requestId);
     } catch (cause) {
-      if (child?.running && this.#process === child)
-        child.write({
+      if (this.#process === child)
+        child?.answer({
           type: "control_response",
           response: {
             subtype: "error",
@@ -654,8 +654,8 @@ export class ClaudeCodeDriver implements NativeDriver {
         });
       return;
     }
-    if (child?.running && this.#process === child)
-      child.write({
+    if (this.#process === child)
+      child?.answer({
         type: "control_response",
         response: { subtype: "success", request_id: requestId, response },
       });
