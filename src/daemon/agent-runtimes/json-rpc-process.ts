@@ -103,20 +103,6 @@ export class JsonRpcProcess {
     return this.process.stop();
   }
 
-  /**
-   * Answers a request of the CLI's. One answered after the CLI stopped, such
-   * as a tool that settles after its turn was interrupted, goes nowhere: its
-   * exit reports the CLI going away.
-   */
-  #reply(message: unknown): void {
-    if (!this.process.running) return;
-    try {
-      this.process.write(message);
-    } catch {
-      // Its input closed before it exited.
-    }
-  }
-
   #receive(line: string): void {
     let message: Record<string, unknown>;
     try {
@@ -139,9 +125,9 @@ export class JsonRpcProcess {
           }),
         )
       ).then(
-        (result) => this.#reply({ jsonrpc: "2.0", id, result }),
+        (result) => this.process.answer({ jsonrpc: "2.0", id, result }),
         (cause) =>
-          this.#reply({
+          this.process.answer({
             jsonrpc: "2.0",
             id,
             error: {

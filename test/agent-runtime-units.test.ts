@@ -784,7 +784,7 @@ describe("coding agent discovery", () => {
 });
 
 describe("JSON-RPC to a CLI", () => {
-  it("drops an answer the CLI can no longer read, as its exit reports it going away", async () => {
+  it("drops an answer the CLI can no longer read, as its exit reports it going away (Claude Code answers through the same `answer`)", async () => {
     // A CLI that asks one thing and keeps running, as Codex does while a tool it called settles.
     const script = `process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "item/tool/call", params: {} }) + "\\n"); setInterval(() => {}, 1000);`;
     let answer!: (value: unknown) => void;
