@@ -299,6 +299,16 @@ Open **Project settings** from the top right of Asset Canvas (or a project's Des
 
 Generation uses the explicit node/request model first, then the project's default, then the global default. Global **Automatic** uses the first available model; when none is available, generation reports that a provider must be connected. An unavailable explicit or configured default produces an error instead of selecting another provider.
 
+Language models answer outside a conversation too: Canvas text, documents and
+tables, random ideas, project names and plugins' [AI models](plugins.md#ai-models).
+They choose from the visible language models and the models of coding agents
+that can run [sealed](coding-agents.md#sealed-turns) (the built-in CLIs, and
+plugin agents with a `sealed` launch). Without an explicit model they use the
+project's own default language model when it sets one, else the
+chat default chosen in **Settings → Agents** (a coding agent's model included),
+else the app's default language model, else the first of them (`src/daemon/text-models.ts`). Someone with only a coding
+agent, and no provider, can use all of them.
+
 Changing defaults affects newly created nodes and requests without an explicit model. Existing nodes keep their saved choices. Both Canvas generations and project AI tools use this rule, and generation history records the resolved model so retries keep the original selection.
 
 ## Native 3D catalog updates

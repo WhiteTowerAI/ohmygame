@@ -531,7 +531,10 @@ permission request is refused without asking. It runs in an empty private
 folder, and keeps no native session unless asked to. A plugin ACP agent is
 sealed only by its manifest's `sealed` launch; one without it is not offered
 outside conversations. Each CLI's flags are in
-[sealed turns](coding-agents.md#sealed-turns).
+[sealed turns](coding-agents.md#sealed-turns). `TextModels`
+(`src/daemon/text-models.ts`) puts these agents' models beside Pi's for every
+answer outside a conversation, Canvas text, ideas, project names and plugins'
+models, and answers with Pi or a sealed turn by the model's kind.
 
 OpenCode v2 adds instructions and staged Skills in memory/private files. Its v2
 MCP registration disables code mode to preserve tool names and results, and

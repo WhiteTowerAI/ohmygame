@@ -94,7 +94,9 @@ Native effort/variant strings are exposed as `nativeReasoningLevels` and stored
 separately from Pi's reasoning enum. Saving a native default keeps both model
 and effort as `defaultModel` in `agent-runtimes.json`; it applies while that
 agent is enabled and offers the model. Choosing a Pi default clears it. Plain
-`GET /models` continues to report Pi's default for one-off generation.
+`GET /models` reports Pi's default as `defaultModel`; answers outside a
+conversation use the
+[default language model](custom-models.md#global-and-project-defaults).
 An explicitly chosen different model does not inherit an incompatible effort.
 Context usage uses the native context window when reported. Stored assistant
 messages record the latest model request's usage, as Pi's own messages do,
@@ -648,7 +650,16 @@ A turn keeps no native session unless the caller asks to continue it
 session deleted afterwards); a plugin ACP agent may keep its own history. A
 continued session keeps the instructions it began with. Only agents that can
 be sealed list their models with `standalone: true`; a plugin agent without a
-`sealed` launch is offered only in conversations. Stopping a turn asks the
+`sealed` launch is offered only in conversations.
+
+Canvas text, documents and tables, random ideas, project names and plugins'
+`models.complete` answer with these models in one sealed turn each
+(`TextModels`, `src/daemon/text-models.ts`). Several messages become one
+transcript prompt; images go with the last message, to Claude Code and Codex
+only. A request's effort is the agent's own (`nativeReasoningLevel`), and
+the agent sets its own output limit and may report no token usage.
+
+Stopping a turn asks the
 agent to stop, then stops its process if the turn hasn't ended within
 a few seconds.
 

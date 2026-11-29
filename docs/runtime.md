@@ -677,10 +677,12 @@ project of its own.
 
 New projects created without an explicit name can be named once from their first
 meaningful chat request, using the conversation's selected language model and
-the request's language. A conversation on a coding agent (Claude Code, Codex or
-a plugin's) names with Pi's default model instead, since a coding agent can't
-take a separate short request; with neither, the project keeps its name. A
-name the model wraps in a Markdown code fence still counts. This separate background request has a 15-second limit
+the request's language. A coding agent's model names it in a
+[sealed turn](coding-agents.md#sealed-turns); one whose agent can't run sealed
+(a plugin's without a `sealed` launch) names with the
+[default language model](custom-models.md#global-and-project-defaults)
+instead; with none, the project keeps its name. A
+name the model wraps in a Markdown code fence still counts. This separate background request has a 45-second limit
 and never blocks the agent turn. Greetings, attachment-only messages and failed
 naming requests leave the project eligible for a later message. Manual names,
 duplicates and legacy projects are preserved; a delayed AI result cannot replace
@@ -931,8 +933,8 @@ start with, from the enabled plugins that start projects (Web Game Studio,
 Game Studio, Godot and the engine and mini-game plugins); their
 mentions lead the first message in the order chosen. Beside the box's **+**,
 **Random idea** fills it with one short idea for the type, which can be edited
-before sending: the daemon's `POST /ideas/game` asks the chosen model, or Pi's
-default model when the chosen one is a coding agent's, in the app's language
+before sending: the daemon's `POST /ideas/game` asks the chosen model, or the
+default language model when it can't answer outside a conversation, in the app's language
 and away from the idea showing; with no such model, or when the call fails, it
 picks one of the type's own ideas. The former studio pages are gone; their
 links (`#/web-game`, `#/interactive-story`, `#/godot`, `#/asset-canvas`,

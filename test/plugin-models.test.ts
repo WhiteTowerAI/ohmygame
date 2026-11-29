@@ -7,6 +7,8 @@ import { createApp } from "../src/daemon/app.js";
 import type { RuntimeModel } from "../src/daemon/agent.js";
 import { PluginLimits } from "../src/daemon/plugin-limits.js";
 import { PluginModelError, PluginModels } from "../src/daemon/plugin-models.js";
+import { TextModels, type TextModelsOptions } from "../src/daemon/text-models.js";
+import type { AgentRunRequest } from "../src/daemon/agent-runtimes/service.js";
 import { PluginAssistant, PluginAssistantError, type PluginAssistantTool } from "../src/daemon/plugin-assistant.js";
 import { PLUGIN_ASSISTANT_LIMITS, readPluginAssistantRequest, type PluginAssistantEvent } from "../src/shared/plugin-assistant.js";
 import { PLUGIN_MODEL_LIMITS, readPluginModelRequest } from "../src/shared/plugin-models.js";
@@ -25,14 +27,19 @@ type Response = Awaited<ReturnType<ModelRuntime["completeSimple"]>>;
 const answer = (text: string, stopReason: Response["stopReason"] = "stop", extra: Partial<Response> = {}) =>
   ({ role: "assistant", content: [{ type: "text", text }], stopReason, usage: { input: 12, output: 5 }, ...extra }) as unknown as Response;
 
-function service(complete: ModelRuntime["completeSimple"], defaults: { provider: string; id: string } | null = { provider: "openai", id: "vision" }, available = [FAST, VISION]) {
+function service(complete: ModelRuntime["completeSimple"], defaults: { provider: string; id: string } | null = { provider: "openai", id: "vision" }, available = [FAST, VISION], agents: Partial<TextModelsOptions["agents"]> = {}) {
   const completeSimple = vi.fn(complete);
   const logs: string[] = [];
   let now = 0;
+  const runtime = { completeSimple, getProvider: () => undefined } as unknown as ModelRuntime;
   const models = new PluginModels({
-    runtime: async () => ({ completeSimple }) as unknown as ModelRuntime,
-    models: async () => available,
-    defaultModel: () => defaults ?? undefined,
+    models: new TextModels({
+      runtime: async () => runtime,
+      piModels: async () => available,
+      piDefault: () => defaults ?? undefined,
+      projectDefault: () => undefined,
+      agents: { models: async () => ({ models: [] }), model: async () => undefined, run: async () => { throw new Error("No coding agent"); }, defaultModel: () => undefined, ...agents },
+    }),
     log: (plugin, text) => logs.push(`${plugin}: ${text}`),
     now: () => now,
   });
@@ -124,7 +131,50 @@ describe("plugin model requests", () => {
     await expect(none.models.complete("acme/fx", undefined, ask("x"))).rejects.toThrow("No language model is set up");
     const throwing = service(async () => { throw new Error("socket hang up"); });
     await expect(throwing.models.complete("acme/fx", undefined, ask("x"))).rejects.toMatchObject({ message: "socket hang up", statusCode: 502 });
-    expect(throwing.logs).toEqual(["acme/fx: Asked openai/vision: failed"]);
+    expect(throwing.logs).toEqual(["acme/fx: Asked openai/vision: 0 tokens in, 0 out (error)"]);
+  });
+
+  it("lists coding agents' sealed models and asks them as one sealed turn", async () => {
+    const sonnet = { provider: "claude-code-cli", id: "sonnet", name: "Sonnet", providerName: "Claude Code", reasoningLevels: [], nativeReasoningLevels: ["high"], standalone: true };
+    const conversational = { provider: "agent.acme.gem.plain", id: "fast", name: "Fast", providerName: "Gem", reasoningLevels: [] };
+    const runs: AgentRunRequest[] = [];
+    const agents = {
+      models: async () => ({ models: [sonnet, conversational] }),
+      defaultModel: () => ({ model: { provider: "claude-code-cli", id: "sonnet" }, nativeReasoningLevel: "high" }),
+      run: async (request: AgentRunRequest) => {
+        runs.push(request);
+        return { text: '```json\n{"ok":true}\n```', usage: { input: 30, output: 4, cacheRead: 0, cacheWrite: 0 }, stopReason: "stop" as const };
+      },
+    };
+    // Only a CLI: its model is the default, and one that can't be sealed isn't listed.
+    const { models, completeSimple, logs } = service(async () => answer("unused"), null, [], agents);
+    expect(await models.list()).toEqual([{ provider: "claude-code-cli", id: "sonnet", name: "Sonnet", images: true, default: true }]);
+    const read = readPluginModelRequest({ system: "You rate effects.", json: true, maxTokens: 50, messages: [
+      { role: "user", text: "Rate these", images: [{ data: "aGk=", type: "image/png" }] }, { role: "assistant", text: "Which one?" }, { role: "user", text: "The fire", images: [{ data: "Ynll", type: "image/jpeg" }] },
+    ] });
+    if (!read.ok) throw new Error(read.error);
+    await expect(models.complete("acme/fx", undefined, read.request)).resolves.toEqual({
+      text: '```json\n{"ok":true}\n```', json: { ok: true }, model: { provider: "claude-code-cli", id: "sonnet" }, usage: { input: 30, output: 4 }, stopReason: "stop",
+    });
+    expect(completeSimple).not.toHaveBeenCalled();
+    expect(runs[0]).toMatchObject({ runtime: "claude-code-cli", model: "sonnet", reasoningLevel: "high", images: [{ type: "image", mimeType: "image/png", data: "aGk=" }, { type: "image", mimeType: "image/jpeg", data: "Ynll" }] });
+    expect(runs[0]!.instructions).toContain("You rate effects.");
+    expect(runs[0]!.instructions).toContain("Answer with JSON only");
+    // Images from earlier messages go too, each named where it came.
+    expect(runs[0]!.prompt).toContain("User: Rate these\n\nAttached images: image 1.\n\nAssistant: Which one?");
+    expect(runs[0]!.prompt).toMatch(/The fire\n\nAttached images: image 2\.$/);
+    expect(logs).toEqual(["acme/fx: Asked claude-code-cli/sonnet: 30 tokens in, 4 out"]);
+    await expect(models.complete("acme/fx", undefined, ask("x", { model: { provider: "agent.acme.gem.plain", id: "fast" } }))).rejects.toMatchObject({ statusCode: 409 });
+    // The panel assistant still runs on Pi's models until it can run on coding agents.
+    await expect(models.choosePi(undefined, { provider: "claude-code-cli", id: "sonnet" })).rejects.toThrow("can't use coding agents yet");
+    await expect(models.choosePi(undefined)).rejects.toThrow("No language model is set up");
+    const both = service(async () => answer("unused"), { provider: "openai", id: "vision" }, [FAST, VISION], agents);
+    expect((await both.models.list()).find((model) => model.default)).toMatchObject({ provider: "claude-code-cli" });
+    await expect(both.models.choosePi(undefined)).resolves.toMatchObject({ model: { id: "vision" } });
+    // An assistant that picked the listed default, a coding agent's, gets Pi's.
+    await expect(both.models.choosePi(undefined, { provider: "claude-code-cli", id: "sonnet" })).resolves.toMatchObject({ model: { id: "vision" } });
+    // Also one whose agent's catalog is still loading.
+    await expect(both.models.choosePi(undefined, { provider: "codex-cli", id: "gpt-6.2-sol" })).resolves.toMatchObject({ model: { id: "vision" } });
   });
 
   it("lets a plugin run a few at a time and so many a minute, and stops one it gives up on", async () => {

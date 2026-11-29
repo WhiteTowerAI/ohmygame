@@ -4,7 +4,8 @@ import path from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/daemon/app.js";
-import { textGenerationModel } from "../src/daemon/text-generation.js";
+import { TextModels } from "../src/daemon/text-models.js";
+import type { AgentModel, AgentModelRef } from "../src/shared/contracts.js";
 import { ProjectNaming } from "../src/daemon/project-naming.js";
 import { ProjectManager } from "../src/daemon/projects.js";
 import type { RuntimeModel } from "../src/daemon/agent.js";
@@ -36,12 +37,49 @@ function deferred<T>() {
 }
 
 describe("background project naming", () => {
-  it("names with Pi's default model when the conversation runs on a coding agent", () => {
-    const piDefault = { provider: "custom-relay", id: "gpt-6.1-sol" };
-    expect(textGenerationModel({ provider: "openai", id: "gpt-6" }, () => piDefault)).toEqual({ provider: "openai", id: "gpt-6" });
-    expect(textGenerationModel({ provider: "claude-code-cli", id: "opus" }, () => piDefault)).toBe(piDefault);
-    expect(textGenerationModel({ provider: "codex-cli", id: "gpt-6" }, () => undefined)).toBeUndefined();
-    expect(textGenerationModel(undefined, () => piDefault)).toBe(piDefault);
+  it("names with the conversation's model when it can answer outside it, else the default", async () => {
+    const pi = (id: string): RuntimeModel => ({ provider: "openai", id, name: id, api: "openai-completions", baseUrl: "https://fixture.example/v1", reasoning: false, input: ["text"], contextWindow: 32_000, maxTokens: 4_096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+    const agent = (provider: string, id: string, standalone: boolean): AgentModel => ({ provider, id, name: id, providerName: provider, reasoningLevels: [], ...(standalone ? { standalone } : {}) });
+    let piModels = [pi("gpt-6"), pi("gpt-6-mini")];
+    let nativeDefault: AgentModelRef | undefined;
+    let projectDefault: AgentModelRef | undefined;
+    let loading = false;
+    const appDefault = { provider: "openai", id: "gpt-6-mini" };
+    const models = new TextModels({
+      runtime: async () => ({ getProvider: () => undefined }) as unknown as ModelRuntime,
+      piModels: async () => piModels,
+      piDefault: () => appDefault,
+      projectDefault: () => projectDefault,
+      agents: {
+        models: async () => ({ models: [...(loading ? [] : [agent("claude-code-cli", "opus", true)]), agent("agent.acme.gem.plain", "fast", false)] }),
+        model: async (wanted) => wanted.provider === "claude-code-cli" && wanted.id === "opus" ? agent("claude-code-cli", "opus", true) : undefined,
+        run: async () => { throw new Error("unused"); },
+        defaultModel: () => nativeDefault && { model: nativeDefault },
+      },
+    });
+    const ref = async (wanted?: AgentModelRef, workspace?: string) => (await models.choose(wanted, workspace))?.ref;
+    // A coding agent's model that runs sealed names the project itself; one that can't leaves it to the default.
+    expect(await ref({ provider: "claude-code-cli", id: "opus" })).toEqual({ provider: "claude-code-cli", id: "opus" });
+    expect(await ref({ provider: "agent.acme.gem.plain", id: "fast" })).toBeUndefined();
+    // The default: the app's Pi default, unless a coding agent's was chosen since, unless the project has its own.
+    expect(await ref()).toEqual(appDefault);
+    nativeDefault = { provider: "claude-code-cli", id: "opus" };
+    expect(await ref(undefined, "/project")).toEqual(nativeDefault);
+    projectDefault = { provider: "openai", id: "gpt-6" };
+    expect(await ref(undefined, "/project")).toEqual(projectDefault);
+    // Also when the project's own choice is the app's.
+    projectDefault = appDefault;
+    expect(await ref(undefined, "/project")).toEqual(appDefault);
+    projectDefault = undefined;
+    // An agent whose catalog is still loading is waited for.
+    loading = true;
+    expect(await ref({ provider: "claude-code-cli", id: "opus" })).toEqual(nativeDefault);
+    expect(await ref()).toEqual(nativeDefault);
+    loading = false;
+    // With only a CLI, its model.
+    piModels = [];
+    nativeDefault = undefined;
+    expect(await ref()).toEqual({ provider: "claude-code-cli", id: "opus" });
   });
   it("resolves the conversation model through the runtime and sends the saved rename event", async () => {
     const model: RuntimeModel = {

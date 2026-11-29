@@ -635,7 +635,10 @@ export interface AssetCanvasTextReference {
 export interface AssetCanvasTextGenerationRequest {
   instruction: string;
   model?: AgentModelRef;
+  /** Pi's reasoning level, for a Pi model. */
   reasoningLevel?: AgentReasoningLevel;
+  /** A coding agent's own effort, for its model. */
+  nativeReasoningLevel?: string;
   referenceSource?: AssetCanvasTextGenerationSource;
 }
 

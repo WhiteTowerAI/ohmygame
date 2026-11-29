@@ -4,7 +4,7 @@ import path from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { RuntimeModel } from "./agent.js";
 import { PluginModelError, type PluginModels } from "./plugin-models.js";
-import { responseText } from "./text-generation.js";
+import { responseText } from "./text-models.js";
 import {
   PLUGIN_ASSISTANT_LIMITS,
   type PluginAssistantEntry,
@@ -89,7 +89,7 @@ export class PluginAssistant {
     const { request, signal } = run;
     // Read first, so a conversation that can't be read is never written over.
     const kept = await this.#read(file);
-    const { runtime, model } = await this.options.models.choose(run.workspacePath, request.model);
+    const { runtime, model } = await this.options.models.choosePi(run.workspacePath, request.model);
     if (request.images?.length && !model.input.includes("image"))
       throw new PluginModelError(`${model.name} doesn't read images. Pick a model from models.list whose images is true.`, 400);
     const tools = new Map(run.tools.map((tool) => [tool.name, tool]));
