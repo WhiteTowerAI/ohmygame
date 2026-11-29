@@ -7,7 +7,9 @@ import { place, Titlebar, type TitlebarNodes } from "./panel-layout.js";
 import { DropdownMenu, IconButton, type MenuEntry } from "./ui/index.js";
 import { t } from "./i18n.js";
 import "./project-frame.css";
-import { setLab, useLab } from "./layout-lab.js"; // LAB ONLY
+import { useLab } from "./layout-lab.js"; // LAB ONLY
+
+const RAIL_HIDDEN_KEY = "ohmygame-project-rail-hidden";
 
 /** Where <ProjectTop> puts the project's name and its actions. */
 const TopSlots = createContext<{ name: HTMLElement; actions: HTMLElement } | null>(null);
@@ -28,6 +30,7 @@ function titleNode(className: string): HTMLDivElement {
  */
 export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: ReactNode; children: ReactNode }) {
   const lab = useLab(); // LAB ONLY
+  const [railHidden, setRailHidden] = useState(() => localStorage.getItem(RAIL_HIDDEN_KEY) === "true");
   const startHolder = useRef<HTMLDivElement>(null);
   const endHolder = useRef<HTMLDivElement>(null);
   const [nodes] = useState(() => {
@@ -53,8 +56,10 @@ export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: Re
     if (!nodes.start.parentNode) titlebar.release();
   }, [nodes, titlebar]);
 
-  // LAB ONLY: the toggle switches the rail and the expanded sidebar.
-  const toggleRail = () => setLab({ nav: lab.nav === "sidebar" ? "rail" : "sidebar" });
+  const toggleRail = () => setRailHidden((hidden) => {
+    localStorage.setItem(RAIL_HIDDEN_KEY, String(!hidden));
+    return !hidden;
+  });
   useEffect(() => {
     const mac = isMac();
     const onKey = (event: KeyboardEvent) => {
@@ -67,10 +72,9 @@ export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: Re
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const expanded = lab.nav === "sidebar"; // LAB ONLY: the old hidden-rail choice is ignored here.
-  const toggleLabel = expanded ? t("sidebar.hideRail") : t("sidebar.showRail");
+  const toggleLabel = railHidden ? t("sidebar.showRail") : t("sidebar.hideRail");
   return (
-    <div className={`project-frame${expanded ? "" : " is-sidebar-collapsed"}`}>
+    <div className={`project-frame${lab.nav === "sidebar" ? "" : " is-sidebar-collapsed"}${railHidden ? " is-rail-hidden" : ""}`}>
       {rail}
       <header className="project-top">
         <div ref={startHolder} className="project-top-start" />
@@ -84,7 +88,7 @@ export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: Re
           </TopSlots.Provider>
         </Titlebar.Provider>
       </div>
-      {createPortal(<IconButton size="sm" label={toggleLabel} aria-expanded={expanded} onClick={toggleRail}>
+      {createPortal(<IconButton size="sm" label={toggleLabel} aria-expanded={!railHidden} onClick={toggleRail}>
         <PanelToggle size="md" />
       </IconButton>, nodes.toggle)}
     </div>

@@ -126,7 +126,7 @@
 }
 
 /* The expanded sidebar: on the canvas, like the rail, with names and conversations. */
-[data-lab-nav="sidebar"] .project-frame {
+[data-lab-nav="sidebar"] .project-frame:not(.is-rail-hidden) {
   --sidebar-width: 248px;
 }
 
