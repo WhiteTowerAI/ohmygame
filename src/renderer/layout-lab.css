@@ -1,0 +1,221 @@
+/* LAB ONLY — not for merging. Cards for the project page, switched from the lab panel. */
+
+:root {
+  --lab-ring: rgb(255 255 255 / 12%);
+  --lab-drop-far: rgb(0 0 0 / 30%);
+  --lab-drop-near: rgb(0 0 0 / 30%);
+  --lab-lit: rgb(255 255 255 / 6%);
+  --lab-canvas: var(--color-app);
+}
+
+:root[data-appearance="light"] {
+  --lab-ring: rgb(0 0 0 / 12%);
+  --lab-drop-far: rgb(0 0 0 / 4%);
+  --lab-drop-near: rgb(0 0 0 / 8%);
+  --lab-lit: transparent;
+}
+
+:root[data-lab-canvas="deep"] {
+  --lab-canvas: color-mix(in srgb, var(--color-app), black 40%);
+}
+
+:root[data-lab-canvas="deep"][data-appearance="light"] {
+  --lab-canvas: color-mix(in srgb, var(--color-app), black 4%);
+}
+
+/* The window's background is the canvas; the rail and the title bar sit on it. */
+[data-lab-layout="cards"] .project-frame {
+  background: var(--lab-canvas);
+}
+
+[data-lab-layout="cards"] .project-frame > .sidebar,
+[data-lab-layout="cards"] .project-frame .sidebar-titlebar {
+  border: 0;
+  background: transparent;
+}
+
+[data-lab-layout="cards"] .project-top {
+  border-bottom: 0;
+}
+
+/* Each area is a card, the gap between them the divider. */
+[data-lab-layout="cards"] .dock {
+  gap: var(--lab-gap);
+  padding: 0 var(--lab-gap) var(--lab-gap) 0;
+  background: transparent;
+}
+
+/* With the tabs in the title bar, the cards reach the window's top, a gap in. */
+[data-lab-layout="cards"] .project-frame:has(.dock-title-start) .dock {
+  padding-top: var(--lab-gap);
+}
+
+[data-lab-layout="cards"] .dock-area {
+  border-radius: var(--lab-radius);
+}
+
+[data-lab-layout="cards"] .dock-body {
+  border-radius: 0 0 var(--lab-radius) var(--lab-radius);
+}
+
+[data-lab-layout="cards"] .dock-area.is-drop::after {
+  border-radius: inherit;
+}
+
+[data-lab-layout="cards"] .dock-tabs.is-titlebar {
+  border-bottom: 0;
+}
+
+[data-lab-layout="cards"][data-lab-edge="ring"] .dock-area {
+  box-shadow: 0 0 0 0.5px var(--lab-ring);
+}
+
+[data-lab-layout="cards"][data-lab-edge="raised"] .dock-area {
+  box-shadow:
+    0 -0.5px 0 var(--lab-lit),
+    0 0 0 0.5px var(--lab-ring),
+    0 1px 2px -1px var(--lab-drop-near),
+    0 2px 4px var(--lab-drop-far);
+}
+
+/* Resize handles centred in the gap. */
+[data-lab-layout="cards"] .dock-resizer-left {
+  right: calc((var(--lab-gap) / 2 + 4px) * -1);
+}
+
+[data-lab-layout="cards"] .dock-resizer-right {
+  left: calc((var(--lab-gap) / 2 + 4px) * -1);
+}
+
+[data-lab-layout="cards"] .dock-resizer-bottom {
+  top: calc((var(--lab-gap) / 2 + 4px) * -1);
+}
+
+/* Simulated macOS window buttons, where the desktop app draws them. */
+.lab-lights {
+  display: none;
+}
+
+.lab-mac .lab-lights {
+  position: fixed;
+  z-index: 10000;
+  top: 18px;
+  left: 26px;
+  display: flex;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.lab-lights i {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ff5f57;
+}
+
+.lab-lights i:nth-child(2) {
+  background: #febc2e;
+}
+
+.lab-lights i:nth-child(3) {
+  background: #28c840;
+}
+
+/* the panel */
+.lab-panel,
+.lab-fab {
+  position: fixed;
+  z-index: 10001;
+  right: 16px;
+  bottom: 16px;
+  color: #ececec;
+  font: 12px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+}
+
+.lab-fab {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(20 20 20 / 92%);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 40%);
+  cursor: pointer;
+}
+
+.lab-panel {
+  display: grid;
+  gap: 8px;
+  width: 300px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgb(20 20 20 / 94%);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 45%), 0 0 0 1px rgb(255 255 255 / 10%);
+  backdrop-filter: blur(12px);
+}
+
+.lab-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.lab-panel header button {
+  border: 0;
+  background: transparent;
+  color: #a3a3a3;
+  cursor: pointer;
+}
+
+.lab-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.lab-row {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.lab-row.is-disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.lab-row > span {
+  color: #a3a3a3;
+}
+
+.lab-seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgb(255 255 255 / 6%);
+}
+
+.lab-seg button,
+.lab-presets button {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #cfcfcf;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.lab-presets button {
+  padding: 6px;
+  background: rgb(255 255 255 / 6%);
+}
+
+.lab-seg button[aria-pressed="true"],
+.lab-presets button[aria-pressed="true"] {
+  background: #ececec;
+  color: #141414;
+}

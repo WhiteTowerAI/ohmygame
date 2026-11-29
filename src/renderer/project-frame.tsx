@@ -7,6 +7,7 @@ import { place, Titlebar, type TitlebarNodes } from "./panel-layout.js";
 import { DropdownMenu, IconButton, type MenuEntry } from "./ui/index.js";
 import { t } from "./i18n.js";
 import "./project-frame.css";
+import { useLab } from "./layout-lab.js"; // LAB ONLY
 
 const RAIL_HIDDEN_KEY = "ohmygame-project-rail-hidden";
 
@@ -28,6 +29,7 @@ function titleNode(className: string): HTMLDivElement {
  * ⌘B / Ctrl+B, hides it.
  */
 export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: ReactNode; children: ReactNode }) {
+  const lab = useLab(); // LAB ONLY
   const [railHidden, setRailHidden] = useState(() => localStorage.getItem(RAIL_HIDDEN_KEY) === "true");
   const startHolder = useRef<HTMLDivElement>(null);
   const endHolder = useRef<HTMLDivElement>(null);
@@ -79,7 +81,7 @@ export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: Re
         <div ref={endHolder} className="project-top-end" />
       </header>
       <div className="project-body">
-        <Titlebar.Provider value={titlebar}>
+        <Titlebar.Provider value={lab.titlebar === "separate" ? null : titlebar}>
           <TopSlots.Provider value={slots}>
             {top}
             {children}

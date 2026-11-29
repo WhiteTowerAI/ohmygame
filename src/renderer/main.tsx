@@ -35,6 +35,8 @@ applyAutoUpdate();
 if (window.ohMyGameDesktop?.platform === "darwin") {
   document.documentElement.classList.add("desktop-macos");
 }
+// LAB ONLY
+(await import("./layout-lab.js")).mountLayoutLab();
 const content = (
   <ErrorBoundary
     label={t("errorBoundary.label.application")}
