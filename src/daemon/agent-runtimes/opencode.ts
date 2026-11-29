@@ -120,6 +120,8 @@ export class OpenCodeDriver implements NativeDriver {
   }
 
   #disposed = false;
+  /** The session this driver made, the only one an ephemeral turn deletes. */
+  #created?: string;
   #server?: OpenCodeServer;
   #launching?: AgentProcess;
   #starting?: Promise<OpenCodeServer>;
@@ -244,9 +246,9 @@ export class OpenCodeDriver implements NativeDriver {
     this.#turn = undefined;
     this.#bridge?.revoke();
     this.#bridge = undefined;
-    // An ephemeral turn leaves no session in OpenCode's history.
-    if (this.context.sealed?.ephemeral && this.#sessionId && this.#server)
-      await bounded(this.#api("DELETE", `/session/${this.#sessionId}`).catch(() => {}), 2_000);
+    // An ephemeral turn leaves no session of its own in OpenCode's history.
+    if (this.context.sealed?.ephemeral && this.#created && this.#server)
+      await bounded(this.#api("DELETE", `/session/${this.#created}`).catch(() => {}), 2_000);
     this.#server?.events.abort();
     await (this.#server?.process ?? this.#launching)?.stop();
     turn?.resolve({ status: "aborted" });
@@ -314,6 +316,7 @@ export class OpenCodeDriver implements NativeDriver {
       if (typeof created?.id !== "string")
         throw new Error("OpenCode did not start a session");
       this.#sessionId = created.id;
+      this.#created = created.id;
     }
     const info = record(await this.#api("GET", `/session/${this.#sessionId}`));
     const directory = record(info?.location)?.directory;

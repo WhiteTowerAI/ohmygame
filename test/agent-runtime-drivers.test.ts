@@ -3108,6 +3108,12 @@ describe("OpenCode adapter", () => {
     // An ephemeral turn leaves no session behind.
     await f.driver.dispose();
     expect(f.sent.filter((r) => r.method === "DELETE").map((r) => r.route)).toEqual(["/api/session/ses_1"]);
+    // A session it continues, rather than made, is not its to delete.
+    const resumed = await openCodeFixture({ sealed: { ephemeral: true }, resume: "opencode-v2:ses_1" });
+    resumed.onPrompt(() => resumed.emit("session.execution.succeeded"));
+    await resumed.driver.runTurn({ text: "go", images: [], readOnly: false }, recordingSink().sink, new AbortController().signal);
+    await resumed.driver.dispose();
+    expect(resumed.sent.filter((r) => r.method === "DELETE")).toEqual([]);
     // The person's other MCP servers are denied for the session; OhMyGame's stays.
     expect(f.sessionPermissions()).toEqual([
       { action: "chrome devtools_*", resource: "*", effect: "deny" },
