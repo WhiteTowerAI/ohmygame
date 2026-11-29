@@ -9,8 +9,6 @@ import { t } from "./i18n.js";
 import "./project-frame.css";
 import { setLab, useLab } from "./layout-lab.js"; // LAB ONLY
 
-const RAIL_HIDDEN_KEY = "ohmygame-project-rail-hidden";
-
 /** Where <ProjectTop> puts the project's name and its actions. */
 const TopSlots = createContext<{ name: HTMLElement; actions: HTMLElement } | null>(null);
 
@@ -30,7 +28,6 @@ function titleNode(className: string): HTMLDivElement {
  */
 export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: ReactNode; children: ReactNode }) {
   const lab = useLab(); // LAB ONLY
-  const [railHidden] = useState(() => localStorage.getItem(RAIL_HIDDEN_KEY) === "true");
   const startHolder = useRef<HTMLDivElement>(null);
   const endHolder = useRef<HTMLDivElement>(null);
   const [nodes] = useState(() => {
@@ -70,9 +67,10 @@ export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: Re
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const toggleLabel = railHidden ? t("sidebar.showRail") : t("sidebar.hideRail");
+  const expanded = lab.nav === "sidebar"; // LAB ONLY: the old hidden-rail choice is ignored here.
+  const toggleLabel = expanded ? t("sidebar.hideRail") : t("sidebar.showRail");
   return (
-    <div className={`project-frame${lab.nav === "sidebar" ? "" : " is-sidebar-collapsed"}${railHidden ? " is-rail-hidden" : ""}`}>
+    <div className={`project-frame${expanded ? "" : " is-sidebar-collapsed"}`}>
       {rail}
       <header className="project-top">
         <div ref={startHolder} className="project-top-start" />
@@ -86,7 +84,7 @@ export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: Re
           </TopSlots.Provider>
         </Titlebar.Provider>
       </div>
-      {createPortal(<IconButton size="sm" label={toggleLabel} aria-expanded={!railHidden} onClick={toggleRail}>
+      {createPortal(<IconButton size="sm" label={toggleLabel} aria-expanded={expanded} onClick={toggleRail}>
         <PanelToggle size="md" />
       </IconButton>, nodes.toggle)}
     </div>

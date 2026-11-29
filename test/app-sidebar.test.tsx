@@ -519,7 +519,7 @@ describe("in a project", () => {
 
     // LAB ONLY: the toggle switches between the rail and the expanded sidebar.
     const frameElement = () => container.querySelector(".project-frame")!;
-    await act(async () => button("Hide projects")!.click());
+    await act(async () => button("Show projects")!.click());
     expect(frameElement().classList.contains("is-sidebar-collapsed")).toBe(false);
     await act(async () => button("Hide projects")!.click());
     expect(frameElement().classList.contains("is-sidebar-collapsed")).toBe(true);
