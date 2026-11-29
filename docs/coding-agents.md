@@ -81,7 +81,8 @@ Codex and Claude Code models that offer fast mode show a lightning button at
 the end of the **Thinking** row. Fast mode gives quicker replies and uses more
 of your plan's usage; Claude Code needs usage credits for it. A filled bolt on
 the model button and in **Recent** means it is on. It stays with the model it
-was turned on for, and choosing that model again in the picker turns it back on.
+was turned on for. Choosing a model again from **Recent** brings fast mode back
+as it was, on or off.
 
 The full list shows each agent's models in a group named after the agent.
 Each CLI group shows its brand icon; the conversation's model button keeps the

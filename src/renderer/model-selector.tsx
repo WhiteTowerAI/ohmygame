@@ -28,7 +28,7 @@ interface ModelSelectorProps {
   fastMode?: boolean;
   /**
    * `rememberedLevel` is the level the picker last used this model at, when the model still offers it;
-   * `rememberedFastMode` says fast mode was on then, when the picker offers it for the model.
+   * `rememberedFastMode` says whether fast mode was on then, when the picker remembers the model and offers fast mode for it.
    */
   onChange: (model: AgentModel, reasoningLevel: AgentReasoningLevel, rememberedLevel?: string, rememberedFastMode?: boolean) => void;
   onReasoningChange: (level: AgentReasoningLevel) => void;
@@ -137,10 +137,10 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
   function select(model: AgentModel, last: { level?: string; fastMode?: boolean } | undefined = recents.find((entry) => modelKey(entry) === modelKey(model))): void {
     if (modelKey(model) !== currentKey) {
       const remembered = offered(model, last?.level);
-      const rememberedFast = offersFast(model) && last?.fastMode === true;
+      const rememberedFast = offersFast(model) && last ? last.fastMode === true : undefined;
       const piLevel = !usesNativeLevels(model) && remembered ? remembered as AgentReasoningLevel : clampReasoningLevel(reasoningLevel ?? "medium", model.reasoningLevels);
       rememberModels([...currentEntry(), { provider: model.provider, id: model.id, ...(remembered ? { level: remembered } : {}), ...(rememberedFast ? { fastMode: true as const } : {}) }]);
-      onChange(model, piLevel, remembered, rememberedFast || undefined);
+      onChange(model, piLevel, remembered, rememberedFast);
     }
     close(true);
   }

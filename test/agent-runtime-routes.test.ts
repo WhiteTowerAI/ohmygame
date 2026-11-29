@@ -1222,7 +1222,11 @@ describe("coding agent routes", () => {
       `/projects/${project.body.id}/conversations/${conversation.body.id}/fast-mode`,
       { enabled: true },
     );
-    expect(fast.body).toEqual({ enabled: true });
+    expect(fast.body).toEqual({
+      model: { provider: "claude-code-cli", id: "sonnet" },
+      nativeReasoningLevel: "high",
+      fastMode: true,
+    });
     expect(
       (await call<{ settings: unknown }>("GET", `/projects/${project.body.id}/conversations/${conversation.body.id}`)).body.settings,
     ).toEqual({

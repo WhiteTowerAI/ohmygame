@@ -417,6 +417,15 @@ describe("ModelSelector interaction", () => {
     await act(async () => recent.click());
     expect(onChange).toHaveBeenLastCalledWith("fast", "low", true);
     expect(trigger.querySelector(".model-selector-fast")).not.toBeNull();
+
+    // Remembered off, it comes back off.
+    await act(async () => trigger.click());
+    await act(async () => document.querySelector<HTMLButtonElement>(".model-picker-fast")!.click());
+    await act(async () => trigger.click());
+    await act(async () => document.querySelector<HTMLButtonElement>('[title="codex-cli/plain"]')!.click());
+    await act(async () => trigger.click());
+    await act(async () => document.querySelector<HTMLButtonElement>('[title="codex-cli/fast"]')!.click());
+    expect(onChange).toHaveBeenLastCalledWith("fast", "low", false);
   });
 
   it("leaves fast mode out where the picker isn't given a way to change it", async () => {

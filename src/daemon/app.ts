@@ -70,7 +70,7 @@ import { BrowserSettingsStore, BrowserStoreError, ProjectBrowserStore } from "./
 import { USER_INSTRUCTIONS_MAX_CHARACTERS, type AgentInstructionsView, type ConversationInstructions } from "../shared/agent-instructions.js";
 import { LocalMultiplayerRuntime } from "./local-multiplayer.js";
 import { moveLocalGameServices, moveWorkspaceMultiplayer, readWorkspaceMultiplayer } from "./multiplayer-workspace.js";
-import { ACCOUNT_RUNTIME_IDS, isAccountRuntimeId, isAccountProfileIds, isAgentRuntimeId, nativeEffort, type AgentRuntimeId, type AnswerApprovalRequest } from "../shared/agent-runtimes.js";
+import { ACCOUNT_RUNTIME_IDS, isAccountRuntimeId, isAccountProfileIds, isAgentRuntimeId, nativeEffort, type AccountProfileIds, type AgentRuntimeId, type AnswerApprovalRequest } from "../shared/agent-runtimes.js";
 import { ConversationManager, sessionDirectory, type StoredConversation } from "./conversations.js";
 import { ConversationImageStore } from "./conversation-images.js";
 import { OwnedPlaytestDriver } from "./owned-playtest.js";
@@ -1819,24 +1819,7 @@ export function createApp(options: AppOptions = {}) {
         { conversationId: conversation.summary.id, turnId: itemId },
       );
     }
-    if (agentModel) {
-      const effort = nativeEffort(
-        agentModel,
-        await conversations.nativeReasoningLevel(
-          project,
-          conversation,
-          agentModel,
-        ),
-      );
-      return {
-        ...(Object.values(accountProfiles).some((id) => id !== "system")
-          ? { accountProfiles }
-          : {}),
-        model: selection,
-        ...(effort ? { nativeReasoningLevel: effort } : {}),
-        ...await conversationFastMode(project, conversation, agentModel),
-      } satisfies ConversationAgentSettings;
-    }
+    if (agentModel) return nativeSettings(project, conversation, agentModel, accountProfiles);
     const levels = supportedReasoningLevels(model!);
     const stored = await conversations.reasoningLevel(project, conversation);
     const fallback = defaultReasoningLevel(
@@ -1852,6 +1835,17 @@ export function createApp(options: AppOptions = {}) {
         ? { reasoningLevel: clampReasoningLevel(stored ?? fallback, levels) }
         : {}),
     } satisfies ConversationAgentSettings;
+  }
+
+  /** A coding agent model's settings as the conversation stored them. */
+  async function nativeSettings(project: ProjectState, conversation: StoredConversation, model: AgentModel, accountProfiles: AccountProfileIds): Promise<ConversationAgentSettings> {
+    const effort = nativeEffort(model, await conversations.nativeReasoningLevel(project, conversation, model));
+    return {
+      ...(Object.values(accountProfiles).some((id) => id !== "system") ? { accountProfiles } : {}),
+      model: { provider: model.provider, id: model.id },
+      ...(effort ? { nativeReasoningLevel: effort } : {}),
+      ...await conversationFastMode(project, conversation, model),
+    };
   }
 
   /** Fast mode as the conversation stored it for this model, while the model still offers it. */
@@ -1963,16 +1957,9 @@ export function createApp(options: AppOptions = {}) {
   function changeConversationFastMode(project: ProjectState, conversation: StoredConversation, enabled: boolean) {
     return withConversationSettings(project, conversation, async () => {
       const model = await applyConversationFastMode(project, conversation, enabled);
-      const accountProfiles = await conversations.accountProfiles(project, conversation);
-      const level = nativeEffort(model, await conversations.nativeReasoningLevel(project, conversation, model));
-      const settings: ConversationAgentSettings = {
-        model: { provider: model.provider, id: model.id },
-        ...(Object.values(accountProfiles).some((id) => id !== "system") ? { accountProfiles } : {}),
-        ...(level ? { nativeReasoningLevel: level } : {}),
-        ...(enabled ? { fastMode: true } : {}),
-      };
+      const settings = await nativeSettings(project, conversation, model, await conversations.accountProfiles(project, conversation));
       events.publish(project.id, "conversation.settings.changed", { settings }, { conversationId: conversation.summary.id });
-      return { enabled };
+      return settings;
     });
   }
   async function conversationPluginSettings(project: ProjectState, conversation: StoredConversation) {
@@ -4916,7 +4903,7 @@ export function createApp(options: AppOptions = {}) {
           }, { conversationId: conversation.summary.id, turnId: itemId });
         }
         const effort = nativeEffort(replacement.model, await conversations.nativeReasoningLevel(project, conversation, replacement.ref));
-        return { runtime, profileId, model: replacement.ref, ...(effort ? { nativeReasoningLevel: effort } : {}) };
+        return { runtime, profileId, model: replacement.ref, ...(effort ? { nativeReasoningLevel: effort } : {}), ...await conversationFastMode(project, conversation, replacement.model) };
       } catch (cause) {
         return reply.code(409).send({ error: cause instanceof Error ? cause.message : String(cause) });
       }

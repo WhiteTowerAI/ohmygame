@@ -1134,8 +1134,8 @@ export interface UpdateAgentDefaultsRequest {
 }
 export interface RenameConversationRequest { title: string }
 export type SetConversationModelRequest = AgentModelRef;
-/** Validated against the selected model: Pi enum or native effort/variant. */
 export interface SetConversationFastModeRequest { enabled: boolean }
+/** Validated against the selected model: Pi enum or native effort/variant. */
 export interface SetConversationReasoningRequest { level: string }
 export interface ConversationAgentSettings {
   accountProfiles?: AccountProfileIds;

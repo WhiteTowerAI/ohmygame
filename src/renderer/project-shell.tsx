@@ -1125,7 +1125,7 @@ export function ProjectShell({
       dispatch({ type: "conversation-settings", settings: {
         ...state.settings,
         accountProfiles: { ...state.settings.accountProfiles, [accountRuntime]: profileId },
-        ...(changed.model ? { model: changed.model, nativeReasoningLevel: changed.nativeReasoningLevel } : {}),
+        ...(changed.model ? { model: changed.model, nativeReasoningLevel: changed.nativeReasoningLevel, fastMode: changed.fastMode } : {}),
       } });
     } catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
     finally { setModelChanging(false); }
@@ -1143,7 +1143,7 @@ export function ProjectShell({
         const level = await setConversationReasoning(project.id, conversation.id, rememberedLevel);
         settings = native ? { ...settings, nativeReasoningLevel: level } : { ...settings, reasoningLevel: parseReasoningLevel(level) };
       }
-      if (rememberedFastMode && !settings.fastMode && await setConversationFastMode(project.id, conversation.id, true)) settings = { ...settings, fastMode: true };
+      if (rememberedFastMode !== undefined && rememberedFastMode !== !!settings.fastMode) settings = await setConversationFastMode(project.id, conversation.id, rememberedFastMode);
       dispatch({ type: "conversation-settings", settings });
     } catch (error) {
       dispatch({ type: "notice", message: errorMessage(error) });
@@ -1194,9 +1194,7 @@ export function ProjectShell({
     setModelChanging(true);
     dispatch({ type: "notice", message: undefined });
     try {
-      const fastMode = await setConversationFastMode(project.id, conversation.id, enabled);
-      const { fastMode: _previous, ...settings } = state.settings;
-      dispatch({ type: "conversation-settings", settings: { ...settings, ...(fastMode ? { fastMode } : {}) } });
+      dispatch({ type: "conversation-settings", settings: await setConversationFastMode(project.id, conversation.id, enabled) });
     } catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
     finally { setModelChanging(false); }
   }
