@@ -118,7 +118,8 @@ describe("plugin MCP host", () => {
   it("routes each discovered path to its original tool when names flatten alike", async () => {
     const { host, directory } = await environment();
     const callsFile = path.join(directory, "calls.jsonl");
-    const tools = ["asset.info", "asset_info", "asset-info", "echo"];
+    const longStem = "long_audio_track".repeat(3);
+    const tools = ["asset.info", "asset_info", "asset-info", "echo", longStem + ".info", longStem + "_info"];
     const definition = { command: process.execPath, args: [
       path.resolve("test/fixtures/plugin-mcp-server.mjs"), path.join(directory, "pid"), callsFile, ...tools,
     ], directTools: true };
@@ -128,6 +129,12 @@ describe("plugin MCP host", () => {
       const { tool, close } = await host.tool(config, directory);
       const invoke = (params: Record<string, unknown>) => tool.execute("test", params, undefined, undefined, undefined as never);
       await invoke({ connect: "local" });
+      const long = await invoke({ search: longStem, server: "local" });
+      const longMatches = (long.details as { matches: { tool: string; originalName?: string }[] }).matches
+        .filter(match => match.originalName?.startsWith(longStem));
+      expect(longMatches).toHaveLength(2);
+      expect(new Set(longMatches.map(match => match.tool)).size).toBe(2);
+      for (const { tool: path } of longMatches) expect(path.length).toBeLessThanOrEqual(64);
       const search = await invoke({ search: "asset", server: "local" });
       const { matches } = search.details as { matches: { tool: string }[] };
       expect(matches).toHaveLength(3);
@@ -165,11 +172,15 @@ describe("plugin MCP host", () => {
       await cached.close();
 
       // An exact manifest allow-list exposes only the declared original, at its discovered path.
-      const filtered = await host.tool({ mcpServers: { local: { ...definition, includeTools: ["asset.info"] } } }, directory);
-      await filtered.tool.execute("connect", { connect: "local" }, undefined, undefined, undefined as never);
-      const listed = await filtered.tool.execute("list", { server: "local" }, undefined, undefined, undefined as never);
-      expect(listed.details).toMatchObject({ tools: [byOriginal.get("asset.info")] });
-      await filtered.close();
+      for (const originalName of ["asset.info", "asset-info"]) {
+        const filtered = await host.tool({ mcpServers: { local: { ...definition, includeTools: [originalName] } } }, directory);
+        await filtered.tool.execute("connect", { connect: "local" }, undefined, undefined, undefined as never);
+        const listed = await filtered.tool.execute("list", { server: "local" }, undefined, undefined, undefined as never);
+        expect(listed.details).toMatchObject({ tools: [byOriginal.get(originalName)] });
+        const retired = await filtered.tool.execute("retired", { tool: "local_asset_info", args: { value: "retired" } }, undefined, undefined, undefined as never);
+        expect(retired.details).toMatchObject({ error: "tool_not_found" });
+        await filtered.close();
+      }
 
       const adapterDir = path.dirname(createRequire(import.meta.url).resolve("pi-mcp-adapter"));
       const { resolveDirectTools } = await createJiti(import.meta.url).import(path.join(adapterDir, "direct-tools.ts")) as { resolveDirectTools: (...args: unknown[]) => { originalName: string; prefixedName: string }[] };

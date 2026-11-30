@@ -1,13 +1,20 @@
 diff --git a/direct-tools.ts b/direct-tools.ts
-index 471eb0055f3217b5f941c64e52aae7eca5ceb611..707ba1292f86ef4b911f88887bb941fbde890b63 100644
+index 471eb0055f3217b5f941c64e52aae7eca5ceb611..9840dcf09abd812fddcee47a4cb52e3a8181040f 100644
 --- a/direct-tools.ts
 +++ b/direct-tools.ts
-@@ -11,14 +11,14 @@ import { formatSchema } from "./tool-metadata.ts";
+@@ -5,20 +5,20 @@ import type { DirectToolSpec, McpConfig, McpContent, ToolPrefix } from "./types.
+ import type { MetadataCache } from "./metadata-cache.ts";
+ import { lazyConnect, getFailureAgeSeconds, clearFailure } from "./init.ts";
+ import { abortable, throwIfAborted } from "./abort.ts";
+-import { isServerCacheValid, parseDirectToolSelectors } from "./metadata-cache.ts";
++import { createCachedToolSelectorCandidateIndex, isServerCacheValid, parseDirectToolSelectors, reconstructToolMetadata } from "./metadata-cache.ts";
+ export { getMissingConfiguredDirectToolServers } from "./metadata-cache.ts";
+ import { formatSchema } from "./tool-metadata.ts";
  import { resolveMcpResultContent, transformMcpContent, transformMcpResourceContents } from "./tool-registrar.ts";
  import { guardMcpOutput, guardedMcpDetails, resolveMcpOutputGuardOptions } from "./mcp-output-guard.ts";
  import { maybeStartUiSession, summarizeUiSessionResult, type UiSessionRuntime } from "./ui-session.ts";
 -import { createToolSelectorCandidateIndex, formatToolName, getToolNameCandidates, isServerDisabled, isToolAllowed, resolveToolPrefix } from "./types.ts";
-+import { collidingToolPaths, createToolSelectorCandidateIndex, formatToolName, getToolNameCandidates, isServerDisabled, isToolAllowed, resolveToolPrefix } from "./types.ts";
++import { collidingToolPaths, formatToolName, isServerDisabled, isToolAllowed, resolveToolPrefix } from "./types.ts";
  import { isUiToolVisibleToModel } from "./ui-tool-visibility.ts";
  import { resourceNameToToolName } from "./resource-tools.ts";
  import { authenticate, supportsOAuth } from "./mcp-auth-flow.ts";
@@ -19,27 +26,48 @@ index 471eb0055f3217b5f941c64e52aae7eca5ceb611..707ba1292f86ef4b911f88887bb941fb
 
  type ClientCallToolResult = Awaited<ReturnType<Client["callTool"]>>;
  type ClientReadResourceResult = Awaited<ReturnType<Client["readResource"]>>;
-@@ -150,6 +150,8 @@ export function resolveDirectTools(
+@@ -150,34 +150,19 @@ export function resolveDirectTools(
      if (!toolFilter) continue;
 
      const effectivePrefix = resolveToolPrefix(definition, prefix);
-+    const collisionPaths = collidingToolPaths(serverCache.tools ?? [], serverName, effectivePrefix);
-+    const retiredPaths = new Set([...collisionPaths.keys()].map(name => formatToolName(name, serverName, effectivePrefix)));
++    const { paths, retiredPaths } = collidingToolPaths(serverCache.tools ?? [], serverName, effectivePrefix);
      const hasToolFilters =
        (Array.isArray(definition.includeTools) && definition.includeTools.length > 0) ||
        (Array.isArray(definition.excludeTools) && definition.excludeTools.length > 0);
-@@ -176,8 +178,8 @@ export function resolveDirectTools(
+-    const selectorCandidateIndex = hasToolFilters ? (() => {
+-      const candidates = new Set<string>();
+-      for (const [otherServerName, otherDefinition] of Object.entries(config.mcpServers)) {
+-        const otherCache = cache.servers[otherServerName];
+-        if (!otherCache || !isServerCacheValid(otherCache, otherDefinition) || isServerDisabled(otherDefinition)) continue;
+-        const otherPrefix = resolveToolPrefix(otherDefinition, prefix);
+-        for (const otherTool of otherCache.tools ?? []) {
+-          if (!isUiToolVisibleToModel(otherTool.uiVisibility)) continue;
+-          for (const candidate of getToolNameCandidates(otherTool.name, otherServerName, otherPrefix, false)) candidates.add(candidate);
+-        }
+-        if (otherDefinition.exposeResources !== false) {
+-          for (const resource of otherCache.resources ?? []) {
+-            const baseName = `read_${resourceNameToToolName(resource.name)}`;
+-            for (const candidate of getToolNameCandidates(baseName, otherServerName, otherPrefix, false)) candidates.add(candidate);
+-          }
+-        }
+-      }
+-      return createToolSelectorCandidateIndex(candidates);
+-    })() : undefined;
++    const selectorCandidateIndex = hasToolFilters
++      ? createCachedToolSelectorCandidateIndex(config.mcpServers, cache, prefix)
++      : undefined;
+
      for (const tool of serverCache.tools ?? []) {
        if (!isUiToolVisibleToModel(tool.uiVisibility)) continue;
        if (toolFilter !== true && !toolFilter.includes(tool.name)) continue;
 -      if (!isToolAllowed(tool.name, serverName, effectivePrefix, definition.includeTools, definition.excludeTools, selectorCandidateIndex)) continue;
 -      const prefixedName = formatToolName(tool.name, serverName, effectivePrefix);
-+      if (!isToolAllowed(tool.name, serverName, effectivePrefix, definition.includeTools, definition.excludeTools, selectorCandidateIndex, collisionPaths.get(tool.name))) continue;
-+      const prefixedName = collisionPaths.get(tool.name) ?? formatToolName(tool.name, serverName, effectivePrefix);
++      if (!isToolAllowed(tool.name, serverName, effectivePrefix, definition.includeTools, definition.excludeTools, selectorCandidateIndex, paths.get(tool.name))) continue;
++      const prefixedName = paths.get(tool.name) ?? formatToolName(tool.name, serverName, effectivePrefix);
        if (BUILTIN_NAMES.has(prefixedName)) {
          console.warn(`MCP: skipping direct tool "${prefixedName}" (collides with builtin)`);
          continue;
-@@ -204,6 +206,7 @@ export function resolveDirectTools(
+@@ -204,6 +189,7 @@ export function resolveDirectTools(
          if (toolFilter !== true && !toolFilter.includes(baseName)) continue;
          if (!isToolAllowed(baseName, serverName, effectivePrefix, definition.includeTools, definition.excludeTools, selectorCandidateIndex)) continue;
          const prefixedName = formatToolName(baseName, serverName, effectivePrefix);
@@ -47,19 +75,50 @@ index 471eb0055f3217b5f941c64e52aae7eca5ceb611..707ba1292f86ef4b911f88887bb941fb
          if (BUILTIN_NAMES.has(prefixedName)) {
            console.warn(`MCP: skipping direct resource tool "${prefixedName}" (collides with builtin)`);
            continue;
-@@ -279,9 +282,10 @@ export function buildProxyDescription(
-       }
-       return createToolSelectorCandidateIndex(candidates);
-     })() : undefined;
-+    const collisionPaths = collidingToolPaths(entry?.tools ?? [], serverName, effectivePrefix);
-     const toolCount = (entry?.tools ?? []).filter(
-       (tool) => isUiToolVisibleToModel(tool.uiVisibility)
+@@ -256,40 +242,8 @@ export function buildProxyDescription(
+     if (!definition || isServerDisabled(definition)) continue;
+     const cachedEntry = cache?.servers?.[serverName];
+     const entry = cachedEntry && isServerCacheValid(cachedEntry, definition) ? cachedEntry : undefined;
+-    const effectivePrefix = resolveToolPrefix(definition, prefix);
+-    const hasToolFilters =
+-      (Array.isArray(definition.includeTools) && definition.includeTools.length > 0) ||
+-      (Array.isArray(definition.excludeTools) && definition.excludeTools.length > 0);
+-    const selectorCandidateIndex = hasToolFilters && cache ? (() => {
+-      const candidates = new Set<string>();
+-      for (const [otherServerName, otherDefinition] of Object.entries(config.mcpServers)) {
+-        const otherEntry = cache.servers[otherServerName];
+-        if (!otherEntry || !isServerCacheValid(otherEntry, otherDefinition) || isServerDisabled(otherDefinition)) continue;
+-        const otherPrefix = resolveToolPrefix(otherDefinition, prefix);
+-        for (const otherTool of otherEntry.tools ?? []) {
+-          if (!isUiToolVisibleToModel(otherTool.uiVisibility)) continue;
+-          for (const candidate of getToolNameCandidates(otherTool.name, otherServerName, otherPrefix, false)) candidates.add(candidate);
+-        }
+-        if (otherDefinition.exposeResources !== false) {
+-          for (const resource of otherEntry.resources ?? []) {
+-            const baseName = `read_${resourceNameToToolName(resource.name)}`;
+-            for (const candidate of getToolNameCandidates(baseName, otherServerName, otherPrefix, false)) candidates.add(candidate);
+-          }
+-        }
+-      }
+-      return createToolSelectorCandidateIndex(candidates);
+-    })() : undefined;
+-    const toolCount = (entry?.tools ?? []).filter(
+-      (tool) => isUiToolVisibleToModel(tool.uiVisibility)
 -        && isToolAllowed(tool.name, serverName, effectivePrefix, definition.includeTools, definition.excludeTools, selectorCandidateIndex),
-+        && isToolAllowed(tool.name, serverName, effectivePrefix, definition.includeTools, definition.excludeTools, selectorCandidateIndex, collisionPaths.get(tool.name)),
-     ).length;
-     const resourceCount = definition?.exposeResources !== false
-       ? (entry?.resources ?? []).filter((resource) => {
-@@ -441,9 +445,9 @@ export function createDirectToolExecutor(
+-    ).length;
+-    const resourceCount = definition?.exposeResources !== false
+-      ? (entry?.resources ?? []).filter((resource) => {
+-          const baseName = `read_${resourceNameToToolName(resource.name)}`;
+-          return isToolAllowed(baseName, serverName, effectivePrefix, definition.includeTools, definition.excludeTools, selectorCandidateIndex);
+-        }).length
+-      : 0;
+-    const totalItems = toolCount + resourceCount;
++    if (!entry) continue;
++    const totalItems = reconstructToolMetadata(serverName, entry, prefix, definition, config.mcpServers, cache ?? undefined).length;
+     if (totalItems === 0) continue;
+     const directCount = directByServer.get(serverName) ?? 0;
+     const proxyCount = totalItems - directCount;
+@@ -441,9 +395,9 @@ export function createDirectToolExecutor(
      }, normalizedParams, ownedSignal, spec.resourceUri ? "resource" : "direct");
      if (approval.ok === false) {
        const denied = approval.reason === "denied";
@@ -71,7 +130,7 @@ index 471eb0055f3217b5f941c64e52aae7eca5ceb611..707ba1292f86ef4b911f88887bb941fb
        return {
          content: [{ type: "text" as const, text: message }],
          details: {
-@@ -487,7 +491,7 @@ export function createDirectToolExecutor(
+@@ -487,7 +441,7 @@ export function createDirectToolExecutor(
        state.manager.incrementInFlight(spec.serverName);
 
        if (spec.resourceUri) {
@@ -80,7 +139,7 @@ index 471eb0055f3217b5f941c64e52aae7eca5ceb611..707ba1292f86ef4b911f88887bb941fb
            {
              manager: state.manager,
              config: state.config,
-@@ -496,7 +500,7 @@ export function createDirectToolExecutor(
+@@ -496,7 +450,7 @@ export function createDirectToolExecutor(
            },
            spec.serverName,
            (conn) => conn.client.readResource({ uri: spec.resourceUri! }, requestOptions),
@@ -89,7 +148,7 @@ index 471eb0055f3217b5f941c64e52aae7eca5ceb611..707ba1292f86ef4b911f88887bb941fb
          const content = transformMcpResourceContents(result.contents ?? [], state.owner?.signal);
          const guarded = await guardMcpOutput(content.length > 0 ? content : [{ type: "text" as const, text: "(empty resource)" }], outputGuardOptions);
          return {
-@@ -518,7 +522,7 @@ export function createDirectToolExecutor(
+@@ -518,7 +472,7 @@ export function createDirectToolExecutor(
            })
          : null;
 
@@ -98,7 +157,7 @@ index 471eb0055f3217b5f941c64e52aae7eca5ceb611..707ba1292f86ef4b911f88887bb941fb
          {
            manager: state.manager,
            config: state.config,
-@@ -531,7 +535,7 @@ export function createDirectToolExecutor(
+@@ -531,7 +485,7 @@ export function createDirectToolExecutor(
            arguments: normalizedParams,
            _meta: uiSession?.requestMeta,
          }, requestOptions), ownedSignal),
@@ -130,29 +189,30 @@ index 88afbcb83c61e8b2a573167eee9ad8ed59b99466..69b78eaf469253cd45ee689adae2e8a8
          if (dispatchParams.instructions) {
            return executeInstructions(state, dispatchParams.instructions);
 diff --git a/init.ts b/init.ts
-index 83ce05f2650d16534f38d7f409fa61f8710c97e4..85650497ab3049fc0dbb668a9b5c9b8e030cf92a 100644
+index 83ce05f2650d16534f38d7f409fa61f8710c97e4..31418cd64af13862cc7a59c904eb60ef89543cd5 100644
 --- a/init.ts
 +++ b/init.ts
 @@ -1,6 +1,6 @@
  import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
  import type { McpExtensionState } from "./state.ts";
 -import { formatToolName, isServerDisabled, resolveToolPrefix, type McpAdapterOptions, type PromptMetadata, type ToolMetadata, type ToolSelectorCandidateIndex } from "./types.ts";
-+import { collidingToolPaths, formatToolName, isServerDisabled, resolveToolPrefix, type McpAdapterOptions, type PromptMetadata, type ToolMetadata, type ToolSelectorCandidateIndex } from "./types.ts";
++import { collidingToolPaths, toolPathMetadata, formatToolName, isServerDisabled, resolveToolPrefix, type McpAdapterOptions, type PromptMetadata, type ToolMetadata, type ToolSelectorCandidateIndex } from "./types.ts";
  import { existsSync } from "node:fs";
  import { cloneMcpConfig, loadMcpConfig } from "./config.ts";
  import { ConsentManager } from "./consent-manager.ts";
-@@ -313,9 +313,10 @@ export async function initializeMcp(
+@@ -313,10 +313,10 @@ export async function initializeMcp(
    for (const { name, definition, connection } of results) {
      if (!connection) continue;
      const effectivePrefix = resolveToolPrefix(definition, prefix);
-+    const collisionPaths = collidingToolPaths(connection.tools, name, effectivePrefix);
++    const collisions = collidingToolPaths(connection.tools, name, effectivePrefix);
      const metadata: ToolMetadata[] = [
        ...connection.tools.filter(tool => tool?.name).map(tool => ({
 -        name: formatToolName(tool.name, name, effectivePrefix),
-+        name: collisionPaths.get(tool.name) ?? formatToolName(tool.name, name, effectivePrefix),
-         originalName: tool.name,
+-        originalName: tool.name,
++        ...toolPathMetadata(tool.name, name, effectivePrefix, collisions),
          description: tool.description ?? "",
        })),
+       ...(definition.exposeResources !== false ? connection.resources.filter(resource => resource?.name && resource?.uri).map(resource => {
 diff --git a/mcp-auth-flow.ts b/mcp-auth-flow.ts
 index 01ce95acb73a630c9c3a4be8e399604819fb1307..db326c31b99679325483616dffcfd0016b582425 100644
 --- a/mcp-auth-flow.ts
@@ -201,7 +261,7 @@ index 4e572145ef21958992405b6a91d4e162049279bc..e6d81258f03030feb8ca2a80abbadf35
        error = "tool_not_found";
        return {
 diff --git a/mcp-panel.ts b/mcp-panel.ts
-index 7caedbc1f642b75dc01c79b546113fb2b39a184c..9f4d063406f0a5d5605593bf8de83af17fd1f6c0 100644
+index 7caedbc1f642b75dc01c79b546113fb2b39a184c..57a446cb4727525f0d60acc15d43471a41513910 100644
 --- a/mcp-panel.ts
 +++ b/mcp-panel.ts
 @@ -1,7 +1,7 @@
@@ -217,7 +277,7 @@ index 7caedbc1f642b75dc01c79b546113fb2b39a184c..9f4d063406f0a5d5605593bf8de83af1
 
        const tools: ToolState[] = [];
        if (serverCache && !this.authOnly && !isServerDisabled(definition)) {
-+        const paths = collidingToolPaths(serverCache.tools ?? [], serverName, resolveToolPrefix(definition, this.prefix));
++        const { paths } = collidingToolPaths(serverCache.tools ?? [], serverName, resolveToolPrefix(definition, this.prefix));
          for (const tool of serverCache.tools ?? []) {
            if (!isUiToolVisibleToModel(tool.uiVisibility)) continue;
 -          if (!isToolAllowed(tool.name, serverName, this.prefix, definition.includeTools, definition.excludeTools, this.getOtherCurrentCandidates(serverName, definition, serverCache, tool.name))) {
@@ -229,7 +289,7 @@ index 7caedbc1f642b75dc01c79b546113fb2b39a184c..9f4d063406f0a5d5605593bf8de83af1
      for (const t of server.tools) existingState.set(t.name, t.isDirect);
 
      const newTools: ToolState[] = [];
-+    const paths = collidingToolPaths(entry.tools ?? [], server.name, resolveToolPrefix(this.config.mcpServers[server.name], this.prefix));
++    const { paths } = collidingToolPaths(entry.tools ?? [], server.name, resolveToolPrefix(this.config.mcpServers[server.name], this.prefix));
      for (const tool of entry.tools ?? []) {
        if (!isUiToolVisibleToModel(tool.uiVisibility)) continue;
 -      if (!isToolAllowed(tool.name, server.name, this.prefix, server.includeTools, server.excludeTools, this.getOtherCurrentCandidates(server.name, server, entry, tool.name))) {
@@ -238,7 +298,7 @@ index 7caedbc1f642b75dc01c79b546113fb2b39a184c..9f4d063406f0a5d5605593bf8de83af1
        }
 
 diff --git a/metadata-cache.ts b/metadata-cache.ts
-index d1bcd1032a34627b0c7fd3adddf06fc063433ad9..61fc68fd17ecd021c3276b6b40f13a63ba5ca533 100644
+index d1bcd1032a34627b0c7fd3adddf06fc063433ad9..0f2b30c9ae0891c4c6e5f440c2ee49ebe56c1dd9 100644
 --- a/metadata-cache.ts
 +++ b/metadata-cache.ts
 @@ -19,7 +19,7 @@ import type {
@@ -246,43 +306,48 @@ index d1bcd1032a34627b0c7fd3adddf06fc063433ad9..61fc68fd17ecd021c3276b6b40f13a63
    PromptMetadata,
  } from "./types.ts";
 -import { createToolSelectorCandidateIndex, formatPromptCommandName, formatToolName, getToolNameCandidates, isServerDisabled, isToolAllowed, resolveToolPrefix, type ToolPrefix, type ToolSelectorCandidateIndex } from "./types.ts";
-+import { collidingToolPaths, createToolSelectorCandidateIndex, formatPromptCommandName, formatToolName, getToolNameCandidates, isServerDisabled, isToolAllowed, resolveToolPrefix, type ToolPrefix, type ToolSelectorCandidateIndex } from "./types.ts";
++import { collidingToolPaths, toolPathMetadata, createToolSelectorCandidateIndex, formatPromptCommandName, formatToolName, getToolNameCandidates, isServerDisabled, isToolAllowed, resolveToolPrefix, type ToolPrefix, type ToolSelectorCandidateIndex } from "./types.ts";
  import { resourceNameToToolName } from "./resource-tools.ts";
  import {
    extractToolUiStreamMode,
-@@ -194,6 +194,8 @@ export function reconstructToolMetadata(
+@@ -192,8 +192,9 @@ export function reconstructToolMetadata(
+   sharedSelectorCandidateIndex?: ToolSelectorCandidateIndex,
+ ): ToolMetadata[] {
    const metadata: ToolMetadata[] = [];
-   const seenNames = new Set<string>();
+-  const seenNames = new Set<string>();
    const effectivePrefix = resolveToolPrefix(definition, prefix);
-+  const collisionPaths = collidingToolPaths(entry.tools ?? [], serverName, effectivePrefix);
-+  for (const original of collisionPaths.keys()) seenNames.add(formatToolName(original, serverName, effectivePrefix));
++  const collisions = collidingToolPaths(entry.tools ?? [], serverName, effectivePrefix);
++  const seenNames = new Set(collisions.retiredPaths);
    const hasToolFilters =
      (Array.isArray(definition.includeTools) && definition.includeTools.length > 0) ||
      (Array.isArray(definition.excludeTools) && definition.excludeTools.length > 0);
-@@ -208,11 +210,11 @@ export function reconstructToolMetadata(
+@@ -208,19 +209,18 @@ export function reconstructToolMetadata(
      if (!isUiToolVisibleToModel(tool.uiVisibility)) {
        continue;
      }
 -    if (!isToolAllowed(tool.name, serverName, effectivePrefix, definition.includeTools, definition.excludeTools, selectorCandidateIndex)) {
-+    if (!isToolAllowed(tool.name, serverName, effectivePrefix, definition.includeTools, definition.excludeTools, selectorCandidateIndex, collisionPaths.get(tool.name))) {
++    if (!isToolAllowed(tool.name, serverName, effectivePrefix, definition.includeTools, definition.excludeTools, selectorCandidateIndex, collisions.paths.get(tool.name))) {
        continue;
      }
 
 -    const name = formatToolName(tool.name, serverName, effectivePrefix);
-+    const name = collisionPaths.get(tool.name) ?? formatToolName(tool.name, serverName, effectivePrefix);
-     if (seenNames.has(name)) {
+-    if (seenNames.has(name)) {
++    const identity = toolPathMetadata(tool.name, serverName, effectivePrefix, collisions);
++    if (seenNames.has(identity.name)) {
        continue;
      }
-@@ -221,6 +223,7 @@ export function reconstructToolMetadata(
+-    seenNames.add(name);
++    seenNames.add(identity.name);
+
      metadata.push({
-       name,
-       originalName: tool.name,
-+      ...(collisionPaths.has(tool.name) ? { ambiguousPath: formatToolName(tool.name, serverName, effectivePrefix) } : {}),
+-      name,
+-      originalName: tool.name,
++      ...identity,
        description: tool.description ?? "",
        ...(tool.inputSchema !== undefined ? { inputSchema: tool.inputSchema } : {}),
        ...(tool.uiResourceUri !== undefined ? { uiResourceUri: tool.uiResourceUri } : {}),
 diff --git a/proxy-modes.ts b/proxy-modes.ts
-index 04c122502709739ef9356c191f6b22d5cbcc7d11..9adf4fe4d13f593fa235a460abc56265d02114a4 100644
+index 04c122502709739ef9356c191f6b22d5cbcc7d11..1b2ef0a86d653a49fa2a96ea8cc49c63366f0c08 100644
 --- a/proxy-modes.ts
 +++ b/proxy-modes.ts
 @@ -7,7 +7,7 @@ import { getServerPrefix, isServerDisabled, parseUiPromptHandoff } from "./types
@@ -344,7 +409,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..9adf4fe4d13f593fa235a460abc56265
 
    let text = `Found ${page.total} tool${page.total === 1 ? "" : "s"} matching "${query}":\n\n`;
    for (const match of page.items) {
-+    const label = match.tool.ambiguousPath ? `${match.tool.name} (original: ${match.tool.originalName})` : match.tool.name;
++    const label = match.tool.exactNameOnly ? `${match.tool.name} (original: ${match.tool.originalName})` : match.tool.name;
      const approvalMarker = isToolCallApprovalRequired(state.config, match.server, match.tool, state.toolMetadata)
        ? " (requires approval)"
        : "";
@@ -370,7 +435,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..9adf4fe4d13f593fa235a460abc56265
 -      matches: page.items.map(match => ({ server: match.server, tool: match.tool.name, score: match.score })),
 +      matches: page.items.map(match => ({
 +        server: match.server, tool: match.tool.name, score: match.score,
-+        ...(match.tool.ambiguousPath ? { originalName: match.tool.originalName } : {}),
++        ...(match.tool.exactNameOnly ? { originalName: match.tool.originalName } : {}),
 +      })),
        count: page.total,
        hasMore: page.hasMore,
@@ -696,7 +761,7 @@ index 8747e6af8248f295a0c70908e4b8aeae494d22ec..6d19fbf34d90386f8fd740b57a7c51ff
 +  }
 +}
 diff --git a/tool-metadata.ts b/tool-metadata.ts
-index 75050e0d4f9efe5eba9e9f88fc5e33fb02768a61..5a513c7f821fafc989f886004fcce52d61906f10 100644
+index 75050e0d4f9efe5eba9e9f88fc5e33fb02768a61..1783145021cd2ae923345a939127c09ab10d80b5 100644
 --- a/tool-metadata.ts
 +++ b/tool-metadata.ts
 @@ -1,7 +1,7 @@
@@ -704,42 +769,57 @@ index 75050e0d4f9efe5eba9e9f88fc5e33fb02768a61..5a513c7f821fafc989f886004fcce52d
  import type { McpExtensionState } from "./state.ts";
  import type { ToolMetadata, McpTool, McpResource, ServerEntry, ToolPrefix } from "./types.ts";
 -import { createToolSelectorCandidateIndex, formatToolName, getToolNameCandidates, isToolAllowed, resolveToolPrefix } from "./types.ts";
-+import { collidingToolPaths, createToolSelectorCandidateIndex, formatToolName, getToolNameCandidates, isToolAllowed, resolveToolPrefix } from "./types.ts";
++import { collidingToolPaths, toolPathMetadata, createToolSelectorCandidateIndex, formatToolName, getToolNameCandidates, isToolAllowed, resolveToolPrefix } from "./types.ts";
  import { resourceNameToToolName } from "./resource-tools.ts";
  import { extractToolUiStreamMode } from "./utils.ts";
  import { extractUiToolVisibility, isUiToolVisibleToModel } from "./ui-tool-visibility.ts";
-@@ -20,6 +20,8 @@ export function buildToolMetadata(
+@@ -18,8 +18,9 @@ export function buildToolMetadata(
+ ): { metadata: ToolMetadata[]; failedTools: string[] } {
+   const metadata: ToolMetadata[] = [];
    const failedTools: string[] = [];
-   const seenNames = new Set<string>();
+-  const seenNames = new Set<string>();
    const effectivePrefix = resolveToolPrefix(definition, prefix);
-+  const collisionPaths = collidingToolPaths(tools, serverName, effectivePrefix);
-+  for (const original of collisionPaths.keys()) seenNames.add(formatToolName(original, serverName, effectivePrefix));
++  const collisions = collidingToolPaths(tools, serverName, effectivePrefix);
++  const seenNames = new Set(collisions.retiredPaths);
    const hasToolFilters =
      (Array.isArray(definition.includeTools) && definition.includeTools.length > 0) ||
      (Array.isArray(definition.excludeTools) && definition.excludeTools.length > 0);
-@@ -81,11 +83,11 @@ export function buildToolMetadata(
+@@ -81,12 +82,12 @@ export function buildToolMetadata(
        failedTools.push("(unnamed)");
        continue;
      }
 -    if (!isToolAllowed(tool.name, serverName, effectivePrefix, definition.includeTools, definition.excludeTools, selectorCandidateIndex)) {
-+    if (!isToolAllowed(tool.name, serverName, effectivePrefix, definition.includeTools, definition.excludeTools, selectorCandidateIndex, collisionPaths.get(tool.name))) {
++    if (!isToolAllowed(tool.name, serverName, effectivePrefix, definition.includeTools, definition.excludeTools, selectorCandidateIndex, collisions.paths.get(tool.name))) {
        continue;
      }
 
 -    const name = formatToolName(tool.name, serverName, effectivePrefix);
-+    const name = collisionPaths.get(tool.name) ?? formatToolName(tool.name, serverName, effectivePrefix);
-     if (seenNames.has(name)) {
+-    if (seenNames.has(name)) {
++    const identity = toolPathMetadata(tool.name, serverName, effectivePrefix, collisions);
++    if (seenNames.has(identity.name)) {
        continue;
      }
-@@ -106,6 +108,7 @@ export function buildToolMetadata(
+
+@@ -94,7 +95,7 @@ export function buildToolMetadata(
+     if (!isUiToolVisibleToModel(uiVisibility)) {
+       continue;
+     }
+-    seenNames.add(name);
++    seenNames.add(identity.name);
+
+     let uiResourceUri: string | undefined;
+     try {
+@@ -104,8 +105,7 @@ export function buildToolMetadata(
+     }
+     const uiStreamMode = extractToolUiStreamMode(tool._meta);
      metadata.push({
-       name,
-       originalName: tool.name,
-+      ...(collisionPaths.has(tool.name) ? { ambiguousPath: formatToolName(tool.name, serverName, effectivePrefix) } : {}),
+-      name,
+-      originalName: tool.name,
++      ...identity,
        description: tool.description ?? "",
        ...(tool.inputSchema !== undefined ? { inputSchema: tool.inputSchema } : {}),
        ...(uiResourceUri !== undefined ? { uiResourceUri } : {}),
-@@ -155,8 +158,13 @@ export function findToolByName(metadata: ToolMetadata[] | undefined, toolName: s
+@@ -155,8 +155,12 @@ export function findToolByName(metadata: ToolMetadata[] | undefined, toolName: s
    if (!metadata) return undefined;
    const exact = metadata.find(m => m.name === toolName);
    if (exact) return exact;
@@ -747,15 +827,14 @@ index 75050e0d4f9efe5eba9e9f88fc5e33fb02768a61..5a513c7f821fafc989f886004fcce52d
 +}
 +
 +export function fuzzyToolMatches(metadata: ToolMetadata[], toolName: string): ToolMetadata[] {
-+  if (metadata.some(tool => tool.ambiguousPath === toolName)) return [];
    const normalized = toolName.replace(/-/g, "_");
 -  return metadata.find(m => m.name.replace(/-/g, "_") === normalized);
-+  return metadata.filter(tool => tool.name.replace(/-/g, "_") === normalized);
++  return metadata.filter(tool => !tool.exactNameOnly && tool.name.replace(/-/g, "_") === normalized);
  }
 
  export function formatSchema(schema: unknown, indent = "  "): string {
 diff --git a/types.ts b/types.ts
-index 1f95cf42e312286a4ca81fccc84ab1cc56a769f8..acf88a885f0a3e206436f766969603b94ddcdb50 100644
+index 1f95cf42e312286a4ca81fccc84ab1cc56a769f8..f035f876b47cc193ae232e4d543e609176f414cd 100644
 --- a/types.ts
 +++ b/types.ts
 @@ -1,4 +1,5 @@
@@ -781,16 +860,17 @@ index 1f95cf42e312286a4ca81fccc84ab1cc56a769f8..acf88a885f0a3e206436f766969603b9
 
  export interface ToolMetadata {
    name: string;           // Prefixed tool name (e.g., "xcodebuild_list_sims")
-+  ambiguousPath?: string; // Former shared path, excluded from fuzzy matching
++  exactNameOnly?: true;   // A former shared path has the same fuzzy spelling
    originalName: string;   // Original MCP tool name (e.g., "list_sims")
    description: string;
    resourceUri?: string;   // For resource tools: the URI to read
-@@ -701,6 +709,33 @@ export function formatToolName(
+@@ -701,6 +709,50 @@ export function formatToolName(
    return p ? `${p}_${sanitized}` : sanitized;
  }
 
 +/** Keep unique paths; retire ambiguous ones even if list order or tool filters change. */
-+export function collidingToolPaths(tools: readonly { name: string }[], server: string, prefix: ToolPrefix): Map<string, string> {
++export function collidingToolPaths(tools: readonly { name: string }[], server: string, prefix: ToolPrefix) {
++  const retiredPaths = new Set<string>();
 +  const owners = new Map<string, string>();
 +  const collisions = new Set<string>();
 +  for (const tool of tools) {
@@ -798,6 +878,7 @@ index 1f95cf42e312286a4ca81fccc84ab1cc56a769f8..acf88a885f0a3e206436f766969603b9
 +    const path = formatToolName(tool.name, server, prefix);
 +    const owner = owners.get(path);
 +    if (owner && owner !== tool.name) {
++      retiredPaths.add(path);
 +      collisions.add(owner);
 +      collisions.add(tool.name);
 +    }
@@ -807,19 +888,34 @@ index 1f95cf42e312286a4ca81fccc84ab1cc56a769f8..acf88a885f0a3e206436f766969603b9
 +  const paths = new Map<string, string>();
 +  for (const original of [...collisions].sort()) {
 +    const base = formatToolName(original, server, prefix);
-+    const suffix = createHash("sha256").update(original).digest("hex").slice(0, 12);
-+    let path = `${base}__${suffix}`;
-+    while (owners.has(path)) path += "_";
++    // A direct tool name may be at most 64 characters. Include the server in
++    // the digest because truncation can remove part of its prefix.
++    let path: string;
++    let attempt = 0;
++    do {
++      const suffix = createHash("sha256").update(JSON.stringify([server, original, attempt++])).digest("hex").slice(0, 12);
++      path = `${base.slice(0, 50)}__${suffix}`;
++    } while (owners.has(path));
 +    owners.set(path, original);
 +    paths.set(original, path);
 +  }
-+  return paths;
++  const exactOnlyPaths = new Set([...retiredPaths].map(path => path.replace(/-/g, "_")));
++  return { paths, retiredPaths, exactOnlyPaths };
++}
++
++export function toolPathMetadata(originalName: string, server: string, prefix: ToolPrefix, collisions: ReturnType<typeof collidingToolPaths>) {
++  const base = formatToolName(originalName, server, prefix);
++  const name = collisions.paths.get(originalName) ?? base;
++  return {
++    name, originalName,
++    ...(collisions.exactOnlyPaths.has(base.replace(/-/g, "_")) ? { exactNameOnly: true as const } : {}),
++  };
 +}
 +
  export function resolveToolPrefix(
    definition?: Pick<ServerEntry, "toolPrefix">,
    globalPrefix?: ToolPrefix,
-@@ -938,7 +973,14 @@ export function isToolAllowed(
+@@ -938,7 +990,14 @@ export function isToolAllowed(
    includeTools?: unknown,
    excludeTools?: unknown,
    otherCurrentCandidates?: ToolSelectorCandidateContext,
@@ -835,7 +931,7 @@ index 1f95cf42e312286a4ca81fccc84ab1cc56a769f8..acf88a885f0a3e206436f766969603b9
      && !isToolExcluded(toolName, serverName, prefix, excludeTools, otherCurrentCandidates);
  }
 diff --git a/ui-server.ts b/ui-server.ts
-index 23400070e4cbf91df0f532934c0a51a958f86f8b..a352f368e38840cf84e9349acb6ddb7a6e7ab496 100644
+index 23400070e4cbf91df0f532934c0a51a958f86f8b..c8383dc5e4963e629ed75853db3361f289113135 100644
 --- a/ui-server.ts
 +++ b/ui-server.ts
 @@ -16,10 +16,12 @@ import { logger } from "./logger.ts";
@@ -858,7 +954,7 @@ index 23400070e4cbf91df0f532934c0a51a958f86f8b..a352f368e38840cf84e9349acb6ddb7a
          };
 +        const definition = options.config?.mcpServers[options.serverName] ?? options.state?.config.mcpServers[options.serverName];
 +        const prefix = resolveToolPrefix(definition, (options.config ?? options.state?.config)?.settings?.toolPrefix);
-+        const paths = collidingToolPaths(toolDefinitions, options.serverName, prefix);
++        const { paths } = collidingToolPaths(toolDefinitions, options.serverName, prefix);
          const toolMeta = {
 -          name: callParams.name,
 +          name: paths.get(callParams.name) ?? callParams.name,
