@@ -4,6 +4,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
   writeFile,
@@ -178,6 +179,11 @@ async function studio(steps: Step[], type = "web-game") {
   await writeFile(
     path.join(directory, "settings.json"),
     JSON.stringify({ retry: { enabled: false } }),
+  );
+  // The file history is kept until a test chooses otherwise, as a new installation would not.
+  await writeFile(
+    path.join(directory, "file-history-settings.json"),
+    JSON.stringify({ version: 1, autoClearDays: 0 }),
   );
   const runtime = await ModelRuntime.create({
     authPath: path.join(directory, "auth.json"),
@@ -1132,6 +1138,31 @@ describe("Agent turn changes", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("clears history older than a week on a new installation, and keeps it on one that had projects before", async () => {
+    const { start, project } = await studio([{ say: "Hello" }]);
+    const settings = "/settings/file-history";
+    const data = path.dirname(path.dirname(project.storagePath!));
+    const file = path.join(data, "file-history-settings.json");
+    // A new installation: no choice recorded and no project yet.
+    await rm(file);
+    await rename(path.join(data, "projects"), path.join(data, "projects-aside"));
+    const fresh = start();
+    expect((await fresh.inject({ method: "GET", url: settings })).json()).toEqual({ autoClearDays: 7 });
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 1, autoClearDays: 7 });
+    await rename(path.join(data, "projects-aside"), path.join(data, "projects"));
+    // An installation from before there was a default, which has projects and no choice recorded.
+    await rm(file);
+    const updated = start();
+    expect((await updated.inject({ method: "GET", url: settings })).json()).toEqual({ autoClearDays: 0 });
+    // Recorded, so that it stays the same whatever projects come and go.
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 1, autoClearDays: 0 });
+    // Settings that cannot be read are left as they are, and clear nothing.
+    await writeFile(file, "{");
+    const damaged = start();
+    expect((await damaged.inject({ method: "GET", url: settings })).json()).toMatchObject({ autoClearDays: 0, problem: expect.any(String) });
+    expect(await readFile(file, "utf8")).toBe("{");
   });
 
   it("rejects undo after clearing even while the grace period retains the snapshot", async () => {

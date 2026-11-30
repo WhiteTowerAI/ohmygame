@@ -1731,6 +1731,8 @@ export function createApp(options: AppOptions = {}) {
   // Damaged or newer image settings fall back to the default connection instead of blocking startup.
   const loadOpenAIImages = () => openAIImages.load().catch((err) => app.log.warn({ err }, "Could not load OpenAI image settings"));
   app.addHook("onReady", async () => {
+    // Before any project is made, so that it tells a new installation from one that has projects.
+    await fileHistorySettings.settle().catch((err) => app.log.warn({ err }, "Could not record the file history settings"));
     await questionnaireSettings.get();
     await networkSettings.load();
     // Runs before any model lookup so saved Azure sign-ins resolve under Pi's current provider ID.

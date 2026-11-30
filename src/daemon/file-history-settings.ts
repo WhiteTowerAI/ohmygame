@@ -1,13 +1,18 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 /** The ages, in days, after which the file history can be cleared automatically; 0 keeps it. */
 export const FILE_HISTORY_AUTO_CLEAR_DAYS = [0, 7, 30, 90, 365] as const;
 
+/** What a new installation starts with. */
+export const FILE_HISTORY_NEW_INSTALLATION_DAYS = 7;
+
 /**
  * After how many days every project's file history is cleared automatically,
- * with its prune. Zero, the default, keeps it until the user clears it.
+ * with its prune. Zero keeps it until the user clears it. A new installation
+ * starts with `FILE_HISTORY_NEW_INSTALLATION_DAYS`, and one that already has
+ * projects keeps its history, as before: see `settle`.
  */
 export class FileHistorySettingsStore {
   #days = 0;
@@ -15,9 +20,32 @@ export class FileHistorySettingsStore {
   #loaded?: Promise<void>;
   #queue = Promise.resolve();
   readonly #file: string;
+  readonly #directory: string;
 
   constructor(directory: string) {
+    this.#directory = directory;
     this.#file = path.join(directory, "file-history-settings.json");
+  }
+
+  /**
+   * Records, once, the choice of an installation that has made none: a new
+   * one clears history older than a week, and one that already has projects
+   * keeps its history, so that an update never clears what was kept. Runs
+   * before anything makes a project.
+   */
+  settle(): Promise<void> {
+    const run = this.#queue.then(async () => {
+      await this.get();
+      // A choice that was made, or settings that cannot be read, stay as they are.
+      if (this.#problem || (await readFile(this.#file).then(() => true, () => false))) return;
+      const projects = await readdir(path.join(this.#directory, "projects")).catch(() => []);
+      await this.#write(projects.length ? 0 : FILE_HISTORY_NEW_INSTALLATION_DAYS);
+    });
+    this.#queue = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
   }
 
   async get(): Promise<{ autoClearDays: number; problem?: string }> {
@@ -33,19 +61,7 @@ export class FileHistorySettingsStore {
       await this.get();
       if (this.#problem) throw new Error(this.#problem);
       if (!allowed(autoClearDays)) throw new Error("Invalid file history age");
-      await mkdir(path.dirname(this.#file), { recursive: true });
-      const temporary = `${this.#file}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(
-          temporary,
-          JSON.stringify({ version: 1, autoClearDays }) + "\n",
-          { mode: 0o600 },
-        );
-        await rename(temporary, this.#file);
-      } finally {
-        await rm(temporary, { force: true });
-      }
-      this.#days = autoClearDays;
+      await this.#write(autoClearDays);
       return { autoClearDays };
     });
     this.#queue = run.then(
@@ -53,6 +69,22 @@ export class FileHistorySettingsStore {
       () => {},
     );
     return run;
+  }
+
+  async #write(autoClearDays: number): Promise<void> {
+    await mkdir(path.dirname(this.#file), { recursive: true });
+    const temporary = `${this.#file}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(
+        temporary,
+        JSON.stringify({ version: 1, autoClearDays }) + "\n",
+        { mode: 0o600 },
+      );
+      await rename(temporary, this.#file);
+    } finally {
+      await rm(temporary, { force: true });
+    }
+    this.#days = autoClearDays;
   }
 
   async #load(): Promise<void> {

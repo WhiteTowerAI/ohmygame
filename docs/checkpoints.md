@@ -349,8 +349,12 @@ by the next automatic prune, which leaves out what a clear took as well.
 ### Clearing the file history automatically
 
 **Settings → General → File history → Clear old history automatically** is
-off by default. Set to 7 days, 30 days, 90 days or 1 year, it clears every
-project's file history from before that long ago, as a clear by hand would.
+7 days on a new installation, and off on one that had projects before this
+default existed, so that an update never clears history that was kept: the
+first time the daemon starts with a data folder that records no choice, it
+records 7 when the folder has no projects and off when it has some. Set to
+7 days, 30 days, 90 days or 1 year, it clears every project's file history
+from before that long ago, as a clear by hand would.
 Turning it on, or choosing a shorter time, asks for confirmation first. The
 choice is kept in `file-history-settings.json` in the data folder, as
 `{ "version": 1, "autoClearDays": n }`; a file that cannot be read clears
