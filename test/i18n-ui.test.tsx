@@ -153,7 +153,7 @@ it("translates all three onboarding steps and preserves provider names", async (
   );
 });
 
-it("localizes the model picker's thinking depth", async () => {
+it("localizes the model picker's thinking and recent models", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const model: AgentModel = { provider: "openai", providerName: "OpenAI", id: "test", name: "Test", reasoningLevels: ["medium", "high"] };
   const host = document.createElement("div");
@@ -161,10 +161,11 @@ it("localizes the model picker's thinking depth", async () => {
   root = createRoot(host);
   await act(async () => root!.render(<ModelSelector models={[model]} value={model} reasoningLevel="medium" onChange={() => {}} onReasoningChange={() => {}} />));
   await act(async () => host.querySelector<HTMLButtonElement>("button")!.click());
-  const entry = document.querySelector<HTMLButtonElement>(".model-picker-depth")!;
-  expect(entry.textContent).toBe("思考深度中");
-  await act(async () => entry.click());
-  expect(document.querySelector('[role="menu"]')?.getAttribute("aria-label")).toBe("思考深度");
-  expect(document.querySelector(".model-picker-back")?.getAttribute("aria-label")).toBe("返回模型列表");
+  expect(document.querySelector(".model-picker-thinking")?.textContent).toBe("思考中高");
+  expect(document.querySelector('[role="radiogroup"]')?.getAttribute("aria-label")).toBe("思考");
+  const all = document.querySelector<HTMLButtonElement>(".model-picker-more")!;
+  expect(all.textContent).toBe("全部模型");
+  await act(async () => all.click());
+  expect(document.querySelector(".model-picker-back")?.getAttribute("aria-label")).toBe("返回");
 });
 

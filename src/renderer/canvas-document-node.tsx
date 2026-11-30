@@ -1,13 +1,13 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { CanvasPort } from "./canvas-node-interactions.js";
 import type { CanvasWorkspaceDetail } from "../shared/canvas-workspace.js";
-import type { AgentModelRef, AgentReasoningLevel, AssetCanvasTextGenerationSource } from "../shared/contracts.js";
+import type { AgentModelRef, AssetCanvasTextGenerationSource, TextEffort } from "../shared/contracts.js";
 import type { CanvasMarkdownDocument } from "../shared/canvas-document.js";
 import { Check, Columns2, Copy, Download, Eye, FileText, Image as ImageIcon, Maximize, MoreHorizontal, Pencil, X } from "./icons.js";
-import { CanvasTextarea, CanvasTextInput, CanvasTextComposer, type CanvasTextModels } from "./canvas-text-composer.js";
+import { CanvasTextarea, CanvasTextInput, CanvasTextComposer, textEffortData, type CanvasTextModels } from "./canvas-text-composer.js";
 import { CanvasContextMenu } from "./editor-canvas.js";
 import { CanvasNodeLabel, type CanvasNodeDetails } from "./canvas-node-label.js";
-import { useAgentModels } from "./model-selector.js";
+import { useTextModels } from "./model-selector.js";
 import type { DocumentGenerationState } from "./use-canvas-documents.js";
 import { MarkdownContent } from "./markdown-content.js";
 import { useWorkspaceImagePreview } from "./use-workspace-asset-url.js";
@@ -30,7 +30,7 @@ export interface CanvasDocuments {
   appendText(text: string): void;
   generations: Record<string, DocumentGenerationState>;
   changeGeneration(id: string, patch: Partial<DocumentGenerationState>): void;
-  generate(id: string, model: AgentModelRef, reasoningLevel?: AgentReasoningLevel, referenceSource?: AssetCanvasTextGenerationSource): void;
+  generate(id: string, model: AgentModelRef, effort: TextEffort, referenceSource?: AssetCanvasTextGenerationSource): void;
   applyGeneration(id: string): void;
 }
 export interface DocumentNodeRuntime extends CanvasTextModels, CanvasNodeReferencesRuntime { design: CanvasDocuments; document?: CanvasWorkspaceDetail["documents"][number]; referenceSource: AssetCanvasTextGenerationSource }
@@ -124,13 +124,13 @@ export function CanvasDocumentAI({ design, document, textModels, references, ref
   const [copyResult, setCopyResult] = useState<{ draft: string; message: string }>();
   const busy = state?.generating || state?.applying;
   return <>
-    <CanvasTextComposer {...textModels} instruction={state?.instruction ?? ""} model={state?.model} reasoningLevel={state?.reasoningLevel} generating={state?.generating}
+    <CanvasTextComposer {...textModels} instruction={state?.instruction ?? ""} model={state?.model} effort={{ reasoningLevel: state?.reasoningLevel, nativeReasoningLevel: state?.nativeReasoningLevel }} generating={state?.generating}
       references={references ? <CanvasNodeReferenceStrip {...references} busy={!!busy} /> : null}
       busy={busy} error={state?.error} label={t("canvasDoc.instruction")} placeholder={t("canvasDoc.instructionPlaceholder")} generateLabel={state?.error || state?.proposal !== undefined ? t("canvasDoc.retryGeneration") : t("canvasDoc.generate")}
       onInstruction={(instruction) => design.changeGeneration(document.id, { instruction, error: undefined })}
-      onModel={(model, reasoningLevel) => design.changeGeneration(document.id, { model, reasoningLevel, error: undefined })}
-      onReasoningChange={(reasoningLevel) => design.changeGeneration(document.id, { model: state?.model ?? textModels.defaultModel, reasoningLevel, error: undefined })}
-      onGenerate={(model, reasoningLevel) => design.generate(document.id, model, reasoningLevel, referenceSource)} />
+      onModel={(model, effort) => design.changeGeneration(document.id, { model, ...textEffortData(effort), error: undefined })}
+      onEffort={(effort) => design.changeGeneration(document.id, { model: state?.model ?? textModels.defaultModel, ...textEffortData(effort), error: undefined })}
+      onGenerate={(model, effort) => design.generate(document.id, model, effort, referenceSource)} />
     {state?.proposal !== undefined ? <section className="design-ai-result nodrag nowheel" aria-label={t("canvasDoc.candidate")}>
       <p className="design-ai-result-status" role="status">{state.proposalStatus === "incomplete" ? t("canvasDoc.incomplete") : t("canvasDoc.candidateReview")}</p>
       <div className="design-mode-control" role="group" aria-label={t("canvasDoc.candidateView")}>
@@ -155,7 +155,7 @@ export function CanvasDocumentAI({ design, document, textModels, references, ref
 export function ExpandedCanvasDocument({ design, document, references, referenceSource }: { design: CanvasDocuments; document: CanvasWorkspaceDetail["documents"][number]; references?: CanvasNodeReferencesRuntime; referenceSource?: AssetCanvasTextGenerationSource }) {
   const [mode, setMode] = useState<"edit" | "split" | "preview">("split");
   const [menu, setMenu] = useState<{ x: number; y: number }>();
-  const catalog = useAgentModels();
+  const catalog = useTextModels();
   return <>
     <header className="design-expanded-toolbar">
       <FileText size="md" />
@@ -174,7 +174,7 @@ export function ExpandedCanvasDocument({ design, document, references, reference
       {mode !== "preview" ? <CanvasTextarea spellCheck={false} aria-label={t("canvasDoc.expandedMarkdown")} value={document.markdown} onChange={(markdown) => design.update(document.id, { markdown })} /> : null}
       <div className="design-expanded-preview" hidden={mode === "edit"}><CanvasMarkdown projectId={design.projectId} document={document} /></div>
     </div>
-    <div className="design-expanded-ai"><CanvasDocumentAI design={design} document={document} references={references} referenceSource={referenceSource} textModels={{ models: catalog.models, modelStatus: catalog.status, defaultModel: catalog.defaultModel ?? catalog.models[0], defaultReasoningLevel: catalog.defaultReasoningLevel }} /></div>
+    <div className="design-expanded-ai"><CanvasDocumentAI design={design} document={document} references={references} referenceSource={referenceSource} textModels={{ models: catalog.models, modelStatus: catalog.status, defaultModel: catalog.defaultModel, defaultReasoningLevel: catalog.defaultReasoningLevel, defaultNativeReasoningLevel: catalog.defaultNativeReasoningLevel }} /></div>
     {menu ? <CanvasContextMenu screenPosition={menu} label={t("canvasDoc.options")} onClose={() => setMenu(undefined)}>
       <button type="button" role="menuitem" disabled={document.main} onClick={() => { design.setMain?.(document.id); setMenu(undefined); }}><Check size="sm" /><span>{document.main ? t("canvasDoc.main") : t("canvasDoc.setMain")}</span></button>
     </CanvasContextMenu> : null}

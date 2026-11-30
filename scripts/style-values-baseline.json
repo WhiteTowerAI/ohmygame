@@ -55,7 +55,7 @@
   },
   "src/renderer/plugins.css": {
     "fontSize": 1,
-    "radius": 1
+    "zIndex": 1
   },
   "src/renderer/project-card.css": {
     "color": 4,
@@ -80,15 +80,15 @@
   "src/renderer/settings.css": {
     "fontSize": 1,
     "radius": 8,
-    "shadow": 13
+    "shadow": 11
   },
   "src/renderer/styles.css": {
-    "color": 144,
-    "fontSize": 20,
-    "fontWeight": 9,
-    "radius": 75,
-    "shadow": 24,
-    "zIndex": 57
+    "color": 127,
+    "fontSize": 17,
+    "fontWeight": 8,
+    "radius": 68,
+    "shadow": 20,
+    "zIndex": 52
   },
   "src/renderer/ui/chip.css": {
     "shadow": 1

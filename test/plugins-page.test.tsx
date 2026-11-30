@@ -21,6 +21,8 @@ const api = {
   readPluginStatus: vi.fn(async () => ({ safeMode: false })),
   inspectAddedPlugin: vi.fn<(source: unknown) => Promise<PluginAddPreview>>(),
   addPlugin: vi.fn(async () => ({ id: "acme/maker", version: "1.1.0" })),
+  readPluginUninstall: vi.fn(async () => ({ last: true, settings: 0, dataBytes: 0, projectFiles: [], projects: [] })),
+  uninstallStorePlugin: vi.fn(async (id: string) => { store = store.filter((plugin) => plugin.id !== id); }),
 };
 vi.doMock(path.resolve("src/renderer/api.ts"), async () => ({
   ...(await vi.importActual(path.resolve("src/renderer/api.ts"))),
@@ -72,12 +74,12 @@ describe("PluginsSettings", () => {
     expect(html).toContain('role="tabpanel"');
   });
 
-  it("opens plugin details from the route without rendering catalog controls", () => {
+  it("opens plugin details from the route beside Discover's list, which closes back to it", () => {
     const html = renderToStaticMarkup(<PluginsSettings pluginId="ohmygame/web-game-studio" onPluginChange={() => undefined} onTryPlugin={async () => undefined} />);
 
-    expect(html).toContain("</span>Plugins</button>");
+    expect(html).toContain('aria-label="Close"');
     expect(html).toContain("Loading plugin");
-    expect(html).not.toContain("Search plugins");
+    expect(html).not.toContain("</span>Plugins</button>");
   });
 
   describe("Installed", () => {
@@ -117,13 +119,7 @@ describe("PluginsSettings", () => {
     });
     const updateButton = (name: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="Update ${name}"]`);
     const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === label);
-    const statusButton = (label: string) => [...host.querySelectorAll<HTMLButtonElement>(".ui-filter-chip")].find((item) =>
-      item.firstChild?.textContent === label)!;
-    const selectStatus = (label: string) => act(async () => statusButton(label).click());
-    const renderUpdates = async () => {
-      await renderInstalled();
-      await selectStatus("Updates");
-    };
+    const renderUpdates = renderInstalled;
     const setQuery = (query: string) => act(async () => {
       const search = host.querySelector<HTMLInputElement>('input[type="search"]')!;
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, query);
@@ -131,44 +127,64 @@ describe("PluginsSettings", () => {
     });
     const cards = () => [...host.querySelectorAll(".installed-plugin-name")].map((card) => card.textContent);
 
-    it("marks every-project plugins in All and keeps the editor open when a row leaves the filter", async () => {
+    it("marks every-project plugins, groups updates first, and switches a plugin from its page", async () => {
       store = [
         { ...store[0]!, everyProject: true },
         { ...pluginRow("ohmygame/beta", "Beta", "1.0.0", "WhiteTowerAI/ohmygame-plugins"), preinstalled: true },
         { ...pluginRow("acme/gamma", "Gamma", "1.0.0", "acme/gamma"), everyProject: true, grants: { enabled: false, allowed: [] } },
       ];
+      market = { ...market, plugins: market.plugins.filter((plugin) => plugin.id === "acme/alpha") };
       api.setStorePluginEveryProject.mockImplementationOnce(async (id, on) => {
         store = store.map((plugin) => plugin.id === id ? { ...plugin, everyProject: on } : plugin);
       });
       await renderInstalled();
       const scopes = () => [...host.querySelectorAll(".installed-plugin-scope")];
+      const headings = () => [...host.querySelectorAll(".installed-plugin-group h2")].map((heading) => heading.textContent);
+      expect(headings()).toEqual(["Updates", "Others"]);
       expect(cards()).toEqual(["Alpha", "Beta", "Gamma"]);
       const officialSeals = host.querySelectorAll('.installed-plugin-title [role="img"][aria-label="Official"]');
       expect(officialSeals).toHaveLength(1);
       expect(officialSeals[0]?.previousElementSibling?.textContent).toBe("Beta");
-      expect(officialSeals[0]?.closest(".installed-plugin-row")?.querySelector(".installed-plugin-meta")?.textContent).toBe("1.0.0 @ohmygame");
+      // The seal says whose it is, so the row doesn't repeat it.
+      expect(officialSeals[0]?.closest(".installed-plugin-row")?.querySelector(".installed-plugin-meta")?.textContent).toBe("1.0.0");
       expect(scopes()).toHaveLength(1);
       expect(scopes()[0]?.closest(".installed-plugin-row")?.querySelector(".installed-plugin-name")?.textContent).toBe("Alpha");
       expect(scopes()[0]?.previousElementSibling?.textContent).toBe("@acme");
       expect(scopes()[0]?.querySelector(".visually-hidden")?.textContent).toBe("On in every project");
-      await selectStatus("On in every project");
-      expect(statusButton("On in every project").textContent).toBe("On in every project1");
-      expect(statusButton("On in every project").getAttribute("aria-pressed")).toBe("true");
-      expect(cards()).toEqual(["Alpha"]);
-      expect(scopes()).toHaveLength(0);
       const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]')!;
-      toggle.focus();
       await act(async () => toggle.click());
       expect(api.setStorePluginEveryProject).toHaveBeenCalledExactlyOnceWith("acme/alpha", false);
-      expect(cards()).toEqual([]);
-      expect(host.querySelector(".installed-plugin-editor h1")?.textContent).toContain("Alpha");
-      expect(host.textContent).toContain("No plugins on in every project");
-      expect(statusButton("On in every project").textContent).toBe("On in every project0");
-      await selectStatus("On in every project");
-      expect(statusButton("All").getAttribute("aria-pressed")).toBe("true");
-      expect(cards()).toEqual(["Alpha", "Beta", "Gamma"]);
       expect(scopes()).toHaveLength(0);
       expect(host.querySelector('[role="switch"][aria-label="Turn Alpha on in every project"]')?.getAttribute("aria-checked")).toBe("false");
+    });
+
+    it("offers a row's update and management on right-click, and uninstalls it there", async () => {
+      store = [{ ...store[0]!, everyProject: true }, { ...store[1]!, bundled: true }];
+      market = { ...market, plugins: market.plugins.filter((plugin) => plugin.id === "acme/alpha") };
+      await renderInstalled("acme/alpha");
+      const menuFor = async (name: string) => {
+        const row = [...host.querySelectorAll(".installed-plugin-row")].find((item) => item.querySelector(".installed-plugin-name")?.textContent === name)!;
+        await act(async () => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+        return [...document.querySelectorAll<HTMLButtonElement>(".ui-popover-menu [role^='menuitem']")];
+      };
+      // A plugin that comes with OhMyGame, with nothing newer, can't go.
+      expect((await menuFor("Beta")).map((item) => item.textContent)).toEqual(["On in every project", "View log"]);
+      await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+      let items = await menuFor("Alpha");
+      expect(items.map((item) => item.textContent)).toEqual(["Update", "On in every project", "View log", "Uninstall"]);
+      expect(items[1]!.getAttribute("aria-checked")).toBe("true");
+      await act(async () => items[1]!.click());
+      expect(api.setStorePluginEveryProject).toHaveBeenCalledWith("acme/alpha", false);
+      items = await menuFor("Alpha");
+      await act(async () => items.at(-1)!.click());
+      const dialog = document.querySelector('[role="dialog"]')!;
+      expect(dialog.textContent).toContain("Alpha");
+      await act(async () => [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === "Uninstall")!.click());
+      expect(api.uninstallStorePlugin).toHaveBeenCalledWith("acme/alpha", "1.0.0", { keepData: false });
+      // Its page was open, so the list comes back.
+      expect(onPluginChange).toHaveBeenLastCalledWith();
+      await renderInstalled();
+      expect(cards()).toEqual(["Beta"]);
     });
 
     it("keeps each plugin's selected tab and settings draft when switching editors", async () => {
@@ -210,7 +226,8 @@ describe("PluginsSettings", () => {
       expect(alphaButton()?.title).toBe("Update to 1.1.0");
       // The row's update reads as a button, not a bare reload icon.
       expect(alphaButton()?.textContent).toBe("Update");
-      expect(statusButton("Updates").textContent).toBe("Updates2");
+      // Both have updates, so their one group has no heading, and Update all.
+      expect(host.querySelector(".installed-plugin-group h2")).toBeNull();
       expect(cards()).toEqual(["Alpha", "Beta"]);
       expect(host.querySelector(".installed-plugin-list [role=switch]")).toBeNull();
       await act(async () => alphaButton()!.click());
@@ -261,9 +278,7 @@ describe("PluginsSettings", () => {
 
       expect(updateButton("Beta")).toBeNull();
       expect(updateButton("Alpha")).not.toBeNull();
-      await selectStatus("Updates");
       expect(cards()).toEqual(["Alpha"]);
-      expect(updateButton("Alpha")).not.toBeNull();
       expect(button("Update all")).toBeUndefined();
     });
 

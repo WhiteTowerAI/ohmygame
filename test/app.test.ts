@@ -6,6 +6,7 @@ import path from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/daemon/app.js";
+import { AgentRuntimeService, type AgentRunRequest } from "../src/daemon/agent-runtimes/service.js";
 import type { CodingSession } from "../src/daemon/agent.js";
 import { CHECKPOINT_ENTRY, TURN_END_ENTRY } from "../src/daemon/checkpoint-extension.js";
 import { ConversationManager } from "../src/daemon/conversations.js";
@@ -418,7 +419,8 @@ describe("daemon", () => {
     // The app's Godot kind starts as the Godot plugin's type, with its template and the plugin on.
     expect(godot.json()).toMatchObject({ name: "Platformer", type: "godot-game", pluginType: { id: "ohmygame/godot:godot-game", plugin: "ohmygame/godot", preview: "web-build" } });
     const file = JSON.parse(await readFile(path.join(godot.json().workspacePath, "ohmygame.json"), "utf8"));
-    expect(file).toMatchObject({ type: "ohmygame/godot:godot-game", plugins: { "ohmygame/godot": expect.any(String) } });
+    // The type's plugin is written at its installed version, which releases up to beta.5.11 require.
+    expect(file).toMatchObject({ type: "ohmygame/godot:godot-game", plugins: { "ohmygame/godot": expect.stringMatching(/^\d+\.\d+\.\d+/) } });
     expect(await readdir(godot.json().workspacePath)).toContain("project.godot");
     expect(general.statusCode).toBe(201);
     expect(general.json()).toMatchObject({ type: "general", webPreviewEnabled: true, preview: { status: "waiting" } });
@@ -818,11 +820,19 @@ describe("daemon", () => {
       payload: { prompt: "Use @Game Studio", mentions: [mention] },
     });
     await vi.waitFor(() => expect(prompt).toHaveBeenCalledWith("Use [@Game Studio](plugin://game-studio@ohmygame)"));
+    // The label the picker gives a plugin whose name another one shares reaches the agent whole.
+    const labelled = (await app.inject({ method: "POST", url: `/projects/${project.id}/conversations` })).json();
+    await app.inject({
+      method: "POST",
+      url: `/projects/${project.id}/conversations/${labelled.id}/turns`,
+      payload: { prompt: "Use @Game Studio (ohmygame)", mentions: [{ ...mention, displayName: "Game Studio (ohmygame)" }] },
+    });
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledWith("Use [@Game Studio (ohmygame)](plugin://game-studio@ohmygame)"));
     const incompatible = (await app.inject({ method: "POST", url: "/projects", payload: { type: "web-game" } })).json();
     const otherConversation = (await app.inject({ method: "POST", url: `/projects/${incompatible.id}/conversations` })).json();
     const mismatch = await app.inject({ method: "POST", url: `/projects/${incompatible.id}/conversations/${otherConversation.id}/turns`, payload: { prompt: "Use @Game Studio", mentions: [mention] } });
     expect(mismatch.statusCode).toBe(409);
-    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(prompt).toHaveBeenCalledTimes(2);
     const rejected = await app.inject({
       method: "POST",
       url: `/projects/${project.id}/conversations/${conversation.id}/turns`,
@@ -1377,16 +1387,17 @@ describe("daemon", () => {
     expect(unchangedProject.json().name).toBe(project.name);
   });
 
-  it("suggests a new game idea with the chosen model, or Pi's default for a coding agent's", async () => {
+  it("suggests a new game idea with the chosen model, else the default, also with only a coding agent", async () => {
     const model = { provider: "provider-one", id: "model-one", name: "Model One", reasoning: false, input: ["text"], maxTokens: 4_000 };
     const completeSimple = vi.fn(async () => ({ role: "assistant", content: [{ type: "text", text: '{"idea":"Make a moth racing game"}' }], stopReason: "stop" }));
-    const runtime = Object.assign(fakeModelRuntime([model]), { completeSimple });
+    let piModels = [model];
+    const runtime = Object.assign(fakeModelRuntime([]), { completeSimple, getAvailable: async () => piModels });
     const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-ideas-")), createModelRuntime: async () => runtime });
     apps.push(app);
     const idea = (payload: object) => app.inject({ method: "POST", url: "/ideas/game", payload });
 
-    // Without a model it can use, the dialog falls back to its own ideas.
-    expect((await idea({ type: "general", locale: "en", model: { provider: "claude-code-cli", id: "opus" } })).statusCode).toBe(409);
+    // A coding agent's model that isn't set up leaves the idea to the default model.
+    expect((await idea({ type: "general", locale: "en", model: { provider: "claude-code-cli", id: "opus" } })).json()).toEqual({ idea: "Make a moth racing game" });
     expect((await idea({ type: "board-game", locale: "en" })).statusCode).toBe(400);
     const chosen = await idea({ type: "web-game", locale: "zh-CN", model: { provider: model.provider, id: model.id }, avoid: "Make a maze" });
     expect(chosen.json()).toEqual({ idea: "Make a moth racing game" });
@@ -1399,6 +1410,17 @@ describe("daemon", () => {
     expect((await idea({ type: "general", locale: "en", model: { provider: "claude-code-cli", id: "opus" } })).json()).toEqual({ idea: "Make a moth racing game" });
     completeSimple.mockResolvedValueOnce({ role: "assistant", content: [{ type: "text", text: "Not JSON" }], stopReason: "stop" });
     expect((await idea({ type: "general", locale: "en" })).statusCode).toBe(502);
+
+    // Without any model, the dialog falls back to its own ideas.
+    piModels = [];
+    expect((await idea({ type: "general", locale: "en" })).statusCode).toBe(409);
+    // With only a coding agent, its model answers as a sealed turn.
+    const sonnet = { provider: "claude-code-cli", id: "sonnet", name: "Sonnet", providerName: "Claude Code", reasoningLevels: [], standalone: true };
+    vi.spyOn(AgentRuntimeService.prototype, "models").mockResolvedValue({ models: [sonnet], loading: [] });
+    const run = vi.spyOn(AgentRuntimeService.prototype, "run").mockImplementation(async () => ({ text: '{"idea":"Make a lantern ferry game"}', stopReason: "stop" }));
+    expect((await idea({ type: "web-game", locale: "en" })).json()).toEqual({ idea: "Make a lantern ferry game" });
+    expect(run.mock.calls[0]![0]).toMatchObject({ runtime: "claude-code-cli", model: "sonnet", instructions: expect.stringContaining("browser game") } satisfies Partial<AgentRunRequest>);
+    vi.restoreAllMocks();
   });
 
   it("lists Pi models and stores a conversation model without starting a session", async () => {
