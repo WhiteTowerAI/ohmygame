@@ -34,6 +34,7 @@ import {
   loginAgentRuntime,
   recheckCodexImages,
   saveStorePluginConfiguration,
+  readPluginMarket,
 } from "./api.js";
 import { AUDIO_VOICE_ID_MAX_LENGTH, AUDIO_VOICE_ID_PATTERN, findVolcengineTtsVoice, type AudioModel } from "../shared/audio.js";
 import { DoubaoVoiceOptions, DoubaoVoiceSample } from "./doubao-voices.js";
@@ -60,6 +61,8 @@ import { followProviderSettings } from "./model-settings-events.js";
 import { HYPER3D_CONNECTION_ID } from "../shared/cloud-models.js";
 import { isLocalModelProvider, LOCAL_MODEL_PROVIDERS, withLocalModelProviders, type LocalModelProviderId } from "./local-model-providers.js";
 import { groupProviders } from "./provider-groups.js";
+import { VENDOR_PLUGINS } from "./vendor-plugins.js";
+import type { MarketPlugin } from "../shared/plugins.js";
 import { pluginHash, pluginsSectionHash, pluginsTabHash } from "./routes.js";
 import { t } from "./i18n.js";
 // The plugin page shows providers too, before Settings may have loaded.
@@ -104,6 +107,13 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
   const [pending, setPending] = useState<Set<string>>(new Set());
   const [capability, setCapability] = useState<"all" | ProviderCapability>(kind ?? "all");
   useEffect(() => { if (kind) setCapability(kind); }, [kind]);
+  // The market says which vendors' plugins can be installed; without it the built-in connections stay.
+  const [market, setMarket] = useState<readonly MarketPlugin[]>();
+  useEffect(() => {
+    let active = true;
+    void readPluginMarket().then((listing) => { if (active) setMarket(listing.plugins); }, () => undefined);
+    return () => { active = false; };
+  }, []);
   useEffect(() => {
     let active = true;
     const stop = followProviderSettings(async () => {
@@ -146,8 +156,9 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
     }
   }
   const rowActions = { onToggle: (provider: ProviderSummary, enabled: boolean) => void toggleProvider(provider, enabled), onRemove: (provider: ProviderSummary) => setRemoving({ provider }), pending };
-  const openProvider = (provider: ProviderSummary): void => {
-    if (!provider.custom && isLocalModelProvider(provider)) setAdding(provider.preset);
+  const openProvider = (provider: CatalogueProvider): void => {
+    if (provider.installs) window.location.hash = pluginHash(provider.installs);
+    else if (!provider.custom && isLocalModelProvider(provider)) setAdding(provider.preset);
     else onProvider(provider);
   };
   const availableProviders = (loading ? providers : withLocalModelProviders(providers)).map((provider) => {
@@ -174,7 +185,7 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
     providerDescription(provider),
     ...provider.capabilities.map((item) => PROVIDER_CAPABILITY_LABELS[item]),
   ].some((value) => value.toLowerCase().includes(normalizedQuery)));
-  const catalogue = listedProviders.filter((provider) => !provider.plugin && !connectedProviders.includes(provider) && matches(provider));
+  const catalogue = vendorPluginOffers(listedProviders, market).filter((provider) => !provider.plugin && !connectedProviders.includes(provider) && matches(provider));
   const { free: freeProviders, popular: popularProviders, local: localProviders, more: moreProviders } = groupProviders(catalogue, grouping);
   const filtering = capability !== "all" || Boolean(normalizedQuery);
   // With nothing connected yet, the page is one path: choose a provider below.
@@ -241,6 +252,31 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
   );
 }
 
+/** A catalogue row; `installs` is the plugin that now provides this vendor, whose page it opens. */
+type CatalogueProvider = ProviderSummary & { installs?: string };
+
+/**
+ * A vendor that now comes as a plugin is offered as that plugin: one row per
+ * plugin, opening its page to install it, or none once it's installed, as its
+ * provider is then listed from the plugin. A connection that is set up stays
+ * where it is until its settings move to the plugin, and the built-in row stays
+ * when the market doesn't list the plugin.
+ */
+function vendorPluginOffers(providers: readonly ProviderSummary[], market: readonly MarketPlugin[] | undefined): CatalogueProvider[] {
+  const installed = new Set(providers.flatMap((provider) => provider.plugin ? [provider.plugin.id] : []));
+  const offered = new Set<string>();
+  return providers.flatMap((provider): CatalogueProvider[] => {
+    const plugin = VENDOR_PLUGINS[provider.id];
+    if (!plugin || provider.plugin || provider.configured) return [provider];
+    if (installed.has(plugin)) return [];
+    const listing = market?.find((item) => item.id === plugin);
+    if (!listing) return [provider];
+    if (offered.has(plugin)) return [];
+    offered.add(plugin);
+    return [{ ...provider, name: listing.displayName, capabilities: listing.providerKinds?.length ? [...listing.providerKinds] : provider.capabilities, methods: [], installs: plugin }];
+  });
+}
+
 type ProviderRowActions = {
   onToggle: (provider: ProviderSummary, enabled: boolean) => void;
   pending: Set<string>;
@@ -248,7 +284,7 @@ type ProviderRowActions = {
   onRemove?: (provider: ProviderSummary) => void;
 };
 
-function ProviderGroup({ detail, onProvider, providers, title, ...actions }: { detail?: string; onProvider: (provider: ProviderSummary) => void; providers: ProviderSummary[]; title: string } & ProviderRowActions) {
+function ProviderGroup({ detail, onProvider, providers, title, ...actions }: { detail?: string; onProvider: (provider: CatalogueProvider) => void; providers: CatalogueProvider[]; title: string } & ProviderRowActions) {
   return (
     <SettingsGroup label={title} title={<>{title} <span className="settings-count">{providers.length}</span></>}>
       {providers.map((provider) => <ProviderRow {...actions} provider={provider} detail={detail} featured={provider.id === "openrouter"} onProvider={onProvider} key={provider.id} />)}
@@ -256,9 +292,9 @@ function ProviderGroup({ detail, onProvider, providers, title, ...actions }: { d
   );
 }
 
-function ProviderRow({ detail, featured = false, onProvider, provider, onToggle, onRemove, pending }: { detail?: string; featured?: boolean; onProvider: (provider: ProviderSummary) => void; provider: ProviderSummary } & ProviderRowActions) {
+function ProviderRow({ detail, featured = false, onProvider, provider, onToggle, onRemove, pending }: { detail?: string; featured?: boolean; onProvider: (provider: CatalogueProvider) => void; provider: CatalogueProvider } & ProviderRowActions) {
   const combined = provider.id === "hyper3d";
-  const actionLabel = combined ? t("providers.manageHyper3d") : t("providers.rowAction", { action: providerAction(provider), name: provider.name });
+  const actionLabel = combined ? t("providers.manageHyper3d") : t("providers.rowAction", { action: provider.installs ? t("pluginCatalog.get") : providerAction(provider), name: provider.name });
   const labels = [...provider.capabilities.map((capability) => PROVIDER_CAPABILITY_LABELS[capability]), ...(provider.custom && !isLocalModelProvider(provider) ? [t("providers.custom")] : [])];
   const busy = provider.status === "connecting" || pending.has(provider.id);
   // A connection's right-click menu: what its switch and button do, and deleting it.
@@ -293,7 +329,7 @@ function ProviderRow({ detail, featured = false, onProvider, provider, onToggle,
         <IconButton size="sm" label={actionLabel} disabled={busy} onClick={() => onProvider(provider)}><SettingsMinimal size="md" /></IconButton>
       ) : (
         <Button size="sm" aria-label={actionLabel} disabled={busy} icon={provider.status === "connecting" ? <Spinner size="sm" /> : provider.status === "error" ? <RefreshCw size="sm" /> : undefined} onClick={() => onProvider(provider)}>
-          {provider.status === "error" ? t("common.retry") : t("providers.action.connect")}
+          {provider.status === "error" ? t("common.retry") : provider.installs ? t("pluginCatalog.get") : t("providers.action.connect")}
         </Button>
       )}
     </SettingsRow>
@@ -1524,8 +1560,9 @@ function useProviderEndpoint(providerId: string) {
   return { supported, baseUrl, savedBaseUrl, setBaseUrl, reset: () => setBaseUrl(savedBaseUrl), dirty: baseUrl.trim() !== savedBaseUrl, loading, saving, error, save };
 }
 
-function providerDescription(provider: Pick<ProviderSummary, "id" | "methods" | "custom" | "preset" | "managed" | "plugin">): string {
+function providerDescription(provider: Pick<CatalogueProvider, "id" | "methods" | "custom" | "preset" | "managed" | "plugin" | "installs">): string {
   if (provider.plugin) return t("providers.description.plugin", { plugin: provider.plugin.name });
+  if (provider.installs) return t("providers.description.installPlugin");
   if (provider.id === "codex-cli") return t("codexImages.description");
   if (provider.id === "hyper3d") return t("providers.description.hyper3d");
   // Ark's two providers sell the same models in different regions, with separate accounts.
