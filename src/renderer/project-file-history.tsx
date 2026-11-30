@@ -408,7 +408,7 @@ function ClearHistoryDialog({
   const figures = result ?? (shown?.failed ? undefined : last);
   const loading = !shown?.failed && !result;
   const removable = result?.removableBytes ?? 0;
-  const nothing = result !== undefined && removable === 0;
+  const nothing = result !== undefined && removable === 0 && (result.turns ?? 0) === 0;
 
   async function clear(): Promise<void> {
     if (busy) return;
@@ -456,7 +456,7 @@ function ClearHistoryDialog({
               ? t("projectFileHistory.clearing")
               : nothing
                 ? t("projectFileHistory.nothing")
-                : result
+                : removable > 0
                   ? t("projectFileHistory.clearSize", { size: size(removable) })
                   : t("projectFileHistory.clear")}
           </Button>

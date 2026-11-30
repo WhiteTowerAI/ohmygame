@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   appendFile,
   copyFile,
   mkdir,
+  open,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -127,6 +129,9 @@ export class CheckpointStoreError extends Error {}
 /** There is no store where one was expected, as when its folder was removed. */
 class MissingStoreError extends CheckpointStoreError {}
 
+/** The folder a store would be made in is not there, as on a disk that is not attached. */
+class UnavailableStoreError extends CheckpointStoreError {}
+
 /**
  * Finds and makes the history of each project. Without a data directory,
  * as in tests, each project gets a store of its own beside its workspace.
@@ -137,8 +142,6 @@ export class CheckpointRepositories {
   /** What each project's descriptor looked like when its history was opened. */
   readonly #descriptors = new Map<string, string>();
   #installation: Promise<string> | undefined;
-  /** The store each volume other than the app's data gets, or undefined where it uses the one in the app's data. */
-  readonly #volumes = new Map<string, Promise<string | undefined>>();
 
   constructor(
     readonly options: {
@@ -160,17 +163,26 @@ export class CheckpointRepositories {
     create: boolean,
   ): Promise<History | undefined> {
     const key = storageOf(project);
-    const cached = this.#histories.get(key);
-    if (cached) {
+    for (let cached = this.#histories.get(key); cached; cached = this.#histories.get(key)) {
       const opened = await cached.then(
         (history) => ({ history }),
         () => undefined,
       );
       // A project folder that was removed meanwhile, or whose descriptor or repository changed, is looked at again.
       const same = this.#descriptors.get(key) === (await this.#signature(key));
-      if (same && opened?.history && (await fileStats(opened.history.directory)))
+      const usable =
+        same &&
+        opened?.history &&
+        (await fileStats(opened.history.directory)) &&
+        (await fileStats(path.join(opened.history.store.root, STORE_FILE)));
+      // Another caller may already be reopening this project after the same change.
+      if (this.#histories.get(key) !== cached) continue;
+      if (usable && opened?.history) {
+        checkStore(opened.history.store);
         return opened.history;
+      }
       if (same && opened && !opened.history && !create) return undefined;
+      break;
     }
     const opening = this.#open(project, create).then(async (history) => {
       this.#descriptors.set(key, await this.#signature(key));
@@ -224,8 +236,27 @@ export class CheckpointRepositories {
     ).catch(() => "unreadable" as const);
     if (descriptor === "unreadable") return false;
     if (descriptor?.history === history.id) return false;
-    // A project folder that is not there at all may be on a disk that is not attached.
-    return (await fileStats(path.dirname(history.owner))) !== undefined;
+    return !(await this.namedElsewhere(history, history.owner));
+  }
+
+  /** Whether a project descriptor can still name this history under another folder. */
+  async namedElsewhere(history: Pick<History, "id" | "directory">, owner: string): Promise<boolean> {
+    const projects = path.dirname(owner);
+    const entries = await readdir(projects, { withFileTypes: true }).catch(() => undefined);
+    // The projects directory might be on an unavailable disk.
+    if (!entries) return true;
+    const root = path.dirname(path.dirname(history.directory));
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const storage = path.join(projects, entry.name);
+      if (samePath(storage, owner)) continue;
+      const candidate = await readDescriptor(path.join(storage, DESCRIPTOR_FILE))
+        .catch(() => "unreadable" as const);
+      if (candidate === "unreadable") return true;
+      if (candidate?.history === history.id && samePath(this.#root(candidate.store, storage), root))
+        return true;
+    }
+    return false;
   }
 
   /** What tells whether a project's descriptor or git repository changed since its history was opened. */
@@ -242,10 +273,11 @@ export class CheckpointRepositories {
     const storage = storageOf(project);
     const descriptorFile = path.join(storage, DESCRIPTOR_FILE);
     const legacyDirectory = path.join(storage, LEGACY_DIRECTORY);
-    let descriptor = await readDescriptor(descriptorFile);
+    const descriptor = await readDescriptor(descriptorFile);
     const legacy = (await fileStats(path.join(legacyDirectory, "HEAD")))
       ? new LooseObjects(legacyDirectory)
       : undefined;
+    if (legacy) await requireLooseRepository(legacy);
     if (!descriptor && !legacy && !create) return undefined;
     // The folder of a project that is being removed is not made again.
     if (!(await fileStats(storage))?.isDirectory()) {
@@ -254,44 +286,55 @@ export class CheckpointRepositories {
         code: "ENOENT",
       });
     }
-    let store: ContentStore;
-    let directory: string;
     if (descriptor) {
-      const found = await this.#store(
-        this.#root(descriptor.store, project),
-        create || !!legacy,
-      ).catch((error: unknown) => {
+      const current = descriptor;
+      const root = this.#root(current.store, storage);
+      const found = await this.#store(root, create || !!legacy).catch(async (error: unknown) => {
+        // The folder of the volume's stores was removed while the volume is attached, which the workspace on it
+        // shows: it is made again, as it was the first time. A volume that is not attached is left alone.
+        if (
+          error instanceof UnavailableStoreError &&
+          current.store.kind === "volume" &&
+          (await fileStats(project.workspacePath))
+        ) {
+          await this.#volumeFolder(path.dirname(path.dirname(root)));
+          return await this.#store(root, true);
+        }
+        throw error;
+      }).catch((error: unknown) => {
         // A store that was removed holds nothing to read; a snapshot makes it again.
         if (!create && !legacy && error instanceof MissingStoreError) return undefined;
         throw error;
       });
       if (!found) return undefined;
-      store = found;
-      directory = path.join(store.root, HISTORIES, descriptor.history);
-      if (!create && !legacy && !(await fileStats(directory))) return undefined;
-      await mkdir(directory, { recursive: true });
-      descriptor = await this.#claim(descriptor, store, storage, descriptorFile);
-      directory = path.join(store.root, HISTORIES, descriptor.history);
-    } else {
-      const placement = await this.#place(project);
-      store = await this.#store(this.#root(placement, project), true);
-      const id = randomUUID();
-      directory = path.join(store.root, HISTORIES, id);
+      return await found.registerHistory(async () => {
+        const original = path.join(found.root, HISTORIES, current.history);
+        if (!create && !legacy && !(await fileStats(original))) return undefined;
+        await mkdir(original, { recursive: true });
+        const claimed = await this.#claim(current, found, storage, descriptorFile);
+        const own = path.join(found.root, HISTORIES, claimed.history);
+        const mark = path.join(own, HISTORY_FILES.migrating);
+        // An older version can start a repository after a downgrade. Move those snapshots in too.
+        if (legacy && !(await fileStats(mark))) await this.#beginMigration(own, found, legacy);
+        const migrating = (await fileStats(mark)) ? new LooseObjects(legacyDirectory) : undefined;
+        return history(claimed.history, own, found, migrating);
+      });
+    }
+    const placement = await this.#place(project);
+    const store = await this.#store(this.#root(placement, storage), true);
+    const id = randomUUID();
+    const directory = path.join(store.root, HISTORIES, id);
+    const created: Descriptor = { version: STORE_VERSION, store: placement, history: id };
+    const register = async () => {
       await mkdir(directory, { recursive: true });
       await writeJson(directory, HISTORY_FILES.owner, { version: 1, storage });
-      descriptor = { version: STORE_VERSION, store: placement, history: id };
       if (legacy) await this.#beginMigration(directory, store, legacy);
       // The descriptor makes the history the project's: until it is written, nothing names it.
-      await writeJson(storage, DESCRIPTOR_FILE, descriptor);
-    }
-    // A git repository beside a store that is not migrating is one an older version of the app made after the
-    // move, such as after a downgrade: what it holds is moved in as well, and its snapshots kept.
-    if (legacy && !(await fileStats(path.join(directory, HISTORY_FILES.migrating))))
-      await this.#beginMigration(directory, store, legacy);
-    const migrating = (await fileStats(path.join(directory, HISTORY_FILES.migrating)))
-      ? new LooseObjects(legacyDirectory)
-      : undefined;
-    return history(descriptor.history, directory, store, migrating);
+      await writeJson(storage, DESCRIPTOR_FILE, created);
+    };
+    if (legacy) await store.registerHistory(register);
+    else await register();
+    return history(id, directory, store, legacy);
   }
 
   /**
@@ -390,26 +433,7 @@ export class CheckpointRepositories {
           pruned,
         );
     }
-    // The later of two clears is the one that holds.
-    const cleared = [
-      await readJson<{ version?: unknown; before?: unknown }>(
-        from(LEGACY_RECORDS.cleared),
-      ),
-      await readJson<{ version?: unknown; before?: unknown }>(
-        path.join(directory, HISTORY_FILES.cleared),
-      ),
-    ].flatMap((record) =>
-      record?.version === 1 &&
-      typeof record.before === "number" &&
-      Number.isFinite(record.before)
-        ? [record.before]
-        : [],
-    );
-    if (cleared.length)
-      await writeJson(directory, HISTORY_FILES.cleared, {
-        version: 1,
-        before: Math.max(...cleared),
-      });
+    await this.#importClearRecord(directory, from(LEGACY_RECORDS.cleared));
     if (legacyHead && isOid(legacyHead)) await appendCommit(directory, legacyHead);
     await writeJson(directory, HISTORY_FILES.migrating, {
       version: 1,
@@ -418,48 +442,69 @@ export class CheckpointRepositories {
     });
   }
 
+  /** Imports a legacy cutoff while keeping records this version cannot interpret intact. */
+  async #importClearRecord(directory: string, source: string): Promise<void> {
+    const content = await readFile(source).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (content === undefined) return;
+    const destination = path.join(directory, HISTORY_FILES.cleared);
+    if (!(await fileStats(destination))) {
+      await writeAtomically(directory, destination, content);
+      return;
+    }
+    let cutoff: number | undefined;
+    try {
+      cutoff = clearTime(JSON.parse(content.toString("utf8")));
+    } catch {
+      // The old app could still make snapshots with a damaged cutoff.
+    }
+    const header = await readClearHeader(directory).catch(() => null);
+    if (cutoff !== undefined && header !== null) {
+      const current = await readClearCutoff(directory);
+      await writeCommits(directory, await readCommits(directory), Math.max(cutoff, current ?? cutoff));
+      return;
+    }
+    const quarantine = path.join(directory, HISTORY_FILES.quarantine);
+    await mkdir(quarantine, { recursive: true });
+    const digest = createHash("sha256").update(content).digest("hex");
+    await writeAtomically(quarantine, path.join(quarantine, `legacy-clear-${digest}.json`), content);
+  }
+
   /** Where a new history goes: see the description of this module. */
   async #place(project: CheckpointProject): Promise<Placement> {
     const data = this.options.dataDirectory;
     // Only a project kept among the app's projects is known to have the app's data two folders up.
     if (!data || !samePath(path.dirname(path.dirname(storageOf(project))), data))
       return { kind: "beside" };
-    const workspace = await realpath(project.workspacePath);
-    const volume = await (this.options.volume ?? otherVolume)(workspace, data);
+    // A workspace that cannot be looked at now, as on a disk that is not attached, keeps its history in the app's data.
+    const volume = await realpath(project.workspacePath)
+      .then((workspace) => (this.options.volume ?? otherVolume)(workspace, data))
+      .catch(() => undefined);
     if (!volume) return { kind: "data" };
-    let found = this.#volumes.get(volume);
-    if (!found) {
-      found = this.#volumeStore(volume).catch(() => undefined);
-      this.#volumes.set(volume, found);
+    // Asked each time a history is made, which is once for each project: the volume may be writable now, or its
+    // folder may have been removed.
+    try {
+      const root = await this.#volumeStore(volume);
+      if (!root) return { kind: "data" };
+      await this.#store(root, true);
+      return { kind: "volume", root };
+    } catch {
+      return { kind: "data" };
     }
-    const root = await found;
-    // Asked again next time: the volume may be writable then, or a store that was removed made again.
-    if (!root) this.#volumes.delete(volume);
-    else
-      try {
-        await this.#store(root, true);
-      } catch {
-        this.#volumes.delete(volume);
-        return { kind: "data" };
-      }
-    return root ? { kind: "volume", root } : { kind: "data" };
   }
 
   /** The store of this installation on a volume, or undefined when its files cannot be cloned there. */
   async #volumeStore(volume: string): Promise<string | undefined> {
     const folder = path.join(volume, VOLUME_STORE);
-    const made = await mkdir(folder).then(
-      () => true,
-      (error: NodeJS.ErrnoException) => {
-        if (error.code !== "EEXIST") throw error;
-        return false;
-      },
-    );
+    const made = await this.#volumeFolder(volume);
     // A clone made there tells, whatever the volume is: a file system, a network share or a disk image.
     const probe = path.join(folder, `.clone-probe-${randomUUID()}`);
     let cloned = false;
     try {
-      await writeFile(probe, "OhMyGame checks that this volume can clone files.\n", { flag: "wx" });
+      // Use a whole cluster on both supported ReFS cluster sizes.
+      await writeFile(probe, Buffer.alloc(64 * 1024, 1), { flag: "wx" });
       cloned = await (this.options.clone ?? cloneFile)(probe, `${probe}-clone`).catch(() => false);
     } finally {
       await rm(probe, { force: true });
@@ -470,70 +515,81 @@ export class CheckpointRepositories {
       if (made) await rmdir(folder).catch(() => {});
       return undefined;
     }
-    if (process.platform === "win32") await hide(folder);
     return path.join(folder, await this.#installationId());
   }
 
-  #root(placement: Placement, project: CheckpointProject): string {
+  /** Makes the folder of a volume's stores, hidden on Windows, and says whether this made it. */
+  async #volumeFolder(volume: string): Promise<boolean> {
+    const folder = path.join(volume, VOLUME_STORE);
+    const made = await mkdir(folder).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") throw error;
+        return false;
+      },
+    );
+    if (process.platform === "win32") await hide(folder);
+    return made;
+  }
+
+  #root(placement: Placement, storage: string): string {
     switch (placement.kind) {
       case "data":
         // A project's folder is `<data>/projects/<id>`, so the store goes wherever the app's data goes.
-        return path.join(path.dirname(path.dirname(storageOf(project))), DATA_STORE);
+        return path.join(path.dirname(path.dirname(storage)), DATA_STORE);
       case "volume":
         return placement.root;
       case "beside":
-        return path.join(storageOf(project), BESIDE_STORE);
+        return path.join(storage, BESIDE_STORE);
     }
   }
 
   /** The store at `root`, made when `create` says so and its folder's parent is there. */
   async #store(root: string, create: boolean): Promise<ContentStore> {
-    let opening = this.#stores.get(root);
-    if (!opening) {
-      opening = (async () => {
-        const record = await readJson<{ version?: unknown }>(
-          path.join(root, STORE_FILE),
-        ).catch(() => {
-          throw new CheckpointStoreError(`The checkpoint store at ${root} cannot be read`);
-        });
-        if (record && record.version !== STORE_VERSION)
-          throw new CheckpointStoreError(
-            `The checkpoint store at ${root} is from a newer version of OhMyGame`,
-          );
-        if (!record) {
-          if (!create) throw new MissingStoreError(`There is no checkpoint store at ${root}`);
-          // A store is never made on a disk that is not attached: only its own folder is made, and only once.
-          if (!(await fileStats(path.dirname(root)))?.isDirectory())
-            throw new CheckpointStoreError(`The checkpoint store at ${root} is not available`);
-          await mkdir(root, { recursive: true });
-          // The store in the app's data names the installation, which names its stores on other volumes.
-          const data =
-            !!this.options.dataDirectory &&
-            samePath(root, path.join(this.options.dataDirectory, DATA_STORE));
-          await writeJson(root, STORE_FILE, {
-            version: STORE_VERSION,
-            ...(data ? { installation: randomUUID() } : {}),
-            created: new Date().toISOString(),
-          });
-        }
-        const store = new ContentStore(root, this.options.clone);
-        // An index that cannot be read is left as it is: nothing is written over what this version does not know.
-        try {
-          store.check();
-        } catch (error) {
-          throw new CheckpointStoreError(
-            error instanceof IndexVersionError
-              ? `The checkpoint store at ${root} is from a newer version of OhMyGame`
-              : `The checkpoint store at ${root} cannot be read`,
-          );
-        }
+    const recordFile = path.join(root, STORE_FILE);
+    for (let cached = this.#stores.get(root); cached; cached = this.#stores.get(root)) {
+      const store = await cached;
+      const record = await fileStats(recordFile);
+      if (this.#stores.get(root) !== cached) continue;
+      if (record) {
+        checkStore(store);
         return store;
-      })();
-      this.#stores.set(root, opening);
-      opening.catch(() => {
-        if (this.#stores.get(root) === opening) this.#stores.delete(root);
-      });
+      }
+      // Reopen to restore the metadata only when the remaining store can be read.
+      this.#stores.delete(root);
     }
+    const opening = (async () => {
+      const record = await readJson<{ version?: unknown } | null>(recordFile).catch(() => {
+        throw new CheckpointStoreError(`The checkpoint store at ${root} cannot be read`);
+      });
+      if (record !== undefined && record?.version !== STORE_VERSION)
+        throw new CheckpointStoreError(typeof record?.version === "number" && record.version > STORE_VERSION
+          ? `The checkpoint store at ${root} is from a newer version of OhMyGame`
+          : `The checkpoint store at ${root} cannot be read`);
+      const store = new ContentStore(root, this.options.clone);
+      if (record === undefined) {
+        if (!create) throw new MissingStoreError(`There is no checkpoint store at ${root}`);
+        // A store is never made on a disk that is not attached: only its own folder is made, and only once.
+        if (!(await fileStats(path.dirname(root)))?.isDirectory())
+          throw new UnavailableStoreError(`The checkpoint store at ${root} is not available`);
+        // If any store files remain, require a usable index before restoring the metadata.
+        checkStore(store, (await listFolder(root)).length === 0);
+        // The store in the app's data names the installation, which names its stores on other volumes.
+        const data =
+          !!this.options.dataDirectory &&
+          samePath(root, path.join(this.options.dataDirectory, DATA_STORE));
+        await writeJson(root, STORE_FILE, {
+          version: STORE_VERSION,
+          ...(data ? { installation: randomUUID() } : {}),
+          created: new Date().toISOString(),
+        });
+      } else checkStore(store);
+      return store;
+    })();
+    this.#stores.set(root, opening);
+    opening.catch(() => {
+      if (this.#stores.get(root) === opening) this.#stores.delete(root);
+    });
     return await opening;
   }
 
@@ -549,6 +605,19 @@ export class CheckpointRepositories {
     })();
     this.#installation.catch(() => (this.#installation = undefined));
     return this.#installation;
+  }
+}
+
+function checkStore(store: ContentStore, create = false): void {
+  try {
+    store.check(create);
+  } catch (error) {
+    throw new CheckpointStoreError(
+      error instanceof IndexVersionError
+        ? `The checkpoint store at ${store.root} is from a newer version of OhMyGame`
+        : `The checkpoint store at ${store.root} cannot be read`,
+      { cause: error },
+    );
   }
 }
 
@@ -667,6 +736,12 @@ export function legacyDirectory(project: CheckpointProject): string {
   return path.join(storageOf(project), LEGACY_DIRECTORY);
 }
 
+async function requireLooseRepository(legacy: LooseObjects): Promise<void> {
+  const packs = await listFolder(path.join(legacy.directory, "objects", "pack"));
+  if (packs.some((name) => name.endsWith(".pack")))
+    throw new CheckpointStoreError("The old checkpoint repository contains packed Git objects and could not be migrated");
+}
+
 /** Finishes a migration whose objects have all moved: see `CheckpointStore.migrate`. */
 export async function finishMigration(
   history: History,
@@ -674,13 +749,11 @@ export async function finishMigration(
   project: CheckpointProject,
 ): Promise<void> {
   const legacy = history.legacy!;
+  await requireLooseRepository(legacy);
   // Without its branch the repository is no store any more, so that a removal cut off below is not taken for one.
   await rm(path.join(legacy.directory, "HEAD"), { force: true });
   await rm(path.join(history.directory, HISTORY_FILES.migrating), { force: true });
   repositories.forget(project);
-  // Git's packs, which no version of OhMyGame wrote nor read, are not moved: the repository then stays as it is.
-  const packs = await listFolder(path.join(legacy.directory, "objects", "pack"));
-  if (packs.some((name) => name.endsWith(".pack"))) return;
   await removeFolder(legacy.directory).catch(() => {});
 }
 
@@ -762,12 +835,65 @@ export async function appendCommit(directory: string, commit: string): Promise<v
   await appendFile(path.join(directory, HISTORY_FILES.commits), `${commit}\n`);
 }
 
-export async function writeCommits(directory: string, commits: Iterable<string>): Promise<void> {
+const CLEAR_HEADER = "cleared ";
+
+export async function writeCommits(
+  directory: string,
+  commits: Iterable<string>,
+  clearedBefore: number | undefined,
+): Promise<void> {
+  const header = clearedBefore === undefined
+    ? ""
+    : `${CLEAR_HEADER}${JSON.stringify({ version: 1, before: clearedBefore })}\n`;
   await writeAtomically(
     directory,
     path.join(directory, HISTORY_FILES.commits),
-    [...commits].map((commit) => `${commit}\n`).join(""),
+    header + [...commits].map((commit) => `${commit}\n`).join(""),
   );
+}
+
+/** Reads the cutoff without loading the entire commit list. */
+export async function readClearCutoff(directory: string, strict = false): Promise<number | undefined> {
+  const invalid = (error: unknown): undefined => {
+    if (strict) throw new Error("The checkpoint clear record is invalid or unsupported", { cause: error });
+    return undefined;
+  };
+  const [current, legacy] = await Promise.all([
+    readClearHeader(directory).catch(invalid),
+    // Legacy Git migration and older stores can hold the cutoff in its own record.
+    readJson<unknown>(path.join(directory, HISTORY_FILES.cleared))
+      .then((record) => record === undefined ? undefined : clearTime(record))
+      .catch(invalid),
+  ]);
+  return current === undefined ? legacy : legacy === undefined ? current : Math.max(current, legacy);
+}
+
+async function readClearHeader(directory: string): Promise<number | undefined> {
+  const file = await open(path.join(directory, HISTORY_FILES.commits), "r").catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    },
+  );
+  if (!file) return undefined;
+  try {
+    const prefix = Buffer.alloc(256);
+    const { bytesRead } = await file.read(prefix, 0, prefix.length, 0);
+    const text = prefix.toString("utf8", 0, bytesRead);
+    if (!text.startsWith(CLEAR_HEADER)) return undefined;
+    const end = text.indexOf("\n");
+    if (end < 0) throw new Error("Incomplete checkpoint clear header");
+    return clearTime(JSON.parse(text.slice(CLEAR_HEADER.length, end)));
+  } finally {
+    await file.close();
+  }
+}
+
+function clearTime(record: unknown): number {
+  const { version, before } = (record ?? {}) as { version?: unknown; before?: unknown };
+  if (version !== 1 || typeof before !== "number" || !Number.isFinite(before))
+    throw new Error("Unsupported checkpoint clear record");
+  return before;
 }
 
 async function readUnfinishedCommit(directory: string): Promise<string | undefined> {

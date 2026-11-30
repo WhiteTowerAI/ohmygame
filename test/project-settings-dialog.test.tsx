@@ -362,6 +362,14 @@ describe("the project's settings", () => {
     // The calendar closes, and the choice names the date.
     expect(calendar()).toBeNull();
     expect(custom.textContent).not.toBe("Custom");
+
+    // Retaining older delta content may make the net estimate zero even when turns can be cleared.
+    getCheckpointHistory.mockResolvedValue({ bytes: 19133, removableBytes: 0, turns: 3 });
+    const week = [...dialog().querySelectorAll<HTMLButtonElement>("[role=radio]")]
+      .find((button) => button.textContent === "7 days")!;
+    await act(async () => week.click());
+    expect(clear().textContent).toBe("Clear history");
+    expect(clear().disabled).toBe(false);
   });
 
   it("asks before clearing the file history automatically, and the project says that it is", async () => {

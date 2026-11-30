@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
 import {
   chmod,
+  copyFile,
   lstat,
   mkdir,
   readdir,
@@ -30,6 +31,7 @@ import {
   fileBlobId,
   fromSource,
   isOid,
+  placeFile,
   readCommit,
   readCommitParent,
   readCommitTime,
@@ -51,6 +53,7 @@ import {
   HISTORY_FILES,
   appendCommit,
   finishMigration,
+  readClearCutoff,
   readCommits,
   readHead,
   removeFolder,
@@ -231,8 +234,6 @@ interface Progress {
 const STAT_CACHE_FILE = HISTORY_FILES.statCache;
 const UNFINISHED_FILE = HISTORY_FILES.unfinished;
 const PRUNED_FILE = HISTORY_FILES.pruned;
-// When the user last had the history cleared, the latest such time.
-const CLEARED_FILE = HISTORY_FILES.cleared;
 // A snapshot can be taken some time before the entry that names it is written: the snapshot that closes a turn is
 // recorded when the whole run is over. What was written this recently is kept, with everything it needs.
 const PRUNE_GRACE_MS = 24 * 60 * 60 * 1000;
@@ -448,6 +449,12 @@ export class CheckpointStore {
   >();
   /** The migrations under way or waiting, by project folder. */
   readonly #migrations = new Map<string, Promise<boolean>>();
+  /** Project folders whose migration stops at the next object, as they are being removed. */
+  readonly #stopping = new Set<string>();
+  /** Whether the app is closing: migrations stop at the next object, and none starts. */
+  #closing = false;
+  /** Work that goes on after what asked for it returned, such as collecting after a project was removed. */
+  readonly #background = new Set<Promise<unknown>>();
 
   constructor(options: CheckpointStoreOptions = {}) {
     this.#repositories = new CheckpointRepositories(options);
@@ -479,10 +486,37 @@ export class CheckpointStore {
       await queued;
   }
 
-  /** Resolves when no snapshot, restore or undo of any project is under way or waiting, as before the app closes. */
+  /** Resolves when no snapshot, restore, undo, migration or collection of any project is under way or waiting. */
   async idle(): Promise<void> {
-    for (let queued = [...this.#queues.values()]; queued.length; queued = [...this.#queues.values()])
-      await Promise.allSettled(queued);
+    for (
+      let pending = this.#pending();
+      pending.length;
+      pending = this.#pending()
+    )
+      await Promise.allSettled(pending);
+  }
+
+  /**
+   * Before the app closes: stops migrations at the next object, as what is
+   * left of one is moved the next time, and resolves when nothing is under
+   * way any more.
+   */
+  async close(): Promise<void> {
+    this.#closing = true;
+    await this.idle();
+  }
+
+  #pending(): Promise<unknown>[] {
+    return [
+      ...this.#queues.values(),
+      ...this.#migrations.values(),
+      ...this.#background,
+    ];
+  }
+
+  /** Whether the migration of the project in `key` is to stop. */
+  #stops(key: string): boolean {
+    return this.#closing || this.#stopping.has(key);
   }
 
   /** Where the project's checkpoints are kept, or undefined when it has none yet. */
@@ -508,15 +542,28 @@ export class CheckpointStore {
     project: CheckpointProject,
     remove: () => Promise<T>,
   ): Promise<T> {
-    await this.settled(project);
-    const history = await this.#history(project).catch(() => undefined);
-    const result = await remove();
-    this.#repositories.forget(project);
-    if (history) {
-      await removeFolder(history.directory).catch(() => {});
-      void this.#collect(history.store).catch(() => {});
+    const key = storageOf(project);
+    // A migration moves objects into the store until it stops, which it does at the next one.
+    this.#stopping.add(key);
+    try {
+      await this.#migrations.get(key)?.catch(() => {});
+      await this.settled(project);
+      const history = await this.#history(project).catch(() => undefined);
+      const result = await remove();
+      this.#repositories.forget(project);
+      if (history) {
+        await history.store.registerHistory(async () => {
+          if (!(await this.#repositories.namedElsewhere(history, key)))
+            await removeFolder(history.directory).catch(() => {});
+        });
+        const collecting = this.#collect(history.store).catch(() => {});
+        this.#background.add(collecting);
+        void collecting.finally(() => this.#background.delete(collecting));
+      }
+      return result;
+    } finally {
+      this.#stopping.delete(key);
     }
-    return result;
   }
 
   /** Lists the files that differ between two snapshots, in path order. A path that either of them could not read is not listed. */
@@ -718,8 +765,11 @@ export class CheckpointStore {
     project: CheckpointProject,
     referenced?: () => Promise<Iterable<string>>,
   ): Promise<CheckpointUsage> {
-    if (referenced)
-      return (await this.#sweep(project, referenced, {}, false, undefined, false)) as CheckpointUsage;
+    if (referenced) {
+      const usage = await this.#sweep(project, referenced, {}, false, undefined, false);
+      if (usage) return usage;
+    }
+    // What a clear would remove is not known while another history of the store is migrating: see `#collect`.
     const history = await this.#history(project);
     if (!history || !(await readHead(history.directory)))
       return { removed: 0, bytes: 0, held: 0 };
@@ -782,7 +832,7 @@ export class CheckpointStore {
         )
           return undefined;
         const recent = started - PRUNE_GRACE_MS;
-        const objects = await history.store.list(recent);
+        const objects = history.store.list();
         const young = new Set(
           objects
             .filter((object) => object.changedMs >= recent)
@@ -800,39 +850,25 @@ export class CheckpointStore {
         // Everything the history's own snapshots need, which is what it holds.
         const own = new Set(kept);
         for (const commit of commits) await this.#keep(history.objects, commit, own);
-        // The record of a clear comes first: should removing stop partway, the turns of that time still say
-        // they were cleared, instead of naming snapshots that are gone without saying why.
-        if (remove && cleared !== undefined) {
-          const record = path.join(history.directory, CLEARED_FILE);
-          const known = await this.#cleared(history.directory);
-          const existing = await present(record);
-          // Never remove objects while an existing record from an unknown or
-          // newer version cannot be read: after restart there would be no
-          // reliable boundary with which to mark the affected turns cleared.
-          if (existing && known === undefined)
-            throw new Error("The checkpoint clear record is invalid or unsupported");
-          await writeAtomically(
-            history.directory,
-            record,
-            JSON.stringify({
-              version: 1,
-              before: Math.max(cleared, known ?? 0),
-            }),
-          );
-        }
-        // The commits the history lets go of are no longer its own from here on, whatever is removed below.
-        if (remove)
-          await writeCommits(
-            history.directory,
-            commits.filter((commit) => kept.has(commit)),
-          );
         const result = await this.#collect(history.store, {
           history,
           kept,
           own,
           objects,
           recent,
-          remove,
+          beforeRemoval: remove
+            ? async () => {
+                if (options.proceed?.() === false) return false;
+                const known = await readClearCutoff(history.directory, true);
+                // Publish the cutoff with the revised commit list before any objects can disappear.
+                await writeCommits(
+                  history.directory,
+                  commits.filter((commit) => kept.has(commit)),
+                  cleared === undefined ? known : Math.max(cleared, known ?? 0),
+                );
+                return true;
+              }
+            : undefined,
         });
         if (remove && result)
           await writeAtomically(
@@ -864,21 +900,22 @@ export class CheckpointStore {
       own: Set<string>;
       objects: StoredObject[];
       recent: number;
-      remove: boolean;
+      beforeRemoval?: () => Promise<boolean>;
     },
   ): Promise<CheckpointUsage | undefined> {
     return await store.collect(async (collection: Collection) => {
       const recent = focus?.recent ?? Date.now() - PRUNE_GRACE_MS;
-      const objects = focus?.objects ?? (await store.list(recent));
-      const remove = focus?.remove ?? true;
+      const objects = focus?.objects ?? store.list();
+      const remove = !focus || !!focus.beforeRemoval;
       const needed = new Set(focus?.kept);
       for (const other of await this.#repositories.histories(store)) {
-        if (other.id === focus?.history.id) continue;
-        if (other.migrating) return undefined;
-        if (remove && (await this.#repositories.orphaned(other))) {
-          await removeFolder(other.directory).catch(() => {});
-          continue;
+        const focused = other.id === focus?.history.id;
+        if (!focused && (await this.#repositories.orphaned(other))) {
+          const gone = !remove || (await removeFolder(other.directory).then(() => true, () => false));
+          if (gone) continue;
         }
+        if (other.migrating) return undefined;
+        if (focused) continue;
         for (const root of [
           ...other.commits,
           other.head ?? "",
@@ -886,7 +923,10 @@ export class CheckpointStore {
         ])
           if (isOid(root)) await this.#keep(store, root, needed);
       }
+      if (remove) await store.discardTemporary(recent);
+      if (focus?.beforeRemoval && !(await focus.beforeRemoval())) return undefined;
       const result: CheckpointUsage = { removed: 0, bytes: 0, held: 0 };
+      const candidates: string[] = [];
       for (const object of objects) {
         const own = focus?.own.has(object.oid) ?? false;
         if (own) result.held += object.size;
@@ -896,10 +936,12 @@ export class CheckpointStore {
           collection.named(object.oid)
         )
           continue;
-        if (remove && !(await collection.remove(object.oid))) continue;
-        result.removed += 1;
-        result.bytes += object.size;
+        if (remove) {
+          if (await collection.remove(object.oid)) result.removed += 1;
+        } else candidates.push(object.oid);
       }
+      if (!remove) result.removed = candidates.length;
+      result.bytes = remove ? collection.releasedBytes() : collection.estimateBytes(candidates);
       return result;
     });
   }
@@ -914,8 +956,7 @@ export class CheckpointStore {
     for (const root of roots)
       if (isOid(root)) await this.#keep(history.objects, root, own);
     let held = 0;
-    // A time of 0 leaves the files of unfinished writes alone: a pass under way may still need them.
-    for (const object of await history.store.list(0))
+    for (const object of history.store.list())
       if (own.has(object.oid)) held += object.size;
     if (history.legacy)
       for (const object of await history.legacy.list(0)) held += object.size;
@@ -933,25 +974,7 @@ export class CheckpointStore {
       if (error instanceof CheckpointStoreError) return undefined;
       throw error;
     });
-    return history && (await this.#cleared(history.directory));
-  }
-
-  async #cleared(directory: string): Promise<number | undefined> {
-    let record: unknown;
-    try {
-      record = JSON.parse(
-        await readFile(path.join(directory, CLEARED_FILE), "utf8"),
-      );
-    } catch {
-      return undefined;
-    }
-    const { version, before } = (record ?? {}) as {
-      version?: unknown;
-      before?: unknown;
-    };
-    return version === 1 && typeof before === "number" && Number.isFinite(before)
-      ? before
-      : undefined;
+    return history && (await readClearCutoff(history.directory));
   }
 
   /** Whether the store still holds a snapshot. */
@@ -980,17 +1003,20 @@ export class CheckpointStore {
     const key = storageOf(project);
     let running = this.#migrations.get(key);
     if (!running) {
+      if (this.#stops(key)) return Promise.resolve(false);
       running = (async () => {
+        const stop = () => this.#stops(key);
         const history = await this.#repositories.open(project, false);
         if (!history) return true;
         if (!history.legacy) {
-          await this.#optimize(project, history);
+          await this.#optimize(project, history, stop);
           return true;
         }
         const tally = { moved: 0, quarantined: 0 };
-        await this.#transfer(history, tally);
+        await this.#transfer(history, tally, stop);
+        if (stop()) return false;
         const finished = await this.#serialize(project, async () => {
-          if ((await this.#transfer(history, tally)) > 0) return false;
+          if ((await this.#transfer(history, tally, stop)) > 0 || stop()) return false;
           // The record comes before the repository goes, so that what was moved stays known.
           await writeAtomically(
             history.directory,
@@ -1002,7 +1028,7 @@ export class CheckpointStore {
         });
         if (finished) {
           const moved = await this.#repositories.open(project, false);
-          if (moved && !moved.legacy) await this.#optimize(project, moved);
+          if (moved && !moved.legacy) await this.#optimize(project, moved, stop);
         }
         return finished;
       })().finally(() => {
@@ -1018,9 +1044,14 @@ export class CheckpointStore {
    * every version whole: makes older versions deltas from newer ones, in the
    * order the snapshots were taken, and keeps the newest version of each
    * large file as a clone of the workspace file that holds it. Once, and in
-   * the background: what it does not get to stays as it is, whole.
+   * the background: what it does not get to stays as it is, whole. One that
+   * `stop` ends is begun again the next time.
    */
-  async #optimize(project: CheckpointProject, history: History): Promise<void> {
+  async #optimize(
+    project: CheckpointProject,
+    history: History,
+    stop: () => boolean,
+  ): Promise<void> {
     const record = path.join(history.directory, HISTORY_FILES.migrated);
     let state: Record<string, unknown>;
     try {
@@ -1049,12 +1080,15 @@ export class CheckpointStore {
       }
     }
     snapshots.sort((left, right) => left.time - right.time || right.age - left.age);
-    for (let index = 1; index < snapshots.length; index += 1)
+    for (let index = 1; index < snapshots.length; index += 1) {
+      if (stop()) return;
       await history.store
         .retire(snapshots[index - 1]!.tree, snapshots[index]!.tree)
         .catch(() => {});
+    }
     const tree = head && (await readCommit(history.objects, head).catch(() => undefined))?.tree;
-    if (tree) await this.#relink(history, project.workspacePath, tree, "").catch(() => {});
+    if (tree) await this.#relink(history, project.workspacePath, tree, "", stop).catch(() => {});
+    if (stop()) return;
     await writeAtomically(
       history.directory,
       record,
@@ -1063,11 +1097,18 @@ export class CheckpointStore {
   }
 
   /** Keeps each large file of a tree that the workspace still holds as a clone of it. */
-  async #relink(history: History, workspace: string, tree: string, prefix: string): Promise<void> {
+  async #relink(
+    history: History,
+    workspace: string,
+    tree: string,
+    prefix: string,
+    stop: () => boolean,
+  ): Promise<void> {
     for (const entry of await readTree(history.objects, tree)) {
+      if (stop()) return;
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.mode === TREE_MODE) {
-        await this.#relink(history, workspace, entry.oid, relative);
+        await this.#relink(history, workspace, entry.oid, relative, stop);
         continue;
       }
       if (entry.mode === "120000") continue;
@@ -1078,10 +1119,11 @@ export class CheckpointStore {
     }
   }
 
-  /** Moves what the repository still holds into the store, and returns how many objects stay there. */
+  /** Moves what the repository still holds into the store, until `stop` says so, and returns how many objects stay there. */
   async #transfer(
     history: History,
     tally: { moved: number; quarantined: number },
+    stop: () => boolean,
   ): Promise<number> {
     const legacy = history.legacy!;
     const root = path.join(legacy.directory, "objects");
@@ -1095,6 +1137,10 @@ export class CheckpointStore {
         const folder = folders[index]!;
         for (const name of await listFolder(path.join(root, folder))) {
           if (!/^[0-9a-f]{38}$/.test(name)) continue;
+          if (stop()) {
+            left += 1;
+            continue;
+          }
           const oid = folder + name;
           // The object is whole in the store, and on disk, before it goes from the repository: see `adopt`.
           try {
@@ -1106,7 +1152,15 @@ export class CheckpointStore {
             // What cannot be read is kept as it was, out of the way.
             const quarantine = path.join(history.directory, HISTORY_FILES.quarantine);
             await mkdir(quarantine, { recursive: true });
-            await rename(legacy.file(oid), path.join(quarantine, oid)).catch(() => {});
+            const source = legacy.file(oid);
+            const target = path.join(quarantine, oid);
+            try {
+              await rename(source, target);
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+              // Publish the complete copy before removing the original below.
+              await placeFile(target, (temporary) => copyFile(source, temporary));
+            }
             tally.quarantined += 1;
           }
           try {
@@ -2091,7 +2145,11 @@ export class CheckpointStore {
     create = false,
   ): Promise<History | undefined> {
     const history = await this.#repositories.open(project, create);
-    if (history?.legacy && !this.#migrations.has(storageOf(project)))
+    if (
+      history?.legacy &&
+      !this.#migrations.has(storageOf(project)) &&
+      !this.#stops(storageOf(project))
+    )
       void this.migrate(project).catch(() => {});
     return history;
   }

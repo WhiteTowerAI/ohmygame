@@ -26,7 +26,7 @@ import {
   zstdDecompress,
   type ZstdOptions,
 } from "node:zlib";
-import { applyDelta, DeltaError, encodeDelta } from "./checkpoint-delta.js";
+import { applyDelta, DeltaError, DELTA_MAX_BYTES, encodeDeltaInTurns } from "./checkpoint-delta.js";
 import { Place, StoreIndex, type ObjectRow } from "./checkpoint-index.js";
 import {
   BUFFERED_BYTES,
@@ -73,7 +73,7 @@ const ZSTD_LEVEL = 3;
 // takes now, and only between versions small enough to be read whole.
 const DELTA_RATIO = 0.5;
 const DELTA_MIN_BYTES = 256;
-const DELTA_MAX_BYTES = 32 * 1024 * 1024;
+const DELTA_ENCODING_BUDGET_MS = 500;
 /** How many deltas at most lead from a version to one kept whole, which bounds what reading an old one takes. */
 export const MAX_DELTA_DEPTH = 50;
 // Content read whole recently is kept for reading again, as the versions of a chain of deltas are.
@@ -89,6 +89,10 @@ export interface Collection {
   named(oid: string): boolean;
   /** Removes an object unless a snapshot named it meanwhile. False when it stays. */
   remove(oid: string): Promise<boolean>;
+  /** Net object bytes reclaimed so far, including what had to be materialized. */
+  releasedBytes(): number;
+  /** Conservative net estimate when the final compression of retained deltas is unknown. */
+  estimateBytes(candidates: Iterable<string>): number;
 }
 
 /** What a store takes on disk. */
@@ -124,6 +128,11 @@ export class ContentStore implements ObjectReader {
   readonly #index: StoreIndex;
   readonly #files: string;
   readonly #temporary: string;
+  /**
+   * The temporary files this store made, which may still be in use: a clone
+   * keeps the times of the file it was made from, so its age says nothing.
+   */
+  readonly #temporaries = new Set<string>();
   readonly #verified = new VerifiedFiles();
   /** Objects of the index found whole, with what they were kept as then: see `#fingerprint`. */
   readonly #checked = new Map<string, string>();
@@ -132,7 +141,7 @@ export class ContentStore implements ObjectReader {
   readonly #writers = new Set<Set<string>>();
   /** While a collection runs: every object a snapshot named since it began, or that one under way named before. */
   #named: Set<string> | undefined;
-  /** Collections, and keeping objects as clones, one at a time. */
+  /** Collections, history registration, and keeping objects as clones, one at a time. */
   #changes: Promise<unknown> = Promise.resolve();
   /** Keeping replaced versions as deltas, one at a time, beside collections. */
   #retiring: Promise<unknown> = Promise.resolve();
@@ -146,15 +155,14 @@ export class ContentStore implements ObjectReader {
     this.#temporary = path.join(root, "tmp");
   }
 
-  /** Opens the index, made when there is none, so that a store this version cannot use is found out at once. */
-  check(): void {
-    this.#index.check(true);
+  /** Opens the index. Only initialization of a new store may create it. */
+  check(create = false): void {
+    this.#index.check(create);
   }
 
   /** Writes the objects of one snapshot. See `ObjectWriter`. */
   writer(): ObjectWriter {
-    // A snapshot is the one thing that makes a store.
-    this.#index.check(true);
+    this.#index.check();
     const named = new Set<string>();
     this.#writers.add(named);
     const name = (oid: string) => {
@@ -182,19 +190,26 @@ export class ContentStore implements ObjectReader {
   }
 
   async readBlobLimited(oid: string, limit: number): Promise<Buffer> {
-    const row = this.#row(oid, "blob");
-    if (row.place === Place.File)
-      return await readLimited(limit, (destination) => this.#streamFile(row, destination));
-    const content = await this.#content(oid, "blob");
-    return await readLimited(limit, (destination) =>
-      pipeline(Readable.from([content]), destination),
-    );
+    for (let attempt = 0; ; attempt += 1) {
+      const row = this.#row(oid, "blob");
+      if (row.place !== Place.File) {
+        const content = await this.#content(oid, "blob");
+        return await readLimited(limit, (destination) =>
+          pipeline(Readable.from([content]), destination),
+        );
+      }
+      try {
+        return await readLimited(limit, (destination) => this.#streamFile(row, destination));
+      } catch (error) {
+        if (attempt >= 2 || !this.#moved(row)) throw error;
+      }
+    }
   }
 
   /**
    * Writes a blob into a new file. A file of the store kept as it is is
-   * cloned where the file system can, and checked against its id unless it
-   * was found whole before. The new file is dated now, as a written one
+   * cloned where the file system can, and the result is checked against
+   * its id before the caller uses it. The new file is dated now, as a written one
    * would be.
    */
   async writeBlobTo(
@@ -226,34 +241,33 @@ export class ContentStore implements ObjectReader {
     return this.#index.row(checkedId(oid)) !== undefined;
   }
 
-  /**
-   * Lists every object of the store, deltas before their bases, with the
-   * bytes it takes of its own; and removes what writes that never came to
-   * an end left behind before `before`.
-   */
-  async list(before: number): Promise<StoredObject[]> {
-    for (const name of await listFolder(this.#temporary)) {
-      const file = path.join(this.#temporary, name);
-      const stats = await fileStats(file);
-      if (stats && changedMs(stats) < before) await rm(file, { force: true });
-    }
-    const kept = this.#index.files();
-    for (const folder of await listFolder(this.#files)) {
-      if (!/^[0-9a-f]{2}$/.test(folder)) continue;
-      for (const name of await listFolder(path.join(this.#files, folder))) {
-        // A file without its row is one a write put in place and did not get to record. Other files are not the store's.
-        const object = /^[0-9a-f]{38}(\.zst)?$/.test(name);
-        if (object ? kept.has(folder + name.slice(0, 38)) : !name.startsWith(UNFINISHED_PREFIX)) continue;
-        const file = path.join(this.#files, folder, name);
-        const stats = await fileStats(file);
-        if (stats && changedMs(stats) < before) await rm(file, { force: true });
-      }
-    }
+  /** Lists objects in the index, deltas before their bases. */
+  list(): StoredObject[] {
     return this.#index.all().map((row) => ({
       oid: row.oid,
       size: row.shared ? 0 : row.stored,
       changedMs: row.written,
     }));
+  }
+
+  /** Removes old temporary files. A published blob can still belong to an index restored from backup. */
+  async discardTemporary(before: number): Promise<void> {
+    for (const name of await listFolder(this.#temporary)) {
+      if (!name.startsWith(UNFINISHED_PREFIX)) continue;
+      const file = path.join(this.#temporary, name);
+      const stats = await fileStats(file);
+      if (this.#temporaries.has(file)) continue;
+      if (stats && changedMs(stats) < before) await rm(file, { force: true });
+    }
+    for (const folder of await listFolder(this.#files)) {
+      if (!/^[0-9a-f]{2}$/.test(folder)) continue;
+      for (const name of await listFolder(path.join(this.#files, folder))) {
+        if (!name.startsWith(UNFINISHED_PREFIX)) continue;
+        const file = path.join(this.#files, folder, name);
+        const stats = await fileStats(file);
+        if (stats && changedMs(stats) < before) await rm(file, { force: true });
+      }
+    }
   }
 
   /** What the store takes on disk, its index included. */
@@ -264,6 +278,11 @@ export class ContentStore implements ObjectReader {
       index += (await fileStats(this.#index.file + suffix))?.size ?? 0;
     // Objects kept in the index take room as part of its file.
     return { objects: totals.objects, bytes: totals.files + index, shared: totals.shared };
+  }
+
+  /** Publishes new owners or snapshot references between collections. */
+  registerHistory<T>(run: () => Promise<T>): Promise<T> {
+    return this.#serialize(run);
   }
 
   /**
@@ -281,13 +300,17 @@ export class ContentStore implements ObjectReader {
         for (const oid of writer) named.add(oid);
       this.#named = named;
       let removed = false;
+      let released = 0;
       try {
         return await run({
           named: (oid) => named.has(oid),
+          releasedBytes: () => Math.max(0, released),
+          estimateBytes: (candidates) => this.#estimateRemoval(candidates, named),
           remove: async (oid) => {
-            const gone = await this.#remove(oid, named);
-            removed ||= gone;
-            return gone;
+            const outcome = await this.#remove(oid, named);
+            released += outcome.bytes;
+            removed ||= outcome.removed;
+            return outcome.removed;
           },
         });
       } finally {
@@ -354,7 +377,7 @@ export class ContentStore implements ObjectReader {
           if (error instanceof SourceError) return false;
           throw error;
         } finally {
-          await rm(temporary, { force: true });
+          await this.#doneWith(temporary);
         }
       }),
     );
@@ -392,7 +415,7 @@ export class ContentStore implements ObjectReader {
           if (row.size <= INLINE_MAX_BYTES) await this.#keepWhole(row, await readFile(temporary));
           else await this.#placeFile(row, temporary, false);
         } finally {
-          await rm(temporary, { force: true });
+          await this.#doneWith(temporary);
         }
       } else {
         const content = await from.read(oid, type);
@@ -527,7 +550,7 @@ export class ContentStore implements ObjectReader {
       await this.#placeNew(oid, temporary, stats.size, cloned, name);
       return oid;
     } finally {
-      await rm(temporary, { force: true });
+      await this.#doneWith(temporary);
     }
   }
 
@@ -546,7 +569,7 @@ export class ContentStore implements ObjectReader {
       await this.#placeNew(oid, temporary, stats.size, cloned, name);
       return oid;
     } finally {
-      await rm(temporary, { force: true });
+      await this.#doneWith(temporary);
     }
   }
 
@@ -631,6 +654,12 @@ export class ContentStore implements ObjectReader {
   async #placeAsFile(row: ObjectRow, file: string, packed: boolean, shared: boolean): Promise<void> {
     const target = this.#fileOf({ oid: row.oid, packed });
     await mkdir(path.dirname(target), { recursive: true });
+    if (shared) {
+      // A clone can inherit a read-only mode. The store owns the temporary
+      // file and needs write access to flush it before publishing it.
+      const mode = (await lstat(file)).mode & 0o777;
+      if (!(mode & 0o200)) await chmod(file, mode | 0o200);
+    }
     const now = new Date();
     await utimes(file, now, now);
     await syncFile(file);
@@ -677,7 +706,7 @@ export class ContentStore implements ObjectReader {
         await writeFile(temporary, content, { flag: "wx" });
         await this.#placeFile({ ...row, size: content.length }, temporary, false);
       } finally {
-        await rm(temporary, { force: true });
+        await this.#doneWith(temporary);
       }
     }
     // A file it was kept in before goes.
@@ -686,11 +715,12 @@ export class ContentStore implements ObjectReader {
   }
 
   /** Keeps an object that is a delta whole again, as when its base is to go. */
-  async #materialize(oid: string): Promise<void> {
+  async #materialize(oid: string): Promise<number> {
     const row = this.#index.row(oid);
-    if (!row || row.place !== Place.Delta) return;
+    if (!row || row.place !== Place.Delta) return 0;
     const content = await this.#content(oid, row.type);
     await this.#keepWhole({ ...row }, content);
+    return (this.#index.row(oid)?.stored ?? row.stored) - row.stored;
   }
 
   /**
@@ -729,12 +759,13 @@ export class ContentStore implements ObjectReader {
     if (1 + this.#index.deepestAbove(row.oid) > MAX_DELTA_DEPTH) return false;
     const target = await this.#content(row.oid, row.type);
     const source = await this.#content(base.oid, base.type);
-    const delta = encodeDelta(source, target);
+    const delta = await encodeDeltaInTurns(source, target, DELTA_ENCODING_BUDGET_MS);
+    if (!delta) return false;
     const packed = delta.length >= PACKED_MIN_BYTES ? await packedContent(delta) : undefined;
     const data = packed ?? delta;
-    if (data.length > Math.max(row.stored, row.size) * DELTA_RATIO) return false;
+    if (data.length > row.stored * DELTA_RATIO) return false;
     // Checked before it replaces what it stands for.
-    if (!applyDelta(source, delta).equals(target)) return false;
+    if (!applyDelta(source, delta, row.size).equals(target)) return false;
     this.#index.makeDelta(row.oid, base.oid, 1, !!packed, data);
     if (row.place === Place.File) await this.#removeFile(row);
     this.#checked.delete(row.oid);
@@ -774,7 +805,7 @@ export class ContentStore implements ObjectReader {
       if (read !== row.size || hash.digest("hex") !== row.oid) return;
       await this.#placeAsFile(row, temporary, true, false);
     } finally {
-      await rm(temporary, { force: true });
+      await this.#doneWith(temporary);
     }
   }
 
@@ -820,13 +851,24 @@ export class ContentStore implements ObjectReader {
     }
   }
 
-  async #remove(oid: string, named: Set<string>): Promise<boolean> {
+  #estimateRemoval(candidates: Iterable<string>, named: Set<string>): number {
+    const removing = new Set(Array.from(candidates).filter((oid) => !named.has(oid)));
+    let bytes = 0;
+    for (const row of this.#index.all()) {
+      if (removing.has(row.oid)) bytes += row.shared ? 0 : row.stored;
+      else if (row.base && removing.has(row.base)) bytes -= row.size - row.stored;
+    }
+    return Math.max(0, bytes);
+  }
+
+  async #remove(oid: string, named: Set<string>): Promise<{ removed: boolean; bytes: number }> {
     return await withObjectLock(this.#lockKey(oid), async () => {
-      if (named.has(oid)) return false;
+      if (named.has(oid)) return { removed: false, bytes: 0 };
       const row = this.#index.row(oid);
-      if (!row) return false;
+      if (!row) return { removed: false, bytes: 0 };
       // What is kept as a delta from it is kept whole first, or it would go with it.
-      for (const dependent of this.#index.dependents(oid)) await this.#materialize(dependent);
+      let growth = 0;
+      for (const dependent of this.#index.dependents(oid)) growth += await this.#materialize(dependent);
       if (row.place === Place.File) {
         const file = this.#fileOf(row);
         const aside = await this.#temporaryFile();
@@ -835,22 +877,29 @@ export class ContentStore implements ObjectReader {
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code ?? "";
           // A file another program holds open (on Windows, often a virus scanner) stays for the next collection.
-          if (HELD_FILE.has(code)) return false;
-          if (code !== "ENOENT") throw error;
+          if (HELD_FILE.has(code)) {
+            this.#temporaries.delete(aside);
+            return { removed: false, bytes: -growth };
+          }
+          if (code !== "ENOENT") {
+            this.#temporaries.delete(aside);
+            throw error;
+          }
         }
         try {
           this.#index.remove(oid);
         } catch (error) {
           await rename(aside, file).catch(() => {});
+          this.#temporaries.delete(aside);
           throw error;
         }
         this.#verified.forget(file);
-        await rm(aside, { force: true }).catch(() => {});
+        await this.#doneWith(aside).catch(() => {});
         await rmdir(path.dirname(file)).catch(() => {});
       } else this.#index.remove(oid);
       this.#checked.delete(oid);
       this.#cache.delete(oid);
-      return true;
+      return { removed: true, bytes: (row.shared ? 0 : row.stored) - growth };
     });
   }
 
@@ -919,7 +968,7 @@ export class ContentStore implements ObjectReader {
       throw error instanceof DamagedObjectError ? new DamagedObjectError(row.oid) : error;
     });
     try {
-      return applyDelta(base, bytes);
+      return applyDelta(base, bytes, row.size);
     } catch (error) {
       if (error instanceof DeltaError) throw new DamagedObjectError(row.oid);
       throw error;
@@ -936,19 +985,15 @@ export class ContentStore implements ObjectReader {
       const file = this.#fileOf(row);
       // A file that is gone is found out before anything is made.
       if (!(await fileStats(file))?.isFile()) throw new DamagedObjectError(row.oid);
-      const known = await this.#verified.known(file);
       await check?.();
       if (await this.clone(file, target)) {
         const now = new Date();
         await utimes(target, now, now);
         if (mode !== undefined) await chmod(target, mode);
-        if (!known) {
-          const size = (await lstat(target)).size;
-          await streamBlob(row.oid, [createReadStream(target)], {
-            headed: false,
-            expected: size,
-          });
-        }
+        await streamBlob(row.oid, [createReadStream(target)], {
+          headed: false,
+          expected: row.size,
+        });
         return;
       }
       await this.#streamFile(row, createWriteStream(target, { flags: "wx", mode }));
@@ -1038,9 +1083,20 @@ export class ContentStore implements ObjectReader {
     return result;
   }
 
+  /** Removes a temporary file of this store's, which a collection may now take as any other. */
+  async #doneWith(file: string): Promise<void> {
+    try {
+      await rm(file, { force: true });
+    } finally {
+      this.#temporaries.delete(file);
+    }
+  }
+
   async #temporaryFile(): Promise<string> {
     await mkdir(this.#temporary, { recursive: true });
-    return path.join(this.#temporary, `${UNFINISHED_PREFIX}${randomUUID()}`);
+    const file = path.join(this.#temporary, `${UNFINISHED_PREFIX}${randomUUID()}`);
+    this.#temporaries.add(file);
+    return file;
   }
 }
 
@@ -1242,4 +1298,3 @@ function sameFile(left: Stats, right: Stats): boolean {
     left.ctimeMs === right.ctimeMs
   );
 }
-

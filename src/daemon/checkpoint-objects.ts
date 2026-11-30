@@ -266,14 +266,6 @@ export class VerifiedFiles {
     return true;
   }
 
-  /** Whether the file was found whole and has not changed since. */
-  async known(file: string): Promise<boolean> {
-    const cached = this.#verified.get(file);
-    if (!cached) return false;
-    const stats = await fileStats(file);
-    return !!stats && sameStats(cached, stats);
-  }
-
   forget(file: string): void {
     this.#verified.delete(file);
   }
@@ -768,7 +760,7 @@ function pathList(json: string): string[] | undefined {
 export async function writeAtomically(
   directory: string,
   target: string,
-  content: string,
+  content: string | Uint8Array,
 ): Promise<void> {
   const temporary = path.join(directory, `${UNFINISHED_PREFIX}${randomUUID()}`);
   try {

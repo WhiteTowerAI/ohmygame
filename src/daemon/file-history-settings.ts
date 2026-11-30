@@ -37,8 +37,19 @@ export class FileHistorySettingsStore {
     const run = this.#queue.then(async () => {
       await this.get();
       // A choice that was made, or settings that cannot be read, stay as they are.
-      if (this.#problem || (await readFile(this.#file).then(() => true, () => false))) return;
-      const projects = await readdir(path.join(this.#directory, "projects")).catch(() => []);
+      if (this.#problem) return;
+      const saved = await readFile(this.#file).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+          return false;
+        },
+      );
+      if (saved) return;
+      const projects = await readdir(path.join(this.#directory, "projects")).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        return [];
+      });
       await this.#write(projects.length ? 0 : FILE_HISTORY_NEW_INSTALLATION_DAYS);
     });
     this.#queue = run.then(

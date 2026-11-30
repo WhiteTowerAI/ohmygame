@@ -55,7 +55,9 @@ export async function writeStoreObject(
   type: "blob" | "tree" | "commit",
   content: Buffer,
 ): Promise<string> {
-  const writer = storeObjects(project).writer();
+  const store = storeObjects(project);
+  store.check(true);
+  const writer = store.writer();
   try {
     return await writer.write(type, content);
   } finally {

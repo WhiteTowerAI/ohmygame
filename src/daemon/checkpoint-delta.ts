@@ -21,6 +21,11 @@ const MAX_CANDIDATES = 8;
 // A match shorter than this may be a line that repeats elsewhere: a longer one beginning a little further on is preferred.
 const LAZY_LENGTH = 256;
 
+// How many bytes the encoder looks at between the turns it gives the event loop.
+const TURN_WORK = 1 << 18;
+const MAX_INDEX_BLOCKS = 1 << 17;
+export const DELTA_MAX_BYTES = 32 * 1024 * 1024;
+
 const INSERT = 0;
 const COPY = 1;
 
@@ -28,24 +33,70 @@ export class DeltaError extends Error {}
 
 /** The delta that turns `base` into `target`. */
 export function encodeDelta(base: Uint8Array, target: Uint8Array): Buffer {
+  const steps = encoding(base, target);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/**
+ * The same delta as `encodeDelta`, worked out in parts with turns of the
+ * event loop between them: a large file, or one whose lines moved about,
+ * can take seconds to encode, which the daemon's requests must not wait on.
+ */
+export function encodeDeltaInTurns(base: Uint8Array, target: Uint8Array): Promise<Buffer>;
+export function encodeDeltaInTurns(base: Uint8Array, target: Uint8Array, budgetMs: number): Promise<Buffer | undefined>;
+export async function encodeDeltaInTurns(
+  base: Uint8Array,
+  target: Uint8Array,
+  budgetMs = Infinity,
+): Promise<Buffer | undefined> {
+  const deadline = performance.now() + budgetMs;
+  const steps = encoding(base, target);
+  while (performance.now() < deadline) {
+    const step = steps.next();
+    if (step.done) return step.value;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  return undefined;
+}
+
+/** Encodes the delta, pausing after each `TURN_WORK` bytes looked at. */
+function* encoding(base: Uint8Array, target: Uint8Array): Generator<void, Buffer> {
   const out = new Writer(Math.min(target.length + 32, 1 << 20));
   out.varint(base.length);
   out.varint(target.length);
-  const index = indexBlocks(base);
+  const work = { bytes: 0 };
+  const index = new Map<number, number[]>();
+  const stride = BLOCK * Math.max(1, Math.ceil(base.length / (BLOCK * MAX_INDEX_BLOCKS)));
+  for (let offset = 0; offset + BLOCK <= base.length; offset += stride) {
+    indexBlock(index, base, offset, offset / stride);
+    work.bytes += BLOCK;
+    if (work.bytes >= TURN_WORK) {
+      work.bytes = 0;
+      yield;
+    }
+  }
   let pending = 0; // Where the bytes not yet written as an insert begin.
   let position = 0;
   // Where in the base the last copy ended: after an insert, the target most often goes on from there.
   let continuation = 0;
   const find = (at: number, hash: number) =>
-    longestMatch(index.get(hash), continuation, base, target, at, pending);
+    longestMatch(index.get(hash), continuation, base, target, at, pending, work);
   let hash = target.length >= BLOCK ? hashAt(target, 0) : 0;
   while (position + BLOCK <= target.length) {
-    let match = find(position, hash);
+    work.bytes += 1;
+    if (work.bytes >= TURN_WORK) {
+      work.bytes = 0;
+      yield;
+    }
+    let match = yield* find(position, hash);
     if (match && match.length < LAZY_LENGTH) {
       let ahead = hash;
       for (let step = 1; step <= BLOCK && position + step + BLOCK <= target.length; step += 1) {
         ahead = roll(ahead, target[position + step - 1]!, target[position + step - 1 + BLOCK]!);
-        const other = find(position + step, ahead);
+        const other = yield* find(position + step, ahead);
         if (other && other.target + other.length > match.target + match.length) match = other;
       }
     }
@@ -67,10 +118,12 @@ export function encodeDelta(base: Uint8Array, target: Uint8Array): Buffer {
 }
 
 /** The target that `delta` makes of `base`. Throws `DeltaError` when the delta does not fit the base, or is not whole. */
-export function applyDelta(base: Uint8Array, delta: Uint8Array): Buffer {
+export function applyDelta(base: Uint8Array, delta: Uint8Array, expectedSize?: number): Buffer {
   const reader = new Reader(delta);
   if (reader.varint() !== base.length) throw new DeltaError("The delta is not for this base");
   const length = reader.varint();
+  if (length > DELTA_MAX_BYTES || (expectedSize !== undefined && length !== expectedSize))
+    throw new DeltaError("The delta has an invalid target size");
   const target = Buffer.allocUnsafe(length);
   let written = 0;
   while (!reader.done()) {
@@ -92,17 +145,13 @@ export function applyDelta(base: Uint8Array, delta: Uint8Array): Buffer {
   return target;
 }
 
-function indexBlocks(base: Uint8Array): Map<number, number[]> {
-  const index = new Map<number, number[]>();
-  for (let offset = 0; offset + BLOCK <= base.length; offset += BLOCK) {
-    const hash = hashAt(base, offset);
-    const places = index.get(hash);
-    if (!places) index.set(hash, [offset]);
-    else if (places.length < MAX_CANDIDATES) places.push(offset);
-    // Later places replace the earliest, so that the newest repetitions are found.
-    else places[(offset / BLOCK) % MAX_CANDIDATES] = offset;
-  }
-  return index;
+function indexBlock(index: Map<number, number[]>, base: Uint8Array, offset: number, block: number): void {
+  const hash = hashAt(base, offset);
+  const places = index.get(hash);
+  if (!places) index.set(hash, [offset]);
+  else if (places.length < MAX_CANDIDATES) places.push(offset);
+  // Later places replace the earliest, so that the newest repetitions are found.
+  else places[block % MAX_CANDIDATES] = offset;
 }
 
 /**
@@ -110,14 +159,15 @@ function indexBlocks(base: Uint8Array): Map<number, number[]> {
  * candidates, or where the last copy ended, grown back into bytes not yet
  * written.
  */
-function longestMatch(
+function* longestMatch(
   candidates: number[] | undefined,
   continuation: number,
   base: Uint8Array,
   target: Uint8Array,
   position: number,
   pending: number,
-): { base: number; target: number; length: number } | undefined {
+  work: { bytes: number },
+): Generator<void, { base: number; target: number; length: number } | undefined> {
   let best: { base: number; target: number; length: number } | undefined;
   const places =
     continuation < base.length && base[continuation] === target[position]
@@ -130,16 +180,26 @@ function longestMatch(
       candidate + forward < base.length &&
       position + forward < target.length &&
       base[candidate + forward] === target[position + forward]
-    )
+    ) {
       forward += 1;
+      if (++work.bytes >= TURN_WORK) {
+        work.bytes = 0;
+        yield;
+      }
+    }
     if (forward < BLOCK) continue;
     let back = 0;
     while (
       candidate - back > 0 &&
       position - back > pending &&
       base[candidate - back - 1] === target[position - back - 1]
-    )
+    ) {
       back += 1;
+      if (++work.bytes >= TURN_WORK) {
+        work.bytes = 0;
+        yield;
+      }
+    }
     const length = forward + back;
     if (!best || length > best.length)
       best = { base: candidate - back, target: position - back, length };

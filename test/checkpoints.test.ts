@@ -44,6 +44,7 @@ import {
   CheckpointConflictError,
   CheckpointIncompleteError,
   CheckpointStore,
+  type CheckpointLocation,
 } from "../src/daemon/checkpoints.js";
 import {
   asGitRepository,
@@ -60,7 +61,8 @@ import {
   writeStoreObject,
 } from "./checkpoint-test-store.js";
 import { ContentStore, INLINE_MAX_BYTES, MAX_DELTA_DEPTH } from "../src/daemon/checkpoint-content.js";
-import { cloneFile } from "../src/daemon/file-clone.js";
+import { canClone, cloneFile } from "../src/daemon/file-clone.js";
+import { FileHistorySettingsStore } from "../src/daemon/file-history-settings.js";
 import { INDEX_FILE, Place, StoreIndex } from "../src/daemon/checkpoint-index.js";
 import { PluginChangeError, PluginWrites } from "../src/daemon/plugin-writes.js";
 import { ProjectWrites } from "../src/daemon/project-writes.js";
@@ -72,8 +74,9 @@ import type { ProjectState } from "../src/shared/contracts.js";
 const interception = vi.hoisted(() => ({
   before: undefined as
     | ((
-        operation: "lstat" | "rm" | "rename" | "copyFile",
+        operation: "lstat" | "rm" | "rename" | "copyFile" | "open" | "readdir",
         target: string,
+        source?: string,
       ) => Promise<void>)
     | undefined,
   frozen: new Map<string, Stats>(),
@@ -82,12 +85,16 @@ const interception = vi.hoisted(() => ({
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs/promises")>();
   const intercepted = <T extends (...parameters: any[]) => Promise<unknown>>(
-    operation: "lstat" | "rm" | "rename" | "copyFile",
+    operation: "lstat" | "rm" | "rename" | "copyFile" | "open" | "readdir",
     run: T,
     target = 0,
   ) =>
     (async (...parameters: Parameters<T>) => {
-      await interception.before?.(operation, String(parameters[target]));
+      await interception.before?.(
+        operation,
+        String(parameters[target]),
+        operation === "rename" ? String(parameters[0]) : undefined,
+      );
       return await run(...parameters);
     }) as T;
   const lstat = intercepted(
@@ -99,6 +106,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const mocked = {
     ...original,
     lstat,
+    open: intercepted("open", original.open),
+    readdir: intercepted("readdir", original.readdir),
     readFile: (async (...parameters: Parameters<typeof original.readFile>) => {
       const contents = await original.readFile(...parameters);
       await interception.afterRead?.(String(parameters[0]));
@@ -130,6 +139,13 @@ const hasGit = (() => {
 })();
 
 const roots: string[] = [];
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
 afterEach(async () => {
   interception.before = undefined;
   interception.afterRead = undefined;
@@ -3231,7 +3247,9 @@ describe("workspace checkpoints", () => {
       const file = path.join(game.workspacePath, "pack.bin");
       const content = randomBytes(5 * 1024 * 1024 + 1);
       await writeFile(file, content);
-      const objects = new ContentStore(storeDirectory(game), clone).writer();
+      const store = new ContentStore(storeDirectory(game), clone);
+      store.check(true);
+      const objects = store.writer();
       const stats = await lstat(file);
       expect(await objects.writeFile(file, stats)).toBe(
         createHash("sha1")
@@ -3708,6 +3726,34 @@ describe("pruning", () => {
     expect(await objects(game)).toEqual(beforeObjects);
   });
 
+  it("preserves the previous cutoff and commits when their replacement fails", async () => {
+    const game = await project({ "level.bin": "one" });
+    const store = new CheckpointStore();
+    const first = await store.snapshot(game);
+    await write(game.workspacePath, { "level.bin": "two" });
+    const second = await store.snapshot(game);
+    later();
+    const cutoff = Date.now() - 3 * DAY;
+    await store.clear(game, async () => [first, second], { before: cutoff });
+    const commits = path.join(await historyDirectory(game), "commits");
+    const previous = await readFile(commits, "utf8");
+    const before = Date.now();
+    interception.before = async (operation, target) => {
+      if (operation === "rename" && target === commits)
+        throw Object.assign(new Error("commit list busy"), { code: "EBUSY" });
+    };
+    await expect(store.clear(game, async () => [], { before })).rejects.toThrow("commit list busy");
+    const reopened = new CheckpointStore();
+    expect(await reopened.cleared(game)).toBe(cutoff);
+    expect(await readFile(commits, "utf8")).toBe(previous);
+    expect(await text(reopened, game, first, "level.bin")).toBe("one");
+    interception.before = undefined;
+    await reopened.clear(game, async () => [], { before });
+    await reopened.prune(game, async () => []);
+    expect(await reopened.cleared(game)).toBe(before);
+    expect(await reopened.held(game, first)).toBe(false);
+  });
+
   // A folder without write permission stands in for a file another program holds open, as a virus scanner does on Windows.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "records a clear before removing, and leaves a file it cannot remove for a later pass",
@@ -3755,11 +3801,15 @@ describe("pruning", () => {
     await mkdir(folder, { recursive: true });
     const existing = await readdir(folder);
     await writeFile(path.join(folder, "tmp_obj_left"), "partial");
+    const published = "a".repeat(38);
+    await writeFile(path.join(folder, published), "published object with missing metadata");
     await writeFile(path.join(folder, "README"), "not an object");
     later();
+    await store.usage(game, async () => []);
+    expect(existsSync(path.join(folder, "tmp_obj_left"))).toBe(true);
     await store.prune(game, async () => []);
     expect((await readdir(folder)).sort()).toEqual(
-      [...existing, "README"].sort(),
+      [...existing, "README", published].sort(),
     );
   });
 });
@@ -4104,6 +4154,23 @@ describe("the store projects share", () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2 * DAY });
   }
 
+  it("does not initialize retention while an existing projects directory is unreadable", async () => {
+    const { directory } = await data({ "level.txt": "existing" });
+    const projects = path.join(directory, "projects");
+    const settings = new FileHistorySettingsStore(directory);
+    interception.before = async (operation, target) => {
+      if (operation === "readdir" && target === projects)
+        throw Object.assign(new Error("projects unavailable"), { code: "EACCES" });
+    };
+    await expect(settings.settle()).rejects.toThrow("projects unavailable");
+    expect((await settings.get()).autoClearDays).toBe(0);
+    expect(existsSync(path.join(directory, "file-history-settings.json"))).toBe(false);
+    interception.before = undefined;
+    const reopened = new FileHistorySettingsStore(directory);
+    await reopened.settle();
+    expect((await reopened.get()).autoClearDays).toBe(0);
+  });
+
   it("keeps the projects of the app's data in one store, and content they share once", async () => {
     const shared = randomBytes(64 * 1024).toString("base64");
     const { directory, games } = await data(
@@ -4164,6 +4231,23 @@ describe("the store projects share", () => {
       expect(existsSync(path.join(game.workspacePath, ".ohmygame"))).toBe(false);
     });
 
+    it("makes the folder of the volume's stores again when it was removed while the volume is attached", async () => {
+      const { directory, games } = await data({ "level.txt": "one" });
+      const [game] = games as [(typeof games)[0]];
+      const root = await volume();
+      const options = { dataDirectory: directory, clone: cloning, volume: async () => root };
+      const store = new CheckpointStore(options);
+      await store.snapshot(game);
+      const { store: where } = (await store.location(game))!;
+      // As a cleaning tool, or the user tidying hidden folders, would.
+      await rm(path.join(root, ".ohmygame-checkpoints"), { recursive: true });
+      await write(game.workspacePath, { "level.txt": "two" });
+      const after = await store.snapshot(game);
+      const reopened = new CheckpointStore(options);
+      expect((await reopened.location(game))?.store).toBe(where);
+      expect(Buffer.from((await reopened.read(game, after, "level.txt"))!).toString()).toBe("two");
+    });
+
     it("leaves a folder of that name that was there already as it was", async () => {
       const { directory, games } = await data({ "level.txt": "one" });
       const [game] = games as [(typeof games)[0]];
@@ -4193,6 +4277,59 @@ describe("the store projects share", () => {
         }
       },
     );
+  });
+
+  it("never lets one project's prune take the temporary clone another one's snapshot is reading", async () => {
+    const big = randomBytes(INLINE_MAX_BYTES + 1);
+    const { directory, games } = await data({ "level.txt": "one" }, {});
+    const [a, b] = games as [(typeof games)[0], (typeof games)[0]];
+    const art = path.join(a.workspacePath, "art.bin");
+    await writeFile(art, big);
+    // A file the workspace has held for two days, whose clone looks as old: on Windows a clone keeps even its change time.
+    const old = new Date(Date.now() - 2 * DAY);
+    await utimes(art, old, old);
+    let clones = 0;
+    let reached!: () => void;
+    let release!: () => void;
+    const cloning = {
+      waiting: new Promise<void>((resolve) => (reached = resolve)),
+      released: new Promise<void>((resolve) => (release = resolve)),
+    };
+    const store = new CheckpointStore({
+      dataDirectory: directory,
+      // A clone takes the times of the file it was made from, which may be old: here, two days.
+      clone: async (source, target) => {
+        clones += 1;
+        await copyFile(source, target);
+        const copied = await lstat(target);
+        const times: Record<PropertyKey, unknown> = {
+          mtime: old, mtimeMs: (await lstat(source)).mtimeMs, ctime: old, ctimeMs: old.getTime(),
+        };
+        interception.frozen.set(
+          target,
+          new Proxy(copied, {
+            get: (stats, key) => {
+              if (key in times) return times[key];
+              const value = Reflect.get(stats, key, stats);
+              return typeof value === "function" ? value.bind(stats) : value;
+            },
+          }),
+        );
+        reached();
+        await cloning.released;
+        return true;
+      },
+    });
+    await store.snapshot(b);
+    const snapshot = store.snapshot(a);
+    await cloning.waiting;
+    await store.prune(b, async () => [], { interval: 0 });
+    release();
+    const taken = await snapshot;
+    interception.frozen.clear();
+    expect(Buffer.from((await store.read(a, taken, "art.bin"))!).equals(big)).toBe(true);
+    // The clone it was reading was left to it, so it was read once.
+    expect(clones).toBe(1);
   });
 
   it("never lets one project's restore or clear take what another one needs", async () => {
@@ -4225,6 +4362,7 @@ describe("the store projects share", () => {
   it("keeps what a snapshot under way has found while a collection removes the rest", async () => {
     const game = await project({});
     const objects = new ContentStore(storeDirectory(game));
+    objects.check(true);
     const writer = objects.writer();
     const named = await writer.write("blob", Buffer.from("named before"));
     const loose = await writer.write("blob", Buffer.from("named by nobody"));
@@ -4296,6 +4434,91 @@ describe("the store projects share", () => {
     expect(await store.snapshot(moved)).toBe(first);
   });
 
+  it("keeps shared history when the remaining project's descriptor cannot be read", async () => {
+    const { directory, games } = await data({ "level.txt": "retained" }, { "level.txt": "other" });
+    const [original, other] = games as [(typeof games)[0], (typeof games)[0]];
+    const store = new CheckpointStore({ dataDirectory: directory });
+    const commit = await store.snapshot(original);
+    await store.snapshot(other);
+    const storagePath = path.join(directory, "projects", "moved");
+    const moved = { storagePath, workspacePath: path.join(storagePath, "workspace") };
+    const { history } = (await store.location(original))!;
+    await rename(original.storagePath, moved.storagePath);
+    later();
+    interception.afterRead = async (file) => {
+      if (file === descriptorFile(moved))
+        throw Object.assign(new Error("descriptor unavailable"), { code: "EACCES" });
+    };
+    try {
+      expect(await store.prune(other, async () => [])).toBeDefined();
+      expect(existsSync(history)).toBe(true);
+    } finally {
+      interception.afterRead = undefined;
+    }
+    expect(Buffer.from((await store.read(moved, commit, "level.txt"))!).toString()).toBe("retained");
+  });
+
+  it("keeps a moved project's history before the project opens at its new location", async () => {
+    const { directory, games } = await data({ "level.txt": "moved" }, { "level.txt": "other" });
+    const [game, other] = games as [(typeof games)[0], (typeof games)[0]];
+    const store = new CheckpointStore({ dataDirectory: directory });
+    const commit = await store.snapshot(game);
+    await store.snapshot(other);
+    const { history } = (await store.location(game))!;
+    const storagePath = path.join(directory, "projects", "moved");
+    const moved = { storagePath, workspacePath: path.join(storagePath, "workspace") };
+    await rename(game.storagePath, moved.storagePath);
+    later();
+    expect(await store.prune(other, async () => [])).toBeDefined();
+    expect((await store.location(moved))?.history).toBe(history);
+    expect(Buffer.from((await store.read(moved, commit, "level.txt"))!).toString()).toBe("moved");
+  });
+
+  it("copies the committed history after a concurrent clear", async () => {
+    const { directory, games } = await data({ "level.txt": "old" });
+    const [game] = games as [(typeof games)[0]];
+    const store = new CheckpointStore({ dataDirectory: directory });
+    const first = await store.snapshot(game);
+    await write(game.workspacePath, { "level.txt": "latest" });
+    const latest = await store.snapshot(game);
+    const { history } = (await store.location(game))!;
+    const storagePath = path.join(directory, "projects", "copy");
+    const copy = { storagePath, workspacePath: path.join(storagePath, "workspace") };
+    expect(await store.location(copy)).toBeUndefined();
+    await cp(game.storagePath, storagePath, { recursive: true });
+    later();
+    const queued = deferred();
+    const original = ContentStore.prototype.registerHistory;
+    const register = vi.spyOn(ContentStore.prototype, "registerHistory").mockImplementation(function (
+      this: ContentStore,
+      run,
+    ) {
+      const pending = original.call(this, run);
+      queued.resolve();
+      return pending;
+    });
+    let opened: Promise<Array<CheckpointLocation | undefined>> | undefined;
+    interception.before = async (operation, target) => {
+      if (operation !== "rename" || target !== path.join(history, "commits")) return;
+      opened = Promise.all([store.location(copy), store.location(copy)]);
+      await Promise.race([queued.promise, opened]);
+    };
+    try {
+      const before = Date.now();
+      expect((await store.clear(game, async () => [], { before }))?.removed).toBeGreaterThan(0);
+      const [location, parallel] = (await opened)!;
+      expect(location?.history).toBeDefined();
+      expect(parallel?.history).toBe(location?.history);
+      expect(location!.history).not.toBe(history);
+      expect(await readFile(path.join(location!.history, "commits"), "utf8")).not.toContain(first);
+      expect(await store.cleared(copy)).toBe(before);
+      expect(Buffer.from((await store.read(copy, latest, "level.txt"))!).toString()).toBe("latest");
+    } finally {
+      await opened?.catch(() => {});
+      register.mockRestore();
+    }
+  });
+
   it("removes a project's history with the project, and then what only it needed", async () => {
     const { directory, games } = await data({ "only-a.txt": "a" }, { "b.txt": "b" });
     const [a, b] = games as [(typeof games)[0], (typeof games)[0]];
@@ -4307,6 +4530,20 @@ describe("the store projects share", () => {
     await store.removing(a, () => rm(a.storagePath, { recursive: true }));
     expect(existsSync(history)).toBe(false);
     await vi.waitFor(async () => expect(await blobs(root)).toHaveLength(1));
+  });
+
+  it("keeps a history when deleting the original before opening its copy", async () => {
+    const { directory, games } = await data({ "level.txt": "copied" });
+    const [game] = games as [(typeof games)[0]];
+    const store = new CheckpointStore({ dataDirectory: directory });
+    const commit = await store.snapshot(game);
+    const storagePath = path.join(directory, "projects", "copy");
+    const copy = { storagePath, workspacePath: path.join(storagePath, "workspace") };
+    await cp(game.storagePath, storagePath, { recursive: true });
+    later();
+    await store.removing(game, () => rm(game.storagePath, { recursive: true }));
+    await store.idle();
+    expect(Buffer.from((await store.read(copy, commit, "level.txt"))!).toString()).toBe("copied");
   });
 
   it("removes the history of a project that went without saying so", async () => {
@@ -4373,6 +4610,117 @@ describe("the store projects share", () => {
       expect(await contents(game.workspacePath)).toEqual({ "level.txt": "one" });
     });
 
+    it("clears nothing of another project of the store, and records nothing, while one is migrating", async () => {
+      const { directory, games } = await data({ "level.txt": "two" }, { "notes.txt": "one" });
+      const [old, other] = games as [(typeof games)[0], (typeof games)[0]];
+      const repository = await legacy(old, { "level.txt": "one" }, { "level.txt": "two" });
+      const store = new CheckpointStore({ dataDirectory: directory });
+      const first = await store.snapshot(other);
+      await write(other.workspacePath, { "notes.txt": "two" });
+      await store.snapshot(other);
+      // Another program holds the old repository's objects, so its move stays unfinished.
+      interception.before = async (operation, target) => {
+        if (operation === "rm" && target.startsWith(repository.directory + path.sep))
+          throw Object.assign(new Error("resource busy or locked"), { code: "EBUSY" });
+      };
+      expect(await store.migrate(old)).toBe(false);
+      expect((await store.location(old))!.migrating).toBe(true);
+      const { history } = (await store.location(other))!;
+      const commits = await readFile(path.join(history, "commits"), "utf8");
+      // What a clear would take is not known meanwhile; what the history holds is.
+      expect((await store.usage(other, async () => [])).held).toBeGreaterThan(0);
+      expect(await store.clear(other, async () => [], { before: Date.now() + 1000 })).toBeUndefined();
+      expect(existsSync(path.join(history, "cleared.json"))).toBe(false);
+      expect(await readFile(path.join(history, "commits"), "utf8")).toBe(commits);
+      expect(await store.cleared(other)).toBeUndefined();
+      expect(Buffer.from((await store.read(other, first, "notes.txt"))!).toString()).toBe("one");
+      // Once the move is done, the clear goes ahead.
+      interception.before = undefined;
+      expect(await store.migrate(old)).toBe(true);
+      expect(await store.clear(other, async () => [], { before: Date.now() + 1000 })).toBeDefined();
+      expect(await store.cleared(other)).toBeGreaterThan(0);
+    });
+
+    it("reads what was cleared of a project whose workspace is gone, and moves its checkpoints all the same", async () => {
+      const { directory, games } = await data({ "level.txt": "two" });
+      const [game] = games as [(typeof games)[0]];
+      const repository = await legacy(game, { "level.txt": "one" }, { "level.txt": "two" });
+      // As a workspace on a drive that is not attached, or removed outside the app.
+      await rm(game.workspacePath, { recursive: true });
+      const store = new CheckpointStore({ dataDirectory: directory });
+      expect(await store.cleared(game)).toBe(1234);
+      expect((await store.location(game))!.store).toBe(path.join(directory, "checkpoint-store"));
+      expect(await store.migrate(game)).toBe(true);
+      expect(Buffer.from((await store.read(game, repository.before, "level.txt"))!).toString()).toBe("one");
+    });
+
+    it("finishes a clear before a new migration can take objects from the shared store", async () => {
+      const { directory, games } = await data({ "level.txt": "shared" }, { "notes.txt": "latest" });
+      const [game, old] = games as [(typeof games)[0], (typeof games)[0]];
+      const store = new CheckpointStore({ dataDirectory: directory });
+      const first = await store.snapshot(game);
+      await write(game.workspacePath, { "level.txt": "replacement" });
+      await store.snapshot(game);
+      const { history } = (await store.location(game))!;
+      const repository = await legacy(old, { "notes.txt": "shared" }, { "notes.txt": "latest" });
+      const queued = deferred();
+      const originalRegister = ContentStore.prototype.registerHistory;
+      const register = vi.spyOn(ContentStore.prototype, "registerHistory").mockImplementation(function (
+        this: ContentStore,
+        run,
+      ) {
+        const pending = originalRegister.call(this, run);
+        queued.resolve();
+        return pending;
+      });
+      let migration: Promise<boolean> | undefined;
+      interception.before = async (operation, target) => {
+        if (operation !== "rename" || target !== path.join(history, "commits")) return;
+        migration = store.migrate(old);
+        void migration.catch(() => {});
+        await queued.promise;
+        // The migration reached the shared store, but its history must be published after this clear.
+        expect(existsSync(descriptorFile(old))).toBe(false);
+      };
+      later();
+      try {
+        const before = Date.now();
+        expect((await store.clear(game, async () => [], { before }))?.removed).toBeGreaterThan(0);
+        expect(await store.cleared(game)).toBe(before);
+        expect(await store.held(game, first)).toBe(false);
+        expect(await migration).toBe(true);
+        expect(existsSync(repository.directory)).toBe(false);
+        expect(Buffer.from((await store.read(old, repository.before, "notes.txt"))!).toString()).toBe("shared");
+      } finally {
+        await migration?.catch(() => {});
+        register.mockRestore();
+      }
+    });
+
+    it("collects an abandoned migration once its project is gone", async () => {
+      const { directory, games } = await data({ "notes.txt": "one" }, { "level.txt": "new" });
+      const [game, old] = games as [(typeof games)[0], (typeof games)[0]];
+      const repository = await legacy(old, { "level.txt": "old" }, { "level.txt": "new" });
+      const store = new CheckpointStore({ dataDirectory: directory });
+      const first = await store.snapshot(game);
+      await write(game.workspacePath, { "notes.txt": "two" });
+      await store.snapshot(game);
+      interception.before = async (operation, target) => {
+        if (operation === "rm" && target.startsWith(repository.directory + path.sep))
+          throw Object.assign(new Error("resource busy or locked"), { code: "EBUSY" });
+      };
+      expect(await store.migrate(old)).toBe(false);
+      const { history, migrating } = (await store.location(old))!;
+      expect(migrating).toBe(true);
+      await store.idle();
+      interception.before = undefined;
+      await rm(old.storagePath, { recursive: true });
+      later();
+      expect((await store.clear(game, async () => [], { before: Date.now() }))?.removed).toBeGreaterThan(0);
+      expect(existsSync(history)).toBe(false);
+      expect(await store.held(game, first)).toBe(false);
+    });
+
     it("goes on where it stopped, and keeps a damaged object aside", async () => {
       const { directory, games } = await data({ "level.txt": "two", "notes.txt": "x" });
       const [game] = games as [(typeof games)[0]];
@@ -4399,6 +4747,71 @@ describe("the store projects share", () => {
       expect(await readdir(path.join(history, "quarantine"))).toHaveLength(1);
       expect(existsSync(repository.directory)).toBe(false);
       expect(Buffer.from((await store.read(game, repository.before, "level.txt"))!).toString()).toBe("one");
+    });
+
+    it("keeps a damaged object until it can be copied into quarantine across volumes", async () => {
+      const { directory, games } = await data({ "level.txt": "two", "notes.txt": "x" });
+      const [game] = games as [(typeof games)[0]];
+      const repository = await legacy(
+        game,
+        { "level.txt": "one", "notes.txt": "x" },
+        { "level.txt": "two", "notes.txt": "x" },
+      );
+      const oid = createHash("sha1").update("blob 1\0x").digest("hex");
+      const damaged = repository.objects.file(oid);
+      await writeFile(damaged, "not deflated");
+      let canCopy = false;
+      interception.before = async (operation, target, source) => {
+        if (operation === "rename" && source === damaged)
+          throw Object.assign(new Error("different volumes"), { code: "EXDEV" });
+        if (operation === "copyFile" && target === damaged && !canCopy)
+          throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      };
+      const store = new CheckpointStore({ dataDirectory: directory });
+      await expect(store.migrate(game)).rejects.toThrow("disk full");
+      expect(await readFile(damaged, "utf8")).toBe("not deflated");
+
+      canCopy = true;
+      expect(await store.migrate(game)).toBe(true);
+      const { history } = (await store.location(game))!;
+      expect(await readFile(path.join(history, "quarantine", oid), "utf8")).toBe("not deflated");
+      expect(existsSync(repository.directory)).toBe(false);
+    });
+
+    it("stops moving them as the app closes or the project is removed, and goes on the next time", async () => {
+      const files = (version: string) =>
+        Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`level${index}.txt`, `${version} ${index}`]));
+      const { directory, games } = await data(files("two"), files("two"));
+      const [game, removed] = games as [(typeof games)[0], (typeof games)[0]];
+      const repository = await legacy(game, files("one"), files("two"));
+      await legacy(removed, files("one"), files("two"));
+      const store = new CheckpointStore({ dataDirectory: directory });
+      let closed: Promise<void> | undefined;
+      interception.before = async (operation, target) => {
+        if (operation === "rm" && target.startsWith(repository.directory + path.sep)) closed ??= store.close();
+      };
+      expect(await store.migrate(game)).toBe(false);
+      await closed;
+      interception.before = undefined;
+      // What was left of the move stays where it was, and the snapshots read as they did.
+      expect((await readdir(path.join(repository.directory, "objects"))).length).toBeGreaterThan(0);
+      expect(Buffer.from((await store.read(game, repository.before, "level3.txt"))!).toString()).toBe("one 3");
+      expect(await new CheckpointStore({ dataDirectory: directory }).migrate(game)).toBe(true);
+
+      // A project removed while it is migrating is gone once the removal is done, and nothing writes into it after.
+      const again = new CheckpointStore({ dataDirectory: directory });
+      let removing: Promise<void> | undefined;
+      interception.before = async (operation, target) => {
+        if (operation === "rm" && target.startsWith(path.join(removed.storagePath, "checkpoints") + path.sep))
+          removing ??= again.removing(removed, () => rm(removed.storagePath, { recursive: true, force: true }));
+      };
+      const migrating = again.migrate(removed);
+      expect(await migrating).toBe(false);
+      await removing;
+      interception.before = undefined;
+      await again.idle();
+      expect(existsSync(removed.storagePath)).toBe(false);
+      expect(Buffer.from((await again.read(game, repository.before, "level3.txt"))!).toString()).toBe("one 3");
     });
 
     it("takes in a repository an earlier version made again, keeping the newer snapshot newest", async () => {
@@ -4481,18 +4894,47 @@ describe("the store projects share", () => {
       expect(Buffer.from((await store.read(game, (await store.snapshot(game)), "art.txt"))!).toString()).toBe(large);
     });
 
-    it("leaves a repository with packs of git's that it cannot read where it is", async () => {
+    it("refuses a repository with packs and keeps its original HEAD and objects", async () => {
       const { directory, games } = await data({ "level.txt": "two" });
       const [game] = games as [(typeof games)[0]];
       const repository = await legacy(game, { "level.txt": "one" }, { "level.txt": "two" });
       await mkdir(path.join(repository.directory, "objects", "pack"), { recursive: true });
       await writeFile(path.join(repository.directory, "objects", "pack", "pack-1.pack"), "PACK");
       const store = new CheckpointStore({ dataDirectory: directory });
-      expect(await store.migrate(game)).toBe(true);
+      const originalHead = await readFile(path.join(repository.directory, "HEAD"), "utf8");
+      await expect(store.migrate(game)).rejects.toThrow("packed Git objects");
       expect(existsSync(path.join(repository.directory, "objects", "pack", "pack-1.pack"))).toBe(true);
-      expect(existsSync(path.join(repository.directory, "HEAD"))).toBe(false);
-      expect((await store.location(game))!.migrating).toBe(false);
+      expect(await readFile(path.join(repository.directory, "HEAD"), "utf8")).toBe(originalHead);
+      expect(await readCommit(repository.objects, repository.before)).toBeDefined();
+      expect(existsSync(descriptorFile(game))).toBe(false);
+    });
+
+    it("keeps a malformed legacy cutoff without blocking its snapshots", async () => {
+      const { directory, games } = await data({ "level.txt": "two" });
+      const [game] = games as [(typeof games)[0]];
+      const repository = await legacy(game, { "level.txt": "one" }, { "level.txt": "two" });
+      await writeFile(path.join(repository.directory, "ohmygame-cleared.json"), "{truncated");
+      const store = new CheckpointStore({ dataDirectory: directory });
+      expect(await store.migrate(game)).toBe(true);
+      const { history } = (await store.location(game))!;
+      expect(await readFile(path.join(history, "cleared.json"), "utf8")).toBe("{truncated");
       expect(Buffer.from((await store.read(game, repository.before, "level.txt"))!).toString()).toBe("one");
+      expect(await store.snapshot(game)).toBe(repository.after);
+      await expect(store.clear(game, async () => [], { before: Date.now() }))
+        .rejects.toThrow("clear record is invalid or unsupported");
+    });
+
+    it("retains a future cutoff record when merging an older repository", async () => {
+      const { directory, games } = await data({ "level.txt": "two" });
+      const [game] = games as [(typeof games)[0]];
+      const store = new CheckpointStore({ dataDirectory: directory });
+      await store.snapshot(game);
+      const filename = path.join((await store.location(game))!.history, "cleared.json");
+      const future = JSON.stringify({ version: 99, before: 9999 });
+      await writeFile(filename, future);
+      await legacy(game, { "level.txt": "one" }, { "level.txt": "two" });
+      expect(await store.migrate(game)).toBe(true);
+      expect(await readFile(filename, "utf8")).toBe(future);
     });
   });
 });
@@ -4543,6 +4985,35 @@ describe("keeping history small", () => {
     await store.settled(game);
     expect(storedObject(game, await folder(first))).toMatchObject({ place: Place.Delta, base: await folder(second) });
     expect(await store.diff(game, first, second)).toEqual([{ path: "levels/level-7.json", kind: "modified" }]);
+  });
+
+  it("retries a preview when the stored file becomes a delta during the read", async () => {
+    const older = "fixed line contents\n".repeat(5000);
+    const game = await project({ "script.txt": older });
+    const store = new CheckpointStore({ clone: async () => false });
+    const first = await store.snapshot(game);
+    const oid = id(older);
+    expect(storedObject(game, oid)).toMatchObject({ place: Place.File, packed: true });
+    const packed = blobFile(game, oid);
+    const opening = deferred();
+    const resume = deferred();
+    interception.before = async (operation, target) => {
+      if (operation !== "open" || target !== packed) return;
+      interception.before = undefined;
+      opening.resolve();
+      await resume.promise;
+    };
+    const preview = store.read(game, first, "script.txt", 200_000);
+    void preview.catch(() => {});
+    try {
+      await opening.promise;
+      await write(game.workspacePath, { "script.txt": older + "new line\n" });
+      await store.snapshot(game);
+      expect(storedObject(game, oid)).toMatchObject({ place: Place.Delta });
+    } finally {
+      resume.resolve();
+    }
+    expect(Buffer.from((await preview)!).toString()).toBe(older);
   });
 
   it("bounds the deltas that lead to a version, and reads every version back", async () => {
@@ -4621,7 +5092,16 @@ describe("keeping history small", () => {
     expect(storedObject(game, id(versions[0]!))).toMatchObject({ place: Place.Delta, base: id(versions[1]!) });
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2 * DAY });
     // Only the first snapshot is named, so the second goes: the first is kept from it.
-    expect((await store.prune(game, async () => [first]))!.removed).toBeGreaterThan(0);
+    const index = new StoreIndex(storeDirectory(game));
+    const logicalBytes = () => index.all().reduce((sum, row) => sum + (row.shared ? 0 : row.stored), 0);
+    const before = logicalBytes();
+    const previousBase = index.row(id(versions[1]!))!.stored;
+    const estimate = await store.usage(game, async () => [first]);
+    const pruned = (await store.prune(game, async () => [first]))!;
+    expect(pruned.removed).toBeGreaterThan(0);
+    expect(pruned.bytes).toBe(Math.max(0, before - logicalBytes()));
+    expect(estimate.bytes).toBeLessThanOrEqual(pruned.bytes);
+    expect(pruned.bytes).toBeLessThan(previousBase);
     expect(storedObject(game, id(versions[1]!))).toBeUndefined();
     expect(storedObject(game, id(versions[0]!))!.place).not.toBe(Place.Delta);
     expect(Buffer.from((await store.read(game, first, "script.txt"))!).toString()).toBe(versions[0]);
@@ -4638,6 +5118,153 @@ describe("keeping history small", () => {
     await store.snapshot(game);
     await store.settled(game);
     expect(storedObject(game, id(older))).toMatchObject({ place: Place.File, shared: false });
+  });
+
+  it("keeps a packed object whole if the delta would use more storage", async () => {
+    const first = "A\n".repeat(50_000);
+    const game = await project({ "level.txt": first });
+    const store = new CheckpointStore({ clone: async () => false });
+    await store.snapshot(game);
+    const before = storedObject(game, id(first))!;
+    expect(before).toMatchObject({ place: Place.File, packed: true });
+    await write(game.workspacePath, { "level.txt": "B\n".repeat(50_000) });
+    await store.snapshot(game);
+    expect(storedObject(game, id(first))).toMatchObject({ place: Place.File, stored: before.stored });
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "captures a large read-only file through a clone without changing the source mode",
+    async () => {
+      const game = await project({});
+      const source = path.join(game.workspacePath, "readonly.dat");
+      const data = randomBytes(INLINE_MAX_BYTES + 1);
+      await writeFile(source, data);
+      const timestamp = new Date(2024, 0, 1);
+      await utimes(source, timestamp, timestamp);
+      await chmod(source, 0o444);
+      const store = new CheckpointStore({
+        clone: async (from, to) => {
+          await copyFile(from, to);
+          await chmod(to, 0o444);
+          await utimes(to, timestamp, timestamp);
+          return true;
+        },
+      });
+      const commit = await store.snapshot(game);
+      expect(Buffer.from((await store.read(game, commit, "readonly.dat"))!)).toEqual(data);
+      expect(storedObject(game, id(data))?.shared).toBe(true);
+      expect((await stat(source)).mode & 0o777).toBe(0o444);
+    },
+  );
+
+  it.skipIf(process.platform !== "win32" || !canClone())(
+    "takes and restores checkpoints for long Windows paths with the native module loaded",
+    async () => {
+      const game = await project({});
+      const relative = Array.from({ length: 10 }, (_, i) => `folder-${i}-${"x".repeat(32)}`).join("/") + "/asset.bin";
+      const file = path.join(game.workspacePath, relative);
+      expect(file.length).toBeGreaterThan(260);
+      await mkdir(path.dirname(file), { recursive: true });
+      const original = randomBytes(INLINE_MAX_BYTES + 1);
+      await writeFile(file, original);
+      const store = new CheckpointStore();
+      const first = await store.snapshot(game);
+      expect(Buffer.from((await store.read(game, first, relative))!)).toEqual(original);
+      await writeFile(file, "changed");
+      await store.restore(game, first);
+      expect(await readFile(file)).toEqual(original);
+    },
+  );
+
+  it("leaves the workspace unchanged if a cached source is damaged during cloning", async () => {
+    const game = await project({});
+    const source = path.join(game.workspacePath, "asset.bin");
+    const original = randomBytes(INLINE_MAX_BYTES + 1);
+    const damaged = Buffer.from(original);
+    damaged[0] = damaged[0]! ^ 1;
+    const current = randomBytes(original.length);
+    const oid = id(original);
+    let corruptOnClone = false;
+    let attempted = false;
+    const store = new CheckpointStore({
+      clone: async (from, to) => {
+        if (!corruptOnClone || path.basename(from) !== oid.slice(2)) return false;
+        attempted = true;
+        await writeFile(from, damaged);
+        await copyFile(from, to);
+        return true;
+      },
+    });
+    await writeFile(source, original);
+    const first = await store.snapshot(game);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5000 });
+    expect(await store.snapshot(game)).toBe(first);
+    await writeFile(source, current);
+    corruptOnClone = true;
+    await expect(store.restore(game, first)).rejects.toThrow("is damaged");
+    expect(attempted).toBe(true);
+    expect(await readFile(source)).toEqual(current);
+    expect(await store.unfinished(game)).toBeUndefined();
+  });
+
+  it.each(["missing", "empty"])("preserves saved blobs when the index is %s", async (kind) => {
+    const game = await project({});
+    const bytes = randomBytes(INLINE_MAX_BYTES + 1);
+    await writeFile(path.join(game.workspacePath, "asset.bin"), bytes);
+    const options = { clone: async () => false };
+    const store = new CheckpointStore(options);
+    const commit = await store.snapshot(game);
+    const asset = blobFile(game, id(bytes));
+    const index = new StoreIndex(storeDirectory(game));
+    index.close();
+    const backup = path.join(game.storagePath, "index.backup");
+    await rename(index.file, backup);
+    if (kind === "empty") await writeFile(index.file, "");
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2 * DAY });
+    const reopened = new CheckpointStore(options);
+    await expect(reopened.usage(game, async () => [commit])).rejects.toThrow("cannot be read");
+    await expect(store.snapshot(game)).rejects.toThrow("cannot be read");
+    await expect(reopened.prune(game, async () => [commit])).rejects.toThrow("cannot be read");
+    expect(await readFile(asset)).toEqual(bytes);
+    if (kind === "missing") expect(existsSync(index.file)).toBe(false);
+    else expect((await stat(index.file)).size).toBe(0);
+    await rename(backup, index.file);
+    expect(Buffer.from((await reopened.read(game, commit, "asset.bin"))!)).toEqual(bytes);
+  });
+
+  it.skipIf(process.platform === "win32")("reopens a replaced SQLite index before persisting a snapshot", async () => {
+    const game = await project({ "level.txt": "one" });
+    const store = new CheckpointStore();
+    await store.snapshot(game);
+    const root = storeDirectory(game);
+    const index = new StoreIndex(root);
+    const database = new DatabaseSync(index.file);
+    try {
+      database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally {
+      database.close();
+    }
+    const replacement = path.join(game.storagePath, "replacement");
+    await cp(root, replacement, {
+      recursive: true,
+      filter: (file) => !file.endsWith("-wal") && !file.endsWith("-shm"),
+    });
+    await rename(root, path.join(game.storagePath, "previous-store"));
+    await rename(replacement, root);
+    await write(game.workspacePath, { "level.txt": "two" });
+    const commit = await store.snapshot(game);
+    index.close();
+    const reopened = new CheckpointStore();
+    expect(Buffer.from((await reopened.read(game, commit, "level.txt"))!).toString()).toBe("two");
+  });
+
+  it.each(["null", "false", "0", '""'])("keeps invalid store metadata %s intact", async (record) => {
+    const game = await project({ "level.txt": "one" });
+    await new CheckpointStore().snapshot(game);
+    const metadata = path.join(storeDirectory(game), "store.json");
+    await writeFile(metadata, record);
+    await expect(new CheckpointStore().snapshot(game)).rejects.toThrow("cannot be read");
+    expect(await readFile(metadata, "utf8")).toBe(record);
   });
 
   it("counts a clone as taking no room of its own until the workspace file changes", async () => {
@@ -4703,4 +5330,3 @@ describe("keeping history small", () => {
     }
   });
 });
-

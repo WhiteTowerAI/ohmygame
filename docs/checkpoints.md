@@ -153,7 +153,8 @@ index.sqlite               every object: what it is, where its content is,
 files/ab/<38 hex>[.zst]    blobs larger than 64 KiB, as they are or zstd-compressed
 histories/<uuid>/
   head                     the newest snapshot
-  commits                  every snapshot the history wrote, one per line
+  commits                  optional clear cutoff on the first line,
+                           then the retained snapshot IDs, one per line
   owner.json               the storage folder that owns the history
   stat-cache.json, unfinished.json, cleared.json, pruned.json
   migrated.json            what the move from an earlier version did
@@ -167,16 +168,17 @@ has one row for each object, with its type, size, where its content is, what
 it takes on disk and when it was written. It runs in WAL mode with
 `synchronous=FULL`, so a change it reports done survives a crash, and with
 incremental auto-vacuum, so removed objects give their room back. Its layout
-version is SQLite's `user_version`; an index from a newer version, or one
-that cannot be read, is left as it is and the store reports that it cannot
-use it.
+version is SQLite's `user_version`. When an existing store's index is missing
+or unreadable, the daemon reports that the store is unavailable and preserves
+its files for recovery. Only initialization of a new store creates an index.
 
 An object is kept in one of three places (`src/daemon/checkpoint-content.ts`):
 
 - **Inline**: trees, commits and blobs up to 64 KiB are kept whole in the
   index, zstd-compressed when that makes them at least 10% smaller.
 - **File**: a larger blob is a file under `files/`, without a header, so a
-  restore can clone it. A snapshot of a large file clones the workspace file
+  restore can clone it. The restore verifies the clone's content before it
+  replaces a workspace file. A snapshot of a large file clones the workspace file
   into the store where the volume can: on APFS (`clonefile`) and ReFS
   (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`) through the native module in
   `native/file-clone`, and on Linux through `copyFile` with
@@ -198,8 +200,10 @@ what the older version took, after it was applied and checked; no chain is
 more than 50 deltas long, so a version further back stays whole. A version
 whose base is made a delta in turn now reaches it through that base. A blob
 that zstd cannot make smaller, such as an image, a version smaller than
-256 bytes and one larger than 32 MiB are not made deltas.
-Reading a delta applies its chain and checks the result against its id. A
+256 bytes and one larger than 32 MiB are not made deltas. The encoder caps
+its block index, yields during long matches, and keeps a version whole when
+encoding runs out of time. Reading a delta checks the declared target size
+against the index before allocating memory, then checks the result against its id. A
 version that a newer one replaced, or whose file the workspace no longer
 holds, is no longer marked shared: its clone now takes room of its own. Such
 a version that stays whole, as one past the deepest a chain goes does, is
@@ -225,8 +229,15 @@ then gives the room back to the disk. A snapshot being taken registers the objec
 object is checked and removed under the same lock with which a snapshot finds
 it, so a sweep never removes what a snapshot is about to name. Objects a
 restore cloned are dated when they are cloned. A history whose project
-folder is gone is removed an hour after it was last used. No sweep runs in a
-store while any of its histories is being migrated.
+folder is gone is eligible for removal an hour after its last update, including
+when an interrupted migration left it behind. A descriptor in another project
+folder that names the same history in the same store keeps it live. An
+unreadable descriptor in a possible owner's folder postpones deletion.
+Cleanup previews only read the object index. A sweep can remove old temporary
+files, and leaves published blobs without index rows available for backup recovery.
+The store publishes copied histories, ownership changes, and migration records
+between sweeps. A sweep leaves the clear cutoff and commit list alone while any
+surviving history in the same store is still migrating.
 
 ### Moving from earlier versions
 
@@ -240,13 +251,16 @@ came and an interrupted move goes on where it stopped. An object that cannot
 be read is moved to `quarantine/` in the history. An object is removed from the old repository only after the store wrote it,
 synced its file and folder, committed its row durably and read it back whole
 through the path every read takes; anything else leaves it in the repository
-for the next attempt. A repository that holds Git pack files, which this
-version does not read, is left in place after the move. When the move is
+for the next attempt. A repository with Git pack files is left intact and
+the daemon reports that it cannot migrate those objects. Unreadable cutoff
+records are preserved without blocking snapshots. When the move is
 done, `migrated.json` records how many objects were moved and quarantined.
 Once, after that, the history's snapshots are made deltas of the ones after
 them, in the order they were taken, and the large files of the newest
 snapshot that still match the workspace are made clones of it, so the store
-takes what it would have taken had it always been this version. A version
+takes what it would have taken had it always been this version. Closing the
+app, or removing the project, stops a move, or the work after it, at the next
+object; it goes on the next time the project is opened. A version
 that still uses the old repository after a downgrade starts a new one; moving
 to this version again merges it, and the newer head wins.
 
@@ -311,10 +325,12 @@ parent.
 **Project settings → General → File history** shows how much disk the
 project's file history takes, and **Free up space…** removes the older part of
 it. The project's files and conversations are not changed. The dialog offers
-7 days, 30 days, 90 days, 1 year or a date, and reads what that choice frees
-and how many turns would lose their Undo before the clear button, which
-names the size it frees, can be chosen. It stays off while that is unknown and
-when there is nothing to remove. A custom date can be today at the latest. A clear waits while agents, generation jobs, publishing or a workspace
+7 days, 30 days, 90 days, 1 year or a date, and estimates the net space freed
+and how many turns would lose their Undo. The estimate allows for space needed
+to keep versions whose delta bases will be removed. It may be lower than the
+space reclaimed after compression. The clear button stays off until those
+figures are available, and when there is no space to free or undo history to clear.
+A custom date can be today at the latest. A clear waits while agents, generation jobs, publishing or a workspace
 operation are under way.
 
 A turn belongs to the cleared time when the entry of its checkpoint was
@@ -336,8 +352,9 @@ snapshot, since a snapshot of an unchanged workspace is reused. One made
 before shows that its file history was cleared in **Plugin changes** and has
 no Undo.
 
-The store records the time of the last clear in the history's `cleared.json`,
-before it removes anything, so a clear that stops partway still shows those
+The store updates the clear cutoff and retained snapshot IDs together in
+`commits` before removing objects. It also reads older cutoffs from
+`cleared.json`. A clear that stops during object removal still shows those
 turns as cleared. A file another program holds open, as a virus scanner can on
 Windows, is tried again a few times and otherwise left for the next clear or
 prune.

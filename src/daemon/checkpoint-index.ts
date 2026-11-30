@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type { ObjectType } from "./checkpoint-objects.js";
@@ -50,50 +50,56 @@ const TYPE_NAMES: Record<number, ObjectType> = { 1: "blob", 2: "tree", 3: "commi
 
 // Open indexes are few, so that tests and many projects do not run out of file handles.
 const MAX_OPEN = 8;
-const open = new Map<string, DatabaseSync>();
+const open = new Map<string, { database: DatabaseSync; identity: string }>();
 const statements = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
 
 /** The index's file was removed, as with the store's folder: it is not made again behind the back of what removed it. */
 export class IndexMissingError extends Error {}
 
 function connect(file: string, create: boolean): DatabaseSync {
-  let database = open.get(file);
-  // A connection to a file that was removed would write to a file that is gone.
-  if (!existsSync(file)) {
-    if (database) close(file);
-    database = undefined;
-    if (!create) throw new IndexMissingError(`The checkpoint index ${file} is gone`);
-  }
-  if (database) {
+  const current = identityOf(file);
+  const cached = open.get(file);
+  if (cached && cached.identity === current) {
     // The most recently used goes last.
     open.delete(file);
-    open.set(file, database);
-    return database;
+    open.set(file, cached);
+    return cached.database;
   }
+  // A path that was replaced can still have a live connection to its old inode.
+  if (cached) close(file);
+  if (!current && !create) throw new IndexMissingError(`The checkpoint index ${file} is gone`);
   mkdirSync(path.dirname(file), { recursive: true });
-  database = new DatabaseSync(file);
+  const database = new DatabaseSync(file);
   try {
-    prepare(database);
+    prepare(database, !current);
+    const identity = identityOf(file);
+    if (!identity || (current && identity !== current))
+      throw new IndexMissingError(`The checkpoint index ${file} changed while it was opened`);
+    open.set(file, { database, identity });
   } catch (error) {
     database.close();
     throw error;
   }
-  open.set(file, database);
   while (open.size > MAX_OPEN) close(open.keys().next().value!);
   return database;
 }
 
+function identityOf(file: string): string | undefined {
+  const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat && `${stat.dev}:${stat.ino}:${stat.birthtimeNs}:${stat.size === 0n}`;
+}
+
 function close(file: string): void {
-  const database = open.get(file);
+  const cached = open.get(file);
   open.delete(file);
   try {
-    database?.close();
+    cached?.database.close();
   } catch {
     // Closed already.
   }
 }
 
-function prepare(database: DatabaseSync): void {
+function prepare(database: DatabaseSync, initialize: boolean): void {
   database.exec("PRAGMA busy_timeout = 10000");
   const version = Number(
     (database.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
@@ -103,6 +109,7 @@ function prepare(database: DatabaseSync): void {
       `The checkpoint index was written by a newer version of OhMyGame (layout ${version})`,
     );
   if (version === 0) {
+    if (!initialize) throw new Error("The checkpoint index has no schema");
     // Set before any table exists, so that removing objects gives their room back to the disk.
     database.exec("PRAGMA auto_vacuum = INCREMENTAL");
     database.exec("PRAGMA journal_mode = WAL");
@@ -271,15 +278,6 @@ export class StoreIndex {
     return statement(this.#db(), `SELECT ${COLUMNS} FROM objects ORDER BY depth DESC, oid`)
       .all()
       .map(toRow);
-  }
-
-  /** The ids of the objects kept in files. */
-  files(): Set<string> {
-    return new Set(
-      statement(this.#db(), `SELECT oid FROM objects WHERE place = ${Place.File}`)
-        .all()
-        .map((record) => record.oid as string),
-    );
   }
 
   /**

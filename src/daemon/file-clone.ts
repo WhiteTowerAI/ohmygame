@@ -56,7 +56,10 @@ export const cloneFile: CloneFile = async (source, target) => {
     }
   }
   const module = nativeModule();
-  return module ? await module.clone(source, target) : false;
+  if (!module) return false;
+  if (process.platform === "win32")
+    return await module.clone(path.toNamespacedPath(source), path.toNamespacedPath(target));
+  return await module.clone(source, target);
 };
 
 /** Whether this build can clone files at all on this system. */

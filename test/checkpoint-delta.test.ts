@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyDelta, DeltaError, encodeDelta } from "../src/daemon/checkpoint-delta.js";
+import { applyDelta, DeltaError, DELTA_MAX_BYTES, encodeDelta, encodeDeltaInTurns } from "../src/daemon/checkpoint-delta.js";
 
 /** A random generator with a seed, so that a failure can be run again as it was. */
 function random(seed: number): () => number {
@@ -76,6 +76,24 @@ describe("checkpoint deltas", () => {
     expect(roundTrip(base, target).length).toBeLessThan(40);
   });
 
+  it("encodes in turns of the event loop the same delta as at once", async () => {
+    const next = random(7);
+    const lines = Array.from({ length: 40_000 }, (_, index) => `{"id":${index % 500},"x":${Math.floor(next() * 100)}},\n`);
+    const base = Buffer.from(lines.join(""));
+    // Lines moved about, the slowest content to encode.
+    for (let index = lines.length - 1; index > 0; index -= 1) {
+      const other = Math.floor(next() * (index + 1));
+      [lines[index], lines[other]] = [lines[other]!, lines[index]!];
+    }
+    const target = Buffer.from(lines.join(""));
+    let turns = 0;
+    const counting = setInterval(() => (turns += 1), 0);
+    const delta = await encodeDeltaInTurns(base, target).finally(() => clearInterval(counting));
+    expect(turns).toBeGreaterThan(0);
+    expect(delta.equals(encodeDelta(base, target))).toBe(true);
+    expect(applyDelta(base, delta).equals(target)).toBe(true);
+  });
+
   it("refuses a delta that does not fit the base or is not whole", () => {
     const base = Buffer.from("a level of the game\n".repeat(20));
     const target = Buffer.from("a level of the game\n".repeat(19) + "changed\n");
@@ -87,5 +105,25 @@ describe("checkpoint deltas", () => {
     expect(() => applyDelta(Buffer.from("ab"), Buffer.from([2, 1, 7]))).toThrow(DeltaError);
     // A target longer than the instructions make.
     expect(() => applyDelta(Buffer.from("ab"), Buffer.from([2, 3, 1, 0, 2]))).toThrow(DeltaError);
+  });
+
+  it("rejects a target length inconsistent with the index or above the allocation limit", () => {
+    const base = Buffer.from("x");
+    const delta = encodeDelta(base, Buffer.from("xy"));
+    expect(() => applyDelta(base, delta, 1)).toThrow("invalid target size");
+    let rest = DELTA_MAX_BYTES + 1;
+    const header = [base.length];
+    while (rest >= 128) {
+      header.push((rest % 128) | 128);
+      rest = Math.floor(rest / 128);
+    }
+    header.push(rest);
+    expect(() => applyDelta(base, Buffer.from(header))).toThrow("invalid target size");
+  });
+
+  it("can abandon encoding when the store's time budget expires", async () => {
+    const base = Buffer.from("repeated text\n".repeat(200));
+    const target = Buffer.concat([base, Buffer.from("edit")]);
+    expect(await encodeDeltaInTurns(base, target, 0)).toBeUndefined();
   });
 });

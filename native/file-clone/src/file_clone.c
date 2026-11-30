@@ -101,10 +101,14 @@ static void fail_windows(CloneJob* job, DWORD error) {
 }
 
 static void clone_file(CloneJob* job) {
-  HANDLE source = CreateFileW(job->source, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL, NULL);
+  // Other programs may go on writing the file, as they may while it is read: a change shows when its times are
+  // compared afterwards.
+  HANDLE source = CreateFileW(job->source, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
   if (source == INVALID_HANDLE_VALUE) {
-    fail_windows(job, GetLastError());
+    DWORD error = GetLastError();
+    // A file another program holds in a way that leaves it no room is copied instead, as reading it does.
+    if (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION) fail_windows(job, error);
     return;
   }
   DWORD flags = 0;
@@ -144,11 +148,6 @@ static void clone_file(CloneJob* job) {
     FSCTL_SET_INTEGRITY_INFORMATION_BUFFER set = {integrity.ChecksumAlgorithm, 0, integrity.Flags};
     ok = DeviceIoControl(target, FSCTL_SET_INTEGRITY_INFORMATION, &set, sizeof(set), NULL, 0, &returned, NULL);
   }
-  if (ok) {
-    FILE_END_OF_FILE_INFO end;
-    end.EndOfFile = standard.EndOfFile;
-    ok = SetFileInformationByHandle(target, FileEndOfFileInfo, &end, sizeof(end));
-  }
   // Extents are duplicated in whole clusters, in pieces smaller than 4 GiB.
   LONGLONG cluster = 64 * 1024;
   if (ok) {
@@ -160,6 +159,12 @@ static void clone_file(CloneJob* job) {
   }
   const LONGLONG piece = (LONGLONG)1 << 30;
   LONGLONG length = (standard.EndOfFile.QuadPart + cluster - 1) / cluster * cluster;
+  if (ok) {
+    // ReFS requires the entire aligned range to be within the target's EOF.
+    FILE_END_OF_FILE_INFO end;
+    end.EndOfFile.QuadPart = length;
+    ok = SetFileInformationByHandle(target, FileEndOfFileInfo, &end, sizeof(end));
+  }
   for (LONGLONG offset = 0; ok && offset < length; offset += piece) {
     DUPLICATE_EXTENTS_DATA extents;
     extents.FileHandle = source;
@@ -178,6 +183,8 @@ static void clone_file(CloneJob* job) {
   if (ok) {
     FILE_BASIC_INFO times = basic;
     times.FileAttributes = 0;
+    // The clone was changed now, as a copy would be: 0 leaves the time the system gave it.
+    times.ChangeTime.QuadPart = 0;
     SetFileInformationByHandle(target, FileBasicInfo, &times, sizeof(times));
     job->cloned = 1;
   } else {

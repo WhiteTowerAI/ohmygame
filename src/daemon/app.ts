@@ -5754,7 +5754,7 @@ export function createApp(options: AppOptions = {}) {
     // A prune or snapshot still under way writes to the store until it is done.
     pruningStopped = true;
     await Promise.allSettled([...prunes]);
-    await checkpoints.idle();
+    await checkpoints.close();
     setPluginAgentDefinitions([]);
     await Promise.allSettled([...agentPlaytests.values()].map((driver) => driver.cleanup()));
     await pluginGamesForPlugins.close();

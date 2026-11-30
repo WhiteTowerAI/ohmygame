@@ -45,7 +45,10 @@ export default async function checkPackagedDesktop(context) {
   assert((await stat(path.join(ffmpegDirectory, `${ffmpegName}.LICENSE`))).isFile(), "Packaged FFmpeg license is missing");
   if (electronPlatformName === "darwin" || electronPlatformName === "win32") {
     const cloneModule = path.join(resources, "app.asar.unpacked", "native", "file-clone", "build", "Release", "file_clone.node");
-    assert((await stat(cloneModule)).isFile(), "Packaged file clone module is missing");
+    const packaged = await stat(cloneModule).then(stats => stats.isFile(), () => false);
+    // A build that may go without it copies checkpoint files instead: see scripts/build-file-clone.mjs.
+    if (process.env.OHMYGAME_REQUIRE_FILE_CLONE) assert(packaged, "Packaged file clone module is missing");
+    else if (!packaged) console.warn("Packaged without the file clone module; checkpoints will copy files.");
   }
   const name = packager.appInfo.productFilename;
   const executable = electronPlatformName === "darwin"
