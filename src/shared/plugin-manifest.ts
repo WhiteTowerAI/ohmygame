@@ -735,9 +735,6 @@ const MediaAudioModel = Type.Object(
   { additionalProperties: false },
 );
 
-/** What a plugin's 3D model can make from (API 2.5.0). */
-export const PLUGIN_3D_OPERATIONS = ["text", "image"] as const;
-
 const Media3DModel = Type.Object(
   {
     ...MEDIA_MODEL_COMMON,

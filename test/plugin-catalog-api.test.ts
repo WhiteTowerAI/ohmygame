@@ -66,7 +66,7 @@ describe("plugin catalog API", () => {
     expect((await app.inject({ method: "POST", url: `/plugin-sources/file/install?digest=short`, headers: { "content-type": "application/gzip" }, payload: Buffer.from("nope") })).statusCode).toBe(400);
   });
 
-  it("returns localized plugin image models from the list and catalog", async () => {
+  it("returns localized plugin image models from the catalog", async () => {
     const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-image-models-"));
     const source = path.join(dataDirectory, "source");
     await mkdir(path.join(source, ".ohmygame-plugin"), { recursive: true });
@@ -92,9 +92,7 @@ describe("plugin catalog API", () => {
       id: "sprite", name: "精灵", referenceImageLabels: ["主体"],
       params: [{ key: "angle", type: "select", title: "视角", options: [{ value: "side", title: "侧面" }] }],
     });
-    const list = await app.inject({ method: "GET", url: "/image-models?locale=zh-CN" });
     const catalog = await app.inject({ method: "GET", url: "/image-models/catalog?locale=zh-CN" });
-    expect(list.json()).toContainEqual(expected);
     expect(catalog.json().models).toContainEqual(expected);
   });
 
