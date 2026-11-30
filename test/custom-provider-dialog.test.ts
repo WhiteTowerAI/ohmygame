@@ -48,6 +48,17 @@ describe("custom provider model refresh", () => {
     expect(row.model).not.toHaveProperty("reasoningCapabilities");
   });
 
+  it("takes new models without a listed use for language models unless the name says otherwise", () => {
+    const image = { image: defaultImageSettings("openai-images", "painter") };
+    const merged = mergeDiscoveredProviderModels([{ model: { ...model, id: "kept", usages: {} }, enabled: false }], [
+      { ...model, id: "relay-chat", usages: {} }, { ...model, id: "text-embedding-4", usages: {} }, { ...model, id: "painter", usages: image }, { ...model, id: "kept", usages: {} },
+    ]);
+    const usages = Object.fromEntries(merged.map((row) => [row.model.id, row.model.usages]));
+    expect(usages).toEqual({ "relay-chat": { language: true }, "text-embedding-4": {}, painter: image, kept: {} });
+    expect(merged.every((row) => !row.enabled)).toBe(true);
+    expect(modelError(merged.find((row) => row.model.id === "text-embedding-4")!.model, true)).toContain("Choose a use");
+  });
+
   it("refreshes reported automatic fields and retains overrides through ID-only fetches", () => {
     const discovered = { ...model, contextWindow: 65536, maxTokens: 8192, reasoning: true, supportsImages: false };
     const [imported] = mergeDiscoveredProviderModels([], [discovered]);
@@ -75,8 +86,7 @@ describe("custom provider model refresh", () => {
     const merged = mergeDiscoveredProviderModels([row, manual], [{ ...model, name: "Remote name", usages: { language: true } }, { ...model, id: "new-alias", name: "New", usages: {} }]);
     expect(merged.find((item) => item.model.id === model.id)).toEqual({ ...row, model: { ...configured, reasoningCapabilities: undefined } });
     expect(merged.find((item) => item.model.id === "manual-alias")).toBe(manual);
-    expect(merged.find((item) => item.model.id === "new-alias")).toMatchObject({ enabled: false, model: { usages: {} } });
-    expect(modelError(merged.find((item) => item.model.id === "new-alias")!.model, true)).toContain("Choose a use");
+    expect(merged.find((item) => item.model.id === "new-alias")).toMatchObject({ enabled: false, model: { usages: { language: true } } });
   });
 
   it("replaces stale remote capabilities when a subsequent fetch reports no capabilities", () => {

@@ -16,6 +16,7 @@ import {
   requireCodexPermissionProfile,
 } from "./codex-app-server.js";
 import { readCodexImage } from "./codex-images.js";
+import { sealedCodexConfig } from "./codex-sealed.js";
 import { privateFolder } from "./discovery.js";
 import { record } from "./driver-context.js";
 import type { AgentRuntimeService } from "./service.js";
@@ -291,20 +292,8 @@ export class CodexImageProvider {
             network: { enabled: true },
           },
         },
-        "features.image_generation": true,
-        "features.shell_tool": false,
-        "features.unified_exec": false,
-        "features.shell_snapshot": false,
-        "features.multi_agent": false,
-        "features.multi_agent_v2": false,
-        "features.code_mode": false,
-        "features.plugins": false,
-        web_search: "disabled",
-        notify: [],
-        project_root_markers: [],
+        ...sealedCodexConfig(read.config, { imageGeneration: true }),
       };
-      for (const name of Object.keys(record(read.config?.mcp_servers) ?? {}))
-        config[`mcp_servers.${name}.enabled`] = false;
       const started = await server.request<{
         thread: { id: string };
         activePermissionProfile?: { id?: string };

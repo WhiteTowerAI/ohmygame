@@ -25,7 +25,7 @@ import {
 } from "./driver-context.js";
 import { skillInstruction, stageSkills, stagedSkillsRoot } from "./skills.js";
 import { canonicalPath } from "./paths.js";
-import { NativeSessionExpiredError } from "./native-session.js";
+import { bounded, NativeSessionExpiredError } from "./native-session.js";
 import {
   AgentRuntimeCompatibilityError,
   cliProbeError,
@@ -34,9 +34,33 @@ import {
 } from "./compatibility.js";
 
 const START_TIMEOUT_MS = 30_000;
+/** How long OpenCode may take to register every provider's models after it listens. */
+const CATALOG_SETTLE_TIMEOUT_MS = 5_000;
+/** How often to re-read the catalog while it loads. */
+const CATALOG_POLL_INTERVAL_MS = 250;
+/** OpenCode lists models before it lists their providers, so never trust an early read. */
+const CATALOG_MIN_WAIT_MS = 1_500;
+/** Reads that must agree after the minimum wait before the catalog is trusted. */
+const CATALOG_STABLE_READS = 3;
 /** The "allow" mode: a session rule after OpenCode's own that allows everything. */
 const ALLOW_ALL = { action: "*", resource: "*", effect: "allow" };
 const SESSION_PREFIX = "opencode-v2:";
+/** The agent a sealed turn runs as: the bridge's tools and nothing of OpenCode's own. */
+const SEALED_AGENT = "ohmygame-sealed";
+/**
+ * OpenCode's own tools and permissions, which a sealed agent denies by name:
+ * OpenCode 2.1 drops every MCP tool, OhMyGame's too, once a rule denies "*".
+ * Tools a later version adds that ask permission are still refused.
+ */
+const OPENCODE_OWN_TOOLS = [
+  "shell", "bash", "read", "write", "edit", "multiedit", "patch", "apply_patch",
+  "glob", "grep", "list", "lsp", "codesearch", "webfetch", "websearch", "task",
+  "subagent", "todowrite", "todoread", "skill", "question", "context", "init",
+  "models", "review", "batch", "session_move", "session_rename",
+  "worktree_create", "worktree_list", "worktree_remove", "list_mcp_resources",
+  "read_mcp_resource", "plan_enter", "plan_exit", "external_directory",
+  "doom_loop",
+];
 const PERMISSION_DENIAL =
   "The person denied this request. Do not retry it through another tool or command. Explain the denial and continue only with permitted work.";
 
@@ -91,7 +115,7 @@ export class OpenCodeDriver implements NativeDriver {
     });
     try {
       await driver.#start();
-      return await driver.#api("GET", "/model");
+      return await driver.#modelCatalog();
     } catch (cause) {
       if (cause instanceof AgentRuntimeCompatibilityError) throw cause;
       throw cliProbeError(
@@ -104,6 +128,8 @@ export class OpenCodeDriver implements NativeDriver {
   }
 
   #disposed = false;
+  /** The session this driver made, the only one an ephemeral turn deletes. */
+  #created?: string;
   #server?: OpenCodeServer;
   #launching?: AgentProcess;
   #starting?: Promise<OpenCodeServer>;
@@ -228,6 +254,9 @@ export class OpenCodeDriver implements NativeDriver {
     this.#turn = undefined;
     this.#bridge?.revoke();
     this.#bridge = undefined;
+    // An ephemeral turn leaves no session of its own in OpenCode's history.
+    if (this.context.sealed?.ephemeral && this.#created && this.#server)
+      await bounded(this.#api("DELETE", `/session/${this.#created}`).catch(() => {}), 2_000);
     this.#server?.events.abort();
     await (this.#server?.process ?? this.#launching)?.stop();
     turn?.resolve({ status: "aborted" });
@@ -259,7 +288,7 @@ export class OpenCodeDriver implements NativeDriver {
     });
     signal.throwIfAborted();
     await this.#api("POST", `/session/${sessionId}/agent`, {
-      agent: input.readOnly ? "plan" : "build",
+      agent: this.context.sealed ? SEALED_AGENT : input.readOnly ? "plan" : "build",
     });
     signal.throwIfAborted();
     await this.#api("POST", `/session/${sessionId}/prompt`, {
@@ -295,6 +324,7 @@ export class OpenCodeDriver implements NativeDriver {
       if (typeof created?.id !== "string")
         throw new Error("OpenCode did not start a session");
       this.#sessionId = created.id;
+      this.#created = created.id;
     }
     const info = record(await this.#api("GET", `/session/${this.#sessionId}`));
     const directory = record(info?.location)?.directory;
@@ -314,10 +344,11 @@ export class OpenCodeDriver implements NativeDriver {
    * session adds that this session's staged Skills are readable, and with
    * full access, outside planning, that everything is allowed. Sessions made
    * before carry OhMyGame's former ask-everything rule, which this replaces.
+   * A sealed session denies the tools of the person's other MCP servers.
    */
   async #applySessionRules(sessionId: string, readOnly: boolean): Promise<void> {
     const skills = stagedSkillsRoot("opencode-cli", this.context.privateDirectory);
-    const rules = [
+    const rules = this.context.sealed ? await this.#otherServerRules() : [
       { action: "external_directory", resource: skills, effect: "allow" },
       {
         action: "external_directory",
@@ -332,6 +363,19 @@ export class OpenCodeDriver implements NativeDriver {
     if (this.#sessionRules === key) return;
     await this.#api("PATCH", `/session/${sessionId}`, { permissions: rules });
     this.#sessionRules = key;
+  }
+
+  /** Rules denying every MCP server's tools but OhMyGame's. */
+  async #otherServerRules(): Promise<Array<Record<string, string>>> {
+    const servers = await this.#api("GET", "/mcp");
+    const names = new Set<string>();
+    for (const entry of Array.isArray(servers) ? servers : []) {
+      const name = record(entry)?.name;
+      if (typeof name !== "string" || name === BRIDGE_SERVER_NAME) continue;
+      names.add(name);
+      names.add(name.replace(/[^A-Za-z0-9_-]/g, "_"));
+    }
+    return [...names].map((name) => ({ action: `${name}_*`, resource: "*", effect: "deny" }));
   }
 
   async #start(): Promise<OpenCodeServer> {
@@ -451,7 +495,7 @@ export class OpenCodeDriver implements NativeDriver {
           const agents = await this.#api("GET", "/agent");
           if (
             Array.isArray(agents) &&
-            ["build", "plan"].every((id) =>
+            [...(this.context.sealed ? [SEALED_AGENT] : []), "build", "plan"].every((id) =>
               agents.some((a) => record(a)?.id === id),
             )
           )
@@ -477,9 +521,60 @@ export class OpenCodeDriver implements NativeDriver {
     })());
   }
 
+  /**
+   * OpenCode v2 starts answering /model before every provider is registered: a
+   * first read can list a subscription provider's models under `opencode`, or
+   * leave them out, and only later reports them under `opencode-go`. Read the
+   * provider list and catalog until they agree and stop changing, so a probe
+   * never caches a partial list and hides models the person has access to.
+   */
+  async #modelCatalog(): Promise<unknown> {
+    const deadline = Date.now() + CATALOG_SETTLE_TIMEOUT_MS;
+    const trustedAt = Date.now() + CATALOG_MIN_WAIT_MS;
+    let previous: string | undefined;
+    let stable = 0;
+    let latest: unknown;
+    for (;;) {
+      const [providers, models] = await Promise.all([
+        // A server without a usable /provider list settles on stability alone.
+        this.#api("GET", "/provider").catch(() => undefined),
+        this.#api("GET", "/model"),
+      ]);
+      latest = models;
+      const signature = catalogSignature(providers, models);
+      if (signature === undefined || signature !== previous) stable = 0;
+      else if (Date.now() >= trustedAt && ++stable >= CATALOG_STABLE_READS)
+        return latest;
+      previous = signature;
+      if (Date.now() >= deadline) return latest;
+      await delay(CATALOG_POLL_INTERVAL_MS);
+    }
+  }
+
   /** V2 uses the person's CLI configuration, with app instructions and staged Skills added. */
   async #environment(): Promise<Record<string, string>> {
     const { context } = this;
+    if (context.sealed)
+      // An agent of OhMyGame's own, with only the bridge's tools and no
+      // permission to ask for, reading no Claude Code or project files.
+      // The person's global AGENTS.md and plugins still load.
+      return {
+        OPENCODE_DISABLE_CLAUDE_CODE: "1",
+        OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({
+          share: "disabled",
+          snapshots: false,
+          agent: {
+            [SEALED_AGENT]: {
+              mode: "primary",
+              prompt: context.instructions,
+              permission: Object.fromEntries(
+                OPENCODE_OWN_TOOLS.map((tool) => [tool, "deny"]),
+              ),
+            },
+          },
+        }),
+      };
     const skills = stagedSkillsRoot("opencode-cli", context.privateDirectory);
     const staged = context.skillDirectories.length
       ? await stageSkills(context.skillDirectories, skills)
@@ -822,6 +917,7 @@ export class OpenCodeDriver implements NativeDriver {
     request: Record<string, unknown>,
   ): Promise<void> {
     if (
+      this.context.sealed ||
       typeof request.sessionID !== "string" ||
       !(await this.#belongsToSession(request.sessionID)) ||
       turn.signal.aborted ||
@@ -973,6 +1069,37 @@ class OpenCodeHttpError extends Error {
   ) {
     super(message);
   }
+}
+
+/** The provider and model ids a catalog read reported, or undefined while they disagree. */
+function catalogSignature(
+  providers: unknown,
+  models: unknown,
+): string | undefined {
+  const modelProviders = new Set<string>();
+  const modelIds: string[] = [];
+  for (const value of Array.isArray(models) ? models : []) {
+    const model = record(value);
+    const providerID = model?.providerID;
+    const id = model?.id;
+    if (typeof providerID !== "string") continue;
+    modelProviders.add(providerID);
+    if (typeof id === "string") modelIds.push(`${providerID}/${id}`);
+  }
+  if (modelIds.length === 0) return undefined;
+  // `/provider` is the server's authoritative list. A model from a provider
+  // that is not listed yet is from an earlier, merged catalog snapshot. A reply
+  // that is not a list says nothing about providers, so settle without it.
+  if (Array.isArray(providers)) {
+    const known = new Set(
+      providers.flatMap((value) => {
+        const provider = record(value);
+        return typeof provider?.id === "string" ? [provider.id] : [];
+      }),
+    );
+    if (![...modelProviders].every((id) => known.has(id))) return undefined;
+  }
+  return JSON.stringify([[...modelProviders].sort(), modelIds.sort()]);
 }
 
 /** OpenCode names models `provider/model`; the provider comes first, the rest is the model. */

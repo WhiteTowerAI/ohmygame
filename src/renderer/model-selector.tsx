@@ -59,8 +59,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
   const currentKey = value ? modelKey(value) : "";
   const current = models.find((model) => modelKey(model) === currentKey) ?? (value && "name" in value ? value : undefined);
   const currentName = current?.name ?? value?.id;
-  // Canvas text runs through Pi, so a coding agent's own levels apply only in chat.
-  const usesNativeLevels = (model: AgentModelRef | undefined) => isAgentRuntimeId(model?.provider) && !canvas;
+  const usesNativeLevels = (model: AgentModelRef | undefined) => isAgentRuntimeId(model?.provider);
   const levelsOf = (model: AgentModel | undefined) => usesNativeLevels(model) ? model?.nativeReasoningLevels ?? [] : model?.reasoningLevels ?? [];
   const native = usesNativeLevels(value);
   const levels = levelsOf(current);
@@ -378,7 +377,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
   );
 }
 
-export { useAgentModels, type AgentModelCatalogState, type AgentModelCatalogStatus } from "./agent-model-catalog.js";
+export { useAgentModels, useTextModels, type AgentModelCatalogState, type AgentModelCatalogStatus } from "./agent-model-catalog.js";
 
 /** A provider's logo, or its initial when it has none (custom providers). */
 /** A model's provider logo at the size canvas chips and their group headings use. */

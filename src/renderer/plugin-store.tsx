@@ -5,13 +5,13 @@ import { isNewerPluginVersion, isOfficialRepository, OHMYGAME_GITHUB_OWNER, PLUG
 import { appWidePluginSuits, PLUGIN_PROJECT_KINDS, pluginAppliesTo } from "../shared/project-runtime.js";
 import { PERSONAL_PUBLISHER } from "../shared/plugin-manifest.js";
 import { openPluginBuilder } from "./plugin-builder-navigation.js";
-import { exportStorePlugin, readPluginScreenshotImage, readPluginUninstall, readPluginUsage, readStorePluginConfiguration, restartStorePlugin, saveStorePluginConfiguration, setStorePluginEveryProject, uninstallStorePlugin } from "./api.js";
+import { exportStorePlugin, readPluginScreenshotImage, readPluginUninstall, readStorePluginConfiguration, restartStorePlugin, saveStorePluginConfiguration, setStorePluginEveryProject, uninstallStorePlugin } from "./api.js";
 import { appliesToLabels, categoryLabel, isOfficialPlugin, PluginKeywords, pluginPublisherName, PluginScreenshots, repositoryLabel } from "./plugin-catalog.js";
 import { OfficialMark, PluginMarks } from "./plugin-marks.js";
 import { formatBytes } from "./format-bytes.js";
 import { t } from "./i18n.js";
 import { PluginAddsList, pluginAddRows, PluginHead } from "./plugin-summary.js";
-import { CircleHelp, ExternalLink, FolderOpen, Spinner, Play, RefreshCw, Upload, WandSparkles } from "./icons.js";
+import { CircleHelp, ExternalLink, FileText, FolderOpen, FolderWithFiles, Spinner, Play, RefreshCw, Trash2, Upload, WandSparkles } from "./icons.js";
 import { PluginGlyph } from "./plugin-icons.js";
 import { SkillSection } from "./plugin-skills.js";
 import { PluginCapabilityList } from "./plugin-consent-dialog.js";
@@ -21,14 +21,12 @@ import { PluginMcpServers } from "./plugin-mcp-servers.js";
 import { PluginSettingsActions } from "./plugin-settings-actions.js";
 import { PluginProviderList, usePluginProviders } from "./models-settings.js";
 import { usePluginTry, type TryPlugin } from "./plugin-try.js";
-import { Alert, Button, Checkbox, Dialog, Field, Input, Skeleton, Switch, Tabs } from "./ui/index.js";
+import { Alert, Button, Checkbox, Dialog, Field, Input, Skeleton, Switch, Tabs, useContextMenu, type MenuEntry } from "./ui/index.js";
 
 // Plugins on the Plugins page. They are installed for the app; here each
 // one is turned on or off for every project it suits, and a project's
 // Plugins sheet can still switch it there. A plugin's page also gets the
 // person's consent, takes its settings, stops it everywhere and uninstalls.
-// Several versions can be installed side by side, since a project can pin
-// its own.
 
 /** An installed plugin: its newest version, and every version installed. */
 export interface StorePluginGroup {
@@ -200,8 +198,10 @@ export function marketContributions({ adds }: MarketPlugin): PluginContribution[
   return PLUGIN_CONTRIBUTIONS.filter((kind) => (counts[kind] ?? 0) > 0);
 }
 
-export function StorePluginRow({ group, market, updates, selected, showEveryProject = false, updating = false, updateDisabled = false, onUpdate, onOpen }: {
+export function StorePluginRow({ group, market, updates, selected, showEveryProject = false, updating = false, updateDisabled = false, menu, onUpdate, onOpen }: {
   group: StorePluginGroup;
+  /** Its right-click menu. */
+  menu?: readonly MenuEntry[];
   market?: PluginMarketListing | undefined;
   updates?: readonly PluginSourceUpdate[] | undefined;
   selected: boolean;
@@ -226,7 +226,9 @@ export function StorePluginRow({ group, market, updates, selected, showEveryProj
       : fromSource?.commit
         ? t("pluginStore.updateToCommit", { commit: fromSource.commit.slice(0, 7) })
         : undefined;
-  return <li className="installed-plugin-row">
+  const context = useContextMenu(menu ?? [], { disabled: !menu });
+  // The menu sits beside the row, so a click in it doesn't reach the row's handlers.
+  return <><li className="installed-plugin-row" onContextMenu={context.onContextMenu}>
     <button className="installed-plugin-open" type="button" aria-current={selected ? "true" : undefined}
       aria-labelledby={nameId} aria-describedby={metadataId} onClick={onOpen}>
       <StoreTile plugin={plugin} />
@@ -257,7 +259,60 @@ export function StorePluginRow({ group, market, updates, selected, showEveryProj
       aria-label={t("pluginStore.updateName", { name: plugin.displayName })} title={updateTitle}
       icon={updating ? <Spinner size="sm" /> : <RefreshCw size="sm" />}
       onClick={onUpdate}>{t("pluginStore.update")}</Button> : null}
-  </li>;
+  </li>{context.menu}</>;
+}
+
+/**
+ * The installed list's right-click menu: a plugin's update and what its page
+ * manages, with the log and uninstall dialogs they open.
+ */
+export function useInstalledPluginMenu({ market, updates, everyProject, busy = false, onUpdate, onChanged, onRemoved }: {
+  market?: PluginMarketListing | undefined;
+  updates?: readonly PluginSourceUpdate[] | undefined;
+  everyProject: ReturnType<typeof useEveryProjectSwitch>;
+  /** Updating, adding or removing a plugin is under way. */
+  busy?: boolean;
+  onUpdate: (plugin: StorePlugin) => void;
+  /** The store changed; reload it. */
+  onChanged: () => Promise<void>;
+  /** Its last version was uninstalled. */
+  onRemoved: (pluginId: string) => void;
+}): { menuFor: (group: StorePluginGroup) => MenuEntry[]; dialogs: ReactNode; error?: string } {
+  const [log, setLog] = useState<StorePlugin>();
+  const [removing, setRemoving] = useState<{ plugin: StorePlugin; version: StorePlugin; last: boolean }>();
+  const [error, setError] = useState<string>();
+  const run = (work: () => Promise<unknown> | undefined) => {
+    setError(undefined);
+    void Promise.resolve(work()).catch((cause: unknown) => setError(message(cause)));
+  };
+  const menuFor = ({ plugin, versions }: StorePluginGroup): MenuEntry[] => {
+    const personal = plugin.id.startsWith(`${PERSONAL_PUBLISHER}/`);
+    // One version to remove takes the dialog here; several are chosen on its page.
+    const removable = versions.filter((version) => !version.bundled);
+    const hasUpdate = Boolean(marketUpdate(plugin, market) || sourceUpdate(plugin, market, updates));
+    const desktop = typeof window === "undefined" ? undefined : window.ohMyGameDesktop;
+    return [
+      ...(hasUpdate ? [{ label: t("pluginStore.update"), icon: <RefreshCw size="sm" />, disabled: busy, onSelect: () => onUpdate(plugin) }] : []),
+      ...(storePluginEnabled(plugin) ? [{ label: t("plugins.scopeEveryProject"), icon: <FolderWithFiles size="sm" />, checked: plugin.everyProject, disabled: busy || Boolean(everyProject.busy), onSelect: () => everyProject.toggle(plugin, !plugin.everyProject) }] : []),
+      { label: t("pluginLog.viewLog"), icon: <FileText size="sm" />, onSelect: () => setLog(plugin) },
+      ...(personal ? [{ label: t("plugins.editWithAi"), icon: <WandSparkles size="sm" />, onSelect: () => run(() => openPluginBuilder(plugin.id)) }] : []),
+      ...(desktop && !plugin.bundled ? [{ label: t("plugins.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => run(() => desktop.browsePluginDirectory(plugin.id)) }] : []),
+      ...(removable.length === 1 ? ["separator" as const, { label: t("pluginStore.uninstall"), icon: <Trash2 size="sm" />, danger: true, disabled: busy, onSelect: () => setRemoving({ plugin, version: removable[0]!, last: versions.length === 1 }) }] : []),
+    ];
+  };
+  const dialogs = <>
+    {log ? <PluginLogDialog plugin={log.id} displayName={log.displayName} onClose={() => setLog(undefined)} onChanged={() => void onChanged()} /> : null}
+    {removing ? <UninstallDialog plugin={removing.plugin} version={removing.version} onCancel={() => setRemoving(undefined)} onUninstall={(keepData) => {
+      const { plugin, version, last } = removing;
+      setRemoving(undefined);
+      run(async () => {
+        await uninstallStorePlugin(plugin.id, version.version, { keepData });
+        await onChanged();
+        if (last) onRemoved(plugin.id);
+      });
+    }} /> : null}
+  </>;
+  return { menuFor, dialogs, ...(error ? { error } : {}) };
 }
 
 type StoreDetailTab = "about" | "skills" | "settings";
@@ -296,16 +351,6 @@ export function StorePluginDetail({ group, market, updates, onUpdate, onUpdateSo
   const update = marketUpdate(plugin, market);
   const fromSource = sourceUpdate(plugin, market, updates);
   const blocks = marketBlocks(versions, market);
-  // Versions some project uses; an older one none uses can go.
-  const [usage, setUsage] = useState<Record<string, string[]>>();
-  const versionKey = versions.map((version) => version.version).join(",");
-  useEffect(() => {
-    if (versions.length < 2) return;
-    let active = true;
-    void readPluginUsage(plugin.id).then((value) => { if (active) setUsage(value); }, () => {});
-    return () => { active = false; };
-  }, [plugin.id, versionKey]);
-  const unused = usage ? versions.slice(1).filter((version) => !version.bundled && !usage[version.version]?.length) : [];
   const local = !plugin.origin && !plugin.bundled && !plugin.preinstalled && !personal;
   const tryIt = useStorePluginTry(plugin, onTry);
   // Trying it turns it on in the project, which allows it.
@@ -352,10 +397,6 @@ export function StorePluginDetail({ group, market, updates, onUpdate, onUpdateSo
       if (versions.length === 1) onRemoved();
     });
   };
-  const removeUnused = () => void act("remove-unused", async () => {
-    for (const version of unused) await uninstallStorePlugin(plugin.id, version.version);
-    setUsage(undefined);
-  });
   const adds = pluginAddRows(plugin.adds);
   const updateAction = update && onUpdate ? { label: t("pluginStore.updateTo", { version: update.version }), run: () => onUpdate(update) }
     : fromSource && onUpdateSource ? {
@@ -448,7 +489,6 @@ export function StorePluginDetail({ group, market, updates, onUpdate, onUpdateSo
             <ul className="plugin-store-versions">
               {versions.map((version) => <li key={version.version}>
                 <span className="plugins-mono">v{version.version}</span>
-                {unused.includes(version) ? <span className="plugins-note">{t("pluginStore.unusedVersion")}</span> : null}
                 {!version.bundled ? <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setRemoving(version)}>
                   {t("pluginStore.uninstall")}
                 </Button> : null}
@@ -456,9 +496,6 @@ export function StorePluginDetail({ group, market, updates, onUpdate, onUpdateSo
             </ul>
           </dd>
         </dl>
-        {unused.length ? <div className="plugin-side-actions">
-          <Button disabled={!!busy} onClick={removeUnused}>{t("pluginStore.removeUnused", { count: unused.length })}</Button>
-        </div> : null}
         {/* Nothing is released on npm any more; OhMyGame's own update from its GitHub releases instead. */}
         {plugin.origin?.type === "npm" && !releaseJoins(plugin.origin, `${OHMYGAME_GITHUB_OWNER}/ohmygame-plugins`) ? <div className="plugin-side-actions">
           <p className="plugins-note">{t("pluginStore.npmNoUpdates")}</p>
