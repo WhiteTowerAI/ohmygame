@@ -47,7 +47,7 @@ The shortcut acts on the focused page, including an embedded Browser tab or the
 game view in Preview and Play. **Ctrl+0** resets, and macOS keeps its native
 menu shortcuts.
 
-Bun 1.4.2 installs dependencies and executes builds, tests, and most preparation
+Bun 1.4.5 installs dependencies and executes builds, tests, and most preparation
 scripts. Pinned Plugin archives are prepared with Node and store their entries
 uncompressed, so their locked ZIP checksums do not depend on the zlib build;
 desktop runtime preparation uses Node and its built-in environment-file loader.
