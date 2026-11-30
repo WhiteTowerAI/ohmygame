@@ -197,7 +197,18 @@ export function fitLayout(saved: SavedLayout, offered: readonly PanelId[], fallb
   return next;
 }
 
-/** What to keep after the person changes a project's layout to `next`: it, and every panel the project has offered. */
+/** Keep the new layout and the slots of open plugin panels that are temporarily unavailable. */
 export function keepLayout(saved: SavedLayout | undefined, next: Layout, offered: readonly PanelId[]): SavedLayout {
-  return { layout: next, known: [...new Set([...(saved?.known ?? []), ...offered])] };
+  const accountedFor = new Set<string>([...offered, ...AREAS.flatMap((id) => next[id].panels)]);
+  const layout = { ...next };
+  for (const id of AREAS) {
+    const panels = [...next[id].panels];
+    for (const [index, panel] of saved?.layout[id].panels.entries() ?? []) {
+      if (typeof panel !== "string" || !panel.startsWith("plugin:") || accountedFor.has(panel)) continue;
+      panels.splice(index, 0, panel);
+      accountedFor.add(panel);
+    }
+    layout[id] = { ...next[id], panels };
+  }
+  return { layout, known: [...new Set([...(saved?.known ?? []), ...offered])] };
 }

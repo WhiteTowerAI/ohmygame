@@ -110,6 +110,24 @@ describe("workspace layouts", () => {
     expect(tabs(fitLayout(opened, offered, fallback, onRequest)).right).toBe(`*${tests}`);
   });
 
+  it("keeps a disabled plugin's open panel in its saved area when the layout changes", () => {
+    const preview = "plugin:acme/maker:preview" as const;
+    const log = "plugin:acme/maker:log" as const;
+    const offered = [...GAME, preview, log];
+    const fallback = presetLayout("default", offered);
+    const arranged = closePanel(movePanel(fallback, preview, "bottom"), log);
+    saveLayout("a", { layout: arranged, known: offered });
+
+    const saved = openingLayout("a", GAME);
+    const disabled = fitLayout(saved, GAME, presetLayout("default", GAME));
+    expect(disabled.bottom.panels).toEqual([]);
+    const changed = movePanel(disabled, "chat", "right");
+    saveLayout("a", keepLayout(saved, changed, GAME));
+
+    const restored = fitLayout(openingLayout("a", offered), offered, fallback);
+    expect(tabs(restored)).toMatchObject({ bottom: `*${preview}`, right: "*chat", center: "*game,design,canvas,code,assets" });
+  });
+
   it("opens new panels on the default's front tab", () => {
     // Saved when stories had a Story map, which OhMyGame no longer has, a
     // Godot project without a preview opens on Code.
