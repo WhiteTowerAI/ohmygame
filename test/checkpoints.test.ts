@@ -5105,6 +5105,7 @@ describe("keeping history small", () => {
     expect(storedObject(game, id(versions[1]!))).toBeUndefined();
     expect(storedObject(game, id(versions[0]!))!.place).not.toBe(Place.Delta);
     expect(Buffer.from((await store.read(game, first, "script.txt"))!).toString()).toBe(versions[0]);
+    await store.idle();
   });
 
   it("leaves versions of media files as they are", async () => {

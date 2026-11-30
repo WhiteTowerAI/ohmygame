@@ -53,6 +53,44 @@ const MAX_OPEN = 8;
 const open = new Map<string, { database: DatabaseSync; identity: string }>();
 const statements = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
 
+// How many operations of a store are under way; see `operating`.
+let operations = 0;
+
+/**
+ * Keeps the indexes open that `run` comes to use until it is done, and lets
+ * go of them then. Windows does not let a file that is open be removed, as a
+ * project's folder is when the project is removed once its operations ended,
+ * so the operations of a store run inside this. A change asked for outside
+ * every operation opens its index and lets go of it again before it returns.
+ */
+export async function operating<T>(run: () => T | Promise<T>): Promise<T> {
+  operations += 1;
+  try {
+    return await run();
+  } finally {
+    operations -= 1;
+    ended();
+  }
+}
+
+/** Lets go of every index once no operation is under way. */
+function ended(): void {
+  if (operations > 0) return;
+  for (const file of [...open.keys()]) close(file);
+}
+
+/**
+ * Collects what was prepared for an index that is about to be closed. Bun,
+ * which the tests run on, keeps the file of an index in use on Windows until
+ * every statement prepared for it is collected (oven-sh/bun#40001), so they
+ * are collected now, while nothing refers to them, rather than when the
+ * garbage collector gets to them.
+ */
+function collect(): void {
+  if (process.platform !== "win32" || !("Bun" in globalThis)) return;
+  (globalThis as unknown as { Bun: { gc(force: boolean): void } }).Bun.gc(true);
+}
+
 /** The index's file was removed, as with the store's folder: it is not made again behind the back of what removed it. */
 export class IndexMissingError extends Error {}
 
@@ -69,19 +107,28 @@ function connect(file: string, create: boolean): DatabaseSync {
   if (cached) close(file);
   if (!current && !create) throw new IndexMissingError(`The checkpoint index ${file} is gone`);
   mkdirSync(path.dirname(file), { recursive: true });
+  // In a function of its own, so that once it has thrown nothing refers to the connection it could not open.
+  const database = opened(file, current);
+  open.set(file, database);
+  while (open.size > MAX_OPEN) close(open.keys().next().value!);
+  return database.database;
+}
+
+function opened(
+  file: string,
+  current: string | undefined,
+): { database: DatabaseSync; identity: string } {
   const database = new DatabaseSync(file);
   try {
     prepare(database, !current);
     const identity = identityOf(file);
     if (!identity || (current && identity !== current))
       throw new IndexMissingError(`The checkpoint index ${file} changed while it was opened`);
-    open.set(file, { database, identity });
+    return { database, identity };
   } catch (error) {
-    database.close();
+    discard(database);
     throw error;
   }
-  while (open.size > MAX_OPEN) close(open.keys().next().value!);
-  return database;
 }
 
 function identityOf(file: string): string | undefined {
@@ -92,8 +139,15 @@ function identityOf(file: string): string | undefined {
 function close(file: string): void {
   const cached = open.get(file);
   open.delete(file);
+  if (cached) discard(cached.database);
+}
+
+/** Closes an index; the next use opens it again. */
+function discard(database: DatabaseSync): void {
+  statements.delete(database);
+  collect();
   try {
-    cached?.database.close();
+    database.close();
   } catch {
     // Closed already.
   }
@@ -183,42 +237,54 @@ export class StoreIndex {
    * index that is gone is `IndexMissingError`.
    */
   check(create = false): void {
-    connect(this.file, create);
+    operations += 1;
+    try {
+      this.#asked(() => undefined, create);
+    } finally {
+      operations -= 1;
+      ended();
+    }
   }
 
   row(oid: string): ObjectRow | undefined {
-    const record = statement(this.#db(), `SELECT ${COLUMNS} FROM objects WHERE oid = ?`).get(oid);
-    return record ? toRow(record) : undefined;
+    return this.#use((database) => {
+      const record = statement(database, `SELECT ${COLUMNS} FROM objects WHERE oid = ?`).get(oid);
+      return record ? toRow(record) : undefined;
+    });
   }
 
   /** The row and what the index keeps of the content, for an object kept there. */
   data(oid: string): { row: ObjectRow; data: Buffer | null } | undefined {
-    const record = statement(this.#db(), `SELECT ${COLUMNS}, data FROM objects WHERE oid = ?`).get(oid);
-    if (!record) return undefined;
-    const data = record.data as Uint8Array | null;
-    return { row: toRow(record), data: data ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : null };
+    return this.#use((database) => {
+      const record = statement(database, `SELECT ${COLUMNS}, data FROM objects WHERE oid = ?`).get(oid);
+      if (!record) return undefined;
+      const data = record.data as Uint8Array | null;
+      return { row: toRow(record), data: data ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : null };
+    });
   }
 
   /** Adds an object, or replaces one with the same id, which holds the same content. */
   put(row: ObjectRow, data: Buffer | null): void {
-    statement(
-      this.#db(),
-      `INSERT INTO objects (${COLUMNS}, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(oid) DO UPDATE SET type = excluded.type, size = excluded.size, place = excluded.place,
-         packed = excluded.packed, base = excluded.base, depth = excluded.depth, shared = excluded.shared,
-         stored = excluded.stored, data = excluded.data`,
-    ).run(
-      row.oid,
-      TYPES[row.type],
-      row.size,
-      row.place,
-      row.packed ? 1 : 0,
-      row.base,
-      row.depth,
-      row.shared ? 1 : 0,
-      row.stored,
-      row.written,
-      data,
+    this.#use((database) =>
+      statement(
+        database,
+        `INSERT INTO objects (${COLUMNS}, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(oid) DO UPDATE SET type = excluded.type, size = excluded.size, place = excluded.place,
+           packed = excluded.packed, base = excluded.base, depth = excluded.depth, shared = excluded.shared,
+           stored = excluded.stored, data = excluded.data`,
+      ).run(
+        row.oid,
+        TYPES[row.type],
+        row.size,
+        row.place,
+        row.packed ? 1 : 0,
+        row.base,
+        row.depth,
+        row.shared ? 1 : 0,
+        row.stored,
+        row.written,
+        data,
+      ),
     );
   }
 
@@ -245,39 +311,47 @@ export class StoreIndex {
 
   /** The greatest depth of the objects that lead to this one, or its own depth when none does. */
   deepestAbove(oid: string): number {
-    const record = statement(
-      this.#db(),
-      `WITH RECURSIVE below(oid, depth) AS (
-         SELECT oid, depth FROM objects WHERE oid = ?
-         UNION SELECT objects.oid, objects.depth FROM objects JOIN below ON objects.base = below.oid)
-       SELECT max(depth) AS deepest FROM below`,
-    ).get(oid) as { deepest: number | null } | undefined;
-    return Number(record?.deepest ?? 0);
+    return this.#use((database) => {
+      const record = statement(
+        database,
+        `WITH RECURSIVE below(oid, depth) AS (
+           SELECT oid, depth FROM objects WHERE oid = ?
+           UNION SELECT objects.oid, objects.depth FROM objects JOIN below ON objects.base = below.oid)
+         SELECT max(depth) AS deepest FROM below`,
+      ).get(oid) as { deepest: number | null } | undefined;
+      return Number(record?.deepest ?? 0);
+    });
   }
 
   /** The objects kept as deltas from this one. */
   dependents(oid: string): string[] {
-    return statement(this.#db(), "SELECT oid FROM objects WHERE base = ?")
-      .all(oid)
-      .map((record) => record.oid as string);
+    return this.#use((database) =>
+      statement(database, "SELECT oid FROM objects WHERE base = ?")
+        .all(oid)
+        .map((record) => record.oid as string),
+    );
   }
 
   setShared(oid: string, shared: boolean, stored?: number, packed?: boolean): void {
-    statement(
-      this.#db(),
-      "UPDATE objects SET shared = ?, stored = coalesce(?, stored), packed = coalesce(?, packed) WHERE oid = ?",
-    ).run(shared ? 1 : 0, stored ?? null, packed === undefined ? null : packed ? 1 : 0, oid);
+    this.#use((database) =>
+      statement(
+        database,
+        "UPDATE objects SET shared = ?, stored = coalesce(?, stored), packed = coalesce(?, packed) WHERE oid = ?",
+      ).run(shared ? 1 : 0, stored ?? null, packed === undefined ? null : packed ? 1 : 0, oid),
+    );
   }
 
   remove(oid: string): void {
-    statement(this.#db(), "DELETE FROM objects WHERE oid = ?").run(oid);
+    this.#use((database) => statement(database, "DELETE FROM objects WHERE oid = ?").run(oid));
   }
 
   /** Every object, the deepest first, so that removing in this order removes a delta before its base. */
   all(): ObjectRow[] {
-    return statement(this.#db(), `SELECT ${COLUMNS} FROM objects ORDER BY depth DESC, oid`)
-      .all()
-      .map(toRow);
+    return this.#use((database) =>
+      statement(database, `SELECT ${COLUMNS} FROM objects ORDER BY depth DESC, oid`)
+        .all()
+        .map(toRow),
+    );
   }
 
   /**
@@ -285,37 +359,42 @@ export class StoreIndex {
    * workspaces. What the index keeps is in its own file, so not counted here.
    */
   totals(): { objects: number; files: number; shared: number } {
-    const record = statement(
-      this.#db(),
-      `SELECT count(*) AS objects,
-         coalesce(sum(CASE WHEN place = ${Place.File} AND shared = 0 THEN stored ELSE 0 END), 0) AS files,
-         coalesce(sum(CASE WHEN place = ${Place.File} AND shared = 1 THEN stored ELSE 0 END), 0) AS shared
-       FROM objects`,
-    ).get() as { objects: number; files: number; shared: number };
-    return { objects: Number(record.objects), files: Number(record.files), shared: Number(record.shared) };
+    return this.#use((database) => {
+      const record = statement(
+        database,
+        `SELECT count(*) AS objects,
+           coalesce(sum(CASE WHEN place = ${Place.File} AND shared = 0 THEN stored ELSE 0 END), 0) AS files,
+           coalesce(sum(CASE WHEN place = ${Place.File} AND shared = 1 THEN stored ELSE 0 END), 0) AS shared
+         FROM objects`,
+      ).get() as { objects: number; files: number; shared: number };
+      return { objects: Number(record.objects), files: Number(record.files), shared: Number(record.shared) };
+    });
   }
 
   /** Gives the room of removed objects back to the disk. */
   compact(): void {
-    this.#db().exec("PRAGMA incremental_vacuum");
-    this.#db().exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    this.#use((database) => {
+      database.exec("PRAGMA incremental_vacuum");
+      database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    });
   }
 
   transaction<T>(run: (database: DatabaseSync) => T): T {
-    const database = this.#db();
-    database.exec("BEGIN IMMEDIATE");
-    try {
-      const result = run(database);
-      database.exec("COMMIT");
-      return result;
-    } catch (error) {
+    return this.#use((database) => {
+      database.exec("BEGIN IMMEDIATE");
       try {
-        database.exec("ROLLBACK");
-      } catch {
-        // Rolled back already.
+        const result = run(database);
+        database.exec("COMMIT");
+        return result;
+      } catch (error) {
+        try {
+          database.exec("ROLLBACK");
+        } catch {
+          // Rolled back already.
+        }
+        throw error;
       }
-      throw error;
-    }
+    });
   }
 
   /** Closes the index; the next use opens it again. */
@@ -323,7 +402,20 @@ export class StoreIndex {
     close(this.file);
   }
 
-  #db(): DatabaseSync {
-    return connect(this.file, false);
+  /** Reads or changes the index; outside every operation it is let go of again before this returns. */
+  #use<T>(change: (database: DatabaseSync) => T): T {
+    operations += 1;
+    try {
+      return this.#asked(change);
+    } finally {
+      operations -= 1;
+      ended();
+    }
+  }
+
+  // In a frame of its own: once it has returned, nothing on the stack refers to the index, so that what was let
+  // go of can be collected.
+  #asked<T>(change: (database: DatabaseSync) => T, create = false): T {
+    return change(connect(this.file, create));
   }
 }

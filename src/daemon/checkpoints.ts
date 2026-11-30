@@ -21,6 +21,7 @@ import { countLineChanges } from "../shared/line-diff.js";
 import { PROJECT_BUILD_DIRECTORY, PROJECT_DATA_DIRECTORY, PROJECT_IDENTITY_FILES, PROJECT_LOCAL_DIRECTORY } from "../shared/project-layout.js";
 import { changeText, MAX_CHANGE_BYTES } from "./file-line-changes.js";
 import { INLINE_MAX_BYTES, type Collection, type ContentStore } from "./checkpoint-content.js";
+import { operating } from "./checkpoint-index.js";
 import {
   FileChangedError,
   CheckpointFileTooLargeError,
@@ -572,6 +573,14 @@ export class CheckpointStore {
     from: string,
     to: string,
   ): Promise<CheckpointChange[]> {
+    return operating(() => this.#differences(project, from, to));
+  }
+
+  async #differences(
+    project: CheckpointProject,
+    from: string,
+    to: string,
+  ): Promise<CheckpointChange[]> {
     const objects = await this.#objects(project);
     const { changes } = await this.#compare(
       objects,
@@ -592,6 +601,14 @@ export class CheckpointStore {
     from: string,
     to: string,
   ): Promise<boolean> {
+    return operating(() => this.#unseen(project, from, to));
+  }
+
+  async #unseen(
+    project: CheckpointProject,
+    from: string,
+    to: string,
+  ): Promise<boolean> {
     const objects = await this.#objects(project);
     const [before, after] = await Promise.all([
       readCommit(objects, from),
@@ -602,6 +619,14 @@ export class CheckpointStore {
 
   /** Immutable, bounded text statistics for the end-of-turn summary. */
   async summarize(
+    project: CheckpointProject,
+    from: string,
+    to: string,
+  ): Promise<TurnChanges> {
+    return operating(() => this.#statistics(project, from, to));
+  }
+
+  async #statistics(
     project: CheckpointProject,
     from: string,
     to: string,
@@ -638,6 +663,15 @@ export class CheckpointStore {
    * memory, so this is for files a diff view would show.
    */
   async read(
+    project: CheckpointProject,
+    commit: string,
+    filePath: string,
+    maxBytes?: number,
+  ): Promise<Uint8Array | undefined> {
+    return operating(() => this.#content(project, commit, filePath, maxBytes));
+  }
+
+  async #content(
     project: CheckpointProject,
     commit: string,
     filePath: string,
@@ -774,7 +808,7 @@ export class CheckpointStore {
     if (!history || !(await readHead(history.directory)))
       return { removed: 0, bytes: 0, held: 0 };
     // The size alone does not wait for snapshots being taken, nor they for it.
-    const held = await this.#held(history);
+    const held = await operating(() => this.#held(history));
     return { removed: 0, bytes: 0, held };
   }
 
@@ -892,7 +926,21 @@ export class CheckpointStore {
    * that could go. Undefined when the store's checkpoints are still being
    * moved into it, which leaves everything for later.
    */
-  async #collect(
+  #collect(
+    store: ContentStore,
+    focus?: {
+      history: History;
+      kept: Set<string>;
+      own: Set<string>;
+      objects: StoredObject[];
+      recent: number;
+      beforeRemoval?: () => Promise<boolean>;
+    },
+  ): Promise<CheckpointUsage | undefined> {
+    return operating(() => this.#collecting(store, focus));
+  }
+
+  async #collecting(
     store: ContentStore,
     focus?: {
       history: History;
@@ -978,9 +1026,11 @@ export class CheckpointStore {
   }
 
   /** Whether the store still holds a snapshot. */
-  async held(project: CheckpointProject, commit: string): Promise<boolean> {
-    const history = await this.#history(project);
-    return !!history && (await history.objects.exists(commit));
+  held(project: CheckpointProject, commit: string): Promise<boolean> {
+    return operating(async () => {
+      const history = await this.#history(project);
+      return !!history && (await history.objects.exists(commit));
+    });
   }
 
   /**
@@ -1004,7 +1054,7 @@ export class CheckpointStore {
     let running = this.#migrations.get(key);
     if (!running) {
       if (this.#stops(key)) return Promise.resolve(false);
-      running = (async () => {
+      running = operating(async () => {
         const stop = () => this.#stops(key);
         const history = await this.#repositories.open(project, false);
         if (!history) return true;
@@ -1031,7 +1081,7 @@ export class CheckpointStore {
           if (moved && !moved.legacy) await this.#optimize(project, moved, stop);
         }
         return finished;
-      })().finally(() => {
+      }).finally(() => {
         this.#migrations.delete(key);
       });
       this.#migrations.set(key, running);
@@ -2165,9 +2215,10 @@ export class CheckpointStore {
     operation: () => Promise<T>,
   ): Promise<T> {
     const key = storageOf(project);
+    const run = () => operating(operation);
     const result = (this.#queues.get(key) ?? Promise.resolve()).then(
-      operation,
-      operation,
+      run,
+      run,
     );
     const settled = result.catch(() => {});
     this.#queues.set(key, settled);
