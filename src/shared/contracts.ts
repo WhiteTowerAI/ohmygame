@@ -33,6 +33,9 @@ export function isPreviewViewport(value: unknown): value is PreviewViewport {
 }
 export const PROJECT_FILE_OPEN_MODES = ["default", "reveal", "vscode", "zed", "text-editor"] as const;
 export type ProjectFileOpenMode = (typeof PROJECT_FILE_OPEN_MODES)[number];
+/** The code editors a project's files open in, by the names people know them by. */
+export const PROJECT_FILE_EDITORS = { vscode: "VS Code", zed: "Zed" } as const;
+export type ProjectFileEditor = keyof typeof PROJECT_FILE_EDITORS;
 
 /** One quota window of a coding agent's account, such as its 5-hour or weekly limit. */
 export interface AgentUsageLimit {
@@ -87,6 +90,8 @@ export interface AgentModel extends AgentModelRef {
   reasoningLevels: AgentReasoningLevel[];
   /** A coding agent model's own effort/variant values, kept separate from Pi's reasoning enum. */
   nativeReasoningLevels?: string[];
+  /** The coding agent can run this model in fast mode: quicker replies that use more of the plan's usage. */
+  fastMode?: boolean;
   contextWindow?: number;
   /**
    * A coding agent's model that can also answer outside a conversation, such
@@ -1150,6 +1155,7 @@ export interface UpdateAgentDefaultsRequest {
 }
 export interface RenameConversationRequest { title: string }
 export type SetConversationModelRequest = AgentModelRef;
+export interface SetConversationFastModeRequest { enabled: boolean }
 /** Validated against the selected model: Pi enum or native effort/variant. */
 export interface SetConversationReasoningRequest { level: string }
 export interface ConversationAgentSettings {
@@ -1157,6 +1163,8 @@ export interface ConversationAgentSettings {
   model?: AgentModelRef;
   reasoningLevel?: AgentReasoningLevel;
   nativeReasoningLevel?: string;
+  /** Fast mode for the conversation's coding agent model; only set while that model offers it. */
+  fastMode?: boolean;
 }
 export interface PromptRequest {
   prompt: string;
@@ -1168,7 +1176,7 @@ export interface PromptRequest {
   mode?: PromptMode;
 }
 
-export interface ReviseLastPromptRequest { prompt: string }
+export interface ReviseLastPromptRequest { prompt: string; mode?: PromptMode }
 export interface ScheduleMessageRequest { prompt: string; at: number }
 
 export interface PromptResponse {

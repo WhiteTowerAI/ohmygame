@@ -55,7 +55,7 @@
   },
   "src/renderer/plugins.css": {
     "fontSize": 1,
-    "radius": 1
+    "zIndex": 1
   },
   "src/renderer/project-card.css": {
     "color": 4,
@@ -88,7 +88,7 @@
     "fontWeight": 8,
     "radius": 68,
     "shadow": 20,
-    "zIndex": 53
+    "zIndex": 52
   },
   "src/renderer/ui/chip.css": {
     "shadow": 1

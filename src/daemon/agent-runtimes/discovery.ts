@@ -33,6 +33,7 @@ import { leaseAgentDirectory } from "./process-recovery.js";
 import { AgentProcess } from "./process.js";
 import { probeAcpModels } from "./acp.js";
 import {
+  CODEX_FAST_TIER,
   CodexAppServer,
   codexLimits,
   checkCodexCompatibility,
@@ -433,6 +434,7 @@ export async function probeModels(
     modelId: string,
     label: string,
     levels: readonly string[],
+    fastMode = false,
   ): AgentModel => ({
     provider: id,
     id: modelId,
@@ -440,6 +442,7 @@ export async function probeModels(
     providerName: name,
     reasoningLevels: [],
     nativeReasoningLevels: [...new Set(levels)],
+    ...(fastMode ? { fastMode } : {}),
   });
   if (definition.acp) {
     const listed = await probeAcpModels(
@@ -464,6 +467,7 @@ export async function probeModels(
           entry.value,
           entry.displayName,
           entry.supportsEffort ? (entry.supportedEffortLevels ?? []) : [],
+          entry.supportsFastMode === true,
         ),
       ),
     };
@@ -504,6 +508,11 @@ export async function probeModels(
                   ),
                 )
               : [],
+            // Codex offers fast mode as the "priority" service tier.
+            Array.isArray(entry.serviceTiers) &&
+              entry.serviceTiers.some(
+                (tier) => (tier as { id?: unknown } | null)?.id === CODEX_FAST_TIER,
+              ),
           ),
         );
       return {
@@ -568,6 +577,7 @@ interface ClaudeModel {
   displayName: string;
   supportsEffort?: boolean;
   supportedEffortLevels?: string[];
+  supportsFastMode?: boolean;
 }
 
 /** Claude Code lists its models over its control protocol, without a model request. */

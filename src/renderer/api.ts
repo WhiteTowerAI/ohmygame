@@ -65,6 +65,7 @@ import {
   type ConversationDetail,
   type ConversationSummary,
   type ProjectRunSettings,
+  type ProjectFileEditor,
   type ProjectFileOpenMode,
   type ProjectActivitySnapshot,
   type ProjectAppearance,
@@ -187,6 +188,8 @@ declare global {
         onState: (listener: (state: { maximized: boolean }) => void) => () => void;
       };
       openProjectFile: (projectId: string, filePath: string, mode?: ProjectFileOpenMode) => Promise<void>;
+      /** The code editors installed here, of those `openProjectFile` can open. */
+      installedEditors?: () => Promise<ProjectFileEditor[]>;
       browsePluginDirectory: (pluginId: string) => Promise<void>;
       browseAccountDirectory?: (runtime: AccountRuntimeId, profileId: string) => Promise<void>;
       revealPluginSkill: (pluginId: string, skillId: string) => Promise<void>;
@@ -453,7 +456,7 @@ export function deleteAccountProfile(runtime: AccountRuntimeId, profileId: strin
 }
 
 /** A model comes back when the chosen account does not offer the chat's model and the chat moved to one it does. */
-export function setConversationAccountProfile(projectId: string, conversationId: string, runtime: AccountRuntimeId, profileId: string): Promise<{ profileId: string; model?: AgentModelRef; nativeReasoningLevel?: string }> {
+export function setConversationAccountProfile(projectId: string, conversationId: string, runtime: AccountRuntimeId, profileId: string): Promise<{ profileId: string; model?: AgentModelRef; nativeReasoningLevel?: string; fastMode?: boolean }> {
   return request(`/projects/${projectId}/conversations/${conversationId}/account-profile`, { method: "PUT", body: JSON.stringify({ runtime, profileId }) });
 }
 
@@ -1462,6 +1465,10 @@ export async function setConversationModel(
   });
 }
 
+export function setConversationFastMode(projectId: string, conversationId: string, enabled: boolean): Promise<ConversationAgentSettings> {
+  return request(`/projects/${projectId}/conversations/${conversationId}/fast-mode`, { method: "PUT", body: JSON.stringify({ enabled }) });
+}
+
 export function setConversationReasoning(projectId: string, conversationId: string, level: AgentReasoningLevel): Promise<AgentReasoningLevel>;
 export function setConversationReasoning(projectId: string, conversationId: string, level: string): Promise<string>;
 export async function setConversationReasoning(projectId: string, conversationId: string, level: string): Promise<string> {
@@ -1543,10 +1550,11 @@ export async function reviseLastPrompt(
   projectId: string,
   conversationId: string,
   prompt: string,
+  mode: PromptMode = "normal",
 ): Promise<PromptResponse> {
   return request(`/projects/${projectId}/conversations/${conversationId}/revise-last`, {
     method: "POST",
-    body: JSON.stringify({ prompt }),
+    body: JSON.stringify({ prompt, ...(mode === "planning" ? { mode } : {}) }),
   });
 }
 

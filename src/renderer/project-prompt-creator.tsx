@@ -2,7 +2,7 @@ import { Lightbulb, Spinner, ArrowUp } from "./icons.js";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isAppProjectType } from "./project-types.js";
 import type { BuiltinProjectType, AgentModel, AgentModelRef, AgentReasoningLevel, ConversationCapabilities, PluginMention } from "../shared/contracts.js";
-import { clampReasoningLevel } from "../shared/reasoning.js";
+import { clampReasoningLevel, parseReasoningLevel } from "../shared/reasoning.js";
 import { appWidePluginSuits } from "../shared/project-runtime.js";
 import { preferredAgentModel } from "../shared/agent-models.js";
 import { isAgentRuntimeId, nativeEffort } from "../shared/agent-runtimes.js";
@@ -16,7 +16,7 @@ import type { FirstMessage } from "./project-create-dialog.js";
 import { newProjectKind } from "./project-type-choices.js";
 import { Button } from "./ui/index.js";
 import { useComposerContextMenu } from "./composer-context-menu.js";
-import { activePluginMentions, insertMention, toPluginMention, type ComposerMention, type ComposerMentionQuery } from "./composer-mentions.js";
+import { activePluginMentions, insertMention, type ComposerMention, type ComposerMentionQuery } from "./composer-mentions.js";
 import { createPromptHistory, loadHomePromptHistory, nextPrompt, previousPrompt } from "./prompt-history.js";
 import { t } from "./i18n.js";
 
@@ -228,8 +228,11 @@ export function ProjectPromptCreator({ draftKey, placeholder, disabled: creating
     }
   }
 
-  function changeModel(nextModel: AgentModel): void {
-    void saveDefaults(nextModel);
+  /** A model comes back at the level the picker last used it at. */
+  function changeModel(nextModel: AgentModel, rememberedLevel?: string): void {
+    void saveDefaults(nextModel, isAgentRuntimeId(nextModel.provider)
+      ? { nativeReasoningLevel: rememberedLevel }
+      : { reasoningLevel: parseReasoningLevel(rememberedLevel) });
   }
 
   function togglePlanning(clearDraft = true): void {
@@ -264,9 +267,9 @@ export function ProjectPromptCreator({ draftKey, placeholder, disabled: creating
   }
 
   function selectMention(mention: ComposerMention, query?: ComposerMentionQuery): void {
-    const inserted = insertMention(prompt, query ?? { start: mentionCursor, end: mentionCursor, trigger: "@", query: "" }, mention);
-    if (mention.type === "plugin") {
-      const selected = toPluginMention(mention.value);
+    const inserted = insertMention(prompt, query ?? { start: mentionCursor, end: mentionCursor, trigger: "@", query: "" }, mention, capabilities.plugins);
+    const selected = inserted.plugin;
+    if (selected) {
       changePrompt(inserted.value, [...pluginMentions.filter((item) => item.name !== selected.name || item.marketplaceId !== selected.marketplaceId), selected]);
     } else {
       changePrompt(inserted.value);
@@ -297,7 +300,7 @@ export function ProjectPromptCreator({ draftKey, placeholder, disabled: creating
               reasoningLevel={reasoningLevel}
               nativeReasoningLevel={nativeReasoningLevel}
               disabled={creating || savingDefaults}
-              onChange={changeModel}
+              onChange={(next, _level, rememberedLevel) => changeModel(next, rememberedLevel)}
               onReasoningChange={(next) => { if (selectedModel) void saveDefaults(selectedModel, { reasoningLevel: next }); }}
               onNativeReasoningChange={(next) => { if (selectedModel) void saveDefaults(selectedModel, { nativeReasoningLevel: next }); }}
             />

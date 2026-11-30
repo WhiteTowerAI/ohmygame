@@ -154,7 +154,9 @@ providers**. In Settings, a plugin's providers stay under **From plugins**,
 connected or not. Unconnected providers follow as **Free cloud**, **Popular
 providers** (OpenAI, Anthropic, OpenRouter, Google, DeepSeek, Meshy, Tripo,
 filtered by capability), **Local providers**, and the collapsed **More
-providers**.
+providers**. Right-clicking a connection offers **Manage**, **Enabled** and,
+except for OhMyGame's free models, Codex and plugins' providers, **Delete**,
+which asks what its page's delete asks and removes it from the list.
 
 Settings → Providers is ordered by what the person already has. Connected
 providers and **From plugins** come first, then **Default models**: the chat
@@ -704,8 +706,10 @@ Inside a project the sidebar becomes a rail: the logo (Home), the person's
 projects as covers, the list's options, **New project** (the new game dialog), Search, the
 desktop update and the account. The open project is marked; hovering a project
 lists its conversations, newest first, and the open project's list ends with
-**New conversation**. The title bar's toggle beside the window controls, or
-⌘B / Ctrl+B outside a text field, hides the rail; the choice is kept. There are
+**New conversation**. Right-clicking another project opens its card's menu;
+right-clicking the open one opens its title bar menu. The title bar's toggle
+beside the window controls, or ⌘B / Ctrl+B outside a text field, hides the
+rail; the choice is kept. There are
 no Back and Forward buttons: ⌘[ and ⌘] (Ctrl+[ and Ctrl+] elsewhere) go back
 and forward outside a text field. On
 Windows the app draws the window's controls itself (`desktop-window-frame.tsx`):
@@ -716,15 +720,17 @@ a game or the application shows its error page.
 The panels' tab strips along the window's top are the title bar
 (`project-frame.tsx`, `panel-layout.tsx`): the leftmost strip starts with the
 rail's toggle and the project's name, the rightmost ends with the project's
-actions, and the panels' tabs sit between them. Beside the project's name a lone
-panel, usually Chat, shows no tab of its own. When the panels stack, or the
-area at the end is narrower than 560px, the title bar is a row of its own above
-the panels.
+actions, and the panels' tabs sit between them. Above the rail the title bar
+holds the macOS window controls; elsewhere the rail's logo sits there. Beside the
+project's name a lone panel, usually Chat, shows no tab of its own. When the
+panels stack, or the area at the end is narrower than 560px, the title bar is
+a row of its own above the panels.
 The title bar holds the project's name as its menu (**Project settings**,
-**Plugins**, **Open in folder** in the desktop app, **Export project** and the
-plugins' own commands), a recording under way, which stops it, **Play** (an
-icon, named in its tooltip, so the row leaves room for the Windows window
-buttons) while the Game panel isn't on screen, which shows it, and the
+**Plugins**, **Open folder** in the desktop app, **Export project**, the
+plugins' own commands, and **Remove from OhMyGame**, which asks first, then
+goes Home once the daemon has removed it), a recording under way, which
+stops it, **Play** (an icon, named in its tooltip, so the row leaves room
+for the Windows window buttons) while the Game panel isn't on screen, which shows it, and the
 **Publish** menu, which an asset
 canvas does not have and Godot and plugin projects show disabled. Publish sends the game to the
 OhMyGame community or exports the web build: the publish artifact as a ZIP
@@ -738,9 +744,12 @@ Game panel's toolbar keeps the viewport, element picking and reload in view;
 tuning, recording, opening in the browser, restarting the preview service and
 the logs wait in its more menu.
 
-A panel's toolbar keeps to one row (`panel-tools.tsx`). When its area is too
-narrow, the other tabs drop to icons first, then the toolbar's tools fold into
-its more menu one at a time, lowest priority first: Design's reference to chat
+An area's tabs keep their labels and stay as wide whether open or not, so
+opening one moves none; a tab's close button shows over its end on hover. They
+take up to 60% of the strip and scroll past it, fading at the edges they scroll
+past, with ▾ listing them all; a tab dragged near an edge scrolls them. A
+panel's toolbar takes the rest and keeps to one row (`panel-tools.tsx`): its
+tools fold into its more menu one at a time, lowest priority first: Design's reference to chat
 and then its read, edit and split choices; Game's element picking, then the
 viewport, then reload; a plugin panel's buttons from the last. A segmented
 control folds as choices to pick from, and a panel without a more menu of its
@@ -840,7 +849,9 @@ move it, a new project starts at the top, and dragging a project, or Alt with
 the up and down arrows, reorders it. The list's options set how many show (5,
 8, 12 or all; 8 by default), and the list scrolls when it outgrows the column.
 A project opened from past that count shows after the others until it is
-closed, or dragged into place. Home's **Recent projects** stays sorted by last
+closed, or dragged into place. Right-clicking a project there opens its card's
+menu; Home and Projects read the list again after a change made from it
+(`PROJECTS_CHANGED_EVENT`). Home's **Recent projects** stays sorted by last
 edit.
 
 The account's menu opens Settings (also **⌘,** or **Ctrl+,**), Account and About;
@@ -881,11 +892,10 @@ font; both are stored in the renderer and applied as `data-palette` and
 screen: the older colour variables at the top of `styles.css` point at the
 design tokens in `ui/tokens.css`.
 
-Home leads with **Recent projects** for people with projects: one row of project
-cards, latest first, on the same grid as Explore below, so a single project
-sits at the row's start; with two or more, **All projects** sits beside the
-heading. Its chevron folds it to one line that still opens the
-latest project; the choice stays in that browser. **New project** shows a card per
+Home leads with **New project**; **Recent projects** follows for people with
+projects: one row of project cards, latest first, on the same grid as Explore
+below, so a single project sits at the row's start; with two or more, **All
+projects** sits beside the heading. **New project** shows a card per
 project type, plugin types included: the type's icon, name and line on the
 left, and its picture filling the right, cut off by the card's edges and
 dissolving in from its left edge in fine grain, so the words stay on the
@@ -949,7 +959,7 @@ project** (the same dialog as the new game dialog's **Blank project**), **Import
 right-click: open, rename, duplicate, open in folder (desktop app), export and
 delete, which asks first in a dialog.
 
-In the desktop app, the project card menu's **Open in folder** action opens the
+In the desktop app, the project card menu's **Open folder** action opens the
 project's workspace in the system file manager, including projects using an
 existing folder. It is available in recent projects and the Projects list.
 See the [project menu example](assets/project-card-menu.png).
@@ -1038,8 +1048,8 @@ A project is a set of panels in four areas: left, middle, right and bottom,
 divided by hairlines. Each panel is a tab; its controls sit beside the tabs. A tab
 drags to another area or to an empty edge, and its right-click menu moves it,
 maximizes its area, restores the default layout, or closes it or the area's
-other tabs. As in a browser, the selected tab has a close button, a middle click
-closes any tab, the arrow keys, Home and End move between an area's tabs, and a
+other tabs. A tab shows its close button on hover, a middle click closes any
+tab, the arrow keys, Home and End move between an area's tabs, and a
 crowded strip scrolls sideways with the wheel and keeps the selected tab in
 view. An area's **+** reopens a closed panel there; it shows only while a panel
 is closed. An area's **Maximize**, or a double click on one of its tabs, lets it
@@ -1183,7 +1193,8 @@ has finished, in any project, including while the main window is closed.
 
 Recent Projects, the Projects grid and list, and the sidebar show when a
 project has a new result or needs input. The editor's project rail shows which
-conversation needs attention. Opening the corresponding conversation at the
+conversation needs attention and, when none does, a spinner on each project
+with a running agent. Opening the corresponding conversation at the
 end of its timeline in a focused window clears a new result. An approval or
 question stays marked until it is resolved. These indicators work
 independently of desktop notification preferences. Unread results are kept

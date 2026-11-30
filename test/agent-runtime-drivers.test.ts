@@ -894,7 +894,7 @@ describe("Claude Code adapter", () => {
         cli.send({ type: "result", subtype: "success" });
     });
     const driver = new ClaudeCodeDriver(
-      await context({ reasoningLevel: "custom-effort" }),
+      await context({ reasoningLevel: "custom-effort", fastMode: true }),
     );
     cleanup.push(() => driver.dispose());
     await driver.runTurn(
@@ -903,7 +903,7 @@ describe("Claude Code adapter", () => {
       new AbortController().signal,
     );
     expect(clis[0]!.args).toEqual(
-      expect.arrayContaining(["--effort", "custom-effort"]),
+      expect.arrayContaining(["--effort", "custom-effort", "--settings", '{"fastMode":true}']),
     );
   });
 
@@ -2535,7 +2535,8 @@ describe("Codex adapter", () => {
         turn: { id: "turn-1", status: "completed" },
       });
     });
-    const driverContext = await context({ model: "gpt-5.6-sol" }, toolName);
+    // Fast mode rides along with one of the two runs.
+    const driverContext = await context({ model: "gpt-5.6-sol", ...(enabled ? { fastMode: true } : {}) }, toolName);
     driverContext.bridge.setActive(enabled ? [toolName] : []);
     const driver = new CodexDriver(driverContext);
     cleanup.push(() => driver.dispose());
@@ -2568,6 +2569,8 @@ describe("Codex adapter", () => {
     const turn = requests.find(
       (request) => request.method === "turn/start",
     )!.params;
+    // Fast mode sets the tier for the turn only; off leaves Codex's own setting.
+    expect(turn.serviceTierForTurn).toBe(enabled ? "priority" : undefined);
     expect(turn).toMatchObject({
       threadId: "thread-1",
       effort: "high",

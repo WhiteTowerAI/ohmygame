@@ -69,7 +69,22 @@ conversation test on the target installation, including on Windows.
 
 ![Codex settings showing the desktop-bundled executable and automatic detection](assets/codex-cli-discovery.png)
 
-The model picker lists each agent's models in a group named after the agent.
+The model picker opens as a small card: the current model's **Thinking**
+levels (one click sets a level and closes it), up to three recent models, each
+at the level it was last used at, and **All models**. Typing in its search box,
+or choosing **All models**, shows every model grouped by provider, with a tab
+for each provider. A model chosen anywhere in the picker comes back at its last
+level when it still offers that level. The recent models live in the
+renderer's local storage (`ohmygame:recent-models`), shared by every picker.
+
+Codex and Claude Code models that offer fast mode show a lightning button at
+the end of the **Thinking** row. Fast mode gives quicker replies and uses more
+of your plan's usage; Claude Code needs usage credits for it. A filled bolt on
+the model button and in **Recent** means it is on. It stays with the model it
+was turned on for. Choosing a model again from **Recent** brings fast mode back
+as it was, on or off.
+
+The full list shows each agent's models in a group named after the agent.
 Each CLI group shows its brand icon; the conversation's model button keeps the
 same icon beside the selected model name.
 OpenCode's model rows also show the upstream provider beside the model name.
@@ -484,6 +499,7 @@ approval step: the plan stays in the conversation, and the person carries it
 out, or asks for changes, with an ordinary message. Plan is a switch on the
 message, kept with the draft until the person turns it off. A new project's
 first message sent in plan mode from Home leaves it on in that conversation.
+Editing or retrying the latest message runs it in the mode the switch shows.
 
 Each agent plans in its own plan mode: Claude Code in its `plan` permission
 mode, Codex in its native Plan mode and `:read-only` profile, OpenCode with its
