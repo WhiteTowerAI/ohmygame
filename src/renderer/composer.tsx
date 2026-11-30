@@ -1,5 +1,5 @@
 import { DangerCircle, FileText, InfoCircle, X } from "./icons.js";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { AgentModel, AgentModelRef, AgentReasoningLevel, ConversationCapabilities, PendingPrompt, PlanState, PluginMention, PromptAttachment, PromptContext, PromptImage, PromptMode, PromptReference, ScheduledMessage } from "../shared/contracts.js";
 import { AttachmentStrip, appendAttachments, attachmentFiles, uploadAttachments, type ComposerAttachment } from "./composer-attachments.js";
 import type { AgentModelCatalogStatus } from "./model-selector.js";
@@ -80,6 +80,8 @@ interface ComposerProps {
   onTurnOnPlugin?: (plugin: ConversationCapabilities["plugins"][number]) => Promise<boolean>;
   /** What the empty box asks for, in place of a change to the game. */
   placeholder?: string;
+  /** Floats just above the box, such as the way back to the latest message. */
+  above?: ReactNode;
 }
 
 export function Composer({
@@ -87,6 +89,7 @@ export function Composer({
   conversationId,
   supportsDesign = false,
   placeholder: idlePlaceholder,
+  above,
   conversationReady,
   running,
   stopping,
@@ -463,6 +466,7 @@ export function Composer({
 
   return (
     <div className="composer">
+      {above}
       <PlanStatus
         plan={plan}
       />

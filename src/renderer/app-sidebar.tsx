@@ -1,4 +1,5 @@
 import { cloneElement, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import { useHeldOrder } from "./held-order.js";
 import {
   ArrowDownToLine,
   ChevronDown,
@@ -510,6 +511,8 @@ export function RailConversationsItem({ projectId, name, updatedAt, cover, hash,
   const [loaded, setLoaded] = useState<readonly ConversationSummary[]>();
   const active = !!conversations;
   const items = conversations?.items ?? loaded ?? [];
+  // Newest first, held still while the list is open.
+  const listed = useHeldOrder([...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), open);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   // The list may be longer than the rail.
   useEffect(() => {
@@ -612,7 +615,7 @@ export function RailConversationsItem({ projectId, name, updatedAt, cover, hash,
             <strong>{name}</strong>
             <small>{t("sidebar.editedAgo", { time: editedAgo(updatedAt) })}</small>
           </div>
-          {[...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((item) => (
+          {listed.map((item) => (
             <RailConversationButton key={item.id} projectId={projectId} item={item} current={item.id === conversations?.current}
               onClick={() => pick(item.id)} />
           ))}

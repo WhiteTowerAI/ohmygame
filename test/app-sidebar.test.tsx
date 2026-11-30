@@ -522,7 +522,7 @@ describe("in a project", () => {
     expect(sidebar().querySelector('[aria-current="page"]')?.getAttribute("aria-label")).toBe("Older Cave");
   });
 
-  it("puts the project's name and actions in the panels' top strips, beside the tabs", async () => {
+  it("puts the project's name and actions in a title bar above the panels' cards", async () => {
     vi.stubGlobal("ohMyGameDesktop", { platform: "darwin" });
     const panel = (id: string, title: string, home: "left" | "center") => ({ id, title, icon: <span />, home, content: <p>{title}</p> });
     const layout = {
@@ -535,30 +535,27 @@ describe("in a project", () => {
       <ProjectFrame rail={<ProjectRail projectId="p" onNavigate={onNavigate} onLeave={onLeave} conversations={{ items: [], onOpen, onNew }} />}
         top={<ProjectTop name="Storm Ruins" menu={[]}><button type="button">Publish</button></ProjectTop>}>
         {withLayout ? <PanelLayout layout={layout} onChange={vi.fn()} empty={null}
-          panels={[panel("chat", "Chat", "left"), panel("game", "Game", "center"), panel("canvas", "Canvas", "center")]} /> : null}
+          panels={[{ ...panel("chat", "Chat", "left"), heading: "Add a harbour" }, panel("game", "Game", "center"), panel("canvas", "Canvas", "center")]} /> : null}
       </ProjectFrame>);
     await act(async () => frame(true));
     // No back or forward: the rail's corner only holds the window's controls.
     expect(sidebar().querySelector(".sidebar-titlebar")?.childElementCount).toBe(0);
     expect(button("Back")).toBeUndefined();
-    // The left strip starts the title bar with the name; the chat there needs no tab of its own.
-    const left = container.querySelector(".dock-area-left .dock-tabs.is-titlebar")!;
-    expect(left.querySelector(".project-name")?.textContent).toBe("Storm Ruins");
-    expect(left.querySelector<HTMLElement>(".dock-tab-list")!.hidden).toBe(true);
-    // The middle strip keeps its tabs and ends the title bar with the actions.
-    const center = container.querySelector(".dock-area-center .dock-tabs.is-titlebar")!;
+    // The title bar holds the name and the actions; each card keeps its tabs,
+    // the chat's headed by its conversation.
+    expect(container.querySelector(".project-top .project-name")?.textContent).toBe("Storm Ruins");
+    expect(container.querySelector(".project-top .project-title-end")?.textContent).toBe("Publish");
+    expect(container.querySelector(".dock-area-left [role='tab']")?.textContent).toBe("Add a harbour");
+    expect(container.querySelector(".dock-area-left [role='tab']")?.getAttribute("aria-label")).toBe("Chat");
+    const center = container.querySelector(".dock-area-center .dock-tabs")!;
     expect([...center.querySelectorAll("[role='tab']")].map((tab) => tab.textContent)).toEqual(["Game", "Canvas"]);
-    expect(center.querySelector(".project-title-end")?.textContent).toBe("Publish");
-    expect(container.querySelector(".project-top")?.textContent).toBe("");
 
-    // Maximized, the middle fills the layout and holds the whole title bar; Restore brings the chat back.
+    // Maximized, the middle fills the layout under the same title bar; Restore brings the chat back.
     await act(async () => center.querySelector<HTMLButtonElement>("[aria-label='Maximize']")!.click());
     expect(container.querySelector(".dock-area-left")!.classList.contains("is-hidden")).toBe(true);
-    expect(center.querySelector(".project-name")?.textContent).toBe("Storm Ruins");
-    expect(center.querySelector(".project-title-end")?.textContent).toBe("Publish");
+    expect(container.querySelector(".project-top .project-name")?.textContent).toBe("Storm Ruins");
     await act(async () => center.querySelector<HTMLButtonElement>("[aria-label='Restore']")!.click());
     expect(container.querySelector(".dock-area-left")!.classList.contains("is-hidden")).toBe(false);
-    expect(left.querySelector(".project-name")?.textContent).toBe("Storm Ruins");
 
     // The toggle hides the rail, and the choice is kept.
     await act(async () => button("Hide projects")!.click());
@@ -567,7 +564,7 @@ describe("in a project", () => {
     await act(async () => button("Show projects")!.click());
     expect(container.querySelector(".project-frame")!.classList.contains("is-rail-hidden")).toBe(false);
 
-    // Without a layout the frame's own row holds them.
+    // Without a layout the title bar holds them all the same.
     await act(async () => frame(false));
     expect(container.querySelector(".project-top .project-name")?.textContent).toBe("Storm Ruins");
     expect(container.querySelector(".project-top .project-title-end")?.textContent).toBe("Publish");

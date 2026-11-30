@@ -994,6 +994,7 @@ const zhCN: typeof en = {
   },
   navigation: {
     backTo: "返回{{page}}",
+    backToApp: "返回应用",
   },
   conversationInstructions: {
     title: "本对话的指令",
@@ -2011,6 +2012,7 @@ const zhCN: typeof en = {
     },
     promptPaused: "服务重启期间第一条消息没有发出，已放回输入框。",
     reconnecting: "连接已断开，正在重新连接…",
+    jumpToLatest: "回到最新",
     loading: "正在加载项目",
     unavailable: "工作区不可用",
   },

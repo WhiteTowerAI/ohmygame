@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import type { ProjectState } from "../shared/contracts.js";
 import { editableTarget, isMac } from "./command-menu.js";
 import { ChevronDown, PanelToggle } from "./icons.js";
-import { place, Titlebar, type TitlebarNodes } from "./panel-layout.js";
+import { place } from "./panel-layout.js";
 import { DropdownMenu, IconButton, type MenuEntry } from "./ui/index.js";
 import { t } from "./i18n.js";
 import "./project-frame.css";
@@ -20,12 +20,10 @@ function titleNode(className: string): HTMLDivElement {
 }
 
 /**
- * The project workspace: the project rail and the body. The project's name
- * and actions make the title bar; a panel layout that reaches the window's
- * top carries them in its top strips, beside the panels' tabs, and the frame
- * shows its own title bar row otherwise. The rail is the collapsed sidebar,
- * so it takes the sidebar's collapsed styles; the title bar's toggle, or
- * ⌘B / Ctrl+B, hides it.
+ * The project workspace: the project rail, the title bar with the project's
+ * name and actions, and the body under it, where the panels sit as cards.
+ * The rail is the collapsed sidebar, so it takes the sidebar's collapsed
+ * styles; the title bar's toggle, or ⌘B / Ctrl+B, hides it.
  */
 export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: ReactNode; children: ReactNode }) {
   const [railHidden, setRailHidden] = useState(() => localStorage.getItem(RAIL_HIDDEN_KEY) === "true");
@@ -38,21 +36,11 @@ export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: Re
     start.append(toggle, name);
     return { start, toggle, name, end: titleNode("project-title-end") };
   });
-  const titlebar = useMemo<TitlebarNodes>(() => ({
-    start: nodes.start,
-    end: nodes.end,
-    release: () => {
-      if (startHolder.current) place(startHolder.current, nodes.start);
-      if (endHolder.current) place(endHolder.current, nodes.end);
-    },
-  }), [nodes]);
   const slots = useMemo(() => ({ name: nodes.name, actions: nodes.end }), [nodes]);
-
-  // The frame's own row holds them until a layout takes them; a layout's
-  // effects run first, so whatever it has taken stays where it is.
   useLayoutEffect(() => {
-    if (!nodes.start.parentNode) titlebar.release();
-  }, [nodes, titlebar]);
+    if (startHolder.current) place(startHolder.current, nodes.start);
+    if (endHolder.current) place(endHolder.current, nodes.end);
+  }, [nodes]);
 
   const toggleRail = () => setRailHidden((hidden) => {
     localStorage.setItem(RAIL_HIDDEN_KEY, String(!hidden));
@@ -79,12 +67,10 @@ export function ProjectFrame({ rail, top, children }: { rail: ReactNode; top: Re
         <div ref={endHolder} className="project-top-end" />
       </header>
       <div className="project-body">
-        <Titlebar.Provider value={titlebar}>
-          <TopSlots.Provider value={slots}>
-            {top}
-            {children}
-          </TopSlots.Provider>
-        </Titlebar.Provider>
+        <TopSlots.Provider value={slots}>
+          {top}
+          {children}
+        </TopSlots.Provider>
       </div>
       {createPortal(<IconButton size="sm" label={toggleLabel} aria-expanded={!railHidden} onClick={toggleRail}>
         <PanelToggle size="md" />

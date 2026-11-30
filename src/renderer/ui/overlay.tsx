@@ -71,7 +71,10 @@ export function useAnchoredPosition(
     if (placement.startsWith("top") && top < 8) top = a.bottom + offset;
     left = Math.min(Math.max(8, left), innerWidth - width - 8);
     top = Math.min(Math.max(8, top), innerHeight - height - 8);
-    setStyle({ top, left });
+    // It grows out of its trigger: from the trigger's middle, as near as the panel reaches.
+    const originX = Math.min(Math.max(0, a.left + a.width / 2 - left), width);
+    const originY = Math.min(Math.max(0, a.top + a.height / 2 - top), height);
+    setStyle({ top, left, transformOrigin: `${Math.round(originX)}px ${Math.round(originY)}px` });
   }, [anchor, floating, placement, offset]);
   useLayoutEffect(() => {
     if (!open) {

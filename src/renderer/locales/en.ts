@@ -1009,6 +1009,7 @@ const en = {
   },
   navigation: {
     backTo: "Back to {{page}}",
+    backToApp: "Back to app",
   },
   conversationInstructions: {
     title: "This conversation's instructions",
@@ -2033,6 +2034,7 @@ const en = {
     promptPaused:
       "Your first message wasn't sent while the service restarted, so it's back in the message box.",
     reconnecting: "Connection lost. Reconnecting...",
+    jumpToLatest: "Jump to latest",
     loading: "Loading project",
     unavailable: "Workspace unavailable",
   },

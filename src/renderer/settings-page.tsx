@@ -1,11 +1,11 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { Cloud, ExternalLink, Globe2, MessageCircle } from "./icons.js";
+import { ArrowLeft, Cloud, ExternalLink, Globe2, MessageCircle } from "./icons.js";
 import githubMark from "@lobehub/icons-static-svg/icons/github.svg";
 import { useAuth } from "./auth.js";
 import { ModelsSettings, type ModelsView } from "./models-settings.js";
 import { AgentsSettings } from "./agents-settings.js";
 import { PageFrame } from "./page-frame.js";
-import type { AppNavigationTarget, SettingsSection } from "./routes.js";
+import type { SettingsSection } from "./routes.js";
 import { UserAvatar } from "./user-avatar.js";
 import { BrandLogo } from "./brand-logo.js";
 import { WindowDragRegion } from "./window-drag-region.js";
@@ -41,12 +41,13 @@ const LANGUAGE_OPTIONS: readonly { value: LanguagePreference; label: string }[] 
   { value: "zh-CN", label: "简体中文" },
 ];
 
-export function SettingsPage({ section, agent, onSectionChange, onNavigate, onOpenOnboarding }: {
+export function SettingsPage({ section, agent, onSectionChange, onLeave, onOpenOnboarding }: {
   section: SettingsSection;
   /** An agent's own page under Agents (`#/settings/agents/<id>`). */
   agent?: string;
   onSectionChange: (section: SettingsSection, agent?: string) => void;
-  onNavigate: (page: AppNavigationTarget) => void;
+  /** Back to the page Settings was opened from. */
+  onLeave: () => void;
   onOpenOnboarding?: () => void;
 }) {
   const [modelsView, setModelsView] = useState<ModelsView>({ page: "providers" });
@@ -62,9 +63,14 @@ export function SettingsPage({ section, agent, onSectionChange, onNavigate, onOp
   // An agent's own page draws its own head.
   const inDetail = section === "agents" && Boolean(agent);
   return (
-    <PageFrame active="settings" onNavigate={onNavigate} aside={
+    // Settings takes the window, as a place of its own: its sections where the
+    // sidebar was, and the way back above them.
+    <PageFrame aside={
       <nav className="settings-nav" aria-label={t("settings.nav.label")}>
-        <div className="settings-nav-title">{t("common.settings")}</div>
+        <button type="button" className="settings-nav-back" onClick={onLeave}>
+          <ArrowLeft size="sm" />
+          <span>{t("navigation.backToApp")}</span>
+        </button>
         {NAV.map((group, index) => (
           <div className="settings-nav-group" key={index}>
             {group.heading ? <div className="settings-nav-heading">{group.heading}</div> : null}
