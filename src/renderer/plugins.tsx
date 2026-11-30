@@ -254,7 +254,10 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
   const page = pluginId;
 
   // A draft that isn't installed has its own page in Installed, under the plugin id it runs as.
-  const draftId = pluginId && !detail ? draftSetupId(pluginId) : undefined;
+  // Back on Installed with nothing picked, the draft open there last comes back while it's still listed.
+  const rememberedDraft = !pluginId && lastInstalledId ? draftSetupId(lastInstalledId) : undefined;
+  const draftId = pluginId && !detail ? draftSetupId(pluginId)
+    : rememberedDraft && workspaces.sessions?.some((session) => session.id === rememberedDraft) ? rememberedDraft : undefined;
   const inInstalled = tab === "installed" && (!pluginId || Boolean(detail) || Boolean(draftId));
   // Opened from Discover, a plugin's page sits beside the list.
   // A narrow window hides the list rather than leaving it, so the page keeps what's typed in it across a resize.
@@ -343,7 +346,8 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
       <section className="installed-plugin-editor discover-open" aria-label={t("plugins.detailPane")}>
         {/* Esc closes it too: back to the cards, where they were. */}
         <IconButton className="discover-close" size="sm" label={t("common.close")} onClick={showCatalog}><X size="sm" /></IconButton>
-        <div className="installed-plugin-document">{pluginPage()}</div>
+        {/* Keyed by plugin, so each opens at its top. */}
+        <div className="installed-plugin-document" key={pluginId}>{pluginPage()}</div>
       </section>
     </div>
     : marketPlugins.length ? <DiscoverView plugins={marketPlugins} installed={installedIds} query={normalizedQuery}

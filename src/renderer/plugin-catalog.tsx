@@ -20,17 +20,9 @@ import { Button, Chip, Dialog } from "./ui/index.js";
 
 /** A plugin's categories that this app knows, and `other` for one that names none of them. */
 export type CatalogCategory = PluginCategory | "other";
-export const CATALOG_CATEGORIES: readonly CatalogCategory[] = [...PLUGIN_CATEGORIES, "other"];
-export type CatalogFilter = CatalogCategory | "all";
 
 const known = (categories: readonly string[] | undefined) =>
   (categories ?? []).filter((category): category is PluginCategory => (PLUGIN_CATEGORIES as readonly string[]).includes(category));
-
-export function inCatalogCategory(categories: readonly string[] | undefined, filter: CatalogFilter): boolean {
-  if (filter === "all") return true;
-  const named = known(categories);
-  return filter === "other" ? !named.length : named.includes(filter);
-}
 
 export const categoryLabel = (category: CatalogCategory) => t(`pluginCatalog.categories.${category}`);
 

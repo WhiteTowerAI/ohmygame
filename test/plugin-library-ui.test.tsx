@@ -158,6 +158,10 @@ describe("Plugin library", () => {
     expect(row("Tile painter").querySelector("[aria-current]")).not.toBeNull();
     // Pages opened before stay mounted but hidden; the draft's comes last.
     expect([...container.querySelectorAll(".installed-plugin-editor h1")].at(-1)?.textContent).toBe("Tile painter");
+    // Away and back to Installed with nothing picked, the draft is still the open one.
+    await act(async () => root.render(<PluginsSettings tab="discover" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
+    await act(async () => root.render(<PluginsSettings tab="installed" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
+    expect(row("Tile painter").querySelector("[aria-current]")).not.toBeNull();
     // Its next step is back into the Builder.
     await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".installed-plugin-editor button")].find(button => button.textContent === "Keep making")!.click());
     expect(window.location.hash).toBe(`#/plugins/builder/${DRAFT}`);
