@@ -1,0 +1,331 @@
+import { existsSync, mkdirSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
+import type { ObjectType } from "./checkpoint-objects.js";
+
+/** The index of a checkpoint store, beside its files. */
+export const INDEX_FILE = "index.sqlite";
+
+// The layout of the index this version writes; a newer one is not touched.
+const SCHEMA_VERSION = 1;
+
+/** Where an object's content is. */
+export const Place = {
+  /** In the index, whole. */
+  Inline: 0,
+  /** In a file of its own, under `files/`. */
+  File: 1,
+  /** In the index, as a delta from its base. */
+  Delta: 2,
+} as const;
+export type Place = (typeof Place)[keyof typeof Place];
+
+export interface ObjectRow {
+  oid: string;
+  type: ObjectType;
+  /** The bytes of its content. */
+  size: number;
+  place: Place;
+  /** Whether what is kept, in the index or the file, is compressed with zstd. */
+  packed: boolean;
+  /** For a delta, the object it is a delta from. */
+  base: string | null;
+  /** How many deltas lead from it to an object kept whole: 0 for one kept whole. */
+  depth: number;
+  /**
+   * Whether its file is a clone of a workspace file that still holds it,
+   * which takes no room of its own until one of them changes.
+   */
+  shared: boolean;
+  /** The bytes it takes in the store. */
+  stored: number;
+  /** When it was written, in milliseconds since the epoch. */
+  written: number;
+}
+
+export class IndexVersionError extends Error {}
+
+const TYPES: Record<ObjectType, number> = { blob: 1, tree: 2, commit: 3 };
+const TYPE_NAMES: Record<number, ObjectType> = { 1: "blob", 2: "tree", 3: "commit" };
+
+// Open indexes are few, so that tests and many projects do not run out of file handles.
+const MAX_OPEN = 8;
+const open = new Map<string, DatabaseSync>();
+const statements = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
+
+/** The index's file was removed, as with the store's folder: it is not made again behind the back of what removed it. */
+export class IndexMissingError extends Error {}
+
+function connect(file: string, create: boolean): DatabaseSync {
+  let database = open.get(file);
+  // A connection to a file that was removed would write to a file that is gone.
+  if (!existsSync(file)) {
+    if (database) close(file);
+    database = undefined;
+    if (!create) throw new IndexMissingError(`The checkpoint index ${file} is gone`);
+  }
+  if (database) {
+    // The most recently used goes last.
+    open.delete(file);
+    open.set(file, database);
+    return database;
+  }
+  mkdirSync(path.dirname(file), { recursive: true });
+  database = new DatabaseSync(file);
+  try {
+    prepare(database);
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+  open.set(file, database);
+  while (open.size > MAX_OPEN) close(open.keys().next().value!);
+  return database;
+}
+
+function close(file: string): void {
+  const database = open.get(file);
+  open.delete(file);
+  try {
+    database?.close();
+  } catch {
+    // Closed already.
+  }
+}
+
+function prepare(database: DatabaseSync): void {
+  database.exec("PRAGMA busy_timeout = 10000");
+  const version = Number(
+    (database.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+  );
+  if (version > SCHEMA_VERSION)
+    throw new IndexVersionError(
+      `The checkpoint index was written by a newer version of OhMyGame (layout ${version})`,
+    );
+  if (version === 0) {
+    // Set before any table exists, so that removing objects gives their room back to the disk.
+    database.exec("PRAGMA auto_vacuum = INCREMENTAL");
+    database.exec("PRAGMA journal_mode = WAL");
+    database.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE IF NOT EXISTS objects (
+        oid TEXT NOT NULL PRIMARY KEY,
+        type INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        place INTEGER NOT NULL,
+        packed INTEGER NOT NULL,
+        base TEXT,
+        depth INTEGER NOT NULL,
+        shared INTEGER NOT NULL,
+        stored INTEGER NOT NULL,
+        written INTEGER NOT NULL,
+        data BLOB
+      );
+      CREATE INDEX IF NOT EXISTS objects_by_base ON objects(base) WHERE base IS NOT NULL;
+      PRAGMA user_version = ${SCHEMA_VERSION};
+      COMMIT;
+    `);
+  } else database.exec("PRAGMA journal_mode = WAL");
+  // A committed change survives a crash of the app or of the computer.
+  database.exec("PRAGMA synchronous = FULL");
+  // The log of changes not yet in the file stays small: it is room the store takes too.
+  database.exec("PRAGMA wal_autocheckpoint = 256");
+  database.exec("PRAGMA journal_size_limit = 1048576");
+}
+
+function statement(database: DatabaseSync, sql: string): StatementSync {
+  let cache = statements.get(database);
+  if (!cache) statements.set(database, (cache = new Map()));
+  let prepared = cache.get(sql);
+  if (!prepared) cache.set(sql, (prepared = database.prepare(sql)));
+  return prepared;
+}
+
+const COLUMNS = "oid, type, size, place, packed, base, depth, shared, stored, written";
+
+function toRow(record: Record<string, unknown>): ObjectRow {
+  return {
+    oid: record.oid as string,
+    type: TYPE_NAMES[Number(record.type)]!,
+    size: Number(record.size),
+    place: Number(record.place) as Place,
+    packed: Number(record.packed) === 1,
+    base: (record.base as string | null) ?? null,
+    depth: Number(record.depth),
+    shared: Number(record.shared) === 1,
+    stored: Number(record.stored),
+    written: Number(record.written),
+  };
+}
+
+/**
+ * The index of one checkpoint store: what each object is, where its content
+ * is, and the content itself when it is small or a delta. Every change is
+ * one transaction, made durable before it returns.
+ */
+export class StoreIndex {
+  readonly file: string;
+
+  constructor(root: string) {
+    this.file = path.join(root, INDEX_FILE);
+  }
+
+  /**
+   * Opens the index now, to find out whether it can be used. With `create`,
+   * one is made when there is none. Without it, as for every other use, an
+   * index that is gone is `IndexMissingError`.
+   */
+  check(create = false): void {
+    connect(this.file, create);
+  }
+
+  row(oid: string): ObjectRow | undefined {
+    const record = statement(this.#db(), `SELECT ${COLUMNS} FROM objects WHERE oid = ?`).get(oid);
+    return record ? toRow(record) : undefined;
+  }
+
+  /** The row and what the index keeps of the content, for an object kept there. */
+  data(oid: string): { row: ObjectRow; data: Buffer | null } | undefined {
+    const record = statement(this.#db(), `SELECT ${COLUMNS}, data FROM objects WHERE oid = ?`).get(oid);
+    if (!record) return undefined;
+    const data = record.data as Uint8Array | null;
+    return { row: toRow(record), data: data ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : null };
+  }
+
+  /** Adds an object, or replaces one with the same id, which holds the same content. */
+  put(row: ObjectRow, data: Buffer | null): void {
+    statement(
+      this.#db(),
+      `INSERT INTO objects (${COLUMNS}, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(oid) DO UPDATE SET type = excluded.type, size = excluded.size, place = excluded.place,
+         packed = excluded.packed, base = excluded.base, depth = excluded.depth, shared = excluded.shared,
+         stored = excluded.stored, data = excluded.data`,
+    ).run(
+      row.oid,
+      TYPES[row.type],
+      row.size,
+      row.place,
+      row.packed ? 1 : 0,
+      row.base,
+      row.depth,
+      row.shared ? 1 : 0,
+      row.stored,
+      row.written,
+      data,
+    );
+  }
+
+  /**
+   * Makes an object a delta from `base`. Every object that leads to it now
+   * leads through `base` as well, so their depths grow by its new depth.
+   */
+  makeDelta(oid: string, base: string, depth: number, packed: boolean, data: Buffer): void {
+    this.transaction((database) => {
+      statement(
+        database,
+        `UPDATE objects SET place = ${Place.Delta}, packed = ?, base = ?, depth = ?, shared = 0, stored = ?, data = ?
+         WHERE oid = ?`,
+      ).run(packed ? 1 : 0, base, depth, data.length, data, oid);
+      statement(
+        database,
+        `WITH RECURSIVE below(oid) AS (
+           SELECT oid FROM objects WHERE base = ?
+           UNION SELECT objects.oid FROM objects JOIN below ON objects.base = below.oid)
+         UPDATE objects SET depth = depth + ? WHERE oid IN (SELECT oid FROM below)`,
+      ).run(oid, depth);
+    });
+  }
+
+  /** The greatest depth of the objects that lead to this one, or its own depth when none does. */
+  deepestAbove(oid: string): number {
+    const record = statement(
+      this.#db(),
+      `WITH RECURSIVE below(oid, depth) AS (
+         SELECT oid, depth FROM objects WHERE oid = ?
+         UNION SELECT objects.oid, objects.depth FROM objects JOIN below ON objects.base = below.oid)
+       SELECT max(depth) AS deepest FROM below`,
+    ).get(oid) as { deepest: number | null } | undefined;
+    return Number(record?.deepest ?? 0);
+  }
+
+  /** The objects kept as deltas from this one. */
+  dependents(oid: string): string[] {
+    return statement(this.#db(), "SELECT oid FROM objects WHERE base = ?")
+      .all(oid)
+      .map((record) => record.oid as string);
+  }
+
+  setShared(oid: string, shared: boolean, stored?: number, packed?: boolean): void {
+    statement(
+      this.#db(),
+      "UPDATE objects SET shared = ?, stored = coalesce(?, stored), packed = coalesce(?, packed) WHERE oid = ?",
+    ).run(shared ? 1 : 0, stored ?? null, packed === undefined ? null : packed ? 1 : 0, oid);
+  }
+
+  remove(oid: string): void {
+    statement(this.#db(), "DELETE FROM objects WHERE oid = ?").run(oid);
+  }
+
+  /** Every object, the deepest first, so that removing in this order removes a delta before its base. */
+  all(): ObjectRow[] {
+    return statement(this.#db(), `SELECT ${COLUMNS} FROM objects ORDER BY depth DESC, oid`)
+      .all()
+      .map(toRow);
+  }
+
+  /** The ids of the objects kept in files. */
+  files(): Set<string> {
+    return new Set(
+      statement(this.#db(), `SELECT oid FROM objects WHERE place = ${Place.File}`)
+        .all()
+        .map((record) => record.oid as string),
+    );
+  }
+
+  /**
+   * What the store's files take: `files` of their own, and `shared` with
+   * workspaces. What the index keeps is in its own file, so not counted here.
+   */
+  totals(): { objects: number; files: number; shared: number } {
+    const record = statement(
+      this.#db(),
+      `SELECT count(*) AS objects,
+         coalesce(sum(CASE WHEN place = ${Place.File} AND shared = 0 THEN stored ELSE 0 END), 0) AS files,
+         coalesce(sum(CASE WHEN place = ${Place.File} AND shared = 1 THEN stored ELSE 0 END), 0) AS shared
+       FROM objects`,
+    ).get() as { objects: number; files: number; shared: number };
+    return { objects: Number(record.objects), files: Number(record.files), shared: Number(record.shared) };
+  }
+
+  /** Gives the room of removed objects back to the disk. */
+  compact(): void {
+    this.#db().exec("PRAGMA incremental_vacuum");
+    this.#db().exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  }
+
+  transaction<T>(run: (database: DatabaseSync) => T): T {
+    const database = this.#db();
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      const result = run(database);
+      database.exec("COMMIT");
+      return result;
+    } catch (error) {
+      try {
+        database.exec("ROLLBACK");
+      } catch {
+        // Rolled back already.
+      }
+      throw error;
+    }
+  }
+
+  /** Closes the index; the next use opens it again. */
+  close(): void {
+    close(this.file);
+  }
+
+  #db(): DatabaseSync {
+    return connect(this.file, false);
+  }
+}

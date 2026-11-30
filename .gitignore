@@ -21,3 +21,6 @@ coverage/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+
+# Native modules built on this machine
+native/*/build/

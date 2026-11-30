@@ -685,7 +685,7 @@ export function createApp(options: AppOptions = {}) {
     tuning: gameTuning,
     webBuild: (project, signal, log) => buildWebPreview({ folder: project.workspacePath, services: pluginServices, signal, onProgress: log }),
   });
-  const checkpoints = new CheckpointStore();
+  const checkpoints = new CheckpointStore({ dataDirectory });
   const projectWrites = new ProjectWrites();
   const webSearchSettings = new WebSearchSettingsStore(dataDirectory);
   const browserSettings = new BrowserSettingsStore(dataDirectory);
@@ -1027,7 +1027,17 @@ export function createApp(options: AppOptions = {}) {
   // At most once a day, after a run, the snapshots that no conversation names any more are removed. Removing the
   // project, Undo and Restore hold the workspace exclusively; a prune whose turn comes then is left for later.
   // When the user chose to clear the file history automatically, the prune also clears what is older than that.
-  const pruneCheckpoints = async (project: ProjectState, interval = CHECKPOINT_PRUNE_INTERVAL_MS) => {
+  // The prunes under way, which the app waits for before it closes, and none starts after that.
+  const prunes = new Set<Promise<void>>();
+  let pruningStopped = false;
+  const pruneCheckpoints = (project: ProjectState, interval = CHECKPOINT_PRUNE_INTERVAL_MS) => {
+    if (pruningStopped) return Promise.resolve();
+    const prune = pruneCheckpointsNow(project, interval);
+    prunes.add(prune);
+    void prune.finally(() => prunes.delete(prune));
+    return prune;
+  };
+  const pruneCheckpointsNow = async (project: ProjectState, interval: number) => {
     const idle = () => !!projects.get(project.id) && !agents.isProjectBusy(project.id) && !projectWrites.isMutating(project.id);
     if (!idle()) return;
     try {
@@ -1730,7 +1740,13 @@ export function createApp(options: AppOptions = {}) {
     await pendingWrites.load();
     void pluginServicesReady.then(() => pendingWrites.start());
     // Projects not run for a while are cleared too, at most once a day each, when the history is cleared automatically.
-    void fileHistorySettings.get().then(({ autoClearDays }) => autoClearDays ? pruneAllCheckpoints() : undefined);
+    // That waits for checkpoints kept where earlier versions kept them to move into the projects' stores, one project at a time.
+    void (async () => {
+      for (const project of projects.list())
+        await checkpoints.migrate(project).catch((err) => app.log.warn({ err, projectId: project.id }, "Could not move the project's checkpoints"));
+      const { autoClearDays } = await fileHistorySettings.get();
+      if (autoClearDays) await pruneAllCheckpoints();
+    })().catch((err) => app.log.warn({ err }, "Could not tend the file history"));
     await Promise.all(projects.list().map((project) => syncPluginType(project).catch((err) => app.log.warn({ err, projectId: project.id }, "Could not update the project's plugin type"))));
     for (const error of await preinstalledPlugins.seed(pluginServices, pluginSources)) app.log.warn(error);
     // Plugins are checked for updates once at startup and when the Plugins page opens. Those from the market
@@ -3994,8 +4010,12 @@ export function createApp(options: AppOptions = {}) {
       const release = await pluginServices.hosts.editors.guardRemoval(project.workspacePath);
       try {
         await forgetProject(project);
-        if (keep) return await projects.remove(project.id);
-        await projects.delete(project.id);
+        // The project's file history goes with it, from the store its volume shares with other projects.
+        return await checkpoints.removing(project, async () => {
+          if (keep) return await projects.remove(project.id);
+          await projects.delete(project.id);
+          return undefined;
+        });
       } finally {
         release();
       }
@@ -5661,6 +5681,10 @@ export function createApp(options: AppOptions = {}) {
     modelAuth.close();
     await agents.close();
     await agentRuntimes.close();
+    // A prune or snapshot still under way writes to the store until it is done.
+    pruningStopped = true;
+    await Promise.allSettled([...prunes]);
+    await checkpoints.idle();
     setPluginAgentDefinitions([]);
     await Promise.allSettled([...agentPlaytests.values()].map((driver) => driver.cleanup()));
     await pluginGamesForPlugins.close();

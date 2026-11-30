@@ -9,6 +9,8 @@ asarUnpack:
   - node_modules/ffmpeg-static/**/*
   # sharp loads libvips from beside its native module, which cannot run from the ASAR.
   - node_modules/sharp/**/*
+  # A native module cannot be loaded from inside the ASAR.
+  - native/file-clone/build/Release/*.node
   - node_modules/@img/**/*
 
 directories:
@@ -23,6 +25,8 @@ files:
   - dist/daemon/**/*.js
   - dist/shared/**/*.js
   - dist/multiplayer-sdk/resources.json
+  # Clones files for checkpoints on macOS and Windows; without it they are copied.
+  - native/file-clone/build/Release/*.node
   - dist/renderer/**/*
   # Renderer source maps go to Sentry, not into the package, even if their upload failed.
   - "!dist/renderer/**/*.map"

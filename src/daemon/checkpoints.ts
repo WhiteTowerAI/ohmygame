@@ -15,45 +15,55 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import ignore, { type Ignore } from "ignore";
-import type { ProjectState, TurnChanges } from "../shared/contracts.js";
+import type { TurnChanges } from "../shared/contracts.js";
 import { countLineChanges } from "../shared/line-diff.js";
 import { PROJECT_BUILD_DIRECTORY, PROJECT_DATA_DIRECTORY, PROJECT_IDENTITY_FILES, PROJECT_LOCAL_DIRECTORY } from "../shared/project-layout.js";
 import { changeText, MAX_CHANGE_BYTES } from "./file-line-changes.js";
+import { INLINE_MAX_BYTES, type Collection, type ContentStore } from "./checkpoint-content.js";
 import {
-  BUFFERED_BYTES,
   FileChangedError,
   CheckpointFileTooLargeError,
   DamagedObjectError,
-  ObjectVerifier,
   SourceError,
   TREE_MODE,
   blobId,
   fileBlobId,
   fromSource,
-  initialize,
-  readBlobLimited,
+  isOid,
   readCommit,
+  readCommitParent,
+  readCommitTime,
   readCommitTree,
-  readHead,
-  readObject,
-  readObjectType,
   readTree,
-  hasObjectFile,
-  listObjects,
-  removeObject,
   writeAtomically,
-  writeBlobTo,
   writeCommit,
-  writeFileBlob,
-  writeFileCopyBlob,
-  writeHead,
-  writeObject,
   writeTree,
   type Commit,
+  type ObjectReader,
+  type ObjectType,
+  type ObjectWriter,
+  type StoredObject,
   type TreeEntry,
 } from "./checkpoint-objects.js";
+import {
+  CheckpointRepositories,
+  CheckpointStoreError,
+  HISTORY_FILES,
+  appendCommit,
+  finishMigration,
+  readCommits,
+  readHead,
+  removeFolder,
+  storageOf,
+  writeCommits,
+  writeHead,
+  type CheckpointProject,
+  type History,
+} from "./checkpoint-repository.js";
+import type { CloneFile } from "./file-clone.js";
+import { fileStats, listFolder } from "./checkpoint-objects.js";
 
-type CheckpointProject = Pick<ProjectState, "workspacePath" | "storagePath">;
+export type { CheckpointProject } from "./checkpoint-repository.js";
 
 export interface CheckpointChange {
   /** Workspace path with forward slashes. */
@@ -186,6 +196,7 @@ type StatCache = Map<string, FileSignature & FileEntry>;
 
 interface Snapshot extends Commit {
   commit: string;
+  history: History;
   /** Every file the snapshot holds, as the walk saw it. */
   seen: Signatures;
   paths: WorkspacePaths;
@@ -194,14 +205,14 @@ interface Snapshot extends Commit {
 }
 
 interface Walk {
-  gitdir: string;
+  history: History;
   workspace: string;
   started: number;
   cached: StatCache;
   settled: StatCache;
   seen: Signatures;
   paths: WorkspacePaths;
-  objects: ObjectVerifier;
+  objects: ObjectWriter;
   unreadable: string[];
   rules: Map<string, GitignoreRules>;
 }
@@ -217,15 +228,17 @@ interface Progress {
   written: Signatures;
 }
 
-const STAT_CACHE_FILE = "ohmygame-stat-cache.json";
-const UNFINISHED_FILE = "ohmygame-unfinished.json";
-const PRUNED_FILE = "ohmygame-pruned.json";
+const STAT_CACHE_FILE = HISTORY_FILES.statCache;
+const UNFINISHED_FILE = HISTORY_FILES.unfinished;
+const PRUNED_FILE = HISTORY_FILES.pruned;
 // When the user last had the history cleared, the latest such time.
-const CLEARED_FILE = "ohmygame-cleared.json";
+const CLEARED_FILE = HISTORY_FILES.cleared;
 // A snapshot can be taken some time before the entry that names it is written: the snapshot that closes a turn is
 // recorded when the whole run is over. What was written this recently is kept, with everything it needs.
 const PRUNE_GRACE_MS = 24 * 60 * 60 * 1000;
 const FILE_CONCURRENCY = 16;
+// Folders of an earlier version's repository moved at a time: see `CheckpointStore.migrate`.
+const MIGRATION_WORKERS = 4;
 const READ_ATTEMPTS = 3;
 // A file changed this recently can change again without its size or times showing it: file systems keep times
 // no finer than a few milliseconds on Linux and two seconds on FAT. The next snapshot reads it again instead of
@@ -269,14 +282,6 @@ const GONE = new Set(["ENOENT", "ENOTDIR", "EISDIR"]);
 // A file or folder that is there and may not be read, or that another program holds open on Windows, is left out as
 // well, and the snapshot names it: otherwise the path would look later like one that was not there.
 const UNREADABLE = new Set(["EACCES", "EPERM", "EBUSY"]);
-
-/** The git directory that holds a project's checkpoints. It is outside the workspace and is removed with the project. */
-export function checkpointDirectory(project: CheckpointProject): string {
-  return path.join(
-    project.storagePath ?? path.dirname(project.workspacePath),
-    "checkpoints",
-  );
-}
 
 function excluded(relativePath: string): boolean {
   if (EXCLUDED_AT_ROOT.has(relativePath)) return true;
@@ -386,14 +391,39 @@ function gitignoreRules(content: Buffer): Ignore | undefined {
   }
 }
 
+/** Where a project's checkpoints are kept. */
+export interface CheckpointLocation {
+  /** The folder of the store, which the projects on the same volume share. */
+  store: string;
+  /** The folder of the project's own records in it. */
+  history: string;
+  /** Whether its checkpoints are still being moved there from where earlier versions kept them. */
+  migrating: boolean;
+}
+
+/** How far moving checkpoints from where earlier versions kept them has come. */
+export interface CheckpointStoreOptions {
+  /**
+   * The app's data folder, where projects on its volume keep their
+   * checkpoints and which names this installation's stores elsewhere.
+   * Without it each project keeps a store of its own beside its workspace.
+   */
+  dataDirectory?: string;
+  /** How files are cloned; for tests. */
+  clone?: CloneFile;
+}
+
 /**
- * Snapshots of a project's workspace in a git object store, so the changes
- * between two snapshots can be shown and undone. The store never uses the
- * workspace's own `.git`, but leaves out what its `.gitignore` files ignore.
- * Excluded paths are never recorded and never touched. Neither is a path that
- * a `.gitignore` of one of the snapshots an operation looks at ignores, nor a
- * path that could not be read when one of them was taken: each snapshot
- * names those paths.
+ * Snapshots of a project's workspace, so the changes between two snapshots
+ * can be shown and undone. The store never uses the workspace's own `.git`,
+ * but leaves out what its `.gitignore` files ignore. Excluded paths are never
+ * recorded and never touched. Neither is a path that a `.gitignore` of one of
+ * the snapshots an operation looks at ignores, nor a path that could not be
+ * read when one of them was taken: each snapshot names those paths.
+ *
+ * Snapshots are git commits and trees, kept with the content of files in a
+ * store that the projects on the same volume share: see
+ * `CheckpointRepositories` and `ContentStore`.
  *
  * A restore or an undo replaces or removes a file only when a snapshot holds
  * it exactly as it is on disk, so what it overwrites can be had back. The
@@ -403,9 +433,9 @@ function gitignoreRules(content: Buffer): Ignore | undefined {
 export class CheckpointStore {
   readonly #queues = new Map<string, Promise<unknown>>();
   readonly #limit = limiter(FILE_CONCURRENCY);
-  readonly #objects = new ObjectVerifier();
   readonly #gitignores = new Map<string, Ignore | undefined>();
-  /** One pass per store: a prune, a clear, or finding what a clear would remove. */
+  readonly #repositories: CheckpointRepositories;
+  /** One pass per project: a prune, a clear, or finding what a clear would remove. */
   readonly #prunes = new Map<
     string,
     {
@@ -415,6 +445,12 @@ export class CheckpointStore {
       prune: boolean;
     }
   >();
+  /** The migrations under way or waiting, by project folder. */
+  readonly #migrations = new Map<string, Promise<boolean>>();
+
+  constructor(options: CheckpointStoreOptions = {}) {
+    this.#repositories = new CheckpointRepositories(options);
+  }
 
   /** Records the workspace as it is now and returns the commit that holds it. */
   snapshot(project: CheckpointProject): Promise<string> {
@@ -432,7 +468,7 @@ export class CheckpointStore {
    * operation that starts while the folder is being removed writes into it.
    */
   async settled(project: CheckpointProject): Promise<void> {
-    const key = checkpointDirectory(project);
+    const key = storageOf(project);
     // An operation that is asked for while this waits is waited for as well.
     for (
       let queued = this.#queues.get(key);
@@ -442,17 +478,57 @@ export class CheckpointStore {
       await queued;
   }
 
+  /** Resolves when no snapshot, restore or undo of any project is under way or waiting, as before the app closes. */
+  async idle(): Promise<void> {
+    for (let queued = [...this.#queues.values()]; queued.length; queued = [...this.#queues.values()])
+      await Promise.allSettled(queued);
+  }
+
+  /** Where the project's checkpoints are kept, or undefined when it has none yet. */
+  async location(
+    project: CheckpointProject,
+  ): Promise<CheckpointLocation | undefined> {
+    const history = await this.#history(project);
+    return (
+      history && {
+        store: history.store.root,
+        history: history.directory,
+        migrating: !!history.legacy,
+      }
+    );
+  }
+
+  /**
+   * Removes the project's checkpoints along with the project: `remove`
+   * removes its folder, and the history goes after it. What only the
+   * history needed is removed from the store a moment later.
+   */
+  async removing<T>(
+    project: CheckpointProject,
+    remove: () => Promise<T>,
+  ): Promise<T> {
+    await this.settled(project);
+    const history = await this.#history(project).catch(() => undefined);
+    const result = await remove();
+    this.#repositories.forget(project);
+    if (history) {
+      await removeFolder(history.directory).catch(() => {});
+      void this.#collect(history.store).catch(() => {});
+    }
+    return result;
+  }
+
   /** Lists the files that differ between two snapshots, in path order. A path that either of them could not read is not listed. */
   async diff(
     project: CheckpointProject,
     from: string,
     to: string,
   ): Promise<CheckpointChange[]> {
-    const gitdir = checkpointDirectory(project);
+    const objects = await this.#objects(project);
     const { changes } = await this.#compare(
-      gitdir,
-      await readCommit(gitdir, from),
-      await readCommit(gitdir, to),
+      objects,
+      await readCommit(objects, from),
+      await readCommit(objects, to),
     );
     return changes
       .map((change): CheckpointChange => ({
@@ -468,10 +544,10 @@ export class CheckpointStore {
     from: string,
     to: string,
   ): Promise<boolean> {
-    const gitdir = checkpointDirectory(project);
+    const objects = await this.#objects(project);
     const [before, after] = await Promise.all([
-      readCommit(gitdir, from),
-      readCommit(gitdir, to),
+      readCommit(objects, from),
+      readCommit(objects, to),
     ]);
     return after.unreadable.some((file) => !before.unreadable.includes(file));
   }
@@ -519,16 +595,16 @@ export class CheckpointStore {
     filePath: string,
     maxBytes?: number,
   ): Promise<Uint8Array | undefined> {
-    const gitdir = checkpointDirectory(project);
-    let tree = await readCommitTree(gitdir, commit);
+    const objects = await this.#objects(project);
+    let tree = await readCommitTree(objects, commit);
     const names = filePath.split("/");
     for (const [index, name] of names.entries()) {
-      const entry = (await this.#entries(gitdir, tree)).get(name);
+      const entry = (await this.#entries(objects, tree)).get(name);
       if (index === names.length - 1)
         return entry && entry.mode !== TREE_MODE
           ? maxBytes === undefined
-            ? await readObject(gitdir, entry.oid, "blob")
-            : await readBlobLimited(gitdir, entry.oid, maxBytes)
+            ? await objects.read(entry.oid, "blob")
+            : await objects.readBlobLimited(entry.oid, maxBytes)
           : undefined;
       if (entry?.mode !== TREE_MODE) return undefined;
       tree = entry.oid;
@@ -544,24 +620,25 @@ export class CheckpointStore {
    * An unreadable or malformed record is an error, not an absent recovery.
    */
   async unfinished(project: CheckpointProject): Promise<string | undefined> {
-    return this.#unfinished(checkpointDirectory(project));
+    const history = await this.#history(project);
+    return history && (await this.#unfinished(history));
   }
 
-  async #unfinished(gitdir: string): Promise<string | undefined> {
+  async #unfinished(history: History): Promise<string | undefined> {
     let text: string;
     try {
-      text = await readFile(path.join(gitdir, UNFINISHED_FILE), "utf8");
+      text = await readFile(
+        path.join(history.directory, UNFINISHED_FILE),
+        "utf8",
+      );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      // Windows reports ENOENT, not ENOTDIR, when a file stands where the store's folder should be.
-      if ((await lstat(gitdir).catch(() => undefined))?.isDirectory() === false)
-        throw error;
       return undefined;
     }
     const { previous } = JSON.parse(text) as { previous?: unknown };
-    if (typeof previous !== "string" || !/^[0-9a-f]{40}$/.test(previous))
+    if (typeof previous !== "string" || !isOid(previous))
       throw new Error("Invalid checkpoint recovery record");
-    await readCommit(gitdir, previous);
+    await readCommit(history.objects, previous);
     return previous;
   }
 
@@ -574,15 +651,18 @@ export class CheckpointStore {
    * Kept besides are the newest snapshot, the one an unfinished restore goes
    * back to, every snapshot this store hands out while the prune runs, and
    * everything written in the last day, with all they need. A snapshot is not
-   * kept for being the parent of another: every snapshot is, so `git log` on
-   * the store stops where one was removed. A snapshot or folder that is named
+   * kept for being the parent of another: every snapshot is, so a walk along
+   * parents stops where one was removed. A snapshot or folder that is named
    * and cannot be read stops the prune before anything is removed, because
    * what it needs is not known. One that is not there at all needs nothing.
+   * What another project of the same store needs stays as well.
    *
    * What the named snapshots need is worked out beside other operations.
    * Object enumeration, final reachability checks and removal wait for them.
    * `proceed` is asked once it is their turn, and the prune is left for later
    * when it says no, for example while the project is being removed or changed.
+   * It is left for later as well while checkpoints of the store are still
+   * being moved from where earlier versions kept them.
    *
    * With `before`, the prune also clears the history from before that time,
    * as `clear` does, for the user's choice to clear it automatically:
@@ -628,9 +708,10 @@ export class CheckpointStore {
   }
 
   /**
-   * What the store holds on disk. With `referenced`, also what `clear` would
-   * remove: all that those snapshots do not need. Nothing is removed, and no
-   * store is made.
+   * What the project's history holds on disk: everything its snapshots need,
+   * also what it shares with other projects. With `referenced`, also what
+   * `clear` would remove: all that those snapshots, and other projects, do
+   * not need. Nothing is removed, and no store is made.
    */
   async usage(
     project: CheckpointProject,
@@ -638,13 +719,11 @@ export class CheckpointStore {
   ): Promise<CheckpointUsage> {
     if (referenced)
       return (await this.#sweep(project, referenced, {}, false, undefined, false)) as CheckpointUsage;
-    // The size alone only reads the folder, so it does not wait for snapshots being taken, nor they for it.
-    const gitdir = checkpointDirectory(project);
-    if (!(await present(path.join(gitdir, "HEAD"))))
+    const history = await this.#history(project);
+    if (!history || !(await readHead(history.directory)))
       return { removed: 0, bytes: 0, held: 0 };
-    let held = 0;
-    // A time of 0 leaves the files of unfinished writes alone: a pass under way may still need them.
-    for (const object of await listObjects(gitdir, 0)) held += object.size;
+    // The size alone does not wait for snapshots being taken, nor they for it.
+    const held = await this.#held(history);
     return { removed: 0, bytes: 0, held };
   }
 
@@ -659,59 +738,72 @@ export class CheckpointStore {
     cleared: number | undefined,
     prune: boolean,
   ): Promise<CheckpointUsage | undefined> {
-    const gitdir = checkpointDirectory(project);
+    const key = storageOf(project);
     // Only a prune comes at most once in an interval, and joins a prune under way. Anything else comes after the pass
     // under way, and so does a prune that also clears, which removes more than one that does not.
-    const running = this.#prunes.get(gitdir);
+    const running = this.#prunes.get(key);
     if (prune && cleared === undefined && running?.prune) return running.result;
     for (
       let pending = running;
       pending;
-      pending = this.#prunes.get(gitdir)
+      pending = this.#prunes.get(key)
     )
       await pending.result.catch(() => {});
     // A snapshot handed out from now on may be named before the removal although nothing named it before.
     const issued = new Set<string>();
     const run = async (): Promise<CheckpointUsage | undefined> => {
+      const history = await this.#history(project);
       // A project without checkpoints does not get a store from this.
-      if (!(await present(path.join(gitdir, "HEAD"))))
+      if (!history || !(await readHead(history.directory)))
         return { removed: 0, bytes: 0, held: 0 };
+      // Nothing is removed while objects are still on their way into the store: see `migrate`.
+      if (history.legacy)
+        return remove
+          ? undefined
+          : { removed: 0, bytes: 0, held: await this.#held(history) };
       if (
         prune &&
-        !(await due(gitdir, Date.now(), options.interval ?? 0))
+        !(await due(history.directory, Date.now(), options.interval ?? 0))
       )
         return undefined;
       const kept = new Set<string>();
       if (referenced)
         for (const root of await referenced()) {
-          if (!/^[0-9a-f]{40}$/.test(root)) continue;
-          await this.#keep(gitdir, root, kept);
+          if (!isOid(root)) continue;
+          await this.#keep(history.objects, root, kept);
         }
       return this.#serialize(project, async () => {
         const started = Date.now();
         if (
           options.proceed?.() === false ||
-          !(await present(path.join(gitdir, "HEAD"))) ||
-          (prune && !(await due(gitdir, started, options.interval ?? 0)))
+          !(await readHead(history.directory)) ||
+          (prune && !(await due(history.directory, started, options.interval ?? 0)))
         )
           return undefined;
         const recent = started - PRUNE_GRACE_MS;
-        const objects = await listObjects(gitdir, recent);
-        const roots = [
-          ...issued,
-          (await readHead(gitdir)) ?? "",
-          (await this.#unfinished(gitdir)) ?? "",
-          ...objects
+        const objects = await history.store.list(recent);
+        const young = new Set(
+          objects
             .filter((object) => object.changedMs >= recent)
             .map((object) => object.oid),
+        );
+        const commits = await readCommits(history.directory);
+        const roots = [
+          ...issued,
+          (await readHead(history.directory)) ?? "",
+          (await this.#unfinished(history)) ?? "",
+          ...commits.filter((commit) => young.has(commit)),
         ];
         for (const root of roots)
-          if (/^[0-9a-f]{40}$/.test(root)) await this.#keep(gitdir, root, kept);
+          if (isOid(root)) await this.#keep(history.objects, root, kept);
+        // Everything the history's own snapshots need, which is what it holds.
+        const own = new Set(kept);
+        for (const commit of commits) await this.#keep(history.objects, commit, own);
         // The record of a clear comes first: should removing stop partway, the turns of that time still say
         // they were cleared, instead of naming snapshots that are gone without saying why.
         if (remove && cleared !== undefined) {
-          const record = path.join(gitdir, CLEARED_FILE);
-          const known = await this.#cleared(gitdir);
+          const record = path.join(history.directory, CLEARED_FILE);
+          const known = await this.#cleared(history.directory);
           const existing = await present(record);
           // Never remove objects while an existing record from an unknown or
           // newer version cannot be read: after restart there would be no
@@ -719,7 +811,7 @@ export class CheckpointStore {
           if (existing && known === undefined)
             throw new Error("The checkpoint clear record is invalid or unsupported");
           await writeAtomically(
-            gitdir,
+            history.directory,
             record,
             JSON.stringify({
               version: 1,
@@ -727,27 +819,106 @@ export class CheckpointStore {
             }),
           );
         }
-        const result: CheckpointUsage = { removed: 0, bytes: 0, held: 0 };
-        for (const object of objects) {
-          result.held += object.size;
-          if (kept.has(object.oid) || object.changedMs >= recent) continue;
-          // A file another program holds open (on Windows, often a virus scanner) stays for the next pass.
-          if (remove && !(await removeObjectIfFree(gitdir, object.oid))) continue;
-          result.removed += 1;
-          result.bytes += object.size;
-        }
+        // The commits the history lets go of are no longer its own from here on, whatever is removed below.
         if (remove)
+          await writeCommits(
+            history.directory,
+            commits.filter((commit) => kept.has(commit)),
+          );
+        const result = await this.#collect(history.store, {
+          history,
+          kept,
+          own,
+          objects,
+          recent,
+          remove,
+        });
+        if (remove && result)
           await writeAtomically(
-            gitdir,
-            path.join(gitdir, PRUNED_FILE),
+            history.directory,
+            path.join(history.directory, PRUNED_FILE),
             JSON.stringify({ at: started }),
           );
         return result;
       });
     };
-    const result = run().finally(() => this.#prunes.delete(gitdir));
-    this.#prunes.set(gitdir, { issued, result, prune });
+    const result = run().finally(() => this.#prunes.delete(key));
+    this.#prunes.set(key, { issued, result, prune });
     return result;
+  }
+
+  /**
+   * Removes from a store what none of its histories needs, nor a snapshot
+   * under way, and nothing written in the last day. A history whose project
+   * is gone goes first. With `focus`, from one history's prune: `kept` is
+   * what that history keeps, and the result counts what it held and what of
+   * that could go. Undefined when the store's checkpoints are still being
+   * moved into it, which leaves everything for later.
+   */
+  async #collect(
+    store: ContentStore,
+    focus?: {
+      history: History;
+      kept: Set<string>;
+      own: Set<string>;
+      objects: StoredObject[];
+      recent: number;
+      remove: boolean;
+    },
+  ): Promise<CheckpointUsage | undefined> {
+    return await store.collect(async (collection: Collection) => {
+      const recent = focus?.recent ?? Date.now() - PRUNE_GRACE_MS;
+      const objects = focus?.objects ?? (await store.list(recent));
+      const remove = focus?.remove ?? true;
+      const needed = new Set(focus?.kept);
+      for (const other of await this.#repositories.histories(store)) {
+        if (other.id === focus?.history.id) continue;
+        if (other.migrating) return undefined;
+        if (remove && (await this.#repositories.orphaned(other))) {
+          await removeFolder(other.directory).catch(() => {});
+          continue;
+        }
+        for (const root of [
+          ...other.commits,
+          other.head ?? "",
+          other.unfinished ?? "",
+        ])
+          if (isOid(root)) await this.#keep(store, root, needed);
+      }
+      const result: CheckpointUsage = { removed: 0, bytes: 0, held: 0 };
+      for (const object of objects) {
+        const own = focus?.own.has(object.oid) ?? false;
+        if (own) result.held += object.size;
+        if (
+          needed.has(object.oid) ||
+          object.changedMs >= recent ||
+          collection.named(object.oid)
+        )
+          continue;
+        if (remove && !(await collection.remove(object.oid))) continue;
+        result.removed += 1;
+        result.bytes += object.size;
+      }
+      return result;
+    });
+  }
+
+  /** The bytes on disk of everything the history's snapshots need. */
+  async #held(history: History): Promise<number> {
+    const own = new Set<string>();
+    const roots = [
+      ...(await readCommits(history.directory)),
+      (await readHead(history.directory)) ?? "",
+    ];
+    for (const root of roots)
+      if (isOid(root)) await this.#keep(history.objects, root, own);
+    let held = 0;
+    // A time of 0 leaves the files of unfinished writes alone: a pass under way may still need them.
+    for (const object of await history.store.list(0))
+      if (own.has(object.oid)) held += object.size;
+    if (history.legacy)
+      for (const object of await history.legacy.list(0)) held += object.size;
+    return held;
   }
 
   /**
@@ -756,14 +927,19 @@ export class CheckpointStore {
    * that are gone, so the conversation shows it without Undo.
    */
   async cleared(project: CheckpointProject): Promise<number | undefined> {
-    return this.#cleared(checkpointDirectory(project));
+    // As a record that cannot be read, a store that cannot be read says nothing was cleared.
+    const history = await this.#history(project).catch((error: unknown) => {
+      if (error instanceof CheckpointStoreError) return undefined;
+      throw error;
+    });
+    return history && (await this.#cleared(history.directory));
   }
 
-  async #cleared(gitdir: string): Promise<number | undefined> {
+  async #cleared(directory: string): Promise<number | undefined> {
     let record: unknown;
     try {
       record = JSON.parse(
-        await readFile(path.join(gitdir, CLEARED_FILE), "utf8"),
+        await readFile(path.join(directory, CLEARED_FILE), "utf8"),
       );
     } catch {
       return undefined;
@@ -778,37 +954,200 @@ export class CheckpointStore {
   }
 
   /** Whether the store still holds a snapshot. */
-  held(project: CheckpointProject, commit: string): Promise<boolean> {
-    return hasObjectFile(checkpointDirectory(project), commit);
+  async held(project: CheckpointProject, commit: string): Promise<boolean> {
+    const history = await this.#history(project);
+    return !!history && (await history.objects.exists(commit));
+  }
+
+  /**
+   * Moves the project's checkpoints from the git repository in its folder,
+   * where earlier versions kept them, into its store, and resolves to
+   * whether that is done. It goes on beside other operations: an object is
+   * copied into the store, checked there, and only then removed from the
+   * repository, and reading looks in the store first and in the repository
+   * after it, so every object is always in one of the two places.
+   *
+   * The 256 folders of the repository are taken a few at a time by workers
+   * that each move what one holds, so the repository itself is the record of
+   * what is left to move. An object that is damaged there is kept aside in
+   * the history's `quarantine` folder. When nothing is left, the move is
+   * finished while no other operation on the project runs. One that cannot
+   * be finished now, such as because another program holds a file of the
+   * repository, is tried again the next time.
+   */
+  migrate(project: CheckpointProject): Promise<boolean> {
+    const key = storageOf(project);
+    let running = this.#migrations.get(key);
+    if (!running) {
+      running = (async () => {
+        const history = await this.#repositories.open(project, false);
+        if (!history) return true;
+        if (!history.legacy) {
+          await this.#optimize(project, history);
+          return true;
+        }
+        const tally = { moved: 0, quarantined: 0 };
+        await this.#transfer(history, tally);
+        const finished = await this.#serialize(project, async () => {
+          if ((await this.#transfer(history, tally)) > 0) return false;
+          // The record comes before the repository goes, so that what was moved stays known.
+          await writeAtomically(
+            history.directory,
+            path.join(history.directory, HISTORY_FILES.migrated),
+            JSON.stringify({ version: 1, at: Date.now(), ...tally, optimized: false }),
+          );
+          await finishMigration(history, this.#repositories, project);
+          return true;
+        });
+        if (finished) {
+          const moved = await this.#repositories.open(project, false);
+          if (moved && !moved.legacy) await this.#optimize(project, moved);
+        }
+        return finished;
+      })().finally(() => {
+        this.#migrations.delete(key);
+      });
+      this.#migrations.set(key, running);
+    }
+    return running;
+  }
+
+  /**
+   * After checkpoints moved from where earlier versions kept them, which kept
+   * every version whole: makes older versions deltas from newer ones, in the
+   * order the snapshots were taken, and keeps the newest version of each
+   * large file as a clone of the workspace file that holds it. Once, and in
+   * the background: what it does not get to stays as it is, whole.
+   */
+  async #optimize(project: CheckpointProject, history: History): Promise<void> {
+    const record = path.join(history.directory, HISTORY_FILES.migrated);
+    let state: Record<string, unknown>;
+    try {
+      state = JSON.parse(await readFile(record, "utf8")) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (state.version !== 1 || state.optimized !== false) return;
+    // Snapshots of the same second are put in order by the newest one's line of parents.
+    const head = await readHead(history.directory);
+    const line = new Map<string, number>();
+    for (let commit = head, steps = 0; commit && !line.has(commit); steps += 1) {
+      line.set(commit, steps);
+      commit = await readCommitParent(history.objects, commit).catch(() => undefined);
+    }
+    const snapshots: Array<{ time: number; tree: string; age: number }> = [];
+    for (const commit of await readCommits(history.directory)) {
+      try {
+        snapshots.push({
+          time: await readCommitTime(history.objects, commit),
+          tree: (await readCommit(history.objects, commit)).tree,
+          age: line.get(commit) ?? -1,
+        });
+      } catch {
+        // A commit that cannot be read is left as it is.
+      }
+    }
+    snapshots.sort((left, right) => left.time - right.time || right.age - left.age);
+    for (let index = 1; index < snapshots.length; index += 1)
+      await history.store
+        .retire(snapshots[index - 1]!.tree, snapshots[index]!.tree)
+        .catch(() => {});
+    const tree = head && (await readCommit(history.objects, head).catch(() => undefined))?.tree;
+    if (tree) await this.#relink(history, project.workspacePath, tree, "").catch(() => {});
+    await writeAtomically(
+      history.directory,
+      record,
+      JSON.stringify({ ...state, optimized: true }),
+    );
+  }
+
+  /** Keeps each large file of a tree that the workspace still holds as a clone of it. */
+  async #relink(history: History, workspace: string, tree: string, prefix: string): Promise<void> {
+    for (const entry of await readTree(history.objects, tree)) {
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.mode === TREE_MODE) {
+        await this.#relink(history, workspace, entry.oid, relative);
+        continue;
+      }
+      if (entry.mode === "120000") continue;
+      const file = path.join(workspace, ...relative.split("/"));
+      const stats = await fileStats(file).catch(() => undefined);
+      if (!stats?.isFile() || stats.size <= INLINE_MAX_BYTES) continue;
+      await history.store.relink(entry.oid, file, stats);
+    }
+  }
+
+  /** Moves what the repository still holds into the store, and returns how many objects stay there. */
+  async #transfer(
+    history: History,
+    tally: { moved: number; quarantined: number },
+  ): Promise<number> {
+    const legacy = history.legacy!;
+    const root = path.join(legacy.directory, "objects");
+    const folders = (await listFolder(root)).filter((name) =>
+      /^[0-9a-f]{2}$/.test(name),
+    );
+    let next = folders.length;
+    let left = 0;
+    const worker = async () => {
+      for (let index = --next; index >= 0; index = --next) {
+        const folder = folders[index]!;
+        for (const name of await listFolder(path.join(root, folder))) {
+          if (!/^[0-9a-f]{38}$/.test(name)) continue;
+          const oid = folder + name;
+          // The object is whole in the store, and on disk, before it goes from the repository: see `adopt`.
+          try {
+            const type = await history.store.adopt(oid, legacy);
+            if (type === "commit") await appendCommit(history.directory, oid);
+            tally.moved += 1;
+          } catch (error) {
+            if (!(error instanceof DamagedObjectError)) throw error;
+            // What cannot be read is kept as it was, out of the way.
+            const quarantine = path.join(history.directory, HISTORY_FILES.quarantine);
+            await mkdir(quarantine, { recursive: true });
+            await rename(legacy.file(oid), path.join(quarantine, oid)).catch(() => {});
+            tally.quarantined += 1;
+          }
+          try {
+            await legacy.remove(oid);
+          } catch {
+            left += 1;
+          }
+        }
+      }
+    };
+    await all(Array.from({ length: MIGRATION_WORKERS }, worker));
+    return left;
   }
 
   /** Adds an object to `kept` with everything it needs. Reading goes on beside other reads, a few at a time. */
-  async #keep(gitdir: string, oid: string, kept: Set<string>): Promise<void> {
+  async #keep(
+    objects: ObjectReader,
+    oid: string,
+    kept: Set<string>,
+  ): Promise<void> {
     if (kept.has(oid)) return;
     kept.add(oid);
-    let type: "blob" | "tree" | "commit";
+    let type: ObjectType;
     try {
-      type = await this.#limit(() => readObjectType(gitdir, oid));
+      type = await this.#limit(() => objects.type(oid));
     } catch (error) {
       // An object that is not there at all needs nothing. One that is there and cannot be read stops the prune.
-      if (
-        error instanceof DamagedObjectError &&
-        !(await hasObjectFile(gitdir, oid))
-      )
+      if (error instanceof DamagedObjectError && !(await objects.exists(oid)))
         return;
       throw error;
     }
     if (type === "commit")
       await this.#keep(
-        gitdir,
-        (await this.#limit(() => readCommit(gitdir, oid))).tree,
+        objects,
+        (await this.#limit(() => readCommit(objects, oid))).tree,
         kept,
       );
     if (type !== "tree") return;
-    const entries = await this.#limit(() => readTree(gitdir, oid));
+    const entries = await this.#limit(() => readTree(objects, oid));
     await all(
       entries.map(async (entry) => {
-        if (entry.mode === TREE_MODE) await this.#keep(gitdir, entry.oid, kept);
+        if (entry.mode === TREE_MODE) await this.#keep(objects, entry.oid, kept);
         else kept.add(entry.oid);
       }),
     );
@@ -834,10 +1173,10 @@ export class CheckpointStore {
           (await this.#snapshot(project)).commit,
           new Error("Recover the unfinished checkpoint operation first"),
         );
-      const gitdir = checkpointDirectory(project);
-      const target = await readCommit(gitdir, commit);
+      const target = await readCommit(await this.#objects(project), commit);
       const current = await this.#snapshot(project);
-      const { changes, omitted } = await this.#compare(gitdir, current, target);
+      const objects = current.history.objects;
+      const { changes, omitted } = await this.#compare(objects, current, target);
       // A file of the target that is left out, though the target could read its place, is one whose place cannot be read now.
       const missed = unread([target]);
       const unreadable = paths(
@@ -883,10 +1222,10 @@ export class CheckpointStore {
           (await this.#snapshot(project)).commit,
           new Error("Recover the unfinished checkpoint operation first"),
         );
-      const gitdir = checkpointDirectory(project);
+      const objects = await this.#objects(project);
       const [before, after] = await Promise.all([
-        readCommit(gitdir, range.before),
-        readCommit(gitdir, range.after),
+        readCommit(objects, range.before),
+        readCommit(objects, range.after),
       ]);
       // The option can come from code without types, and nothing but a list of paths gives leave to overwrite.
       const overwrite =
@@ -904,7 +1243,7 @@ export class CheckpointStore {
       }
       const targets = await Promise.all(
         [...groups].map(async ([commit, scope]) => ({
-          snapshot: await readCommit(gitdir, commit),
+          snapshot: await readCommit(objects, commit),
           scope,
         })),
       );
@@ -918,7 +1257,7 @@ export class CheckpointStore {
           ? await Promise.all(
               targets.map(({ snapshot, scope }) =>
                 this.#undoing(
-                  gitdir,
+                  objects,
                   snapshot,
                   before,
                   current,
@@ -927,7 +1266,7 @@ export class CheckpointStore {
                 ),
               ),
             )
-          : [await this.#undoing(gitdir, before, after, current, overwrite)];
+          : [await this.#undoing(objects, before, after, current, overwrite)];
         return {
           changes: [
             ...new Map(
@@ -987,7 +1326,7 @@ export class CheckpointStore {
    * read now.
    */
   async #undoing(
-    gitdir: string,
+    objects: ObjectReader,
     before: Commit,
     after: Commit,
     current: Snapshot,
@@ -1001,9 +1340,9 @@ export class CheckpointStore {
     // What happened since the range is told from all three snapshots, so that nothing one of them could not read is written or removed.
     const [{ changes: ranged }, { changes: since }, { changes: back }] =
       await Promise.all([
-        this.#compare(gitdir, before, after),
-        this.#compare(gitdir, after, current, [before]),
-        this.#compare(gitdir, current, before, [after]),
+        this.#compare(objects, before, after),
+        this.#compare(objects, after, current, [before]),
+        this.#compare(objects, current, before, [after]),
       ]);
     const inRange = new Set(
       paths(ranged).filter((file) => !scope || scope.has(file)),
@@ -1191,21 +1530,26 @@ export class CheckpointStore {
     whole: boolean,
     complete?: (previous: string) => Promise<void>,
   ): Promise<void> {
-    const gitdir = checkpointDirectory(project);
-    const unfinished = path.join(gitdir, UNFINISHED_FILE);
+    const { history } = current;
+    const unfinished = path.join(history.directory, UNFINISHED_FILE);
     if (changes.length === 0 && !complete)
       return whole ? await rm(unfinished, { force: true }) : undefined;
     // A note that is there already names the last state that was whole, which the workspace as this operation found
     // it is not. So that note stays as it is, and only a restore that runs to its end removes it.
-    const earlier = await this.#unfinished(gitdir);
+    const earlier = await this.#unfinished(history);
     const previous = earlier ?? current.commit;
     // Says, until the end is reached, where to go back to if this process does not get there.
     if (!earlier)
-      await writeAtomically(gitdir, unfinished, JSON.stringify({ previous }));
+      await writeAtomically(
+        history.directory,
+        unfinished,
+        JSON.stringify({ previous }),
+      );
     const progress: Progress = { made: [], written: new Map() };
     try {
       await this.#make(
         project,
+        history,
         changes,
         current.seen,
         progress,
@@ -1224,6 +1568,7 @@ export class CheckpointStore {
       }));
       await this.#make(
         project,
+        history,
         inverse,
         progress.written,
         { made: [], written: new Map() },
@@ -1251,6 +1596,7 @@ export class CheckpointStore {
    */
   async #make(
     project: CheckpointProject,
+    history: History,
     changes: Change[],
     recorded: Signatures,
     progress: Progress,
@@ -1278,7 +1624,14 @@ export class CheckpointStore {
         async (change) =>
           change.to &&
           (await this.#limit(async () => {
-            await this.#place(project, change, recorded, progress, paths);
+            await this.#place(
+              project,
+              history,
+              change,
+              recorded,
+              progress,
+              paths,
+            );
           })),
       ),
     ).catch((error: unknown) => {
@@ -1294,12 +1647,12 @@ export class CheckpointStore {
    */
   async #place(
     project: CheckpointProject,
+    history: History,
     change: Change,
     recorded: Signatures,
     progress: Progress,
     paths: WorkspacePaths,
   ): Promise<void> {
-    const gitdir = checkpointDirectory(project);
     const entry = change.to!;
     const file = path.join(project.workspacePath, change.path);
     const replaced = change.from
@@ -1313,13 +1666,13 @@ export class CheckpointStore {
     );
     try {
       if (entry.mode === "120000") {
-        const target = await readObject(gitdir, entry.oid, "blob");
+        const target = await history.objects.read(entry.oid, "blob");
         await paths.check(change.path);
         await symlink(target, beside);
       } else {
         // A file has the permissions of the one it replaces from the start; only whether it can be executed comes from the snapshot.
         const kept = replaced?.isFile() ? replaced.mode & 0o777 : undefined;
-        await writeBlobTo(gitdir, entry.oid, beside, kept, () =>
+        await history.objects.writeBlobTo(entry.oid, beside, kept, () =>
           paths.check(change.path),
         );
         await paths.check(change.path);
@@ -1359,75 +1712,86 @@ export class CheckpointStore {
     }
   }
 
-  #issue(gitdir: string, commit: string): void {
-    this.#prunes.get(gitdir)?.issued.add(commit);
+  #issue(project: CheckpointProject, commit: string): void {
+    this.#prunes.get(storageOf(project))?.issued.add(commit);
   }
 
   async #snapshot(project: CheckpointProject): Promise<Snapshot> {
-    const gitdir = checkpointDirectory(project);
     // A project that is being removed has no workspace any more, and must not get the folder of its store back.
     // Listing the workspace shows that it is there and that it is a folder.
     await fromSource(readdir(project.workspacePath));
-    await initialize(gitdir);
+    const history = (await this.#history(project, true))!;
+    const { directory } = history;
     const paths = await WorkspacePaths.open(project.workspacePath);
-    const walk: Walk = {
-      gitdir,
-      workspace: project.workspacePath,
-      started: Date.now(),
-      cached: await readStatCache(gitdir),
-      settled: new Map(),
-      seen: new Map(),
-      paths,
-      objects: this.#objects,
-      unreadable: [],
-      rules: new Map(),
-    };
-    const tree =
-      (await this.#writeDirectory(walk, "", GitignoreRules.none)) ??
-      (await writeTree(gitdir, [], walk.objects));
-    // The cache is only there for speed, so a failure to write it is not a failure of the snapshot.
-    await writeAtomically(
-      gitdir,
-      path.join(gitdir, STAT_CACHE_FILE),
-      JSON.stringify(Object.fromEntries(walk.settled)),
-    ).catch(() => {});
-    const unreadable = walk.unreadable.sort(compare);
-    const head = await readHead(gitdir);
-    const recorded = head
-      ? await readCommit(gitdir, head).catch(() => undefined)
-      : undefined;
-    if (
-      head &&
-      recorded?.tree === tree &&
-      recorded.unreadable.join("\0") === unreadable.join("\0")
-    ) {
-      this.#issue(gitdir, head);
+    const objects = history.writer();
+    try {
+      const walk: Walk = {
+        history,
+        workspace: project.workspacePath,
+        started: Date.now(),
+        cached: await readStatCache(directory),
+        settled: new Map(),
+        seen: new Map(),
+        paths,
+        objects,
+        unreadable: [],
+        rules: new Map(),
+      };
+      const tree =
+        (await this.#writeDirectory(walk, "", GitignoreRules.none)) ??
+        (await writeTree(objects, []));
+      // The cache is only there for speed, so a failure to write it is not a failure of the snapshot.
+      await writeAtomically(
+        directory,
+        path.join(directory, STAT_CACHE_FILE),
+        JSON.stringify(Object.fromEntries(walk.settled)),
+      ).catch(() => {});
+      const unreadable = walk.unreadable.sort(compare);
+      const head = await readHead(directory);
+      const recorded = head
+        ? await readCommit(history.objects, head).catch(() => undefined)
+        : undefined;
+      if (
+        head &&
+        recorded?.tree === tree &&
+        recorded.unreadable.join("\0") === unreadable.join("\0")
+      ) {
+        this.#issue(project, head);
+        return {
+          commit: head,
+          history,
+          tree,
+          unreadable,
+          seen: walk.seen,
+          paths,
+          rules: walk.rules,
+        };
+      }
+      const commit = await writeCommit(
+        objects,
+        tree,
+        recorded ? head : undefined,
+        unreadable,
+      );
+      // The commit is the history's before it is its newest: a collection keeps what the history's commits need.
+      await appendCommit(directory, commit);
+      await writeHead(directory, commit);
+      this.#issue(project, commit);
+      // What this snapshot replaced is kept from now on as what changed: about what changed takes, and never fails it.
+      if (recorded && !history.legacy)
+        await history.store.retire(recorded.tree, tree).catch(() => {});
       return {
-        commit: head,
+        commit,
+        history,
         tree,
         unreadable,
         seen: walk.seen,
         paths,
         rules: walk.rules,
       };
+    } finally {
+      objects.end();
     }
-    const commit = await writeCommit(
-      gitdir,
-      tree,
-      recorded ? head : undefined,
-      unreadable,
-      walk.objects,
-    );
-    await writeHead(gitdir, commit);
-    this.#issue(gitdir, commit);
-    return {
-      commit,
-      tree,
-      unreadable,
-      seen: walk.seen,
-      paths,
-      rules: walk.rules,
-    };
   }
 
   /**
@@ -1453,7 +1817,7 @@ export class CheckpointStore {
       own && own.mode !== TREE_MODE && own.mode !== "120000"
         ? inherited.within(
             relative,
-            await this.#gitignore(walk.gitdir, own.oid),
+            await this.#gitignore(walk.history.objects, own.oid),
           )
         : inherited;
     walk.rules.set(relative, rules);
@@ -1468,7 +1832,7 @@ export class CheckpointStore {
     ).filter((entry) => entry !== undefined);
     await walk.paths.directory(relative);
     return entries.length
-      ? await this.#limit(() => writeTree(walk.gitdir, entries, walk.objects))
+      ? await this.#limit(() => writeTree(walk.objects, entries))
       : undefined;
   }
 
@@ -1536,36 +1900,26 @@ export class CheckpointStore {
         cached && cached.mode === mode && sameFile(cached, stats)
           ? cached.oid
           : undefined;
-      if (oid && !(await walk.objects.has(walk.gitdir, oid, "blob")))
-        oid = undefined;
+      if (oid && !(await walk.objects.has(oid, "blob"))) oid = undefined;
       if (!oid) {
         try {
-          oid = stats.isSymbolicLink()
-            ? await writeObject(
-                walk.gitdir,
-                "blob",
-                await fromSource(readlink(absolute, { encoding: "buffer" })),
-                walk.objects,
-              )
-            : await writeFileBlob(
-                walk.gitdir,
-                absolute,
-                stats.size,
-                walk.objects,
-              );
+          if (stats.isSymbolicLink()) {
+            oid = await walk.objects.write(
+              "blob",
+              await fromSource(readlink(absolute, { encoding: "buffer" })),
+            );
+            if (!sameFile(stats, await fromSource(lstat(absolute))))
+              throw new FileChangedError(`${absolute} changed while it was read`);
+          } else oid = await walk.objects.writeFile(absolute, stats);
         } catch (error) {
           if (!(error instanceof FileChangedError)) throw error;
           // After the last attempt a file that does not hold still is recorded from a copy of it.
-          if (attempt === READ_ATTEMPTS)
-            oid = await writeFileCopyBlob(walk.gitdir, absolute, walk.objects);
-        }
-        const after = await fromSource(lstat(absolute));
-        // A large file was read twice with the same result, which shows well enough that it held still.
-        const changed =
-          !oid || (stats.size <= BUFFERED_BYTES && !sameFile(stats, after));
-        if (attempt < READ_ATTEMPTS && changed) {
-          stats = after;
-          continue;
+          if (attempt === READ_ATTEMPTS && !stats.isSymbolicLink())
+            oid = await walk.objects.writeFileCopy(absolute);
+          else if (attempt < READ_ATTEMPTS) {
+            stats = await fromSource(lstat(absolute));
+            continue;
+          }
         }
       }
       await walk.paths.check(entryPath);
@@ -1590,7 +1944,7 @@ export class CheckpointStore {
    * that the `.gitignore` files of any of them ignore is left out entirely.
    */
   async #compare(
-    gitdir: string,
+    objects: ObjectReader,
     from: Commit,
     to: Commit,
     also: Commit[] = [],
@@ -1599,7 +1953,7 @@ export class CheckpointStore {
     const unreadable = unread(snapshots);
     const comparison: Comparison = { changes: [], omitted: [] };
     for (const change of await this.#diff(
-      gitdir,
+      objects,
       snapshots.map((snapshot) => snapshot.tree),
       snapshots.map(() => GitignoreRules.none),
     ))
@@ -1619,7 +1973,7 @@ export class CheckpointStore {
    * ignores.
    */
   async #diff(
-    gitdir: string,
+    objects: ObjectReader,
     trees: Array<string | undefined>,
     inherited: GitignoreRules[],
     prefix = "",
@@ -1628,7 +1982,7 @@ export class CheckpointStore {
     const [from, to] = trees;
     if (from === to) return changes;
     const entries = await Promise.all(
-      trees.map((tree) => this.#entries(gitdir, tree)),
+      trees.map((tree) => this.#entries(objects, tree)),
     );
     const rules = await Promise.all(
       entries.map(async (found, index) => {
@@ -1636,7 +1990,7 @@ export class CheckpointStore {
         return file && file.mode !== TREE_MODE && file.mode !== "120000"
           ? inherited[index]!.within(
               prefix,
-              await this.#gitignore(gitdir, file.oid),
+              await this.#gitignore(objects, file.oid),
             )
           : inherited[index]!;
       }),
@@ -1669,7 +2023,7 @@ export class CheckpointStore {
       const rightTree = right?.mode === TREE_MODE ? right.oid : undefined;
       if (leftTree || rightTree)
         await this.#diff(
-          gitdir,
+          objects,
           [
             leftTree,
             rightTree,
@@ -1697,12 +2051,15 @@ export class CheckpointStore {
   }
 
   /** The rules of a stored `.gitignore`. They are kept by content, which is the same in every store. */
-  async #gitignore(gitdir: string, oid: string): Promise<Ignore | undefined> {
+  async #gitignore(
+    objects: ObjectReader,
+    oid: string,
+  ): Promise<Ignore | undefined> {
     if (!this.#gitignores.has(oid)) {
       let rules: Ignore | undefined;
       try {
         rules = gitignoreRules(
-          await readBlobLimited(gitdir, oid, MAX_GITIGNORE_BYTES),
+          await objects.readBlobLimited(oid, MAX_GITIGNORE_BYTES),
         );
       } catch (cause) {
         if (!(cause instanceof CheckpointFileTooLargeError)) throw cause;
@@ -1715,13 +2072,32 @@ export class CheckpointStore {
   }
 
   async #entries(
-    gitdir: string,
+    objects: ObjectReader,
     tree: string | undefined,
   ): Promise<Map<string, TreeEntry>> {
     if (!tree) return new Map();
     return new Map(
-      (await readTree(gitdir, tree)).map((entry) => [entry.name, entry]),
+      (await readTree(objects, tree)).map((entry) => [entry.name, entry]),
     );
+  }
+
+  /**
+   * The project's history, made when `create` says so. One whose checkpoints
+   * are still where an earlier version kept them starts to move them.
+   */
+  async #history(
+    project: CheckpointProject,
+    create = false,
+  ): Promise<History | undefined> {
+    const history = await this.#repositories.open(project, create);
+    if (history?.legacy && !this.#migrations.has(storageOf(project)))
+      void this.migrate(project).catch(() => {});
+    return history;
+  }
+
+  /** What reads the project's objects; one without a history holds none. */
+  async #objects(project: CheckpointProject): Promise<ObjectReader> {
+    return (await this.#history(project))?.objects ?? NO_OBJECTS;
   }
 
   /** Snapshots and changes of one project run one at a time: two conversations may work in it at once. */
@@ -1729,7 +2105,7 @@ export class CheckpointStore {
     project: CheckpointProject,
     operation: () => Promise<T>,
   ): Promise<T> {
-    const key = checkpointDirectory(project);
+    const key = storageOf(project);
     const result = (this.#queues.get(key) ?? Promise.resolve()).then(
       operation,
       operation,
@@ -1763,6 +2139,23 @@ function ignoredNow(snapshot: Snapshot, filePath: string): boolean {
   }
   return false;
 }
+
+/** The objects of a project that has no history yet: there are none. */
+const NO_OBJECTS: ObjectReader = {
+  read: async (oid) => {
+    throw new DamagedObjectError(oid);
+  },
+  readBlobLimited: async (oid) => {
+    throw new DamagedObjectError(oid);
+  },
+  writeBlobTo: async (oid) => {
+    throw new DamagedObjectError(oid);
+  },
+  type: async (oid) => {
+    throw new DamagedObjectError(oid);
+  },
+  exists: async () => false,
+};
 
 /** Waits for every operation, also after one failed, so that nothing is still running when the failure is reported. */
 async function all<T>(operations: Array<Promise<T>>): Promise<T[]> {
@@ -1995,27 +2388,6 @@ async function present(target: string): Promise<Stats | undefined> {
   });
 }
 
-// Errors Windows gives for a file another program has open, such as a virus scanner reading it just then.
-const HELD_FILE = new Set(["EBUSY", "EPERM", "EACCES"]);
-
-/**
- * Removes an object, trying a few times over a moment while another program
- * holds it. False when it is still held, or cannot be removed: what the store
- * needs is not affected, and a later pass removes it.
- */
-async function removeObjectIfFree(gitdir: string, oid: string): Promise<boolean> {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await removeObject(gitdir, oid);
-      return true;
-    } catch (error) {
-      if (!HELD_FILE.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
-      if (attempt === 2) return false;
-      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
-    }
-  }
-}
-
 /** What a prune or clear removed, without the size of the whole store that the pass also found. */
 async function withoutHeld(
   sweep: Promise<CheckpointUsage | undefined>,
@@ -2026,14 +2398,14 @@ async function withoutHeld(
 
 /** Whether the store was last pruned at least `interval` ago, or at a time that is not known or still to come. */
 async function due(
-  gitdir: string,
+  directory: string,
   now: number,
   interval: number,
 ): Promise<boolean> {
   let at: unknown;
   try {
     ({ at } = JSON.parse(
-      await readFile(path.join(gitdir, PRUNED_FILE), "utf8"),
+      await readFile(path.join(directory, PRUNED_FILE), "utf8"),
     ) as { at?: unknown });
   } catch {
     return true;
@@ -2046,11 +2418,11 @@ async function due(
   );
 }
 
-async function readStatCache(gitdir: string): Promise<StatCache> {
+async function readStatCache(directory: string): Promise<StatCache> {
   try {
     const entries = Object.entries(
       JSON.parse(
-        await readFile(path.join(gitdir, STAT_CACHE_FILE), "utf8"),
+        await readFile(path.join(directory, STAT_CACHE_FILE), "utf8"),
       ) as Record<string, FileSignature & FileEntry>,
     );
     return new Map(

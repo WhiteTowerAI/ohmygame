@@ -112,12 +112,136 @@ an operation rolls back when possible rather than silently overwriting them.
 
 ## Storage and file scope
 
-The daemon stores Git-compatible objects in the project's storage directory at
-`checkpoints/`, outside its workspace. The workspace does not need Git;
-snapshotting never writes its `.git`, branches, index, or `.gitignore` files.
+Snapshots live in a checkpoint store outside the workspace. The workspace does
+not need Git; snapshotting never writes its `.git`, branches, index, or
+`.gitignore` files.
 Explicit Undo, Reapply and Restore can restore `.gitignore` alongside other
 project files. This is internal snapshot storage rather than a user-facing Git
 workflow. File modes retain only whether a file is executable.
+
+### Where the store is
+
+Projects on one volume share one store, so a file that several projects, or
+several snapshots, hold is kept once. The project's storage folder names its
+store and its history in `checkpoint-store.json`,
+`{ "version": 2, "store": { "kind": ..., "root"? }, "history": <uuid> }`:
+
+- `data`: the project's storage is `<data>/projects/<id>` and its workspace is
+  on the volume of the data folder. The store is `<data>/checkpoint-store`,
+  found from the storage path so that a moved data folder still finds it.
+- `volume`: the workspace is on another volume. The store is
+  `<volume>/.ohmygame-checkpoints/<installation>`, hidden on Windows; the
+  installation id is in the data store's `store.json`, so two installations
+  never share a store.
+- `local`: that volume root cannot be written. The store is
+  `<workspace>/.ohmygame/local/checkpoint-store`.
+- `beside`: without a data folder (tests), `<storage>/checkpoint-store`.
+
+### Store layout
+
+```
+store.json                 { "version": 2, "installation"?, "created" }
+index.sqlite               every object: what it is, where its content is,
+                           and the content of small objects and of deltas
+files/ab/<38 hex>[.zst]    blobs larger than 64 KiB, as they are or zstd-compressed
+histories/<uuid>/
+  head                     the newest snapshot
+  commits                  every snapshot the history wrote, one per line
+  owner.json               the storage folder that owns the history
+  stat-cache.json, unfinished.json, cleared.json, pruned.json
+  migrated.json            what the move from an earlier version did
+  migrating.json, quarantine/   while moving from an earlier version
+tmp/
+```
+
+Object ids are Git's, of the same content, so snapshot ids in session files do
+not change with the store. `index.sqlite` (`src/daemon/checkpoint-index.ts`)
+has one row for each object, with its type, size, where its content is, what
+it takes on disk and when it was written. It runs in WAL mode with
+`synchronous=FULL`, so a change it reports done survives a crash, and with
+incremental auto-vacuum, so removed objects give their room back. Its layout
+version is SQLite's `user_version`; an index from a newer version, or one
+that cannot be read, is left as it is and the store reports that it cannot
+use it.
+
+An object is kept in one of three places (`src/daemon/checkpoint-content.ts`):
+
+- **Inline**: trees, commits and blobs up to 64 KiB are kept whole in the
+  index, zstd-compressed when that makes them at least 10% smaller.
+- **File**: a larger blob is a file under `files/`, without a header, so a
+  restore can clone it. A snapshot of a large file clones the workspace file
+  into the store where the volume can: on APFS (`clonefile`) and ReFS
+  (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`) through the native module in
+  `native/file-clone`, and on Linux through `copyFile` with
+  `COPYFILE_FICLONE_FORCE`. A clone takes no room until one side changes, so
+  such an object is kept as it is and marked shared. Where cloning fails the
+  file is copied, and compressed when zstd makes it at least 10% smaller,
+  judged on its first 64 KB first, so that media files are not compressed in
+  vain. A large blob is compressed and read back as a stream, with its size
+  in the zstd frame header.
+- **Delta**: an older version of a file or folder, kept in the index as what
+  turns a newer version back into it (`src/daemon/checkpoint-delta.ts`).
+
+After each snapshot, every file and folder it changed has its previous
+version made a delta from the new one, in the snapshot's queue. The newest
+version is always whole, so restoring the current state or a recent turn
+reads no deltas, and an edit of a few bytes to a large file costs about as
+many bytes in the store. A delta is kept only when it is at most half of
+what the older version took, after it was applied and checked; no chain is
+more than 50 deltas long, so a version further back stays whole. A version
+whose base is made a delta in turn now reaches it through that base. A blob
+that zstd cannot make smaller, such as an image, a version smaller than
+256 bytes and one larger than 32 MiB are not made deltas.
+Reading a delta applies its chain and checks the result against its id. A
+version that a newer one replaced, or whose file the workspace no longer
+holds, is no longer marked shared: its clone now takes room of its own. Such
+a version that stays whole, as one past the deepest a chain goes does, is
+compressed when that saves enough, and the compressed file is read back and
+checked against its id before it replaces the other.
+
+A copied project folder names the same history. When a project opens a
+history that `owner.json` gives to another storage folder that still names it,
+the history is copied to a new id, and both projects keep their snapshots; when
+that folder is gone, the project takes the history over. Removing a project
+removes its history; the next sweep frees what only it needed.
+
+### Removing unused objects
+
+A sweep marks what every history of the store keeps (its `commits`, `head`
+and the target of an unfinished restore, after the prune below rewrote
+`commits` to the snapshots it keeps) and removes the rest that is older than
+24 hours. An object that deltas are made from is not removed before
+them: each of them is first kept whole, or removed when it goes as well, as
+the sweep removes the deepest deltas first. A file is moved aside before its
+row is removed, so a file another program holds open is left, and the index
+then gives the room back to the disk. A snapshot being taken registers the objects it reuses, and an
+object is checked and removed under the same lock with which a snapshot finds
+it, so a sweep never removes what a snapshot is about to name. Objects a
+restore cloned are dated when they are cloned. A history whose project
+folder is gone is removed an hour after it was last used. No sweep runs in a
+store while any of its histories is being migrated.
+
+### Moving from earlier versions
+
+Earlier versions kept a Git repository at `<storage>/checkpoints`. When the
+daemon first opens such a project it moves the records over at once and
+reads the old objects through the repository until they are all moved: the
+daemon moves every project in turn in the background after it starts, four
+workers to a project, and removes each object from the old repository once
+the store has it and checked it, so the repository itself records how far it
+came and an interrupted move goes on where it stopped. An object that cannot
+be read is moved to `quarantine/` in the history. An object is removed from the old repository only after the store wrote it,
+synced its file and folder, committed its row durably and read it back whole
+through the path every read takes; anything else leaves it in the repository
+for the next attempt. A repository that holds Git pack files, which this
+version does not read, is left in place after the move. When the move is
+done, `migrated.json` records how many objects were moved and quarantined.
+Once, after that, the history's snapshots are made deltas of the ones after
+them, in the order they were taken, and the large files of the newest
+snapshot that still match the workspace are made clones of it, so the store
+takes what it would have taken had it always been this version. A version
+that still uses the old repository after a downgrade starts a new one; moving
+to this version again merges it, and the newer head wins.
 
 Snapshots include creative project files and workspace asset metadata. They
 exclude `node_modules` and `.git` anywhere, and these paths at the workspace root:
@@ -205,7 +329,7 @@ snapshot, since a snapshot of an unchanged workspace is reused. One made
 before shows that its file history was cleared in **Plugin changes** and has
 no Undo.
 
-The store records the time of the last clear in `ohmygame-cleared.json`,
+The store records the time of the last clear in the history's `cleared.json`,
 before it removes anything, so a clear that stops partway still shows those
 turns as cleared. A file another program holds open, as a virus scanner can on
 Windows, is tried again a few times and otherwise left for the next clear or
@@ -276,7 +400,10 @@ restoring files.
 
 ## Code and verification
 
-- Storage: `src/daemon/checkpoints.ts`, `src/daemon/checkpoint-objects.ts`.
+- Storage: `src/daemon/checkpoints.ts`, `src/daemon/checkpoint-repository.ts`
+  (placement, histories, migration), `src/daemon/checkpoint-content.ts`
+  (objects), `src/daemon/checkpoint-objects.ts` (object format),
+  `src/daemon/file-clone.ts` and `native/file-clone` (cloning).
 - Boundaries and persistence: `src/daemon/agent.ts`, `src/daemon/checkpoint-extension.ts`.
 - HTTP coordination and recovery: `src/daemon/project-writes.ts`,
   `src/daemon/checkpoint-routes.ts`, `src/daemon/workspace-notice.ts`.
@@ -284,7 +411,8 @@ restoring files.
   `src/renderer/workspace-version.ts`, and `src/renderer/project-file-history.tsx`
   for clearing the file history, by hand and automatically;
   `src/daemon/file-history-settings.ts` keeps the automatic choice.
-- Tests: `test/checkpoints.test.ts`, `test/turn-checkpoints.test.ts`,
+- Tests: `test/checkpoints.test.ts` (with the shared store and migration),
+  `test/checkpoint-safety.test.ts`, `test/turn-checkpoints.test.ts`,
   `test/checkpoint-routes.test.ts`, `test/checkpoint-references.test.ts`,
   `test/preview-checkpoints.test.ts`, and the canvas storage suites.
 

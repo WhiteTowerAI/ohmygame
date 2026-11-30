@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   mkdtemp,
   mkdir,
@@ -18,17 +18,23 @@ import {
   CheckpointChangedError,
   CheckpointIncompleteError,
   CheckpointStore,
-  checkpointDirectory,
 } from "../src/daemon/checkpoints.js";
 import {
   DamagedObjectError,
+  LooseObjects,
   readCommitTree,
   readTree,
-  verifyBlob,
   writeCommit,
-  writeObject,
   writeTree,
 } from "../src/daemon/checkpoint-objects.js";
+import { INLINE_MAX_BYTES } from "../src/daemon/checkpoint-content.js";
+import {
+  blobFile,
+  damageObject,
+  historyDirectory,
+  storeObjects,
+  writeStoreObject,
+} from "./checkpoint-test-store.js";
 
 const hooks = vi.hoisted(() => ({
   beforeStat: undefined as ((target: string) => Promise<void>) | undefined,
@@ -79,14 +85,6 @@ async function game() {
   return { workspacePath, storagePath };
 }
 
-function objectFile(project: Awaited<ReturnType<typeof game>>, oid: string) {
-  return path.join(
-    checkpointDirectory(project),
-    "objects",
-    oid.slice(0, 2),
-    oid.slice(2),
-  );
-}
 
 it("rolls files back when persisting the associated conversation rewind fails", async () => {
   const project = await game();
@@ -173,7 +171,7 @@ it.skipIf(process.platform === "win32")(
     const original = await store.snapshot(project);
     await writeFile(path.join(project.workspacePath, "src/a.ts"), "two");
     hooks.afterRename = async (target) => {
-      if (path.basename(target) !== "ohmygame-stat-cache.json") return;
+      if (path.basename(target) !== "stat-cache.json") return;
       hooks.afterRename = undefined;
       await rename(project.workspacePath, outside);
       await symlink(outside, project.workspacePath);
@@ -253,7 +251,7 @@ it.skipIf(process.platform === "win32")(
     await writeFile(file, "two");
     const after = await store.snapshot(project);
     hooks.afterRename = async (target) => {
-      if (path.basename(target) !== "ohmygame-stat-cache.json") return;
+      if (path.basename(target) !== "stat-cache.json") return;
       hooks.afterRename = undefined;
       await rename(path.join(project.workspacePath, "src"), outside);
       await symlink(outside, path.join(project.workspacePath, "src"));
@@ -271,13 +269,18 @@ it.skipIf(process.platform === "win32")(
     const project = await game();
     const file = path.join(project.workspacePath, "src/a.ts");
     const outside = path.join(project.storagePath, "outside");
+    // Large and random, to be kept as it is in a file of its own, which restoring stats before it clones or reads it.
+    const large = randomBytes(INLINE_MAX_BYTES + 1);
+    await writeFile(file, large);
     const store = new CheckpointStore();
     const original = await store.snapshot(project);
     await writeFile(file, "two");
-    const oid = createHash("sha1").update("blob 3\0one").digest("hex");
-    hooks.beforeRead = async (target) => {
-      if (target !== objectFile(project, oid)) return;
-      hooks.beforeRead = undefined;
+    const oid = createHash("sha1").update(`blob ${large.length}\0`).update(large).digest("hex");
+    const object = blobFile(project, oid);
+    // The blob is found, and is about to be cloned or read, when the folder is swapped for a link.
+    hooks.beforeStat = async (target) => {
+      if (target !== object) return;
+      hooks.beforeStat = undefined;
       await rename(path.join(project.workspacePath, "src"), outside);
       await symlink(outside, path.join(project.workspacePath, "src"));
     };
@@ -297,7 +300,7 @@ it("blocks other mutations until an interrupted operation is recovered, includin
   await writeFile(file, "partial");
   const partial = await store.snapshot(project);
   await writeFile(
-    path.join(checkpointDirectory(project), "ohmygame-unfinished.json"),
+    path.join(await historyDirectory(project), "unfinished.json"),
     JSON.stringify({ previous: original }),
   );
   for (const operation of [
@@ -325,7 +328,7 @@ it("keeps the original recovery target while a retry is in progress", async () =
   const original = await store.snapshot(project);
   await writeFile(file, "partial");
   await writeFile(
-    path.join(checkpointDirectory(project), "ohmygame-unfinished.json"),
+    path.join(await historyDirectory(project), "unfinished.json"),
     JSON.stringify({ previous: original }),
   );
   hooks.beforeRename = async (target) => {
@@ -343,10 +346,7 @@ it.each(["not json", "{}", "null", '{"previous":"../../config"}'])(
     const project = await game();
     const store = new CheckpointStore();
     const original = await store.snapshot(project);
-    const marker = path.join(
-      checkpointDirectory(project),
-      "ohmygame-unfinished.json",
-    );
+    const marker = path.join(await historyDirectory(project), "unfinished.json");
     await writeFile(marker, record);
     await expect(store.restore(project, original)).rejects.toThrow();
     await expect(
@@ -363,10 +363,7 @@ it("does not treat an unreadable recovery marker as an absent one", async () => 
   const project = await game();
   const store = new CheckpointStore();
   const original = await store.snapshot(project);
-  const marker = path.join(
-    checkpointDirectory(project),
-    "ohmygame-unfinished.json",
-  );
+  const marker = path.join(await historyDirectory(project), "unfinished.json");
   hooks.beforeRead = async (target) => {
     if (target === marker)
       throw Object.assign(new Error("marker unavailable"), { code: "EIO" });
@@ -392,8 +389,7 @@ it.each(["missing", "damaged"] as const)(
     const original = await store.snapshot(project);
     await store.snapshot(project);
     const oid = createHash("sha1").update("blob 3\0one").digest("hex");
-    if (fault === "missing") await rm(objectFile(project, oid));
-    else await writeFile(objectFile(project, oid), deflateSync("blob 3\0xxx"));
+    await damageObject(project, oid, fault === "missing" ? "missing" : Buffer.from("xxx"));
     const snapshot = await store.snapshot(project);
     expect(snapshot).toBe(original);
     expect(
@@ -416,10 +412,7 @@ it("repairs a damaged streamed asset without losing the readable source", async 
     .update(`blob ${source.length}\0`)
     .update(source)
     .digest("hex");
-  await writeFile(
-    objectFile(project, oid),
-    Buffer.from("nonempty damaged object"),
-  );
+  await damageObject(project, oid, Buffer.from("nonempty damaged object"));
   expect(await store.snapshot(project)).toBe(original);
   expect(
     Buffer.from((await store.read(project, original, "pack.bin"))!).equals(
@@ -430,11 +423,14 @@ it("repairs a damaged streamed asset without losing the readable source", async 
 
 it("fails snapshot when repairing an object fails instead of trusting its damaged replacement", async () => {
   const project = await game();
+  // Large and random, to be kept in a file of its own as it is, which a repair renames into place.
+  const content = randomBytes(INLINE_MAX_BYTES + 1);
+  await writeFile(path.join(project.workspacePath, "src/a.ts"), content);
   const store = new CheckpointStore();
   const original = await store.snapshot(project);
-  const oid = createHash("sha1").update("blob 3\0one").digest("hex");
-  const damaged = objectFile(project, oid);
-  await writeFile(damaged, deflateSync("blob 3\0xxx"));
+  const oid = createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+  const damaged = blobFile(project, oid);
+  await writeFile(damaged, Buffer.from("xxx"));
   hooks.beforeRename = async (target) => {
     if (target === damaged) throw new Error("object store unavailable");
   };
@@ -444,8 +440,8 @@ it("fails snapshot when repairing an object fails instead of trusting its damage
   hooks.beforeRename = undefined;
   expect(await store.snapshot(project)).toBe(original);
   expect(
-    Buffer.from((await store.read(project, original, "src/a.ts"))!).toString(),
-  ).toBe("one");
+    Buffer.from((await store.read(project, original, "src/a.ts"))!).equals(content),
+  ).toBe(true);
 });
 
 it("ignores malformed stat-cache entries and reads the actual source", async () => {
@@ -454,7 +450,7 @@ it("ignores malformed stat-cache entries and reads the actual source", async () 
   const original = await store.snapshot(project);
   const stats = await lstat(path.join(project.workspacePath, "src/a.ts"));
   await writeFile(
-    path.join(checkpointDirectory(project), "ohmygame-stat-cache.json"),
+    path.join(await historyDirectory(project), "stat-cache.json"),
     JSON.stringify({
       "src/a.ts": {
         size: stats.size,
@@ -489,18 +485,20 @@ it("preserves generated history and caches while restoring creative state, inclu
   expect(
     await store.read(project, original, ".godot/imported.bin"),
   ).toBeUndefined();
-  const gitdir = checkpointDirectory(project);
+  const objects = storeObjects(project);
+  const writer = objects.writer();
   // Simulate a checkpoint written before the exclusion policy was updated.
-  const root = await readTree(gitdir, await readCommitTree(gitdir, original));
-  const blob = await writeObject(gitdir, "blob", Buffer.from("old history"));
-  const canvas = await writeTree(gitdir, [
+  const root = await readTree(objects, await readCommitTree(objects, original));
+  const blob = await writer.write("blob", Buffer.from("old history"));
+  const canvas = await writeTree(writer, [
     { mode: "100644", name: "jobs.json", oid: blob },
   ]);
-  const legacyTree = await writeTree(gitdir, [
+  const legacyTree = await writeTree(writer, [
     ...root,
     { mode: "40000", name: "canvas", oid: canvas },
   ]);
-  const legacy = await writeCommit(gitdir, legacyTree, undefined, []);
+  const legacy = await writeCommit(writer, legacyTree, undefined, []);
+  writer.end();
   expect(await store.diff(project, original, legacy)).toEqual([]);
   await writeFile(assets, "new assets");
   const after = await store.snapshot(project);
@@ -518,20 +516,20 @@ it("preserves generated history and caches while restoring creative state, inclu
 });
 
 it.each(["commit", "wrong size"])(
-  "rejects a hash-valid non-blob or malformed streamed header: %s",
+  "rejects a hash-valid non-blob or malformed streamed header in a git repository: %s",
   async (kind) => {
     const project = await game();
-    const gitdir = checkpointDirectory(project);
-    await new CheckpointStore().snapshot(project);
+    const objects = new LooseObjects(path.join(project.storagePath, "checkpoints"));
     const raw = Buffer.from(
       kind === "commit" ? "commit 3\0one" : "blob 4\0one",
     );
     const oid = createHash("sha1").update(raw).digest("hex");
-    await mkdir(path.dirname(objectFile(project, oid)), { recursive: true });
-    await writeFile(objectFile(project, oid), deflateSync(raw));
-    await expect(verifyBlob(gitdir, oid)).rejects.toBeInstanceOf(
+    await mkdir(path.dirname(objects.file(oid)), { recursive: true });
+    await writeFile(objects.file(oid), deflateSync(raw));
+    await expect(objects.streamBlob(oid)).rejects.toBeInstanceOf(
       DamagedObjectError,
     );
+    expect(await objects.has(oid, "blob")).toBe(false);
   },
 );
 
@@ -541,9 +539,8 @@ it.each([
   Buffer.from("100644 file\0short"),
 ])("rejects hash-valid malformed tree entries", async (content) => {
   const project = await game();
-  const gitdir = checkpointDirectory(project);
-  const tree = await writeObject(gitdir, "tree", content);
-  await expect(readTree(gitdir, tree)).rejects.toBeInstanceOf(
+  const tree = await writeStoreObject(project, "tree", content);
+  await expect(readTree(storeObjects(project), tree)).rejects.toBeInstanceOf(
     DamagedObjectError,
   );
 });
@@ -552,7 +549,7 @@ it("a successful snapshot must have readable blobs even after an existing blob i
   const store = new CheckpointStore();
   await store.snapshot(project);
   const oid = createHash("sha1").update("blob 3\0one").digest("hex");
-  await writeFile(objectFile(project, oid), deflateSync("blob 3\0xxx"));
+  await damageObject(project, oid, Buffer.from("xxx"));
   const snapshot = await store.snapshot(project);
   expect(
     Buffer.from((await store.read(project, snapshot, "src/a.ts"))!).toString(),
@@ -563,8 +560,8 @@ it("a successful snapshot must repair a damaged tree when the original workspace
   const project = await game();
   const store = new CheckpointStore();
   const first = await store.snapshot(project);
-  const rootTree = await readCommitTree(checkpointDirectory(project), first);
-  await writeFile(objectFile(project, rootTree), Buffer.from("truncated-tree"));
+  const rootTree = await readCommitTree(storeObjects(project), first);
+  await damageObject(project, rootTree, Buffer.from("truncated-tree"));
   const snapshot = await store.snapshot(project);
   expect(
     Buffer.from((await store.read(project, snapshot, "src/a.ts"))!).toString(),
@@ -618,7 +615,7 @@ it.skipIf(process.platform === "win32")(
     const before = await store.snapshot(project);
     await writeFile(file, "two");
     hooks.afterRename = async (target) => {
-      if (path.basename(target) !== "ohmygame-stat-cache.json") return;
+      if (path.basename(target) !== "stat-cache.json") return;
       hooks.afterRename = undefined;
       await rename(path.join(project.workspacePath, "src"), outside);
       await symlink(outside, path.join(project.workspacePath, "src"));
@@ -640,7 +637,7 @@ it("failed recovery must retain the original unfinished recovery target", async 
   // still identifies the complete state that recovery must return to.
   await writeFile(file, "partial");
   await writeFile(
-    path.join(checkpointDirectory(project), "ohmygame-unfinished.json"),
+    path.join(await historyDirectory(project), "unfinished.json"),
     JSON.stringify({ previous: original }),
   );
   hooks.beforeRename = async (target) => {

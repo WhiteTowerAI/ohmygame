@@ -1,7 +1,6 @@
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { createReadStream, createWriteStream, type Stats } from "node:fs";
 import {
-  copyFile,
   lstat,
   mkdir,
   open,
@@ -18,7 +17,6 @@ import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import {
   constants,
-  createDeflate,
   createInflate,
   deflate,
   inflate,
@@ -26,10 +24,22 @@ import {
 } from "node:zlib";
 
 /**
- * The part of a bare git repository that checkpoints need: loose objects,
- * trees, commits and one branch. `git` can read the result, but nothing here
- * needs it. Every file is written under a temporary name and then renamed, so
- * a process that is stopped half way leaves no damaged object. A machine that
+ * The objects checkpoints are made of, and how they are stored.
+ *
+ * Every object has the id git gives it: the SHA-1 of its type, its size and
+ * its content. A tree lists the files and folders of one folder, a commit
+ * names the tree of the whole workspace, and a blob is the content of one
+ * file. Ids never change however an object is stored, so a store can move to
+ * another format without anything that names its snapshots, such as a
+ * conversation, having to change.
+ *
+ * `LooseObjects` keeps objects as git keeps loose ones: each deflated in a
+ * file named after its id. Checkpoints were kept like this, in a bare git
+ * repository for each project, until they moved to `ContentStore`, which
+ * keeps trees and commits like this and the content of files as it is.
+ *
+ * Every file is written under a temporary name and then renamed, so a
+ * process that is stopped half way leaves no damaged object. A machine that
  * loses power still can, so objects are checked against their id when read.
  */
 
@@ -53,10 +63,16 @@ export class SourceError extends Error {
 /** A file to store did not hold still while it was read. */
 export class FileChangedError extends Error {}
 
-/** A stored object is not what its id stands for. */
+/** A stored object is not what its id stands for, or is not there. */
 export class DamagedObjectError extends Error {
   constructor(readonly oid: string) {
     super(`Checkpoint object ${oid} is damaged`);
+  }
+}
+
+export class CheckpointFileTooLargeError extends Error {
+  constructor(readonly preview: Buffer = Buffer.alloc(0)) {
+    super("Checkpoint file is too large to display");
   }
 }
 
@@ -67,71 +83,75 @@ export interface Commit {
   unreadable: string[];
 }
 
+export type ObjectType = "blob" | "tree" | "commit";
+
+/** An object as a store holds it on disk. */
+export interface StoredObject {
+  oid: string;
+  /** The bytes its file takes. */
+  size: number;
+  /** When the object file was written or last changed. */
+  changedMs: number;
+}
+
+/** Reading objects, from whichever store holds them. */
+export interface ObjectReader {
+  /** The object's content, checked against its id. Throws `DamagedObjectError` when it is missing or not whole. */
+  read(oid: string, type: ObjectType): Promise<Buffer>;
+  /** A blob's content, or `CheckpointFileTooLargeError` with its start when it is larger than `limit`. */
+  readBlobLimited(oid: string, limit: number): Promise<Buffer>;
+  /**
+   * Writes a blob's content into a new file at `target`. `check` runs just
+   * before the file is made. The caller owns `target` and removes what is
+   * left of it after a failure.
+   */
+  writeBlobTo(
+    oid: string,
+    target: string,
+    mode?: number,
+    check?: () => Promise<void>,
+  ): Promise<void>;
+  /** The type of a stored object, read without reading all of it. */
+  type(oid: string): Promise<ObjectType>;
+  /** Whether a file stands for this object, whole or not. */
+  exists(oid: string): Promise<boolean>;
+}
+
+/**
+ * Writing the objects of one snapshot. Each object it writes or finds is one
+ * the snapshot is going to name, which a collection must not remove while
+ * the snapshot is under way: see `ContentStore.collect`. `end` once the
+ * commit is recorded, or the snapshot failed.
+ */
+export interface ObjectWriter {
+  /** Whether the store holds this object whole. */
+  has(oid: string, type: ObjectType): Promise<boolean>;
+  write(type: ObjectType, content: Buffer): Promise<string>;
+  /**
+   * Stores a workspace file as a blob. `stats` are the file's as the caller
+   * found it: `FileChangedError` when what was read is not that file any
+   * more. A failure to read the file is a `SourceError`.
+   */
+  writeFile(file: string, stats: Stats): Promise<string>;
+  /** Stores a file that does not hold still, from a copy of it that does. */
+  writeFileCopy(file: string): Promise<string>;
+  end(): void;
+}
+
 export const TREE_MODE = "40000";
-const HEAD_REF = "refs/heads/checkpoints";
 const MESSAGE = "checkpoint\n";
 const UNREADABLE_LINE = /^checkpoint\n\nunreadable: ([^\n]*)\n$/;
-/** Larger files are streamed instead of being held in memory, and are read twice: once for their id and once to store them. */
+/** Larger files are streamed instead of being held in memory. */
 export const BUFFERED_BYTES = 4 * 1024 * 1024;
 // Deflate shrinks content about a thousand times at most, so an object this small is safe to inflate in memory.
 const BUFFERED_OBJECT_BYTES = 64 * 1024;
-// The level git itself uses for loose objects: assets hardly compress, so speed matters more.
+// The level git itself uses for loose objects.
 const COMPRESSION = { level: 1 };
+/** The start of the names of files that are still being written. Ones older than a pass are removed by `listFanout`. */
+export const UNFINISHED_PREFIX = "tmp_";
 
 const deflateBuffer = promisify(deflate);
 const inflateBuffer = promisify(inflate);
-
-export type ObjectType = "blob" | "tree" | "commit";
-
-/** Reuses verification only for settled objects whose identity, size and times have not changed. */
-export class ObjectVerifier {
-  readonly #verified = new Map<string, { type: ObjectType; stats: Stats }>();
-
-  async has(gitdir: string, oid: string, type: ObjectType): Promise<boolean> {
-    const target = objectPath(gitdir, oid);
-    const stats = await objectStats(target);
-    if (!stats?.isFile() || stats.size === 0) {
-      this.#verified.delete(target);
-      return false;
-    }
-    const cached = this.#verified.get(target);
-    if (cached?.type === type && sameObject(cached.stats, stats)) return true;
-    this.#verified.delete(target);
-    try {
-      if (type === "blob") await verifyBlob(gitdir, oid);
-      else await readObject(gitdir, oid, type);
-    } catch (error) {
-      if (error instanceof DamagedObjectError) return false;
-      throw error;
-    }
-    const after = await objectStats(target);
-    if (!after?.isFile() || !sameObject(stats, after)) return false;
-    // Young objects can change again within a file system's timestamp resolution.
-    if (Math.max(after.mtimeMs, after.ctimeMs) <= Date.now() - 2_000) {
-      if (this.#verified.size >= 4_096)
-        this.#verified.delete(this.#verified.keys().next().value!);
-      this.#verified.set(target, { type, stats: after });
-    }
-    return true;
-  }
-}
-
-async function objectStats(target: string): Promise<Stats | undefined> {
-  return await lstat(target).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return undefined;
-    throw error;
-  });
-}
-
-function sameObject(left: Stats, right: Stats): boolean {
-  return (
-    left.dev === right.dev &&
-    left.ino === right.ino &&
-    left.size === right.size &&
-    left.mtimeMs === right.mtimeMs &&
-    left.ctimeMs === right.ctimeMs
-  );
-}
 
 /** Marks a failure as one of reading the files to store, so that it is not taken for a failure of the store. */
 export async function fromSource<T>(operation: Promise<T>): Promise<T> {
@@ -140,195 +160,435 @@ export async function fromSource<T>(operation: Promise<T>): Promise<T> {
   });
 }
 
-export async function initialize(gitdir: string): Promise<void> {
-  if (await exists(path.join(gitdir, "HEAD"))) return;
-  // The folder the store is in is not made along with it: where that folder is gone, the project was removed.
-  await mkdir(gitdir).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "EEXIST") throw error;
-  });
-  await mkdir(path.join(gitdir, "objects"), { recursive: true });
-  await mkdir(path.join(gitdir, "refs", "heads"), { recursive: true });
-  await writeAtomically(
-    gitdir,
-    path.join(gitdir, "config"),
-    "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n",
-  );
-  await writeAtomically(
-    gitdir,
-    path.join(gitdir, "HEAD"),
-    `ref: ${HEAD_REF}\n`,
-  );
+export function isOid(value: string): boolean {
+  return /^[0-9a-f]{40}$/.test(value);
 }
 
-/** The newest commit, or undefined when there is none yet. */
-export async function readHead(gitdir: string): Promise<string | undefined> {
-  const oid = await readFile(path.join(gitdir, HEAD_REF), "utf8").then(
-    (text) => text.trim(),
-    () => undefined,
-  );
-  return oid && isOid(oid) ? oid : undefined;
+export function blobId(content: Buffer): string {
+  return blobHash(content.length).update(content).digest("hex");
 }
 
-export async function writeHead(gitdir: string, commit: string): Promise<void> {
-  await writeAtomically(gitdir, path.join(gitdir, HEAD_REF), `${commit}\n`);
-}
-
-export async function writeObject(
-  gitdir: string,
-  type: ObjectType,
-  content: Buffer,
-  objects = new ObjectVerifier(),
-): Promise<string> {
-  const header = Buffer.from(`${type} ${content.length}\0`);
-  const oid = createHash("sha1").update(header).update(content).digest("hex");
-  const target = objectPath(gitdir, oid);
-  const valid = () => objects.has(gitdir, oid, type);
-  if (!(await valid())) {
-    const deflated = await deflateBuffer(
-      Buffer.concat([header, content]),
-      COMPRESSION,
-    );
-    await storeObject(
-      target,
-      (temporary) => writeFile(temporary, deflated, { flag: "wx" }),
-      valid,
-    );
-  }
-  return oid;
-}
-
-/** Stores a file's content as a blob. Content the store already holds is not compressed and written again. */
-export async function writeFileBlob(
-  gitdir: string,
-  file: string,
-  size: number,
-  objects = new ObjectVerifier(),
-): Promise<string> {
-  if (size <= BUFFERED_BYTES)
-    return await writeObject(
-      gitdir,
-      "blob",
-      await fromSource(readFile(file)),
-      objects,
-    );
-  const oid = await fileBlobId(file, size);
-  const target = objectPath(gitdir, oid);
-  const valid = () => objects.has(gitdir, oid, "blob");
-  if (await valid()) return oid;
-  await storeObject(
-    target,
-    async (temporary) => {
-      const written = createHash("sha1");
-      await pipeline(
-        fileBlob(file, size, written),
-        createDeflate(COMPRESSION),
-        createWriteStream(temporary, { flags: "wx" }),
-      );
-      if (written.digest("hex") !== oid)
-        throw new FileChangedError(`${file} changed while it was read`);
-    },
-    valid,
-  );
-  return oid;
+/** A hash that gives a blob's id once its `size` bytes of content are added. */
+export function blobHash(size: number): Hash {
+  return createHash("sha1").update(`blob ${size}\0`);
 }
 
 /** The id a file's content has as a blob, without storing it. */
 export async function fileBlobId(file: string, size: number): Promise<string> {
   if (size <= BUFFERED_BYTES) return blobId(await fromSource(readFile(file)));
-  const hash = createHash("sha1");
-  for await (const _ of fileBlob(file, size, hash)) {
-    /* Reading it through is what finds the id. */
-  }
+  const hash = blobHash(size);
+  for await (const chunk of fileChunks(file, size)) hash.update(chunk);
   return hash.digest("hex");
 }
 
-export function blobId(content: Buffer): string {
-  return createHash("sha1")
-    .update(`blob ${content.length}\0`)
-    .update(content)
-    .digest("hex");
-}
-
-/** A large file as a blob with its header. Exactly `size` bytes are read, so a file that grows meanwhile still gives an object that matches its header. */
-async function* fileBlob(
+/**
+ * Exactly `size` bytes of a file, or `FileChangedError` when it holds fewer:
+ * a file that grows meanwhile still gives content that matches its size. A
+ * failure to read it is a `SourceError`.
+ */
+export async function* fileChunks(
   file: string,
   size: number,
-  hash: Hash,
 ): AsyncGenerator<Buffer> {
-  const header = Buffer.from(`blob ${size}\0`);
-  hash.update(header);
-  yield header;
   let read = 0;
-  const stream = createReadStream(file, { end: size - 1 });
-  try {
-    const chunks = stream[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
-    for (
-      let next = await fromSource(chunks.next());
-      !next.done;
-      next = await fromSource(chunks.next())
-    ) {
-      hash.update(next.value);
-      read += next.value.length;
-      yield next.value;
+  if (size > 0) {
+    const stream = createReadStream(file, { end: size - 1 });
+    try {
+      const chunks = stream[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
+      for (
+        let next = await fromSource(chunks.next());
+        !next.done;
+        next = await fromSource(chunks.next())
+      ) {
+        read += next.value.length;
+        yield next.value;
+      }
+    } finally {
+      stream.destroy();
     }
-  } finally {
-    stream.destroy();
   }
   if (read !== size)
     throw new FileChangedError(`${file} changed while it was read`);
 }
 
-/** Stores a file that does not hold still, from a copy that does. */
-export async function writeFileCopyBlob(
-  gitdir: string,
-  file: string,
-  objects = new ObjectVerifier(),
-): Promise<string> {
-  const copy = temporaryPath(gitdir);
+/**
+ * Runs one write or removal of an object at a time. A write that finds the
+ * object already there and a collection that removes it can then never
+ * cross: one of them sees what the other did.
+ */
+const objectLocks = new Map<string, Promise<void>>();
+
+export async function withObjectLock<T>(
+  key: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const previous = objectLocks.get(key);
+  let release!: () => void;
+  const finished = new Promise<void>((resolve) => (release = resolve));
+  objectLocks.set(key, finished);
   try {
-    await fromSource(copyFile(file, copy));
-    return await writeFileBlob(gitdir, copy, (await lstat(copy)).size, objects);
+    if (previous) await previous;
+    return await operation();
   } finally {
-    await rm(copy, { force: true });
+    release();
+    if (objectLocks.get(key) === finished) objectLocks.delete(key);
   }
 }
 
-export async function readObject(
-  gitdir: string,
-  oid: string,
-  type: ObjectType,
-): Promise<Buffer> {
-  const stored = await readFile(objectPath(gitdir, oid)).catch(
-    (error: NodeJS.ErrnoException) => {
-      throw error.code === "ENOENT" ? new DamagedObjectError(oid) : error;
-    },
-  );
-  const object = await inflateBuffer(stored).catch(() => {
-    throw new DamagedObjectError(oid);
-  });
-  const end = object.indexOf(0);
-  if (createHash("sha1").update(object).digest("hex") !== oid)
-    throw new DamagedObjectError(oid);
-  if (
-    end === -1 ||
-    object.toString("latin1", 0, end) !== `${type} ${object.length - end - 1}`
-  )
-    throw new Error(`Checkpoint object ${oid} is not a ${type}`);
-  return object.subarray(end + 1);
-}
+/** Remembers which object files were found whole, for as long as they stay as they were then. */
+export class VerifiedFiles {
+  readonly #verified = new Map<string, Stats>();
 
-export class CheckpointFileTooLargeError extends Error {
-  constructor(readonly preview: Buffer = Buffer.alloc(0)) {
-    super("Checkpoint file is too large to display");
+  /** Whether the file is whole: `verify` throws `DamagedObjectError` when it is not. */
+  async check(file: string, verify: () => Promise<void>): Promise<boolean> {
+    const stats = await fileStats(file);
+    if (!stats?.isFile()) {
+      this.#verified.delete(file);
+      return false;
+    }
+    const cached = this.#verified.get(file);
+    if (cached && sameStats(cached, stats)) return true;
+    this.#verified.delete(file);
+    try {
+      await verify();
+    } catch (error) {
+      if (error instanceof DamagedObjectError) return false;
+      throw error;
+    }
+    const after = await fileStats(file);
+    if (!after?.isFile() || !sameStats(stats, after)) return false;
+    // Young files can change again within a file system's timestamp resolution.
+    if (Math.max(after.mtimeMs, after.ctimeMs) <= Date.now() - 2_000) {
+      if (this.#verified.size >= 16_384)
+        this.#verified.delete(this.#verified.keys().next().value!);
+      this.#verified.set(file, after);
+    }
+    return true;
+  }
+
+  /** Whether the file was found whole and has not changed since. */
+  async known(file: string): Promise<boolean> {
+    const cached = this.#verified.get(file);
+    if (!cached) return false;
+    const stats = await fileStats(file);
+    return !!stats && sameStats(cached, stats);
+  }
+
+  forget(file: string): void {
+    this.#verified.delete(file);
   }
 }
 
-/** Bounded memory even for highly compressed blobs. Validate the complete
- * object when it fits; stop inflating once the display limit is exceeded. */
-export async function readBlobLimited(
-  gitdir: string,
+/**
+ * Objects kept as git keeps loose ones, under `<directory>/objects/`. `git`
+ * can read them, but nothing here needs it.
+ */
+export class LooseObjects implements ObjectReader {
+  readonly #verified = new VerifiedFiles();
+
+  constructor(readonly directory: string) {}
+
+  file(oid: string): string {
+    // Ids come from callers, and they become part of a path.
+    if (!isOid(oid)) throw new Error("Not a checkpoint id");
+    return path.join(this.directory, "objects", oid.slice(0, 2), oid.slice(2));
+  }
+
+  async has(oid: string, type: ObjectType): Promise<boolean> {
+    return await this.#verified.check(this.file(oid), async () => {
+      if (type === "blob") await this.streamBlob(oid);
+      else await this.read(oid, type);
+    });
+  }
+
+  /**
+   * Stores an object unless `has` finds it, by default `this.has`. The file is
+   * written under the object's lock, which the caller may already hold.
+   */
+  async write(
+    type: ObjectType,
+    content: Buffer,
+    has: (oid: string) => Promise<boolean> = (oid) => this.has(oid, type),
+  ): Promise<string> {
+    const header = Buffer.from(`${type} ${content.length}\0`);
+    const oid = createHash("sha1").update(header).update(content).digest("hex");
+    if (await has(oid)) return oid;
+    const target = this.file(oid);
+    const deflated = await deflateBuffer(
+      Buffer.concat([header, content]),
+      COMPRESSION,
+    );
+    await mkdir(path.dirname(target), { recursive: true });
+    await placeFile(target, (temporary) =>
+      writeFile(temporary, deflated, { flag: "wx" }),
+    );
+    return oid;
+  }
+
+  async read(oid: string, type: ObjectType): Promise<Buffer> {
+    const stored = await readFile(this.file(oid)).catch(
+      (error: NodeJS.ErrnoException) => {
+        throw error.code === "ENOENT" ? new DamagedObjectError(oid) : error;
+      },
+    );
+    const object = await inflateBuffer(stored).catch(() => {
+      throw new DamagedObjectError(oid);
+    });
+    const end = object.indexOf(0);
+    if (createHash("sha1").update(object).digest("hex") !== oid)
+      throw new DamagedObjectError(oid);
+    if (
+      end === -1 ||
+      object.toString("latin1", 0, end) !==
+        `${type} ${object.length - end - 1}`
+    )
+      throw new Error(`Checkpoint object ${oid} is not a ${type}`);
+    return object.subarray(end + 1);
+  }
+
+  async readBlobLimited(oid: string, limit: number): Promise<Buffer> {
+    return await readLimited(limit, (destination) =>
+      this.streamBlob(oid, destination),
+    );
+  }
+
+  async writeBlobTo(
+    oid: string,
+    target: string,
+    mode?: number,
+    check?: () => Promise<void>,
+  ): Promise<void> {
+    const size = await lstat(this.file(oid)).then(
+      (stats) => stats.size,
+      () => 0,
+    );
+    if (size <= BUFFERED_OBJECT_BYTES) {
+      const content = await this.read(oid, "blob");
+      await check?.();
+      await writeFile(target, content, { flag: "wx", mode });
+      return;
+    }
+    await check?.();
+    await this.streamBlob(
+      oid,
+      createWriteStream(target, { flags: "wx", mode }),
+    );
+  }
+
+  /**
+   * Streams a blob's content, into `destination` when one is given, and
+   * checks it against its id. `size` learns the size of the content before
+   * the first of it is written.
+   */
+  async streamBlob(
+    oid: string,
+    destination?: NodeJS.WritableStream,
+    size?: (size: number) => void,
+  ): Promise<void> {
+    await streamBlob(
+      oid,
+      [createReadStream(this.file(oid)), createInflate()],
+      { headed: true, ...(size ? { size } : {}) },
+      destination,
+    );
+  }
+
+  async type(oid: string): Promise<ObjectType> {
+    let start: Buffer;
+    const handle = await open(this.file(oid)).catch(
+      (error: NodeJS.ErrnoException) => {
+        throw error.code === "ENOENT" ? new DamagedObjectError(oid) : error;
+      },
+    );
+    try {
+      const buffer = Buffer.alloc(256);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      start = buffer.subarray(0, bytesRead);
+    } finally {
+      await handle.close();
+    }
+    let header: Buffer;
+    try {
+      // The start of a deflated object inflates on its own as far as it goes.
+      header = inflateSync(start, { finishFlush: constants.Z_SYNC_FLUSH });
+    } catch {
+      throw new DamagedObjectError(oid);
+    }
+    const type = header.toString(
+      "latin1",
+      0,
+      Math.max(header.indexOf(0x20), 0),
+    );
+    if (type === "blob" || type === "tree" || type === "commit") return type;
+    throw new DamagedObjectError(oid);
+  }
+
+  async exists(oid: string): Promise<boolean> {
+    return (await fileStats(this.file(oid))) !== undefined;
+  }
+
+  /**
+   * Lists the stored objects, and removes what a write that never came to an
+   * end left behind before `before`. A file that is not named like an object
+   * is left alone.
+   */
+  async list(before: number): Promise<StoredObject[]> {
+    return await listFanout(
+      path.join(this.directory, "objects"),
+      before,
+      (name) => (/^[0-9a-f]{38}$/.test(name) ? name : undefined),
+    );
+  }
+
+  /** Removes an object, and its folder when that is left empty. */
+  async remove(oid: string): Promise<void> {
+    const target = this.file(oid);
+    this.#verified.forget(target);
+    await rm(target, { force: true });
+    await rmdir(path.dirname(target)).catch(() => {});
+  }
+}
+
+/**
+ * Lists the objects of a store whose files are in folders named by the first
+ * two characters of each id. `idOf` gives the rest of the id from a file's
+ * name, or undefined for a file that is no object.
+ */
+export async function listFanout(
+  root: string,
+  before: number,
+  idOf: (name: string) => string | undefined,
+): Promise<StoredObject[]> {
+  const objects: StoredObject[] = [];
+  for (const folder of await listFolder(root)) {
+    if (!/^[0-9a-f]{2}$/.test(folder)) continue;
+    for (const name of await listFolder(path.join(root, folder))) {
+      const file = path.join(root, folder, name);
+      if (name.startsWith(UNFINISHED_PREFIX)) {
+        const stats = await fileStats(file);
+        if (stats && changedMs(stats) < before) await rm(file, { force: true });
+        continue;
+      }
+      const rest = idOf(name);
+      if (!rest) continue;
+      const stats = await fileStats(file);
+      if (stats?.isFile())
+        objects.push({
+          oid: folder + rest,
+          size: stats.size,
+          changedMs: changedMs(stats),
+        });
+    }
+  }
+  return objects;
+}
+
+/** The names in a folder; none when it is not there, as when a removal just took it away. */
+export async function listFolder(folder: string): Promise<string[]> {
+  try {
+    return await readdir(folder);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+/**
+ * Reads a blob through a chain of streams and checks it against its id. The
+ * streams give the content with git's header when `headed`, and the content
+ * alone otherwise, which needs its `expected` size. `size` learns the size
+ * before the first of the content goes to `destination`. Content that is not
+ * whole is a `DamagedObjectError`; a failure to write the content, such as a
+ * full disk, is reported as it is.
+ */
+export async function streamBlob(
   oid: string,
+  streams: [NodeJS.ReadableStream, ...NodeJS.ReadWriteStream[]],
+  options: {
+    headed: boolean;
+    expected?: number;
+    size?: (size: number) => void;
+  },
+  destination?: NodeJS.WritableStream,
+): Promise<void> {
+  const hash = createHash("sha1");
+  let header = Buffer.alloc(0);
+  let size: number | undefined;
+  if (!options.headed) {
+    size = options.expected!;
+    hash.update(`blob ${size}\0`);
+    options.size?.(size);
+  }
+  let read = 0;
+  let damaged: DamagedObjectError | undefined;
+  function reject(): never {
+    damaged = new DamagedObjectError(oid);
+    throw damaged;
+  }
+  async function* content(
+    chunks: AsyncIterable<Buffer>,
+  ): AsyncGenerator<Buffer> {
+    for await (const chunk of chunks) {
+      let bytes = chunk;
+      if (size === undefined) {
+        hash.update(chunk);
+        const end = chunk.indexOf(0);
+        header = Buffer.concat([
+          header,
+          end === -1 ? chunk : chunk.subarray(0, end),
+        ]);
+        if (header.length > 64) reject();
+        if (end === -1) continue;
+        const match = /^blob (0|[1-9][0-9]*)$/.exec(header.toString("latin1"));
+        if (!match || !Number.isSafeInteger(Number(match[1]))) reject();
+        size = Number(match[1]);
+        options.size?.(size);
+        bytes = chunk.subarray(end + 1);
+      } else hash.update(chunk);
+      read += bytes.length;
+      if (read > size) reject();
+      yield bytes;
+    }
+  }
+  for (const stream of streams.slice(1))
+    stream.on("error", (error: NodeJS.ErrnoException) => {
+      if (damagedContent(error)) damaged ??= new DamagedObjectError(oid);
+    });
+  try {
+    await (pipeline as (...stages: unknown[]) => Promise<void>)(
+      ...streams,
+      content,
+      destination ??
+        (async (chunks: AsyncIterable<Buffer>) => {
+          for await (const _ of chunks) {
+            /* Reading it is the check. */
+          }
+        }),
+    );
+  } catch (error) {
+    // Node may report a downstream AbortError after the check fails; the damage is what is reported.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && !damaged)
+      throw new DamagedObjectError(oid);
+    throw (
+      damaged ??
+      (damagedContent(error as NodeJS.ErrnoException)
+        ? new DamagedObjectError(oid)
+        : error)
+    );
+  }
+  if (size === undefined || read !== size || hash.digest("hex") !== oid)
+    throw new DamagedObjectError(oid);
+}
+
+/** Whether inflating or decompressing failed on content that is not whole. */
+function damagedContent(error: NodeJS.ErrnoException): boolean {
+  return /^(Z_|ERR_ZSTD|ERR__ZSTD|ZSTD_)/.test(String(error.code));
+}
+
+/** Collects what `stream` writes, up to `limit` bytes, or throws `CheckpointFileTooLargeError` with that much. */
+export async function readLimited(
   limit: number,
+  stream: (destination: NodeJS.WritableStream) => Promise<void>,
 ): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let length = 0;
@@ -351,123 +611,16 @@ export async function readBlobLimited(
     },
   });
   try {
-    await streamBlob(gitdir, oid, destination);
+    await stream(destination);
   } catch (cause) {
     throw tooLarge ?? cause;
   }
   return Buffer.concat(chunks, length);
 }
 
-/** Writes into a new file. The caller validates its path and owns cleanup of any partial output. */
-export async function writeBlobTo(
-  gitdir: string,
-  oid: string,
-  target: string,
-  mode?: number,
-  check?: () => Promise<void>,
-): Promise<void> {
-  const size = await lstat(objectPath(gitdir, oid)).then(
-    (stats) => stats.size,
-    () => 0,
-  );
-  if (size <= BUFFERED_OBJECT_BYTES) {
-    const content = await readObject(gitdir, oid, "blob");
-    await check?.();
-    await writeFile(target, content, { flag: "wx", mode });
-    return;
-  }
-  await check?.();
-  await streamBlob(
-    gitdir,
-    oid,
-    createWriteStream(target, { flags: "wx", mode }),
-  );
-}
-
-/** Reads a blob through and throws `DamagedObjectError` when it is missing or not whole. */
-export async function verifyBlob(gitdir: string, oid: string): Promise<void> {
-  await streamBlob(gitdir, oid).catch((error: NodeJS.ErrnoException) => {
-    throw error.code === "ENOENT" ? new DamagedObjectError(oid) : error;
-  });
-}
-
-/** Streams a blob's content, to a file when one is given, and checks it against its id. */
-async function streamBlob(
-  gitdir: string,
-  oid: string,
-  destination?: NodeJS.WritableStream,
-): Promise<void> {
-  const hash = createHash("sha1");
-  let header = Buffer.alloc(0);
-  let size: number | undefined;
-  let read = 0;
-  let damaged: DamagedObjectError | undefined;
-  function reject(): never {
-    damaged = new DamagedObjectError(oid);
-    throw damaged;
-  }
-  async function* content(
-    chunks: AsyncIterable<Buffer>,
-  ): AsyncGenerator<Buffer> {
-    for await (const chunk of chunks) {
-      hash.update(chunk);
-      let bytes = chunk;
-      if (size === undefined) {
-        const end = chunk.indexOf(0);
-        header = Buffer.concat([
-          header,
-          end === -1 ? chunk : chunk.subarray(0, end),
-        ]);
-        if (header.length > 64) reject();
-        if (end === -1) continue;
-        const match = /^blob (0|[1-9][0-9]*)$/.exec(header.toString("latin1"));
-        if (!match || !Number.isSafeInteger(Number(match[1]))) reject();
-        size = Number(match[1]);
-        bytes = chunk.subarray(end + 1);
-      }
-      read += bytes.length;
-      if (read > size) reject();
-      yield bytes;
-    }
-  }
-  const source = createReadStream(objectPath(gitdir, oid));
-  const inflater = createInflate();
-  inflater.on("error", (error: NodeJS.ErrnoException) => {
-    if (String(error.code).startsWith("Z_"))
-      damaged ??= new DamagedObjectError(oid);
-  });
-  try {
-    if (destination) await pipeline(source, inflater, content, destination);
-    else
-      await pipeline(
-        source,
-        inflater,
-        content,
-        async (chunks: AsyncIterable<Buffer>) => {
-          for await (const _ of chunks) {
-            /* Reading it is the check. */
-          }
-        },
-      );
-  } catch (error) {
-    // Corrupt input is distinguished from output failures such as a full disk.
-    // Node may report a downstream AbortError after the validation stage
-    // fails; preserve the original corruption instead of hiding it.
-    throw (
-      damaged ??
-      (String((error as NodeJS.ErrnoException).code).startsWith("Z_")
-        ? new DamagedObjectError(oid)
-        : error)
-    );
-  }
-  if (size === undefined || read !== size || hash.digest("hex") !== oid)
-    throw new DamagedObjectError(oid);
-}
-
 export async function writeTree(
-  gitdir: string,
+  objects: Pick<ObjectWriter, "write">,
   entries: TreeEntry[],
-  objects?: ObjectVerifier,
 ): Promise<string> {
   // Git orders a tree by name, with a folder compared as if its name ended in a slash.
   const sorted = entries
@@ -478,8 +631,7 @@ export async function writeTree(
       ),
     }))
     .sort((left, right) => Buffer.compare(left.key, right.key));
-  return await writeObject(
-    gitdir,
+  return await objects.write(
     "tree",
     Buffer.concat(
       sorted.flatMap(({ entry }) => [
@@ -487,15 +639,14 @@ export async function writeTree(
         Buffer.from(entry.oid, "hex"),
       ]),
     ),
-    objects,
   );
 }
 
 export async function readTree(
-  gitdir: string,
+  objects: Pick<ObjectReader, "read">,
   oid: string,
 ): Promise<TreeEntry[]> {
-  const content = await readObject(gitdir, oid, "tree");
+  const content = await objects.read(oid, "tree");
   const entries: TreeEntry[] = [];
   for (let cursor = 0; cursor < content.length;) {
     const space = content.indexOf(0x20, cursor);
@@ -524,15 +675,14 @@ export async function readTree(
 
 /** Writes a commit. The paths that could not be read go into its message. */
 export async function writeCommit(
-  gitdir: string,
+  objects: Pick<ObjectWriter, "write">,
   tree: string,
   parent: string | undefined,
   unreadable: string[],
-  objects?: ObjectVerifier,
 ): Promise<string> {
   const signature = `OhMyGame <checkpoints@ohmygame.local> ${Math.floor(Date.now() / 1000)} +0000`;
   const text = `tree ${tree}\n${parent ? `parent ${parent}\n` : ""}author ${signature}\ncommitter ${signature}\n\n${messageFor(unreadable)}`;
-  return await writeObject(gitdir, "commit", Buffer.from(text), objects);
+  return await objects.write("commit", Buffer.from(text));
 }
 
 /** The message of a commit. The paths are in it as JSON, so that a name with a line break stays on one line. */
@@ -543,22 +693,43 @@ function messageFor(unreadable: string[]): string {
 }
 
 export async function readCommitTree(
-  gitdir: string,
+  objects: Pick<ObjectReader, "read">,
   commit: string,
 ): Promise<string> {
   const match = /^tree ([0-9a-f]{40})\n/.exec(
-    (await readObject(gitdir, commit, "commit")).toString("latin1"),
+    (await objects.read(commit, "commit")).toString("latin1"),
   );
   if (!match) throw new DamagedObjectError(commit);
   return match[1]!;
 }
 
+/** When a commit was written, in milliseconds since the epoch, or 0 when it does not say. */
+export async function readCommitTime(
+  objects: Pick<ObjectReader, "read">,
+  commit: string,
+): Promise<number> {
+  const match = /\ncommitter [^\n]* ([0-9]+) [+-][0-9]{4}\n/.exec(
+    (await objects.read(commit, "commit")).toString("utf8"),
+  );
+  return match ? Number(match[1]) * 1000 : 0;
+}
+
+/** The commit a commit was written after, or undefined for the first one. */
+export async function readCommitParent(
+  objects: Pick<ObjectReader, "read">,
+  commit: string,
+): Promise<string | undefined> {
+  const text = (await objects.read(commit, "commit")).toString("latin1");
+  const header = text.slice(0, text.indexOf("\n\n"));
+  return /^parent ([0-9a-f]{40})$/m.exec(header)?.[1];
+}
+
 /** Reads a commit's tree and the paths that could not be read when it was written. */
 export async function readCommit(
-  gitdir: string,
+  objects: Pick<ObjectReader, "read">,
   commit: string,
 ): Promise<Commit> {
-  const text = (await readObject(gitdir, commit, "commit")).toString("utf8");
+  const text = (await objects.read(commit, "commit")).toString("utf8");
   const message = text.slice(text.indexOf("\n\n") + 2);
   const unreadable =
     message === MESSAGE
@@ -593,13 +764,13 @@ function pathList(json: string): string[] | undefined {
   }
 }
 
-/** Writes a small file of the store, such as its branch, so that it is either the old or the new one. */
+/** Writes a small file, such as a record of a store, so that it is either the old or the new one. */
 export async function writeAtomically(
-  gitdir: string,
+  directory: string,
   target: string,
   content: string,
 ): Promise<void> {
-  const temporary = temporaryPath(gitdir);
+  const temporary = path.join(directory, `${UNFINISHED_PREFIX}${randomUUID()}`);
   try {
     await writeFile(temporary, content, { flag: "wx" });
     await rename(temporary, target);
@@ -609,145 +780,42 @@ export async function writeAtomically(
   }
 }
 
-const objectWrites = new Map<string, Promise<void>>();
-
-async function storeObject(
+/** Writes a file under a temporary name beside `target`, and then renames it into place. */
+export async function placeFile(
   target: string,
   write: (temporary: string) => Promise<void>,
-  valid: () => Promise<boolean>,
 ): Promise<void> {
-  await mkdir(path.dirname(target), { recursive: true });
-  const previous = objectWrites.get(target);
-  let release!: () => void;
-  const finished = new Promise<void>((resolve) => (release = resolve));
-  objectWrites.set(target, finished);
-  try {
-    if (previous) await previous;
-    // The caller's check may predate another write that just completed.
-    if (await valid()) return;
-    // The name git gives its own unfinished objects, which it knows to ignore.
-    const temporary = path.join(path.dirname(target), `tmp_obj_${randomUUID()}`);
-    try {
-      await write(temporary);
-      await rename(temporary, target);
-    } catch (error) {
-      await rm(temporary, { force: true });
-      // Another process may have stored the same content while this one wrote.
-      if (error instanceof FileChangedError || !(await valid())) throw error;
-    }
-  } finally {
-    release();
-    if (objectWrites.get(target) === finished) objectWrites.delete(target);
-  }
-}
-
-/** A loose object as the store holds it on disk. */
-export interface StoredObject {
-  oid: string;
-  size: number;
-  /** When the object file was written or last changed. */
-  changedMs: number;
-}
-
-/**
- * Lists the loose objects of the store, and removes what an object write
- * that never came to an end left behind before `before`. A file that is not
- * named like an object is left alone.
- */
-export async function listObjects(
-  gitdir: string,
-  before: number,
-): Promise<StoredObject[]> {
-  const root = path.join(gitdir, "objects");
-  const objects: StoredObject[] = [];
-  for (const folder of await readdir(root)) {
-    if (!/^[0-9a-f]{2}$/.test(folder)) continue;
-    for (const name of await readdir(path.join(root, folder))) {
-      const file = path.join(root, folder, name);
-      if (name.startsWith("tmp_obj_")) {
-        const stats = await objectStats(file);
-        if (stats && changedMs(stats) < before) await rm(file, { force: true });
-        continue;
-      }
-      if (!/^[0-9a-f]{38}$/.test(name)) continue;
-      const stats = await objectStats(file);
-      if (stats?.isFile())
-        objects.push({
-          oid: folder + name,
-          size: stats.size,
-          changedMs: changedMs(stats),
-        });
-    }
-  }
-  return objects;
-}
-
-/** Removes a loose object, and its folder when that is left empty. */
-export async function removeObject(gitdir: string, oid: string): Promise<void> {
-  const target = objectPath(gitdir, oid);
-  await rm(target, { force: true });
-  await rmdir(path.dirname(target)).catch(() => {});
-}
-
-/** Whether the store has an object file for this id, whole or not. */
-export async function hasObjectFile(
-  gitdir: string,
-  oid: string,
-): Promise<boolean> {
-  return (await objectStats(objectPath(gitdir, oid))) !== undefined;
-}
-
-/** The type of a stored object, read from its header alone so that a large blob is not inflated. */
-export async function readObjectType(
-  gitdir: string,
-  oid: string,
-): Promise<ObjectType> {
-  let start: Buffer;
-  const file = await open(objectPath(gitdir, oid)).catch(
-    (error: NodeJS.ErrnoException) => {
-      throw error.code === "ENOENT" ? new DamagedObjectError(oid) : error;
-    },
+  // The name git gives its own unfinished objects, which it knows to ignore.
+  const temporary = path.join(
+    path.dirname(target),
+    `${UNFINISHED_PREFIX}obj_${randomUUID()}`,
   );
   try {
-    const buffer = Buffer.alloc(256);
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-    start = buffer.subarray(0, bytesRead);
-  } finally {
-    await file.close();
+    await write(temporary);
+    await rename(temporary, target);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
   }
-  let header: Buffer;
-  try {
-    // The start of a deflated object inflates on its own as far as it goes.
-    header = inflateSync(start, { finishFlush: constants.Z_SYNC_FLUSH });
-  } catch {
-    throw new DamagedObjectError(oid);
-  }
-  const type = header.toString("latin1", 0, Math.max(header.indexOf(0x20), 0));
-  if (type === "blob" || type === "tree" || type === "commit") return type;
-  throw new DamagedObjectError(oid);
 }
 
-function changedMs(stats: Stats): number {
+export function changedMs(stats: Stats): number {
   return Math.max(stats.mtimeMs, stats.ctimeMs);
 }
 
-function objectPath(gitdir: string, oid: string): string {
-  // Ids come from callers, and they become part of a path.
-  if (!isOid(oid)) throw new Error("Not a checkpoint id");
-  return path.join(gitdir, "objects", oid.slice(0, 2), oid.slice(2));
+export async function fileStats(target: string): Promise<Stats | undefined> {
+  return await lstat(target).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+    throw error;
+  });
 }
 
-function isOid(value: string): boolean {
-  return /^[0-9a-f]{40}$/.test(value);
-}
-
-function temporaryPath(gitdir: string): string {
-  return path.join(gitdir, `tmp_${randomUUID()}`);
-}
-
-async function exists(target: string): Promise<boolean> {
-  return await lstat(target).then(
-    () => true,
-    () => false,
+function sameStats(left: Stats, right: Stats): boolean {
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.mtimeMs === right.mtimeMs &&
+    left.ctimeMs === right.ctimeMs
   );
 }

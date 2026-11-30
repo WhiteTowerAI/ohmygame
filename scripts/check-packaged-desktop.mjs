@@ -34,6 +34,10 @@ export default async function checkPackagedDesktop(context) {
   // FFmpeg is distributed under its own license, which must ship beside it.
   // ffmpeg-static names it after the executable, so it is ffmpeg.exe.LICENSE on Windows.
   assert((await stat(path.join(ffmpegDirectory, `${ffmpegName}.LICENSE`))).isFile(), "Packaged FFmpeg license is missing");
+  if (electronPlatformName === "darwin" || electronPlatformName === "win32") {
+    const cloneModule = path.join(resources, "app.asar.unpacked", "native", "file-clone", "build", "Release", "file_clone.node");
+    assert((await stat(cloneModule)).isFile(), "Packaged file clone module is missing");
+  }
   const name = packager.appInfo.productFilename;
   const executable = electronPlatformName === "darwin"
     ? path.join(resources, "..", "MacOS", name)

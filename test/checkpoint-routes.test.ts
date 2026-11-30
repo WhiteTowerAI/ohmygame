@@ -6,8 +6,8 @@ import { afterEach, expect, it } from "vitest";
 import { createApp, type AppOptions } from "../src/daemon/app.js";
 import {
   CheckpointStore,
-  checkpointDirectory,
 } from "../src/daemon/checkpoints.js";
+import { historyDirectory } from "./checkpoint-test-store.js";
 import {
   CHECKPOINT_ENTRY,
   CHECKPOINT_UNDONE_ENTRY,
@@ -254,7 +254,7 @@ it.each(["keep", "overwrite"] as const)(
 it("recovers the recorded interrupted operation and blocks creative writes until recovery", async () => {
   const { app, project, before } = await fixture();
   await writeFile(
-    path.join(checkpointDirectory(project), "ohmygame-unfinished.json"),
+    path.join(await historyDirectory(project), "unfinished.json"),
     JSON.stringify({ previous: before }),
   );
   expect(

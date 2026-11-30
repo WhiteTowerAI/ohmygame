@@ -11,6 +11,7 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentManager } from "../src/daemon/agent.js";
 import { createApp } from "../src/daemon/app.js";
@@ -20,8 +21,8 @@ import { ProviderAudio } from "../src/daemon/audio-generation.js";
 import {
   CheckpointIncompleteError,
   CheckpointStore,
-  checkpointDirectory,
 } from "../src/daemon/checkpoints.js";
+import { historyDirectory } from "./checkpoint-test-store.js";
 import { ConversationManager } from "../src/daemon/conversations.js";
 import {
   ArtifactBuilder,
@@ -915,8 +916,8 @@ describe("Agent checkpoints", () => {
     const { project, userMessages, post, detail, missing, requests } =
       await studio([{ write: { "notes.txt": "first" } }]);
     await writeFile(
-      path.join(path.dirname(project.workspacePath), "checkpoints"),
-      "not a folder",
+      path.join(path.dirname(project.workspacePath), "checkpoint-store.json"),
+      "not json",
     );
     const response = await post("Write the notes");
     expect(response.statusCode).toBe(409);
@@ -1018,12 +1019,9 @@ describe("Agent turn changes", () => {
       { write: { "notes.txt": "second" } },
       { say: "Changed the notes." },
     ]);
-    const record = path.join(
-      checkpointDirectory(project),
-      "ohmygame-pruned.json",
-    );
     await send("Write the notes");
     await ended("Write the notes");
+    const record = path.join(await historyDirectory(project), "pruned.json");
     const pruned = await vi.waitFor(
       async () => JSON.parse(await readFile(record, "utf8")) as { at: number },
       { timeout: 15_000 },
@@ -1110,7 +1108,7 @@ describe("Agent turn changes", () => {
     await send("Write the notes");
     const first = await ended("Write the notes");
     // The prune after the run comes first, so that the one the setting starts does not find it under way.
-    await vi.waitFor(() => readFile(path.join(checkpointDirectory(project), "ohmygame-pruned.json"), "utf8"), { timeout: 15_000 });
+    await vi.waitFor(async () => readFile(path.join(await historyDirectory(project), "pruned.json"), "utf8"), { timeout: 15_000 });
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 8 * DAY });
     try {
       await send("Change the notes");
@@ -1910,7 +1908,7 @@ describe("Agent turn changes", () => {
     // The store offers no way to stop it half way, so what it leaves behind then is written here under the store's own file name.
     const whole = await new CheckpointStore().snapshot(project);
     await writeFile(
-      path.join(checkpointDirectory(project), "ohmygame-unfinished.json"),
+      path.join(await historyDirectory(project), "unfinished.json"),
       JSON.stringify({ previous: whole }),
     );
     expect(
@@ -2141,7 +2139,7 @@ describe("Agent turn changes", () => {
     await write("same.txt", "the same");
     const whole = await new CheckpointStore().snapshot(project);
     await writeFile(
-      path.join(checkpointDirectory(project), "ohmygame-unfinished.json"),
+      path.join(await historyDirectory(project), "unfinished.json"),
       JSON.stringify({ previous: whole }),
     );
     // What was done since goes with it: the list is of the workspace as it is now.
@@ -2193,13 +2191,15 @@ describe("Agent turn changes", () => {
     const turn = await ended("Write the notes");
     const unfinished = `/projects/${project.id}/checkpoints/unfinished`;
     await writeFile(
-      path.join(checkpointDirectory(project), "ohmygame-unfinished.json"),
+      path.join(await historyDirectory(project), "unfinished.json"),
       JSON.stringify({ previous: "0".repeat(40) }),
     );
     // The conversation still names the snapshots of its turn, and the store has lost them.
-    await rm(path.join(checkpointDirectory(project), "objects"), {
-      recursive: true,
-    });
+    const root = path.dirname(path.dirname(await historyDirectory(project)));
+    const index = new DatabaseSync(path.join(root, "index.sqlite"));
+    index.exec("DELETE FROM objects");
+    index.close();
+    await rm(path.join(root, "files"), { recursive: true, force: true });
 
     for (const request of [
       {
@@ -2269,7 +2269,7 @@ describe("Agent turn changes", () => {
 
     // The put-back after an interruption is no conversation's own, and holds the project just the same.
     await writeFile(
-      path.join(checkpointDirectory(project), "ohmygame-unfinished.json"),
+      path.join(await historyDirectory(project), "unfinished.json"),
       JSON.stringify({
         previous: await new CheckpointStore().snapshot(project),
       }),

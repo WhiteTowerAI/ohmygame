@@ -10,6 +10,7 @@ import {
 import {
   chmod,
   copyFile,
+  cp,
   link,
   lstat,
   mkdir,
@@ -19,28 +20,48 @@ import {
   readlink,
   rename,
   rm,
+  stat,
   symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { deflateSync } from "node:zlib";
+import { DatabaseSync } from "node:sqlite";
+import { constants as zlibConstants, zstdCompressSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  DamagedObjectError,
   FileChangedError,
+  LooseObjects,
   readCommit,
-  readObject,
-  writeFileBlob,
-  writeObject,
+  readTree,
+  writeCommit,
+  writeTree,
 } from "../src/daemon/checkpoint-objects.js";
 import {
   CheckpointChangedError,
   CheckpointConflictError,
   CheckpointIncompleteError,
   CheckpointStore,
-  checkpointDirectory,
 } from "../src/daemon/checkpoints.js";
+import {
+  asGitRepository,
+  blobFile,
+  descriptorFile,
+  historyDirectory,
+  damageObject,
+  indexFile,
+  setWritten,
+  storedObject,
+  storeDirectory,
+  storeObjects,
+  storedObjects,
+  writeStoreObject,
+} from "./checkpoint-test-store.js";
+import { ContentStore, INLINE_MAX_BYTES, MAX_DELTA_DEPTH } from "../src/daemon/checkpoint-content.js";
+import { cloneFile } from "../src/daemon/file-clone.js";
+import { INDEX_FILE, Place, StoreIndex } from "../src/daemon/checkpoint-index.js";
 import { PluginChangeError, PluginWrites } from "../src/daemon/plugin-writes.js";
 import { ProjectWrites } from "../src/daemon/project-writes.js";
 import { readWorkspaceNotice } from "../src/daemon/workspace-notice.js";
@@ -133,10 +154,10 @@ async function project(files: Record<string, string>) {
 
 it("writes identical checkpoint objects once when snapshots race", async () => {
   const game = await project({});
-  const gitdir = checkpointDirectory(game);
-  const content = Buffer.from("two");
-  const oid = createHash("sha1").update("blob 3\0two").digest("hex");
-  const target = path.join(gitdir, "objects", oid.slice(0, 2), oid.slice(2));
+  // Large enough to be kept in a file of its own, and random, so that it is kept as it is.
+  const content = randomBytes(INLINE_MAX_BYTES + 1);
+  const oid = createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+  const target = path.join(storeDirectory(game), "files", oid.slice(0, 2), oid.slice(2));
   let reached!: () => void;
   let release!: () => void;
   const firstRename = new Promise<void>((resolve) => (reached = resolve));
@@ -151,13 +172,13 @@ it("writes identical checkpoint objects once when snapshots race", async () => {
     }
   };
 
-  const first = writeObject(gitdir, "blob", content);
+  const first = writeStoreObject(game, "blob", content);
   await firstRename;
-  const second = writeObject(gitdir, "blob", content);
+  const second = writeStoreObject(game, "blob", content);
   release();
   expect(await Promise.all([first, second])).toEqual([oid, oid]);
   expect(renames).toBe(1);
-  expect(await readObject(gitdir, oid, "blob")).toEqual(content);
+  expect(await storeObjects(game).read(oid, "blob")).toEqual(content);
 });
 
 async function write(
@@ -218,7 +239,7 @@ async function unreadable(
   game: { workspacePath: string; storagePath: string },
   commit: string,
 ): Promise<string[]> {
-  return (await readCommit(checkpointDirectory(game), commit)).unreadable;
+  return (await readCommit(storeObjects(game), commit)).unreadable;
 }
 
 describe("workspace checkpoints", () => {
@@ -297,10 +318,10 @@ describe("workspace checkpoints", () => {
     const store = new CheckpointStore();
     const first = await store.snapshot(game);
     expect(await store.snapshot(game)).toBe(first);
-    await rm(path.join(checkpointDirectory(game), "ohmygame-stat-cache.json"));
+    await rm(path.join(await historyDirectory(game), "stat-cache.json"));
     expect(await store.snapshot(game)).toBe(first);
     await writeFile(
-      path.join(checkpointDirectory(game), "ohmygame-stat-cache.json"),
+      path.join(await historyDirectory(game), "stat-cache.json"),
       "not json",
     );
     expect(await new CheckpointStore().snapshot(game)).toBe(first);
@@ -316,11 +337,12 @@ describe("workspace checkpoints", () => {
     const game = await project(files);
     await new CheckpointStore().snapshot(game);
     expect(await contents(game.workspacePath)).toEqual(files);
-    expect(checkpointDirectory(game)).toBe(
-      path.join(game.storagePath, "checkpoints"),
+    expect(storeDirectory(game)).toBe(
+      path.join(game.storagePath, "checkpoint-store"),
     );
     expect((await readdir(game.storagePath)).sort()).toEqual([
-      "checkpoints",
+      "checkpoint-store",
+      "checkpoint-store.json",
       "workspace",
     ]);
   });
@@ -771,7 +793,8 @@ describe("workspace checkpoints", () => {
       storagePath: elsewhere.storagePath,
     };
     await expect(store.snapshot(file)).rejects.toThrow("ENOTDIR");
-    expect(existsSync(checkpointDirectory(file))).toBe(false);
+    expect(existsSync(storeDirectory(file))).toBe(false);
+    expect(existsSync(descriptorFile(file))).toBe(false);
   });
 
   it("trusts its file cache only for files that had time to settle", async () => {
@@ -779,12 +802,13 @@ describe("workspace checkpoints", () => {
       "index.html": "<main></main>",
       "src/game.ts": "one",
     });
-    const cacheFile = path.join(
-      checkpointDirectory(game),
-      "ohmygame-stat-cache.json",
-    );
     const cache = async () =>
-      JSON.parse(await readFile(cacheFile, "utf8")) as Record<
+      JSON.parse(
+        await readFile(
+          path.join(await historyDirectory(game), "stat-cache.json"),
+          "utf8",
+        ),
+      ) as Record<
         string,
         { oid: string }
       >;
@@ -811,6 +835,7 @@ describe("workspace checkpoints", () => {
     expect(Object.keys(cached).sort()).toEqual(["index.html", "src/game.ts"]);
 
     // A cached file is not read again: the snapshot takes what the cache says is in it.
+    const cacheFile = path.join(await historyDirectory(game), "stat-cache.json");
     await writeFile(
       cacheFile,
       JSON.stringify({
@@ -1496,7 +1521,7 @@ describe("workspace checkpoints", () => {
     interception.before = async (operation, target) => {
       if (
         operation !== "rename" ||
-        path.basename(target) !== "ohmygame-stat-cache.json"
+        path.basename(target) !== "stat-cache.json"
       )
         return;
       interception.before = undefined;
@@ -1614,7 +1639,7 @@ describe("workspace checkpoints", () => {
     interception.before = async (operation, target) => {
       if (
         operation !== "rename" ||
-        path.basename(target) !== "ohmygame-stat-cache.json"
+        path.basename(target) !== "stat-cache.json"
       )
         return;
       interception.before = undefined;
@@ -1646,7 +1671,7 @@ describe("workspace checkpoints", () => {
     interception.before = async (operation, target) => {
       if (
         operation !== "rename" ||
-        path.basename(target) !== "ohmygame-stat-cache.json"
+        path.basename(target) !== "stat-cache.json"
       )
         return;
       interception.before = undefined;
@@ -1870,12 +1895,9 @@ describe("workspace checkpoints", () => {
 
   it("refuses to ignore a malformed or damaged recovery record", async () => {
     const game = await project({ "src/game.ts": "one" });
-    const note = path.join(
-      checkpointDirectory(game),
-      "ohmygame-unfinished.json",
-    );
     const store = new CheckpointStore();
     const before = await store.snapshot(game);
+    const note = path.join(await historyDirectory(game), "unfinished.json");
     // The id of a file's content is not the id of a snapshot, and neither is an id the store does not hold.
     const blob = createHash("sha1").update("blob 3\0one").digest("hex");
     for (const content of [
@@ -1915,12 +1937,9 @@ describe("workspace checkpoints", () => {
     "does not take a note it cannot read for none",
     async () => {
       const game = await project({ "kept.ts": "one" });
-      const note = path.join(
-        checkpointDirectory(game),
-        "ohmygame-unfinished.json",
-      );
       const store = new CheckpointStore();
       const before = await store.snapshot(game);
+      const note = path.join(await historyDirectory(game), "unfinished.json");
       await write(game.workspacePath, {
         "kept.ts": "two",
         "added.ts": "added",
@@ -1993,18 +2012,9 @@ describe("workspace checkpoints", () => {
     await write(game.workspacePath, current);
 
     const oid = createHash("sha1").update("blob 3\0one").digest("hex");
-    const object = path.join(
-      checkpointDirectory(game),
-      "objects",
-      oid.slice(0, 2),
-      oid.slice(2),
-    );
     // Once cut short, and once whole but with other content than its name stands for.
-    for (const damaged of [
-      (await readFile(object)).subarray(0, 6),
-      deflateSync("blob 3\0two"),
-    ]) {
-      await writeFile(object, damaged);
+    for (const damaged of [Buffer.from("o"), Buffer.from("two")]) {
+      await damageObject(game, oid, damaged);
       await expect(store.restore(game, before)).rejects.toThrow();
       expect(await contents(game.workspacePath)).toEqual(current);
       await expect(store.read(game, before, "src/game.ts")).rejects.toThrow();
@@ -2069,12 +2079,7 @@ describe("workspace checkpoints", () => {
         .update(`blob ${content.length}\0`)
         .update(content)
         .digest("hex");
-      return path.join(
-        checkpointDirectory(game),
-        "objects",
-        oid.slice(0, 2),
-        oid.slice(2),
-      );
+      return blobFile(game, oid);
     };
     await store.restore(game, undone.previous);
     const current = await readFile(asset);
@@ -2196,10 +2201,12 @@ describe("workspace checkpoints", () => {
       const second = await store.snapshot(game);
       await store.restore(game, first);
 
+      const gitdir = await asGitRepository(game);
+      roots.push(gitdir);
       const git = (...parameters: string[]) =>
         execFileSync(
           "git",
-          ["--git-dir", checkpointDirectory(game), ...parameters],
+          ["--git-dir", gitdir, ...parameters],
           { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
         );
       expect(git("fsck", "--strict", "--no-dangling")).toBe("");
@@ -2226,14 +2233,8 @@ describe("workspace checkpoints", () => {
 
     // The object for the current content is damaged, as a power cut can leave it; only the file itself still has that content.
     const oid = createHash("sha1").update("blob 3\0two").digest("hex");
-    const object = path.join(
-      checkpointDirectory(game),
-      "objects",
-      oid.slice(0, 2),
-      oid.slice(2),
-    );
-    for (const damaged of [Buffer.alloc(0), deflateSync("blob 3\0xxx")]) {
-      await writeFile(object, damaged);
+    for (const damaged of [Buffer.alloc(0), Buffer.from("xxx")]) {
+      await damageObject(game, oid, damaged);
       const restored = await store.restore(game, before);
       expect(await contents(game.workspacePath)).toEqual({
         "src/game.ts": "one",
@@ -2465,13 +2466,12 @@ describe("workspace checkpoints", () => {
 
   it("does not refuse a restore for a file the snapshot holds beside another spelling of its name that it could not read", async () => {
     const game = await project({ "src/game.ts": "one", Makefile: "one" });
-    const gitdir = checkpointDirectory(game);
     const store = new CheckpointStore();
     const commit = await store.snapshot(game);
     // A file system that tells such names apart can hold `makefile` beside `Makefile`. This snapshot could not read it.
-    const text = (await readObject(gitdir, commit, "commit")).toString("utf8");
-    const target = await writeObject(
-      gitdir,
+    const text = (await storeObjects(game).read(commit, "commit")).toString("utf8");
+    const target = await writeStoreObject(
+      game,
       "commit",
       Buffer.from(
         `${text.slice(0, text.indexOf("\n\n") + 2)}checkpoint\n\nunreadable: ["makefile"]\n`,
@@ -2569,10 +2569,9 @@ describe("workspace checkpoints", () => {
 
   it("writes the paths it could not read into the commit, and a new commit when nothing but they changes", async () => {
     const game = await project({ "src/game.ts": "one" });
-    const gitdir = checkpointDirectory(game);
     const store = new CheckpointStore();
     const message = async (commit: string) => {
-      const text = (await readObject(gitdir, commit, "commit")).toString(
+      const text = (await storeObjects(game).read(commit, "commit")).toString(
         "utf8",
       );
       return text.slice(text.indexOf("\n\n") + 2);
@@ -2637,10 +2636,12 @@ describe("workspace checkpoints", () => {
         "secret.key",
       ]);
 
+      const gitdir = await asGitRepository(game);
+      roots.push(gitdir);
       const git = (...parameters: string[]) =>
         execFileSync(
           "git",
-          ["--git-dir", checkpointDirectory(game), ...parameters],
+          ["--git-dir", gitdir, ...parameters],
           { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
         );
       expect(git("fsck", "--strict", "--no-dangling")).toBe("");
@@ -2656,13 +2657,12 @@ describe("workspace checkpoints", () => {
 
   it("fails when a commit does not say clearly which paths could not be read", async () => {
     const game = await project({ "src/game.ts": "one", "save.db": "data" });
-    const gitdir = checkpointDirectory(game);
     const store = new CheckpointStore();
     const commit = await store.snapshot(game);
-    const text = (await readObject(gitdir, commit, "commit")).toString("utf8");
+    const text = (await storeObjects(game).read(commit, "commit")).toString("utf8");
     const withMessage = (message: string) =>
-      writeObject(
-        gitdir,
+      writeStoreObject(
+        game,
         "commit",
         Buffer.from(`${text.slice(0, text.indexOf("\n\n") + 2)}${message}`),
       );
@@ -3117,14 +3117,16 @@ describe("workspace checkpoints", () => {
           code: "EBUSY",
         });
     };
-    const store = new CheckpointStore();
+    // On a file system that cannot clone the file, it is copied.
+    const store = new CheckpointStore({ clone: async () => false });
     const commit = await store.snapshot(game);
     expect(await unreadable(game, commit)).toEqual(["pack.bin"]);
     expect(await store.read(game, commit, "pack.bin")).toBeUndefined();
     expect(
-      (await readdir(checkpointDirectory(game))).filter((name) =>
-        name.startsWith("tmp_"),
-      ),
+      [
+        ...(await readdir(await historyDirectory(game))),
+        ...(await readdir(path.join(storeDirectory(game), "tmp"))),
+      ].filter((name) => name.startsWith("tmp_")),
     ).toEqual([]);
   });
 
@@ -3219,32 +3221,106 @@ describe("workspace checkpoints", () => {
     },
   );
 
-  it("stores as much of a large file as it was told to, and nothing when the file is shorter", async () => {
-    const game = await project({});
-    const gitdir = checkpointDirectory(game);
-    const file = path.join(game.workspacePath, "pack.bin");
-    const content = randomBytes(5 * 1024 * 1024 + 1);
-    await writeFile(file, content);
-    // A file that grew since its size was taken is stored up to that size, which makes a whole object.
-    const size = 5 * 1024 * 1024;
-    const oid = await writeFileBlob(gitdir, file, size);
-    expect(oid).toBe(
-      createHash("sha1")
-        .update(`blob ${size}\0`)
-        .update(content.subarray(0, size))
-        .digest("hex"),
-    );
-    // A file that shrank cannot give the object its header promises.
-    await expect(
-      writeFileBlob(gitdir, file, content.length + 1),
-    ).rejects.toBeInstanceOf(FileChangedError);
-    expect(
-      (await readdir(gitdir, { recursive: true })).filter((name) =>
-        path.basename(name).startsWith("tmp_"),
-      ),
-    ).toEqual([]);
-  });
+  it.each([
+    ["clones", undefined],
+    ["copies", async () => false],
+  ] as const)(
+    "%s a large file only while it is the file it was told of, and leaves nothing behind otherwise",
+    async (_, clone) => {
+      const game = await project({});
+      const file = path.join(game.workspacePath, "pack.bin");
+      const content = randomBytes(5 * 1024 * 1024 + 1);
+      await writeFile(file, content);
+      const objects = new ContentStore(storeDirectory(game), clone).writer();
+      const stats = await lstat(file);
+      expect(await objects.writeFile(file, stats)).toBe(
+        createHash("sha1")
+          .update(`blob ${content.length}\0`)
+          .update(content)
+          .digest("hex"),
+      );
+      // A file that is not the size it was seen to have changed since.
+      for (const size of [stats.size - 1, stats.size + 1])
+        await expect(
+          objects.writeFile(file, Object.assign(Object.create(stats), { size })),
+        ).rejects.toBeInstanceOf(FileChangedError);
+      objects.end();
+      expect(
+        (await readdir(storeDirectory(game), { recursive: true })).filter((name) =>
+          path.basename(name).startsWith("tmp_"),
+        ),
+      ).toEqual([]);
+    },
+  );
+  it.each([
+    ["clones", undefined],
+    ["copies", async () => false],
+  ] as const)(
+    "%s a large file: a clone as it is, sharing its room; a copy compressed when that pays; and restores it",
+    async (_, clone) => {
+      const size = 6 * 1024 * 1024 + 3;
+      const text = Buffer.alloc(size, "a level of the game\n");
+      const media = randomBytes(size);
+      const game = await project({});
+      await writeFile(path.join(game.workspacePath, "level.txt"), text);
+      await writeFile(path.join(game.workspacePath, "music.bin"), media);
+      const store = new CheckpointStore({ clone });
+      const before = await store.snapshot(game);
+      const id = (content: Buffer) =>
+        createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+      // Where the file system cannot clone, the default clones nothing either.
+      const cloned = storedObject(game, id(text))!.shared;
+      if (clone) expect(cloned).toBe(false);
+      if (cloned) {
+        // A clone takes no room of its own: compressing it would take room.
+        expect(blobFile(game, id(text))).not.toMatch(/\.zst$/);
+        expect(storedObject(game, id(media))!.shared).toBe(true);
+      } else {
+        expect(blobFile(game, id(text))).toMatch(/\.zst$/);
+        expect((await lstat(blobFile(game, id(text)))).size).toBeLessThan(size / 10);
+        expect(blobFile(game, id(media))).not.toMatch(/\.zst$/);
+      }
+      await rm(path.join(game.workspacePath, "level.txt"));
+      await rm(path.join(game.workspacePath, "music.bin"));
+      await store.restore(game, before);
+      expect((await readFile(path.join(game.workspacePath, "level.txt"))).equals(text)).toBe(true);
+      expect((await readFile(path.join(game.workspacePath, "music.bin"))).equals(media)).toBe(true);
+      expect((await storeObjects(game).readBlobLimited(id(text), size)).equals(text)).toBe(true);
+      if (cloned) return;
+      // A frame whose recorded size is not the content's is found out.
+      const packed = await readFile(blobFile(game, id(text)));
+      packed.writeUInt32LE(size - 1, 6);
+      await writeFile(blobFile(game, id(text)), packed);
+      await expect(
+        new ContentStore(storeDirectory(game)).writeBlobTo(
+          id(text),
+          path.join(game.workspacePath, "copy.txt"),
+        ),
+      ).rejects.toBeInstanceOf(DamagedObjectError);
+    },
+  );
 });
+
+  it("records the size of compressed content in its frame, and reads a frame that does not say it", async () => {
+    const content = Buffer.alloc(3000, "a line of dialogue\n");
+    const game = await project({ "script.txt": content.toString() });
+    const store = new CheckpointStore();
+    const before = await store.snapshot(game);
+    const oid = createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+    expect(storedObject(game, oid)).toMatchObject({ place: Place.Inline, packed: true });
+    // The frame header's descriptor says the size is there: Node leaves it out unless told the size.
+    const descriptor = new StoreIndex(storeDirectory(game)).data(oid)!.data![4]!;
+    expect(descriptor >> 6 !== 0 || ((descriptor >> 5) & 1) === 1).toBe(true);
+    await damageObject(
+      game,
+      oid,
+      zstdCompressSync(content, { params: { [zlibConstants.ZSTD_c_contentSizeFlag]: 0 } }),
+    );
+    await rm(path.join(game.workspacePath, "script.txt"));
+    await new CheckpointStore().restore(game, before);
+    expect(await readFile(path.join(game.workspacePath, "script.txt"))).toEqual(content);
+    expect((await storeObjects(game).readBlobLimited(oid, content.length)).equals(content)).toBe(true);
+  });
 
 describe("Reapply plans", () => {
   it("restores added, deleted, binary, permissions and file-folder changes from the pre-undo snapshot", async () => {
@@ -3354,12 +3430,7 @@ describe("pruning", () => {
     workspacePath: string;
     storagePath: string;
   }): Promise<string[]> {
-    const root = path.join(checkpointDirectory(game), "objects");
-    const ids: string[] = [];
-    for (const folder of await readdir(root))
-      for (const name of await readdir(path.join(root, folder)))
-        if (/^[0-9a-f]{38}$/.test(name)) ids.push(folder + name);
-    return ids.sort();
+    return await storedObjects(game);
   }
 
   /** Lets the store see everything it holds as written more than a day ago. */
@@ -3464,17 +3535,7 @@ describe("pruning", () => {
     // File times cannot be set back, so what is written last is set ahead: the store sees it as written just now.
     const now = new Date(Date.now() + 2 * DAY);
     for (const oid of await objects(game))
-      if (!old.has(oid))
-        await utimes(
-          path.join(
-            checkpointDirectory(game),
-            "objects",
-            oid.slice(0, 2),
-            oid.slice(2),
-          ),
-          now,
-          now,
-        );
+      if (!old.has(oid)) await setWritten(game, oid, now.getTime());
 
     later();
     // The two old commits go, and the tree and the file only the second one held. The old tree and file that the
@@ -3517,7 +3578,7 @@ describe("pruning", () => {
     ).toBeUndefined();
     expect(await objects(game)).toEqual(held);
     expect(
-      existsSync(path.join(checkpointDirectory(game), "ohmygame-pruned.json")),
+      existsSync(path.join(await historyDirectory(game), "pruned.json")),
     ).toBe(false);
     expect(
       (await store.prune(game, async () => [], { proceed: () => true }))
@@ -3532,7 +3593,7 @@ describe("pruning", () => {
     await write(game.workspacePath, { "level.bin": "two" });
     await store.snapshot(game);
     await writeFile(
-      path.join(checkpointDirectory(game), "ohmygame-unfinished.json"),
+      path.join(await historyDirectory(game), "unfinished.json"),
       JSON.stringify({ previous: first }),
     );
     later();
@@ -3554,15 +3615,8 @@ describe("pruning", () => {
     ).toBe(3);
 
     const held = await objects(game);
-    const tree = (await readCommit(checkpointDirectory(game), first)).tree;
-    const file = path.join(
-      checkpointDirectory(game),
-      "objects",
-      tree.slice(0, 2),
-      tree.slice(2),
-    );
-    await chmod(file, 0o644);
-    await writeFile(file, "damaged");
+    const tree = (await readCommit(storeObjects(game), first)).tree;
+    await damageObject(game, tree, Buffer.from("damaged"));
     await expect(
       store.prune(game, async () => [first, second]),
     ).rejects.toThrow();
@@ -3576,7 +3630,7 @@ describe("pruning", () => {
       removed: 0,
       bytes: 0,
     });
-    expect(existsSync(checkpointDirectory(game))).toBe(false);
+    expect(existsSync(storeDirectory(game))).toBe(false);
 
     await store.snapshot(game);
     expect(
@@ -3606,17 +3660,7 @@ describe("pruning", () => {
       // File times cannot be set back, so what is written last is set ahead: the store sees it as written just now.
       const now = new Date(Date.now() + 1_000);
       for (const oid of await objects(game))
-        if (!old.has(oid))
-          await utimes(
-            path.join(
-              checkpointDirectory(game),
-              "objects",
-              oid.slice(0, 2),
-              oid.slice(2),
-            ),
-            now,
-            now,
-          );
+        if (!old.has(oid)) await setWritten(game, oid, now.getTime());
       // What the caller keeps whole: the snapshot of the time of the clear or later.
       const kept = async () => [newest];
 
@@ -3655,7 +3699,7 @@ describe("pruning", () => {
     const before = Date.now() - DAY;
     const beforeObjects = await objects(game);
     await writeFile(
-      path.join(checkpointDirectory(game), "ohmygame-cleared.json"),
+      path.join(await historyDirectory(game), "cleared.json"),
       "{broken",
     );
     await expect(
@@ -3668,16 +3712,22 @@ describe("pruning", () => {
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "records a clear before removing, and leaves a file it cannot remove for a later pass",
     async () => {
-      const game = await project({ "level.bin": "one" });
+      const game = await project({});
+      // Large and random, so that each version is a file of its own, which a delta would not replace.
+      const level = path.join(game.workspacePath, "level.bin");
+      const content = randomBytes(INLINE_MAX_BYTES + 1);
+      await writeFile(level, content);
       const store = new CheckpointStore();
-      const first = await store.snapshot(game);
-      await write(game.workspacePath, { "level.bin": "two" });
+      await store.snapshot(game);
+      await writeFile(level, randomBytes(INLINE_MAX_BYTES + 1));
       const newest = await store.snapshot(game);
+      await store.settled(game);
+      const first = createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
       const all = await objects(game);
       later();
       const before = Date.now() - DAY;
-      // The folder of the first snapshot's commit cannot be written to, so its file cannot be removed.
-      const held = path.join(checkpointDirectory(game), "objects", first.slice(0, 2));
+      // The folder of the first version's file cannot be written to, so the file cannot be removed.
+      const held = path.dirname(blobFile(game, first));
       await chmod(held, 0o555);
       try {
         const result = await store.clear(game, async () => [newest], { before });
@@ -3701,7 +3751,7 @@ describe("pruning", () => {
     const game = await project({ "level.bin": "one" });
     const store = new CheckpointStore();
     await store.snapshot(game);
-    const folder = path.join(checkpointDirectory(game), "objects", "ab");
+    const folder = path.join(storeDirectory(game), "files", "ab");
     await mkdir(folder, { recursive: true });
     const existing = await readdir(folder);
     await writeFile(path.join(folder, "tmp_obj_left"), "partial");
@@ -4020,3 +4070,565 @@ describe("plugin writes", () => {
     expect(ran).not.toHaveBeenCalled();
   });
 });
+
+describe("the store projects share", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  /** An app's data folder with these projects in it, each with these files. */
+  async function data(...projects: Array<Record<string, string>>) {
+    const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-checkpoint-data-"));
+    roots.push(directory);
+    const games = [];
+    for (const [index, files] of projects.entries()) {
+      const storagePath = path.join(directory, "projects", `project-${index}`);
+      const workspacePath = path.join(storagePath, "workspace");
+      await mkdir(workspacePath, { recursive: true });
+      await write(workspacePath, files);
+      games.push({ workspacePath, storagePath });
+    }
+    return { directory, games };
+  }
+
+  /** The ids of the files' contents a store holds. */
+  async function blobs(store: string): Promise<string[]> {
+    if (!existsSync(path.join(store, INDEX_FILE))) return [];
+    return new StoreIndex(store)
+      .all()
+      .filter((row) => row.type === "blob")
+      .map((row) => row.oid)
+      .sort();
+  }
+
+  /** Lets the store see everything it holds as written more than a day ago. */
+  function later(): void {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2 * DAY });
+  }
+
+  it("keeps the projects of the app's data in one store, and content they share once", async () => {
+    const shared = randomBytes(64 * 1024).toString("base64");
+    const { directory, games } = await data(
+      { "art.txt": shared, "a.ts": "one" },
+      { "art.txt": shared, "b.ts": "two" },
+    );
+    const [a, b] = games as [(typeof games)[0], (typeof games)[0]];
+    const store = new CheckpointStore({ dataDirectory: directory });
+    await store.snapshot(a);
+    await store.snapshot(b);
+    const [first, second] = [(await store.location(a))!, (await store.location(b))!];
+    expect(first.store).toBe(path.join(directory, "checkpoint-store"));
+    expect(second.store).toBe(first.store);
+    expect(second.history).not.toBe(first.history);
+    // The shared file, and the two that differ.
+    expect(await blobs(first.store)).toHaveLength(3);
+    expect((await readdir(a.storagePath)).sort()).toEqual(["checkpoint-store.json", "workspace"]);
+  });
+
+  it("never lets one project's restore or clear take what another one needs", async () => {
+    const { directory, games } = await data({ "level.txt": "one" }, { "level.txt": "one" });
+    const [a, b] = games as [(typeof games)[0], (typeof games)[0]];
+    const store = new CheckpointStore({ dataDirectory: directory });
+    const firstA = await store.snapshot(a);
+    const firstB = await store.snapshot(b);
+    await write(a.workspacePath, { "level.txt": "two" });
+    await store.snapshot(a);
+
+    // Putting one project back changes its workspace alone; the content it shares stays as it is.
+    await store.restore(a, firstA);
+    expect(await contents(a.workspacePath)).toEqual({ "level.txt": "one" });
+    await write(a.workspacePath, { "level.txt": "changed in place" });
+    expect(await contents(b.workspacePath)).toEqual({ "level.txt": "one" });
+    expect(Buffer.from((await store.read(b, firstB, "level.txt"))!).toString()).toBe("one");
+    await store.snapshot(a);
+
+    // Clearing all of one project's history keeps what the other one's snapshots need, which here is its first.
+    later();
+    const cleared = await store.clear(a, async () => [], { before: Date.now() });
+    expect(cleared!.removed).toBeGreaterThan(0);
+    expect(Buffer.from((await store.read(b, firstB, "level.txt"))!).toString()).toBe("one");
+    await write(b.workspacePath, { "level.txt": "three" });
+    await store.restore(b, firstB);
+    expect(await contents(b.workspacePath)).toEqual({ "level.txt": "one" });
+  });
+
+  it("keeps what a snapshot under way has found while a collection removes the rest", async () => {
+    const game = await project({});
+    const objects = new ContentStore(storeDirectory(game));
+    const writer = objects.writer();
+    const named = await writer.write("blob", Buffer.from("named before"));
+    const loose = await writer.write("blob", Buffer.from("named by nobody"));
+    writer.end();
+    const snapshot = objects.writer();
+    expect(await snapshot.has(named, "blob")).toBe(true);
+    const during = objects.writer();
+    const removed = await objects.collect(async (collection) => {
+      // Found while the collection runs, by a snapshot that started after it.
+      expect(await during.has(loose, "blob")).toBe(true);
+      return [
+        await collection.remove(named),
+        await collection.remove(loose),
+      ];
+    });
+    snapshot.end();
+    during.end();
+    expect(removed).toEqual([false, false]);
+    expect(await objects.has(named, "blob")).toBe(true);
+    // Once nothing under way names it, it goes.
+    expect(await objects.collect((collection) => collection.remove(loose))).toBe(true);
+    expect(await objects.has(loose, "blob")).toBe(false);
+  });
+
+  it("dates content it clones now, so that a collection takes it for new", async () => {
+    const game = await project({});
+    const file = path.join(game.workspacePath, "pack.bin");
+    await writeFile(file, randomBytes(5 * 1024 * 1024));
+    await utimes(file, new Date(2020, 0, 1), new Date(2020, 0, 1));
+    const started = Date.now();
+    const store = new CheckpointStore();
+    const commit = await store.snapshot(game);
+    const tree = await readCommit(storeObjects(game), commit);
+    const [entry] = await readTree(storeObjects(game), tree.tree);
+    expect((await lstat(blobFile(game, entry!.oid))).mtimeMs).toBeGreaterThanOrEqual(started - 1_000);
+    expect(storedObject(game, entry!.oid)!.written).toBeGreaterThanOrEqual(started - 1_000);
+    // What comes back to the workspace is dated now as well.
+    await writeFile(file, "changed");
+    await store.restore(game, commit);
+    expect((await lstat(file)).mtimeMs).toBeGreaterThanOrEqual(started - 1_000);
+  });
+
+  it("gives a copy of a project's folder a history of its own", async () => {
+    const { directory, games } = await data({ "level.txt": "one" });
+    const [a] = games as [(typeof games)[0]];
+    const store = new CheckpointStore({ dataDirectory: directory });
+    const first = await store.snapshot(a);
+    const copy = { storagePath: path.join(directory, "projects", "copy"), workspacePath: "" };
+    copy.workspacePath = path.join(copy.storagePath, "workspace");
+    await cp(a.storagePath, copy.storagePath, { recursive: true });
+    await write(copy.workspacePath, { "level.txt": "copy" });
+    const copied = await store.snapshot(copy);
+    expect((await store.location(copy))!.history).not.toBe((await store.location(a))!.history);
+    // Each goes on from where it was; the copy still has what it was copied with.
+    expect(await store.snapshot(a)).toBe(first);
+    expect(await store.diff(copy, first, copied)).toEqual([{ path: "level.txt", kind: "modified" }]);
+  });
+
+  it("takes the history of a project whose folder was moved along with it", async () => {
+    const { directory, games } = await data({ "level.txt": "one" });
+    const [a] = games as [(typeof games)[0]];
+    const first = await new CheckpointStore({ dataDirectory: directory }).snapshot(a);
+    const history = (await new CheckpointStore({ dataDirectory: directory }).location(a))!.history;
+    const moved = { storagePath: path.join(directory, "projects", "moved"), workspacePath: "" };
+    moved.workspacePath = path.join(moved.storagePath, "workspace");
+    await rename(a.storagePath, moved.storagePath);
+    const store = new CheckpointStore({ dataDirectory: directory });
+    expect((await store.location(moved))!.history).toBe(history);
+    expect(await store.snapshot(moved)).toBe(first);
+  });
+
+  it("removes a project's history with the project, and then what only it needed", async () => {
+    const { directory, games } = await data({ "only-a.txt": "a" }, { "b.txt": "b" });
+    const [a, b] = games as [(typeof games)[0], (typeof games)[0]];
+    const store = new CheckpointStore({ dataDirectory: directory });
+    await store.snapshot(a);
+    await store.snapshot(b);
+    const { history, store: root } = (await store.location(a))!;
+    later();
+    await store.removing(a, () => rm(a.storagePath, { recursive: true }));
+    expect(existsSync(history)).toBe(false);
+    await vi.waitFor(async () => expect(await blobs(root)).toHaveLength(1));
+  });
+
+  it("removes the history of a project that went without saying so", async () => {
+    const { directory, games } = await data({ "only-a.txt": "a" }, { "b.txt": "b" });
+    const [a, b] = games as [(typeof games)[0], (typeof games)[0]];
+    const store = new CheckpointStore({ dataDirectory: directory });
+    await store.snapshot(a);
+    await store.snapshot(b);
+    const { history } = (await store.location(a))!;
+    await rm(a.storagePath, { recursive: true });
+    // A history this young may be one whose descriptor is about to be written.
+    await store.prune(b, async () => [], { interval: 0 });
+    expect(existsSync(history)).toBe(true);
+    later();
+    await store.prune(b, async () => [], { interval: 0 });
+    expect(existsSync(history)).toBe(false);
+  });
+
+  describe("checkpoints kept in a project's git repository by earlier versions", () => {
+    /**
+     * A repository as earlier versions kept a project's checkpoints in:
+     * two snapshots of these files, the second one newest.
+     */
+    async function legacy(
+      game: { workspacePath: string; storagePath: string },
+      first: Record<string, string>,
+      second: Record<string, string>,
+    ) {
+      const directory = path.join(game.storagePath, "checkpoints");
+      const objects = new LooseObjects(directory);
+      const commit = async (files: Record<string, string>, parent?: string) => {
+        const entries = [];
+        for (const [name, content] of Object.entries(files))
+          entries.push({ mode: "100644", name, oid: await objects.write("blob", Buffer.from(content)) });
+        const tree = await writeTree(objects, entries);
+        return await writeCommit(objects, tree, parent, []);
+      };
+      const before = await commit(first);
+      const after = await commit(second, before);
+      await mkdir(path.join(directory, "refs", "heads"), { recursive: true });
+      await writeFile(path.join(directory, "HEAD"), "ref: refs/heads/checkpoints\n");
+      await writeFile(path.join(directory, "refs", "heads", "checkpoints"), `${after}\n`);
+      await writeFile(path.join(directory, "ohmygame-cleared.json"), JSON.stringify({ version: 1, before: 1234 }));
+      return { directory, before, after, objects };
+    }
+
+    it("moves them into the store with the same ids, reading them where they are meanwhile", async () => {
+      const { directory, games } = await data({ "level.txt": "two" });
+      const [game] = games as [(typeof games)[0]];
+      const repository = await legacy(game, { "level.txt": "one" }, { "level.txt": "two" });
+      const store = new CheckpointStore({ dataDirectory: directory });
+      // Holding off the move shows the reads go to the repository until it is done.
+      expect(await store.diff(game, repository.before, repository.after)).toEqual([
+        { path: "level.txt", kind: "modified" },
+      ]);
+      expect(await store.migrate(game)).toBe(true);
+      expect(existsSync(repository.directory)).toBe(false);
+      expect((await store.location(game))!.migrating).toBe(false);
+      expect(await store.cleared(game)).toBe(1234);
+      expect(Buffer.from((await store.read(game, repository.before, "level.txt"))!).toString()).toBe("one");
+      // The newest snapshot is still the newest, and undoing the change between them works as it did.
+      expect(await store.snapshot(game)).toBe(repository.after);
+      await store.undo(game, { before: repository.before, after: repository.after });
+      expect(await contents(game.workspacePath)).toEqual({ "level.txt": "one" });
+    });
+
+    it("goes on where it stopped, and keeps a damaged object aside", async () => {
+      const { directory, games } = await data({ "level.txt": "two", "notes.txt": "x" });
+      const [game] = games as [(typeof games)[0]];
+      const repository = await legacy(
+        game,
+        { "level.txt": "one", "notes.txt": "x" },
+        { "level.txt": "two", "notes.txt": "x" },
+      );
+      const damaged = repository.objects.file(createHash("sha1").update("blob 1\0x").digest("hex"));
+      await writeFile(damaged, "not deflated");
+      const one = repository.objects.file(createHash("sha1").update("blob 3\0one").digest("hex"));
+      // Another program holds one object of the repository, so the first move cannot finish.
+      interception.before = async (operation, target) => {
+        if (operation === "rm" && target === one)
+          throw Object.assign(new Error("resource busy or locked"), { code: "EBUSY" });
+      };
+      const store = new CheckpointStore({ dataDirectory: directory });
+      expect(await store.migrate(game)).toBe(false);
+      expect((await store.location(game))!.migrating).toBe(true);
+      expect(Buffer.from((await store.read(game, repository.before, "level.txt"))!).toString()).toBe("one");
+      interception.before = undefined;
+      expect(await new CheckpointStore({ dataDirectory: directory }).migrate(game)).toBe(true);
+      const { history } = (await store.location(game))!;
+      expect(await readdir(path.join(history, "quarantine"))).toHaveLength(1);
+      expect(existsSync(repository.directory)).toBe(false);
+      expect(Buffer.from((await store.read(game, repository.before, "level.txt"))!).toString()).toBe("one");
+    });
+
+    it("takes in a repository an earlier version made again, keeping the newer snapshot newest", async () => {
+      const { directory, games } = await data({ "level.txt": "one" });
+      const [game] = games as [(typeof games)[0]];
+      const store = new CheckpointStore({ dataDirectory: directory });
+      const ours = await store.snapshot(game);
+      // An earlier version, run again after this one, keeps its snapshots where it always did.
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5_000 });
+      const repository = await legacy(game, { "level.txt": "one" }, { "level.txt": "older app" });
+      vi.useRealTimers();
+      expect(await new CheckpointStore({ dataDirectory: directory }).migrate(game)).toBe(true);
+      const again = new CheckpointStore({ dataDirectory: directory });
+      expect(await again.diff(game, ours, repository.after)).toEqual([{ path: "level.txt", kind: "modified" }]);
+      const { history } = (await again.location(game))!;
+      expect((await readFile(path.join(history, "head"), "utf8")).trim()).toBe(repository.after);
+    });
+
+    it("removes nothing from the repository before the store holds it whole", async () => {
+      const large = "a line of the level script\n".repeat(4000);
+      const { directory, games } = await data({ "level.txt": large });
+      const [game] = games as [(typeof games)[0]];
+      const repository = await legacy(game, { "level.txt": "one" }, { "level.txt": large });
+      const oid = createHash("sha1").update(`blob ${large.length}\0`).update(large).digest("hex");
+      const files = path.join(directory, "checkpoint-store", "files");
+      // The disk of the store fails as the large file is put in place.
+      interception.before = async (operation, target) => {
+        if (operation === "rename" && target.startsWith(files)) throw new Error("disk unavailable");
+      };
+      const store = new CheckpointStore({ dataDirectory: directory });
+      await expect(store.migrate(game)).rejects.toThrow("disk unavailable");
+      expect(existsSync(repository.objects.file(oid))).toBe(true);
+      expect((await store.location(game))!.migrating).toBe(true);
+      // Reads still find every snapshot, wherever its objects are.
+      expect(Buffer.from((await store.read(game, repository.after, "level.txt"))!).toString()).toBe(large);
+      interception.before = undefined;
+      expect(await new CheckpointStore({ dataDirectory: directory }).migrate(game)).toBe(true);
+      expect(existsSync(repository.directory)).toBe(false);
+      expect(Buffer.from((await store.read(game, repository.after, "level.txt"))!).toString()).toBe(large);
+    });
+
+    it("records what it moved, and then keeps older versions as what changed", async () => {
+      const older = Array.from({ length: 3000 }, (_, index) => `line ${index} of the level script\n`).join("");
+      const newer = older.replace("line 1500 of", "line 1500, edited, of");
+      const { directory, games } = await data({ "level.txt": newer });
+      const [game] = games as [(typeof games)[0]];
+      const repository = await legacy(game, { "level.txt": older }, { "level.txt": newer });
+      const store = new CheckpointStore({ dataDirectory: directory });
+      expect(await store.migrate(game)).toBe(true);
+      const { history, store: root } = (await store.location(game))!;
+      expect(JSON.parse(await readFile(path.join(history, "migrated.json"), "utf8"))).toMatchObject({
+        version: 1,
+        moved: 6,
+        quarantined: 0,
+        optimized: true,
+      });
+      const id = (content: string) =>
+        createHash("sha1").update(`blob ${Buffer.byteLength(content)}\0`).update(content).digest("hex");
+      const index = new StoreIndex(root);
+      expect(index.row(id(older))).toMatchObject({ place: Place.Delta, base: id(newer) });
+      expect(index.row(id(older))!.stored).toBeLessThan(200);
+      expect(Buffer.from((await store.read(game, repository.before, "level.txt"))!).toString()).toBe(older);
+    });
+
+    it("keeps the newest version of a large file as a clone of the workspace file, where the disk can clone", async () => {
+      const large = randomBytes(INLINE_MAX_BYTES + 1).toString("base64");
+      const { directory, games } = await data({ "art.txt": large });
+      const [game] = games as [(typeof games)[0]];
+      await legacy(game, { "art.txt": "sketch" }, { "art.txt": large });
+      const store = new CheckpointStore({ dataDirectory: directory });
+      expect(await store.migrate(game)).toBe(true);
+      const oid = createHash("sha1").update(`blob ${large.length}\0`).update(large).digest("hex");
+      const probe = path.join(directory, "probe");
+      await writeFile(probe, "probe");
+      const clones = await cloneFile(probe, `${probe}-clone`);
+      expect(new StoreIndex((await store.location(game))!.store).row(oid)).toMatchObject({
+        place: Place.File,
+        shared: clones,
+      });
+      expect(Buffer.from((await store.read(game, (await store.snapshot(game)), "art.txt"))!).toString()).toBe(large);
+    });
+
+    it("leaves a repository with packs of git's that it cannot read where it is", async () => {
+      const { directory, games } = await data({ "level.txt": "two" });
+      const [game] = games as [(typeof games)[0]];
+      const repository = await legacy(game, { "level.txt": "one" }, { "level.txt": "two" });
+      await mkdir(path.join(repository.directory, "objects", "pack"), { recursive: true });
+      await writeFile(path.join(repository.directory, "objects", "pack", "pack-1.pack"), "PACK");
+      const store = new CheckpointStore({ dataDirectory: directory });
+      expect(await store.migrate(game)).toBe(true);
+      expect(existsSync(path.join(repository.directory, "objects", "pack", "pack-1.pack"))).toBe(true);
+      expect(existsSync(path.join(repository.directory, "HEAD"))).toBe(false);
+      expect((await store.location(game))!.migrating).toBe(false);
+      expect(Buffer.from((await store.read(game, repository.before, "level.txt"))!).toString()).toBe("one");
+    });
+  });
+});
+
+describe("keeping history small", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const id = (content: string | Buffer) =>
+    createHash("sha1").update(`blob ${Buffer.byteLength(content)}\0`).update(content).digest("hex");
+  const script = (lines: number, edit = -1) =>
+    Array.from({ length: lines }, (_, index) =>
+      index === edit ? `line ${index} of the level script, edited\n` : `line ${index} of the level script\n`,
+    ).join("");
+
+  it("keeps the older version of a changed file as what changed, and the newest whole", async () => {
+    const older = script(8000);
+    const newer = script(8000, 4000);
+    const game = await project({ "script.txt": older });
+    const store = new CheckpointStore();
+    const first = await store.snapshot(game);
+    await write(game.workspacePath, { "script.txt": newer });
+    await store.snapshot(game);
+    await store.settled(game);
+    expect(storedObject(game, id(older))).toMatchObject({ place: Place.Delta, base: id(newer), depth: 1 });
+    expect(storedObject(game, id(older))!.stored).toBeLessThan(200);
+    expect(storedObject(game, id(newer))!.place).not.toBe(Place.Delta);
+    expect(Buffer.from((await store.read(game, first, "script.txt"))!).toString()).toBe(older);
+    await store.restore(game, first);
+    expect(await contents(game.workspacePath)).toEqual({ "script.txt": older });
+  });
+
+  it("keeps a folder whose one file changed as what changed", async () => {
+    const files = Object.fromEntries(
+      Array.from({ length: 40 }, (_, index) => [`levels/level-${index}.json`, `{ "level": ${index} }`]),
+    );
+    const game = await project(files);
+    const store = new CheckpointStore();
+    const first = await store.snapshot(game);
+    const folder = async (commit: string) =>
+      (await readTree(storeObjects(game), (await readCommit(storeObjects(game), commit)).tree)).find(
+        (entry) => entry.name === "levels",
+      )!.oid;
+    await write(game.workspacePath, { "levels/level-7.json": '{ "level": 7, "edited": true }' });
+    const second = await store.snapshot(game);
+    await store.settled(game);
+    expect(storedObject(game, await folder(first))).toMatchObject({ place: Place.Delta, base: await folder(second) });
+    expect(await store.diff(game, first, second)).toEqual([{ path: "levels/level-7.json", kind: "modified" }]);
+  });
+
+  it("bounds the deltas that lead to a version, and reads every version back", async () => {
+    const game = await project({ "script.txt": script(600) });
+    const store = new CheckpointStore();
+    const versions: Array<{ commit: string; content: string }> = [];
+    for (let edit = 0; edit < MAX_DELTA_DEPTH + 12; edit += 1) {
+      const content = script(600, edit);
+      await write(game.workspacePath, { "script.txt": content });
+      versions.push({ commit: await store.snapshot(game), content });
+    }
+    await store.settled(game);
+    const rows = versions.map(({ content }) => storedObject(game, id(content))!);
+    expect(Math.max(...rows.map((row) => row.depth))).toBeLessThanOrEqual(MAX_DELTA_DEPTH);
+    // Some older version is kept whole, where a chain would grow too long.
+    expect(rows.slice(0, -1).some((row) => row.place !== Place.Delta)).toBe(true);
+    for (const { commit, content } of versions)
+      expect(Buffer.from((await store.read(game, commit, "script.txt"))!).toString()).toBe(content);
+  });
+
+  it("compresses a large version kept whole, past the deepest a chain goes or once the workspace drops it", async () => {
+    const lines = 4000;
+    expect(script(lines).length).toBeGreaterThan(INLINE_MAX_BYTES);
+    const game = await project({ "level.txt": script(lines) });
+    const store = new CheckpointStore();
+    const versions: Array<{ commit: string; content: string }> = [];
+    for (let edit = 0; edit < MAX_DELTA_DEPTH + 3; edit += 1) {
+      const content = script(lines, edit);
+      await write(game.workspacePath, { "level.txt": content });
+      versions.push({ commit: await store.snapshot(game), content });
+    }
+    await store.settled(game);
+    const whole = versions.slice(0, -1).map(({ content }) => storedObject(game, id(content))!).filter((row) => row.place !== Place.Delta);
+    expect(whole.length).toBeGreaterThan(0);
+    for (const row of whole) {
+      expect(row).toMatchObject({ place: Place.File, packed: true, shared: false });
+      expect(row.stored).toBeLessThan(row.size / 2);
+    }
+    // A file taken out of the workspace is not shared any more either.
+    const last = versions.at(-1)!;
+    await rm(path.join(game.workspacePath, "level.txt"));
+    await store.snapshot(game);
+    await store.settled(game);
+    expect(storedObject(game, id(last.content))).toMatchObject({ place: Place.File, packed: true, shared: false });
+    for (const { commit, content } of versions)
+      expect(Buffer.from((await store.read(game, commit, "level.txt"))!).toString()).toBe(content);
+  });
+
+  it("keeps a version the workspace goes back to whole, without a chain that leads back to it", async () => {
+    const a = script(800);
+    const b = script(800, 400);
+    const game = await project({ "script.txt": a });
+    const store = new CheckpointStore();
+    const commits: string[] = [await store.snapshot(game)];
+    for (const content of [b, a, b, a]) {
+      await write(game.workspacePath, { "script.txt": content });
+      commits.push(await store.snapshot(game));
+      await store.settled(game);
+    }
+    expect(storedObject(game, id(a))!.place).not.toBe(Place.Delta);
+    expect(storedObject(game, id(b))).toMatchObject({ place: Place.Delta, base: id(a) });
+    for (const [index, commit] of commits.entries())
+      expect(Buffer.from((await store.read(game, commit, "script.txt"))!).toString()).toBe(index % 2 ? b : a);
+  });
+
+  it("keeps whole what is kept as a delta from a version that goes", async () => {
+    const versions = [script(800), script(800, 100), script(800, 200)];
+    const game = await project({ "script.txt": versions[0]! });
+    const store = new CheckpointStore();
+    const first = await store.snapshot(game);
+    for (const content of versions.slice(1)) {
+      await write(game.workspacePath, { "script.txt": content });
+      await store.snapshot(game);
+    }
+    await store.settled(game);
+    expect(storedObject(game, id(versions[0]!))).toMatchObject({ place: Place.Delta, base: id(versions[1]!) });
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2 * DAY });
+    // Only the first snapshot is named, so the second goes: the first is kept from it.
+    expect((await store.prune(game, async () => [first]))!.removed).toBeGreaterThan(0);
+    expect(storedObject(game, id(versions[1]!))).toBeUndefined();
+    expect(storedObject(game, id(versions[0]!))!.place).not.toBe(Place.Delta);
+    expect(Buffer.from((await store.read(game, first, "script.txt"))!).toString()).toBe(versions[0]);
+  });
+
+  it("leaves versions of media files as they are", async () => {
+    const older = randomBytes(INLINE_MAX_BYTES + 1);
+    const game = await project({});
+    const file = path.join(game.workspacePath, "music.ogg");
+    await writeFile(file, older);
+    const store = new CheckpointStore();
+    await store.snapshot(game);
+    await writeFile(file, randomBytes(INLINE_MAX_BYTES + 1));
+    await store.snapshot(game);
+    await store.settled(game);
+    expect(storedObject(game, id(older))).toMatchObject({ place: Place.File, shared: false });
+  });
+
+  it("counts a clone as taking no room of its own until the workspace file changes", async () => {
+    const older = randomBytes(INLINE_MAX_BYTES + 1);
+    const game = await project({});
+    const file = path.join(game.workspacePath, "art.png");
+    await writeFile(file, older);
+    const store = new CheckpointStore();
+    await store.snapshot(game);
+    const cloned = storedObject(game, id(older))!.shared;
+    const totals = await storeObjects(game).totals();
+    expect(totals.shared).toBe(cloned ? older.length : 0);
+    // What the index keeps counts once, as the room its file takes.
+    const index = (await Promise.all(["", "-wal"].map((suffix) => stat(indexFile(game) + suffix).then((stats) => stats.size, () => 0))))
+      .reduce((sum, size) => sum + size, 0);
+    expect(totals.bytes).toBe(index + (cloned ? 0 : storedObject(game, id(older))!.stored));
+    expect((await store.usage(game)).held).toBeLessThan(cloned ? older.length : Infinity);
+    await writeFile(file, randomBytes(INLINE_MAX_BYTES + 1));
+    await store.snapshot(game);
+    await store.settled(game);
+    expect(storedObject(game, id(older))!.shared).toBe(false);
+    // The older version now takes room of its own, and only the new one is shared.
+    const after = await storeObjects(game).totals();
+    expect(after.bytes).toBeGreaterThanOrEqual(older.length);
+    expect(after.shared).toBe(cloned ? INLINE_MAX_BYTES + 1 : 0);
+  });
+
+  it("keeps many small edits of a large file in little room", async () => {
+    const game = await project({ "script.txt": script(10_000) });
+    const store = new CheckpointStore();
+    let content = script(10_000);
+    await store.snapshot(game);
+    for (let edit = 0; edit < 40; edit += 1) {
+      content = content.replace(`line ${edit * 200} of`, `line ${edit * 200}, edited, of`);
+      await write(game.workspacePath, { "script.txt": content });
+      await store.snapshot(game);
+    }
+    await store.settled(game);
+    const history = new StoreIndex(storeDirectory(game))
+      .all()
+      .filter((row) => row.type === "blob" && row.oid !== id(content));
+    expect(history).toHaveLength(40);
+    // Each version takes about what changed, where keeping it whole would take its compressed size.
+    expect(history.reduce((sum, row) => sum + row.stored, 0)).toBeLessThan(40 * 200);
+  });
+
+  it("touches neither an index from a newer version nor one it cannot read", async () => {
+    for (const damage of ["newer", "unreadable"] as const) {
+      const game = await project({ "level.txt": "one" });
+      await new CheckpointStore().snapshot(game);
+      const file = indexFile(game);
+      new StoreIndex(storeDirectory(game)).close();
+      if (damage === "newer") {
+        const database = new DatabaseSync(file);
+        database.exec("PRAGMA user_version = 99");
+        database.close();
+      } else await writeFile(file, "not a database");
+      const before = await readFile(file);
+      await expect(new CheckpointStore().snapshot(game)).rejects.toThrow(
+        damage === "newer" ? "newer version" : "cannot be read",
+      );
+      expect((await readFile(file)).equals(before)).toBe(true);
+    }
+  });
+});
+
