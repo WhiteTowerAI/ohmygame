@@ -40,6 +40,7 @@ import { DoubaoVoiceOptions, DoubaoVoiceSample } from "./doubao-voices.js";
 import { PROVIDER_ICONS } from "./provider-icons.js";
 import { usePluginIcon } from "./plugin-mark-icon.js";
 import { CustomProviderDialog, PROVIDER_API_LABELS, type CustomProviderField } from "./custom-provider-dialog.js";
+import { CustomProviderModels } from "./custom-provider-model-list.js";
 import { ProviderModels } from "./provider-models.js";
 import { PluginMediaModels } from "./plugin-media-models.js";
 import { PLUGIN_MEDIA_KINDS } from "../shared/plugin-manifest.js";
@@ -165,11 +166,16 @@ function ProviderList({ onProvider }: { onProvider: (provider: ProviderSummary) 
   const hasConnections = connectedProviders.length > 0 || pluginProviders.some((provider) => provider.status === "connected");
   return (
     <>
-      {adding ? <CustomProviderDialog initialProvider={adding === "custom" ? undefined : LOCAL_MODEL_PROVIDERS[adding]} onClose={() => setAdding(undefined)} onSaved={() => {
+      {adding ? <CustomProviderDialog initialProvider={adding === "custom" ? undefined : LOCAL_MODEL_PROVIDERS[adding]} onClose={() => setAdding(undefined)} onSaved={(saved) => {
         setAdding(undefined);
         setQuery("");
         setCapability("all");
-        void listProviders().then(setProviders).catch((cause) => setError(errorMessage(cause)));
+        // The new provider's page follows, where its models are managed.
+        void listProviders().then((list) => {
+          setProviders(list);
+          const added = list.find((provider) => provider.id === saved.id);
+          if (added) onProvider(added);
+        }).catch((cause) => setError(errorMessage(cause)));
       }} /> : null}
       {connectedProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.connected")} providers={connectedProviders} onProvider={openProvider} /> : null}
       {pluginProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.plugins")} providers={pluginProviders} onProvider={openProvider} /> : null}
@@ -1033,7 +1039,6 @@ function CustomProviderDetail({ provider, onBack, onRemoved }: { provider: Provi
   const [settings, setSettings] = useState<CustomProviderDetails>();
   const [editing, setEditing] = useState<CustomProviderField>();
   const [openingEditor, setOpeningEditor] = useState(false);
-  const [modelsRevision, setModelsRevision] = useState(0);
   const deleting = deletion.busy;
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -1044,7 +1049,7 @@ function CustomProviderDetail({ provider, onBack, onRemoved }: { provider: Provi
         await listImageModelCatalog().catch(() => undefined);
         value = await getCustomProvider(provider.id);
       }
-      if (active) { setSettings(value); setModelsRevision((revision) => revision + 1); }
+      if (active) setSettings(value);
     })().catch((cause) => { if (active) setError(errorMessage(cause)); });
     return () => { active = false; };
   }, [provider.id]);
@@ -1053,7 +1058,7 @@ function CustomProviderDetail({ provider, onBack, onRemoved }: { provider: Provi
     setOpeningEditor(true);
     setError(undefined);
     try {
-      // Model edits on this page may have changed the settings since the detail first loaded.
+      // Another window may have changed the settings since the detail loaded.
       setSettings(await getCustomProvider(provider.id));
       setEditing(field);
     } catch (cause) { setError(errorMessage(cause)); }
@@ -1075,7 +1080,7 @@ function CustomProviderDetail({ provider, onBack, onRemoved }: { provider: Provi
   return <section className="settings-panel settings-provider-detail">
     <ProviderDetailHeader provider={{ ...provider, name: settings?.name ?? provider.name }} onBack={onBack}>
       <ProviderDeleteButton deletion={deletion} disabled={openingEditor || Boolean(editing)} />
-      <ProviderEnableControl provider={provider} disabled={deleting} onChanged={() => setModelsRevision((value) => value + 1)} />
+      <ProviderEnableControl provider={provider} disabled={deleting} />
     </ProviderDetailHeader>
     <ProviderDeleteConfirmation provider={{ ...provider, name: settings?.name ?? provider.name }} deletion={deletion} disabled={openingEditor || Boolean(editing)} />
     {settings ? <div className="settings-provider-connection">
@@ -1087,8 +1092,8 @@ function CustomProviderDetail({ provider, onBack, onRemoved }: { provider: Provi
     </div> : !error ? <div className="settings-loading-row"><Spinner size="md" />{t("providers.loadingConfiguration")}</div> : null}
     {error || deletion.error ? <p className="settings-note is-danger" role="alert">{deletion.error ?? error}</p> : null}
     {provider.configured ? [...balanceConnections].map(([connection, model]) => <Provider3DBalance key={connection} model={{ provider: provider.id, id: model.id }} label={balanceConnections.size > 1 ? t("providers.apiBalance", { model: model.name }) : undefined} />) : null}
-    {settings ? <ProviderModels key={modelsRevision} providerId={provider.id} onEditModels={() => void openEditor("models")} /> : null}
-    {editing && settings ? <CustomProviderDialog settings={settings} initialFocus={editing} onClose={() => setEditing(undefined)} onSaved={(value) => { setSettings(value); setEditing(undefined); setModelsRevision((revision) => revision + 1); }} /> : null}
+    {settings ? <CustomProviderModels settings={settings} disabled={deleting || openingEditor || Boolean(editing)} onSaved={setSettings} /> : null}
+    {editing && settings ? <CustomProviderDialog settings={settings} initialFocus={editing} onClose={() => setEditing(undefined)} onSaved={(value) => { setSettings(value); setEditing(undefined); }} /> : null}
     {settings && (settings.api === "openai-responses" || settings.models.some((model) => model.api === "openai-responses")) ? <ProviderAdvanced>
       <ProviderResponsesTransport key={provider.id} providerId={provider.id} disabled={deleting || openingEditor || Boolean(editing)} />
     </ProviderAdvanced> : null}

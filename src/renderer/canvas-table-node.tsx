@@ -30,9 +30,10 @@ import {
 import {
   CanvasTextInput,
   CanvasTextComposer,
+  textEffortData,
   type CanvasTextModels,
 } from "./canvas-text-composer.js";
-import { useAgentModels } from "./model-selector.js";
+import { useTextModels } from "./model-selector.js";
 import {
   Columns2,
   Check,
@@ -159,7 +160,7 @@ export function ExpandedCanvasTable({
   initialMode?: "edit" | "preview";
 }) {
   const [mode, setMode] = useState(initialMode);
-  const catalog = useAgentModels();
+  const catalog = useTextModels();
   const session = tables.storage.sessions.get(table.id);
   return (
     <>
@@ -214,8 +215,9 @@ export function ExpandedCanvasTable({
           textModels={{
             models: catalog.models,
             modelStatus: catalog.status,
-            defaultModel: catalog.defaultModel ?? catalog.models[0],
+            defaultModel: catalog.defaultModel,
             defaultReasoningLevel: catalog.defaultReasoningLevel,
+            defaultNativeReasoningLevel: catalog.defaultNativeReasoningLevel,
           }}
         />
       </div>
@@ -372,7 +374,10 @@ export function CanvasTableAI({
         {...textModels}
         instruction={state?.instruction ?? ""}
         model={state?.model}
-        reasoningLevel={state?.reasoningLevel}
+        effort={{
+          reasoningLevel: state?.reasoningLevel,
+          nativeReasoningLevel: state?.nativeReasoningLevel,
+        }}
         generating={state?.generating}
         busy={busy}
         error={state?.error}
@@ -386,22 +391,22 @@ export function CanvasTableAI({
         onInstruction={(instruction) =>
           storage.changeGeneration(table.id, { instruction, error: undefined })
         }
-        onModel={(model, reasoningLevel) =>
+        onModel={(model, effort) =>
           storage.changeGeneration(table.id, {
             model,
-            reasoningLevel,
+            ...textEffortData(effort),
             error: undefined,
           })
         }
-        onReasoningChange={(reasoningLevel) =>
+        onEffort={(effort) =>
           storage.changeGeneration(table.id, {
             model: state?.model ?? textModels.defaultModel,
-            reasoningLevel,
+            ...textEffortData(effort),
             error: undefined,
           })
         }
-        onGenerate={(model, reasoningLevel) => {
-          void storage.generate(table.id, model, reasoningLevel);
+        onGenerate={(model, effort) => {
+          void storage.generate(table.id, model, effort);
         }}
       />
       {state?.proposal ? (

@@ -56,7 +56,7 @@ explicitly; desktop development and packaged apps run the daemon with
 Electron's embedded Node.js. Desktop packages retain the checksum-pinned
 Node.js 22.19.0/npm distribution for workspace commands and MCP servers.
 New workspaces still default to npm, and existing package-manager choices remain
-authoritative. Prepared examples retain their npm lockfiles.
+authoritative. Remixed examples retain their npm lockfiles.
 
 Build and test commands select Bun explicitly. `bunfig.toml` disables automatic
 dotenv loading, automatic peer installation, and global Node-to-Bun substitution,
@@ -158,7 +158,8 @@ providers**.
 
 Settings → Providers is ordered by what the person already has. Connected
 providers and **From plugins** come first, then **Default models**: the chat
-model (chosen in Agents; the row opens them) and one compact row per media use
+model (chosen in Agents; the row opens them), which also writes Canvas text,
+ideas, project names and plugins' answers, and one compact row per media use
 that has a model to pick. Uses with no supporting provider share one quiet line
 instead of their own rows. **Add a provider** follows with the search box and
 capability tabs that filter it, and a **Custom** button for a custom provider.
@@ -677,10 +678,12 @@ project of its own.
 
 New projects created without an explicit name can be named once from their first
 meaningful chat request, using the conversation's selected language model and
-the request's language. A conversation on a coding agent (Claude Code, Codex or
-a plugin's) names with Pi's default model instead, since a coding agent can't
-take a separate short request; with neither, the project keeps its name. A
-name the model wraps in a Markdown code fence still counts. This separate background request has a 15-second limit
+the request's language. A coding agent's model names it in a
+[sealed turn](coding-agents.md#sealed-turns); one whose agent can't run sealed
+(a plugin's without a `sealed` launch) names with the
+[default language model](custom-models.md#global-and-project-defaults)
+instead; with none, the project keeps its name. A
+name the model wraps in a Markdown code fence still counts. This separate background request has a 45-second limit
 and never blocks the agent turn. Greetings, attachment-only messages and failed
 naming requests leave the project eligible for a later message. Manual names,
 duplicates and legacy projects are preserved; a delayed AI result cannot replace
@@ -894,7 +897,15 @@ help mark says plugins can add more types, without leaving Home, and
 **+** (or **⌘N**) skips the choice.
 With no projects yet, Home opens on a heading over the type cards instead,
 which holds those two actions.
-Explore follows with playable examples. Asset presets are available in the canvas.
+Explore follows with playable examples. The app ships their catalog and covers.
+Play downloads a static build when the example has one. Remix downloads the
+editable project. An example that plays from its own files shares a download
+between the two actions. The daemon verifies and caches each download by
+example revision under its data directory, so downloaded examples can be played
+or remixed offline. When the bundled catalog switches revisions, the daemon
+removes older revision caches in the background at startup. Remixed projects
+keep their own workspace copies.
+Asset presets are available in the canvas.
 
 ![New project dialog showing Web Game and the available project types](assets/new-project-dialog.webp)
 
@@ -923,8 +934,8 @@ start with, from the enabled plugins that start projects (Web Game Studio,
 Game Studio, Godot and the engine and mini-game plugins); their
 mentions lead the first message in the order chosen. Beside the box's **+**,
 **Random idea** fills it with one short idea for the type, which can be edited
-before sending: the daemon's `POST /ideas/game` asks the chosen model, or Pi's
-default model when the chosen one is a coding agent's, in the app's language
+before sending: the daemon's `POST /ideas/game` asks the chosen model, or the
+default language model when it can't answer outside a conversation, in the app's language
 and away from the idea showing; with no such model, or when the call fails, it
 picks one of the type's own ideas. The former studio pages are gone; their
 links (`#/web-game`, `#/interactive-story`, `#/godot`, `#/asset-canvas`,
@@ -1042,7 +1053,7 @@ iframe from reloading. When the window is too narrow for the side areas beside
 the middle one, the areas stack in one scrolling column. Every tab is named for
 screen readers, also when a narrow area shows only its icon.
 
-Every project shares one layout. Its type only names the panels it offers, in
+Each project keeps its own layout. Its type only names the panels it offers, in
 the order they open (`src/renderer/workspace-layout.ts`):
 
 | Project types | Panels |
@@ -1120,11 +1131,13 @@ other and saves once. Neither loads the documents, which creates the project's
 `canvas/` folder, until one of them has opened.
 
 The command menu applies the presets: Default, and Art and Code, which bring
-Canvas or Code forward where a project has them. The arrangement is kept once in local storage
-(`ohmygame-workspace-layout`) and fitted to each project's panels, so moving
-the chat to the right holds in every project. A change keeps other types'
-panels where they were; a panel the layout never knew opens where the default
-puts it, and closed ones stay closed. The chat side used to be a setting; a
+Canvas or Code forward where a project has them. Each project's arrangement is
+kept in local storage (`ohmygame-workspace-layout:<project id>`), and the
+latest one any project kept is also kept as `ohmygame-workspace-layout`, which
+every project once shared. A project without its own starts from that latest
+one, fitted to its panels, with its own default tab in front, so a new project
+opens the way the person last arranged things. A panel the layout never knew
+opens where the default puts it, and closed ones stay closed. The chat side used to be a setting; a
 saved **Right** still decides where the chat first opens. The route's
 `design` view brings the Canvas panel forward and follows it, and a file link
 in the chat opens the file in Code, reopening its panel if it was closed; an

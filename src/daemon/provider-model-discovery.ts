@@ -102,15 +102,6 @@ function declaredKinds(value: Record<string, unknown>): string[] {
 const NOT_CHAT_KINDS = /^(?:embed|embedding|embeddings|rerank|reranker|tts|stt|asr|speech|transcription|moderation)$/;
 const CHAT_KINDS = /^(?:chat|llm|text|text-generation|completion|vlm|reasoning)$/;
 
-/**
- * Whether a model's id names something other than chat: embeddings,
- * reranking, speech, or image and video generation. For lists that give only
- * ids, such as SiliconFlow's and ModelScope's.
- */
-export function namedNotForChat(id: string): boolean {
-  return /(?:^|[/_.:-])(?:(?:embed|embedding|embeddings|rerank|reranker|bge|tts|asr|whisper|flux|sdxl|stable-diffusion|kolors|qwen-image|t2v|i2v|t2i)(?=$|[\d/_.:-])|sensevoice|cosyvoice|fish-speech)/i.test(id);
-}
-
 function discoveredModel(value: unknown, api: string, catalog: CustomModelCatalog, preset?: CustomProviderPreset): DiscoveredProviderModel | undefined {
   if (!isObject(value)) return undefined;
   // A model the list itself calls an embedding, reranking or speech model can't chat or make media.

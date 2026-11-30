@@ -148,9 +148,15 @@ the project it starts in and mentions it.
   [API versions](#api-versions).
 - **Project file:** `ohmygame.json` at a project's root names its type and how
   its plugins differ from the person's choice for every project
-  (`src/shared/project-file.ts`): an exact version, `true` (the newest, for a
-  plugin that asks for nothing) or `false` (off here). The type's plugin is
-  always listed at a version. It asks for plugins; it never allows them.
+  (`src/shared/project-file.ts`): `true` enables the installed version and
+  `false` turns the plugin off here. A plugin that provides the project's type
+  must be enabled and must still provide that type. OhMyGame writes that plugin
+  as its installed version, since releases up to beta.5.11 require an exact
+  version there; the version doesn't select a package. Other plugins' old
+  version strings are read as `true` and saved as booleans the next time the
+  project file is edited.
+  Opening a Git checkout or importing an archive can read this legacy form
+  without writing to the project. The file asks for plugins and grants no permissions.
   Every project has one, and its type is the project's: see
   [runtime persistence](runtime.md#persistence). Publishing a game leaves it
   out.
@@ -166,10 +172,10 @@ the project it starts in and mentions it.
     asks again where a project turns it on, and what the other installed
     plugins ask for is allowed, since adding them now allows it;
   - `configuration.json`: settings values, readable only by the person;
-  - `packages/<publisher>/<name>/<version>/`: installed releases;
+  - `packages/<publisher>/<name>/<version>/`: the current package for each managed plugin;
   - `data/<publisher>/<name>/`: the plugin's data folder, shared by its
-    versions and projects, made private on first use and deleted with its
-    last version.
+    updates and projects, made private on first use and deleted when the plugin
+    is uninstalled unless the person keeps its data.
 - **Project data,** in the project's storage folder: `plugin-changes.json`
   (changes plugins made outside a turn) and `plugin-storage/` (plugin pages'
   storage).
@@ -234,7 +240,7 @@ and the format of an older major is then upgraded where it loads, as
 | 2.35.0 | Commands can go in the Game panel's `game.start` slot, which shows when the panel has no web build to play, such as an engine's project. Library sources can declare `collections`, their own ways to browse them, and `cacheSeconds`, how long their browses are shown again; audio results can carry a `preview` to listen to before adding, and any result an `embed` page from a host the plugin lists in `capabilities.network`, which its details load on request. [Tools a panel's page answers](#page-tools-and-context) (`tools[].panel`, `host.tools.handle`), and what a page says the person is looking at for the next message (`context.set`, with `composer`). A page's writes and deletes under the plugin's `projectFiles` wait while an agent works instead of being refused. Pages and native code ask the language models the person set up ([AI models](#ai-models): `capabilities.models`, `host.models`, `context.models`). Pages import the project's modules from the folders `ui.projectModules` names ([project modules](#project-modules), `host.modules.import`). Commands, pages (`host.panels.open`) and native code (`context.panels.open`) open a panel with a `state` its page hears ([opening a panel](#opening-a-panel): `host.opened`, the `open` event). Pages add what they make to the person's Library ([adding to the Library](#adding-to-the-library): `capabilities.library`, `host.library.add`). Pages `fetch` their own plugin's files ([plugin pages](#plugin-pages)). A panel's assistant runs the person's model with the plugin's tools and keeps its conversation ([panel assistant](#panel-assistant): `host.assistant`). |
 | 2.36.0 | Plugins can give [project templates](#project-templates) (`contributes.templates`). |
 | 2.37.0 | A panel can wait to be opened with `opens: "onRequest"` ([in the app](#in-the-app)). Pages reach the hosts in `capabilities.network` with `net.fetch` ([plugin pages](#plugin-pages)). `context.game` opens a path in the preview (`path`), plays several sessions at once (`actTogether`), reloads a web game page and takes it offline and back (`reload`, `setOnline`, `networkControl`). |
-| 2.38.0 | Pages make images and audio with the models the person set up ([images and audio](#images-and-audio): `capabilities.media`, `host.media`). Image models can declare `params`, settings of their own the Image node shows and the adapter receives as `input.params`, and `referenceImageLabels` for their reference slots ([media provider plugins](media-provider-plugins.md)). A select setting's option, of a canvas node or a model, can be `{ value, title }`. Encoded audio responses support an explicit error-only status field for single JSON objects. A canvas preset can give a `preview` picture; presets moved from the add menu to Asset presets. A project type's `cover`, its picture on Home and in the new project dialog. Project plugins can open a [native editor](#native-editor-sessions). |
+| 2.38.0 | Pages make images and audio with the models the person set up ([images and audio](#images-and-audio): `capabilities.media`, `host.media`). Image models can declare `params`, settings of their own the Image node shows and the adapter receives as `input.params`, and `referenceImageLabels` for their reference slots ([media provider plugins](media-provider-plugins.md)). A select setting's option, of a canvas node or a model, can be `{ value, title }`. Encoded audio responses support an explicit error-only status field for single JSON objects. A canvas preset can give a `preview` picture; presets moved from the add menu to Asset presets. A project type's `cover`, its picture on Home and in the new project dialog. Project plugins can open a [native editor](#native-editor-sessions). A panel draws its assistant from `host.assistant.session()`, which keeps the conversation as turns and the model the person chose ([panel assistant](#panel-assistant)). A panel's assistant can run on a coding agent's model. A coding agent can declare a `sealed` launch, with none of its own tools, to answer outside conversations ([coding agents](#coding-agents)). |
 | 2.30.0 | Image models declare required references and a reference size limit; image adapters can return GIF and key-authenticated result downloads. |
 | 2.24.0 | Speech providers can bind their default voice to a non-secret plugin setting; explicit voices and prompt-audio reference choices remain independent. |
 | 2.23.0 | Recoverable audio can decode bounded JSON/JSON-lines Base64 responses, retain metadata/usage and generate request IDs only at the actual send boundary. |
@@ -814,8 +820,8 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   which rule its URL breaks. Testing runs only once the person has allowed
   everything the plugin asks for, as testing a process server runs it
   (API 2.34.0).
-- A typed project's preview follows the plugin version its `ohmygame.json`
-  pins; the app updates what it recorded when that file changes and at
+- A typed project's preview follows the plugin it uses. The app updates what
+  it recorded when the plugin or the project file changes and at
   startup. A `native` preview runs outside the app, so the project has no
   web preview and can't be published to Community.
 - A project type's `ready` names a native command without input and a panel.
@@ -861,7 +867,7 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
 - Themes: `GET /plugin-themes?locale=` lists the themes of the plugins that
   are on, each from its newest version.
 - Store: `GET /plugin-store/plugins` (each with `everyProject`),
-  `POST /plugin-store/releases`,
+  `POST /plugin-store/releases` (detached signed releases for a fresh install),
   `PUT /plugin-store/:publisher/:name/every-project` (`{ on }`, which allows
   what it asks for when turning it on),
   `POST /plugin-store/:publisher/:name/restart` (starts a stopped one again),
@@ -880,20 +886,12 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   text. Its first paragraph is the visible hint; paragraphs after a blank line
   are expandable help, with HTTPS URLs made clickable. Keep essential constraints
   in the first paragraph. Older apps display the full description as a hint.
-- A project's plugins: `GET /projects/:id/plugins` lists the enabled plugins
-  that suit the project, and the type's own, with the version the project
-  uses (none when off), its status, whether it is on in every project, what
-  it asks for, and whether the person allowed that.
-  `PUT /projects/:id/plugins/:publisher/:name` with `{ on, version? }` turns
-  one on or off there. Without a version it gives the newest installed
-  version that works in the project, the `version` the list shows; a
-  version moves the project to another installed one, which is both an
-  update and a rollback. It writes only what differs
-  from the every-project choice, and turning one on allows it for the
-  folder. A project without `ohmygame.json`, from before every project had
-  one, gets one the first time it needs one, typed `general`, or its own core
-  type. Turning one on allows what it asks for. The type's plugin can't be
-  turned off.
+- A project's plugins: `GET /projects/:id/plugins` lists applicable plugins
+  and any the project requests, with their status and what they ask for.
+  `PUT /projects/:id/plugins/:publisher/:name` with `{ on }` enables or disables
+  the plugin for that project. Enabling it allows what its current version asks
+  for, and the project type's plugin stays enabled. A project without
+  `ohmygame.json` gets one when it first needs a project-level choice.
 - A plugin's page reads `GET /plugin-store/plugins`: its icon, long
   description, `examples` (Try it), `appliesTo`, Skills and homepage. Its icon,
   Skill contents and folder come through their own routes
@@ -1008,7 +1006,7 @@ plugin itself in `ohmygame.json`.
 
 `resolveProjectPlugins` (`src/daemon/project-plugins.ts`) lists a project's
 plugins from the plugins its `ohmygame.json` names, then those on in every
-project that it suits and doesn't turn off, at their newest version. Adding a
+project that it suits and doesn't turn off, at their installed version. Adding a
 plugin or turning it on, in every project or in one, allows what it asks for;
 preinstallation grants no native capabilities. What was allowed holds in
 every project, so a plugin a project's file turns on, even a file from someone
@@ -1021,7 +1019,6 @@ then the others by id. They have no per-Skill switches. Mentions keep
 `{name, marketplaceId}`, with the publisher as `marketplaceId`, so
 `plugin://web-game-studio@ohmygame` names a preinstalled one.
 
-A project that names an older version keeps running it, in place of the newest.
 
 ### Preinstalled packages
 
@@ -1062,8 +1059,7 @@ there is no plugin or agent API that can select a package for preinstallation.
 
 A locked npm ID stops loading from the bundled folder, including after removal.
 Moving the same ID/version into the store does not uninstall it, rewrite its
-settings/secrets, grant capabilities, change global/project switches or modify
-project version pins. Existing grants remain unchanged. Fresh declaration-only
+settings/secrets, grant capabilities, change global or project switches. Existing grants remain unchanged. Fresh declaration-only
 plugins use their existing defaults; native plugins still require permission
 when enabled. A managed version already present belongs to the person and the
 updater: startup neither replaces it nor reinstalls an older seeded version.
@@ -1077,10 +1073,11 @@ leaves the installed copy intact. Removed packages stay removed across restart
 and later locks. Unreadable/future receipts and unreadable origins are never
 replaced with empty state. A late seed receipt cannot undo removal.
 
-Legacy GitHub seeds retain their existing release-replacement behavior. A seed
-the app stops bringing is listed in `RETIRED`: its seeded version is removed once,
-while independently installed versions remain. Explicit legacy bundled folders
-remain supported for migration tests and custom hosts; the app ships none.
+Legacy GitHub seeds replace the app-seeded version. If the plugin has an
+independent installation, the old seed is removed and the independent
+installation stays. A seed the app stops bringing is listed in `RETIRED` and
+its seeded version is removed once. Explicit legacy bundled folders remain
+supported for migration tests and custom hosts.
 
 All current official plugins declare `beta: true`; the catalog, installed list
 and details use the existing Beta badge. Installed older versions gain that
@@ -1096,7 +1093,7 @@ regressions, including on cache hits. This directory is not packaged. Tests use
 the same verified releases that the desktop app installs offline.
 Keep the same plugin IDs and versions for the initial relocation; a new native
 version requires its normal review. Validate clean install, existing settings
-and project pins, restart, uninstall, and independently updated versions in an
+and project switches, restart, uninstall, and independently updated versions in an
 isolated data directory before shipping.
 
 ## Plugins a project carries
@@ -1133,8 +1130,8 @@ projects keep the installed plugin. Deleting the folder goes back to it.
 To make a copy, the agent calls `fork_plugin` with the plugin's id, or the
 person picks **Copy to project** from a plugin's menu in the project's Plugins
 sheet (`PluginServices.forkPlugin`, `POST
-/projects/:projectId/plugins/:publisher/:name/fork`). It copies the version the
-project uses, or else the newest installed one. Copying again replaces the copy
+/projects/:projectId/plugins/:publisher/:name/fork`). It copies the current
+installed package. Copying again replaces the copy
 with the installed version, and `DELETE` on the same route deletes the copy.
 Each runs as a plugin change that the Plugins sheet's [Change
 history](#in-the-app) can undo, and waits for the agent like other plugin
@@ -1233,6 +1230,16 @@ app and isn't disabled everywhere; projects' plugin switches don't apply.
   agent, it is off until the person turns it on in Settings → Agents, which
   first shows the whole command line; only its `--version` runs before that.
   `installUrl` and `loginCommand` are shown when it is missing or signed out.
+- `sealed` (API 2.38.0) says how to start the agent with none of its own
+  tools, MCP servers, hooks or configured instructions: its `args` replace
+  the agent's usual ones (which stay if it gives none), and its `env`
+  variables are added to the agent's environment. With it, the agent
+  can also answer outside conversations, such as canvas text or a plugin's
+  models, as a [sealed turn](coding-agents.md#sealed-turns) in an empty
+  folder; without it, the agent is offered only in conversations. OhMyGame
+  refuses whatever a sealed agent asks permission for, but cannot check that
+  the launch really leaves the agent's tools out, so declare one only when
+  the agent supports it.
 - `icon` (API 2.5.0) is its logo in Settings → Agents and the model menu,
   served at `/plugin-agents/:id/icon` and checked as the plugin's own icon is;
   without one it shows a terminal, and its first letter in the model menu.
@@ -1380,12 +1387,8 @@ as any package is checked.
   game conversation, allows nothing: what it asks for is allowed when the
   person turns it on. A plugin that only adds Skills asks for nothing and
   applies right away.
-- A new version replaces its older versions, whether it comes from the builder
-  or is added again: one that only adds Skills replaces them all, and any
-  other keeps only those a project still runs (`PluginServices`
-  `projectFolders`). A newer version is never removed by installing an older
-  one. When a project or its file can't be read, every older version is kept,
-  since it might name one.
+- Installing an update or a previous version in the builder makes it the
+  current installation, the same as adding a replacement from Plugins.
 - A draft's panels run in its own workspace as a live preview, once the agent
   hands it over with `plugin_manage prepare` and while it passes its checks
   (`PluginSetupManager.draftRuntime`). They go by the plugin id
@@ -1578,7 +1581,7 @@ adds, the same `pluginAdds` rows as the plugin's page.
   the market count as the same source (`releaseJoins`) and update them.
 - Adding a package allows what its review showed it asks for, and turns it on in
   every project unless the person chose otherwise before. One that only adds
-  Skills asks for nothing. A new version replaces older ones no project runs.
+  Skills asks for nothing. A successful install replaces the previous package.
 - A package joins an installed plugin only from the same source: the same
   GitHub repository, whether a branch or a release on the market, or for one
   added before, the same npm scope. A WhiteTowerAI release joins an
@@ -1596,8 +1599,8 @@ adds, the same `pluginAdds` rows as the plugin's page.
 - **Develop** adds a folder in development (`src/daemon/plugin-development.ts`):
   its origin is `{ type: "development", folder }`, and the app watches the
   folder (not `node_modules` or `.git`) and, 300 ms after a change, adds it again
-  without a review, replacing its version in place. A new version keeps the old
-  one for projects that name it. The hosts running its native code restart, as a
+  without a review, replacing the current installation. The hosts running its
+  native code restart, as a
   host keeps the modules it imported; its panels reload, as a panel's address
   carries its package digest; Skills, manifest and MCP servers are read again
   with the sessions that changes restart. More than the person allowed still
@@ -1629,8 +1632,8 @@ plugin from the market whose newer version needs nothing from the person
 updates by itself (`PluginSources.updateQuietly`). A GitHub branch never does.
 The version must pass the same rule as a newer app's preinstalled lock
 (`#quietUpdate`):
-- every installed version came from that source into the managed store;
-- the new version is newer and runs on this app's plugin API;
+- the current installation came from that source into the managed store;
+- the incoming version is newer and runs on this app's plugin API;
 - it runs no code outside the app's sandboxes (no native code or processes,
   which include MCP servers it starts);
 - it asks for nothing not yet allowed;
@@ -1646,7 +1649,7 @@ It must also clear two checks of its own:
   record. Offline, with an index that can't be read, or for a version the main
   index doesn't list, it waits.
 - **The person hasn't gone back from it.** It isn't at or below a version of
-  that plugin the person removed, even its last one
+  that plugin the person uninstalled
   (`declined-updates.json` beside `origins.json`,
   `{ "version": 1, "plugins": { "<key>": ["<version>"] } }`). The key is the
   plugin's id for a market release, and the npm package for one from npm; an
@@ -1659,8 +1662,7 @@ It must also clear two checks of its own:
 What still changes without asking is what runs inside the app's sandboxes
 and the agent's context: Skills and their instructions, panel pages, media
 adapters, themes and templates. All of them stay within what was allowed.
-Switches, grants and projects' version pins don't change, and a failure is
-logged. Everything else waits for the person, as below.
+Project switches and grants are preserved, and a failure is logged. Everything else waits for the person, as below.
 
 `GET /plugin-store/updates` (`PluginSources.updates`) looks where each
 plugin's newest version came from, at startup and when the Plugins page opens,
@@ -1689,11 +1691,13 @@ page says how many did.
 - The review lists what the new version asks for and marks what the person
   hasn't allowed yet (`newAsks`); what was allowed stays with the plugin, so
   only that is asked again.
-- A project that names a version keeps it. Its Plugins sheet moves it to any
-  installed version that works there, newer or older, which is also how it goes
-  back. One that follows the plugin for every project gets the newest.
-- `GET /plugin-store/:publisher/:name/usage` names the projects using each
-  version, and the plugin's page offers to remove older versions none uses.
+- A validated replacement becomes current after the index commits it.
+  Once native hosts release the previous package, OhMyGame removes its files.
+  On startup, existing multi-version installations are consolidated to the
+  newest valid managed version. Cleanup uses the plugin store alone.
+- Installed plugins follow the current package wherever enabled. Existing project
+  copies continue to use their own files. If a replacement no longer provides a
+  project's type, the project reports the problem and links to Plugins.
 
 ## The plugin market
 
@@ -1877,11 +1881,11 @@ along from other repositories, as `config/preinstalled-plugins.json` lists them.
 
 ## In the app
 
-- **Plugins page:** `GET /plugin-store/plugins` has one row per installed
-  version, newest first, with the plugin's settings fields and what it
+- **Plugins page:** `GET /plugin-store/plugins` lists installed packages
+  with the plugin's settings fields and what it
   adds, MCP services included. A plugin's page switches it off everywhere, asks for what it
   hasn't been allowed, fills its `configuration` fields (a secret is only
-  replaced or cleared), and uninstalls one version at a time. Preinstalled packages
+  replaced or cleared), and uninstalls the plugin. Preinstalled packages
   can be removed; their receipt prevents reinstalling them at startup.
 - **Uninstalling** first reads `GET /plugin-store/:publisher/:name/:version/uninstall`:
   whether it is the last version, the saved settings and size of the data
@@ -1891,9 +1895,8 @@ along from other repositories, as `config/preinstalled-plugins.json` lists them.
   settings and data folder for a later install from the same source (the same
   GitHub repository, or npm scope for one added before). A package from anywhere else that takes the id, or one
   from this computer, starts without them (`PluginServices.forgetKeptData`).
-  A project's Plugins sheet
-  offers an installed version in place of an uninstalled one, and for an
-  uninstalled plugin, finding it in Plugins or removing it from the project.
+  The project Plugins sheet can find a missing plugin in Plugins or remove
+  it from the project when it is optional.
 - **Panels** of a project's active plugins sit beside its own, in the area
   the manifest names, when their `when` holds. A panel opens the first time
   it is offered and stays closed once the person closes it, like the
@@ -2081,8 +2084,9 @@ The app also draws around and over a page, with what a page can't change:
   listing leaves out `build`, `dist`, `node_modules` and `out` and stops at
   10,000 entries; a write is at most
   200 MB. Neither a change nor its undo reloads the workspace, as a
-  restore does: the page stays open, hears it as a `files` event, and open
-  editors carry on, as for an agent's edit. The agent hears of each change, and while an agent, a job or
+  restore does, and open editors carry on, as for an agent's edit. The page
+  stays open through all of them, a restore included, and hears each as a
+  `files` event. The agent hears of each change, and while an agent, a job or
   publishing works in the project a change is refused, except a write or
   delete under the plugin's own `projectFiles` (API 2.35.0): that waits
   (`src/daemon/plugin-pending-writes.ts`). The page reads it back at once
@@ -2308,9 +2312,13 @@ const answer = await host.models.complete({
 // { text, json, model: { provider, id }, usage: { input, output }, stopReason }
 ```
 
-`model` picks one of `list()`; without it the project's default model
-answers, or the app's outside a project, or the first model when neither is
-one of them. A request has at most 40 messages,
+The list has the person's visible language models and the models of their
+coding agents that can answer [sealed](coding-agents.md#sealed-turns), such
+as Claude Code's or Codex's. `model` picks one of `list()`; without it the
+[default language model](custom-models.md#global-and-project-defaults)
+answers, the project's in a project. A coding agent's model answers in one
+sealed turn: it sets its own output limit instead of `maxTokens`, and its
+`usage` is 0 when the agent doesn't report it. A request has at most 40 messages,
 the last of them the user's, 200,000 characters of text in all and 8 images
 (PNG, JPEG, WebP or GIF of at most 5 MB, sent as Blobs from a page), only to a model whose
 `images` is true. `maxTokens` is 1 to 8,192, 2,048 when left out, and `json`
@@ -2359,6 +2367,40 @@ shows; `signal`, or the page closing or reloading, stops it, and keeps the
 steps it finished, with a tool it stopped answering that it was stopped. A
 conversation another version of the app kept and this one can't read is
 never written over: running or reading it fails until `clear()`.
+
+A coding agent's [sealed](coding-agents.md#sealed-turns) model, such as
+Claude Code's or Codex's, runs a whole run as one sealed turn with the
+plugin's tools and none of its own. The turn is one request under the
+plugin's model limits and has 5 minutes; each tool call is a step, and the
+call past the 8th stops the turn with `stopped: "steps"`. The app keeps the
+agent's session with the conversation, so the next run continues it; when
+the model, `system` or the plugin's tools change, or the session can't
+continue, a new one starts and is told the latest of the conversation.
+
+A page doesn't have to put the conversation together itself.
+`host.assistant.session()` (API 2.38.0) keeps it as turns to draw, with the
+models to choose from:
+
+```js
+const chat = host.assistant.session({ system: () => `You edit pixel effects. The panel shows ${shown}.` });
+chat.subscribe(draw); // each change: { status, turns, live, models, model, using, error, canClear }
+await chat.load();
+await chat.send("Make it bounce twice", { images: [{ data: frame }] });
+chat.stop(); await chat.clear(); await chat.setModel({ provider, id });
+```
+
+Each turn is one of the person's messages or the assistant's steps after it,
+its text and tool calls with their answers; `live` is the turn being
+answered. `status` is `loading` (reading, or clearing), `ready`, `running`,
+`no-model`, which still shows the conversation and looks again on `load()`,
+or `error`, which says why and is tried again with `load()`, or cleared with
+`clear()` when `canClear` says the kept conversation can't be read. Nothing
+is sent while it loads or clears. The model the person chooses is kept in
+the page's storage as `assistant.model`, so a page keeps its own keys apart
+from it; `using` is the model each message names, the default as of the
+last `load()` when none is chosen or the chosen one is gone. Images go only
+when it reads them. A stopped run marks the tool it was waiting on; a failed
+one says why in its turn.
 
 The window runs it at `POST /projects/:id/plugin-assistant/:publisher/:name`,
 which streams each event as a JSON line and then `{ result }` or
