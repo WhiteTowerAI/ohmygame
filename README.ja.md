@@ -76,7 +76,7 @@ OhMyGame の使い方ガイドは **[ohmygame.ai/docs](https://ohmygame.ai/docs/
 
 ## ソースからビルド
 
-[Bun](https://bun.sh) 1.4.2 以上と Node.js 22.19 以上が必要です。
+[Bun](https://bun.sh) 1.4.5 以上と Node.js 22.19 以上が必要です。
 
 ```bash
 git clone https://github.com/WhiteTowerAI/ohmygame.git
