@@ -1,5 +1,7 @@
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 import { mediaMigrationError } from "./media-migration-errors.js";
+import { modelFailureText } from "./agent-error-presentation.js";
+import { NO_TEXT_MODEL } from "../shared/contracts.js";
 import type { AgentInstructionsView, ConversationInstructions } from "../shared/agent-instructions.js";
 import type { BrowserSettings, DesktopBrowserBridge, PluginBrowserShortcut, ProjectBrowser, SavedBrowserTab } from "../shared/browser.js";
 import { notifyAgentModelsChanged } from "./model-settings-events.js";
@@ -1711,9 +1713,10 @@ async function responseError(response: Response): Promise<ApiError> {
 
 /** The error a service response carries, from its status and parsed body. */
 function bodyError(status: number, parsed: unknown): ApiError {
-  const body = (parsed && typeof parsed === "object" ? parsed : {}) as { error?: string; message?: string; code?: string; conflicts?: unknown; blocked?: unknown; panel?: unknown };
+  const body = (parsed && typeof parsed === "object" ? parsed : {}) as { error?: string; message?: string; code?: string; errorCode?: unknown; conflicts?: unknown; blocked?: unknown; panel?: unknown };
   const conflicts = Array.isArray(body.conflicts) && body.conflicts.every((path) => typeof path === "string") ? body.conflicts as string[] : undefined;
-  return new ApiError(mediaMigrationError(body.message ?? body.error ?? t("api.requestFailed", { status })), status, body.code, conflicts, body.blocked === true || undefined, typeof body.panel === "string" ? body.panel : undefined);
+  const message = body.code === NO_TEXT_MODEL ? t("api.noTextModel") : modelFailureText(body.errorCode) ?? mediaMigrationError(body.message ?? body.error ?? t("api.requestFailed", { status }));
+  return new ApiError(message, status, body.code, conflicts, body.blocked === true || undefined, typeof body.panel === "string" ? body.panel : undefined);
 }
 
 async function streamProjectEvents(

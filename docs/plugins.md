@@ -2014,7 +2014,9 @@ A panel's page is served by its own server on the port the desktop app
 picks, never the daemon's. Its frame has only `allow-scripts`, so its origin
 is opaque; it gets one end of a MessageChannel on its first load and talks
 through `@ohmygame/plugin-ui`. The page's CSP allows no inline scripts, so
-its script is a module file next to it. Since API 2.35.0 a page may `fetch`
+its script is a module file next to it. Its CSP also has
+`form-action 'none'`, so a form never submits: a button does its work in a
+click handler, and a field reads Enter in `keydown`. Since API 2.35.0 a page may `fetch`
 its own plugin's files, the ones the page server serves, and nothing else:
 its panels' folders and `assets/`, such as presets or data that come with it,
 `await fetch(new URL("./presets.json", import.meta.url))`. A panel whose page

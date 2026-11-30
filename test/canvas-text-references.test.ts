@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/daemon/app.js";
 import { AgentRuntimeService, type AgentRunRequest } from "../src/daemon/agent-runtimes/service.js";
 import { createCanvasTable } from "../src/shared/canvas-table.js";
+import { NO_TEXT_MODEL } from "../src/shared/contracts.js";
+import { TextModels } from "../src/daemon/text-models.js";
 import { resolveCanvasTextReferences } from "../src/daemon/canvas-text-references.js";
 import type { RuntimeModel } from "../src/daemon/agent.js";
 import type { CanvasBoardDetail } from "../src/shared/canvas-workspace.js";
@@ -114,6 +116,18 @@ describe("canvas generation reference resolution", () => {
       vi.mocked(AgentRuntimeService.prototype.run).mockRejectedValueOnce(new Error("Claude Code is not signed in"));
       const failed = await app.inject({ method: "POST", url: `${base}/text/generate`, payload: { instruction: "Write", model: selected } });
       expect([failed.statusCode, failed.json().error]).toEqual([502, "Claude Code is not signed in"]);
+      // One the person fixes names its kind, which canvas words as chat does.
+      vi.mocked(AgentRuntimeService.prototype.run).mockRejectedValueOnce(new Error("You've hit your session limit · resets 8pm"));
+      const quota = await app.inject({ method: "POST", url: `${base}/text/generate`, payload: { instruction: "Write", model: selected } });
+      expect(quota.json()).toEqual({ error: "You've hit your session limit · resets 8pm", errorCode: "quota_exceeded" });
+      vi.mocked(AgentRuntimeService.prototype.run).mockRejectedValueOnce(new Error("Not logged in · Please run /login"));
+      const signedOut = await app.inject({ method: "POST", url: `${base}/documents/${output.document.id}/generate`, payload: { instruction: "Revise", revision: output.revision, model: selected } });
+      expect(signedOut.json()).toMatchObject({ status: "empty", error: "Not logged in · Please run /login", errorCode: "authentication_failed" });
+      // With no model at all, it says where one comes from.
+      vi.spyOn(TextModels.prototype, "choose").mockResolvedValueOnce(undefined);
+      const none = await app.inject({ method: "POST", url: `${base}/text/generate`, payload: { instruction: "Write" } });
+      expect([none.statusCode, none.json().code]).toEqual([409, NO_TEXT_MODEL]);
+      expect(none.json().error).toContain("Settings → Agents");
       expect(await readFile(path.join(project.workspacePath, "canvas", "documents", `${output.document.id}.md`), "utf8")).toBe("");
     } finally {
       vi.restoreAllMocks();

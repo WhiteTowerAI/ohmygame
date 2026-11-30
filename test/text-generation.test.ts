@@ -229,7 +229,7 @@ describe("text generation", () => {
     });
     const models = texts(fixture(assistant("unused")).runtime, { run });
     await expect(generateCreativeText(models, claude, "Write")).rejects.toThrow("not signed in");
-    await expect(generateDesignDocumentMarkdown(models, claude, document, "Revise")).resolves.toEqual({ status: "incomplete", markdown: "Partial", error: "Claude Code is not signed in" });
+    await expect(generateDesignDocumentMarkdown(models, claude, document, "Revise")).resolves.toEqual({ status: "incomplete", markdown: "Partial", error: "Claude Code is not signed in", errorCode: "authentication_failed" });
     await expect(generateProjectName(models, claude, "Make a game", new AbortController().signal)).resolves.toBeUndefined();
   });
 });
