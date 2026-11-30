@@ -129,6 +129,7 @@ import { Hyper3DProvider } from "./hyper3d-provider.js";
 import { NativeModel3DRecovery } from "./model3d-native-recovery.js";
 import type { CommittedModel3DMigration } from "./model3d-settings-transaction.js";
 import { checkModel3DMigrationPackage } from "./model3d-migration-package.js";
+import { providerPlugin, reviewedVendorPlugin } from "./vendor-plugins.js";
 import type { ImageGenerator } from "./openai-image.js";
 import { ProviderImages } from "./provider-images.js";
 import { ProviderModels3D } from "./provider-models3d.js";
@@ -816,7 +817,25 @@ export function createApp(options: AppOptions = {}) {
       void catalogRefresh.refresh(runtime, providerId, true).catch(() => {});
     },
   });
+  // compat: since beta.5.12, remove from beta.7 and 2026-12-31 with the built-in vendor connections.
+  // Whether the person still uses a vendor through its built-in connection, by
+  // the official plugin that now provides it (`src/shared/vendor-plugins.ts`).
+  const vendorConnections: Readonly<Record<string, () => boolean>> = {
+    "ohmygame/meshy": () => !retiredNative3D.includes("meshy") && meshySettings.get().configured,
+    "ohmygame/tripo": () => !retiredNative3D.includes("tripo") && tripoSettings.get().configured,
+    "ohmygame/minimax": () => !mediaMigrations.minimax && MINIMAX_PROVIDER_IDS.some((id) => minimaxSettings.get(id).configured),
+    "ohmygame/seedance": () => !mediaMigrations.seedance && SEEDANCE_PROVIDER_IDS.some((id) => seedanceSettings.get(id).configured),
+    "ohmygame/doubao-voice": () => !mediaMigrations.doubao && doubaoVoiceSettings.get().configured,
+    "ohmygame/elevenlabs": () => !mediaMigrations.elevenlabs && Boolean(elevenLabsSettings.key()),
+  };
+  // While the built-in connection is in use, the vendor's plugin provider, turned
+  // on for the move, stays out of sight until a launch moves the key to it.
+  const waitingVendorProvider = (id: string): boolean => {
+    const inUse = vendorConnections[providerPlugin(id) ?? ""];
+    return Boolean(inUse?.() && !pluginModelProviders.list().some((item) => item.id === id && item.configured));
+  };
   const providerEnabled = (id: string) => {
+    if (waitingVendorProvider(id)) return false;
     if (mediaMigrations.elevenlabs && id === "elevenlabs") return false;
     if (mediaMigrations.doubao && (id === DOUBAO_SPEECH_PROVIDER_ID || id === "volcengine-seed-audio")) return false;
     if (retiredNative3D.some((source) => source === id)) return false;
@@ -1782,6 +1801,7 @@ export function createApp(options: AppOptions = {}) {
     void fileHistorySettings.get().then(({ autoClearDays }) => autoClearDays ? pruneAllCheckpoints() : undefined);
     await Promise.all(projects.list().map((project) => syncPluginType(project).catch((err) => app.log.warn({ err, projectId: project.id }, "Could not update the project's plugin type"))));
     for (const error of await preinstalledPlugins.seed(pluginServices, pluginSources)) app.log.warn(error);
+    await moveVendorsToPlugins();
     // Plugins are checked for updates once at startup and when the Plugins page opens. Those from the market
     // that run no code of their own and ask for nothing new update now; the rest wait for the person.
     void pluginUpdates.check().then(async (updates) => {
@@ -1803,6 +1823,27 @@ export function createApp(options: AppOptions = {}) {
     // Folders in development may have changed while the app was closed.
     void pluginDevelopment.sync({ refresh: true }).catch((err: unknown) => app.log.warn({ err }, "Could not watch the plugins in development"));
   });
+
+  // compat: since beta.5.12, remove from beta.7 and 2026-12-31 with the built-in vendor connections.
+  // A vendor the person uses through its built-in connection moves to its official
+  // plugin, which comes with the app: the plugin is turned on for every project, as
+  // adding it from the market would, and the next launch's settings migration moves
+  // the key and defaults to it. A plugin the person already turned on or off, or a
+  // version the migration hasn't reviewed, is left as it is.
+  async function moveVendorsToPlugins(): Promise<void> {
+    if (pluginServices.safeMode) return;
+    for (const [plugin, inUse] of Object.entries(vendorConnections)) {
+      const versions = pluginServices.index.versions(plugin);
+      if (!inUse() || versions.length !== 1 || !reviewedVendorPlugin(plugin, versions[0]!.version)) continue;
+      if (pluginServices.grants.plugin(plugin)?.everyProject !== undefined) continue;
+      try {
+        await pluginServices.setEveryProject(plugin, true);
+        app.log.info({ plugin }, "Turned on the vendor's plugin; its settings move to it at the next launch");
+      } catch (err) {
+        app.log.warn({ err, plugin }, "Could not turn on the vendor's plugin");
+      }
+    }
+  }
 
   async function applyConversationModel(
     project: ProjectState,
@@ -4412,7 +4453,7 @@ export function createApp(options: AppOptions = {}) {
       .sort((left, right) => left.name.localeCompare(right.name));
     // A plugin's provider waiting for its key isn't in the model runtime yet.
     const pluginProviders = pluginModelProviders.list()
-      .filter((item) => !piProviders.some((provider) => provider.id === item.id))
+      .filter((item) => !piProviders.some((provider) => provider.id === item.id) && !waitingVendorProvider(item.id))
       .map((item) => ({
         // One that only makes media never joins the model runtime: its key is all it needs.
         id: item.id, name: pluginModelProviders.title(item.id, locale) ?? item.id, configured: item.configured,

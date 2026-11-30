@@ -541,9 +541,10 @@ describe("reviewed ElevenLabs package", () => {
       const prepared = JSON.parse(
         await readFile(".runtime/preinstalled-plugins/index.json", "utf8"),
       );
+      // The app ships the reviewed release, which the migration moves settings to.
       expect(
-        prepared.plugins.some((entry: { id: string }) => entry.id === pin.id),
-      ).toBe(false);
+        prepared.plugins.find((entry: { id: string }) => entry.id === pin.id)?.version,
+      ).toBe(pin.version);
     });
   });
   it("refuses changed adapter bytes without altering them or trusting the cached digest", async () => {

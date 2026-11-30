@@ -1012,10 +1012,9 @@ can't promise what the plugin doesn't do.
 6. Vendor migration starts with an optional MiniMax video adapter and the
    reference-ratio contract above. Existing builtin keys and model references
    remain until a separate migration is verified against a published package.
-   Follow [#809](https://github.com/WhiteTowerAI/ohmygame/issues/809). Settings →
-   Providers offers a vendor that isn't set up as its official plugin instead
-   of the built-in connection (see [runtime](runtime.md)); moving set-up
-   connections to the plugins is still to come.
+   Follow [#809](https://github.com/WhiteTowerAI/ohmygame/issues/809). The app
+   now ships the vendors' plugins and moves set-up connections to them; see
+   [Moving built-in vendors to their plugins](#moving-built-in-vendors-to-their-plugins).
 7. 3D retexture and remesh are available in API 2.11; animation and its
    action library in API 2.12, shared rigging in API 2.13, balances in API 2.14,
    low-poly ranges in API 2.15, and editable model definitions/defaults in
@@ -1025,6 +1024,34 @@ can't promise what the plugin doesn't do.
    host API support; see the migration sections below for saved settings,
    references and unfinished task ownership.
 
+
+## Moving built-in vendors to their plugins
+
+The app ships the reviewed release of each vendor's official plugin in
+`config/preinstalled-plugins.json`: Meshy 0.1.2, Tripo 0.1.1, MiniMax 0.2.0,
+Seedance 0.1.0, Doubao voice 0.1.1 and ElevenLabs 0.1.0, each the market's
+signed release, whose files match the digest the migration pins. Hyper3D stays
+built in, since its entry also holds OhMyGame's free daily allowance. Like any
+preinstalled plugin, each installs off and can be removed; a removed one doesn't
+come back.
+
+- **A vendor nobody set up:** its plugin stays off. Settings → Providers offers
+  the plugin instead of the built-in connection, and its **Connect** turns the
+  plugin on and opens its page for the key (see [runtime](runtime.md)).
+- **A vendor in use through its built-in connection:** after seeding, startup
+  (`moveVendorsToPlugins` in `src/daemon/app.ts`) turns the plugin on for every
+  project and allows what it asks for (only the vendor's own hosts), as adding
+  it from the market would. It leaves a plugin alone that the person already
+  turned on or off, a version the migration hasn't reviewed, and safe mode.
+  Settings migration runs before the app is built, so the next launch moves the
+  key and defaults, as the sections below describe. Until then the plugin's
+  provider, without a key, stays out of Settings and the model menus, so the
+  vendor shows once.
+
+Updating one of these plugins to a release the migration hasn't reviewed defers
+the move for a profile that hasn't moved yet; add each new release to its
+`*-migration-package.ts` pins once reviewed. The built-in connections remain for
+profiles whose migration hasn't committed, until the compatibility window ends.
 
 ## Stored settings before vendor migration
 
@@ -1253,8 +1280,8 @@ All four published artifacts passed npm signature and integrity checks and the
 app's plugin validator; their packaged files match the tested source. They declare
 `beta: true`; `0.1.0`/`0.1.1` remain compatible with API `^2.7.0`. Each provides
 regional `cn`/`global` video providers using `cnApiKey`/`globalApiKey`, with
-`MiniMax-H3` and `MiniMax-H3-Max` models. They remain optional and outside the
-preinstalled lock.
+`MiniMax-H3` and `MiniMax-H3-Max` models. The app ships `0.2.0`; see
+[Moving built-in vendors to their plugins](#moving-built-in-vendors-to-their-plugins).
 
 Live generation, downloading and quit/reopen recovery acceptance has passed for
 video adapter shared by these releases. The new speech capability requires its
@@ -1631,7 +1658,8 @@ compatibility window for profiles whose migration has not committed.
 The reviewed optional Beta packages are Meshy 0.1.2, Tripo 0.1.1 and Hyper3D 0.1.0.
 They require API 2.16. The archive checksums and indexed package digests are pinned in `src/daemon/model3d-migration-package.ts`.
 Preparation verifies the archives into provider-specific directories under `.runtime/` for integration tests. These fixtures are
-not shipped or added to the preinstalled index.
+not shipped; the app ships Meshy and Tripo through the preinstalled lock instead (see
+[Moving built-in vendors to their plugins](#moving-built-in-vendors-to-their-plugins)).
 
 The read-only package preflight requires one reviewed, managed package from npm or an official market release,
 matching actual bytes and index metadata, complete permissions, and explicit
