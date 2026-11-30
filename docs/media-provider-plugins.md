@@ -1012,7 +1012,10 @@ can't promise what the plugin doesn't do.
 6. Vendor migration starts with an optional MiniMax video adapter and the
    reference-ratio contract above. Existing builtin keys and model references
    remain until a separate migration is verified against a published package.
-   Follow [#809](https://github.com/WhiteTowerAI/ohmygame/issues/809).
+   Follow [#809](https://github.com/WhiteTowerAI/ohmygame/issues/809). Settings →
+   Providers offers a vendor that isn't set up as its official plugin instead
+   of the built-in connection (see [runtime](runtime.md)); moving set-up
+   connections to the plugins is still to come.
 7. 3D retexture and remesh are available in API 2.11; animation and its
    action library in API 2.12, shared rigging in API 2.13, balances in API 2.14,
    low-poly ranges in API 2.15, and editable model definitions/defaults in

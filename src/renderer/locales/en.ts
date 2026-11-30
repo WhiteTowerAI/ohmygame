@@ -566,6 +566,7 @@ const en = {
       custom: "Custom endpoint",
       oauthOrKey: "Browser sign-in or API key",
       plugin: "From {{plugin}}",
+      installPlugin: "Official plugin",
     },
     plugin: {
       title: "Model providers",

@@ -564,6 +564,7 @@ const zhCN: typeof en = {
       custom: "自定义端点",
       oauthOrKey: "浏览器登录或 API 密钥",
       plugin: "来自 {{plugin}}",
+      installPlugin: "官方插件",
     },
     plugin: {
       title: "模型服务商",

@@ -6,9 +6,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CustomProviderDetails, ProviderSummary } from "../src/shared/contracts.js";
 import { defaultModel3DSettings } from "../src/shared/custom-models.js";
 
-const api = { balance: vi.fn(), providers: vi.fn(), custom: vi.fn(), enabled: vi.fn(), remove: vi.fn() };
+const api = { balance: vi.fn(), providers: vi.fn(), custom: vi.fn(), enabled: vi.fn(), remove: vi.fn(), market: vi.fn() };
 vi.doMock(path.resolve("src/renderer/api.ts"), () => ({
-  setProviderEnabled: api.enabled, model3DBalance: api.balance, listProviders: api.providers, getCustomProvider: api.custom, removeProvider: api.remove, MODELS_CHANGED_EVENT: "ohmygame-models-changed",
+  setProviderEnabled: api.enabled, model3DBalance: api.balance, listProviders: api.providers, getCustomProvider: api.custom, removeProvider: api.remove, readPluginMarket: api.market, MODELS_CHANGED_EVENT: "ohmygame-models-changed",
 }));
 vi.doMock(path.resolve("src/renderer/auth.tsx"), () => ({ useAuth: () => ({ state: { status: "signed-in", user: { id: "u", name: "Player" } }, openSignIn: vi.fn() }) }));
 vi.doMock(path.resolve("src/renderer/provider-models.tsx"), () => ({ ProviderModels: ({ providerId }: { providerId: string }) => <div data-model-provider={providerId}>Models</div> }));
@@ -23,6 +23,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   api.balance.mockResolvedValue({ balance: 10 });
+  api.market.mockResolvedValue({ status: "ready", plugins: [], blocked: [] });
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -167,6 +168,42 @@ it("lists a connected plugin provider under From plugins", async () => {
   expect(group("From plugins")).toContain("Mesh Hosted");
   expect(group("Connected providers")).toContain("meshy");
   expect(group("Connected providers")).not.toContain("Mesh Hosted");
+});
+
+it("offers a vendor that now comes as a plugin as that plugin, once per plugin", async () => {
+  const idle = (id: string): ProviderSummary => ({ ...provider(id), configured: false, status: "not_configured" });
+  const listing = (id: string, displayName: string, providerKinds: ProviderSummary["capabilities"]) => ({ id, displayName, providerKinds, version: "1.0.0", description: "", asks: [], adds: {}, sourceVerified: true, featured: false });
+  api.market.mockResolvedValue({ status: "ready", blocked: [], plugins: [listing("ohmygame/meshy", "Meshy", ["3d"]), listing("ohmygame/minimax", "MiniMax", ["video", "audio"]), listing("ohmygame/elevenlabs", "ElevenLabs", ["audio"])] });
+  api.providers.mockResolvedValue([
+    idle("meshy"), idle("minimax-video-cn"), idle("minimax-video-global"), provider("tripo"), idle("volcengine-tts"),
+    // ElevenLabs's plugin is installed, so its provider is listed from it.
+    idle("elevenlabs"), { ...idle("plugin.elevenlabs"), name: "ElevenLabs", plugin: { id: "ohmygame/elevenlabs", name: "ElevenLabs" } },
+  ]);
+  await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
+  const catalogue = container.querySelector('[aria-label="Add a provider"]')!;
+  await act(async () => catalogue.querySelector<HTMLButtonElement>(".settings-provider-more")!.click());
+  const rows = [...catalogue.querySelectorAll(".settings-provider-row")].map((row) => [row.querySelector(".settings-provider-name")?.textContent, row.querySelector("button")?.textContent]);
+  expect(rows).toEqual(expect.arrayContaining([["Meshy", "Get"], ["MiniMax", "Get"], ["volcengine-tts", "Connect"]]));
+  expect(rows.map(([name]) => name)).not.toEqual(expect.arrayContaining(["meshy"]));
+  expect(rows.filter(([name]) => name === "MiniMax")).toHaveLength(1);
+  expect(catalogue.textContent).not.toContain("minimax-video");
+  expect(catalogue.textContent).not.toContain("elevenlabs");
+  // A connection that is set up stays where it is.
+  expect(container.querySelector('[aria-label="Connected providers"]')?.textContent).toContain("tripo");
+  const minimax = [...catalogue.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.getAttribute("aria-label") === "Get MiniMax")!;
+  expect(minimax.closest(".settings-provider-row")?.textContent).toContain("Official plugin");
+  await act(async () => minimax.click());
+  expect(window.location.hash).toBe("#/plugins/ohmygame%2Fminimax");
+  window.location.hash = "";
+});
+
+it("keeps the built-in vendors when the market can't be read", async () => {
+  api.market.mockRejectedValue(new Error("offline"));
+  api.providers.mockResolvedValue([{ ...provider("meshy"), configured: false, status: "not_configured" }]);
+  await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
+  const catalogue = container.querySelector('[aria-label="Add a provider"]')!;
+  expect(catalogue.textContent).toContain("meshy");
+  expect(catalogue.textContent).not.toContain("Get");
 });
 
 it("leads with connections, then default models, then the catalogue it filters", async () => {
