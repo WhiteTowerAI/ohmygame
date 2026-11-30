@@ -31,8 +31,7 @@
     "radius": 1
   },
   "src/renderer/library.css": {
-    "shadow": 1,
-    "zIndex": 1
+    "shadow": 1
   },
   "src/renderer/model-selector.css": {
     "radius": 1,
@@ -55,7 +54,7 @@
   },
   "src/renderer/plugins.css": {
     "fontSize": 1,
-    "radius": 1
+    "zIndex": 1
   },
   "src/renderer/project-card.css": {
     "color": 4,
@@ -83,12 +82,12 @@
     "shadow": 11
   },
   "src/renderer/styles.css": {
-    "color": 127,
+    "color": 126,
     "fontSize": 17,
     "fontWeight": 8,
-    "radius": 68,
-    "shadow": 20,
-    "zIndex": 53
+    "radius": 66,
+    "shadow": 19,
+    "zIndex": 51
   },
   "src/renderer/ui/chip.css": {
     "shadow": 1

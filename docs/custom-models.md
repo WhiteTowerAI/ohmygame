@@ -309,7 +309,7 @@ Base URL and Responses connection settings sit in the **Advanced** section.
 
 ## Global and project defaults
 
-The **Providers** overview has global Image, Video and 3D selectors. Capability filters show the corresponding default. Provider details describe the provider's models; they do not define a separate default.
+The **Providers** overview has global Image, Video, 3D and audio selectors, shown once a kind has a model; the chat model is chosen in **Agents → OhMyGame**. Capability filters show the corresponding default. Provider details describe the provider's models; they do not define a separate default.
 
 Open **Project settings** from the top right of Asset Canvas (or a project's Design view) to choose generation models in a compact menu. Global and project defaults use the same model picker as Canvas, with models grouped by provider. Changes save immediately. Closed selectors show only the effective model name; **Automatic** and **Use global** remain available in the model menu. Unused generation types can keep the global setting without a connected provider. A kind no connected provider makes shows **Connect a provider** instead, which opens **Providers** filtered to that kind (`#/settings/providers?kind=<kind>`, with every audio kind under `audio`); the **Manage providers** action in a Canvas node's model menu opens the same filter for the node's kind.
 

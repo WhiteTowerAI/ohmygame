@@ -1,8 +1,9 @@
 import type { AgentModelRef } from "../shared/contracts.js";
 
-/** A model as last used: its thinking level, if it has one. */
+/** A model as last used: its thinking level, if it has one, and whether fast mode was on. */
 export interface RecentModel extends AgentModelRef {
   level?: string;
+  fastMode?: true;
 }
 
 const RECENT_MODELS_KEY = "ohmygame:recent-models";
@@ -15,7 +16,7 @@ export function loadRecentModels(storage: Pick<Storage, "getItem"> | undefined =
     if (!Array.isArray(parsed)) return [];
     return parsed.flatMap((item): RecentModel[] => {
       if (!item || typeof item.provider !== "string" || typeof item.id !== "string") return [];
-      return [{ provider: item.provider, id: item.id, ...(typeof item.level === "string" ? { level: item.level } : {}) }];
+      return [{ provider: item.provider, id: item.id, ...(typeof item.level === "string" ? { level: item.level } : {}), ...(item.fastMode === true ? { fastMode: true as const } : {}) }];
     }).slice(0, RECENT_MODELS_LIMIT);
   } catch {
     return [];

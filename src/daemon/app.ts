@@ -26,7 +26,7 @@ import { setPluginAgentDefinitions } from "./agent-runtimes/definitions.js";
 import type { EffectiveMcpConfig, McpGuard } from "./plugin-mcp-host.js";
 import { sniffImageType } from "./image-format.js";
 import { registerModelThumbnailRoutes } from "./model-thumbnail-routes.js";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { createReadStream } from "node:fs";
 import { lstat, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
@@ -44,7 +44,7 @@ import { AgentNoticeLog } from "./agent-notices.js";
 import { diagnosticSection, registerDiagnosticsRoutes } from "./diagnostics.js";
 import { registerUsageRoutes, UsageIndex } from "./usage-stats.js";
 import { isGamepadKeyMap } from "../shared/preview-input.js";
-import { AGENT_REASONING_LEVELS, IMAGE_MAX_REFERENCE_IMAGES, PLUGIN_PREVIEW_DEVICE_PATTERN, PROJECT_TYPE_IDS, PREVIEW_VIEWPORTS, TOOL_IDS, type BuiltinProjectType, type AgentContextUsage, type AgentModelRef, type AgentReasoningLevel, type AnswerQuestionnaireRequest, type AssetCanvasTextGenerationRequest, type ConversationAgentSettings, type ConversationCapabilities, type ConversationDetail, type CreateConversationRequest, type CreateProjectRequest, type MediaModelDefaults, type ProjectAppearance, type ProjectRunSettings, type ProjectState, type PromptImage, type PromptRequest, type PublishProjectRequest, type RenameConversationRequest, type ReviseLastPromptRequest, ScheduleMessageRequest, type RunImageToolRequest, type RunVideoToolRequest, type RuntimeEvent, type SetConversationModelRequest, type SetConversationReasoningRequest, type UpdateAgentDefaultsRequest } from "../shared/contracts.js";
+import { AGENT_REASONING_LEVELS, IMAGE_MAX_REFERENCE_IMAGES, PLUGIN_PREVIEW_DEVICE_PATTERN, PROJECT_TYPE_IDS, PREVIEW_VIEWPORTS, TOOL_IDS, type BuiltinProjectType, type AgentContextUsage, type AgentModel, type AgentModelRef, type AgentReasoningLevel, type AnswerQuestionnaireRequest, type AssetCanvasTextGenerationRequest, type ConversationAgentSettings, type ConversationCapabilities, type ConversationDetail, type CreateConversationRequest, type CreateProjectRequest, type MediaModelDefaults, type ProjectAppearance, type ProjectRunSettings, type ProjectState, type PromptImage, type PromptRequest, type PublishProjectRequest, type RenameConversationRequest, type ReviseLastPromptRequest, ScheduleMessageRequest, type RunImageToolRequest, type RunVideoToolRequest, type RuntimeEvent, type SetConversationFastModeRequest, type SetConversationModelRequest, type SetConversationReasoningRequest, type UpdateAgentDefaultsRequest } from "../shared/contracts.js";
 import { findAgentModel, preferredAgentModel } from "../shared/agent-models.js";
 import { appWidePluginSuits, buildsWebPreview, isWebRuntimeProjectType, PLUGIN_PROJECT_KINDS, pluginAppliesTo, projectEngaged, supportsWebPreview, webPreviewSettingsChanged } from "../shared/project-runtime.js";
 import { groupThreadItems } from "../shared/turns.js";
@@ -70,7 +70,7 @@ import { BrowserSettingsStore, BrowserStoreError, ProjectBrowserStore } from "./
 import { USER_INSTRUCTIONS_MAX_CHARACTERS, type AgentInstructionsView, type ConversationInstructions } from "../shared/agent-instructions.js";
 import { LocalMultiplayerRuntime } from "./local-multiplayer.js";
 import { moveLocalGameServices, moveWorkspaceMultiplayer, readWorkspaceMultiplayer } from "./multiplayer-workspace.js";
-import { ACCOUNT_RUNTIME_IDS, isAccountRuntimeId, isAccountProfileIds, isAgentRuntimeId, nativeEffort, type AgentRuntimeId, type AnswerApprovalRequest } from "../shared/agent-runtimes.js";
+import { ACCOUNT_RUNTIME_IDS, isAccountRuntimeId, isAccountProfileIds, isAgentRuntimeId, nativeEffort, type AccountProfileIds, type AgentRuntimeId, type AnswerApprovalRequest } from "../shared/agent-runtimes.js";
 import { ConversationManager, sessionDirectory, type StoredConversation } from "./conversations.js";
 import { ConversationImageStore } from "./conversation-images.js";
 import { OwnedPlaytestDriver } from "./owned-playtest.js";
@@ -85,15 +85,16 @@ import type { CanvasTableDetail, CanvasTableGenerationRequest } from "../shared/
 import { registerCanvasRoutes } from "./canvas-routes.js";
 import { canvasPluginRunner } from "./canvas-plugin-runner.js";
 import { registerAgentRuntimeRoutes } from "./agent-runtime-routes.js";
-import { ASSET_NAME_BODY_SCHEMA, readLibraryFile, registerLibraryRoutes } from "./library-routes.js";
+import { ASSET_NAME_BODY_SCHEMA, readMediaFile, registerMediaRoutes } from "./media-routes.js";
 import { PluginLimits } from "./plugin-limits.js";
-/** How many files a plugin's pages add to the Library a minute. */
+/** How many files a plugin's pages add to a project's media a minute. */
 const PLUGIN_LIBRARY_ADDS_PER_MINUTE = 20;
 import { LibrarySources } from "./library-sources.js";
-import { LibraryAgentSearch } from "./library-agent-search.js";
+import { AssetSearch } from "./asset-search.js";
 import { LIBRARY_UPLOAD_MAX_BYTES } from "../shared/media-files.js";
 import { registerProviderSettingsRoutes } from "./provider-settings-routes.js";
-import { CanvasError, canvasLibraryAssetUsage } from "./canvas-workspace.js";
+import { CanvasError } from "./canvas-workspace.js";
+import { projectToolMedia } from "./canvas-assets.js";
 import { gameDesignReference } from "./game-design-context.js";
 import { ArtifactBuilder, assertBuildable, PublishError, publishContents } from "./publish/archive.js";
 import { gameServiceUrlFor } from "./publish/game-service.js";
@@ -195,10 +196,9 @@ import type { PluginMention } from "../shared/contracts.js";
 import { hasPluginMentionToken, PLUGIN_ARCHIVE_MAX_BYTES, PLUGIN_DOWNLOAD_SOURCES, pluginMentionToken, type PluginAddSource, type PluginDownloadSource, type PluginLogView, type PluginMcpResult, type PluginSourceUpdate, type PluginTheme, type PluginUninstallPreview, type ProjectPluginItem, type ProjectPluginsView, type StorePlugin } from "../shared/plugins.js";
 import { pluginSettingsView } from "../shared/plugin-settings.js";
 import { CORE_PROJECT_TYPES, projectTypePlugin } from "../shared/project-file.js";
-import { getWorkspaceMedia, listWorkspaceFiles, locateWorkspaceEntry, readWorkspaceFile, validateWorkspaceFile, WorkspaceError } from "./workspace.js";
+import { getWorkspaceMedia, listWorkspaceFiles, workspaceMediaInfo, locateWorkspaceEntry, readWorkspaceFile, validateWorkspaceFile, WorkspaceError } from "./workspace.js";
 import type { WorkspaceFile } from "../shared/contracts.js";
 import { listWorkspaceGitChanges, readWorkspaceGitFile } from "./workspace-git.js";
-import { AssetLibrary, AssetLibraryError } from "./asset-library.js";
 import { exportProjectArchive, importProjectArchive, ProjectArchiveError } from "./project-archive.js";
 import { MAX_PROJECT_COVER_BYTES, MAX_PROJECT_LOGO_BYTES } from "./project-covers.js";
 import { PROJECT_ICONS, PROJECT_TONES } from "../shared/project-appearance.js";
@@ -587,6 +587,14 @@ const gameIdeaSchema = {
     },
   },
 } as const;
+const setConversationFastModeSchema = {
+  body: {
+    type: "object",
+    additionalProperties: false,
+    required: ["enabled"],
+    properties: { enabled: { type: "boolean" } },
+  },
+} as const;
 const setConversationReasoningSchema = {
   body: {
     type: "object",
@@ -621,7 +629,6 @@ export function createApp(options: AppOptions = {}) {
   const piAgentDirectory = options.piAgentDirectory ?? process.env.PI_CODING_AGENT_DIR ?? path.join(dataDirectory, "pi-agent");
   const conversationImages = new ConversationImageStore(path.join(dataDirectory, "cache", "conversation-images"));
   const events = new RuntimeEventBus(1_000, (event) => conversationImages.event(event));
-  const library = new AssetLibrary(dataDirectory);
   const activityStreams = new Set<(snapshot: string) => void>();
   let activityPending = false;
   const notifyProjectActivity = () => {
@@ -634,7 +641,7 @@ export function createApp(options: AppOptions = {}) {
       for (const send of activityStreams) send(snapshot);
     });
   };
-  const projects = new ProjectManager(dataDirectory, library, notifyProjectActivity, mediaMigrations);
+  const projects = new ProjectManager(dataDirectory, notifyProjectActivity, mediaMigrations);
   const notices = new AgentNoticeLog((projectId) => projects.get(projectId)?.name ?? null);
   events.subscribeAll((event) => notices.event(event));
   const attachments = new AgentAttachmentStore();
@@ -883,7 +890,7 @@ export function createApp(options: AppOptions = {}) {
     options.imageGenerator ?? providerImages,
     options.model3DGenerator ?? providerModels3D,
     options.videoGenerator ?? providerVideos,
-    library,
+    projectToolMedia(projects),
     async (toolId, input, projectId) => {
       if (toolId === "animate-3d" || toolId === "remove-image-background") return input;
       const project = projectId ? projects.get(projectId) : undefined;
@@ -1138,9 +1145,10 @@ export function createApp(options: AppOptions = {}) {
       runtime: plugin,
       provider: plugin.provider,
       target: async () => ({ runtime: "plugin", provider: plugin.provider, projectPath: project.workspacePath }),
+      projectId: project.id,
     };
     const web = options.playtestDriver;
-    return web && offersGameUse(project, web) ? { runtime: web, target: (signal) => playtestTarget(project, signal) } : undefined;
+    return web && offersGameUse(project, web) ? { runtime: web, target: (signal) => playtestTarget(project, signal), projectId: project.id } : undefined;
   });
   pluginServices.native.serveGame(pluginGamesForPlugins);
   pluginServices.hosts.serveBrowser(async (folder, plugin, request, signal) => {
@@ -1172,8 +1180,10 @@ export function createApp(options: AppOptions = {}) {
     signal.throwIfAborted();
     await driver.request({ projectId: project.id, operation: "open", url }, signal);
   });
-  const librarySources = new LibrarySources(pluginServices, library);
-  const libraryAgentSearch = new LibraryAgentSearch(library, librarySources, projects);
+  const librarySources = new LibrarySources(pluginServices, projects);
+  const assetSearch = new AssetSearch(librarySources);
+  /** Whether a plugin the person turned on offers assets; agents get `asset_search` only then. */
+  const hasAssetSources = async () => (await librarySources.list("en")).length > 0;
   /** Screenshots of a project's plugin panels for its agents, which its open desktop window takes. */
   const panelScreenshots = new PanelScreenshots({
     publish: (projectId, type, data) => events.publish(projectId, type, data),
@@ -1186,6 +1196,7 @@ export function createApp(options: AppOptions = {}) {
   /** OhMyGame's own tools for a conversation, the same for Pi and for a coding agent. */
   const projectAgentTools = async (project: ProjectState, conversation: StoredConversation) => {
     const playtest = await ownedPlaytest(project, `${project.id}:${conversation.summary.id}`);
+    const sources = await hasAssetSources();
     return [...createAgentTools(
       project,
       tools,
@@ -1209,14 +1220,14 @@ export function createApp(options: AppOptions = {}) {
       () => localMultiplayer.gameServices(project.id),
       options.browserDriver,
       mediaModelsFor(project.id),
-      (input, signal) => libraryAgentSearch.search(conversation.summary.id, input, signal),
-      (input, toolCallId, signal) => libraryAgentSearch.use(input, {
+      sources ? (input, signal) => assetSearch.search(conversation.summary.id, input, signal) : undefined,
+      sources ? (input, toolCallId, signal) => assetSearch.use(input, {
         conversation: conversation.summary.id,
         projectId: project.id,
         workspacePath: project.workspacePath,
         // A source's result is downloaded only once the person allows it in the conversation.
-        approve: async (request, approvalSignal) => await agents.askApproval(project.id, conversation.summary.id, `library:${toolCallId}`, request, approvalSignal) !== "deny",
-      }, signal),
+        approve: async (request, approvalSignal) => await agents.askApproval(project.id, conversation.summary.id, `asset:${toolCallId}`, request, approvalSignal) !== "deny",
+      }, signal) : undefined,
       panelScreenshots,
       // Within the turn, whose snapshots Undo uses.
       (id) => pluginServices.forkPlugin(project.workspacePath, id),
@@ -1240,9 +1251,9 @@ export function createApp(options: AppOptions = {}) {
       project, tools, projects, undefined, undefined,
       await ownedPlaytest(project, `${project.id}:external:${sessionId}`),
       undefined, canvasStore, undefined, undefined, options.browserDriver, mediaModelsFor(project.id),
-      (input, signal) => libraryAgentSearch.search(`external:${sessionId}`, input, signal),
-      // An outside agent has no OhMyGame conversation to ask the person in, so it takes only their own assets.
-      (input, _toolCallId, signal) => libraryAgentSearch.use(input, { conversation: `external:${sessionId}`, projectId: project.id, workspacePath: project.workspacePath }, signal),
+      await hasAssetSources() ? (input, signal) => assetSearch.search(`external:${sessionId}`, input, signal) : undefined,
+      // An outside agent has no OhMyGame conversation to ask the person in, so it can't add a source's result.
+      undefined,
       panelScreenshots,
       // Not part of an OhMyGame turn, so a change of its own.
       async (id) => (await pluginWrites.run(project, { plugin: id, action: "fork", title: "Copy the plugin into the project" },
@@ -1262,7 +1273,7 @@ export function createApp(options: AppOptions = {}) {
       // project's own accepts a subset.
       const placeholder: ProjectState = { id: "", name: "", type: "web-game", updatedAt: "", workspacePath: "", preview: { status: "stopped" } };
       return [
-        ...createAgentTools(placeholder, tools, projects, undefined, undefined, undefined, undefined, canvasStore, undefined, undefined, options.browserDriver, mediaModelsFor(placeholder.id), (input, signal) => libraryAgentSearch.search("catalog", input, signal), () => Promise.reject(new Error("No project")), panelScreenshots, () => Promise.reject(new Error("No project"))),
+        ...createAgentTools(placeholder, tools, projects, undefined, undefined, undefined, undefined, canvasStore, undefined, undefined, options.browserDriver, mediaModelsFor(placeholder.id), (input, signal) => assetSearch.search("catalog", input, signal), undefined, panelScreenshots, () => Promise.reject(new Error("No project"))),
         createGameUseTool(options.playtestDriver ?? UNAVAILABLE_GAME_RUNTIME, () => playtestTarget(placeholder), { catalog: true }),
       ];
     },
@@ -1302,12 +1313,13 @@ export function createApp(options: AppOptions = {}) {
   /** A conversation run by a coding agent CLI, kept in the same session file and checkpoints as Pi's. */
   const createNativeSession = async (project: ProjectState, conversation: StoredConversation, runtime: AgentRuntimeId, modelId: string) => {
     const resolvePlugins = () => projectPluginSkills(project);
-    const [pluginSkills, ownSkills, catalog, effectiveMcp, reasoningLevel] = await Promise.all([
+    const [pluginSkills, ownSkills, catalog, effectiveMcp, reasoningLevel, fastMode] = await Promise.all([
       resolvePlugins(),
       skillFolders(path.join(piAgentDirectory, "skills")),
       loadPiSkills(project.workspacePath, piAgentDirectory, resolvePlugins).catch(() => []),
       projectMcp(project),
       conversations.nativeReasoningLevel(project, conversation, { provider: runtime, id: modelId }),
+      conversations.nativeFastMode(project, conversation, { provider: runtime, id: modelId }),
     ]);
     const profileId = isAccountRuntimeId(runtime) ? await conversations.accountProfileId(project, conversation, runtime) : undefined;
     const model = await agentRuntimes.model(runtime, modelId, profileId);
@@ -1317,6 +1329,7 @@ export function createApp(options: AppOptions = {}) {
       ...(profileId ? { profileId } : {}),
       model: modelId,
       ...(effort ? { reasoningLevel: effort } : {}),
+      ...(fastMode && model?.fastMode ? { fastMode: true } : {}),
       ...(model?.contextWindow ? { contextWindow: model.contextWindow } : {}),
       workspacePath: project.workspacePath,
       sessionManager: conversations.open(project, conversation),
@@ -1585,7 +1598,7 @@ export function createApp(options: AppOptions = {}) {
     events.subscribeAll((event) => activity.event(event));
   }
   projectWrites.install(app);
-  const canvasStore = registerCanvasRoutes(app, { projects, library, tools, mediaMigrations, writes: projectWrites, audio: options.audioGenerator ?? providerAudio, plugins: canvasPluginRunner({ native: pluginServices.native, library }) });
+  const canvasStore = registerCanvasRoutes(app, { projects, tools, mediaMigrations, writes: projectWrites, audio: options.audioGenerator ?? providerAudio, plugins: canvasPluginRunner({ native: pluginServices.native, projects }) });
   registerConnectionRoutes(app, { connections, invalidate: invalidatePluginSessions });
   const pluginSetup = new PluginSetupManager(dataDirectory, piAgentDirectory, pluginMcpHost, pluginServices, invalidatePluginSessions, {
     create: (name, workspacePath) => projects.create(name, "plugin", workspacePath),
@@ -1727,9 +1740,9 @@ export function createApp(options: AppOptions = {}) {
     await migrateAzureProviderId(piAgentDirectory, dataDirectory).catch((err) => app.log.warn({ err }, "Could not migrate Azure provider settings"));
     // A damaged welcome preference must not prevent projects from opening.
     await onboarding.load().catch((err) => app.log.warn({ err }, "Could not load onboarding state"));
-    await Promise.all([library.load().then(() => projects.load((projectDirectory, cause) => {
+    await Promise.all([projects.load((projectDirectory, cause) => {
       app.log.warn({ err: cause, projectDirectory }, "Could not load project; skipped during startup");
-    })), tools.load(), pluginConfiguration.load(),
+    }), tools.load(), pluginConfiguration.load(),
       pluginMarketSettings.load().then(() => {
         pluginMarket.setSources(pluginMarketSettings.sources());
         pluginMarket.setDownload(pluginMarketSettings.downloads());
@@ -1822,23 +1835,7 @@ export function createApp(options: AppOptions = {}) {
         { conversationId: conversation.summary.id, turnId: itemId },
       );
     }
-    if (agentModel) {
-      const effort = nativeEffort(
-        agentModel,
-        await conversations.nativeReasoningLevel(
-          project,
-          conversation,
-          agentModel,
-        ),
-      );
-      return {
-        ...(Object.values(accountProfiles).some((id) => id !== "system")
-          ? { accountProfiles }
-          : {}),
-        model: selection,
-        ...(effort ? { nativeReasoningLevel: effort } : {}),
-      } satisfies ConversationAgentSettings;
-    }
+    if (agentModel) return nativeSettings(project, conversation, agentModel, accountProfiles);
     const levels = supportedReasoningLevels(model!);
     const stored = await conversations.reasoningLevel(project, conversation);
     const fallback = defaultReasoningLevel(
@@ -1854,6 +1851,35 @@ export function createApp(options: AppOptions = {}) {
         ? { reasoningLevel: clampReasoningLevel(stored ?? fallback, levels) }
         : {}),
     } satisfies ConversationAgentSettings;
+  }
+
+  /** A coding agent model's settings as the conversation stored them. */
+  async function nativeSettings(project: ProjectState, conversation: StoredConversation, model: AgentModel, accountProfiles: AccountProfileIds): Promise<ConversationAgentSettings> {
+    const effort = nativeEffort(model, await conversations.nativeReasoningLevel(project, conversation, model));
+    return {
+      ...(Object.values(accountProfiles).some((id) => id !== "system") ? { accountProfiles } : {}),
+      model: { provider: model.provider, id: model.id },
+      ...(effort ? { nativeReasoningLevel: effort } : {}),
+      ...await conversationFastMode(project, conversation, model),
+    };
+  }
+
+  /** Fast mode as the conversation stored it for this model, while the model still offers it. */
+  async function conversationFastMode(project: ProjectState, conversation: StoredConversation, model: AgentModel | undefined): Promise<{ fastMode?: true }> {
+    return model?.fastMode && await conversations.nativeFastMode(project, conversation, model) ? { fastMode: true } : {};
+  }
+
+  /** Fast mode starts the agent's next session with it; the conversation and its native session carry on. */
+  async function applyConversationFastMode(project: ProjectState, conversation: StoredConversation, enabled: boolean) {
+    const modelRef = await conversations.model(project, conversation);
+    const model = modelRef && isAgentRuntimeId(modelRef.provider)
+      ? await agentRuntimes.model(modelRef.provider, modelRef.id, isAccountRuntimeId(modelRef.provider) ? await conversations.accountProfileId(project, conversation, modelRef.provider) : undefined)
+      : undefined;
+    if (!modelRef || !model?.fastMode)
+      throw Object.assign(new Error("Fast mode is not available for this model"), { statusCode: 400 });
+    await agents.replaceSession(project.id, conversation.summary.id, () =>
+      conversations.setNativeFastMode(project, conversation, model, enabled));
+    return model;
   }
 
   async function applyConversationReasoning(
@@ -1939,9 +1965,17 @@ export function createApp(options: AppOptions = {}) {
       const result = await applyConversationReasoning(project, conversation, level, authorize, expected);
       const model = (await conversations.model(project, conversation))!;
       const accountProfiles = await conversations.accountProfiles(project, conversation);
-      const settings: ConversationAgentSettings = { model, accountProfiles, ...(isAgentRuntimeId(model.provider) ? { nativeReasoningLevel: result.level } : { reasoningLevel: parseReasoningLevel(result.level)! }) };
+      const settings: ConversationAgentSettings = { model, accountProfiles, ...(isAgentRuntimeId(model.provider) ? { nativeReasoningLevel: result.level, ...await conversationFastMode(project, conversation, agentRuntimes.cachedModel(model.provider, model.id, isAccountRuntimeId(model.provider) ? accountProfiles[model.provider] ?? "system" : undefined)) } : { reasoningLevel: parseReasoningLevel(result.level)! }) };
       events.publish(project.id, "conversation.settings.changed", { settings }, { conversationId: conversation.summary.id });
       return result;
+    });
+  }
+  function changeConversationFastMode(project: ProjectState, conversation: StoredConversation, enabled: boolean) {
+    return withConversationSettings(project, conversation, async () => {
+      const model = await applyConversationFastMode(project, conversation, enabled);
+      const settings = await nativeSettings(project, conversation, model, await conversations.accountProfiles(project, conversation));
+      events.publish(project.id, "conversation.settings.changed", { settings }, { conversationId: conversation.summary.id });
+      return settings;
     });
   }
   async function conversationPluginSettings(project: ProjectState, conversation: StoredConversation) {
@@ -2972,9 +3006,9 @@ export function createApp(options: AppOptions = {}) {
     if (!found) return reply.code(403).send(NO_PLUGIN_MODELS);
     return { models: await pluginModels.list(found.project.workspacePath) };
   });
-  // A file a page made, into the person's Library under its plugin's name (`library.add`).
-  // It leaves the project as it was, and the person sees each one come. Whether the plugin
-  // may, and isn't adding too much, is checked before its file is read, which may be 200 MB.
+  // A file a page made, into the project's media (`assets.add`).
+  // The person sees each one come. Whether the plugin may, and isn't adding too much, is
+  // checked before its file is read, which may be 200 MB.
   const libraryAdds = new PluginLimits({ concurrent: 2, perMinute: PLUGIN_LIBRARY_ADDS_PER_MINUTE });
   const libraryAdding = new WeakMap<FastifyRequest, (options?: { uncount?: boolean }) => void>();
   app.post<{ Params: PluginFileParams; Querystring: { name: string; prompt?: string }; Body: Buffer }>("/projects/:projectId/plugin-library/:publisher/:name", {
@@ -2984,13 +3018,13 @@ export function createApp(options: AppOptions = {}) {
     } } },
     onRequest: async (request, reply) => {
       const params = request.params as PluginFileParams;
-      // A Plugin Builder draft is tried out in its workspace; the person's Library isn't part of that.
-      if (params.publisher === DRAFT_PLUGIN_PUBLISHER) return reply.code(403).send({ error: "A Plugin Builder preview doesn't add to the Library. Try it once the plugin is installed." });
-      if (!await pagePluginData(params, "library")) return reply.code(403).send({ error: "This plugin can't add to the Library" });
+      // A Plugin Builder draft is tried out in its workspace; the person's projects aren't part of that.
+      if (params.publisher === DRAFT_PLUGIN_PUBLISHER) return reply.code(403).send({ error: "A Plugin Builder preview doesn't add to the project's assets. Try it once the plugin is installed." });
+      if (!await pagePluginData(params, "library")) return reply.code(403).send({ error: "This plugin can't add to the project's assets" });
       const taken = libraryAdds.take(`${params.publisher}/${params.name}`);
       if (!taken.ok) return reply.code(429).send({ error: taken.reached === "concurrent"
-        ? "A plugin adds at most 2 files to the Library at once. Wait for one to finish."
-        : `A plugin adds at most ${PLUGIN_LIBRARY_ADDS_PER_MINUTE} files to the Library a minute. Wait a moment.` });
+        ? "A plugin adds at most 2 files at once. Wait for one to finish."
+        : `A plugin adds at most ${PLUGIN_LIBRARY_ADDS_PER_MINUTE} files a minute. Wait a moment.` });
       libraryAdding.set(request, taken.release);
     },
     // Only what was added counts toward the minute.
@@ -2999,16 +3033,16 @@ export function createApp(options: AppOptions = {}) {
   }, async (request, reply) => {
     const contents = request.body;
     if (!Buffer.isBuffer(contents) || !contents.length) return reply.code(400).send({ error: "The file is empty" });
-    const file = readLibraryFile(request.query.name, contents);
+    const file = readMediaFile(request.query.name, contents);
     if (!file.ok) return reply.code(400).send({ error: file.error });
-    // The Library serves what it keeps as the app's own; an SVG can hold a script.
+    // The app serves project media as its own; an SVG can hold a script.
     if (file.contentType === "image/svg+xml") return reply.code(400).send({ error: "Pages add images as PNG, JPEG or WebP, not SVG, which can hold a script" });
     try {
       const prompt = request.query.prompt?.trim();
-      const addedBy = `${request.params.publisher}/${request.params.name}`;
-      return reply.code(201).send(await library.add(file.name, contents, { origin: "generated", saved: true, addedBy, ...(prompt ? { prompt } : {}) }));
+      const projectPath = await projects.addMedia(request.params.projectId, file.name, { bytes: contents }, { origin: "generated", ...(prompt ? { prompt } : {}) });
+      return reply.code(201).send({ path: projectPath, name: path.basename(projectPath), mediaType: workspaceMediaInfo(projectPath)!.mediaType });
     } catch (cause) {
-      if (cause instanceof AssetLibraryError) return reply.code(cause.statusCode).send({ error: cause.message });
+      if (cause instanceof ProjectAssetError) return reply.code(cause.statusCode).send({ error: cause.message });
       throw cause;
     }
   });
@@ -4018,8 +4052,11 @@ export function createApp(options: AppOptions = {}) {
 
   registerCommunityRoutes(app, publisher, projects);
 
-  registerLibraryRoutes(app, { projects, library, sources: librarySources });
-  registerModelThumbnailRoutes(app, path.join(dataDirectory, "cache", "model-thumbnails"), projects, library);
+  registerMediaRoutes(app, {
+    projects, sources: librarySources,
+    addFromSource: (projectId, source, item, signal) => assetSearch.addFromSource({ projectId, workspacePath: projects.get(projectId)!.workspacePath }, source, item, signal),
+  });
+  registerModelThumbnailRoutes(app, path.join(dataDirectory, "cache", "model-thumbnails"), projects);
 
   app.get<{ Params: { projectId: string } }>("/projects/:projectId", async (request, reply) => {
     const project = projects.get(request.params.projectId);
@@ -4134,18 +4171,9 @@ export function createApp(options: AppOptions = {}) {
       if (cause instanceof WorkspaceError) return reply.code(cause.code === "ENOENT" ? 404 : 400).send({ error: cause.message });
       throw cause;
     }
-    let usage: Map<string, boolean> | undefined;
-    if (files.some((file) => (file.libraryAssetId ? library.get(file.libraryAssetId)?.purpose : file.purpose) === "reference")) {
-      try { usage = await canvasLibraryAssetUsage(project.workspacePath); }
-      catch (cause) { request.log.warn({ projectId: project.id, err: cause }, "Could not read project asset usage"); }
-    }
-    return files.map((file) => {
-      if (!file.mediaType) return file;
-      const asset = file.libraryAssetId ? library.get(file.libraryAssetId) : undefined;
-      const origin = file.origin ?? asset?.origin;
-      const purpose = asset?.purpose ?? file.purpose ?? "asset";
-      return { ...file, origin: !origin || origin === "unknown" ? "workspace" : origin, purpose: purpose === "reference" && usage?.get(file.libraryAssetId ?? "") ? "asset" : purpose };
-    });
+    return files.map((file) => file.mediaType
+      ? { ...file, origin: !file.origin || file.origin === "unknown" ? "workspace" : file.origin, purpose: file.purpose ?? "asset" }
+      : file);
   });
 
   app.post<{ Params: { projectId: string }; Body: { parent?: string; name: string; kind: "file" | "folder" } }>("/projects/:projectId/files", {
@@ -4209,22 +4237,6 @@ export function createApp(options: AppOptions = {}) {
     },
   );
 
-  app.post<{ Params: { projectId: string }; Querystring: { path: string } }>(
-    "/projects/:projectId/assets/library",
-    { schema: { querystring: assetPathQuerySchema } },
-    async (request, reply) => {
-      if (!projects.get(request.params.projectId)) return reply.code(404).send({ error: "Project not found" });
-      try {
-        const assetId = await projects.ensureLibraryAsset(request.params.projectId, request.query.path);
-        return reply.code(201).send(await library.save(assetId));
-      } catch (cause) {
-        if (cause instanceof ProjectAssetError || cause instanceof AssetLibraryError) return reply.code(cause.statusCode).send({ error: cause.message });
-        if (cause instanceof WorkspaceError) return reply.code(400).send({ error: cause.message });
-        throw cause;
-      }
-    },
-  );
-
   app.delete<{ Params: { projectId: string }; Querystring: { path: string } }>(
     "/projects/:projectId/assets",
     { schema: { querystring: assetPathQuerySchema } },
@@ -4236,23 +4248,6 @@ export function createApp(options: AppOptions = {}) {
       } catch (cause) {
         if (cause instanceof WorkspaceError) return reply.code(400).send({ error: cause.message });
         throw cause;
-      }
-    },
-  );
-
-  app.post<{ Params: { projectId: string; assetId: string } }>(
-    "/projects/:projectId/library-assets/:assetId",
-    async (request, reply) => {
-      const project = projects.get(request.params.projectId);
-      if (!project) return reply.code(404).send({ error: "Project not found" });
-      try {
-        const asset = await projects.materializeLibraryAsset(project.id, request.params.assetId);
-        await library.useAsAsset(request.params.assetId);
-        return reply.code(201).send(asset);
-      } catch (cause) {
-        const error = cause instanceof Error ? cause.message : String(cause);
-        const statusCode = cause instanceof ProjectAssetError || cause instanceof AssetLibraryError ? cause.statusCode : 500;
-        return reply.code(statusCode).send({ error });
       }
     },
   );
@@ -4795,11 +4790,16 @@ export function createApp(options: AppOptions = {}) {
       const nativeStoredLevel = agentRuntime && modelRef ? await conversations.nativeReasoningLevel(project, conversation, modelRef) : undefined;
       // Slow discovery must not erase a persisted choice in the initial UI state.
       const nativeLevel = agentModel ? nativeEffort(agentModel, nativeStoredLevel) : nativeStoredLevel;
+      // Like the effort, a stored fast mode shows while discovery is still pending.
+      const fastMode = agentRuntime && modelRef && (!agentModel || agentModel.fastMode)
+        ? await conversations.nativeFastMode(project, conversation, modelRef)
+        : false;
       const settings = {
         ...(Object.values(accountProfiles).some((id) => id !== "system") ? { accountProfiles } : {}),
         ...(modelRef ? { model: modelRef } : {}),
         ...(model ? { reasoningLevel: effectiveReasoningLevel(model, storedLevel, fallbackLevel) } : {}),
         ...(nativeLevel ? { nativeReasoningLevel: nativeLevel } : {}),
+        ...(fastMode ? { fastMode: true } : {}),
       };
       // Cache reads revalidate after earlier readers settle. Retry only when a
       // run or a delayed turn end changed during this read, so the response's
@@ -4879,7 +4879,7 @@ export function createApp(options: AppOptions = {}) {
           }, { conversationId: conversation.summary.id, turnId: itemId });
         }
         const effort = nativeEffort(replacement.model, await conversations.nativeReasoningLevel(project, conversation, replacement.ref));
-        return { runtime, profileId, model: replacement.ref, ...(effort ? { nativeReasoningLevel: effort } : {}) };
+        return { runtime, profileId, model: replacement.ref, ...(effort ? { nativeReasoningLevel: effort } : {}), ...await conversationFastMode(project, conversation, replacement.model) };
       } catch (cause) {
         return reply.code(409).send({ error: cause instanceof Error ? cause.message : String(cause) });
       }
@@ -4984,6 +4984,18 @@ export function createApp(options: AppOptions = {}) {
       const conversation = await conversations.get(project, request.params.conversationId);
       if (!conversation) return reply.code(404).send({ error: "Conversation not found" });
       return changeConversationReasoning(project, conversation, request.body.level).catch((cause: unknown) => reply.code((cause as { statusCode?: number }).statusCode ?? 409).send({ error: cause instanceof Error ? cause.message : String(cause) }));
+    },
+  );
+
+  app.put<{ Params: { projectId: string; conversationId: string }; Body: SetConversationFastModeRequest }>(
+    "/projects/:projectId/conversations/:conversationId/fast-mode",
+    { schema: setConversationFastModeSchema },
+    async (request, reply) => {
+      const project = projects.get(request.params.projectId);
+      if (!project) return reply.code(404).send({ error: "Project not found" });
+      const conversation = await conversations.get(project, request.params.conversationId);
+      if (!conversation) return reply.code(404).send({ error: "Conversation not found" });
+      return changeConversationFastMode(project, conversation, request.body.enabled).catch((cause: unknown) => reply.code((cause as { statusCode?: number }).statusCode ?? 409).send({ error: cause instanceof Error ? cause.message : String(cause) }));
     },
   );
 
@@ -5195,10 +5207,10 @@ export function createApp(options: AppOptions = {}) {
       }
       try {
         await Promise.all([...(request.body.images ?? []), ...attachmentImages].map((image, index) => (
-          addConversationImageToProject(library, projects, project.id, image, index)
+          addConversationImageToProject(projects, project.id, image, index)
         )));
       } catch (cause) {
-        const statusCode = cause instanceof AssetLibraryError ? cause.statusCode : 400;
+        const statusCode = cause instanceof ProjectAssetError ? cause.statusCode : 400;
         return reply.code(statusCode).send({ error: cause instanceof Error ? cause.message : String(cause) });
       }
       await projects.touch(project.id);
@@ -5727,7 +5739,6 @@ function isWebp(value: unknown): value is Buffer {
 
 /** Keeps an image sent in a conversation as one of the project's references, on this computer only. */
 async function addConversationImageToProject(
-  library: AssetLibrary,
   projects: ProjectManager,
   projectId: string,
   image: PromptImage,
@@ -5742,9 +5753,7 @@ async function addConversationImageToProject(
   }[image.mediaType];
   const originalName = path.basename(image.name ?? `Image ${index + 1}`);
   const stem = path.basename(originalName, path.extname(originalName)).trim() || `Image ${index + 1}`;
-  const digest = createHash("sha256").update(contents).digest("hex");
-  const asset = await library.add(`${stem}${extension}`, contents, { origin: "uploaded", purpose: "reference", sourceKey: `conversation-image:${image.mediaType}:${digest}` });
-  await projects.materializeLibraryAsset(projectId, asset.id, "imported", "reference");
+  await projects.addMedia(projectId, `${stem}${extension}`, { bytes: contents }, { placement: "reference" });
 }
 
 function isCreateConversationRequest(value: unknown): value is CreateConversationRequest | undefined {

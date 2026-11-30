@@ -1,3 +1,4 @@
+import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 import { mediaMigrationError } from "./media-migration-errors.js";
 import type { AgentInstructionsView, ConversationInstructions } from "../shared/agent-instructions.js";
 import type { BrowserSettings, DesktopBrowserBridge, PluginBrowserShortcut, ProjectBrowser, SavedBrowserTab } from "../shared/browser.js";
@@ -29,11 +30,6 @@ import {
   type CheckpointUndoResponse,
   type ConversationAgentSettings,
   type ConversationCapabilities,
-  type CreateLibraryImageRequest,
-  type LibraryAsset,
-  type LibraryAssetDerivation,
-  type LibraryAssetPurpose,
-  type LibraryAssetSummary,
   type LibraryUploadMediaType,
   type LibrarySource,
   type LibrarySourceItem,
@@ -145,7 +141,7 @@ declare global {
       runtime: DesktopRuntime;
       runtimeService?: DesktopRuntimeService;
       openExternal: (url: string) => Promise<void>;
-      /** Names an https page the Library is about to embed, which then stays on its own site. */
+      /** Names an https page an asset source is about to embed, which then stays on its own site. */
       allowLibraryEmbed?: (url: string) => Promise<void>;
       /** A community game in a window of its own, one per game. */
       communityGameWindow?: {
@@ -456,7 +452,7 @@ export function deleteAccountProfile(runtime: AccountRuntimeId, profileId: strin
 }
 
 /** A model comes back when the chosen account does not offer the chat's model and the chat moved to one it does. */
-export function setConversationAccountProfile(projectId: string, conversationId: string, runtime: AccountRuntimeId, profileId: string): Promise<{ profileId: string; model?: AgentModelRef; nativeReasoningLevel?: string }> {
+export function setConversationAccountProfile(projectId: string, conversationId: string, runtime: AccountRuntimeId, profileId: string): Promise<{ profileId: string; model?: AgentModelRef; nativeReasoningLevel?: string; fastMode?: boolean }> {
   return request(`/projects/${projectId}/conversations/${conversationId}/account-profile`, { method: "PUT", body: JSON.stringify({ runtime, profileId }) });
 }
 
@@ -1274,42 +1270,33 @@ export async function deleteWorkspaceEntry(projectId: string, filePath: string):
   await request(`/projects/${encodeURIComponent(projectId)}/files?path=${encodeURIComponent(filePath)}`, { method: "DELETE" });
 }
 
-export async function saveProjectAssetToLibrary(projectId: string, filePath: string): Promise<LibraryAsset> {
-  return request(`/projects/${encodeURIComponent(projectId)}/assets/library?path=${encodeURIComponent(filePath)}`, { method: "POST" });
-}
 
-export async function listLibraryAssets(): Promise<LibraryAssetSummary[]> {
-  return request("/library/assets");
-}
-
-export async function createLibraryImage(input: CreateLibraryImageRequest): Promise<LibraryAsset> {
-  return request("/library/assets", { method: "POST", body: JSON.stringify(input) });
-}
-
-export interface LibraryUploadOptions {
-  duration?: number;
-  purpose?: LibraryAssetPurpose;
-  /** The Library video or audio an upload was cut from. */
-  derivedFrom?: LibraryAssetDerivation;
-  /** Show it on the Library page. Without it, the upload is only stored for the project that uses it. */
-  saved?: boolean;
-}
-
-export async function uploadLibraryAsset(file: File, mediaType: LibraryUploadMediaType, { duration, purpose, derivedFrom, saved }: LibraryUploadOptions = {}): Promise<LibraryAsset> {
-  const query = new URLSearchParams({ name: file.name, mediaType });
-  if (duration !== undefined) query.set("duration", String(duration));
-  if (purpose !== undefined) query.set("purpose", purpose);
-  if (saved) query.set("saved", "true");
-  if (derivedFrom) {
-    query.set("trimSource", derivedFrom.assetId);
-    query.set("trimStart", String(derivedFrom.trim.start));
-    query.set("trimEnd", String(derivedFrom.trim.end));
-  }
-  return request(`/library/assets/upload?${query}`, {
+/** Adds a media file from this computer to the project's media, returning its path there. */
+export async function uploadProjectMedia(projectId: string, file: File, mediaType: LibraryUploadMediaType): Promise<{ path: string }> {
+  return request(`/projects/${encodeURIComponent(projectId)}/media?${new URLSearchParams({ name: file.name, mediaType })}`, {
     method: "POST",
     headers: { "content-type": "application/octet-stream" },
     body: file,
   });
+}
+
+/** Copies a media file from a project, this one or another, into the project's media. */
+export async function copyProjectMedia(projectId: string, from: { projectId: string; path: string }): Promise<{ path: string }> {
+  return request(`/projects/${encodeURIComponent(projectId)}/media/copy`, { method: "POST", body: JSON.stringify(from) });
+}
+
+/** Adds a media file from this computer to the project and its canvas. */
+export async function addCanvasMedia(projectId: string, file: File, mediaType: LibraryUploadMediaType): Promise<CanvasAssetCatalogEntry> {
+  return request(`/projects/${encodeURIComponent(projectId)}/canvas/assets?${new URLSearchParams({ name: file.name, mediaType })}`, {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream" },
+    body: file,
+  });
+}
+
+/** Puts a project's media file on the canvas: one of this project's as it is, another project's as a copy. */
+export async function addCanvasMediaFromProject(projectId: string, from: { projectId: string; path: string }): Promise<CanvasAssetCatalogEntry> {
+  return request(`/projects/${encodeURIComponent(projectId)}/canvas/assets/media`, { method: "POST", body: JSON.stringify(from) });
 }
 
 /** Copies a file that is not a document, table or media asset into the project, beside its media (`.ohmygame/media/files/`). */
@@ -1326,8 +1313,8 @@ export async function createCanvasImportFolder(projectId: string, name: string):
   return request(`/projects/${encodeURIComponent(projectId)}/canvas/folders`, { method: "POST", body: JSON.stringify({ name }) });
 }
 
-export function modelThumbnailQuery(projectId: string | undefined, path: string, assetId: string | undefined, large: boolean): string {
-  const query = new URLSearchParams(assetId ? { asset: assetId } : { project: projectId ?? "", path });
+export function modelThumbnailQuery(projectId: string, path: string, large: boolean): string {
+  const query = new URLSearchParams({ project: projectId, path });
   query.set("size", large ? "large" : "small");
   return query.toString();
 }
@@ -1346,41 +1333,24 @@ export async function saveModelThumbnail(query: string, version: string, image: 
   if (!response.ok) throw await responseError(response);
 }
 
-export async function getLibraryAsset(assetId: string, signal?: AbortSignal): Promise<Blob> {
-  const response = await fetch(apiUrl(`/library/assets/${encodeURIComponent(assetId)}/content`), { headers: runtimeHeaders(), signal });
-  if (!response.ok) throw await responseError(response);
-  return response.blob();
-}
-
-/** Copies a Library asset into the project's media (`.ohmygame/media/imported/`); sending the same asset again returns the existing file. */
-export async function addLibraryAssetToProject(projectId: string, assetId: string): Promise<{ path: string; assetId: string }> {
-  return request(`/projects/${encodeURIComponent(projectId)}/library-assets/${encodeURIComponent(assetId)}`, { method: "POST" });
-}
-
-export async function renameLibraryAsset(assetId: string, name: string): Promise<LibraryAsset> {
-  return request(`/library/assets/${encodeURIComponent(assetId)}`, { method: "PATCH", body: JSON.stringify({ name }) });
-}
-
-/** The Library's sources from plugins, shown as tabs beside Local. */
+/** Plugins' asset sources, shown as tabs in a project's Assets. */
 export async function listLibrarySources(): Promise<LibrarySource[]> {
-  return request(`/library/sources?locale=${encodeURIComponent(language)}`);
+  return request(`/asset-sources?locale=${encodeURIComponent(language)}`);
 }
 
 export async function searchLibrarySource(search: LibrarySourceSearchRequest, signal?: AbortSignal): Promise<LibrarySourceResults> {
-  return request("/library/sources/search", { method: "POST", body: JSON.stringify(search), ...(signal ? { signal } : {}) });
+  return request("/asset-sources/search", { method: "POST", body: JSON.stringify(search), ...(signal ? { signal } : {}) });
 }
 
-/** Fetches a source's result and puts it in the Library; adding it again returns the same asset. */
-/** Adds a source's result to the Library, with the credit it showed for a source whose download gives none. */
-export async function addLibrarySourceItem(source: string, item: Pick<LibrarySourceItem, "id" | "mediaType" | "author" | "license" | "url">): Promise<LibraryAsset> {
+/**
+ * Downloads a source's result into the project's media, with its credit in
+ * CREDITS.md, keeping the credit it showed for a source whose download gives none.
+ */
+export async function addSourceItemToProject(projectId: string, source: string, item: Pick<LibrarySourceItem, "id" | "mediaType" | "author" | "license" | "url">): Promise<{ path: string; name: string }> {
   const { id, mediaType, author, license, url } = item;
-  return request("/library/sources/add", { method: "POST", body: JSON.stringify({ source, id, mediaType, ...(author ? { author } : {}), ...(license ? { license } : {}), ...(url ? { url } : {}) }) });
+  return request(`/projects/${encodeURIComponent(projectId)}/assets/source`, { method: "POST", body: JSON.stringify({ source, id, mediaType, ...(author ? { author } : {}), ...(license ? { license } : {}), ...(url ? { url } : {}) }) });
 }
 
-/** Takes an asset out of the Library; projects that use it keep it, and its file goes only when none does. */
-export async function removeLibraryAsset(assetId: string): Promise<void> {
-  await request(`/library/assets/${encodeURIComponent(assetId)}`, { method: "DELETE" });
-}
 
 export async function getWorkspaceFile(projectId: string, filePath: string): Promise<WorkspaceFileContent> {
   return request(`/projects/${projectId}/files/content?path=${encodeURIComponent(filePath)}`);
@@ -1463,6 +1433,10 @@ export async function setConversationModel(
     method: "PUT",
     body: JSON.stringify(modelRef(model)),
   });
+}
+
+export function setConversationFastMode(projectId: string, conversationId: string, enabled: boolean): Promise<ConversationAgentSettings> {
+  return request(`/projects/${projectId}/conversations/${conversationId}/fast-mode`, { method: "PUT", body: JSON.stringify({ enabled }) });
 }
 
 export function setConversationReasoning(projectId: string, conversationId: string, level: AgentReasoningLevel): Promise<AgentReasoningLevel>;
@@ -2223,15 +2197,16 @@ export async function clearPluginAssistant(projectId: string, plugin: string, pa
   await request(`/projects/${encodeURIComponent(projectId)}/plugin-assistant/${plugin}?panel=${encodeURIComponent(panel)}`, { method: "DELETE" });
 }
 
-/** Adds a file a plugin's page made to the Library, under the plugin's name. */
-export async function addPluginLibraryAsset(projectId: string, plugin: string, name: string, contents: Blob, prompt?: string): Promise<{ id: string; name: string; mediaType: string }> {
+/** Adds a file a plugin's page made to the project's media. */
+export async function addPluginAsset(projectId: string, plugin: string, name: string, contents: Blob, prompt?: string): Promise<{ id: string; path: string; name: string; mediaType: string }> {
   const query = new URLSearchParams({ name, ...(prompt ? { prompt } : {}) });
-  const asset = await request<{ id: string; name: string; mediaType: string }>(`/projects/${encodeURIComponent(projectId)}/plugin-library/${plugin}?${query}`, {
+  const asset = await request<{ path: string; name: string; mediaType: string }>(`/projects/${encodeURIComponent(projectId)}/plugin-library/${plugin}?${query}`, {
     method: "POST",
     headers: { "content-type": "application/octet-stream" },
     body: contents,
   });
-  return { id: asset.id, name: asset.name, mediaType: asset.mediaType };
+  // `library.add` resolved with a Library id; the file's path stands in for it.
+  return { id: asset.path, path: asset.path, name: asset.name, mediaType: asset.mediaType };
 }
 
 /** Names the panel so its file operations can join the tool running there. */

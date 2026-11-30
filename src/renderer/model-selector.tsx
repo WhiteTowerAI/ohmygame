@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Search, Settings } from "./icons.js";
+import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Search, Settings } from "./icons.js";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AGENT_REASONING_LEVELS, type AgentModel, type AgentModelRef, type AgentReasoningLevel } from "../shared/contracts.js";
@@ -12,7 +12,7 @@ import { settingsHash } from "./routes.js";
 import { PROVIDER_ICONS } from "./provider-icons.js";
 import { isPluginMarkId, usePluginIcon } from "./plugin-mark-icon.js";
 import { loadRecentModels, rememberModels, type RecentModel } from "./model-recents.js";
-import { SegmentedControl } from "./ui/index.js";
+import { IconButton, SegmentedControl } from "./ui/index.js";
 import "./model-selector.css";
 
 interface ModelSelectorProps {
@@ -24,16 +24,22 @@ interface ModelSelectorProps {
   disabled?: boolean;
   variant?: "chat" | "canvas";
   placement?: "above" | "below";
-  /** `rememberedLevel` is the level the picker last used this model at, when the model still offers it. */
-  onChange: (model: AgentModel, reasoningLevel: AgentReasoningLevel, rememberedLevel?: string) => void;
+  /** Fast mode for a coding agent's model that offers it; the toggle shows only with `onFastModeChange`. */
+  fastMode?: boolean;
+  /**
+   * `rememberedLevel` is the level the picker last used this model at, when the model still offers it;
+   * `rememberedFastMode` says whether fast mode was on then, when the picker remembers the model and offers fast mode for it.
+   */
+  onChange: (model: AgentModel, reasoningLevel: AgentReasoningLevel, rememberedLevel?: string, rememberedFastMode?: boolean) => void;
   onReasoningChange: (level: AgentReasoningLevel) => void;
   onNativeReasoningChange?: (level: string) => void;
+  onFastModeChange?: (enabled: boolean) => void;
 }
 
 /** Recent models the card offers besides the current one. */
 const RECENT_ROWS = 3;
 
-export function ModelSelector({ models, status = "ready", value, reasoningLevel, nativeReasoningLevel, disabled, variant = "chat", placement = "above", onChange, onReasoningChange, onNativeReasoningChange }: ModelSelectorProps) {
+export function ModelSelector({ models, status = "ready", value, reasoningLevel, nativeReasoningLevel, fastMode, disabled, variant = "chat", placement = "above", onChange, onReasoningChange, onNativeReasoningChange, onFastModeChange }: ModelSelectorProps) {
   const [open, setOpen] = useState(false);
   // It opens as a card (thinking and recent models); browsing or typing shows every model in the same popup.
   const [browsing, setBrowsing] = useState(false);
@@ -61,6 +67,9 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
   const label = (level: string | undefined) => level && (AGENT_REASONING_LEVELS as readonly string[]).includes(level) ? reasoningLabel(level as AgentReasoningLevel) : level ?? "";
   const reasoningText = label(effectiveLevel);
   const supportsReasoning = levels.length > 1;
+  // Fast mode is the coding agent's own, so it follows the agent's levels.
+  const offersFast = (model: AgentModel | undefined) => !!onFastModeChange && usesNativeLevels(model) && model?.fastMode === true;
+  const fast = offersFast(current) && fastMode === true;
   const positioned = position !== undefined;
   const canSelect = status === "ready" && models.length > 0;
   // One search box serves the card and the list, so typing (or an IME mid-word) never moves to a new input.
@@ -69,7 +78,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
   const offered = (model: AgentModel, level: string | undefined) => level !== undefined && levelsOf(model).length > 1 && levelsOf(model).includes(level) ? level : undefined;
   const recentRows = open && canSelect && !listing ? recents.flatMap((entry) => {
     const model = modelKey(entry) === currentKey ? undefined : models.find((item) => modelKey(item) === modelKey(entry));
-    return model ? [{ model, level: offered(model, entry.level) }] : [];
+    return model ? [{ model, level: offered(model, entry.level), fast: offersFast(model) && entry.fastMode === true }] : [];
   }).slice(0, RECENT_ROWS) : [];
   const providerGroups = groupModelsByProvider(open && canSelect && listing
     ? query.trim() ? filterModels(models, query) : providerFilter ? models.filter((model) => model.provider === providerFilter) : models
@@ -118,19 +127,26 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
     setActive(next.trim() ? 0 : -1);
   }
 
-  /** The model and its level as they stand, for the recents. */
-  function currentEntry(level = effectiveLevel): RecentModel[] {
-    return value ? [{ provider: value.provider, id: value.id, ...(supportsReasoning && level ? { level } : {}) }] : [];
+  /** The model, its level and fast mode as they stand, for the recents. */
+  function currentEntry(level = effectiveLevel, fastOn = fast): RecentModel[] {
+    return value ? [{ provider: value.provider, id: value.id, ...(supportsReasoning && level ? { level } : {}), ...(fastOn ? { fastMode: true as const } : {}) }] : [];
   }
 
-  /** A model comes back at the level it was last used at; the one it replaces is remembered at its own. */
-  function select(model: AgentModel, level = recents.find((entry) => modelKey(entry) === modelKey(model))?.level): void {
+  /** A model comes back at the level and fast mode it was last used with; the one it replaces is remembered with its own. */
+  function select(model: AgentModel, last: { level?: string; fastMode?: boolean } | undefined = recents.find((entry) => modelKey(entry) === modelKey(model))): void {
     if (modelKey(model) !== currentKey) {
-      const remembered = offered(model, level);
+      const remembered = offered(model, last?.level);
+      const rememberedFast = offersFast(model) && last ? last.fastMode === true : undefined;
       const piLevel = !usesNativeLevels(model) && remembered ? remembered as AgentReasoningLevel : clampReasoningLevel(reasoningLevel ?? "medium", model.reasoningLevels);
-      rememberModels([...currentEntry(), { provider: model.provider, id: model.id, ...(remembered ? { level: remembered } : {}) }]);
-      onChange(model, piLevel, remembered);
+      rememberModels([...currentEntry(), { provider: model.provider, id: model.id, ...(remembered ? { level: remembered } : {}), ...(rememberedFast ? { fastMode: true as const } : {}) }]);
+      onChange(model, piLevel, remembered, rememberedFast);
     }
+    close(true);
+  }
+
+  function toggleFast(): void {
+    rememberModels(currentEntry(effectiveLevel, !fast));
+    onFastModeChange?.(!fast);
     close(true);
   }
 
@@ -150,7 +166,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
       return;
     }
     const recent = recentRows[index];
-    if (recent) select(recent.model, recent.level);
+    if (recent) select(recent.model, { level: recent.level, fastMode: recent.fast });
     else if (canSelect) browse();
   }
 
@@ -240,17 +256,18 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
         className={canvas ? "canvas-chip" : "model-selector-trigger"}
         type="button"
         aria-label={canvas ? t("modelSelector.textModel", { name: currentName ?? unavailableLabel }) : t("modelSelector.model")}
-        aria-description={supportsReasoning ? t("modelSelector.reasoning", { level: reasoningText }) : undefined}
+        aria-description={[supportsReasoning ? t("modelSelector.reasoning", { level: reasoningText }) : "", fast ? t("modelSelector.fast") : ""].filter(Boolean).join(", ") || undefined}
         aria-controls={menuId}
         aria-expanded={open}
         aria-haspopup="dialog"
         disabled={disabled || (!canvas && !canSelect)}
         onClick={toggle}
-        title={current ? `${t("modelSelector.textModelTitle", { provider: current.providerName, name: current.name })}${supportsReasoning ? ` · ${reasoningText}` : ""}` : currentName ?? unavailableLabel}
+        title={current ? `${t("modelSelector.textModelTitle", { provider: current.providerName, name: current.name })}${supportsReasoning ? ` · ${reasoningText}` : ""}${fast ? ` · ${t("modelSelector.fast")}` : ""}` : currentName ?? unavailableLabel}
       >
         {value ? <ProviderMark provider={value.provider} name={current?.providerName} /> : null}
         <span className="model-selector-name">{currentName ?? unavailableLabel}</span>
         {supportsReasoning ? <span className="model-selector-reasoning-value">{reasoningText}</span> : null}
+        {fast ? <BoltBold className="model-selector-fast" aria-hidden="true" size={canvas ? "xs" : "sm"} /> : null}
         <ChevronDown className="model-selector-caret" aria-hidden="true" size={canvas ? "xs" : "sm"} />
       </button>
 
@@ -322,11 +339,19 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
               {listedModels.length === 0 ? <p className="model-picker-empty" role="status">{status === "ready" && query.trim() ? t("modelSelector.noMatch") : unavailableLabel}</p> : null}
             </div>
           </>) : (<>
-            {/* Only a model whose thinking can be set shows it; a level is one click and closes the card. */}
-            {supportsReasoning ? (
+            {/* Only a model whose thinking can be set shows it; a level is one click and closes the card.
+                Fast mode sits at the row's end, for models that offer it: both say how the model runs. */}
+            {supportsReasoning || offersFast(current) ? (
               <div className="model-picker-thinking">
-                <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
-                <SegmentedControl size="sm" label={t("modelSelector.thinking")} value={effectiveLevel ?? ""} onChange={selectLevel} options={levels.map((level) => ({ value: level, label: label(level) }))} />
+                {supportsReasoning ? <>
+                  <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
+                  <SegmentedControl size="sm" label={t("modelSelector.thinking")} value={effectiveLevel ?? ""} onChange={selectLevel} options={levels.map((level) => ({ value: level, label: label(level) }))} />
+                </> : <span className="model-picker-thinking-gap" />}
+                {offersFast(current) ? (
+                  <IconButton size="sm" className="model-picker-fast" label={t("modelSelector.fastHint")} active={fast} onClick={toggleFast}>
+                    {fast ? <BoltBold size="sm" /> : <Bolt size="sm" />}
+                  </IconButton>
+                ) : null}
               </div>
             ) : null}
             {canSelect ? (
@@ -335,6 +360,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
                 {recentRows.map((recent, index) => row(index, <>
                   <ProviderMark provider={recent.model.provider} name={recent.model.providerName} />
                   <span className="model-picker-item-name">{modelRowLabel(recent.model).name}</span>
+                  {recent.fast ? <BoltBold className="model-selector-fast" size="xs" aria-label={t("modelSelector.fast")} /> : null}
                   {recent.level ? <span className="model-picker-item-level">{label(recent.level)}</span> : null}
                 </>, { title: `${recent.model.provider}/${recent.model.id}` }))}
                 {row(recentRows.length, <>

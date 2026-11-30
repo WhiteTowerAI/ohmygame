@@ -10,6 +10,7 @@ import {
   FolderOpen,
   Spinner,
   MessageSquarePlus,
+  ArrowDown,
   ChatSquare,
   Code,
   FileDocument,
@@ -94,6 +95,7 @@ import {
   setConversationAccountProfile,
   listAccountProfiles,
   MODELS_CHANGED_EVENT,
+  setConversationFastMode,
   setConversationReasoning,
   startPreview,
   subscribeToProject,
@@ -112,7 +114,7 @@ import {
   runPluginAssistant,
   getPluginAssistantHistory,
   clearPluginAssistant,
-  addPluginLibraryAsset,
+  addPluginAsset,
   movePluginFile,
   readPluginFile,
   writePluginFile,
@@ -139,7 +141,7 @@ import { ProjectPluginsSheet } from "./project-plugins-sheet.js";
 import { ProjectSettings, type ProjectSettingsSlot, type ProjectSettingsTab } from "./project-settings.js";
 import { AgentTimeline } from "./agent-timeline.js";
 import type { TurnChangesControls } from "./turn-changes.js";
-import { CodingWorkspace, WorkspaceCodeView } from "./coding-workspace.js";
+import { AssetsPanel, CodingWorkspace, WorkspaceCodeView } from "./coding-workspace.js";
 import { Composer, type ComposerDraft } from "./composer.js";
 import { useViewedProjectResult } from "./project-attention.js";
 import { FloatingChat } from "./floating-chat.js";
@@ -494,6 +496,8 @@ export function ProjectShell({
     if (chatShown && timeline.current) place(timeline.current, chatInputNode);
   }, [chatShown, chatInputNode]);
   const followTimeline = useRef(true);
+  // Read far enough back that the latest message is out of sight.
+  const [awayFromLatest, setAwayFromLatest] = useState(false);
 
   // Games put their canvas beside their other panels. Their route's design
   // view is the canvas, which it brings forward, and the route follows it.
@@ -512,6 +516,9 @@ export function ProjectShell({
       .then(() => { if (!disposed) setCanvasCodeRevision((value) => value + 1); });
     return () => { disposed = true; };
   }, [canvasCode]);
+  // Code and Assets side by side: what one changes, the other lists again.
+  const [panelFilesRevision, setPanelFilesRevision] = useState(0);
+  const panelFilesChanged = () => setPanelFilesRevision((value) => value + 1);
   const coding = offered.includes("code") && !codeBeside;
   const panelled = offered.includes("code") && !codeBeside;
   const designShown = visible.includes("canvas");
@@ -837,6 +844,8 @@ export function ProjectShell({
     if (!element) return;
     const observer = new ResizeObserver(() => {
       if (followTimeline.current) element.scrollTop = element.scrollHeight;
+      // An answer that grows below a reader who stays put takes the latest out of sight too.
+      else setAwayFromLatest(element.scrollHeight - element.scrollTop - element.clientHeight > 400);
     });
     // The composer and cards sit in a node without a box of its own; watch them.
     for (const child of element.children) {
@@ -1129,14 +1138,14 @@ export function ProjectShell({
       dispatch({ type: "conversation-settings", settings: {
         ...state.settings,
         accountProfiles: { ...state.settings.accountProfiles, [accountRuntime]: profileId },
-        ...(changed.model ? { model: changed.model, nativeReasoningLevel: changed.nativeReasoningLevel } : {}),
+        ...(changed.model ? { model: changed.model, nativeReasoningLevel: changed.nativeReasoningLevel, fastMode: changed.fastMode } : {}),
       } });
     } catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
     finally { setModelChanging(false); }
   }
 
-  /** A remembered level is the one this model was last used at; it follows the model change. */
-  async function changeModel(model: AgentModel, rememberedLevel?: string) {
+  /** What this model was last used with (its level, fast mode) follows the model change. */
+  async function changeModel(model: AgentModel, rememberedLevel?: string, rememberedFastMode?: boolean) {
     if (!project || !conversation || agentBusy || modelChanging) return;
     setModelChanging(true);
     dispatch({ type: "notice", message: undefined });
@@ -1147,6 +1156,7 @@ export function ProjectShell({
         const level = await setConversationReasoning(project.id, conversation.id, rememberedLevel);
         settings = native ? { ...settings, nativeReasoningLevel: level } : { ...settings, reasoningLevel: parseReasoningLevel(level) };
       }
+      if (rememberedFastMode !== undefined && rememberedFastMode !== !!settings.fastMode) settings = await setConversationFastMode(project.id, conversation.id, rememberedFastMode);
       dispatch({ type: "conversation-settings", settings });
     } catch (error) {
       dispatch({ type: "notice", message: errorMessage(error) });
@@ -1187,7 +1197,17 @@ export function ProjectShell({
     setModelChanging(true);
     try {
       const nativeReasoningLevel = await setConversationReasoning(project.id, conversation.id, level);
-      dispatch({ type: "conversation-settings", settings: { model: displayedModel, nativeReasoningLevel } });
+      dispatch({ type: "conversation-settings", settings: { model: displayedModel, nativeReasoningLevel, ...(state.settings.fastMode ? { fastMode: true } : {}) } });
+    } catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
+    finally { setModelChanging(false); }
+  }
+
+  async function changeFastMode(enabled: boolean) {
+    if (!project || !conversation || !displayedModel || agentBusy || modelChanging) return;
+    setModelChanging(true);
+    dispatch({ type: "notice", message: undefined });
+    try {
+      dispatch({ type: "conversation-settings", settings: await setConversationFastMode(project.id, conversation.id, enabled) });
     } catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
     finally { setModelChanging(false); }
   }
@@ -1438,11 +1458,10 @@ export function ProjectShell({
       }),
       history: (limit) => getPluginHistory(current.id, panel.plugin, limit),
       usage: () => getPluginUsage(current.id, panel.plugin),
-      // The Library is the person's, beyond this project, so each file a page adds says so.
-      // A draft's preview doesn't add to it.
-      ...(draft ? {} : { library: {
+      // Each file a page adds says so. A draft's preview doesn't add to the project.
+      ...(draft ? {} : { assets: {
         add: async (name: string, contents: Blob, prompt?: string) => {
-          const asset = await addPluginLibraryAsset(current.id, panel.plugin, name, contents, prompt);
+          const asset = await addPluginAsset(current.id, panel.plugin, name, contents, prompt);
           toast({ title: panel.plugin, description: t("pluginLibrary.added", { name: asset.name }), tone: "success" });
           return asset;
         },
@@ -1820,6 +1839,10 @@ export function ProjectShell({
       conversationId={conversation?.id}
       supportsDesign={project?.type !== "asset-canvas" && !workspace}
       placeholder={workspace?.placeholder}
+      above={chatShown && awayFromLatest ? <button type="button" className="chat-jump" onClick={() => {
+        followTimeline.current = true;
+        timeline.current?.scrollTo({ top: timeline.current.scrollHeight, behavior: "smooth" });
+      }}><ArrowDown size="sm" />{t("projectShell.jumpToLatest")}</button> : undefined}
       conversationReady={Boolean(conversation) && state.connection === "open"}
       running={currentConversationBusy}
       stopping={state.agent.status === "cancelling" || sendingInitialPrompt}
@@ -1835,6 +1858,7 @@ export function ProjectShell({
       model={effectiveModel}
       reasoningLevel={state.settings.reasoningLevel}
       nativeReasoningLevel={state.settings.nativeReasoningLevel}
+      fastMode={state.settings.fastMode}
       accountProfileId={accountRuntime ? selectedProfileId : undefined}
       modelChanging={modelChanging}
       promptHistory={[
@@ -1857,9 +1881,10 @@ export function ProjectShell({
       }}
       onCompact={compactCurrentConversation}
       onContextUsage={currentContextUsage}
-      onModelChange={(model, rememberedLevel) => void changeModel(model, rememberedLevel)}
+      onModelChange={(model, rememberedLevel, rememberedFastMode) => void changeModel(model, rememberedLevel, rememberedFastMode)}
       onReasoningChange={(level) => void changeReasoning(level)}
       onNativeReasoningChange={(level) => void changeNativeReasoning(level)}
+      onFastModeChange={(enabled) => void changeFastMode(enabled)}
       onStop={() => void stopAgent()}
       onRemovePending={removeFollowUp}
       onSteerPending={steerFollowUp}
@@ -1945,7 +1970,9 @@ export function ProjectShell({
         const { title, icon: Icon, source } = panelInfo(id);
         // A draft's panel names no plugin, but its page is a plugin page all the same.
         const target = pluginPanels.has(id) ? pluginNodes.get(id) : nodes[id as WorkspacePanel];
-        return { id, title, icon: <Icon size={14} />, home: homeOf(id, homes), ...(source ? { source } : {}),
+        // The chat's card is headed by the conversation it shows.
+        const heading = id === "chat" ? conversation?.title || undefined : undefined;
+        return { id, title, ...(heading ? { heading } : {}), icon: <Icon size={14} />, home: homeOf(id, homes), ...(source ? { source } : {}),
           content: target ? <PanelMount nodes={target} /> : null };
       })}
       overlay={project && !chatShown ? <FloatingChat
@@ -2010,7 +2037,9 @@ export function ProjectShell({
     {createPortal(<section className="agent-pane" aria-label={t("workspace.agent")}>
       <div className="agent-body" ref={timeline} onScroll={(event) => {
         const element = event.currentTarget;
-        followTimeline.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+        const below = element.scrollHeight - element.scrollTop - element.clientHeight;
+        followTimeline.current = below < 80;
+        setAwayFromLatest(below > 400);
         viewResult();
       }}>
           <div className="timeline" aria-live="polite">
@@ -2095,9 +2124,12 @@ export function ProjectShell({
       }) : null}
       {project && codeBeside && visible.includes("code") ? createPortal(<main className="canvas-code-view" aria-label={panelTitle("code")}>
         <ErrorBoundary label={panelTitle("code")} resetKey={project.id}>
-          <WorkspaceCodeView projectId={project.id} revision={workspaceRevision + canvasCodeRevision} openFileRequest={openFileRequest} />
+          <WorkspaceCodeView projectId={project.id} revision={workspaceRevision + canvasCodeRevision + panelFilesRevision} openFileRequest={openFileRequest} onFilesChanged={panelFilesChanged} />
         </ErrorBoundary>
       </main>, nodes.code.body) : null}
+      {project && canvasOnly ? createPortal(<ErrorBoundary label={panelTitle("assets")} resetKey={project.id}>
+        <AssetsPanel key={project.id} projectId={project.id} shown={visible.includes("assets")} revision={workspaceRevision + panelFilesRevision} onShowInCode={openWorkspaceFile} onFilesChanged={panelFilesChanged} />
+      </ErrorBoundary>, nodes.assets.body) : null}
       </ErrorBoundary>
       {/* Outside the workspace's boundary, which a restore remounts: a page follows the files itself, and reloading would stop its assistant's run. */}
       {project ? [...pluginNodes].flatMap(([id, target]) => {

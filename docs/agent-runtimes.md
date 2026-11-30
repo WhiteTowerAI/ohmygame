@@ -70,6 +70,18 @@ routes that take a default or a new conversation's level accept
 is coerced into the other. Preserve stored native effort while discovery is pending,
 including when a conversation is reopened after daemon restart.
 
+Fast mode is a native setting too. Discovery marks `AgentModel.fastMode` for a
+Codex model that lists the `priority` service tier and a Claude Code model that
+reports `supportsFastMode`. `PUT /projects/:id/conversations/:id/fast-mode`
+with `{ enabled }` stores it for the conversation's current model (custom entry
+`ohmygame-native-fast-mode`, like the native effort entry), replaces the
+session and returns the conversation's settings. `ConversationAgentSettings.fastMode` is set while that model still
+offers it. Codex then sends `serviceTierForTurn: "priority"` with each turn;
+Claude Code starts with `--settings '{"fastMode":true}'`. Off sends nothing, so
+the CLI's own setting (such as Codex's `service_tier`) still applies. Another
+model starts without fast mode; the picker sets it back on or off as that model
+was last used.
+
 The selected conversation model wins. New conversations reuse the project's
 recent model selection, then configured defaults/available models. Global
 native defaults retain model and effort together. An explicitly different
@@ -444,14 +456,14 @@ Codex also has a separate `codex-cli` image provider with the logical model
 conversation enablement, without a separate image-capability probe. Image access
 and compatibility errors are reported when generating.
 `ProviderImages` dispatches it without an HTTP API source; canvas jobs, image
-defaults, Library registration and cancellation use the ordinary media flow.
+defaults, saving and cancellation use the ordinary media flow.
 Each job runs a private ephemeral thread and reads completed images through
 the same bounded decoder as native imports. No dynamic media tools are
 registered in the image thread, preventing recursive `generate_image` calls.
 
 Codex can also return images from its own built-in image generation. The
 adapter imports completed `imageGeneration` items through the same project
-generated-asset and Library pipeline as `generate_image`, and records a file
+generated-asset pipeline as `generate_image`, and records a file
 artifact in the conversation. Chat displays that artifact outside the tool
 details, including after reopening the conversation; the game Preview still
 shows only the running game. Imports finish before turn-end checkpoints are

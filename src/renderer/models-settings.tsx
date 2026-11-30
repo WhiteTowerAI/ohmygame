@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, CircleCheck, CirclePlus, Code2, ExternalLink, Spinner, Pencil, Server, RefreshCw, SettingsMinimal, Trash2, UserRound } from "./icons.js";
+import { ChevronDown, ChevronRight, CircleCheck, CirclePlus, Code2, ExternalLink, Spinner, Pencil, Plug, Server, RefreshCw, SettingsMinimal, Trash2, UserRound } from "./icons.js";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type {
   CustomProviderDetails,
@@ -48,7 +48,7 @@ import { OpenAIImageModels } from "./openai-image-models.js";
 import { ProviderResponsesTransport } from "./responses-transport-settings.js";
 import { Provider3DBalance } from "./provider-3d-balance.js";
 import { MODEL3D_CONNECTION_ID } from "../shared/model3d-operations.js";
-import { ChatModelDefaultRow, GlobalMediaModelDefaults } from "./media-model-defaults.js";
+import { GlobalMediaModelDefaults } from "./media-model-defaults.js";
 import { useModelProviderAuth } from "./use-model-provider-auth.js";
 import { ExternalLinkFallback, useExternalLink } from "./external-link.js";
 import { Badge, Button, Dialog, Disclosure, IconButton, SearchInput, Switch, Tabs, type MenuEntry } from "./ui/index.js";
@@ -60,7 +60,7 @@ import { followProviderSettings } from "./model-settings-events.js";
 import { HYPER3D_CONNECTION_ID } from "../shared/cloud-models.js";
 import { isLocalModelProvider, LOCAL_MODEL_PROVIDERS, withLocalModelProviders, type LocalModelProviderId } from "./local-model-providers.js";
 import { groupProviders } from "./provider-groups.js";
-import { pluginHash } from "./routes.js";
+import { pluginHash, pluginsSectionHash, pluginsTabHash } from "./routes.js";
 import { t } from "./i18n.js";
 // The plugin page shows providers too, before Settings may have loaded.
 import "./settings.css";
@@ -200,7 +200,7 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
       </>}>{deleteQuestion(removing.provider)}</Dialog> : null}
       {connectedProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.connected")} providers={connectedProviders} onProvider={openProvider} /> : null}
       {pluginProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.plugins")} providers={pluginProviders} onProvider={openProvider} /> : null}
-      {hasConnections ? <GlobalMediaModelDefaults leading={<ChatModelDefaultRow />} /> : null}
+      {hasConnections ? <GlobalMediaModelDefaults /> : null}
       <section className="settings-catalogue" aria-label={t("providers.catalogue")}>
         <header className="settings-catalogue-head">
           <div>
@@ -229,6 +229,12 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
             {moreOpen ? moreProviders.map((provider) => <ProviderRow {...rowActions} provider={provider} onProvider={openProvider} key={provider.id} />) : null}
           </SettingsGroup>
         ) : null}
+        {/* Plugins add the rest, so Discover opens where the kind picked above is. */}
+        <SettingsRow icon={<Plug size="md" />} title={t("providers.fromPlugins")} description={t("providers.fromPluginsHint")}>
+          <Button size="sm" onClick={() => {
+            window.location.hash = capability === "all" ? pluginsTabHash("discover") : pluginsSectionHash(capability === "language" ? "agent" : capability);
+          }}>{t("codingAgents.browsePlugins")}</Button>
+        </SettingsRow>
       </section>
       {error ? <SettingsNote tone="danger">{error}</SettingsNote> : null}
     </>

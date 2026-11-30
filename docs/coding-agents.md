@@ -20,8 +20,9 @@ enables a CLI.
 
 **Settings → Agents** lists who can work in a conversation. OhMyGame's own
 agent comes first: it uses the models set up in Providers, and its page
-chooses the one new conversations start on, as **Chat** under Providers'
-**Default models** does (a conversation that switches model moves it too).
+chooses the one new conversations start on (a conversation that switches
+model moves it too). This is the only place to choose it; Providers' **Default
+models** covers image, video, 3D and audio, and shows once one of them has a model.
 The coding agent CLIs follow, under **Coding agent CLIs on this computer**; **Rescan** checks for them again. Each row shows whether the CLI
 was found and its version; its page (`#/settings/agents/<id>`) provides
 account and permission controls. The agent whose model new conversations start with is marked **Default**.
@@ -76,6 +77,13 @@ or choosing **All models**, shows every model grouped by provider, with a tab
 for each provider. A model chosen anywhere in the picker comes back at its last
 level when it still offers that level. The recent models live in the
 renderer's local storage (`ohmygame:recent-models`), shared by every picker.
+
+Codex and Claude Code models that offer fast mode show a lightning button at
+the end of the **Thinking** row. Fast mode gives quicker replies and uses more
+of your plan's usage; Claude Code needs usage credits for it. A filled bolt on
+the model button and in **Recent** means it is on. It stays with the model it
+was turned on for. Choosing a model again from **Recent** brings fast mode back
+as it was, on or off.
 
 The full list shows each agent's models in a group named after the agent.
 Each CLI group shows its brand icon; the conversation's model button keeps the
@@ -311,7 +319,7 @@ aspect-ratio controls for this provider. Built-in Codex chat generation remains
 a separate native path; the image provider does not force a Codex chat to stop
 using its own tools.
 
-Validation includes simulated canvas-to-Library generation, image-toggle
+Validation includes simulated canvas generation, image-toggle
 persistence, failure/cancellation fixtures, and a real image generation with
 Codex 0.163.0-alpha.10.2 on macOS while its conversation agent was disabled.
 

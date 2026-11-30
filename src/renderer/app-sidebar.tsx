@@ -1,4 +1,5 @@
 import { cloneElement, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import { useHeldOrder } from "./held-order.js";
 import {
   ArrowDownToLine,
   ChevronDown,
@@ -12,8 +13,6 @@ import {
   House,
   HouseBold,
   InfoCircle,
-  Layers3,
-  Layers3Bold,
   LogIn,
   MessageCircle,
   PanelToggle,
@@ -39,6 +38,7 @@ import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { DropdownMenu, IconButton, Kbd, Popover, Tooltip, useContextMenu, useToast, type MenuEntry } from "./ui/index.js";
 import { useProjectActions, useProjectMenu, type ProjectCardActions } from "./project-card.js";
 import { installingText, useDesktopUpdate } from "./use-desktop-update.js";
+import { useProjectActivity } from "./use-project-activity.js";
 import { useProjectImagePreview } from "./use-project-image-preview.js";
 import { UserAvatar } from "./user-avatar.js";
 import { attentionLabel, ProjectAttentionMark, useProjectAttention } from "./project-attention.js";
@@ -317,7 +317,6 @@ function SidebarResizer({ width }: { width: number }) {
 const SECTIONS: { page: SidebarPage; label: () => string; icon: IconComponent; activeIcon: IconComponent }[] = [
   { page: "home", label: () => t("sidebar.home"), icon: House, activeIcon: HouseBold },
   { page: "projects", label: () => t("sidebar.projects"), icon: FolderWithFiles, activeIcon: FolderWithFilesBold },
-  { page: "library", label: () => t("sidebar.library"), icon: Layers3, activeIcon: Layers3Bold },
   { page: "community", label: () => t("sidebar.community"), icon: UsersGroupRounded, activeIcon: UsersGroupRoundedBold },
   { page: "plugins", label: () => t("sidebar.plugins"), icon: Plug, activeIcon: PlugBold },
 ];
@@ -361,8 +360,7 @@ export function AppSidebar({ active, onNavigate }: { active?: SidebarActive; onN
           <SidebarItem icon={<Search size="md" />} label={t("sidebar.search")} shortcut={shortcutKeys("k")} onClick={openCommandMenu} />
         </div>
         <div className="sidebar-group">
-          {/* The library is on its way out: it stays listed only while open. */}
-          {SECTIONS.filter((item) => item.page !== "library" || active === "library").map(({ page, label, icon: Icon, activeIcon: ActiveIcon }) => (
+          {SECTIONS.map(({ page, label, icon: Icon, activeIcon: ActiveIcon }) => (
             <SidebarItem key={page} icon={active === page ? <ActiveIcon size="md" /> : <Icon size="md" />} label={label()} active={active === page}
               onClick={() => onNavigate(page)} />
           ))}
@@ -461,11 +459,12 @@ export function editedAgo(value: string, now = Date.now()): string {
 
 // A project in the rail. Right-clicked, another project offers its card's
 // menu; the open one offers its title bar's.
-function RailProject({ project, current, open, conversations, reorder, actions, currentMenu }: {
+function RailProject({ project, current, open, conversations, running, reorder, actions, currentMenu }: {
   project: ProjectState;
   current: boolean;
   open: (hash: string) => void;
   conversations?: RailConversations;
+  running: boolean;
   reorder: ProjectItemProps;
   actions: ProjectCardActions;
   currentMenu?: readonly MenuEntry[];
@@ -475,7 +474,7 @@ function RailProject({ project, current, open, conversations, reorder, actions, 
   return <RailConversationsItem projectId={project.id} name={project.name} updatedAt={project.updatedAt}
     cover={<SidebarCover project={project} className="sidebar-app-cover" iconSize={18} />}
     hash={projectHash(project.id)} conversationHash={(id) => conversationHash(project.id, id)}
-    open={open} conversations={conversations} reorder={reorder} menu={current ? currentMenu : card.menu} />;
+    open={open} conversations={conversations} running={running} reorder={reorder} menu={current ? currentMenu : card.menu} />;
 }
 
 // An item in a full-window rail that holds a project: a game's, or a plugin's
@@ -483,7 +482,7 @@ function RailProject({ project, current, open, conversations, reorder, actions, 
 // between them, or to another item, is one move. From the keyboard, the right
 // arrow opens the list and the arrows move through it; the left arrow or Escape
 // goes back to the icon.
-export function RailConversationsItem({ projectId, name, updatedAt, cover, hash, conversationHash: hashOf, open: openProject, conversations, reorder, menu, className = "" }: {
+export function RailConversationsItem({ projectId, name, updatedAt, cover, hash, conversationHash: hashOf, open: openProject, conversations, running = false, reorder, menu, className = "" }: {
   projectId: string;
   name: string;
   /** When it last changed, as an ISO date. */
@@ -495,13 +494,15 @@ export function RailConversationsItem({ projectId, name, updatedAt, cover, hash,
   open: (hash: string) => void;
   /** Given for the open item; others load theirs on hover. */
   conversations?: RailConversations;
+  /** An agent is working in it; shown when nothing needs attention. */
+  running?: boolean;
   /** Dragging to reorder, where the rail has it. */
   reorder?: ProjectItemProps;
   /** Its right-click menu. */
   menu?: readonly MenuEntry[];
   className?: string;
 }) {
-  const attention = useProjectAttention(projectId);
+  const attention = useProjectAttention(projectId) ?? (running ? "running" : undefined);
   const anchor = useRef<HTMLButtonElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const timer = useRef<number>(undefined);
@@ -510,6 +511,8 @@ export function RailConversationsItem({ projectId, name, updatedAt, cover, hash,
   const [loaded, setLoaded] = useState<readonly ConversationSummary[]>();
   const active = !!conversations;
   const items = conversations?.items ?? loaded ?? [];
+  // Newest first, held still while the list is open.
+  const listed = useHeldOrder([...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), open);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   // The list may be longer than the rail.
   useEffect(() => {
@@ -612,7 +615,7 @@ export function RailConversationsItem({ projectId, name, updatedAt, cover, hash,
             <strong>{name}</strong>
             <small>{t("sidebar.editedAgo", { time: editedAgo(updatedAt) })}</small>
           </div>
-          {[...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((item) => (
+          {listed.map((item) => (
             <RailConversationButton key={item.id} projectId={projectId} item={item} current={item.id === conversations?.current}
               onClick={() => pick(item.id)} />
           ))}
@@ -666,6 +669,7 @@ export function ProjectRail({ projectId, project, conversations, menu, onNavigat
   const current = project ?? projects.find((item) => item.id === projectId);
   const shown = !current || listed.some((item) => item.id === current.id) ? listed : [...listed, current];
   const reorder = useProjectReorder(shown);
+  const activity = useProjectActivity(true);
   const openHash = (hash: string) => onLeave(() => { window.location.hash = hash; });
   const projectActions = useProjectActions(reloadProjectLists);
   useErrorToast(projectActions.error);
@@ -673,7 +677,7 @@ export function ProjectRail({ projectId, project, conversations, menu, onNavigat
     <AppRail label={t("sidebar.projectNavigation")} onNavigate={onNavigate} onLeave={onLeave}>
       <div {...reorder.listProps}>
         {shown.map((item) => (
-          <RailProject key={item.id} project={item} open={openHash} reorder={reorder.itemProps(item.id)}
+          <RailProject key={item.id} project={item} open={openHash} running={activity.has(item.id)} reorder={reorder.itemProps(item.id)}
             current={item.id === projectId} actions={projectActions.actionsFor(item)} currentMenu={menu}
             conversations={item.id === projectId ? conversations : undefined} />
         ))}

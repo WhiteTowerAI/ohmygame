@@ -23,8 +23,8 @@
   --gray-4: #2a2a2a;
   --gray-5: #303030;
   --gray-6: #3b3b3b;
-  --gray-8: #737373;
-  --gray-9: #a3a3a3;
+  --gray-8: #808080;
+  --gray-9: #aeaeae;
   --gray-12: #ececec;
 
   /* Category hues, desaturated so they mark a type without competing with the work. */
@@ -40,6 +40,8 @@
   --hue-warning: #d6ad66;
 
   /* semantic */
+  /* the window behind the project's cards, a step below the app */
+  --color-canvas: color-mix(in srgb, var(--gray-0) 60%, black);
   --color-app: var(--gray-0);
   --color-stage: var(--gray-1);
   --color-surface: var(--gray-2);
@@ -82,11 +84,21 @@
   --syntax-keyword: var(--hue-model);
 
   /* Outlines are for things you type into or press (inputs, search, secondary
-     buttons). Cards and panels have none: a step in fill separates them.
-     Only things that float above the page (menus, dialogs, the command bar) cast a shadow. */
+     buttons). Elevation, after opencode-rune: a 0.5px ring and two soft drops,
+     growing with height. Raised is what sits on the page (the project's cards,
+     the composer); float is a menu or popover; overlay is a dialog. Dark
+     adds a lit top edge. Plugin pages get --shadow-float as it is, so it
+     names its colours itself. */
   --shadow-hairline: 0 0 0 1px var(--color-border);
+  /* a card's own edge, inside it: settings' groups */
+  --shadow-edge: inset 0 0 0 0.5px var(--color-border);
   --shadow-card: none;
-  --shadow-float: 0 12px 32px rgb(0 0 0 / 40%), 0 0 0 1px rgb(255 255 255 / 6%);
+  --shadow-ring: rgb(255 255 255 / 12%);
+  --shadow-drop: rgb(0 0 0 / 30%);
+  --shadow-lit: rgb(255 255 255 / 6%);
+  --shadow-raised: 0 -0.5px 0 var(--shadow-lit), 0 0 0 0.5px var(--shadow-ring), 0 1px 2px -1px var(--shadow-drop), 0 2px 4px var(--shadow-drop);
+  --shadow-float: 0 -0.5px 0 rgb(255 255 255 / 6%), 0 0 0 0.5px rgb(255 255 255 / 12%), 0 2px 4px -2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 30%);
+  --shadow-overlay: 0 -0.5px 0 var(--shadow-lit), 0 0 0 0.5px var(--shadow-ring), 0 4px 8px -4px var(--shadow-drop), 0 16px 48px var(--shadow-drop);
   /* Behind a modal: dims the page so the dialog is the one thing to answer. */
   --color-scrim: rgb(0 0 0 / 55%);
 
@@ -103,6 +115,10 @@
   --text-sm: 12px;
   --text-md: 13px;
   --text-lg: 15px;
+  /* the chat's reading size, a step above the interface's */
+  --text-chat: 14px;
+  /* a page's title, such as a settings section's */
+  --text-title: 17px;
   --text-xl: 20px;
   --weight-regular: 400;
   --weight-medium: 500;
@@ -125,6 +141,9 @@
   --icon-size-md: 16px;
   --icon-size-lg: 20px;
 
+  /* the widest a page's content runs (Home, Settings, Plugins), centred */
+  --page-width: 1056px;
+
   /* layers */
   --z-canvas-notice: 13;
 
@@ -132,21 +151,32 @@
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --duration-fast: 120ms;
   --duration-base: 200ms;
+  /* actions that show on hover, such as a message's copy */
+  --duration-reveal: 150ms;
 
   color-scheme: dark;
 }
 
+/* Light, after opencode-rune: white cards on a near-white canvas, set apart by
+   a ring and faint drops rather than a grey frame; fills a step down (#f2f2f2),
+   and hover and lines as washes of black, so they read on any surface. */
 [data-appearance="light"] {
-  --gray-0: #f3f3f3;
-  --gray-1: #f8f8f8;
+  --gray-0: #f2f2f2;
+  --gray-1: #fafafa;
   --gray-2: #ffffff;
-  --gray-3: #f6f6f6;
-  --gray-4: #efefef;
+  --gray-3: #f2f2f2;
+  --gray-4: #ebebeb;
   --gray-5: #e5e5e5;
   --gray-6: #d4d4d4;
-  --gray-8: #8c8c8c;
+  --gray-8: #808080;
   --gray-9: #5c5c5c;
-  --gray-12: #1a1a1a;
+  --gray-12: #161616;
+
+  --color-canvas: var(--gray-1);
+  --color-hover: rgb(0 0 0 / 4%);
+  --color-selected: rgb(0 0 0 / 6%);
+  --color-border: rgb(0 0 0 / 10%);
+  --color-border-strong: rgb(0 0 0 / 16%);
 
   --hue-doc: #5b74b8;
   --hue-image: #c0784a;
@@ -164,7 +194,10 @@
   --color-control-thumb: #ffffff;
   --color-segment: var(--gray-2);
   --shadow-segment: 0 1px 2px rgb(0 0 0 / 8%), 0 0 0 0.5px rgb(0 0 0 / 6%);
-  --shadow-float: 0 8px 28px rgb(0 0 0 / 9%), 0 0 0 1px rgb(0 0 0 / 7%);
+  --shadow-ring: rgb(0 0 0 / 12%);
+  --shadow-drop: rgb(0 0 0 / 6%);
+  --shadow-lit: transparent;
+  --shadow-float: 0 0 0 0.5px rgb(0 0 0 / 12%), 0 2px 4px -2px rgb(0 0 0 / 6%), 0 8px 24px rgb(0 0 0 / 6%);
   --color-scrim: rgb(0 0 0 / 38%);
 
   color-scheme: light;

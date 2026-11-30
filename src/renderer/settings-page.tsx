@@ -1,11 +1,11 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { Cloud, ExternalLink, Globe2, MessageCircle } from "./icons.js";
+import { ArrowLeft, Cloud, ExternalLink, Globe2, MessageCircle } from "./icons.js";
 import githubMark from "@lobehub/icons-static-svg/icons/github.svg";
 import { useAuth } from "./auth.js";
 import { ModelsSettings, type ModelsView } from "./models-settings.js";
 import { AgentsSettings } from "./agents-settings.js";
 import { PageFrame } from "./page-frame.js";
-import type { AppNavigationTarget, SettingsSection } from "./routes.js";
+import type { SettingsSection } from "./routes.js";
 import { UserAvatar } from "./user-avatar.js";
 import { BrandLogo } from "./brand-logo.js";
 import { WindowDragRegion } from "./window-drag-region.js";
@@ -30,7 +30,7 @@ import { Badge, Button, Disclosure, Progress, SegmentedControl, Select, Spinner,
 import { SettingsGroup, SettingsNote, SettingsRow } from "./settings-parts.js";
 import { FileHistoryAutoClear } from "./project-file-history.js";
 import { ExternalLinkFallback, useExternalLink } from "./external-link.js";
-import { AccountUsage } from "./usage-stats.js";
+import { TokenUsage } from "./usage-stats.js";
 import "./settings.css";
 import { readUsageDataEnabled, setUsageDataEnabled } from "./analytics.js";
 
@@ -42,14 +42,15 @@ const LANGUAGE_OPTIONS: readonly { value: LanguagePreference; label: string }[] 
   { value: "zh-CN", label: "简体中文" },
 ];
 
-export function SettingsPage({ section, agent, kind, onSectionChange, onNavigate, onOpenOnboarding }: {
+export function SettingsPage({ section, agent, kind, onSectionChange, onLeave, onOpenOnboarding }: {
   section: SettingsSection;
   /** An agent's own page under Agents (`#/settings/agents/<id>`). */
   agent?: string;
   /** Providers filtered to what makes this (`#/settings/providers?kind=<kind>`). */
   kind?: ProviderCapability;
   onSectionChange: (section: SettingsSection, agent?: string) => void;
-  onNavigate: (page: AppNavigationTarget) => void;
+  /** Back to the page Settings was opened from. */
+  onLeave: () => void;
   onOpenOnboarding?: () => void;
 }) {
   const [modelsView, setModelsView] = useState<ModelsView>({ page: "providers" });
@@ -65,9 +66,14 @@ export function SettingsPage({ section, agent, kind, onSectionChange, onNavigate
   // An agent's own page draws its own head.
   const inDetail = section === "agents" && Boolean(agent);
   return (
-    <PageFrame active="settings" onNavigate={onNavigate} aside={
+    // Settings takes the window, as a place of its own: its sections where the
+    // sidebar was, and the way back above them.
+    <PageFrame aside={
       <nav className="settings-nav" aria-label={t("settings.nav.label")}>
-        <div className="settings-nav-title">{t("common.settings")}</div>
+        <button type="button" className="settings-nav-back" onClick={onLeave}>
+          <ArrowLeft size="sm" />
+          <span>{t("navigation.backToApp")}</span>
+        </button>
         {NAV.map((group, index) => (
           <div className="settings-nav-group" key={index}>
             {group.heading ? <div className="settings-nav-heading">{group.heading}</div> : null}
@@ -99,10 +105,10 @@ export function SettingsPage({ section, agent, kind, onSectionChange, onNavigate
           {section === "appearance" ? <AppearanceSettings /> : null}
           {section === "account" ? <AccountSettings /> : null}
           {section === "billing" ? <BillingSettings /> : null}
-          {section === "notifications" ? <NotificationSettings /> : null}
           {section === "providers" ? <ModelsSettings view={modelsView} kind={kind} onViewChange={setModelsView} onOpenAgents={() => chooseSection("agents")} /> : null}
           {section === "agents" ? <AgentsSettings agent={agent} onOpen={(id) => onSectionChange("agents", id)} onBack={() => onSectionChange("agents")} onOpenSection={chooseSection} /> : null}
           {section === "web-search" ? <WebSearchSettingsPanel /> : null}
+          {section === "usage" ? <TokenUsage /> : null}
           {section === "network" ? <NetworkSettingsPanel /> : null}
           {section === "connections" ? <ConnectionsSettings /> : null}
           {section === "mcp-server" ? <ExternalAgentsSettings /> : null}
@@ -153,9 +159,9 @@ function GeneralSettings() {
         <FileHistoryAutoClear />
       </SettingsGroup>
       <SettingsGroup title={t("settings.general.notifications")}>
-        {!window.ohMyGameDesktop?.notifications ? <SettingsRow title={t("settings.general.runNotifications")} description={t("settings.general.runNotificationsHint")}>
+        {window.ohMyGameDesktop?.notifications ? <DesktopNotificationRow /> : <SettingsRow title={t("settings.general.runNotifications")} description={t("settings.general.runNotificationsHint")}>
           <Switch label={t("settings.general.runNotifications")} checked={preferences.runNotifications} onChange={(value) => change("runNotifications", value)} />
-        </SettingsRow> : null}
+        </SettingsRow>}
         <SettingsRow title={t("settings.general.runSound")}>
           <Switch label={t("settings.general.runSound")} checked={preferences.runSound} onChange={(value) => change("runSound", value)} />
         </SettingsRow>
@@ -285,7 +291,8 @@ function ProjectLocationRow() {
 
 // ---------- notifications ----------
 
-function NotificationSettings() {
+/** The desktop app's system notifications, in General beside the completion sound. */
+function DesktopNotificationRow() {
   const [notifications, updateNotifications] = useState<NotificationPreferences>(readNotificationSettings);
   const [permission, setPermission] = useNotificationPermission();
   const desktop = window.ohMyGameDesktop?.notifications;
@@ -300,16 +307,16 @@ function NotificationSettings() {
 
   return (
     <>
-      <SettingsGroup>
-        <SettingsRow title={t("settings.notifications.enabled")} description={t("settings.notifications.enabledDescription")}>
-          <Switch label={t("settings.notifications.enabled")} checked={notifications.enabled} onChange={changeEnabled} />
-        </SettingsRow>
-      </SettingsGroup>
+      <SettingsRow title={t("settings.notifications.enabled")} description={t("settings.notifications.enabledDescription")}>
+        <Switch label={t("settings.notifications.enabled")} checked={notifications.enabled} onChange={changeEnabled} />
+      </SettingsRow>
       {notifications.enabled && permission === "denied" ? (
-        <SettingsNote role="status">
-          {t("settings.notifications.blocked")}{" "}
-          <Button size="sm" variant="ghost" onClick={() => void desktop?.openSettings()}>{t("settings.notifications.openSystemSettings")}</Button>
-        </SettingsNote>
+        <div className="settings-pad">
+          <SettingsNote role="status">
+            {t("settings.notifications.blocked")}{" "}
+            <Button size="sm" variant="ghost" onClick={() => void desktop?.openSettings()}>{t("settings.notifications.openSystemSettings")}</Button>
+          </SettingsNote>
+        </div>
       ) : null}
     </>
   );
@@ -414,18 +421,7 @@ function AppearanceSettings() {
 
 // ---------- account and billing ----------
 
-// Who is signed in, then the agent's token use, which is this machine's and
-// shows either way.
 function AccountSettings() {
-  return (
-    <>
-      <AccountIdentity />
-      <AccountUsage />
-    </>
-  );
-}
-
-function AccountIdentity() {
   const auth = useAuth();
   const [error, setError] = useState<string>();
   if (auth.state.status !== "signed-in") {

@@ -1,8 +1,9 @@
 /*
- * Settings, inside the page frame: the section list in the sheet's side
- * column, then one scrolling column of titled groups. A group is a card of
- * rows (what it is on the left, the control on the right), as in the lab.
- * Everything reads the ui tokens.
+ * Settings, a page of its own after opencode-rune's: one sheet over the
+ * window, the way back and the section list in its side column, then one
+ * scrolling column of titled groups. A group is a card of rows (what it is
+ * on the left, the control on the right), split by hairlines. Everything
+ * reads the ui tokens.
  */
 
 /* ---------- section list ---------- */
@@ -10,25 +11,18 @@
 .settings-nav {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  /* The lab's body sets 1.5; the app's doesn't, which packed the list. */
+  gap: 2px;
   line-height: 1.5;
-}
-
-.settings-nav-title {
-  padding: 0 var(--space-2) var(--space-2);
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
 }
 
 .settings-nav-group {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
 .settings-nav-group + .settings-nav-group {
-  margin-top: var(--space-3);
+  margin-top: var(--space-4);
 }
 
 .settings-nav-heading {
@@ -38,11 +32,13 @@
   font-weight: var(--weight-medium);
 }
 
+.settings-nav-back,
 .settings-nav-item {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 6px var(--space-2);
+  height: 28px;
+  padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
   background: none;
@@ -53,11 +49,21 @@
   cursor: pointer;
 }
 
+.settings-nav-back {
+  margin-bottom: var(--space-4);
+}
+
+.settings-nav-item svg {
+  color: var(--color-text-tertiary);
+}
+
+.settings-nav-back:hover,
 .settings-nav-item:hover {
   background: var(--color-hover);
   color: var(--color-text);
 }
 
+.settings-nav-back:focus-visible,
 .settings-nav-item:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: -2px;
@@ -67,6 +73,10 @@
   background: var(--color-selected);
   color: var(--color-text);
   font-weight: var(--weight-medium);
+}
+
+.settings-nav-item.is-current svg {
+  color: var(--color-text);
 }
 
 /* ---------- the sheet ---------- */
@@ -88,13 +98,17 @@
   scrollbar-color: var(--color-border-strong) transparent;
 }
 
+/* The content column: 720 wide, 40 from the section list. */
 .settings-body {
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
-  max-width: 760px;
-  margin: 0 auto;
-  padding: var(--space-6) clamp(16px, 4vw, 40px) 80px;
+  max-width: 800px;
+  padding: var(--space-6) 40px 80px;
+}
+
+.desktop-macos .settings-body {
+  padding-top: 42px;
 }
 
 /* A provider's details, in a dialog over the list. */
@@ -108,7 +122,7 @@
 .settings-head h1,
 .settings-detail-title h1 {
   margin: 0;
-  font-size: var(--text-xl);
+  font-size: var(--text-title);
   font-weight: var(--weight-semibold);
 }
 
@@ -166,17 +180,50 @@
   font-weight: var(--weight-regular);
 }
 
+/* A card of rows: a step off the sheet with a 0.5px edge; rows inside are
+   divided by a hairline. */
 .settings-card {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   background: var(--color-surface-raised);
+  box-shadow: var(--shadow-edge);
 }
 
-/* Rows inside a card are divided by a hairline, as in Codex. */
+[data-appearance="light"] .settings-card {
+  background: var(--color-stage);
+}
+
 .settings-card > * + * {
-  box-shadow: inset 0 1px 0 var(--color-border);
+  box-shadow: inset 0 0.5px 0 var(--color-border);
+}
+
+/* Pickers in a row read as text until pointed at. */
+.settings-row-control .ui-select {
+  background: transparent;
+  box-shadow: none;
+}
+
+.settings-row-control .ui-select:hover:not(:disabled),
+.settings-row-control .ui-select[aria-expanded="true"] {
+  background: var(--color-hover);
+  box-shadow: none;
+}
+
+/* Switches in a row are the small ones. */
+.settings-row-control .ui-switch-md {
+  width: 28px;
+  height: 16px;
+}
+
+.settings-row-control .ui-switch-md .ui-switch-thumb {
+  width: 12px;
+  height: 12px;
+}
+
+.settings-row-control .ui-switch-md.is-on .ui-switch-thumb {
+  transform: translateX(12px);
 }
 
 .settings-row {
