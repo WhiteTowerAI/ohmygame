@@ -231,7 +231,7 @@ describe("ConversationManager", () => {
     expect(await new ConversationManager().accountProfileId(project, reread, "claude-code-cli")).toBe("personal");
   });
 
-  it("brings the last native reasoning level along when moving back past it", async () => {
+  it("brings the last native reasoning level and fast mode along when moving back past them", async () => {
     const project = await createProject(), conversations = new ConversationManager();
     const chat = await conversations.create(project);
     const session = conversations.open(project, chat);
@@ -240,11 +240,18 @@ describe("ConversationManager", () => {
     const edited = session.getLeafId()!;
     conversations.setNativeReasoningLevel(project, chat, model, "low");
     conversations.setNativeReasoningLevel(project, chat, model, "xhigh");
+    conversations.setNativeFastMode(project, chat, model, true);
     const left = session.getBranch();
     session.branch(edited);
     carrySettings(session, left);
     const carried = session.getBranch().filter((entry) => entry.type === "custom");
-    expect(carried.map((entry) => entry.type === "custom" && entry.data)).toEqual([{ version: 1, ...{ provider: model.provider, model: model.id }, level: "xhigh" }]);
+    expect(carried.map((entry) => entry.type === "custom" && entry.data)).toEqual([
+      { version: 1, ...{ provider: model.provider, model: model.id }, level: "xhigh" },
+      { version: 1, ...{ provider: model.provider, model: model.id }, enabled: true },
+    ]);
+    expect(await conversations.nativeFastMode(project, chat, model)).toBe(true);
+    // It belongs to the model it was turned on for.
+    expect(await conversations.nativeFastMode(project, chat, { ...model, id: "other" })).toBe(false);
   });
 
   it("doesn't write the model again when moving back to where it was already chosen", async () => {

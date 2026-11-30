@@ -159,7 +159,12 @@ Nodes wait only for their own generation references; media jobs must finish and
 their saved outputs must be synchronized before dependent nodes can start.
 Failed or cancelled nodes cause their dependents to be skipped; independent nodes
 still run. Circular generation references prevent the batch from starting.
-Text nodes use their own selected model, falling back to the default text model.
+Text nodes use their own selected model, falling back to the
+[default language model](custom-models.md#global-and-project-defaults). Text,
+Document and Table AI offers the providers' language models and the models of
+coding agents that can run [sealed](coding-agents.md#sealed-turns), such as
+Claude Code's and Codex's. A coding agent's model offers its own effort levels,
+saved on a Text node as `nativeReasoningLevel` instead of `reasoningLevel`.
 Each canvas job records `upstream`, what every node it read gave when it
 started (`asset:<id>`, or a hash of the text). A node whose last finished run
 read something that has changed since, and every node after it that made

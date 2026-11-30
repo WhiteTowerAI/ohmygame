@@ -70,6 +70,18 @@ routes that take a default or a new conversation's level accept
 is coerced into the other. Preserve stored native effort while discovery is pending,
 including when a conversation is reopened after daemon restart.
 
+Fast mode is a native setting too. Discovery marks `AgentModel.fastMode` for a
+Codex model that lists the `priority` service tier and a Claude Code model that
+reports `supportsFastMode`. `PUT /projects/:id/conversations/:id/fast-mode`
+with `{ enabled }` stores it for the conversation's current model (custom entry
+`ohmygame-native-fast-mode`, like the native effort entry), replaces the
+session and returns the conversation's settings. `ConversationAgentSettings.fastMode` is set while that model still
+offers it. Codex then sends `serviceTierForTurn: "priority"` with each turn;
+Claude Code starts with `--settings '{"fastMode":true}'`. Off sends nothing, so
+the CLI's own setting (such as Codex's `service_tier`) still applies. Another
+model starts without fast mode; the picker sets it back on or off as that model
+was last used.
+
 The selected conversation model wins. New conversations reuse the project's
 recent model selection, then configured defaults/available models. Global
 native defaults retain model and effort together. An explicitly different
@@ -523,6 +535,19 @@ notification hooks remain enabled. See
 [configuration behavior](coding-agents.md#environment-and-isolation) for the
 runtime details.
 
+A turn outside a conversation is sealed (`DriverContext.sealed`,
+`AgentRuntimeService.run`): the CLI's own tools, MCP servers, hooks, Skills,
+commands and configured instructions are left out, OhMyGame's instructions
+replace its system prompt, only the given bridge tools remain, and every
+permission request is refused without asking. It runs in an empty private
+folder, and keeps no native session unless asked to. A plugin ACP agent is
+sealed only by its manifest's `sealed` launch; one without it is not offered
+outside conversations. Each CLI's flags are in
+[sealed turns](coding-agents.md#sealed-turns). `TextModels`
+(`src/daemon/text-models.ts`) puts these agents' models beside Pi's for every
+answer outside a conversation, Canvas text, ideas, project names and plugins'
+models, and answers with Pi or a sealed turn by the model's kind.
+
 OpenCode v2 adds instructions and staged Skills in memory/private files. Its v2
 MCP registration disables code mode to preserve tool names and results, and
 explicitly connects and verifies the bridge before sending a prompt.
@@ -531,7 +556,10 @@ OpenCode supports 2.1.0 or newer in the 2.x API generation. Startup uses the
 JSON address announcement and the same v2 server checks as model discovery;
 configuration transforms may finish after the server begins listening, so the
 check for its `build` and `plan` agents waits briefly before declaring
-incompatibility. Each turn applies the session rules its mode needs before the
+incompatibility. Its `/model` catalog also loads after it listens, at first
+without providers such as `opencode-go`, so discovery re-reads `/provider` and
+`/model` until every model's provider is listed and the catalog has stopped
+changing (at least 1.5 s, at most 5 s). Each turn applies the session rules its mode needs before the
 prompt, replacing the ask-everything rule sessions made before carry. Saved
 OpenCode permissions are the person's own and apply. User plugins are trusted
 CLI code.

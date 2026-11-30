@@ -17,6 +17,7 @@ import {
   ArrowUpIcon,
   BalloonIcon,
   BellIcon,
+  BoltIcon,
   BookIcon,
   BotIcon,
   BoxIcon,
@@ -145,6 +146,7 @@ import {
   RunningIcon,
 } from "@solar-icons/react/linear";
 import {
+  BoltIcon as BoltBoldIcon,
   FolderWithFilesIcon as FolderWithFilesBoldIcon,
   HomeIcon as HomeBoldIcon,
   PlugCircleIcon as PlugCircleBoldIcon,
@@ -263,6 +265,7 @@ export const ArrowRight = icon(ArrowRightIcon);
 export const ArrowUp = icon(ArrowUpIcon);
 export const Balloon = icon(BalloonIcon);
 export const Bell = icon(BellIcon);
+export const Bolt = icon(BoltIcon);
 export const Book = icon(BookIcon);
 export const Bot = icon(BotIcon);
 export const Box = icon(BoxIcon);
@@ -402,3 +405,4 @@ export const HouseBold = icon(HomeBoldIcon);
 export const FolderWithFilesBold = icon(FolderWithFilesBoldIcon);
 export const UsersGroupRoundedBold = icon(UsersGroupRoundedBoldIcon);
 export const PlugBold = icon(PlugCircleBoldIcon);
+export const BoltBold = icon(BoltBoldIcon);

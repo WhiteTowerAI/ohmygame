@@ -118,8 +118,8 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
     add: () => run(() => docsRef.current.create()),
     update: docs.update, open: (id, nodeId) => setDocumentView({ id, nodeId }), flush,
     generations: docs.generations, changeGeneration: docs.changeGeneration,
-    generate: (id, model, reasoningLevel, referenceSource) => {
-      void docsRef.current.generate(id, model, reasoningLevel, referenceSource, () => boardSave.current?.() ?? Promise.resolve());
+    generate: (id, model, effort, referenceSource) => {
+      void docsRef.current.generate(id, model, effort, referenceSource, () => boardSave.current?.() ?? Promise.resolve());
     }, applyGeneration: docs.applyGeneration,
     setMain: singleBoard ? undefined : (id) => { void run(() => docsRef.current.setMain(id)); },
     insertImage: (id, assetId) => { void run(() => docsRef.current.insertImage(id, assetId)); },

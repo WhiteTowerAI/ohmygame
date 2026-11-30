@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, CirclePlus, Code2, ExternalLink, Spinner, Pencil, Server, RefreshCw, SettingsMinimal, Trash2, UserRound } from "./icons.js";
+import { ChevronDown, ChevronRight, CircleCheck, CirclePlus, Code2, ExternalLink, Spinner, Pencil, Plug, Server, RefreshCw, SettingsMinimal, Trash2, UserRound } from "./icons.js";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type {
   CustomProviderDetails,
@@ -40,6 +40,7 @@ import { DoubaoVoiceOptions, DoubaoVoiceSample } from "./doubao-voices.js";
 import { PROVIDER_ICONS } from "./provider-icons.js";
 import { usePluginIcon } from "./plugin-mark-icon.js";
 import { CustomProviderDialog, PROVIDER_API_LABELS, type CustomProviderField } from "./custom-provider-dialog.js";
+import { CustomProviderModels } from "./custom-provider-model-list.js";
 import { ProviderModels } from "./provider-models.js";
 import { PluginMediaModels } from "./plugin-media-models.js";
 import { PLUGIN_MEDIA_KINDS } from "../shared/plugin-manifest.js";
@@ -50,7 +51,7 @@ import { MODEL3D_CONNECTION_ID } from "../shared/model3d-operations.js";
 import { ChatModelDefaultRow, GlobalMediaModelDefaults } from "./media-model-defaults.js";
 import { useModelProviderAuth } from "./use-model-provider-auth.js";
 import { ExternalLinkFallback, useExternalLink } from "./external-link.js";
-import { Badge, Button, Dialog, Disclosure, IconButton, SearchInput, Switch, Tabs } from "./ui/index.js";
+import { Badge, Button, Dialog, Disclosure, IconButton, SearchInput, Switch, Tabs, type MenuEntry } from "./ui/index.js";
 import { SettingsDetailHead, SettingsGroup, SettingsNote, SettingsRow } from "./settings-parts.js";
 import { useAuth } from "./auth.js";
 import { accountCloudState, cloudQuotaSummary, CloudQuotaDetails } from "./cloud-quota.js";
@@ -59,7 +60,7 @@ import { followProviderSettings } from "./model-settings-events.js";
 import { HYPER3D_CONNECTION_ID } from "../shared/cloud-models.js";
 import { isLocalModelProvider, LOCAL_MODEL_PROVIDERS, withLocalModelProviders, type LocalModelProviderId } from "./local-model-providers.js";
 import { groupProviders } from "./provider-groups.js";
-import { pluginHash } from "./routes.js";
+import { pluginHash, pluginsSectionHash, pluginsTabHash } from "./routes.js";
 import { t } from "./i18n.js";
 // The plugin page shows providers too, before Settings may have loaded.
 import "./settings.css";
@@ -129,7 +130,20 @@ function ProviderList({ onProvider }: { onProvider: (provider: ProviderSummary) 
       setPending((current) => { const next = new Set(current); next.delete(provider.id); return next; });
     }
   }
-  const rowActions = { onToggle: (provider: ProviderSummary, enabled: boolean) => void toggleProvider(provider, enabled), pending };
+  const [removing, setRemoving] = useState<{ provider: ProviderSummary; busy?: boolean }>();
+  async function removeFromList(provider: ProviderSummary): Promise<void> {
+    setRemoving({ provider, busy: true });
+    setError(undefined);
+    try {
+      await removeConnection(provider);
+      setProviders(await listProviders());
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setRemoving(undefined);
+    }
+  }
+  const rowActions = { onToggle: (provider: ProviderSummary, enabled: boolean) => void toggleProvider(provider, enabled), onRemove: (provider: ProviderSummary) => setRemoving({ provider }), pending };
   const openProvider = (provider: ProviderSummary): void => {
     if (!provider.custom && isLocalModelProvider(provider)) setAdding(provider.preset);
     else onProvider(provider);
@@ -165,12 +179,23 @@ function ProviderList({ onProvider }: { onProvider: (provider: ProviderSummary) 
   const hasConnections = connectedProviders.length > 0 || pluginProviders.some((provider) => provider.status === "connected");
   return (
     <>
-      {adding ? <CustomProviderDialog initialProvider={adding === "custom" ? undefined : LOCAL_MODEL_PROVIDERS[adding]} onClose={() => setAdding(undefined)} onSaved={() => {
+      {adding ? <CustomProviderDialog initialProvider={adding === "custom" ? undefined : LOCAL_MODEL_PROVIDERS[adding]} onClose={() => setAdding(undefined)} onSaved={(saved) => {
         setAdding(undefined);
         setQuery("");
         setCapability("all");
-        void listProviders().then(setProviders).catch((cause) => setError(errorMessage(cause)));
+        // The new provider's page follows, where its models are managed.
+        void listProviders().then((list) => {
+          setProviders(list);
+          const added = list.find((provider) => provider.id === saved.id);
+          if (added) onProvider(added);
+        }).catch((cause) => setError(errorMessage(cause)));
       }} /> : null}
+      {removing ? <Dialog open size="sm" title={removing.provider.name} onClose={() => { if (!removing.busy) setRemoving(undefined); }} footer={<>
+        <Button variant="ghost" disabled={removing.busy} onClick={() => setRemoving(undefined)}>{t("common.cancel")}</Button>
+        <Button variant="danger" disabled={removing.busy} onClick={() => void removeFromList(removing.provider)}>
+          {removing.busy ? t("common.deleting") : removing.provider.id === "hyper3d" ? t("providers.delete.removeKey") : t("providers.delete.button")}
+        </Button>
+      </>}>{deleteQuestion(removing.provider)}</Dialog> : null}
       {connectedProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.connected")} providers={connectedProviders} onProvider={openProvider} /> : null}
       {pluginProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.plugins")} providers={pluginProviders} onProvider={openProvider} /> : null}
       {hasConnections ? <GlobalMediaModelDefaults leading={<ChatModelDefaultRow />} /> : null}
@@ -202,13 +227,24 @@ function ProviderList({ onProvider }: { onProvider: (provider: ProviderSummary) 
             {moreOpen ? moreProviders.map((provider) => <ProviderRow {...rowActions} provider={provider} onProvider={openProvider} key={provider.id} />) : null}
           </SettingsGroup>
         ) : null}
+        {/* Plugins add the rest, so Discover opens where the kind picked above is. */}
+        <SettingsRow icon={<Plug size="md" />} title={t("providers.fromPlugins")} description={t("providers.fromPluginsHint")}>
+          <Button size="sm" onClick={() => {
+            window.location.hash = capability === "all" ? pluginsTabHash("discover") : pluginsSectionHash(capability === "language" ? "agent" : capability);
+          }}>{t("codingAgents.browsePlugins")}</Button>
+        </SettingsRow>
       </section>
       {error ? <SettingsNote tone="danger">{error}</SettingsNote> : null}
     </>
   );
 }
 
-type ProviderRowActions = { onToggle: (provider: ProviderSummary, enabled: boolean) => void; pending: Set<string> };
+type ProviderRowActions = {
+  onToggle: (provider: ProviderSummary, enabled: boolean) => void;
+  pending: Set<string>;
+  /** Asks to delete a connection from its row's menu. */
+  onRemove?: (provider: ProviderSummary) => void;
+};
 
 function ProviderGroup({ detail, onProvider, providers, title, ...actions }: { detail?: string; onProvider: (provider: ProviderSummary) => void; providers: ProviderSummary[]; title: string } & ProviderRowActions) {
   return (
@@ -218,14 +254,24 @@ function ProviderGroup({ detail, onProvider, providers, title, ...actions }: { d
   );
 }
 
-function ProviderRow({ detail, featured = false, onProvider, provider, onToggle, pending }: { detail?: string; featured?: boolean; onProvider: (provider: ProviderSummary) => void; provider: ProviderSummary } & ProviderRowActions) {
+function ProviderRow({ detail, featured = false, onProvider, provider, onToggle, onRemove, pending }: { detail?: string; featured?: boolean; onProvider: (provider: ProviderSummary) => void; provider: ProviderSummary } & ProviderRowActions) {
   const combined = provider.id === "hyper3d";
   const actionLabel = combined ? t("providers.manageHyper3d") : t("providers.rowAction", { action: providerAction(provider), name: provider.name });
   const labels = [...provider.capabilities.map((capability) => PROVIDER_CAPABILITY_LABELS[capability]), ...(provider.custom && !isLocalModelProvider(provider) ? [t("providers.custom")] : [])];
   const busy = provider.status === "connecting" || pending.has(provider.id);
+  // A connection's right-click menu: what its switch and button do, and deleting it.
+  const menu: MenuEntry[] | undefined = combined || provider.configured ? [
+    { label: t("providers.action.manage"), icon: <SettingsMinimal size="sm" />, disabled: busy, onSelect: () => onProvider(provider) },
+    { label: t("common.enabled"), icon: <CircleCheck size="sm" />, checked: provider.enabled !== false, disabled: pending.has(provider.id), onSelect: () => onToggle(provider, provider.enabled === false) },
+    ...(onRemove && provider.configured && providerRemovable(provider) ? ["separator" as const, {
+      label: combined ? t("providers.delete.removeKey") : t("common.delete"), icon: <Trash2 size="sm" />, danger: true, disabled: busy,
+      onSelect: () => onRemove(provider),
+    }] : []),
+  ] : undefined;
   return (
     <SettingsRow
       className="settings-provider-row"
+      menu={menu}
       icon={<ProviderMark provider={provider} />}
       title={<><span className="settings-provider-name">{provider.name}</span>{featured && !provider.configured ? <Badge tone="outline">{t("providers.recommended")}</Badge> : null}</>}
       description={
@@ -991,6 +1037,25 @@ function SeedanceModels({ providerId }: { providerId: string }) {
   );
 }
 
+/**
+ * Its connection can be deleted from the list as from its page: not OhMyGame's
+ * free models or Codex's images, which use their sign-ins, nor a plugin's,
+ * whose key is the plugin's setting.
+ */
+function providerRemovable(provider: ProviderSummary): boolean {
+  return provider.managed !== "free_cloud" && provider.id !== "codex-cli" && !provider.plugin;
+}
+
+/** What deleting a provider's connection removes, as its page does it. */
+function removeConnection(provider: ProviderSummary): Promise<void> {
+  return provider.id === "elevenlabs" ? removeElevenLabsSettings() : removeProvider(provider.id);
+}
+
+/** What deleting it removes, asked before it goes. */
+function deleteQuestion(provider: ProviderSummary): string {
+  return `${provider.id === "hyper3d" ? t("providers.delete.hyper3d") : provider.custom ? t("providers.delete.custom") : t("providers.delete.builtIn")}${!provider.custom && provider.credentialType === "oauth" ? t("providers.delete.subscriptionKept") : ""}`;
+}
+
 function useProviderDeletion(providerId: string, onRemoved?: () => void, removeAction: () => Promise<void> = () => removeProvider(providerId)) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1020,7 +1085,7 @@ function ProviderDeleteButton({ deletion, disabled = false, label = t("providers
 function ProviderDeleteConfirmation({ provider, deletion, disabled = false }: { provider: ProviderSummary; deletion: ReturnType<typeof useProviderDeletion>; disabled?: boolean }) {
   if (!deletion.confirming) return null;
   return <div className="settings-note settings-provider-delete-confirmation" role="group" aria-label={t("providers.delete.confirmation")}>
-    <span>{provider.id === "hyper3d" ? t("providers.delete.hyper3d") : provider.custom ? t("providers.delete.custom") : t("providers.delete.builtIn")}{!provider.custom && provider.credentialType === "oauth" ? t("providers.delete.subscriptionKept") : null}</span>
+    <span>{deleteQuestion(provider)}</span>
     <span className="settings-actions">
       <Button size="sm" variant="ghost" disabled={deletion.busy} onClick={() => deletion.setConfirming(false)}>{t("common.cancel")}</Button>
       <Button size="sm" variant="danger" disabled={deletion.busy || disabled} onClick={() => void deletion.remove()}>{deletion.busy ? t("common.deleting") : provider.id === "hyper3d" ? t("providers.delete.removeKey") : t("providers.delete.button")}</Button>
@@ -1033,7 +1098,6 @@ function CustomProviderDetail({ provider, onBack, onRemoved }: { provider: Provi
   const [settings, setSettings] = useState<CustomProviderDetails>();
   const [editing, setEditing] = useState<CustomProviderField>();
   const [openingEditor, setOpeningEditor] = useState(false);
-  const [modelsRevision, setModelsRevision] = useState(0);
   const deleting = deletion.busy;
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -1044,7 +1108,7 @@ function CustomProviderDetail({ provider, onBack, onRemoved }: { provider: Provi
         await listImageModelCatalog().catch(() => undefined);
         value = await getCustomProvider(provider.id);
       }
-      if (active) { setSettings(value); setModelsRevision((revision) => revision + 1); }
+      if (active) setSettings(value);
     })().catch((cause) => { if (active) setError(errorMessage(cause)); });
     return () => { active = false; };
   }, [provider.id]);
@@ -1053,7 +1117,7 @@ function CustomProviderDetail({ provider, onBack, onRemoved }: { provider: Provi
     setOpeningEditor(true);
     setError(undefined);
     try {
-      // Model edits on this page may have changed the settings since the detail first loaded.
+      // Another window may have changed the settings since the detail loaded.
       setSettings(await getCustomProvider(provider.id));
       setEditing(field);
     } catch (cause) { setError(errorMessage(cause)); }
@@ -1075,7 +1139,7 @@ function CustomProviderDetail({ provider, onBack, onRemoved }: { provider: Provi
   return <section className="settings-panel settings-provider-detail">
     <ProviderDetailHeader provider={{ ...provider, name: settings?.name ?? provider.name }} onBack={onBack}>
       <ProviderDeleteButton deletion={deletion} disabled={openingEditor || Boolean(editing)} />
-      <ProviderEnableControl provider={provider} disabled={deleting} onChanged={() => setModelsRevision((value) => value + 1)} />
+      <ProviderEnableControl provider={provider} disabled={deleting} />
     </ProviderDetailHeader>
     <ProviderDeleteConfirmation provider={{ ...provider, name: settings?.name ?? provider.name }} deletion={deletion} disabled={openingEditor || Boolean(editing)} />
     {settings ? <div className="settings-provider-connection">
@@ -1087,8 +1151,8 @@ function CustomProviderDetail({ provider, onBack, onRemoved }: { provider: Provi
     </div> : !error ? <div className="settings-loading-row"><Spinner size="md" />{t("providers.loadingConfiguration")}</div> : null}
     {error || deletion.error ? <p className="settings-note is-danger" role="alert">{deletion.error ?? error}</p> : null}
     {provider.configured ? [...balanceConnections].map(([connection, model]) => <Provider3DBalance key={connection} model={{ provider: provider.id, id: model.id }} label={balanceConnections.size > 1 ? t("providers.apiBalance", { model: model.name }) : undefined} />) : null}
-    {settings ? <ProviderModels key={modelsRevision} providerId={provider.id} onEditModels={() => void openEditor("models")} /> : null}
-    {editing && settings ? <CustomProviderDialog settings={settings} initialFocus={editing} onClose={() => setEditing(undefined)} onSaved={(value) => { setSettings(value); setEditing(undefined); setModelsRevision((revision) => revision + 1); }} /> : null}
+    {settings ? <CustomProviderModels settings={settings} disabled={deleting || openingEditor || Boolean(editing)} onSaved={setSettings} /> : null}
+    {editing && settings ? <CustomProviderDialog settings={settings} initialFocus={editing} onClose={() => setEditing(undefined)} onSaved={(value) => { setSettings(value); setEditing(undefined); }} /> : null}
     {settings && (settings.api === "openai-responses" || settings.models.some((model) => model.api === "openai-responses")) ? <ProviderAdvanced>
       <ProviderResponsesTransport key={provider.id} providerId={provider.id} disabled={deleting || openingEditor || Boolean(editing)} />
     </ProviderAdvanced> : null}

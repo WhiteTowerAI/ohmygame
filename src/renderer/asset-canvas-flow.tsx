@@ -3,12 +3,12 @@ import type { CanvasNodeResizeRuntime } from "./canvas-node-resizer.js";
 import type { CanvasNodeDetails } from "./canvas-node-label.js";
 import type { TableNodeRuntime } from "./canvas-table-node.js";
 import type { DocumentNodeRuntime } from "./canvas-document-node.js";
-import type { AssetCanvasTextReference, AgentModelRef, AgentReasoningLevel, ImageModelRef, ImageModelParams, ModelRef, ImageResolution, ImageAspectRatio, VideoModelRef, VideoResolution, VideoAspectRatio, AssetCanvasReference, Model3DGenerationConfig, Model3DActionId, Model3DOperation, Model3DOptions, AssetCanvasNodeType, AgentModel, ImageModel, BackgroundRemovalModel, MediaProviderStatus, VideoModel, Model3DModel, VideoGenerationReference } from "../shared/contracts.js";
+import type { AssetCanvasTextReference, AgentModelRef, AgentReasoningLevel, TextEffort, ImageModelRef, ImageModelParams, ModelRef, ImageResolution, ImageAspectRatio, VideoModelRef, VideoResolution, VideoAspectRatio, AssetCanvasReference, Model3DGenerationConfig, Model3DActionId, Model3DOperation, Model3DOptions, AssetCanvasNodeType, ImageModel, BackgroundRemovalModel, MediaProviderStatus, VideoModel, Model3DModel, VideoGenerationReference } from "../shared/contracts.js";
+import type { CanvasTextModels } from "./canvas-text-composer.js";
 import type { Node } from "@xyflow/react";
 import type { CanvasImagePreset, CanvasMaterialStyle } from "../shared/canvas-image-presets.js";
 import type { PixelArtLevel } from "../shared/canvas-pixel-style.js";
 import type { CanvasNodeReferencesRuntime } from "./canvas-node-references.js";
-import type { AgentModelCatalogStatus } from "./model-selector.js";
 import type { ProjectMedia } from "./media-picker.js";
 import type { AudioKind, AudioSettings, AudioModel, AudioProviderCatalogStatus } from "../shared/audio.js";
 import type { ProjectCanvasNode } from "../shared/plugins.js";
@@ -56,6 +56,8 @@ export type AssetCanvasFlowData = AudioSettings & Record<string, unknown> & {
   instruction?: string;
   textModel?: AgentModelRef;
   reasoningLevel?: AgentReasoningLevel;
+  /** A coding agent's own effort, for its text model. */
+  nativeReasoningLevel?: string;
   model?: ImageModelRef;
   /** An image model's own settings changed from their defaults. */
   modelParams?: ImageModelParams;
@@ -127,16 +129,12 @@ export interface MediaNodeRuntime {
   onDisconnectPrompt?: () => void;
 }
 
-export interface TextNodeRuntime extends CanvasNodeReferencesRuntime {
-  models: AgentModel[];
-  modelStatus: AgentModelCatalogStatus;
-  defaultModel?: AgentModelRef;
-  defaultReasoningLevel?: AgentReasoningLevel;
+export interface TextNodeRuntime extends CanvasNodeReferencesRuntime, CanvasTextModels {
   generating: boolean;
   busy: boolean;
   error?: string;
   onChange: (data: AssetCanvasFlowData) => void;
-  onGenerate: (model: AgentModelRef, reasoningLevel: AgentReasoningLevel) => void;
+  onGenerate: (model: AgentModelRef, effort: TextEffort) => void;
 }
 
 export interface ReferenceMediaNodeRuntime extends MediaNodeRuntime {

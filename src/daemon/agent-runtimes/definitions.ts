@@ -38,8 +38,16 @@ export interface AgentRuntimeDefinition {
   /** What to run in a terminal to sign in, when OhMyGame cannot start it itself. */
   loginCommand?: string;
   installUrl?: string;
-  /** An agent a plugin adds: the plugin, and the arguments that start the Agent Client Protocol on stdio. */
-  acp?: { plugin: string; args: readonly string[] };
+  /**
+   * An agent a plugin adds: the plugin, and the arguments that start the Agent
+   * Client Protocol on stdio. `sealed` starts it with none of its own tools,
+   * when the plugin says how; without it the agent answers only in conversations.
+   */
+  acp?: {
+    plugin: string;
+    args: readonly string[];
+    sealed?: { args: readonly string[]; env: Readonly<Record<string, string>> };
+  };
   /** A plugin's agent with its own logo: changes with the package (`/plugin-agents/:id/icon`). */
   iconRevision?: string;
 }

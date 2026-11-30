@@ -90,10 +90,6 @@ body:has(.onboarding) :is(input, select, textarea):is(:focus, :focus-visible) {
   height: 100%;
   object-fit: contain;
 }
-.onboarding .settings-toggle input:focus-visible + span {
-  outline: 2px solid var(--color-focus);
-  outline-offset: 3px;
-}
 .onboarding-ready,
 .onboarding-status {
   display: flex;
@@ -622,25 +618,8 @@ body:has(.onboarding) :is(input, select, textarea):is(:focus, :focus-visible) {
   box-shadow: none;
   font-family: inherit;
 }
-.onboarding .custom-provider-form .custom-provider-model-picker {
-  padding-top: 4px;
+.onboarding .custom-provider-form .custom-provider-pick-list {
   border: 0;
-}
-.onboarding .custom-provider-form .custom-provider-model-empty {
-  padding: 4px 0;
-  border: 0;
-}
-.onboarding .custom-provider-form .custom-provider-model-results {
-  border: 0;
-}
-.onboarding .custom-provider-form .custom-provider-model-search {
-  padding-left: 0;
-  border-radius: 0;
-  background: transparent;
-}
-.onboarding .custom-provider-form .custom-provider-manual-fields {
-  padding-inline: 0;
-  background: transparent;
 }
 .onboarding .custom-provider-form footer {
   padding: 12px 0 0;

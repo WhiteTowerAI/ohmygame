@@ -1,4 +1,4 @@
-import type { BackgroundRemovalModel } from "../shared/contracts.js";
+import type { BackgroundRemovalModel, TextEffort } from "../shared/contracts.js";
 import { defaultAudioModelForKind } from "./canvas-audio-selection.js";
 import { followCanvasChanges } from "./canvas-sync.js";
 import { CanvasImageCrop } from "./canvas-image-crop.js";
@@ -85,7 +85,6 @@ import {
   type AssetCanvasTextReference,
   type AgentModel,
   type AgentModelRef,
-  type AgentReasoningLevel,
   type ImageModel,
   type MediaProviderStatus,
   type ImageModelRef,
@@ -104,7 +103,7 @@ import { AUDIO_KINDS, audioSettings, type AudioKind, type AudioSettings, type Au
 import { getProjectPluginCanvas, getProjectPluginCanvasPreset, addCanvasMedia, addCanvasMediaFromProject, getWorkspaceAsset, getProjectCover, getProjectCoverState, listAudioModelCatalog, listImageModelCatalog, listModel3DOperations, listModel3DCatalog, listVideoModelCatalog, MODELS_CHANGED_EVENT, setProjectCover, importCanvasFile, createCanvasImportFolder } from "./api.js";
 import { canvasAssetDownloadName, downloadAssetBlob, canvasMedia, type CanvasMedia } from "./media-assets.js";
 import { SendToProjectDialog } from "./send-to-project-dialog.js";
-import { useAgentModels } from "./model-selector.js";
+import { useTextModels } from "./model-selector.js";
 import { clampReasoningLevel } from "../shared/reasoning.js";
 import { useCanvasAssetSources, useWorkspaceAssetUrl } from "./use-workspace-asset-url.js";
 import { canvasNodeTitle } from "../shared/canvas-assets.js";
@@ -133,7 +132,7 @@ import { useDesktopClosing } from "./desktop-close-guard.js";
 import { isDesktopClosing } from "./desktop-save.js";
 import { Button, Dialog, Empty, Field, IconButton, Input, Loading, Textarea, useToast } from "./ui/index.js";
 import { CanvasInteractions, CANVAS_REFERENCE_EDGE_TYPES, CANVAS_CONNECTION_DRAG_THRESHOLD, type CanvasPortType } from "./canvas-node-interactions.js";
-import { CanvasTextarea } from "./canvas-text-composer.js";
+import { CanvasTextarea, textEffort, textEffortData } from "./canvas-text-composer.js";
 import { videoReferenceLimit } from "../shared/video-references.js";
 import type { CanvasNodeReferencesRuntime } from "./canvas-node-references.js";
 import { t } from "./i18n.js";
@@ -337,8 +336,9 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     return model ? [[kind, model]] : [];
   }));
   const [operationModels3D, setOperationModels3D] = useState<Model3DModel[]>([]);
-  const textModelCatalog = useAgentModels();
-  const defaultTextModel = textModelCatalog.defaultModel ?? textModelCatalog.models[0];
+  const textModelCatalog = useTextModels();
+  const defaultTextModel = textModelCatalog.defaultModel;
+  const textDefaults = { defaultModel: defaultTextModel, defaultReasoningLevel: textModelCatalog.defaultReasoningLevel, defaultNativeReasoningLevel: textModelCatalog.defaultNativeReasoningLevel };
   const [canvasJobs, setCanvasJobs] = useState<Record<string, ToolJob>>({});
   // What each node's last finished run read, to tell which outputs are out of date.
   const [jobUpstream, setJobUpstream] = useState<Record<string, Record<string, string> | undefined>>({});
@@ -1306,7 +1306,10 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
         if (node.type === "text") {
           const model = node.data.textModel ?? defaultTextModel;
           if (!model) throw new Error(t("assetCanvas.selectModel"));
-          await generateTextNode(node, model, node.data.reasoningLevel ?? textModelCatalog.defaultReasoningLevel ?? "medium", true, signal);
+          const listed = textModelCatalog.models.find((candidate) => sameModel(candidate, model));
+          // A model still loading keeps the node's saved effort.
+          const effort = listed ? textEffort(listed, node.data, textDefaults) : { ...(node.data.reasoningLevel ? { reasoningLevel: node.data.reasoningLevel } : {}), ...(node.data.nativeReasoningLevel ? { nativeReasoningLevel: node.data.nativeReasoningLevel } : {}) };
+          await generateTextNode(node, model, effort, true, signal);
         } else {
           const job = await generateMedia(node, true, signal);
           if (signal.aborted) return;
@@ -1792,7 +1795,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     setNodes((current) => current.map((node) => ({ ...node, selected: node.id === nodeId })));
   }
 
-  async function generateTextNode(node: AssetCanvasFlowNode, model: AgentModelRef, reasoningLevel: AgentReasoningLevel, propagateError = false, signal?: AbortSignal): Promise<void> {
+  async function generateTextNode(node: AssetCanvasFlowNode, model: AgentModelRef, effort: TextEffort, propagateError = false, signal?: AbortSignal): Promise<void> {
     if (node.type !== "text" || generatingTextNodesRef.current.has(node.id)) {
       if (propagateError) throw new Error(t("assetCanvas.groupNodeUnavailable"));
       return;
@@ -1811,11 +1814,11 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
       await flush();
       await documents.flush();
       signal?.throwIfAborted();
-      const result = await generateCanvasText(projectId, instruction, model, reasoningLevel, referenceSource, writeVersion);
+      const result = await generateCanvasText(projectId, instruction, model, effort, referenceSource, writeVersion);
       signal?.throwIfAborted();
       // Publish the text before a batch proceeds to a dependent node or flushes the board.
       flushSync(() => setNodes((current) => current.map((candidate) => candidate.id === node.id
-        ? { ...candidate, data: { ...candidate.data, text: result.text, textModel: result.model, reasoningLevel } }
+        ? { ...candidate, data: { ...candidate.data, text: result.text, textModel: result.model, ...textEffortData(effort) } }
         : candidate)));
     } catch (error) {
       if (!signal?.aborted) setGenerationError({ nodeId: node.id, message: errorMessage(error) });
@@ -2072,13 +2075,13 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     if (node.type === "group") return { ...node, dragHandle: ".canvas-group-heading" };
     if (node.type === "table") {
       const session = tables.storage.sessions.get(node.data.tableId ?? "");
-      return { ...node, data: { ...node.data, tableRuntime: { tables, table: session?.local, issue: session?.issue ?? tables.issues?.find((issue) => issue.id === node.data.tableId)?.message, models: textModelCatalog.models, modelStatus: textModelCatalog.status, defaultModel: defaultTextModel, defaultReasoningLevel: textModelCatalog.defaultReasoningLevel } } };
+      return { ...node, data: { ...node.data, tableRuntime: { tables, table: session?.local, issue: session?.issue ?? tables.issues?.find((issue) => issue.id === node.data.tableId)?.message, models: textModelCatalog.models, modelStatus: textModelCatalog.status, ...textDefaults } } };
     }
     if (node.type === "file") {
       const reveal = window.ohMyGameDesktop?.openProjectFile;
       return { ...node, data: { ...node.data, fileRuntime: { onReveal: reveal && node.data.path ? () => { void reveal(projectId, node.data.path!, "reveal").catch((cause) => setActionNotice(errorMessage(cause))); } : undefined } } };
     }
-    if (node.type === "document") return { ...node, data: { ...node.data, documentRuntime: { ...nodeReferencesRuntime(node), referenceSource: { boardId: storage.boardId, nodeId: node.id }, design: documents, document: documents.documents.find((doc) => doc.id === node.data.documentId), models: textModelCatalog.models, modelStatus: textModelCatalog.status, defaultModel: defaultTextModel, defaultReasoningLevel: textModelCatalog.defaultReasoningLevel } } };
+    if (node.type === "document") return { ...node, data: { ...node.data, documentRuntime: { ...nodeReferencesRuntime(node), referenceSource: { boardId: storage.boardId, nodeId: node.id }, design: documents, document: documents.documents.find((doc) => doc.id === node.data.documentId), models: textModelCatalog.models, modelStatus: textModelCatalog.status, ...textDefaults } } };
     if (node.type === "asset") return {
       ...node,
       data: (() => {
@@ -2106,6 +2109,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
           modelStatus: textModelCatalog.status,
           ...(defaultTextModel ? { defaultModel: defaultTextModel } : {}),
           defaultReasoningLevel: textModelCatalog.defaultReasoningLevel,
+          ...(textModelCatalog.defaultNativeReasoningLevel ? { defaultNativeReasoningLevel: textModelCatalog.defaultNativeReasoningLevel } : {}),
           generating: generatingTextNodeIds.has(node.id),
           busy: generatingTextNodeIds.has(node.id),
           ...(generationError?.nodeId === node.id ? { error: generationError.message } : {}),
@@ -2114,7 +2118,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
             setGenerationError((error) => error?.nodeId === node.id ? undefined : error);
             setNodes((current) => current.map((candidate) => candidate.id === node.id ? { ...candidate, data } : candidate));
           },
-          onGenerate: (model: AgentModelRef, reasoningLevel: AgentReasoningLevel) => void generateTextNode(node, model, reasoningLevel),
+          onGenerate: (model: AgentModelRef, effort: TextEffort) => void generateTextNode(node, model, effort),
         },
       },
     };
@@ -3378,6 +3382,7 @@ function flowNodeData(node: AssetCanvasNode, imageModels: ImageModel[], videoMod
       ...(node.data.references ? { references: node.data.references } : {}),
       ...(node.data.model ? { textModel: node.data.model } : {}),
       ...(node.data.reasoningLevel ? { reasoningLevel: node.data.reasoningLevel } : {}),
+      ...(node.data.nativeReasoningLevel ? { nativeReasoningLevel: node.data.nativeReasoningLevel } : {}),
     },
   };
   if (node.type === "video") {
@@ -3495,13 +3500,13 @@ function createFlowNode(type: Exclude<AssetCanvasNodeType, "asset">, position: {
 }
 
 /** The generation settings a node passes on to the next node of its type. */
-type NodeGenerationSettings = AudioSettings & Pick<AssetCanvasFlowData, "textModel" | "reasoningLevel" | "model" | "resolution" | "aspectRatio" | "videoModel" | "videoResolution" | "videoAspectRatio" | "duration" | "audioModel" | "audioKind" | "voiceId" | "speed" | "durationSeconds" | "loop" | "instrumental" | "model3DConfig">;
+type NodeGenerationSettings = AudioSettings & Pick<AssetCanvasFlowData, "textModel" | "reasoningLevel" | "nativeReasoningLevel" | "model" | "resolution" | "aspectRatio" | "videoModel" | "videoResolution" | "videoAspectRatio" | "duration" | "audioModel" | "audioKind" | "voiceId" | "speed" | "durationSeconds" | "loop" | "instrumental" | "model3DConfig">;
 type RememberedSettings = Partial<Record<AssetCanvasNodeType, NodeGenerationSettings>>;
 
 export function nodeGenerationSettings(node: Pick<AssetCanvasFlowNode, "type" | "data">): NodeGenerationSettings | undefined {
   if (node.data.backgroundRemoval) return undefined;
   const { data } = node;
-  if (node.type === "text") return { ...(data.textModel ? { textModel: { provider: data.textModel.provider, id: data.textModel.id } } : {}), ...(data.reasoningLevel ? { reasoningLevel: data.reasoningLevel } : {}) };
+  if (node.type === "text") return { ...(data.textModel ? { textModel: { provider: data.textModel.provider, id: data.textModel.id } } : {}), ...(data.reasoningLevel ? { reasoningLevel: data.reasoningLevel } : {}), ...(data.nativeReasoningLevel ? { nativeReasoningLevel: data.nativeReasoningLevel } : {}) };
   if (node.type === "image") return { model: data.model, resolution: data.resolution, aspectRatio: data.aspectRatio };
   if (node.type === "video") return { videoModel: data.videoModel, videoResolution: data.videoResolution, videoAspectRatio: data.videoAspectRatio, duration: data.duration };
   if (node.type === "audio") return { ...audioSettings(data), ...(data.audioKind ? { audioKind: data.audioKind } : {}), ...(data.audioModel ? { audioModel: modelRef(data.audioModel) } : {}), ...(data.durationSeconds !== undefined ? { durationSeconds: data.durationSeconds } : {}), ...(data.loop !== undefined ? { loop: data.loop } : {}), ...(data.instrumental !== undefined ? { instrumental: data.instrumental } : {}) };
@@ -3577,7 +3582,7 @@ export function applyRememberedSettings(
   if (!settings) return node;
   if (node.type === "text") {
     const model = catalogs.textModels.find((candidate) => sameModel(candidate, settings.textModel));
-    if (model) return { ...node, data: { ...node.data, textModel: settings.textModel, ...(settings.reasoningLevel ? { reasoningLevel: clampReasoningLevel(settings.reasoningLevel, model.reasoningLevels) } : {}) } };
+    if (model) return { ...node, data: { ...node.data, textModel: settings.textModel, ...(settings.reasoningLevel ? { reasoningLevel: clampReasoningLevel(settings.reasoningLevel, model.reasoningLevels) } : {}), ...(settings.nativeReasoningLevel ? { nativeReasoningLevel: settings.nativeReasoningLevel } : {}) } };
   }
   return node;
 }
@@ -3638,6 +3643,7 @@ function assetCanvasNodeData(node: AssetCanvasFlowNode, model3DModels?: readonly
       ...(node.data.references ? { references: textNodeReferences(node) } : {}),
       ...(node.data.textModel ? { model: modelRef(node.data.textModel) } : {}),
       ...(node.data.reasoningLevel ? { reasoningLevel: node.data.reasoningLevel } : {}),
+      ...(node.data.nativeReasoningLevel ? { nativeReasoningLevel: node.data.nativeReasoningLevel } : {}),
     },
   };
   if (node.type === "image") return {
