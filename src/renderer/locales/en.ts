@@ -396,7 +396,6 @@ const en = {
     },
     providers: {
       back: "Back to Providers",
-      chatUsage: "Chat",
     },
     webSearch: {
       toggleHint: "Let the agent search the web when it needs to.",

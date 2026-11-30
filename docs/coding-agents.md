@@ -20,8 +20,9 @@ enables a CLI.
 
 **Settings → Agents** lists who can work in a conversation. OhMyGame's own
 agent comes first: it uses the models set up in Providers, and its page
-chooses the one new conversations start on, as **Chat** under Providers'
-**Default models** does (a conversation that switches model moves it too).
+chooses the one new conversations start on (a conversation that switches
+model moves it too). This is the only place to choose it; Providers' **Default
+models** covers image, video, 3D and audio, and shows once one of them has a model.
 The coding agent CLIs follow, under **Coding agent CLIs on this computer**; **Rescan** checks for them again. Each row shows whether the CLI
 was found and its version; its page (`#/settings/agents/<id>`) provides
 account and permission controls. The agent whose model new conversations start with is marked **Default**.

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AUDIO_KINDS, type AudioKind, type AudioModelCatalog } from "../shared/audio.js";
 import { MEDIA_MODEL_USAGES, type MediaModelCatalog, type MediaModelDefaults, type MediaModelUsage, type ModelRef, type ProjectState } from "../shared/contracts.js";
@@ -117,7 +117,7 @@ function GlobalModelDefaultRow({ usage, catalog, loading, disabled, onChange }: 
  * A coding agent's model chosen elsewhere stays listed while it is the default.
  * It also answers outside conversations when it can (`TextModels`).
  */
-export function ChatModelDefaultRow({ title = t("settings.providers.chatUsage"), description }: { title?: string; description?: string }) {
+export function ChatModelDefaultRow({ title, description }: { title: string; description?: string }) {
   const catalog = useAgentModels({ agentRuntimes: true });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
@@ -164,7 +164,8 @@ function hasChoice(catalog: Catalog | undefined): boolean {
  * The others stay out of the list until a provider makes them.
  * `leading` rows come first, such as the chat model.
  */
-export function GlobalMediaModelDefaults({ leading }: { leading?: ReactNode }) {
+/** Image, video, 3D and audio defaults; the chat model is on the Agent page. Hidden until a kind has a model. */
+export function GlobalMediaModelDefaults() {
   const { catalogs, loading, error: loadError } = useMediaModelCatalogs();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -177,8 +178,8 @@ export function GlobalMediaModelDefaults({ leading }: { leading?: ReactNode }) {
     catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   }
+  if (ready && !usable.length && !error && !loadError) return null;
   return <SettingsGroup className="settings-generation-defaults" label={t("mediaDefaults.globalDefaults")} title={t("mediaDefaults.title")}>
-    {leading}
     {usable.map((usage) => <GlobalModelDefaultRow key={usage} usage={usage} catalog={catalogs[usage]} loading={loading} disabled={busy || loading} onChange={(model) => void choose(usage, model)} />)}
     {!ready ? <div className="settings-defaults-waiting"><Spinner size="sm" />{t("mediaDefaults.loading")}</div> : null}
     {error || loadError ? <div className="settings-pad"><SettingsNote tone="danger">{error ?? loadError}</SettingsNote></div> : null}
