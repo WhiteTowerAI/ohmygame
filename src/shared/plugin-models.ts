@@ -34,7 +34,7 @@ export interface PluginModelRequest {
   messages: PluginModelMessage[];
   /** Asks for JSON and reads the answer as JSON, which fails if it isn't. */
   json?: boolean;
-  /** The most the model writes; 2,048 when left out. */
+  /** The most the model writes; 2,048 when left out. A coding agent's model sets its own. */
   maxTokens?: number;
   /** One of `models.list`; the default model when left out. */
   model?: { provider: string; id: string };
@@ -45,7 +45,7 @@ export interface PluginModelResult {
   /** The answer read as JSON, with `json`. */
   json?: unknown;
   model: { provider: string; id: string };
-  /** Tokens read and written, which count toward the person's use of the provider. */
+  /** Tokens read and written, which count toward the person's use of the provider; 0 when a coding agent doesn't say. */
   usage: { input: number; output: number };
   /** `length` when the answer stopped at `maxTokens`. */
   stopReason: "stop" | "length";

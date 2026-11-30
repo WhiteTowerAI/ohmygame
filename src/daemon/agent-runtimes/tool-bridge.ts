@@ -39,12 +39,19 @@ export class ToolBridge {
   #tools: Map<string, ToolDefinition>;
   #active?: Set<string>;
 
-  constructor(tools: readonly ToolDefinition[], private readonly hooks?: HostedToolHooks, private readonly source: "agent" | "external" = "agent") {
+  readonly #onCall?: (name: string) => void;
+
+  /**
+   * `sealed`: the tools are all a sealed turn has, its caller's own, so none
+   * is left out for its name; `onCall` hears each call, refused ones too.
+   */
+  constructor(tools: readonly ToolDefinition[], private readonly hooks?: HostedToolHooks, private readonly source: "agent" | "external" = "agent", sealed?: { onCall?: (name: string) => void }) {
     this.#tools = new Map(
       tools
-        .filter((tool) => !AGENT_OWN_TOOLS.has(tool.name))
+        .filter((tool) => sealed || !AGENT_OWN_TOOLS.has(tool.name))
         .map((tool) => [tool.name, tool]),
     );
+    this.#onCall = sealed?.onCall;
   }
 
   get names(): string[] {
@@ -86,6 +93,7 @@ export class ToolBridge {
     callId: string,
     signal?: AbortSignal,
   ): Promise<{ result: NativeToolResult; isError: boolean }> {
+    this.#onCall?.(name);
     if (signal?.aborted) return failure("The turn was cancelled");
     const tool = this.#tools.get(name);
     if (!tool || (this.#active && !this.#active.has(name)))

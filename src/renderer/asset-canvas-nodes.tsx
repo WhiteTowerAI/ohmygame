@@ -9,7 +9,7 @@ import { Type, Maximize, Film, Music2, Box, Image as ImageIcon, Folder, Package,
 import { t, tNodes } from "./i18n.js";
 import { localizedTemplateText } from "./template-text.js";
 import { TemplateExampleImage } from "./template-example-cache.js";
-import { CanvasTextarea, CanvasTextComposer } from "./canvas-text-composer.js";
+import { CanvasTextarea, CanvasTextComposer, textEffortData } from "./canvas-text-composer.js";
 import { CanvasComposer, CanvasPort } from "./canvas-node-interactions.js";
 import { CanvasNodeReferenceStrip, CanvasReferenceThumbnail } from "./canvas-node-references.js";
 import { preferredImageOption, combineAssetCanvasPrompt } from "../shared/asset-canvas.js";
@@ -86,13 +86,13 @@ export function TextNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>
       </div>
       {data.panelOpen ? (
         <div className="canvas-node-auxiliary">
-        <CanvasTextComposer models={runtime?.models ?? []} modelStatus={runtime?.modelStatus ?? "loading"} defaultModel={runtime?.defaultModel} defaultReasoningLevel={runtime?.defaultReasoningLevel}
+        <CanvasTextComposer models={runtime?.models ?? []} modelStatus={runtime?.modelStatus ?? "loading"} defaultModel={runtime?.defaultModel} defaultReasoningLevel={runtime?.defaultReasoningLevel} defaultNativeReasoningLevel={runtime?.defaultNativeReasoningLevel}
           references={runtime ? <CanvasNodeReferenceStrip {...runtime} /> : null}
-          model={data.textModel} reasoningLevel={data.reasoningLevel} instruction={data.instruction ?? ""} generating={runtime?.generating} busy={runtime?.busy} error={runtime?.error}
+          model={data.textModel} effort={{ reasoningLevel: data.reasoningLevel, nativeReasoningLevel: data.nativeReasoningLevel }} instruction={data.instruction ?? ""} generating={runtime?.generating} busy={runtime?.busy} error={runtime?.error}
           onInstruction={(instruction) => runtime?.onChange({ ...data, textRuntime: undefined, instruction })}
-          onModel={(textModel, reasoningLevel) => runtime?.onChange({ ...data, textRuntime: undefined, textModel, reasoningLevel })}
-          onReasoningChange={(reasoningLevel) => runtime?.onChange({ ...data, textRuntime: undefined, textModel: data.textModel ?? runtime.defaultModel, reasoningLevel })}
-          onGenerate={(model, reasoningLevel) => runtime?.onGenerate(model, reasoningLevel)} />
+          onModel={(textModel, effort) => runtime?.onChange({ ...data, textRuntime: undefined, textModel, ...textEffortData(effort) })}
+          onEffort={(effort) => runtime?.onChange({ ...data, textRuntime: undefined, textModel: data.textModel ?? runtime.defaultModel, ...textEffortData(effort) })}
+          onGenerate={(model, effort) => runtime?.onGenerate(model, effort)} />
         </div>
       ) : null}
       <CanvasPort className="canvas-text-output-handle" id="references" type="target" />

@@ -13,7 +13,7 @@ import { createPromptHistory, nextPrompt, previousPrompt, recordPrompt } from ".
 import { formatChatPrompt, PromptContextIcon, type ChatContextChip } from "./chat-reference.js";
 import { useComposerContextMenu, type ComposerPluginCommands } from "./composer-context-menu.js";
 import type { ProjectPluginCommand } from "../shared/plugins.js";
-import { activePluginMentions, formatPluginInvocation, formatSkillInvocation, insertMention, parseSkillInvocation, toPluginMention, type ComposerMention, type ComposerMentionQuery } from "./composer-mentions.js";
+import { activePluginMentions, formatPluginInvocation, formatSkillInvocation, insertMention, parseSkillInvocation, type ComposerMention, type ComposerMentionQuery } from "./composer-mentions.js";
 import { getCanvasDocument } from "./canvas-api.js";
 import { canvasDocumentPath } from "../shared/canvas-document.js";
 import { composerDrafts, type ComposerDraft } from "./composer-drafts.js";
@@ -46,6 +46,7 @@ interface ComposerProps {
   model?: AgentModelRef;
   reasoningLevel?: AgentReasoningLevel;
   nativeReasoningLevel?: string;
+  fastMode?: boolean;
   accountProfileId?: string;
   modelChanging: boolean;
   promptHistory: Array<{ prompt: string; mentions: PluginMention[] }>;
@@ -56,9 +57,11 @@ interface ComposerProps {
   onCompact: (instructions?: string) => Promise<void>;
   /** `passive` reads what is known without loading the agent's session. */
   onContextUsage: (passive?: boolean) => Promise<AgentContextUsage | undefined>;
-  onModelChange: (model: AgentModel) => void;
+  /** What the picker last used this model with: Pi's level or the agent's own, and fast mode. */
+  onModelChange: (model: AgentModel, rememberedLevel?: string, rememberedFastMode?: boolean) => void;
   onReasoningChange: (level: AgentReasoningLevel) => void;
   onNativeReasoningChange?: (level: string) => void;
+  onFastModeChange?: (enabled: boolean) => void;
   onStop: () => void;
   onRemovePending: (turnId: string) => Promise<boolean>;
   onSteerPending: (turnId: string) => Promise<boolean>;
@@ -99,6 +102,7 @@ export function Composer({
   model,
   reasoningLevel,
   nativeReasoningLevel,
+  fastMode,
   accountProfileId,
   modelChanging,
   promptHistory,
@@ -112,6 +116,7 @@ export function Composer({
   onModelChange,
   onReasoningChange,
   onNativeReasoningChange,
+  onFastModeChange,
   onStop,
   onRemovePending,
   onSteerPending,
@@ -267,9 +272,9 @@ export function Composer({
 
   function insertSelectedMention(mention: ComposerMention, query?: ComposerMentionQuery) {
     // Plugins and Skills go where they are typed, any number of each.
-    const inserted = insertMention(prompt, query ?? { start: mentionCursor, end: mentionCursor, trigger: "@", query: "" }, mention);
-    if (mention.type === "plugin") {
-      const selected = toPluginMention(mention.value);
+    const inserted = insertMention(prompt, query ?? { start: mentionCursor, end: mentionCursor, trigger: "@", query: "" }, mention, capabilities.plugins);
+    const selected = inserted.plugin;
+    if (selected) {
       changePrompt(inserted.value, [...pluginMentions.filter((item) => item.name !== selected.name || item.marketplaceId !== selected.marketplaceId), selected]);
     } else {
       changePrompt(inserted.value);
@@ -488,8 +493,9 @@ export function Composer({
         actions={<ComposerActions
           models={models} status={modelStatus} value={model} reasoningLevel={reasoningLevel}
           nativeReasoningLevel={nativeReasoningLevel} onNativeReasoningChange={onNativeReasoningChange}
+          fastMode={fastMode} onFastModeChange={onFastModeChange}
           disabled={!conversationReady || running || stopping || modelChanging}
-          onChange={onModelChange} onReasoningChange={onReasoningChange}
+          onChange={(selected, _level, rememberedLevel, rememberedFastMode) => onModelChange(selected, rememberedLevel, rememberedFastMode)} onReasoningChange={onReasoningChange}
           showStop={showStop} stopping={stopping} onStop={onStop}
           sendDisabled={inputDisabled || (!prompt.trim() && attachments.length === 0 && carried.length === 0) || stopping}
           sendLabel={running ? t("composer.queue") : t("composer.send")}
