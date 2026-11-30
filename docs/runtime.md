@@ -741,18 +741,18 @@ the project's menu, and either export, saves the open design first.
 
 Actions for the whole project stay in the title bar and its menu; a panel's
 toolbar holds only what acts on that panel, and no action repeats across panels.
-The Game panel's toolbar keeps the viewport, element picking and reload in view;
-tuning, recording, opening in the browser, restarting the preview service and
-the logs wait in its more menu.
+The Game panel's toolbar keeps element picking and reload in view;
+tuning, recording, opening in the browser, restarting the preview service,
+the logs and device sizes wait in its more menu.
 
 An area's tabs keep their labels and stay as wide whether open or not, so
 opening one moves none; a tab's close button shows over its end on hover. They
 take up to 60% of the strip and scroll past it, fading at the edges they scroll
 past, with ▾ listing them all; a tab dragged near an edge scrolls them. A
 panel's toolbar takes the rest and keeps to one row (`panel-tools.tsx`): its
-tools fold into its more menu one at a time, lowest priority first: Design's reference to chat
-and then its read, edit and split choices; Game's element picking, then the
-viewport, then reload; a plugin panel's buttons from the last. A segmented
+tools fold into its more menu one at a time, lowest priority first: Design's
+read, edit and split choices; Game's element picking, **AI playtest** and then
+reload; a plugin panel's buttons from the last. A segmented
 control folds as choices to pick from, and a panel without a more menu of its
 own gets one. Each tool comes back once the area has the room it lacked.
 
