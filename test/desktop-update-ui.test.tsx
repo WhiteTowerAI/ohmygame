@@ -9,6 +9,7 @@ vi.doMock(path.resolve("src/renderer/auth.tsx"), () => ({
   useAuth: () => ({ state: { status: "signed-out" }, openSignIn: vi.fn() }),
 }));
 const { SettingsPage } = await import("../src/renderer/settings-page.js");
+const { AppSidebar } = await import("../src/renderer/app-sidebar.js");
 const { useDesktopUpdate } = await import("../src/renderer/use-desktop-update.js");
 
 const failedUpdate: DesktopUpdateState = {
@@ -59,11 +60,15 @@ afterEach(async () => {
 it("shows recovery actions and routes retry to the failed update phase", async () => {
   const onSectionChange = vi.fn();
   await act(async () => root.render(
-    <SettingsPage
+    <>
+      {/* Settings has no sidebar of its own; the pages' sidebar shows the same update. */}
+      <AppSidebar active="home" onNavigate={() => {}} />
+      <SettingsPage
       section="about"
       onLeave={() => {}}
       onSectionChange={onSectionChange}
-    />,
+    />
+    </>,
   ));
   await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent)
     .toContain("Your projects and conversations were not deleted."));
@@ -145,7 +150,11 @@ it("shows one update action and keeps download and restart controls tied to thei
   };
   updates.state.mockResolvedValue(available);
   await act(async () => root.render(
-    <SettingsPage section="about" onLeave={() => {}} onSectionChange={() => {}} />,
+    <>
+      {/* Settings has no sidebar of its own; the pages' sidebar shows the same update. */}
+      <AppSidebar active="home" onNavigate={() => {}} />
+      <SettingsPage section="about" onLeave={() => {}} onSectionChange={() => {}} />
+    </>,
   ));
   const action = () => container.querySelector<HTMLButtonElement>(".settings-about-actions button");
   // The sidebar's pill sits at the account's end; its name shows on hover, its full label to assistive tech.

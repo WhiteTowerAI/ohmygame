@@ -221,6 +221,9 @@ describe("leaving Settings", () => {
     await act(async () => navigation.navigate(settingsHash("appearance"), { replace: true, state: historyState() }));
     await act(async () => navigation.leaveSettings());
     expect(navigation.route).toEqual({ page: "project", projectId: "project" });
+    expect(navigation.projectReturnTo).toBe("#/community/games");    // Another project opened from Settings goes back where Settings would, not to Settings.
+    await navigate(settingsHash("general"));
+    await navigate(projectHash("other"));
     expect(navigation.projectReturnTo).toBe("#/community/games");
   });
 });

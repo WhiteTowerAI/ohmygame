@@ -844,6 +844,8 @@ export function ProjectShell({
     if (!element) return;
     const observer = new ResizeObserver(() => {
       if (followTimeline.current) element.scrollTop = element.scrollHeight;
+      // An answer that grows below a reader who stays put takes the latest out of sight too.
+      else setAwayFromLatest(element.scrollHeight - element.scrollTop - element.clientHeight > 400);
     });
     // The composer and cards sit in a node without a box of its own; watch them.
     for (const child of element.children) {

@@ -3588,7 +3588,7 @@ button {
   border: 0;
   border-radius: var(--radius-pill);
   background: var(--color-surface);
-  box-shadow: var(--shadow-floating);
+  box-shadow: var(--shadow-float);
   color: var(--color-text-secondary);
   font: inherit;
   font-size: var(--text-sm);

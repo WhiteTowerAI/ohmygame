@@ -70,6 +70,12 @@ function projectReturnHash(state: Record<string, unknown>): string {
 }
 
 function entryHash(location: NavigationLocation): string {
+  // A project opened from Settings returns where Settings would, so the two
+  // never send you back and forth between each other.
+  if (location.route.page === "settings" && isReturn(location.state.settingsReturnTo)) {
+    const from = location.state.settingsReturnTo;
+    return entryHash({ hash: from.hash, route: parseAppRoute(from.hash), state: from.state });
+  }
   return location.route.page === "project"
     ? projectReturnHash(location.state)
     : (returnHash(location.hash || "#/") ?? projectsHash());

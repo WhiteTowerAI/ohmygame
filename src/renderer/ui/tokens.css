@@ -86,8 +86,9 @@
   /* Outlines are for things you type into or press (inputs, search, secondary
      buttons). Elevation, after opencode-rune: a 0.5px ring and two soft drops,
      growing with height. Raised is what sits on the page (the project's cards,
-     the composer); floating is a menu or popover; overlay is a dialog. Dark
-     adds a lit top edge. */
+     the composer); float is a menu or popover; overlay is a dialog. Dark
+     adds a lit top edge. Plugin pages get --shadow-float as it is, so it
+     names its colours itself. */
   --shadow-hairline: 0 0 0 1px var(--color-border);
   /* a card's own edge, inside it: settings' groups */
   --shadow-edge: inset 0 0 0 0.5px var(--color-border);
@@ -96,9 +97,8 @@
   --shadow-drop: rgb(0 0 0 / 30%);
   --shadow-lit: rgb(255 255 255 / 6%);
   --shadow-raised: 0 -0.5px 0 var(--shadow-lit), 0 0 0 0.5px var(--shadow-ring), 0 1px 2px -1px var(--shadow-drop), 0 2px 4px var(--shadow-drop);
-  --shadow-floating: 0 -0.5px 0 var(--shadow-lit), 0 0 0 0.5px var(--shadow-ring), 0 2px 4px -2px var(--shadow-drop), 0 8px 24px var(--shadow-drop);
+  --shadow-float: 0 -0.5px 0 rgb(255 255 255 / 6%), 0 0 0 0.5px rgb(255 255 255 / 12%), 0 2px 4px -2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 30%);
   --shadow-overlay: 0 -0.5px 0 var(--shadow-lit), 0 0 0 0.5px var(--shadow-ring), 0 4px 8px -4px var(--shadow-drop), 0 16px 48px var(--shadow-drop);
-  --shadow-float: var(--shadow-floating);
   /* Behind a modal: dims the page so the dialog is the one thing to answer. */
   --color-scrim: rgb(0 0 0 / 55%);
 
@@ -197,6 +197,7 @@
   --shadow-ring: rgb(0 0 0 / 12%);
   --shadow-drop: rgb(0 0 0 / 6%);
   --shadow-lit: transparent;
+  --shadow-float: 0 0 0 0.5px rgb(0 0 0 / 12%), 0 2px 4px -2px rgb(0 0 0 / 6%), 0 8px 24px rgb(0 0 0 / 6%);
   --color-scrim: rgb(0 0 0 / 38%);
 
   color-scheme: light;

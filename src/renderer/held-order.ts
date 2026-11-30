@@ -14,7 +14,10 @@ export function useHeldOrder<T extends { id: string }>(items: readonly T[], held
   }
   // A list that loads after it opens is held from when it arrives.
   if (!order.current.length) order.current = items.map((item) => item.id);
-  const byId = new Map(items.map((item) => [item.id, item]));
+  // Arrivals join the held order at its end, and stay there.
   const known = new Set(order.current);
-  return [...order.current.flatMap((id) => byId.get(id) ?? []), ...items.filter((item) => !known.has(item.id))];
+  const arrived = items.filter((item) => !known.has(item.id));
+  if (arrived.length) order.current = [...order.current, ...arrived.map((item) => item.id)];
+  const byId = new Map(items.map((item) => [item.id, item]));
+  return order.current.flatMap((id) => byId.get(id) ?? []);
 }
