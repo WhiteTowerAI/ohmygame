@@ -14,7 +14,7 @@ const MODEL_FILTER_OPTIONS = [
   { value: "custom", label: t("models.filter.custom") },
 ] as const;
 
-export function ProviderModels({ providerId, additionalProviderId, sourceLabels, onEditModels }: { providerId: string; additionalProviderId?: string; sourceLabels?: Record<string, string>; onEditModels?: () => void }) {
+export function ProviderModels({ providerId, additionalProviderId, sourceLabels }: { providerId: string; additionalProviderId?: string; sourceLabels?: Record<string, string> }) {
   const [settings, setSettings] = useState<ProviderModelSettings>();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "shown" | "custom">("all");
@@ -105,7 +105,6 @@ export function ProviderModels({ providerId, additionalProviderId, sourceLabels,
   const search = query.trim().toLowerCase();
   const matches = (model: ProviderModelSettings["models"][number]) => !search || `${model.name} ${model.id} ${sourceLabels?.[model.provider] ?? ""}`.toLowerCase().includes(search);
   const isDefault = (model: ModelRef) => model.provider === defaultModel?.provider && model.id === defaultModel.id;
-  // A custom provider lists its models as a built-in one does; its Edit opens the provider's own form.
   const browsing = !editing;
   const modelKey = (model: ModelRef) => `${model.provider}/${model.id}`;
   const listedAsShown = (model: ProviderModelSettings["models"][number]) => placed.get(modelKey(model)) ?? model.visible;
@@ -152,10 +151,10 @@ export function ProviderModels({ providerId, additionalProviderId, sourceLabels,
       {settings ? <div className="provider-models-heading-actions">
         {settings.canRefreshCatalog ? <Button disabled={busy || settings.refreshingCatalog || adding || Boolean(editingModel)} onClick={() => reloadRef.current(true)}><RefreshCw size="sm" className={busy || settings.refreshingCatalog ? "spin" : undefined} /><span>{t("models.refresh")}</span></Button> : null}
         {settings.model3DProtocol ? <Button disabled={busy || adding || Boolean(editingModel)} onClick={() => reloadRef.current(true)} title={t("models.reloadTitle")} aria-label={t("models.reloadLabel")}><RefreshCw size="sm" className={busy ? "spin" : undefined} /><span>{t("common.reload")}</span></Button> : null}
-        {(editing || !settings.models.length) && settings.canAddCustomModel ? <Button disabled={busy || adding} onClick={onEditModels ?? (() => { setAdding(true); setEditingModel(undefined); setError(undefined); })} aria-expanded={onEditModels ? undefined : adding}>
+        {settings.canAddCustomModel ? <Button disabled={busy || adding} onClick={() => { setAdding(true); setEditingModel(undefined); setError(undefined); }} aria-expanded={adding}>
           <Plus size="sm" /><span>{t("models.add")}</span>
         </Button> : null}
-        <Button disabled={busy} onClick={onEditModels ?? toggleEditing} aria-label={editing ? t("models.doneEditing") : t("models.editModels")} aria-pressed={onEditModels ? undefined : editing}>
+        <Button disabled={busy} onClick={toggleEditing} aria-label={editing ? t("models.doneEditing") : t("models.editModels")} aria-pressed={editing}>
           {editing ? <Check size="sm" /> : <Pencil size="sm" />}<span>{editing ? t("common.done") : t("common.edit")}</span>
         </Button>
       </div> : null}

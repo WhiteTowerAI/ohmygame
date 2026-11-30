@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { NodeIO } from "@gltf-transform/core";
@@ -15,7 +15,7 @@ import { Model3DGenerationError } from "../src/daemon/model3d.js";
 import { inspectModel3D, modelFacingPositiveZ } from "../src/daemon/model3d-inspect.js";
 import { mergeAnimationClips } from "../src/daemon/merge-animations.js";
 import { ToolRunner } from "../src/daemon/tools.js";
-import { AssetLibrary } from "../src/daemon/asset-library.js";
+import { projectMedia } from "./project-media.js";
 import { MODEL_3D_PRESETS } from "../src/shared/model3d-presets.js";
 import { model3DModel, normalizeModelUsages } from "../src/shared/custom-models.js";
 import { normalizeCustomProviderModel } from "../src/daemon/provider-model-settings.js";
@@ -148,26 +148,23 @@ describe("3D operation contracts", () => {
     expect(request.mock.calls.some(([url]) => String(url).endsWith("/animations/rig"))).toBe(false);
   });
   it("runs Tripo v3 humanoid presets through the tool and rejects legacy action IDs before upload", async () => {
-    const location = await directory(), library = new AssetLibrary(location); await library.load();
-    const source = await library.add("hero.glb", TEST_GLB), request = tripoService();
+    const location = await directory(), media = await projectMedia(location, { "hero.glb": TEST_GLB }), request = tripoService();
     const provider = new TripoProvider(() => "key", request, 0);
     const providers = new ProviderModels3D({ runtime: async () => { throw new Error("Native animation needs no custom runtime"); },
       meshy: { generator: new MeshyProvider(() => undefined), configured: () => false },
       tripo: { generator: provider, configured: () => true }, customProviders: async () => [],
       nativeModels: (id) => [...MODEL_3D_PRESETS[id]], isEnabled: () => true, isVisible: () => true, defaultModel: () => undefined });
-    const runner = new ToolRunner(location, { generate: vi.fn() }, providers, undefined, library); await runner.load();
+    const runner = new ToolRunner(location, { generate: vi.fn() }, providers, undefined, media); await runner.load();
     const options = { rigModel: "v3.0-20260909" as const, rigType: "biped" as const };
-    try {
-      expect(await provider.animations(undefined, undefined, options)).toContainEqual(expect.objectContaining({ id: "preset:walk" }));
-      await runner.run("animate-3d", { assetId: source.id, model: tripoModel, actionIds: ["preset:idle", "preset:walk"], options });
-      const rig = request.mock.calls.find(([url]) => String(url).endsWith("/animations/rig"))!;
-      expect(JSON.parse(String(rig[1]!.body))).toMatchObject({ model: options.rigModel, rig_type: "biped", spec: "tripo", out_format: "glb" });
-      const retarget = request.mock.calls.find(([url]) => String(url).endsWith("/animations/retarget"))!;
-      expect(JSON.parse(String(retarget[1]!.body))).toMatchObject({ animations: ["preset:idle", "preset:walk"] });
-      request.mockClear();
-      await expect(provider.animate({ model: TEST_GLB, actionIds: ["preset:biped:walk"], options })).rejects.toThrow("selected Tripo rig");
-      expect(request).not.toHaveBeenCalled();
-    } finally { await runner.close(); }
+    expect(await provider.animations(undefined, undefined, options)).toContainEqual(expect.objectContaining({ id: "preset:walk" }));
+    await runner.run("animate-3d", { path: "hero.glb", model: tripoModel, actionIds: ["preset:idle", "preset:walk"], options }, undefined, "project");
+    const rig = request.mock.calls.find(([url]) => String(url).endsWith("/animations/rig"))!;
+    expect(JSON.parse(String(rig[1]!.body))).toMatchObject({ model: options.rigModel, rig_type: "biped", spec: "tripo", out_format: "glb" });
+    const retarget = request.mock.calls.find(([url]) => String(url).endsWith("/animations/retarget"))!;
+    expect(JSON.parse(String(retarget[1]!.body))).toMatchObject({ animations: ["preset:idle", "preset:walk"] });
+    request.mockClear();
+    await expect(provider.animate({ model: TEST_GLB, actionIds: ["preset:biped:walk"], options })).rejects.toThrow("selected Tripo rig");
+    expect(request).not.toHaveBeenCalled();
   });
   it("sends the required singular Hyper3D image/model fields and text prompts without images", async () => {
     const request = hyperService(), provider = new Hyper3DProvider(() => "key", request, 0), model = { provider: "hyper3d", id: MODEL_3D_PRESETS.hyper3d[0]!.id };
@@ -218,43 +215,37 @@ describe("durable 3D tasks and asset preflight", () => {
     const recovery = new NativeModel3DRecovery(location, [record], authorize, request);
     const runner = new ToolRunner(location, { generate: vi.fn() }, { generate, resolveOperationModel: async () => selected }, undefined, undefined, undefined, undefined, { model3D: [record.references] }, recovery);
     const input = { model: original, images: [image] };
-    try {
-      await runner.run("image-to-3d", input);
-      expect(generate).toHaveBeenCalledWith(expect.objectContaining({ model: { provider: record.references.target, id: original.id } }), undefined);
-      expect(authorize).not.toHaveBeenCalled();
-      const retry = await runner.prepare("image-to-3d", input, undefined, { hooksApplied: true });
-      expect(retry).toEqual(input);
-      await expect(runner.runPrepared("image-to-3d", retry, undefined, { recoveryId: "missing-original" })).rejects.toThrow("original 3D task stage is missing");
-      expect(generate).toHaveBeenCalledTimes(1); expect(request).not.toHaveBeenCalled();
-    } finally { await runner.close(); }
+    await runner.run("image-to-3d", input);
+    expect(generate).toHaveBeenCalledWith(expect.objectContaining({ model: { provider: record.references.target, id: original.id } }), undefined);
+    expect(authorize).not.toHaveBeenCalled();
+    const retry = await runner.prepare("image-to-3d", input, undefined, { hooksApplied: true });
+    expect(retry).toEqual(input);
+    await expect(runner.runPrepared("image-to-3d", retry, undefined, { recoveryId: "missing-original" })).rejects.toThrow("original 3D task stage is missing");
+    expect(generate).toHaveBeenCalledTimes(1); expect(request).not.toHaveBeenCalled();
   });
 
   it("maps implicit fresh animation and its action catalog but retains an implicit saved owner", async () => {
     const record = migration("meshy"); record.references.processing = { id: "connection", operations: ["animate"] };
     const animations = vi.fn().mockResolvedValue([{ id: 0, name: "Idle" }]);
     const runner = new ToolRunner(await directory(), { generate: vi.fn() }, { generate: vi.fn(), animations }, undefined, undefined, undefined, undefined, { model3D: [record.references] });
-    const input = { assetId: "character", actionIds: [0] }, model = { provider: record.references.target, id: "connection" };
-    try {
-      expect(await runner.prepare("animate-3d", input)).toEqual({ ...input, model });
-      expect(await runner.prepare("animate-3d", input, undefined, { hooksApplied: true })).toEqual(input);
-      await runner.animationActions();
-      expect(animations).toHaveBeenCalledWith(undefined, model, undefined);
-    } finally { await runner.close(); }
+    const input = { path: "character.glb", actionIds: [0] }, model = { provider: record.references.target, id: "connection" };
+    expect(await runner.prepare("animate-3d", input)).toEqual({ ...input, model });
+    expect(await runner.prepare("animate-3d", input, undefined, { hooksApplied: true })).toEqual(input);
+    await runner.animationActions();
+    expect(animations).toHaveBeenCalledWith(undefined, model, undefined);
   });
 
   it("keeps malformed model selections for request validation instead of migrating them", async () => {
     const record = migration("meshy");
     record.references.processing = { id: "connection", operations: ["retexture", "remesh", "animate"] };
     const runner = new ToolRunner(await directory(), { generate: vi.fn() }, undefined, undefined, undefined, undefined, undefined, { model3D: [record.references] });
-    try {
-      for (const model of [null, false, 0, "", { provider: "meshy" }, { provider: "meshy", id: 1 }]) {
-        for (const operation of ["image", "text", "retexture", "remesh", "animate"] as const) {
-          const input = { model, operation, images: [image] };
-          expect(await runner.prepare(operation === "animate" ? "animate-3d" : "image-to-3d", input as never)).toEqual(input);
-        }
-        await expect(runner.run("image-to-3d", { model, images: [image] } as never)).rejects.toMatchObject({ statusCode: 400 });
+    for (const model of [null, false, 0, "", { provider: "meshy" }, { provider: "meshy", id: 1 }]) {
+      for (const operation of ["image", "text", "retexture", "remesh", "animate"] as const) {
+        const input = { model, operation, images: [image] };
+        expect(await runner.prepare(operation === "animate" ? "animate-3d" : "image-to-3d", input as never)).toEqual(input);
       }
-    } finally { await runner.close(); }
+      await expect(runner.run("image-to-3d", { model, images: [image] } as never)).rejects.toMatchObject({ statusCode: 400 });
+    }
   });
 
   it("can continue a later stage when authorization rejected it before dispatch", async () => {
@@ -274,15 +265,13 @@ describe("durable 3D tasks and asset preflight", () => {
       if (!key) throw new Model3DGenerationError("Plugin access revoked", 409); return key;
     }, request);
     const runner = new ToolRunner(location, { generate: vi.fn() }, { generate: vi.fn() }, undefined, undefined, undefined, undefined, {}, recovery);
-    try {
-      phase = "revoked";
-      await expect(runner.runPrepared("image-to-3d", input, undefined, { recoveryId: "refinement" })).rejects.toThrow();
-      expect(posts(request)).toHaveLength(1);
-      expect(JSON.parse(await readFile(path.join(journalDirectory, "refinement.json"), "utf8"))).not.toHaveProperty("refine");
-      key = "key"; phase = "restored";
-      await expect(runner.runPrepared("image-to-3d", input, undefined, { recoveryId: "refinement" })).resolves.toBeDefined();
-      expect(posts(request).map(([, init]) => JSON.parse(String(init?.body)).mode)).toEqual(["preview", "refine"]);
-    } finally { await runner.close(); }
+    phase = "revoked";
+    await expect(runner.runPrepared("image-to-3d", input, undefined, { recoveryId: "refinement" })).rejects.toThrow();
+    expect(posts(request)).toHaveLength(1);
+    expect(JSON.parse(await readFile(path.join(journalDirectory, "refinement.json"), "utf8"))).not.toHaveProperty("refine");
+    key = "key"; phase = "restored";
+    await expect(runner.runPrepared("image-to-3d", input, undefined, { recoveryId: "refinement" })).resolves.toBeDefined();
+    expect(posts(request).map(([, init]) => JSON.parse(String(init?.body)).mode)).toEqual(["preview", "refine"]);
   });
 
   it("resumes a removed custom model using its original mode and defaults", async () => {
@@ -305,38 +294,7 @@ describe("durable 3D tasks and asset preflight", () => {
     await expect(restarted.runPrepared("image-to-3d", input, undefined, { recoveryId: "custom" })).resolves.toMatchObject({ model: input.model });
     expect(posts(request)).toHaveLength(1);
     expect(JSON.parse(String(posts(request)[0]![1]!.body))).toMatchObject({ ai_model: definition.id, target_polycount: 2000, should_texture: false });
-    expect(current.generate).not.toHaveBeenCalled(); await original.close(); await restarted.close();
-  });
-
-  it.each(["meshy", "tripo", "hyper3d"] as const)("retries a saved %s tool job through its native owner after the public generator changes", async (protocol) => {
-    const location = await directory(), request = protocol === "meshy" ? meshyService() : protocol === "tripo" ? tripoService() : hyperService();
-    const respond = request.getMockImplementation()!; let failDownload = true;
-    request.mockImplementation(async (url, init) => String(url) === artifact && failDownload ? new Response("offline", { status: 503 }) : respond(url, init));
-    const provider = protocol === "meshy" ? new MeshyProvider(() => "key", request, 0) : protocol === "tripo" ? new TripoProvider(() => "key", request, 0) : new Hyper3DProvider(() => "key", request, 0);
-    const original = new ToolRunner(location, { generate: vi.fn() }, provider); await original.load();
-    const input = { model: { provider: protocol, id: MODEL_3D_PRESETS[protocol][0]!.id }, images: [image] };
-    const job = original.start("image-to-3d", input);
-    await expect.poll(() => original.jobs()[0]?.status).toBe("failed"); await original.close();
-    const journalDirectory = path.join(location, "tools/model3d-tasks"), files = await readdir(journalDirectory);
-    const receipt = await readFile(path.join(journalDirectory, files[0]!));
-    const paid = () => posts(request).filter(([url]) => !String(url).endsWith("/status") && !String(url).endsWith("/download")).length;
-    const before = paid(), current = { generate: vi.fn(), resolveOperationModel: vi.fn().mockResolvedValue(undefined) };
-    const record = migration(protocol), authorize = vi.fn().mockResolvedValue("key");
-    const recovery = new NativeModel3DRecovery(location, [record], authorize, request);
-    record.recovery.models[0]!.settings.polycount.default = 1234;
-    const restarted = new ToolRunner(location, { generate: vi.fn() }, current, undefined, undefined, undefined, undefined, {}, recovery);
-    await restarted.load(); failDownload = false;
-    try {
-      restarted.retryJob(job.id);
-      await expect.poll(() => restarted.jobs()[0]?.status).toBe("succeeded");
-      expect(restarted.jobs()[0]?.run?.model).toEqual(input.model);
-      expect(paid()).toBe(before);
-      expect(current.generate).not.toHaveBeenCalled(); expect(current.resolveOperationModel).not.toHaveBeenCalled();
-      expect(authorize.mock.calls.length).toBeGreaterThan(1);
-      expect(await readFile(path.join(journalDirectory, files[0]!))).toEqual(receipt);
-      await expect(restarted.runPrepared("image-to-3d", input, undefined, { recoveryId: "fresh" })).rejects.toMatchObject({ statusCode: 409 });
-      expect(paid()).toBe(before);
-    } finally { await restarted.close(); }
+    expect(current.generate).not.toHaveBeenCalled();
   });
 
   it.each(["cleared", "changed", "revoked-during-poll"])("refuses %s plugin credentials without falling back to a retained native key", async (mode) => {
@@ -353,7 +311,6 @@ describe("durable 3D tasks and asset preflight", () => {
     const runner = new ToolRunner(location, { generate: vi.fn() }, { generate: vi.fn() }, undefined, undefined, undefined, undefined, {}, recovery);
     await expect(runner.runPrepared("image-to-3d", input, undefined, { recoveryId: "old" })).rejects.toMatchObject({ statusCode: 409 });
     expect(request.mock.calls.length - before).toBe(mode === "revoked-during-poll" ? 1 : 0);
-    await runner.close();
   });
 
   it.each(["meshy", "tripo", "hyper3d"] as const)("resumes %s downloads after recreating the journal without new paid submissions", async (protocol) => {
@@ -426,84 +383,29 @@ describe("durable 3D tasks and asset preflight", () => {
     expect(result.getRoot().listAnimations()[0]!.listChannels()[0]!.getTargetNode()).toBe(scenes[1]!.listChildren()[1]!.listChildren()[0]);
   });
   it("rejects untextured Meshy sources before spending and persists model metadata", async () => {
-    const location = await directory(), library = new AssetLibrary(location); await library.load();
-    const source = await library.add("model.glb", await model3DFixture({ textured: false }));
-    const animate = vi.fn(), runner = new ToolRunner(location, { generate: vi.fn() }, { generate: vi.fn(), animate }, undefined, library); await runner.load();
-    await expect(runner.run("animate-3d", { assetId: source.id, actionIds: [0] })).rejects.toThrow("textured model");
+    const location = await directory(), media = await projectMedia(location, { "model.glb": await model3DFixture({ textured: false }) });
+    const animate = vi.fn(), runner = new ToolRunner(location, { generate: vi.fn() }, { generate: vi.fn(), animate }, undefined, media); await runner.load();
+    await expect(runner.run("animate-3d", { path: "model.glb", actionIds: [0] }, undefined, "project")).rejects.toThrow("textured model");
     expect(animate).not.toHaveBeenCalled();
-  });
-  it("reloads standalone job history and resumes the paid task on retry", async () => {
-    const location = await directory(), library = new AssetLibrary(location); await library.load();
-    const request = meshyService(), original = request.getMockImplementation()!; let failing = true;
-    request.mockImplementation(async (url, init) => String(url).includes("/image-to-3d/meshy-") && failing ? Promise.reject(new Error("offline")) : original(url, init));
-    const makeRunner = () => new ToolRunner(location, { generate: vi.fn() }, new MeshyProvider(() => "key", request, 0), undefined, library);
-    const runner = makeRunner(); await runner.load(); const job = runner.start("image-to-3d", { model: meshyModel, images: [image] });
-    await vi.waitFor(() => expect(runner.jobs()[0]?.status).toBe("failed")); await runner.close();
-    const restarted = makeRunner(); await restarted.load(); failing = false; restarted.retryJob(job.id);
-    await vi.waitFor(() => expect(restarted.jobs()[0]?.status).toBe("succeeded"));
-    expect(posts(request)).toHaveLength(1);
-    expect(restarted.jobs()[0]).not.toHaveProperty("recoveryId");
-    expect(library.list()[0]).toMatchObject({ model3d: { triangles: 1, textured: true, forwardAxis: "+Z", provider: "meshy", operation: "image" } });
-    await restarted.close();
   });
 });
 
-describe("3D jobs and persistence failures", () => {
-  it("reuses a rig across tool jobs and journals the reused rig for recovery after restart", async () => {
-    const location = await directory(), library = new AssetLibrary(location); await library.load();
-    const source = await library.add("hero.glb", TEST_GLB);
-    const request = meshyService(), service = request.getMockImplementation()!;
-    let failDownload = false;
-    request.mockImplementation(async (url, init) => String(url) === artifact && failDownload
-      ? new Response("offline", { status: 503 }) : service(url, init));
-    const makeRunner = () => new ToolRunner(location, { generate: vi.fn() }, new MeshyProvider(() => "key", request, 0), undefined, library);
-    const runner = makeRunner(); await runner.load();
-    await runner.run("animate-3d", { assetId: source.id, actionIds: [0], heightMeters: 1.6 });
-    failDownload = true;
-    const second = runner.start("animate-3d", { assetId: source.id, actionIds: [30], heightMeters: 1.6 });
-    await vi.waitFor(() => expect(runner.jobs()[0]?.status).toBe("failed")); await runner.close();
-    const restarted = makeRunner(); await restarted.load(); failDownload = false; restarted.retryJob(second.id);
-    await vi.waitFor(() => expect(restarted.jobs()[0]?.status).toBe("succeeded")); await restarted.close();
+describe("3D rig reuse", () => {
+  it("reuses a rig across animations", async () => {
+    const location = await directory(), media = await projectMedia(location, { "hero.glb": TEST_GLB });
+    const request = meshyService();
+    const runner = new ToolRunner(location, { generate: vi.fn() }, new MeshyProvider(() => "key", request, 0), undefined, media); await runner.load();
+    await runner.run("animate-3d", { path: "hero.glb", actionIds: [0], heightMeters: 1.6 }, undefined, "project");
+    await runner.run("animate-3d", { path: "hero.glb", actionIds: [30], heightMeters: 1.6 }, undefined, "project");
     expect(posts(request).filter(([url]) => String(url).endsWith("/rigging"))).toHaveLength(1);
     const animationBodies = posts(request).filter(([url]) => String(url).endsWith("/animations")).map(([, init]) => JSON.parse(String(init!.body)));
     expect(animationBodies).toEqual([{ rig_task_id: "meshy-1", action_ids: [0] }, { rig_task_id: "meshy-1", action_ids: [30] }]);
-  });
-  it("reports history write failures without submitting generation and can retry after storage recovers", async () => {
-    const location = await directory(), generate = vi.fn().mockResolvedValue({ bytes: Buffer.from("image"), mediaType: "image/png" });
-    const runner = new ToolRunner(location, { generate }); await runner.load();
-    const file = path.join(location, "tools", "jobs.json"); await mkdir(file);
-    const report = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const job = runner.start("generate-image", { prompt: "Icon" });
-      await expect.poll(() => runner.jobs()[0]?.status).toBe("failed");
-      await expect.poll(() => report.mock.calls.length).toBeGreaterThan(0);
-      expect(generate).not.toHaveBeenCalled();
-      expect((await readdir(path.dirname(file))).filter((name) => name.endsWith(".tmp"))).toEqual([]);
-      await rm(file, { recursive: true }); runner.retryJob(job.id);
-      await expect.poll(() => runner.jobs()[0]?.status).toBe("succeeded");
-      expect(generate).toHaveBeenCalledTimes(1);
-    } finally { await runner.close(); report.mockRestore(); }
-  });
-  it("handles cancellation and shutdown when generation history becomes unwritable", async () => {
-    const location = await directory();
-    const generate = vi.fn((_input: unknown, signal?: AbortSignal) => new Promise<never>((_resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true })));
-    const runner = new ToolRunner(location, { generate }); await runner.load();
-    const report = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const job = runner.start("generate-image", { prompt: "Icon" });
-      await vi.waitFor(() => expect(generate).toHaveBeenCalled());
-      const file = path.join(location, "tools", "jobs.json"); await rm(file); await mkdir(file);
-      expect(runner.cancelJob(job.id).status).toBe("cancelled");
-      await vi.waitFor(() => expect(report).toHaveBeenCalled());
-      await expect(runner.close()).resolves.toBeUndefined();
-    } finally { await runner.close(); report.mockRestore(); }
   });
 });
 
 describe("operation capability discovery", () => {
   it.each(["meshy", "tripo", "hyper3d"] as const)("processes GLBs through the %s connection independently of geometry versions and face counts", async (provider) => {
-    const location = await directory(), library = new AssetLibrary(location); await library.load();
-    const source = await library.add("source.glb", TEST_GLB);
+    const location = await directory(), media = await projectMedia(location, { "source.glb": TEST_GLB });
     const request = provider === "meshy" ? meshyService() : provider === "tripo" ? tripoService() : hyperService();
     const models = new ProviderModels3D({ runtime: async () => { throw new Error("Native processing needs no custom runtime"); },
       meshy: { generator: new MeshyProvider(() => "key", request, 0), configured: () => provider === "meshy" },
@@ -511,13 +413,12 @@ describe("operation capability discovery", () => {
       hyper3d: { generator: new Hyper3DProvider(() => "key", request, 0), configured: () => provider === "hyper3d" },
       customProviders: async () => [], nativeModels: (id) => [...MODEL_3D_PRESETS[id]],
       isEnabled: () => true, isVisible: () => false, defaultModel: () => undefined });
-    const runner = new ToolRunner(location, { generate: vi.fn() }, models, undefined, library); await runner.load();
+    const runner = new ToolRunner(location, { generate: vi.fn() }, models, undefined, media); await runner.load();
     for (const id of [MODEL3D_CONNECTION_ID, MODEL_3D_PRESETS[provider].at(-1)!.id]) {
-      const run = await runner.run("image-to-3d", { model: { provider, id }, operation: "retexture", sourceAssetId: source.id,
-        images: provider === "hyper3d" ? [image] : [], ...(provider === "hyper3d" ? {} : { prompt: "Stone" }), targetPolycount: 1_200_000 });
-      expect(library.get(run.files[0]!.assetId!)?.model3d).toMatchObject({ provider, operation: "retexture" });
+      const run = await runner.run("image-to-3d", { model: { provider, id }, operation: "retexture", sourcePath: "source.glb",
+        images: provider === "hyper3d" ? [image] : [], ...(provider === "hyper3d" ? {} : { prompt: "Stone" }), targetPolycount: 1_200_000 }, undefined, "project");
+      expect(run.files[0]!.model3d).toMatchObject({ provider, operation: "retexture" });
     }
-    await runner.close();
   });
   it("keeps animation available with hidden generation models and requires custom opt-in", async () => {
     const location = await directory(), runtime = await ModelRuntime.create({ authPath: path.join(location, "auth.json"), modelsPath: path.join(location, "models.json"), modelsStorePath: path.join(location, "catalog.json"), allowModelNetwork: false });

@@ -12,7 +12,7 @@ export const PROPOSED_PLAN_TOOL = "proposed_plan";
 export const PLANNING_DENIAL =
   "This is a planning turn: do not change anything. Read files and run only commands that need no approval.";
 
-/** Imports a native image through the project's existing generated-asset and Library pipeline. */
+/** Imports a native image through the project's existing generated-asset pipeline. */
 export type SaveGeneratedImage = (
   fileName: string,
   bytes: Uint8Array,
@@ -45,11 +45,21 @@ export interface DriverContext {
   ) => Promise<{ url: string; token: string; revoke: () => void }>;
   model: string;
   reasoningLevel?: string;
+  /** Run the model in the agent's fast mode; set only for a model that offers it. */
+  fastMode?: boolean;
   contextWindow?: number;
   /** The native session to continue, if the conversation has one. */
   resume?: string;
   /** The pooled Codex app server this conversation shares with others of the same configuration. */
   codexServer?: { key: string; directory: string };
+  /**
+   * A turn outside a conversation, such as a canvas answer or a panel's
+   * assistant: the CLI runs with none of its own tools, MCP servers, hooks,
+   * Skills, commands or configured instructions, only `bridge`'s tools, and
+   * `instructions` replace its system prompt. `ephemeral` keeps no session
+   * to resume.
+   */
+  sealed?: { ephemeral?: boolean };
 }
 
 export interface HttpBridgeHandlers {

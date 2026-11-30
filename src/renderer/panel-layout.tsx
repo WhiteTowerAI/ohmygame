@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type HTMLAttributes, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Maximize, Minimize, MoreHorizontal, Plus, X } from "./icons.js";
+import { ChevronDown, Maximize, Minimize, MoreHorizontal, Plus, X } from "./icons.js";
 import { PanelTools, toolScopeOf, type ToolScope } from "./panel-tools.js";
 import { ContextMenu, DropdownMenu, IconButton, type MenuEntry } from "./ui/index.js";
 import { t } from "./i18n.js";
@@ -26,6 +26,8 @@ export type Layout = Record<AreaId, AreaState>;
 export interface PanelDef {
   id: string;
   title: string;
+  /** What its tab reads, where that isn't its name, as the chat's conversation. */
+  heading?: string;
   icon: ReactNode;
   content: ReactNode;
   /** Where it opens when it isn't in the layout. */
@@ -39,14 +41,13 @@ export interface PanelDef {
 }
 
 const MIN_SIZE = 200;
+/** How near a crowded strip's edge a dragged tab scrolls it, and how far each time. */
+const DRAG_EDGE = 32;
+const DRAG_SCROLL = 12;
 const SIDE_MIN = 160;
 const CENTER_MIN = 320;
-/** Below this width the rail toggle, project menu and chat actions need separate rows on macOS. */
-const CHAT_TITLEBAR_MIN = 280;
-/** The narrowest area that ends the title bar: its panel's toolbar beside the project's actions. */
-const TITLEBAR_END_MIN = 560;
-/** The line between areas, from panel-layout.css. */
-const GAP = 1;
+/** The gap between areas' cards, from panel-layout.css. */
+const GAP = 8;
 
 function useWidth(element: RefObject<HTMLElement | null>): number | undefined {
   const [width, setWidth] = useState<number>();
@@ -80,20 +81,6 @@ export interface PanelNodes {
   body: HTMLDivElement;
   toolbar: HTMLDivElement;
 }
-
-/**
- * What a frame shows in the window's title bar: its start (the project's name)
- * and end (the project's actions). A layout that reaches the top of the window
- * moves them into its top strips, so the panels' tabs share the title bar's
- * row; `release` hands them back to the frame's own title bar.
- */
-export interface TitlebarNodes {
-  start: HTMLElement;
-  end: HTMLElement;
-  release: () => void;
-}
-
-export const Titlebar = createContext<TitlebarNodes | null>(null);
 
 export function createPanelNodes(): PanelNodes {
   const body = document.createElement("div");
@@ -210,9 +197,6 @@ export function PanelLayout({ layout, panels, onChange, onActivate, onReset, ove
   locked?: boolean;
 }) {
   const root = useRef<HTMLDivElement>(null);
-  const titlebar = useContext(Titlebar);
-  const [titleStart, setTitleStart] = useState<HTMLElement | null>(null);
-  const [titleEnd, setTitleEnd] = useState<HTMLElement | null>(null);
   const resizeDrag = useRef<{ area: (typeof SIDES)[number]; bounds: DOMRect; size: number }>(null);
   useEffect(() => () => {
     if (resizeDrag.current) document.documentElement.classList.remove("is-resizing-dock");
@@ -247,25 +231,11 @@ export function PanelLayout({ layout, panels, onChange, onActivate, onReset, ove
   const sides = (has("left") ? 1 : 0) + (has("right") ? 1 : 0);
   // A width of 0 means it isn't laid out yet.
   const stacked = !!width && width < CENTER_MIN + sides * (SIDE_MIN + GAP);
-  const left = has("left") ? `minmax(${SIDE_MIN}px, var(--drag-left, ${layout.left.size}px))` : "", right = has("right") ? `minmax(${SIDE_MIN}px, var(--drag-right, ${layout.right.size}px))` : "";
+  const leftSize = Math.max(SIDE_MIN, layout.left.size), rightSize = Math.max(SIDE_MIN, layout.right.size);
+  const sizeOf = (area: (typeof SIDES)[number]) => area === "left" ? leftSize : area === "right" ? rightSize : layout.bottom.size;
+  const left = has("left") ? `minmax(${SIDE_MIN}px, var(--drag-left, ${leftSize}px))` : "", right = has("right") ? `minmax(${SIDE_MIN}px, var(--drag-right, ${rightSize}px))` : "";
   const row = (middle: string) => [has("left") ? "left" : "", middle, has("right") ? "right" : ""].filter(Boolean).join(" ");
   const order = (["left", "center", "right", "bottom"] as const).filter(has);
-  // Side by side, the areas along the top are the title bar: the leftmost
-  // starts it, the rightmost ends it with the project's actions. Stacked, or
-  // with too little room at the end for a panel's toolbar and those actions,
-  // the frame keeps a title bar row of its own.
-  const startArea: AreaId = max ?? (has("left") ? "left" : "center");
-  const endArea: AreaId = max ?? (has("right") ? "right" : "center");
-  const endWidth = max ? width ?? 0 : endArea === "right" ? layout.right.size
-    : (width ?? 0) - (has("left") ? layout.left.size + GAP : 0) - (has("right") ? layout.right.size + GAP : 0);
-  const narrowChat = !max && startArea === "left" && (layout.left.active ?? shown("left")[0]) === "chat" && layout.left.size < CHAT_TITLEBAR_MIN;
-  const inTitlebar = !!titlebar && !stacked && !narrowChat && (!width || endWidth >= TITLEBAR_END_MIN);
-  useLayoutEffect(() => {
-    if (!titlebar || !titleStart || !titleEnd) return;
-    place(titleStart, titlebar.start);
-    place(titleEnd, titlebar.end);
-    return () => titlebar.release();
-  }, [titlebar, titleStart, titleEnd]);
   // A maximized area is the only cell; the others keep no column or row.
   const style: CSSProperties = max ? {
     gridTemplateColumns: "minmax(0, 1fr)",
@@ -345,13 +315,10 @@ export function PanelLayout({ layout, panels, onChange, onActivate, onReset, ove
             onPointerDownCapture={(event) => {
               if (active && !(event.target as Element).closest(".dock-resizer")) onActivate?.(active);
             }}>
-            <DockTabStrip single={ids.length === 1} resetKey={`${ids.join()}:${active}`} titlebar={inTitlebar && area !== "bottom"}
+            <DockTabStrip single={ids.length === 1} resetKey={`${ids.join()}:${active}`}
               onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
-              {inTitlebar && area === startArea ? <div ref={setTitleStart} className="dock-title-start" /> : null}
-              {/* The tabs scroll when crowded; the toolbar beside them doesn't, so its menus can open below.
-                  Beside the project's name, a lone panel needs no title of its own. */}
+              {/* The tabs scroll when crowded; the toolbar beside them doesn't, so its menus can open below. */}
               <div className="dock-tab-list" role="tablist" aria-label={t("panels.areaPanels", { area: areaLabel(area) })}
-                hidden={inTitlebar && area === startArea && ids.length === 1}
                 onKeyDown={(event) => {
                   // Arrows, Home and End move along the tabs and open the one they land on.
                   const at = ids.indexOf(active ?? "");
@@ -366,6 +333,12 @@ export function PanelLayout({ layout, panels, onChange, onActivate, onReset, ove
                   // A mouse wheel scrolls a crowded strip sideways.
                   const list = event.currentTarget;
                   if (!event.deltaX && list.scrollWidth > list.clientWidth) list.scrollLeft += event.deltaY;
+                }}
+                onDragOverCapture={(event) => {
+                  // A tab dragged near an edge, over a tab or not, scrolls the strip to place it among tabs out of view.
+                  const list = event.currentTarget, box = list.getBoundingClientRect();
+                  if (event.clientX < box.left + DRAG_EDGE) list.scrollLeft -= DRAG_SCROLL;
+                  else if (event.clientX > box.right - DRAG_EDGE) list.scrollLeft += DRAG_SCROLL;
                 }}>
               {ids.map((id) => {
                 const panel = byId.get(id)!;
@@ -385,7 +358,7 @@ export function PanelLayout({ layout, panels, onChange, onActivate, onReset, ove
                 ].filter((group) => group.length).flatMap((group, index): MenuEntry[] => index ? ["separator", ...group] : group);
                 const tab = (
                     <div key={id} className={`dock-tab${id === active ? " is-active" : ""}${dragging === id ? " is-dragged" : ""}${target?.area === area && target.before === id ? " is-drop-before" : ""}`}
-                      draggable={!locked} title={panel.source ? t("panels.fromPlugin", { title: panel.title, plugin: panel.source }) : panel.title}
+                      draggable={!locked} title={panel.source ? t("panels.fromPlugin", { title: panel.title, plugin: panel.source }) : panel.heading ?? panel.title}
                       // A middle click closes a tab, as in a browser.
                       onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
                       onAuxClick={(event) => { if (event.button === 1 && !locked) close(id); }}
@@ -400,7 +373,7 @@ export function PanelLayout({ layout, panels, onChange, onActivate, onReset, ove
                         aria-label={panel.badge ? `${panel.title} (${panel.badge})` : panel.title} onClick={() => activate(area, id)}
                         onDoubleClick={() => { if (present.length) toggleMax(area); }}>
                         <span className="dock-tab-icon" aria-hidden="true">{panel.icon}</span>
-                        <span className="dock-tab-label">{panel.title}</span>
+                        <span className="dock-tab-label">{panel.heading ?? panel.title}</span>
                         {panel.badge ? <span className="dock-tab-badge">{panel.badge}</span> : null}
                       </button>
                       {locked ? null : <button type="button" className="dock-tab-close" aria-label={t("panels.close", { title: panel.title })} onClick={() => close(id)}>
@@ -412,12 +385,20 @@ export function PanelLayout({ layout, panels, onChange, onActivate, onReset, ove
                   <ContextMenu key={id} items={menu}>{tab}</ContextMenu>
                 );
               })}
+              </div>
+              {ids.length > 1 ? (
+                <DropdownMenu trigger={(props) => (
+                  <IconButton {...props} size="sm" label={t("panels.all")} className="dock-all"><ChevronDown size="sm" /></IconButton>
+                )} items={ids.map((id) => {
+                  const panel = byId.get(id)!;
+                  return { label: panel.title, icon: panel.icon, checked: id === active, onSelect: () => activate(area, id) };
+                })} />
+              ) : null}
               {closed.length ? (
                 <DropdownMenu trigger={(props) => (
                   <IconButton {...props} size="sm" label={t("panels.add")} className="dock-add"><Plus size="sm" /></IconButton>
                 )} items={addMenu(area)} />
               ) : null}
-              </div>
               {ids.map((id) => <div key={id} ref={slotRef(id)} className="dock-toolbar" hidden={id !== active} />)}
               <DockToolsMenu />
               {present.length ? (
@@ -426,7 +407,6 @@ export function PanelLayout({ layout, panels, onChange, onActivate, onReset, ove
                   {max ? <Minimize size="sm" /> : <Maximize size="sm" />}
                 </IconButton>
               ) : null}
-              {inTitlebar && area === endArea ? <div ref={setTitleEnd} className="dock-title-end" /> : null}
             </DockTabStrip>
             <div className={`dock-body${area === "center" && overlay ? " has-float" : ""}`}
               onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
@@ -445,10 +425,10 @@ export function PanelLayout({ layout, panels, onChange, onActivate, onReset, ove
             {area === "center" || stacked || max ? null : (
               <div className={`dock-resizer dock-resizer-${area}`} role="separator" tabIndex={0}
                 aria-orientation={area === "bottom" ? "horizontal" : "vertical"} aria-label={t("panels.resize", { area: areaLabel(area) })}
-                aria-valuenow={layout[area].size}
+                aria-valuenow={sizeOf(area)}
                 onPointerDown={(event) => {
                   if (!root.current || event.button !== 0) return;
-                  resizeDrag.current = { area, bounds: root.current.getBoundingClientRect(), size: layout[area].size };
+                  resizeDrag.current = { area, bounds: root.current.getBoundingClientRect(), size: sizeOf(area) };
                   event.currentTarget.setPointerCapture(event.pointerId);
                   document.documentElement.classList.add("is-resizing-dock");
                 }}
@@ -459,7 +439,7 @@ export function PanelLayout({ layout, panels, onChange, onActivate, onReset, ove
                   const shrink = area === "left" ? "ArrowLeft" : area === "right" ? "ArrowRight" : "ArrowDown";
                   if (event.key !== grow && event.key !== shrink) return;
                   event.preventDefault();
-                  const size = layout[area].size + (event.key === grow ? 16 : -16);
+                  const size = sizeOf(area) + (event.key === grow ? 16 : -16);
                   onChange({ ...layout, [area]: { ...layout[area], size: Math.max(MIN_SIZE, size) } });
                 }} />
             )}
@@ -478,22 +458,37 @@ export function PanelLayout({ layout, panels, onChange, onActivate, onReset, ove
 }
 
 /**
- * An area's tab strip. The active panel's toolbar shortens its titles first;
- * when it still does not fit beside the tabs, the tabs you aren't on keep only
- * their icons, and then the toolbar's tools fold into a menu one at a time
- * (see panel-tools.tsx). As the strip widens, the tools come back first, each
- * once its toolbar has the room it lacked; then the tabs get their labels back
- * once the strip is wider than when it compacted, or the tabs change. A single
- * tab reads as the area's title, without a selected fill or close button.
+ * An area's tab strip. Its tabs keep their labels and take up to 60% of the
+ * strip, scrolling past it (see panel-layout.css), so opening one moves none.
+ * The active panel's toolbar shortens its titles first; when it still does not
+ * fit, its tools fold into a menu one at a time (see panel-tools.tsx), and come
+ * back each once its toolbar has the room it lacked. A single tab reads as the
+ * area's title, without a selected fill.
  */
-function DockTabStrip({ single, resetKey, titlebar, children, ...props }: { single: boolean; resetKey: string; titlebar: boolean; children: ReactNode } & HTMLAttributes<HTMLDivElement>) {
+function DockTabStrip({ single, resetKey, children, ...props }: { single: boolean; resetKey: string; children: ReactNode } & HTMLAttributes<HTMLDivElement>) {
   const strip = useRef<HTMLDivElement>(null);
-  const [compact, setCompact] = useState(false);
-  const compactWidth = useRef(0);
+  // Whether the tabs scroll, and past which edges, as classes for ▾ and the fades.
+  const [scroll, setScroll] = useState("");
   // The active panel's tools, and their version, so folding one checks again.
   const [tools, setTools] = useState<ToolScope>();
   const [toolsVersion, setToolsVersion] = useState(0);
-  useLayoutEffect(() => setCompact(false), [resetKey]);
+  useLayoutEffect(() => {
+    const list = strip.current?.querySelector<HTMLElement>(".dock-tab-list");
+    if (!list) return;
+    const measure = () => {
+      const { scrollLeft, scrollWidth, clientWidth } = list;
+      setScroll(`${scrollWidth > clientWidth + 1 ? " is-crowded" : ""}${scrollLeft > 1 ? " is-scrolled-start" : ""}${scrollLeft + clientWidth < scrollWidth - 1 ? " is-scrolled-end" : ""}`);
+    };
+    measure();
+    list.addEventListener("scroll", measure, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    observer?.observe(list);
+    for (const tab of list.querySelectorAll(".dock-tab")) observer?.observe(tab);
+    return () => {
+      list.removeEventListener("scroll", measure);
+      observer?.disconnect();
+    };
+  }, [resetKey]);
   // The open tab scrolls into view in a crowded strip, without moving anything around it.
   useLayoutEffect(() => {
     const list = strip.current?.querySelector(".dock-tab-list");
@@ -502,7 +497,7 @@ function DockTabStrip({ single, resetKey, titlebar, children, ...props }: { sing
     const box = list.getBoundingClientRect(), at = tab.getBoundingClientRect();
     if (at.left < box.left) list.scrollLeft -= box.left - at.left;
     else if (at.right > box.right) list.scrollLeft += at.right - box.right;
-  }, [resetKey, compact]);
+  }, [resetKey]);
   useLayoutEffect(() => {
     const element = strip.current;
     const list = element?.querySelector(".dock-tab-list");
@@ -526,23 +521,16 @@ function DockTabStrip({ single, resetKey, titlebar, children, ...props }: { sing
       if (waiting) return;
       const over = Math.max(overflow(element), toolbar ? overflow(toolbar) : 0);
       if (over > 1) {
-        if (!compact && element.querySelector(".dock-tab:not(.is-active)")) {
-          compactWidth.current = element.clientWidth;
-          setCompact(true);
-        } else if (scope?.canFold() && toolbar) {
+        if (scope?.canFold() && toolbar) {
           waiting = true;
           scope.fold(toolbar.clientWidth + over);
         }
         return;
       }
-      if (scope?.folded) {
-        if (toolbar && toolbar.clientWidth >= scope.nextNeed()) {
-          waiting = true;
-          scope.unfold();
-        }
-        return;
+      if (scope?.folded && toolbar && toolbar.clientWidth >= scope.nextNeed()) {
+        waiting = true;
+        scope.unfold();
       }
-      if (compact && element.clientWidth > compactWidth.current + 24) setCompact(false);
     };
     check();
     const arrivals = new MutationObserver(check);
@@ -564,8 +552,8 @@ function DockTabStrip({ single, resetKey, titlebar, children, ...props }: { sing
       observer?.disconnect();
       unsubscribe?.();
     };
-  }, [compact, resetKey, toolsVersion]);
-  return <div ref={strip} className={`dock-tabs${compact ? " is-compact" : ""}${single ? " is-single" : ""}${titlebar ? " is-titlebar" : ""}`} {...props}>
+  }, [resetKey, toolsVersion]);
+  return <div ref={strip} className={`dock-tabs${scroll}${single ? " is-single" : ""}`} {...props}>
     <StripTools.Provider value={{ scope: tools, version: toolsVersion }}>{children}</StripTools.Provider>
   </div>;
 }

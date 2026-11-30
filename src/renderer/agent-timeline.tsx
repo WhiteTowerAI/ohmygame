@@ -3,7 +3,6 @@ import { ChangeCounts } from "./change-counts.js";
 import { FileDiff } from "./file-diff.js";
 import { sendsMessage } from "./general-preferences.js";
 import {
-  Box,
   Check,
   ChatSquare,
   Film,
@@ -36,10 +35,12 @@ import { splitPluginMentions } from "../shared/plugins.js";
 import { PluginGlyph, PluginMentionGlyph } from "./plugin-icons.js";
 import { ImageGallery } from "./image-viewer.js";
 import { AssetDialogShell, AssetMedia, useNearViewport } from "./asset-gallery.js";
-import { mcpToolBrand, mcpToolLabel } from "./mcp-tool-presentation.js";
+import { humanizeIdentifier, mcpToolBrand, mcpToolLabel } from "./mcp-tool-presentation.js";
+import { builtInTool, builtInToolIcon, pluginTool, toolDisplayName, type PluginToolPlugin } from "./tool-presentation.js";
 import { formatBytes } from "./format-bytes.js";
 import { toolGroupSummary, type ToolItem } from "./work-items.js";
-import { ModelPreview } from "./model-preview.js";
+import { ModelThumbnail } from "./model-thumbnail.js";
+import { useWorkspaceAssetUrl } from "./use-workspace-asset-url.js";
 import { collectArtifacts, mergeCompletedCompactionTurns, projectTurnDisplay, turnDisplayClock, type TurnDisplay } from "./turn-display.js";
 import { SelectedTextMenu } from "./selected-text-menu.js";
 import { PromptContextIcon } from "./chat-reference.js";
@@ -78,6 +79,7 @@ interface AgentTimelineProps {
   onLimitResumeChange?: (on: boolean) => void;
 }
 
+const ModelRevision = createContext(0);
 const WorkspaceLinkContext = createContext<Pick<AgentTimelineProps, "workspacePath" | "onOpenWorkspaceFile" | "onOpenInBrowser"> & { projectId: string }>({ projectId: "" });
 const PluginsContext = createContext<ConversationCapabilities["plugins"]>([]);
 const NO_PLUGINS: ConversationCapabilities["plugins"] = [];
@@ -94,7 +96,7 @@ function turnDisplay(turn: ThreadTurn): TurnDisplay {
 }
 
 export const AgentTimeline = memo(function AgentTimeline(props: AgentTimelineProps) {
-  return <ConversationTimeline key={props.turns[0]?.conversationId} {...props} />;
+  return <ModelRevision.Provider value={props.workspaceRevision ?? 0}><ConversationTimeline key={props.turns[0]?.conversationId} {...props} /></ModelRevision.Provider>;
 });
 
 const HISTORY_PAGE = 40;
@@ -584,15 +586,15 @@ function ToolActivityGroup({ tools, thinking }: { tools: ToolItem[]; thinking: b
   // An agent may run its calls one at a time: the one running names the group, not those behind it.
   const busy = tools.some((tool) => tool.status === "inProgress");
   const runningTool = tools.findLast((tool) => tool.status === "inProgress") ?? tools.findLast((tool) => tool.status === "preparing");
-  const runningPresentation = runningTool ? toolPresentation(runningTool) : undefined;
-  const Icon = runningPresentation?.icon ?? toolGroupIcon(tools);
-  const runningLabel = runningTool && runningPresentation ? runningToolGroupLabel(runningTool, runningPresentation.label) : undefined;
+  const plugins = useContext(PluginsContext);
+  const runningPresentation = runningTool ? toolPresentation(runningTool, plugins) : undefined;
+  const runningLabel = runningTool && runningPresentation ? runningToolGroupLabel(runningTool, runningPresentation.label, plugins) : undefined;
   const showThinking = thinking && !runningTool;
-  const summaryLabel = showThinking ? t("timeline.thinking") : runningLabel ?? toolGroupSummary(tools);
+  const summaryLabel = showThinking ? t("timeline.thinking") : runningLabel ?? toolGroupSummary(tools, plugins);
   return (<>
     <LazyDetails className="tool-activity-group" summary={
       <summary className={`tool-group-summary${showThinking ? " tool-group-summary-thinking" : ""}`}>
-        {showThinking ? null : <Icon size={13} aria-hidden="true" />}
+        {showThinking ? null : <ToolGlyph presentation={runningPresentation ?? { icon: toolGroupIcon(tools) }} />}
         <ShimmerText text={summaryLabel} active={Boolean(runningTool || showThinking)} className="tool-label" title={summaryLabel} role={showThinking ? "status" : undefined} />
         <ChevronRight className="tool-group-chevron" size="sm" aria-hidden="true" />
       </summary>}>
@@ -607,6 +609,14 @@ function ToolActivityGroup({ tools, thinking }: { tools: ToolItem[]; thinking: b
 
 type ToolIcon = IconComponent | typeof GodotIcon;
 
+/** A tool's icon, or the plugin's own for a plugin's tool. */
+function ToolGlyph({ presentation }: { presentation: { icon: ToolIcon; plugin?: PluginToolPlugin } }) {
+  const Icon = presentation.icon;
+  return presentation.plugin
+    ? <span className="tool-brand-icon tool-plugin-glyph" aria-hidden="true"><PluginGlyph plugin={presentation.plugin} size={13} /></span>
+    : <Icon size={13} aria-hidden="true" />;
+}
+
 function toolGroupIcon(tools: ToolItem[]): ToolIcon {
   if (tools.some((tool) => tool.type === "dynamicToolCall" && tool.tool === "generate_image")) return WandSparkles;
   if (tools.some((tool) => tool.type === "dynamicToolCall" && (tool.tool === "edit" || tool.tool === "write"))) return Pencil;
@@ -614,6 +624,8 @@ function toolGroupIcon(tools: ToolItem[]): ToolIcon {
   if (tools.some((tool) => tool.type === "dynamicToolCall" && (tool.tool === "grep" || tool.tool === "find"))) return Search;
   if (tools.some((tool) => tool.type === "dynamicToolCall" && tool.tool === "bash")) return Terminal;
   if (tools.some((tool) => tool.type === "dynamicToolCall" && tool.tool === "game_use")) return Gamepad2;
+  const named = tools.find((tool) => tool.type === "dynamicToolCall" && builtInToolIcon(tool.tool));
+  if (named?.type === "dynamicToolCall") return builtInToolIcon(named.tool)!;
   const mcpCalls = tools.filter((tool): tool is Extract<ToolItem, { type: "mcpToolCall" }> => tool.type === "mcpToolCall");
   if (mcpCalls.some((call) => mcpToolBrand(call) === "godot")) return GodotIcon;
   if (mcpCalls.length > 0) return Plug;
@@ -900,15 +912,15 @@ function isQueued(item: ToolItem): boolean {
 }
 
 function ToolActivity({ item, completed = false, queued = false }: { item: Extract<ThreadItem, { type: "dynamicToolCall" | "mcpToolCall" }>; completed?: boolean; queued?: boolean }) {
-  const presentation = completed ? completedToolPresentation(item) : toolPresentation(item);
-  const Icon = presentation.icon;
+  const plugins = useContext(PluginsContext);
+  const presentation = completed ? completedToolPresentation(item, plugins) : toolPresentation(item, plugins);
   const label = item.status === "preparing" && item.type === "dynamicToolCall"
-    ? queued ? t("timeline.queued", { tool: item.tool }) : preparingToolLabel(item.tool)
+    ? queued ? t("timeline.queued", { tool: toolDisplayName(item.tool, plugins) }) : preparingToolLabel(item.tool, plugins)
     : presentation.label;
   const expandable = hasToolDetails(item);
   const row = (
     <div className={`tool-activity tool-row${expandable ? " tool-row-expandable" : ""} timeline-activity tool-${item.status}`}>
-      <Icon size={13} aria-hidden="true" />
+      <ToolGlyph presentation={presentation} />
       <span className="tool-label" title={label}>{label}</span>
       {item.type === "dynamicToolCall" && ["edit", "write"].includes(item.tool) && item.status === "completed" && item.lineChanges ? <ChangeCounts lines={item.lineChanges} /> : null}
       {expandable ? <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" /> : null}
@@ -1031,11 +1043,34 @@ function formatToolValue(value: unknown): string {
 function ArtifactStrip({ projectId, artifacts, pending }: { projectId?: string; artifacts: ToolArtifact[]; pending: number }) {
   if (!projectId || artifacts.length + pending === 0) return null;
   return <div className="tool-artifact-strip">
-    {artifacts.map((artifact) => <ArtifactThumbnail key={artifact.path} projectId={projectId} artifact={artifact} />)}
+    {artifacts.map((artifact) => artifact.type === "model"
+      ? <ModelResult key={artifact.path} projectId={projectId} path={artifact.path} />
+      : <ArtifactThumbnail key={artifact.path} projectId={projectId} artifact={artifact} />)}
     {Array.from({ length: pending }, (_, index) => <span key={index} className="tool-artifact-tile tool-artifact-pending" role="status" aria-label={t("timeline.generating")}>
       <Spinner size="md" aria-hidden="true" />
     </span>)}
   </div>;
+}
+
+function ModelResult({ projectId, path }: { projectId: string; path: string }) {
+  const [open, setOpen] = useState(false);
+  const revision = useContext(ModelRevision);
+
+  const name = path.split("/").at(-1) ?? path;
+  const titleId = useId();
+  return <div className="tool-artifact-tile" title={name}>
+    <button type="button" className="tool-artifact-open" aria-label={t("imageViewer.open", { name })} onClick={() => setOpen(true)}>
+      <ModelThumbnail project={projectId} path={path} revision={revision} label={name} />
+    </button>
+    {open ? createPortal(<AssetDialogShell title={name} labelledBy={titleId} footer={null} onClose={() => setOpen(false)}
+      preview={<ResultModelPreview projectId={projectId} path={path} revision={revision} label={name} />} />, document.body) : null}
+  </div>;
+}
+
+function ResultModelPreview({ projectId, path, revision, label }: { projectId: string; path: string; revision: number; label: string }) {
+  const preview = useWorkspaceAssetUrl(projectId, path, revision, undefined, true, true);
+  if (preview.url) return <AssetMedia type="model" url={preview.url} label={label} />;
+  return preview.error ? <span role="alert">{preview.error}</span> : <span role="status">{t("modelPreview.loading")}</span>;
 }
 
 function ArtifactThumbnail({ projectId, artifact }: { projectId: string; artifact: ToolArtifact }) {
@@ -1043,7 +1078,7 @@ function ArtifactThumbnail({ projectId, artifact }: { projectId: string; artifac
   const [open, setOpen] = useState(false);
   const [target, visible] = useNearViewport<HTMLDivElement>();
   const titleId = useId();
-  // For now a model's tile is the model itself, held still; ModelPreview loads a row of them two at a time.
+
   useEffect(() => {
     if (!visible) return;
     let disposed = false;
@@ -1065,11 +1100,9 @@ function ArtifactThumbnail({ projectId, artifact }: { projectId: string; artifac
       ? <ImageGallery className="tool-generated-image-gallery" images={[{ ...preview, name }]} alt={() => t("timeline.generatedImage")} />
       : null}</div>;
   }
-  const label = artifact.type === "model" ? t("timeline.generated3d") : t("timeline.generatedVideo");
+  const label = t("timeline.generatedVideo");
   return <div ref={target} className="tool-artifact-tile" title={name}>
-    {artifact.type === "model" ? <button type="button" className="tool-artifact-open" aria-label={t("imageViewer.open", { name: label })} onClick={() => setOpen(true)}>
-      {preview ? <ModelPreview source={preview.url} label={label} minHeight={96} interactive={false} controls={false} /> : <Box size={28} aria-hidden="true" />}
-    </button> : preview ? <button type="button" className="tool-artifact-open" aria-label={t("imageViewer.open", { name: label })} onClick={() => setOpen(true)}>
+    {preview ? <button type="button" className="tool-artifact-open" aria-label={t("imageViewer.open", { name: label })} onClick={() => setOpen(true)}>
       <video src={preview.url} muted playsInline preload="metadata" onLoadedMetadata={(event) => { event.currentTarget.currentTime = 0.01; }} />
       <span className="tool-artifact-badge" aria-hidden="true"><Film size="xs" /></span>
     </button> : null}
@@ -1079,7 +1112,7 @@ function ArtifactThumbnail({ projectId, artifact }: { projectId: string; artifac
   </div>;
 }
 
-function preparingToolLabel(toolName: string): string {
+function preparingToolLabel(toolName: string, plugins: ConversationCapabilities["plugins"]): string {
   switch (toolName) {
     case "bash":
     case "read":
@@ -1089,11 +1122,11 @@ function preparingToolLabel(toolName: string): string {
     case "mcp":
     case "game_use":
     case "tool": return t(`timeline.preparing.${toolName}`);
-    default: return t("timeline.preparing.other", { tool: toolName });
+    default: return t("timeline.preparing.other", { tool: toolDisplayName(toolName, plugins) });
   }
 }
 
-function runningToolGroupLabel(item: ToolCallItem, label: string): string {
+function runningToolGroupLabel(item: ToolCallItem, label: string, plugins: ConversationCapabilities["plugins"]): string {
   if (item.type === "mcpToolCall") return label;
   switch (item.tool) {
     case "edit":
@@ -1103,11 +1136,13 @@ function runningToolGroupLabel(item: ToolCallItem, label: string): string {
     case "find": return t("timeline.group.search");
     case "ls": return t("timeline.group.list");
     case "web_search": return t("timeline.group.web");
-    default: return item.status === "preparing" ? preparingToolLabel(item.tool) : label;
+    default: return item.status === "preparing" ? preparingToolLabel(item.tool, plugins) : label;
   }
 }
 
-function toolPresentation(item: Extract<ThreadItem, { type: "dynamicToolCall" | "mcpToolCall" }>): { icon: ToolIcon; label: string } {
+type ToolPresentation = { icon: ToolIcon; label: string; plugin?: PluginToolPlugin };
+
+function toolPresentation(item: Extract<ThreadItem, { type: "dynamicToolCall" | "mcpToolCall" }>, plugins: ConversationCapabilities["plugins"]): ToolPresentation {
   if (item.type === "mcpToolCall") {
     return { icon: mcpToolBrand(item) === "godot" ? GodotIcon : Plug, label: mcpToolLabel(item) };
   }
@@ -1124,12 +1159,11 @@ function toolPresentation(item: Extract<ThreadItem, { type: "dynamicToolCall" | 
     case "ls": return { icon: FileText, label: withTarget("listing", values) };
     case "web_search": return { icon: Search, label: searchLabel("searchingWeb", values) };
     case "game_use": return { icon: Gamepad2, label: playtestLabel(values, false) };
-    case "generate_image": return { icon: WandSparkles, label: t("timeline.generatingImage") };
-    default: return { icon: Toolbox, label: toolName };
+    default: return namedToolPresentation(toolName, plugins, false);
   }
 }
 
-function completedToolPresentation(item: Extract<ThreadItem, { type: "dynamicToolCall" | "mcpToolCall" }>): { icon: ToolIcon; label: string } {
+function completedToolPresentation(item: Extract<ThreadItem, { type: "dynamicToolCall" | "mcpToolCall" }>, plugins: ConversationCapabilities["plugins"]): ToolPresentation {
   if (item.type === "mcpToolCall") {
     return { icon: mcpToolBrand(item) === "godot" ? GodotIcon : Plug, label: mcpToolLabel(item) };
   }
@@ -1146,9 +1180,18 @@ function completedToolPresentation(item: Extract<ThreadItem, { type: "dynamicToo
     case "ls": return { icon: FileText, label: withTarget("listed", values) };
     case "web_search": return { icon: Search, label: searchLabel("searchedWeb", values) };
     case "game_use": return { icon: Gamepad2, label: playtestLabel(values, true) };
-    case "generate_image": return { icon: WandSparkles, label: t("timeline.generatedImage") };
-    default: return { icon: Toolbox, label: t("timeline.used", { tool: toolName }) };
+    default: return namedToolPresentation(toolName, plugins, true);
   }
+}
+
+/** One of OhMyGame's own tools by its texts, a plugin's under the plugin, and any other by its name in words. */
+function namedToolPresentation(toolName: string, plugins: ConversationCapabilities["plugins"], completed: boolean): ToolPresentation {
+  const builtIn = builtInTool(toolName);
+  if (builtIn) return { icon: builtIn.icon, label: completed ? builtIn.done() : builtIn.running };
+  const plugin = pluginTool(toolName, plugins);
+  if (plugin) return { icon: Plug, plugin: plugin.plugin, label: t("timeline.pluginTool", { plugin: plugin.plugin.displayName, tool: plugin.tool }) };
+  const name = humanizeIdentifier(toolName);
+  return { icon: Toolbox, label: completed ? t("timeline.used", { tool: name }) : name };
 }
 
 function playtestLabel(values: Record<string, unknown> | undefined, completed: boolean): string {

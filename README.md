@@ -107,7 +107,7 @@ the [runtime](docs/runtime.md), [coding agents](docs/coding-agents.md),
 
 ## Build from source
 
-Requires [Bun](https://bun.sh) 1.4.2+ and Node.js 22.19+.
+Requires [Bun](https://bun.sh) 1.4.5+ and Node.js 22.19+.
 
 ```bash
 git clone https://github.com/WhiteTowerAI/ohmygame.git
