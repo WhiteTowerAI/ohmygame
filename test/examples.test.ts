@@ -57,9 +57,9 @@ async function writeExamples(): Promise<string> {
   return directory;
 }
 
-async function startApp(examplesDirectory?: string) {
+async function startApp(examplesDirectory?: string, dataDirectory?: string) {
   const app = createApp({
-    dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-examples-data-")),
+    dataDirectory: dataDirectory ?? await mkdtemp(path.join(tmpdir(), "ohmygame-examples-data-")),
     examplesDirectory,
   });
   apps.push(app);
