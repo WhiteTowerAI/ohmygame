@@ -125,21 +125,16 @@ export class JsonRpcProcess {
           }),
         )
       ).then(
-        (result) => {
-          if (this.process.running)
-            this.process.write({ jsonrpc: "2.0", id, result });
-        },
-        (cause) => {
-          if (this.process.running)
-            this.process.write({
-              jsonrpc: "2.0",
-              id,
-              error: {
-                code: rpcErrorCode(cause) ?? -32000,
-                message: cause instanceof Error ? cause.message : String(cause),
-              },
-            });
-        },
+        (result) => this.process.answer({ jsonrpc: "2.0", id, result }),
+        (cause) =>
+          this.process.answer({
+            jsonrpc: "2.0",
+            id,
+            error: {
+              code: rpcErrorCode(cause) ?? -32000,
+              message: cause instanceof Error ? cause.message : String(cause),
+            },
+          }),
       );
       return;
     }

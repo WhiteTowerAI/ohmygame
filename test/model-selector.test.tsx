@@ -3,7 +3,7 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { filterModels, groupModelsByProvider, ModelSelector, useAgentModels } from "../src/renderer/model-selector.js";
+import { filterModels, groupModelsByProvider, ModelSelector, useAgentModels, useTextModels } from "../src/renderer/model-selector.js";
 import type { AgentModel, AgentModelCatalog, AgentModelRef, AgentReasoningLevel } from "../src/shared/contracts.js";
 import { MODELS_CHANGED_EVENT } from "../src/renderer/model-settings-events.js";
 import { PROVIDER_ICONS } from "../src/renderer/provider-icons.js";
@@ -51,7 +51,7 @@ describe("ModelSelector", () => {
       <ModelSelector models={[model]} onChange={() => undefined} onReasoningChange={() => undefined} />,
     );
 
-    expect(html).toContain("No language model");
+    expect(html).toContain("No model available");
     expect(html).not.toContain("disabled=\"\"");
   });
 
@@ -68,7 +68,7 @@ describe("ModelSelector", () => {
       <ModelSelector models={[]} value={model} onChange={() => undefined} onReasoningChange={() => undefined} />,
     );
     expect(html).toContain("GPT Test");
-    expect(html).not.toContain("No language model");
+    expect(html).not.toContain("No model available");
   });
 
   it("groups models by provider while preserving provider and model order", () => {
@@ -240,6 +240,32 @@ describe("ModelSelector interaction", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it("offers the canvas Pi's models and the coding agents' that run sealed, with the chat default among them", async () => {
+    const sealed: AgentModel = { provider: "claude-code-cli", providerName: "Claude Code", id: "sonnet", name: "Sonnet", reasoningLevels: [], nativeReasoningLevels: ["low", "high"], standalone: true };
+    const chatOnly: AgentModel = { provider: "agent.acme.gem.plain", providerName: "Gem", id: "fast", name: "Fast", reasoningLevels: [] };
+    let catalog: AgentModelCatalog = { models: [model, sealed, chatOnly], defaultModel: { provider: sealed.provider, id: sealed.id }, defaultNativeReasoningLevel: "high", defaultReasoningLevel: "medium" };
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.endsWith("/health")) return Response.json({ status: "ok" });
+      expect(new URL(url, window.location.origin).searchParams.get("runtimes")).toBe("1");
+      return Response.json(catalog);
+    });
+    function Catalog() {
+      const text = useTextModels();
+      return <output>{text.models.map((item) => item.name).join(", ")} | {text.defaultModel?.id} {text.defaultNativeReasoningLevel ?? "-"}</output>;
+    }
+    await act(async () => root.render(<Catalog />));
+    expect(container.textContent).toBe("GPT Test, Sonnet | sonnet high");
+    // A chat default that can't answer outside a conversation gives way to the first model.
+    catalog = { ...catalog, defaultModel: { provider: chatOnly.provider, id: chatOnly.id } };
+    await act(async () => { window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)); });
+    expect(container.textContent).toBe("GPT Test, Sonnet | gpt-test -");
+    // The daemon's choice for answers outside a conversation wins, such as the app's Pi default.
+    const other: AgentModel = { ...model, id: "gpt-other", name: "GPT Other" };
+    catalog = { ...catalog, models: [model, other, sealed, chatOnly], textDefaultModel: { provider: other.provider, id: other.id } };
+    await act(async () => { window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)); });
+    expect(container.textContent).toBe("GPT Test, GPT Other, Sonnet | gpt-other -");
+  });
+
   it("quietly reloads a pending Pi catalog while keeping existing models available", async () => {
     vi.useFakeTimers();
     const next = { ...model, id: "new-model", name: "New model" };
@@ -296,10 +322,11 @@ describe("ModelSelector interaction", () => {
     }
   });
 
-  it("selects an arbitrary native variant without changing Pi reasoning", async () => {
+  // The canvas offers coding agents' models too, with their own effort.
+  it.each(["chat", "canvas"] as const)("selects an arbitrary native variant without changing Pi reasoning in the %s variant", async (variant) => {
     const native: AgentModel = { ...model, provider: "opencode-cli", reasoningLevels: [], nativeReasoningLevels: ["low", "balanced-custom"] };
     const onNativeReasoningChange = vi.fn(), onReasoningChange = vi.fn();
-    await act(async () => root.render(<ModelSelector models={[native]} value={native} nativeReasoningLevel="low" onChange={() => {}} onReasoningChange={onReasoningChange} onNativeReasoningChange={onNativeReasoningChange} />));
+    await act(async () => root.render(<ModelSelector variant={variant} models={[native]} value={native} nativeReasoningLevel="low" onChange={() => {}} onReasoningChange={onReasoningChange} onNativeReasoningChange={onNativeReasoningChange} />));
     await act(async () => container.querySelector<HTMLButtonElement>("button")!.click());
     const custom = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((option) => option.textContent === "balanced-custom")!;
     expect(custom).toBeDefined();

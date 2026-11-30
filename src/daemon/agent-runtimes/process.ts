@@ -109,6 +109,16 @@ export class AgentProcess {
     this.child.stdin.write(`${JSON.stringify(message)}\n`);
   }
 
+  /**
+   * Answers a request of the CLI's, which goes nowhere once the CLI can't read
+   * it, such as a tool that settles after its turn was interrupted: its exit
+   * reports it going away.
+   */
+  answer(message: unknown): void {
+    if (!this.running || !this.child.stdin || this.child.stdin.destroyed) return;
+    this.child.stdin.write(`${JSON.stringify(message)}\n`);
+  }
+
   exited(): Promise<void> {
     return this.#exited;
   }

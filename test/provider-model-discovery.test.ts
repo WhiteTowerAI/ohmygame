@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { discoverProviderModels, namedNotForChat } from "../src/daemon/provider-model-discovery.js";
+import { discoverProviderModels } from "../src/daemon/provider-model-discovery.js";
+import { namedNotForChat } from "../src/shared/custom-models.js";
 import { MODEL_3D_PRESETS } from "../src/shared/model3d-presets.js";
 
 const connection = { baseUrl: "https://gateway.example/v1/", api: "openai-completions", authentication: "api_key", apiKey: "test-discovery-key" };
@@ -60,9 +61,9 @@ describe("provider model discovery", () => {
   });
 
   it("tells chat models from others by name in a list of ids alone", () => {
-    for (const id of ["BAAI/bge-m3", "Qwen/Qwen3-Embedding-8B", "netease-youdao/bce-reranker-base_v1", "BAAI/bge-reranker-v2-m3", "FunAudioLLM/SenseVoiceSmall", "FunAudioLLM/CosyVoice2-0.5B", "fishaudio/fish-speech-1.5", "black-forest-labs/FLUX.1-dev", "Kwai-Kolors/Kolors", "Qwen/Qwen-Image-Edit", "Wan-AI/Wan2.2-T2V-A14B", "openai/whisper-large-v3", "nomic-embed-text"])
+    for (const id of ["BAAI/bge-m3", "Qwen/Qwen3-Embedding-8B", "netease-youdao/bce-reranker-base_v1", "BAAI/bge-reranker-v2-m3", "FunAudioLLM/SenseVoiceSmall", "FunAudioLLM/CosyVoice2-0.5B", "fishaudio/fish-speech-1.5", "black-forest-labs/FLUX.1-dev", "Kwai-Kolors/Kolors", "Qwen/Qwen-Image-Edit", "Wan-AI/Wan2.2-T2V-A14B", "openai/whisper-large-v3", "nomic-embed-text", "dall-e-3", "seedream-5", "imagen-4", "text-moderation-latest"])
       expect(namedNotForChat(id), id).toBe(true);
-    for (const id of ["deepseek-ai/DeepSeek-V4.1-Flash", "Qwen/Qwen3-Coder-480B-A35B-Instruct", "zai-org/GLM-5.3", "moonshotai/Kimi-K3.1", "stepfun-ai/step-3", "meta-llama/Llama-3.3-70B-Instruct", "Qwen/Qwen3-VL-235B-A22B-Instruct", "tencent/hy4"])
+    for (const id of ["deepseek-ai/DeepSeek-V4.1-Flash", "Qwen/Qwen3-Coder-480B-A35B-Instruct", "zai-org/GLM-5.3", "moonshotai/Kimi-K3.1", "stepfun-ai/step-3", "meta-llama/Llama-3.3-70B-Instruct", "Qwen/Qwen3-VL-235B-A22B-Instruct", "tencent/hy4", "gpt-5.5", "claude-opus-5-5"])
       expect(namedNotForChat(id), id).toBe(false);
   });
 

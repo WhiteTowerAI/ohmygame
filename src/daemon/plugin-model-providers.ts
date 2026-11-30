@@ -4,7 +4,8 @@ import { anthropicThinkingCompat, customModelCatalog, customThinkingLevelMap, kn
 import { automaticThinkingLevelMap } from "../shared/reasoning.js";
 import { localizePluginString, type PluginIndexEntry, type PluginLocale } from "./plugin-index.js";
 import type { PluginServices } from "./plugin-services.js";
-import { discoverProviderModels, namedNotForChat } from "./provider-model-discovery.js";
+import { discoverProviderModels } from "./provider-model-discovery.js";
+import { namedNotForChat } from "../shared/custom-models.js";
 
 // The model providers installed plugins add (`contributes.providers`). Each
 // joins the model runtime as a provider of its own, like one the person adds

@@ -33,6 +33,7 @@ import {
   acquireCodexServer,
   type CodexServerLease,
 } from "./codex-server-pool.js";
+import { sealedCodexConfig } from "./codex-sealed.js";
 import { NativeSessionExpiredError, type NativeUsage } from "./native-session.js";
 import type { AgentContextUsage, QuestionnaireInput } from "../../shared/contracts.js";
 import { runtimeStartupError } from "./compatibility.js";
@@ -165,12 +166,12 @@ export class CodexDriver implements NativeDriver {
 
   constructor(private readonly context: DriverContext) {
     this.#threadId = context.resume;
-    this.#writeProfile = isAgentPermissionMode(
-      "codex-cli",
-      context.permissionMode,
-    )
-      ? context.permissionMode
-      : FULL_ACCESS_PERMISSION_MODES["codex-cli"];
+    // A sealed thread has no tools of Codex's own to write with.
+    this.#writeProfile = context.sealed
+      ? READ_PROFILE
+      : isAgentPermissionMode("codex-cli", context.permissionMode)
+        ? context.permissionMode
+        : FULL_ACCESS_PERMISSION_MODES["codex-cli"];
   }
 
   async runTurn(
@@ -364,15 +365,21 @@ export class CodexDriver implements NativeDriver {
   }
 
   async #thread(server: CodexAppServer, sink: NativeTurnSink): Promise<string> {
+    const sealed = this.context.sealed;
     const settings = {
       cwd: this.context.workspacePath,
-      // Codex asks when a command needs more than its sandbox allows; full access never asks.
+      // Codex asks when a command needs more than its sandbox allows; full
+      // access never asks, and a sealed thread has nothing to ask about.
       approvalPolicy:
-        this.#writeProfile === ":danger-full-access" ? "never" : "on-request",
+        sealed || this.#writeProfile === ":danger-full-access" ? "never" : "on-request",
       permissions: this.#writeProfile,
       model: this.context.model,
-      developerInstructions: this.context.instructions,
-      config: await codexConfig(server, this.context.workspacePath),
+      ...(sealed
+        ? { baseInstructions: this.context.instructions }
+        : { developerInstructions: this.context.instructions }),
+      config: sealed
+        ? sealedCodexConfig(await readCodexConfig(server, this.context.workspacePath, true))
+        : await codexConfig(server, this.context.workspacePath),
     };
     if (this.#threadId) {
       // Bind first: the resume reports the thread's usage so far, which the
@@ -413,7 +420,11 @@ export class CodexDriver implements NativeDriver {
     const started = await server.request<{
       thread?: { id?: string };
       activePermissionProfile?: { id?: string };
-    }>("thread/start", { ...settings, dynamicTools: tools });
+    }>("thread/start", {
+      ...settings,
+      ...(sealed?.ephemeral ? { ephemeral: true } : {}),
+      dynamicTools: tools,
+    });
     requireCodexPermissionProfile(started, this.#writeProfile);
     const id = started.thread?.id;
     if (!id) throw new Error("Codex did not start a thread");
@@ -913,6 +924,8 @@ export class CodexDriver implements NativeDriver {
     if (!matches)
       return refusal(method);
     const approval = codexApproval(method, params);
+    // A sealed thread grants nothing beyond its dynamic tools.
+    if (approval && this.context.sealed) return refusal(method, SEALED_DENIAL);
     if (approval) {
       // Planning never stops to ask: what Codex would ask about is not reading.
       if (turn.readOnly) return refusal(method, PLANNING_DENIAL);
@@ -1013,6 +1026,8 @@ function codexError(message: unknown): string {
 }
 
 const READ_PROFILE = ":read-only";
+/** What a sealed thread answers a request for more than its dynamic tools. */
+const SEALED_DENIAL = "Only the tools OhMyGame provides are available here.";
 
 const APPROVAL_METHODS = new Set([
   "item/commandExecution/requestApproval",
@@ -1023,22 +1038,36 @@ const APPROVAL_METHODS = new Set([
 ]);
 
 /** Keeps the person's Codex configuration, without a recursive connection to OhMyGame. */
-async function codexConfig(
+/**
+ * The person's Codex configuration. A sealed thread needs it to turn their MCP
+ * servers off, so for one (`required`) a failed read stops the thread.
+ */
+async function readCodexConfig(
   server: CodexAppServer,
   workspacePath: string,
-): Promise<Record<string, unknown>> {
+  required = false,
+): Promise<Record<string, unknown> | undefined> {
   try {
     const read = await server.request<{ config?: Record<string, unknown> }>(
       "config/read",
       { cwd: workspacePath },
     );
-    // Avoid recursively reconnecting to OhMyGame through the person's own MCP config.
-    return record(record(read.config?.mcp_servers)?.[EXTERNAL_MCP_SERVER_NAME])
-      ? { [`mcp_servers.${EXTERNAL_MCP_SERVER_NAME}.enabled`]: false }
-      : {};
-  } catch {
-    return {};
+    return read.config;
+  } catch (cause) {
+    if (required) throw cause;
+    return undefined;
   }
+}
+
+async function codexConfig(
+  server: CodexAppServer,
+  workspacePath: string,
+): Promise<Record<string, unknown>> {
+  const config = await readCodexConfig(server, workspacePath);
+  // Avoid recursively reconnecting to OhMyGame through the person's own MCP config.
+  return record(record(config?.mcp_servers)?.[EXTERNAL_MCP_SERVER_NAME])
+    ? { [`mcp_servers.${EXTERNAL_MCP_SERVER_NAME}.enabled`]: false }
+    : {};
 }
 
 /** What Codex asks to be allowed, for the approval card; undefined for other requests. */

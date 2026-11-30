@@ -219,7 +219,7 @@ export interface PluginModelRequest {
   messages: PluginModelMessage[];
   /** Asks for JSON and reads the answer as `json`; the request fails if it isn't JSON. */
   json?: boolean;
-  /** 1 to 8,192; 2,048 when left out. */
+  /** 1 to 8,192; 2,048 when left out. A coding agent's model sets its own. */
   maxTokens?: number;
   /** One of `list()`; the default model when left out. */
   model?: { provider: string; id: string };
@@ -229,7 +229,7 @@ export interface PluginModelResult {
   text: string;
   json?: unknown;
   model: { provider: string; id: string };
-  /** Tokens read and written, which count toward the person's usage. */
+  /** Tokens read and written, which count toward the person's usage; 0 when a coding agent doesn't say. */
   usage: { input: number; output: number };
   stopReason: "stop" | "length";
 }
