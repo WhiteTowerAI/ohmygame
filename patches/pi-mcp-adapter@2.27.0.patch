@@ -226,7 +226,7 @@ index d1bcd1032a34627b0c7fd3adddf06fc063433ad9..61fc68fd17ecd021c3276b6b40f13a63
        ...(tool.inputSchema !== undefined ? { inputSchema: tool.inputSchema } : {}),
        ...(tool.uiResourceUri !== undefined ? { uiResourceUri: tool.uiResourceUri } : {}),
 diff --git a/proxy-modes.ts b/proxy-modes.ts
-index 04c122502709739ef9356c191f6b22d5cbcc7d11..c4c1b919e2e7523e60d222fa75187c7b6a70e915 100644
+index 04c122502709739ef9356c191f6b22d5cbcc7d11..613fdaf9fb5f57e395f4c3238525bc5cfc7a0451 100644
 --- a/proxy-modes.ts
 +++ b/proxy-modes.ts
 @@ -7,7 +7,7 @@ import { getServerPrefix, isServerDisabled, parseUiPromptHandoff } from "./types
@@ -257,7 +257,42 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..c4c1b919e2e7523e60d222fa75187c7b
  }
 
  function getEnabledToolMatches(state: McpExtensionState, toolName: string, exact: boolean): { server: string; tool: ToolMetadata }[] {
-@@ -1108,7 +1107,7 @@ export async function executeCall(
+@@ -595,11 +594,12 @@ export function executeSearch(
+
+   let text = `Found ${page.total} tool${page.total === 1 ? "" : "s"} matching "${query}":\n\n`;
+   for (const match of page.items) {
++    const label = match.tool.ambiguousPath ? `${match.tool.name} (original: ${match.tool.originalName})` : match.tool.name;
+     const approvalMarker = isToolCallApprovalRequired(state.config, match.server, match.tool, state.toolMetadata)
+       ? " (requires approval)"
+       : "";
+     if (showSchemas) {
+-      text += `${match.tool.name}${approvalMarker}\n`;
++      text += `${label}${approvalMarker}\n`;
+       text += `  ${match.tool.description || "(no description)"}\n`;
+       if (match.tool.inputSchema && !match.tool.resourceUri) {
+         const shape = renderTsShape(match.tool.inputSchema);
+@@ -611,7 +611,7 @@ export function executeSearch(
+       }
+       text += "\n";
+     } else {
+-      text += `- ${match.tool.name}${approvalMarker}`;
++      text += `- ${label}${approvalMarker}`;
+       if (match.tool.description) text += ` - ${truncateAtWord(match.tool.description, 50)}`;
+       text += "\n";
+     }
+@@ -622,7 +622,10 @@ export function executeSearch(
+     content: [{ type: "text" as const, text: text.trim() }],
+     details: {
+       mode: "search",
+-      matches: page.items.map(match => ({ server: match.server, tool: match.tool.name, score: match.score })),
++      matches: page.items.map(match => ({
++        server: match.server, tool: match.tool.name, score: match.score,
++        ...(match.tool.ambiguousPath ? { originalName: match.tool.originalName } : {}),
++      })),
+       count: page.total,
+       hasMore: page.hasMore,
+       nextOffset: page.nextOffset,
+@@ -1108,7 +1111,7 @@ export async function executeCall(
        updateStatusBar(state);
        const match = getSingleToolMatch(state.toolMetadata.get(serverName), toolName);
        if (match === "ambiguous") return ambiguousToolResult("call", toolName);
@@ -266,7 +301,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..c4c1b919e2e7523e60d222fa75187c7b
        if (!toolMeta) {
          const available = getToolNames(state, serverName);
          const hint = available.length > 0
-@@ -1147,9 +1146,9 @@ export async function executeCall(
+@@ -1147,9 +1150,9 @@ export async function executeCall(
    );
    if (approval.ok === false) {
      const denied = approval.reason === "denied";
@@ -278,7 +313,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..c4c1b919e2e7523e60d222fa75187c7b
      return {
        content: [{ type: "text" as const, text: message }],
        details: {
-@@ -1196,7 +1195,7 @@ export async function executeCall(
+@@ -1196,7 +1199,7 @@ export async function executeCall(
      state.manager.incrementInFlight(serverName);
 
      if (toolMeta.resourceUri) {
@@ -287,7 +322,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..c4c1b919e2e7523e60d222fa75187c7b
          {
            manager: state.manager,
            config: state.config,
-@@ -1205,7 +1204,7 @@ export async function executeCall(
+@@ -1205,7 +1208,7 @@ export async function executeCall(
          },
          serverName,
          (conn) => conn.client.readResource({ uri: toolMeta.resourceUri! }, requestOptions),
@@ -296,7 +331,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..c4c1b919e2e7523e60d222fa75187c7b
        const content = transformMcpResourceContents(result.contents ?? [], state.owner?.signal);
        const guarded = await guardMcpOutput(content.length > 0 ? content : [{ type: "text" as const, text: "(empty resource)" }], outputGuardOptions);
        return {
-@@ -1226,7 +1225,7 @@ export async function executeCall(
+@@ -1226,7 +1229,7 @@ export async function executeCall(
          })
        : null;
 
@@ -305,7 +340,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..c4c1b919e2e7523e60d222fa75187c7b
        {
          manager: state.manager,
          config: state.config,
-@@ -1239,7 +1238,7 @@ export async function executeCall(
+@@ -1239,7 +1242,7 @@ export async function executeCall(
          arguments: normalizedArgs,
          _meta: uiSession?.requestMeta,
        }, requestOptions), ownedSignal),

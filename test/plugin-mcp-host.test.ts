@@ -86,6 +86,10 @@ describe("plugin MCP host", () => {
       const search = await invoke({ search: "asset", server: "local" });
       const { matches } = search.details as { matches: { tool: string }[] };
       expect(matches).toHaveLength(3);
+      expect(matches).toEqual(expect.arrayContaining([
+        expect.objectContaining({ originalName: "asset.info" }),
+        expect.objectContaining({ originalName: "asset_info" }),
+      ]));
       const byOriginal = new Map<string, string>();
       for (const { tool: path } of matches) {
         const descriptor = await invoke({ describe: path });
