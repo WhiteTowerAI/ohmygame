@@ -126,7 +126,7 @@ export interface NativeTurnSink {
   ): void;
   /**
    * Tokens spent since the last report, once for each request or turn, for
-   * the totals in Settings → Account. `model` names a model other than the
+   * the totals in Settings → Usage. `model` names a model other than the
    * turn's, such as the one the agent reports it used.
    */
   spent(usage: NativeUsage, model?: string): void;

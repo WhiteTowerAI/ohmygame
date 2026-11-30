@@ -232,6 +232,7 @@ const zhCN: typeof en = {
     nav: {
       providers: "服务商",
       agents: "Agent",
+      usage: "用量",
       account: "账户",
       appearance: "外观",
       notifications: "通知",
