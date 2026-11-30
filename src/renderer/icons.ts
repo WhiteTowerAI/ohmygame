@@ -10,6 +10,7 @@ import {
   AltArrowLeftIcon,
   AltArrowRightIcon,
   AltArrowUpIcon,
+  ArrowDownIcon,
   ArchiveIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -259,6 +260,7 @@ export const CircleDot = drawn("circle-dot-linear", [
 ]);
 
 export const Archive = icon(ArchiveIcon);
+export const ArrowDown = icon(ArrowDownIcon);
 export const ArrowDownToLine = icon(DownloadMinimalisticIcon);
 export const ArrowLeft = icon(ArrowLeftIcon);
 export const ArrowRight = icon(ArrowRightIcon);

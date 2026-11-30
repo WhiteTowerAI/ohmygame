@@ -2033,6 +2033,7 @@ const en = {
     promptPaused:
       "Your first message wasn't sent while the service restarted, so it's back in the message box.",
     reconnecting: "Connection lost. Reconnecting...",
+    jumpToLatest: "Jump to latest",
     loading: "Loading project",
     unavailable: "Workspace unavailable",
   },

@@ -10,6 +10,7 @@ import {
   FolderOpen,
   Spinner,
   MessageSquarePlus,
+  ArrowDown,
   ChatSquare,
   Code,
   FileDocument,
@@ -495,6 +496,8 @@ export function ProjectShell({
     if (chatShown && timeline.current) place(timeline.current, chatInputNode);
   }, [chatShown, chatInputNode]);
   const followTimeline = useRef(true);
+  // Read far enough back that the latest message is out of sight.
+  const [awayFromLatest, setAwayFromLatest] = useState(false);
 
   // Games put their canvas beside their other panels. Their route's design
   // view is the canvas, which it brings forward, and the route follows it.
@@ -1834,6 +1837,10 @@ export function ProjectShell({
       conversationId={conversation?.id}
       supportsDesign={project?.type !== "asset-canvas" && !workspace}
       placeholder={workspace?.placeholder}
+      above={chatShown && awayFromLatest ? <button type="button" className="chat-jump" onClick={() => {
+        followTimeline.current = true;
+        timeline.current?.scrollTo({ top: timeline.current.scrollHeight, behavior: "smooth" });
+      }}><ArrowDown size="sm" />{t("projectShell.jumpToLatest")}</button> : undefined}
       conversationReady={Boolean(conversation) && state.connection === "open"}
       running={currentConversationBusy}
       stopping={state.agent.status === "cancelling" || sendingInitialPrompt}
@@ -1961,7 +1968,9 @@ export function ProjectShell({
         const { title, icon: Icon, source } = panelInfo(id);
         // A draft's panel names no plugin, but its page is a plugin page all the same.
         const target = pluginPanels.has(id) ? pluginNodes.get(id) : nodes[id as WorkspacePanel];
-        return { id, title, icon: <Icon size={14} />, home: homeOf(id, homes), ...(source ? { source } : {}),
+        // The chat's card is headed by the conversation it shows.
+        const heading = id === "chat" ? conversation?.title || undefined : undefined;
+        return { id, title, ...(heading ? { heading } : {}), icon: <Icon size={14} />, home: homeOf(id, homes), ...(source ? { source } : {}),
           content: target ? <PanelMount nodes={target} /> : null };
       })}
       overlay={project && !chatShown ? <FloatingChat
@@ -2026,7 +2035,9 @@ export function ProjectShell({
     {createPortal(<section className="agent-pane" aria-label={t("workspace.agent")}>
       <div className="agent-body" ref={timeline} onScroll={(event) => {
         const element = event.currentTarget;
-        followTimeline.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+        const below = element.scrollHeight - element.scrollTop - element.clientHeight;
+        followTimeline.current = below < 80;
+        setAwayFromLatest(below > 400);
         viewResult();
       }}>
           <div className="timeline" aria-live="polite">

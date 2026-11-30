@@ -29,7 +29,9 @@
   --radius: 6px;
   /* The chat column: one left line for messages, cards and the composer, and
      the corner its bubble and composer share. */
-  --chat-inset: calc(var(--space-4) + var(--space-1));
+  --chat-inset: var(--space-6);
+  /* between turns, where the speaker changes */
+  --chat-turn-gap: 32px;
   --chat-radius: calc(var(--radius-lg) + var(--space-1) / 2);
   --theme-accent: var(--color-ink);
   --theme-accent-hover: #ffffff;
@@ -247,13 +249,12 @@ body {
 }
 
 .desktop-window-frame .sidebar-head,
-.desktop-window-frame .project-top,
-.desktop-window-frame .dock-tabs.is-titlebar {
+.desktop-window-frame .project-top {
   app-region: drag;
 }
 
 .desktop-window-frame .sidebar-head :is(a, button, input, label, select, textarea),
-.desktop-window-frame :is(.project-top, .dock-tabs.is-titlebar) :is(a, button, input, label, select, textarea, [draggable="true"]) {
+.desktop-window-frame .project-top :is(a, button, input, label, select, textarea, [draggable="true"]) {
   app-region: no-drag;
 }
 
@@ -262,9 +263,10 @@ body {
   padding-right: calc(var(--window-controls-width) + 4px);
 }
 
-/* Match the project toolbar's height so its actions and window controls align. */
+/* As tall as the project's title bar (project-frame.css), so its actions and
+   the window's controls share a row. */
 .desktop-window-frame:has(.project-frame) .desktop-window-controls button {
-  height: 48px;
+  height: 42px;
 }
 
 /* The window's controls share a sheet's top corner: keep the sheet's own
@@ -3545,12 +3547,13 @@ button {
 }
 
 /* A wide chat (in the middle of the workspace, or maximized) reads in one
-   centered column; a narrow one keeps its usual inset. */
+   centered column; a narrow one keeps its usual inset. The composer reaches
+   12px past the column on each side, so its text lines up with the chat's. */
 .agent-pane {
-  --agent-content-column-width: 720px;
+  --agent-content-column-width: 696px;
 }
 
-.agent-pane :is(.timeline, .composer) {
+.agent-pane .timeline {
   padding-right: max(
     var(--chat-inset),
     calc((100% - var(--agent-content-column-width)) / 2)
@@ -3559,6 +3562,44 @@ button {
     var(--chat-inset),
     calc((100% - var(--agent-content-column-width)) / 2)
   );
+}
+
+.agent-pane .composer {
+  padding-right: max(
+    calc(var(--chat-inset) - var(--space-3)),
+    calc((100% - var(--agent-content-column-width)) / 2 - var(--space-3))
+  );
+  padding-left: max(
+    calc(var(--chat-inset) - var(--space-3)),
+    calc((100% - var(--agent-content-column-width)) / 2 - var(--space-3))
+  );
+}
+
+/* Back to the latest message, once it is out of sight: above the composer. */
+.chat-jump {
+  position: absolute;
+  bottom: calc(100% + var(--space-2));
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-floating);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  transform: translateX(-50%);
+  animation: ui-fade-in var(--duration-fast) var(--ease-out);
+}
+
+.chat-jump:hover {
+  color: var(--color-text);
 }
 
 .agent-pane .agent-body > .chat-input > .questionnaire-card {
@@ -6637,7 +6678,7 @@ button {
   display: flex;
   width: 100%;
   max-width: 100%;
-  margin: 6px 0 var(--space-3) auto;
+  margin: 0 0 var(--chat-turn-gap) auto;
   align-items: flex-end;
   flex-direction: column;
   gap: 8px;
@@ -6646,13 +6687,13 @@ button {
 .user-message {
   align-self: flex-end;
   width: fit-content;
-  max-width: 86%;
+  max-width: min(82%, 64ch);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--chat-radius);
   background: var(--color-surface-raised);
   color: var(--color-text);
-  font-size: var(--text-md);
-  line-height: 1.65;
+  font-size: var(--text-chat);
+  line-height: 1.75;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -6891,8 +6932,8 @@ button {
 .assistant-message {
   margin: 0;
   color: #e6e8eb;
-  font-size: var(--text-md);
-  line-height: 1.65;
+  font-size: var(--text-chat);
+  line-height: 1.75;
   overflow-wrap: anywhere;
 }
 
@@ -6916,7 +6957,7 @@ button {
 }
 
 .assistant-response {
-  margin: 0 0 18px;
+  margin: 0 0 var(--chat-turn-gap);
 }
 
 .assistant-response .assistant-message {
@@ -9333,15 +9374,11 @@ summary.work-summary:hover {
   z-index: 9;
 }
 
-/* The chat's composer: one hairline edge and the chat's corner, no shadow. */
+/* The chat's composer is raised off the card, as the cards are off the window. */
 .prompt-box-project {
-  border-width: 1px;
-  border-radius: var(--chat-radius);
-  box-shadow: none;
-}
-
-.prompt-box-project:not(.prompt-box-drop-active) {
-  border-color: var(--color-border);
+  border-color: transparent;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-raised);
 }
 
 /* The chat's composer reads as paper on the panel. */
