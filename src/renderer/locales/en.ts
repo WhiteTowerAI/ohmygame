@@ -231,6 +231,7 @@ const en = {
     nav: {
       providers: "Providers",
       agents: "Agents",
+      usage: "Usage",
       account: "Account",
       appearance: "Appearance",
       notifications: "Notifications",
