@@ -57,6 +57,24 @@
     },
     {
       "type": "release",
+      "pluginId": "doubao-voice",
+      "releaseId": "doubao-voice-0.1.1",
+      "repository": "WhiteTowerAI/ohmygame-plugins",
+      "tag": "doubao-voice-v0.1.1",
+      "commit": "02c0fb3798d085d4a436e9cab57a0cf6f185323b",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/doubao-voice-v0.1.1/doubao-voice-0.1.1.zip",
+      "release": {
+        "id": "ohmygame/doubao-voice",
+        "version": "0.1.1",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/doubao-voice/0.1.1-cdedf9a62d7a6d72fcaf4257eee489fecea4ba07a1242bc5e0ae4a443f31e533.zip",
+        "size": 16673,
+        "sha256": "cdedf9a62d7a6d72fcaf4257eee489fecea4ba07a1242bc5e0ae4a443f31e533",
+        "key": "ohmygame-market-1",
+        "signature": "oN3YFbZn5uHmlFgXmAAB4nba4pKbLqejSWdxL1JI0EcsmHBwc+CBivMVUUS2QYT4Byr30HnQ2M4pNo/G+88JBw=="
+      }
+    },
+    {
+      "type": "release",
       "pluginId": "douyin-minigame",
       "releaseId": "douyin-minigame-0.1.2",
       "repository": "WhiteTowerAI/ohmygame-plugins",
@@ -71,6 +89,24 @@
         "sha256": "2966bbc9035d95ce812b19de0f84b13db4731fa93d26acd42d1b8a162000843a",
         "key": "ohmygame-market-1",
         "signature": "jUn2Zop16e6OCaKrHa291iWrk7+B7MEce5gTGWPW0LF+TVqoV+lqGUHVgcuzsfp5cOm5aE1ng4gkKJXxXcvIDg=="
+      }
+    },
+    {
+      "type": "release",
+      "pluginId": "elevenlabs",
+      "releaseId": "elevenlabs-0.1.0",
+      "repository": "WhiteTowerAI/ohmygame-plugins",
+      "tag": "elevenlabs-v0.1.0",
+      "commit": "787b4239e90dcb97a1ec488296c1fd3796bf862f",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/elevenlabs-v0.1.0/elevenlabs-0.1.0.zip",
+      "release": {
+        "id": "ohmygame/elevenlabs",
+        "version": "0.1.0",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/elevenlabs/0.1.0-41d25ba9b3ef4c23471d34e04bcd12a647f6b0ae6f9362418b8d20de0c2e5d95.zip",
+        "size": 12843,
+        "sha256": "41d25ba9b3ef4c23471d34e04bcd12a647f6b0ae6f9362418b8d20de0c2e5d95",
+        "key": "ohmygame-market-1",
+        "signature": "ajYti7K2Flkoer9oSBnwLp0SVUqHL2uDpanRc1MMEfV0FM3Q/nGR3MLUyC2SckzlXtDa+C+KnOtp/nmftRrHBA=="
       }
     },
     {
@@ -111,6 +147,42 @@
     },
     {
       "type": "release",
+      "pluginId": "meshy",
+      "releaseId": "meshy-0.1.2",
+      "repository": "WhiteTowerAI/ohmygame-plugins",
+      "tag": "meshy-v0.1.2",
+      "commit": "787b4239e90dcb97a1ec488296c1fd3796bf862f",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/meshy-v0.1.2/meshy-0.1.2.zip",
+      "release": {
+        "id": "ohmygame/meshy",
+        "version": "0.1.2",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/meshy/0.1.2-f0cfaeb4272d47ce0078dce101fa87098b312180992f2a34672198e87fd716f9.zip",
+        "size": 16457,
+        "sha256": "f0cfaeb4272d47ce0078dce101fa87098b312180992f2a34672198e87fd716f9",
+        "key": "ohmygame-market-1",
+        "signature": "8iAJs5NBPNy+zbZNxW0SCa38Cis7y4aafA8k3SqokL6xyB/OHdVU/QD61XUl2YsX6ZqW9hddT4tbuVldBvfZBQ=="
+      }
+    },
+    {
+      "type": "release",
+      "pluginId": "minimax",
+      "releaseId": "minimax-0.2.0",
+      "repository": "WhiteTowerAI/ohmygame-plugins",
+      "tag": "minimax-v0.2.0",
+      "commit": "787b4239e90dcb97a1ec488296c1fd3796bf862f",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/minimax-v0.2.0/minimax-0.2.0.zip",
+      "release": {
+        "id": "ohmygame/minimax",
+        "version": "0.2.0",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/minimax/0.2.0-11dde663cdc9caa9f5b0e3c5e67b71a550eef59603c01d10f49370c2eae76cc2.zip",
+        "size": 16585,
+        "sha256": "11dde663cdc9caa9f5b0e3c5e67b71a550eef59603c01d10f49370c2eae76cc2",
+        "key": "ohmygame-market-1",
+        "signature": "W/peS3jrMjQ9zkJlds8BqGonL5SwF1BERnFaEx0IH3O7C1xaDatUjWNBnXme2bydtiPtkg3K+BOrYq+3RdDqCQ=="
+      }
+    },
+    {
+      "type": "release",
       "pluginId": "pixellab",
       "releaseId": "pixellab-0.1.2",
       "repository": "WhiteTowerAI/ohmygame-plugins",
@@ -125,6 +197,24 @@
         "sha256": "a3486355c2fa8f243f4385b1b1c393d367c05f64099d3134e61d0685aaa16f3c",
         "key": "ohmygame-market-1",
         "signature": "t6MZMt4aDTpzOTAU36+XiRfzHUHxXEwDRdeWCuNLOw9EYfT04mRW0OOR52SPMoevE1xRvmqYyWCzpnXZ6ZDxAw=="
+      }
+    },
+    {
+      "type": "release",
+      "pluginId": "seedance",
+      "releaseId": "seedance-0.1.0",
+      "repository": "WhiteTowerAI/ohmygame-plugins",
+      "tag": "seedance-v0.1.0",
+      "commit": "787b4239e90dcb97a1ec488296c1fd3796bf862f",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/seedance-v0.1.0/seedance-0.1.0.zip",
+      "release": {
+        "id": "ohmygame/seedance",
+        "version": "0.1.0",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/seedance/0.1.0-128b66459e1961c60120769fe7661f31723aedf20307baf09a7a32eaf8a7062c.zip",
+        "size": 14291,
+        "sha256": "128b66459e1961c60120769fe7661f31723aedf20307baf09a7a32eaf8a7062c",
+        "key": "ohmygame-market-1",
+        "signature": "fggo9tjNCyDnp0L2R0nNFFDDD/vmdxT1YwxvDmwrdRmS3mKrga0BERS5HfqiLCS4wOGaqGdj4/okQe1ttB3ABA=="
       }
     },
     {
@@ -161,6 +251,24 @@
         "sha256": "1a25d8373566eb9d502e8a8bc51dd4157ec7b1c5e09b46093f16a3eafea1d629",
         "key": "ohmygame-market-1",
         "signature": "fJxcEQz8pngQBAth1tm6DL/S+Qrhn2LOelcJcOT8R+kk8z5vqc7T2uey4NjTkvPLDFGC5b5hayUyMX1OlxOCBA=="
+      }
+    },
+    {
+      "type": "release",
+      "pluginId": "tripo",
+      "releaseId": "tripo-0.1.1",
+      "repository": "WhiteTowerAI/ohmygame-plugins",
+      "tag": "tripo-v0.1.1",
+      "commit": "e3af2c8cddadd58bc0030d983ac5eefab92b7f63",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/tripo-v0.1.1/tripo-0.1.1.zip",
+      "release": {
+        "id": "ohmygame/tripo",
+        "version": "0.1.1",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/tripo/0.1.1-f648b59c019638e25fb248e1a18d715510f1b482f815feb1487092d4aaa7620d.zip",
+        "size": 14837,
+        "sha256": "f648b59c019638e25fb248e1a18d715510f1b482f815feb1487092d4aaa7620d",
+        "key": "ohmygame-market-1",
+        "signature": "4yi8+QnwxDxk3dtDOO/tTfThemiqxaz9X27rax4R0lM9T2A0F7jsuaDzfdRIksIZ/F11jQcz6nKxhNylSIwpCQ=="
       }
     },
     {

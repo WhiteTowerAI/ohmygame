@@ -35,6 +35,8 @@ import {
   recheckCodexImages,
   saveStorePluginConfiguration,
   readPluginMarket,
+  listStorePlugins,
+  setStorePluginEveryProject,
 } from "./api.js";
 import { AUDIO_VOICE_ID_MAX_LENGTH, AUDIO_VOICE_ID_PATTERN, findVolcengineTtsVoice, type AudioModel } from "../shared/audio.js";
 import { DoubaoVoiceOptions, DoubaoVoiceSample } from "./doubao-voices.js";
@@ -61,7 +63,7 @@ import { followProviderSettings } from "./model-settings-events.js";
 import { HYPER3D_CONNECTION_ID } from "../shared/cloud-models.js";
 import { isLocalModelProvider, LOCAL_MODEL_PROVIDERS, withLocalModelProviders, type LocalModelProviderId } from "./local-model-providers.js";
 import { groupProviders } from "./provider-groups.js";
-import { VENDOR_PLUGINS } from "./vendor-plugins.js";
+import { VENDOR_PLUGINS } from "../shared/vendor-plugins.js";
 import type { MarketPlugin } from "../shared/plugins.js";
 import { pluginHash, pluginsSectionHash, pluginsTabHash } from "./routes.js";
 import { t } from "./i18n.js";
@@ -154,8 +156,18 @@ function ProviderList({ onProvider }: { onProvider: (provider: ProviderSummary) 
     }
   }
   const rowActions = { onToggle: (provider: ProviderSummary, enabled: boolean) => void toggleProvider(provider, enabled), onRemove: (provider: ProviderSummary) => setRemoving({ provider }), pending };
+  // A vendor's plugin ships off; Connect turns it on, then its page takes the key.
+  async function connectPlugin(plugin: string): Promise<void> {
+    setError(undefined);
+    try {
+      if ((await listStorePlugins()).some((item) => item.id === plugin)) await setStorePluginEveryProject(plugin, true);
+      window.location.hash = pluginHash(plugin);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }
   const openProvider = (provider: CatalogueProvider): void => {
-    if (provider.installs) window.location.hash = pluginHash(provider.installs);
+    if (provider.installs) void connectPlugin(provider.installs);
     else if (!provider.custom && isLocalModelProvider(provider)) setAdding(provider.preset);
     else onProvider(provider);
   };
@@ -250,15 +262,15 @@ function ProviderList({ onProvider }: { onProvider: (provider: ProviderSummary) 
   );
 }
 
-/** A catalogue row; `installs` is the plugin that now provides this vendor, whose page it opens. */
+/** A catalogue row; `installs` is the plugin that now provides this vendor, which Connect turns on. */
 type CatalogueProvider = ProviderSummary & { installs?: string };
 
 /**
  * A vendor that now comes as a plugin is offered as that plugin: one row per
- * plugin, opening its page to install it, or none once it's installed, as its
- * provider is then listed from the plugin. A connection that is set up stays
- * where it is until its settings move to the plugin, and the built-in row stays
- * when the market doesn't list the plugin.
+ * plugin, whose Connect turns it on (the app ships it off) and opens its page,
+ * or none once it's on, as its provider is then listed from the plugin. A
+ * connection that is set up stays where it is until its settings move to the
+ * plugin, and the built-in row stays when the market doesn't list the plugin.
  */
 function vendorPluginOffers(providers: readonly ProviderSummary[], market: readonly MarketPlugin[] | undefined): CatalogueProvider[] {
   const installed = new Set(providers.flatMap((provider) => provider.plugin ? [provider.plugin.id] : []));
@@ -292,7 +304,7 @@ function ProviderGroup({ detail, onProvider, providers, title, ...actions }: { d
 
 function ProviderRow({ detail, featured = false, onProvider, provider, onToggle, onRemove, pending }: { detail?: string; featured?: boolean; onProvider: (provider: CatalogueProvider) => void; provider: CatalogueProvider } & ProviderRowActions) {
   const combined = provider.id === "hyper3d";
-  const actionLabel = combined ? t("providers.manageHyper3d") : t("providers.rowAction", { action: provider.installs ? t("pluginCatalog.get") : providerAction(provider), name: provider.name });
+  const actionLabel = combined ? t("providers.manageHyper3d") : t("providers.rowAction", { action: providerAction(provider), name: provider.name });
   const labels = [...provider.capabilities.map((capability) => PROVIDER_CAPABILITY_LABELS[capability]), ...(provider.custom && !isLocalModelProvider(provider) ? [t("providers.custom")] : [])];
   const busy = provider.status === "connecting" || pending.has(provider.id);
   // A connection's right-click menu: what its switch and button do, and deleting it.
@@ -327,7 +339,7 @@ function ProviderRow({ detail, featured = false, onProvider, provider, onToggle,
         <IconButton size="sm" label={actionLabel} disabled={busy} onClick={() => onProvider(provider)}><SettingsMinimal size="md" /></IconButton>
       ) : (
         <Button size="sm" aria-label={actionLabel} disabled={busy} icon={provider.status === "connecting" ? <Spinner size="sm" /> : provider.status === "error" ? <RefreshCw size="sm" /> : undefined} onClick={() => onProvider(provider)}>
-          {provider.status === "error" ? t("common.retry") : provider.installs ? t("pluginCatalog.get") : t("providers.action.connect")}
+          {provider.status === "error" ? t("common.retry") : t("providers.action.connect")}
         </Button>
       )}
     </SettingsRow>

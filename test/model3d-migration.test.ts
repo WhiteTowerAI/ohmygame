@@ -256,9 +256,10 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
         const prepared = JSON.parse(
           await readFile(".runtime/preinstalled-plugins/index.json", "utf8"),
         );
+        // The app ships the reviewed release, except Hyper3D's, which stays built in.
         expect(
-          prepared.plugins.some((entry: { id: string }) => entry.id === pin.id),
-        ).toBe(false);
+          prepared.plugins.find((entry: { id: string }) => entry.id === pin.id)?.version,
+        ).toBe(pin.provider === "hyper3d" ? undefined : pin.version);
       });
     });
 

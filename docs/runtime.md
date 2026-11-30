@@ -169,13 +169,15 @@ With nothing connected, that catalogue is the whole page, headed **Connect a
 provider to start**.
 
 Vendors that now come as official plugins (Meshy, Tripo, MiniMax, Seedream and
-Seedance, Doubao Speech, ElevenLabs; `src/renderer/vendor-plugins.ts`) are
+Seedance, Doubao Speech, ElevenLabs; `src/shared/vendor-plugins.ts`) are
 offered in the catalogue as that plugin: one row per plugin, with its market
-name and kinds, whose **Get** opens its page in Plugins. Once the plugin is
-installed, its provider is listed under **From plugins** and the built-in row
-goes. A built-in connection that is already set up stays where it is until its
-settings move to the plugin, and the built-in row stays when the market can't
-be read or doesn't list the plugin. Hyper3D stays built in, since its entry
+name and kinds. The app ships these plugins off; **Connect** turns the plugin
+on and opens its page in Plugins, where its settings take the key (or, if it
+was removed, where it can be installed again). Once it is on, its provider is
+listed under **From plugins** and the built-in row goes. A built-in connection
+that is already set up stays where it is until its settings move to the
+plugin, and the built-in row stays when the market can't be read or doesn't
+list the plugin. Hyper3D stays built in, since its entry
 holds OhMyGame's free daily allowance.
 
 The connection step lists language providers only. Without a search, connected and
