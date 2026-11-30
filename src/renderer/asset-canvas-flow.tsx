@@ -9,7 +9,7 @@ import type { Node } from "@xyflow/react";
 import type { CanvasImagePreset, CanvasMaterialStyle } from "../shared/canvas-image-presets.js";
 import type { PixelArtLevel } from "../shared/canvas-pixel-style.js";
 import type { CanvasNodeReferencesRuntime } from "./canvas-node-references.js";
-import type { LibraryAsset } from "./library-assets.js";
+import type { ProjectMedia } from "./media-picker.js";
 import type { AudioKind, AudioSettings, AudioModel, AudioProviderCatalogStatus } from "../shared/audio.js";
 import type { ProjectCanvasNode } from "../shared/plugins.js";
 import { t } from "./i18n.js";
@@ -103,7 +103,6 @@ export type AssetCanvasFlowData = AudioSettings & Record<string, unknown> & {
   /** Bytes, from the Library or the project's assets. */
   assetSize?: number;
   name?: string;
-  assetOrigin?: "Project" | "Library";
   assetError?: string;
   imageRuntime?: ImageNodeRuntime;
   videoRuntime?: VideoNodeRuntime;
@@ -150,9 +149,9 @@ export interface ReferenceMediaNodeRuntime extends MediaNodeRuntime {
   onRemoveReference: (index: number) => void;
   /** Absent when references can only be connected, not uploaded. */
   onUploadReferences?: (files: File[]) => void;
-  /** The Library images the + button offers next to Upload. */
-  libraryImages?: LibraryAsset[];
-  onAddLibraryReference?: (asset: LibraryAsset) => void;
+  /** The project whose images the + button offers next to Upload. */
+  pickImagesFrom?: string;
+  onAddPickedReference?: (file: ProjectMedia) => void;
 }
 
 export type ReferenceStripRuntime = Omit<ReferenceMediaNodeRuntime, "generating" | "error" | "onChange" | "onGenerate" | "onCancel">;
@@ -162,7 +161,7 @@ export interface ImageNodeRuntime extends ReferenceMediaNodeRuntime {
   models: ImageModel[];
   providers: MediaProviderStatus[];
   onUploadSourceImage: (file: File) => void;
-  onSetSourceAsset: (asset: LibraryAsset) => void;
+  onSetSourceFile: (file: ProjectMedia) => void;
 }
 export interface VideoNodeRuntime extends ReferenceMediaNodeRuntime {
   models: VideoModel[];

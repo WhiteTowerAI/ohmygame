@@ -195,10 +195,10 @@ const Capabilities = Type.Object(
     models: Type.Optional(Type.Boolean()),
     /**
      * Pages make images and audio with the models the person set up, which
-     * may cost them; what they make goes in the Library too (API 2.38.0).
+     * may cost them (API 2.38.0).
      */
     media: Type.Optional(Type.Boolean()),
-    /** Pages add files they make to the person's Library, under the plugin's name (API 2.35.0). */
+    /** Pages add files they make to the project's media (API 2.35.0). */
     library: Type.Optional(Type.Boolean()),
     network: Type.Optional(
       Type.Array(
@@ -216,23 +216,6 @@ const Capabilities = Type.Object(
         { minItems: 1, maxItems: 30, uniqueItems: true },
       ),
     ),
-  },
-  { additionalProperties: false },
-);
-
-/**
- * Files a new project starts from (API 2.36.0): the folder is copied once into
- * an empty project of an app type, which is then the person's own.
- */
-const ProjectTemplate = Type.Object(
-  {
-    id: Slug,
-    title: Text(),
-    description: Type.Optional(Text(500)),
-    // compat: deprecated since API 2.38, remove in API 3. OhMyGame no longer has
-    // the Interactive Story type; a template that names it starts a web game.
-    projectType: Literals(["general", "web-game", "interactive-story"] as const),
-    folder: RelativePath("/?"),
   },
   { additionalProperties: false },
 );
@@ -513,8 +496,8 @@ const CanvasNode = Type.Object(
 export const ASSET_SOURCE_MEDIA = ["image", "video", "audio", "model"] as const;
 
 /**
- * A place the Library browses for media, such as a free asset site, shown as
- * a tab beside Local. Its `search` and `fetch` are native command handlers
+ * A place the Assets panel browses for media, such as a free asset site,
+ * shown as a tab beside This project. Its `search` and `fetch` are native command handlers
  * (API 2.5.0).
  */
 const AssetSource = Type.Object(
@@ -527,7 +510,7 @@ const AssetSource = Type.Object(
     fetch: CamelId,
     timeoutSeconds: Type.Optional(TimeoutSeconds),
     /**
-     * How long the Library shows a browse of it again (no search words, by
+     * How long the panel shows a browse of it again (no search words, by
      * kind) without asking the plugin; 0 never. Ten minutes when left out
      * (API 2.35.0).
      */
@@ -1355,7 +1338,6 @@ export const PluginManifestV2Schema = Type.Object(
       Type.Object(
         {
           projectTypes: list(ProjectType),
-          templates: Type.Optional(Type.Array(ProjectTemplate, { minItems: 1, maxItems: 10 })),
           skills: Type.Optional(RelativePath("/?")),
           instructions: Type.Optional(Type.String({ minLength: 1, maxLength: PLUGIN_INSTRUCTIONS_MAX_CHARS, pattern: "\\S" })),
           tools: list(Tool),
@@ -1389,8 +1371,7 @@ export type PluginManifestV2 = Static<typeof PluginManifestV2Schema>;
 export type PluginContributions = NonNullable<PluginManifestV2["contributes"]>;
 
 /**
- * Whether a plugin only adds Skills, and perhaps project templates, and asks
- * for nothing. Such a plugin can't
+ * Whether a plugin only adds Skills and asks for nothing. Such a plugin can't
  * run code or reach files of its own, so it can apply to every project it
  * suits without a project turning it on.
  */
@@ -1403,9 +1384,8 @@ export function isAppWidePlugin(manifest: PluginManifestV2): boolean {
       (value) => value === undefined || value === false || (Array.isArray(value) && !value.length),
     ) &&
     contributes.skills !== undefined &&
-    // Templates are files copied into a new project, so they run nothing either.
     Object.entries(contributes).every(
-      ([key, value]) => key === "skills" || key === "templates" || value === undefined,
+      ([key, value]) => key === "skills" || value === undefined,
     )
   );
 }
@@ -1572,7 +1552,6 @@ export function validatePluginManifest(value: unknown, { project = false }: { pr
 
   for (const key of [
     "projectTypes",
-    "templates",
     "commands",
     "themes",
     "providers",

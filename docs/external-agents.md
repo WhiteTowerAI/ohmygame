@@ -28,7 +28,7 @@ Not in scope, and why:
   hides progress, and bills two models for one task. It can be added later as
   another tool on the same server.
 - **A record of external calls in the app.** Generated files already appear in
-  the workspace, the Asset Library and the canvas; a conversation record would
+  the workspace and the canvas; a conversation record would
   change the conversation model for little gain.
 - **Claude Code and Codex plugin packages.** Settings shows the command that
   adds the server and the Skill folder to copy; packages would be a second
@@ -123,7 +123,8 @@ Files in `<dataDirectory>/external-mcp/`:
 
 - The token is random for each daemon launch and is never stored elsewhere.
   Turning the feature off, or the daemon closing, deletes `endpoint.json`,
-  ends every session, and refuses the old token.
+  ends every session, and refuses the old token. If the file cannot be
+  deleted, the sessions still end and the token is still refused.
 - The token only authorizes `/external-mcp`. The daemon's own token never
   leaves the desktop process, as described in the
   [trust boundary](runtime.md#trust-boundary).
@@ -218,8 +219,7 @@ bound project does not have returns an error that says why.
 | `web_fetch` | Reads HTTP(S) HTML or text without browser cookies or JavaScript |
 | `project_guide` | Read-only authoring contracts: `topic: "plugins"`; available in every project |
 | `fork_plugin` | Copies an installed plugin into the project's `.ohmygame/plugins/`, where the client edits it; recorded as a plugin change the app can undo |
-| `library_search` | Read-only: the person's saved Library assets, or with `source` a turned-on plugin's Library source; see [runtime](runtime.md#library) |
-| `library_use` | Copies one of the person's saved Library assets into the project and records its credit; a source's result is added from the Library page instead |
+| `asset_search` | Read-only: the turned-on plugins' asset sources, offered only when one is on; see [runtime](runtime.md#assets-and-their-sources). A result is added from the project's Assets, since an outside agent has no conversation to ask the person in |
 
 OhMyGame and external agents can call `inspect_media_models` when they need
 the current model or its capabilities. It and generation choose the model the
@@ -250,7 +250,7 @@ Not offered: Pi's file and shell tools (`read`, `write`, `edit`, `bash`,
 and `update_plan`, since the client asks and plans itself; `install_plugin`,
 `web_search`, and the plugin `mcp` passthrough.
 
-Generated files are saved in the project workspace and its Asset Library.
+Generated files are saved in the project workspace.
 Results name each file's workspace-relative path; the agent reads it with its
 own tools. Files the agent edits with its own tools bypass OhMyGame
 checkpoints and cannot be undone from the app. A session's playtest windows

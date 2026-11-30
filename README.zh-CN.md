@@ -76,7 +76,7 @@ OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或�
 
 ## 从源码构建
 
-需要 [Bun](https://bun.sh) 1.4.2+ 和 Node.js 22.19+。
+需要 [Bun](https://bun.sh) 1.4.5+ 和 Node.js 22.19+。
 
 ```bash
 git clone https://github.com/WhiteTowerAI/ohmygame.git

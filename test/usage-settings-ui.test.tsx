@@ -36,12 +36,12 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function renderAccount(): Promise<void> {
+async function renderUsage(): Promise<void> {
   await act(async () =>
     root.render(
       <SettingsPage
-        section="account"
-        onNavigate={() => {}}
+        section="usage"
+        onLeave={() => {}}
         onSectionChange={() => {}}
       />,
     ),
@@ -66,7 +66,7 @@ const usage = (rows: Partial<UsageStats["rows"][number]>[]): UsageStats => ({
   })),
 });
 
-it("shows token use under the account even when signed out", async () => {
+it("shows token use on its own page even when signed out", async () => {
   getUsageStats.mockResolvedValue(
     usage([
       {
@@ -79,9 +79,9 @@ it("shows token use under the account even when signed out", async () => {
     ]),
   );
 
-  await renderAccount();
+  await renderUsage();
 
-  expect(container.textContent).toContain("Not signed in");
+  expect(container.textContent).not.toContain("Not signed in");
   expect(container.textContent).toContain("Token usage");
   expect(container.textContent).toContain("10.5K");
   expect(container.textContent).toContain("90% from cache");
@@ -99,7 +99,7 @@ it("shows token use under the account even when signed out", async () => {
 it("says when nothing has been used yet and keeps sharing off", async () => {
   getUsageStats.mockResolvedValue(usage([]));
 
-  await renderAccount();
+  await renderUsage();
 
   expect(container.textContent).toContain("No usage yet");
   const share = [...container.querySelectorAll("button")].find(
@@ -110,7 +110,7 @@ it("says when nothing has been used yet and keeps sharing off", async () => {
 
 it("opens a card to share that leaves project names out", async () => {
   getUsageStats.mockResolvedValue(usage([{ input: 2_000, output: 100 }]));
-  await renderAccount();
+  await renderUsage();
 
   const share = [...container.querySelectorAll("button")].find(
     (button) => button.textContent === "Share",
@@ -148,7 +148,7 @@ async function openShare(): Promise<void> {
 
 it("keeps the colour choice in the share dialog and remembers it for the page", async () => {
   getUsageStats.mockResolvedValue(usage([{ input: 2_000, output: 100 }]));
-  await renderAccount();
+  await renderUsage();
   const page = () => container.querySelector(".usage") as HTMLElement;
   expect(page().style.getPropertyValue("--usage-color")).toBe(
     "var(--color-accent)",
@@ -200,7 +200,7 @@ it("draws the account's avatar on the card, or initials if it can't be read", as
     user: { id: "u1", name: "Ada Lovelace", avatarUrl },
   };
   getUsageStats.mockResolvedValue(usage([{ input: 2_000, output: 100 }]));
-  await renderAccount();
+  await renderUsage();
   await openShare();
   const card = () => document.body.querySelector(".usage-share-preview svg")!;
   const loading = images.find((image) => image.src === avatarUrl)!;
@@ -226,7 +226,7 @@ it("draws the account's avatar on the card, or initials if it can't be read", as
 it("puts the signed-in person's name on the card unless they hide it", async () => {
   authState = { status: "signed-in", user: { id: "u1", name: "Ada Lovelace" } };
   getUsageStats.mockResolvedValue(usage([{ input: 2_000, output: 100 }]));
-  await renderAccount();
+  await renderUsage();
   await openShare();
   const card = () => document.body.querySelector(".usage-share-preview svg")!;
 

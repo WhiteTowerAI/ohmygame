@@ -245,7 +245,7 @@ and the format of an older major is then upgraded where it loads, as
 | 2.2.0 | Page components version 1 stable, loaded without `ui.preview`. |
 | 2.3.0 | Hooks, publish menu items, canvas nodes, `capabilities.game`, `gameUse`, `projectFiles`, preview devices and filters, gamepad maps, coding agents. |
 | 2.4.0 | `categories`, `screenshots`, and manifests that ignore a field this app doesn't know instead of refusing the plugin. |
-| 2.5.0 | [App sessions and persistent connections](#app-sessions-and-persistent-connections) (`capabilities.sessions`), static `contributes.instructions`, `tool.beforeCall` and `tool.afterCall`, `keywords`, provider `media` (with `discoverModels` and a model's `data`) and agent `icon`, [Library sources](#library-sources) (`contributes.assetSources`), [Browser shortcuts and opening pages](#browser) (`contributes.browserShortcuts`, `browser.open`), and the command slots `home.starters`, `project.toolbar`, `project.layout`, `game.more`, `canvas.add` and `canvas.node`. |
+| 2.5.0 | [App sessions and persistent connections](#app-sessions-and-persistent-connections) (`capabilities.sessions`), static `contributes.instructions`, `tool.beforeCall` and `tool.afterCall`, `keywords`, provider `media` (with `discoverModels` and a model's `data`) and agent `icon`, [asset sources](#asset-sources) (`contributes.assetSources`), [Browser shortcuts and opening pages](#browser) (`contributes.browserShortcuts`, `browser.open`), and the command slots `home.starters`, `project.toolbar`, `project.layout`, `game.more`, `canvas.add` and `canvas.node`. |
 | 2.6.0 | Conversation model and reasoning settings through `context.sessions`, and turn-scoped stop. |
 | 2.7.0 | Host-managed, revocable target consent for `tool.beforeCall` (`remember`); media video `imageAspectRatios` and `frameAspectRatios`; disclosure, overlay, searchable choice, table, pagination, slider and radio-group page components, file picking/drop zones, custom-content dialogs and numeric input constraints. |
 | 2.8.0 | Media video models can declare up to 30 reference images; frame mode remains limited to two. |
@@ -270,10 +270,10 @@ and the format of an older major is then upgraded where it loads, as
 | 2.32.0 | Pin declared non-secret audio settings to durable generation jobs. |
 | 2.33.0 | Image models can declare `promptOptionalWithReference`, so the Image node runs without text once a reference image is connected; the adapter receives an empty `prompt`. |
 | 2.34.0 | Image models can declare `animationFrames`; only those models may return ordered multiple outputs for host-side GIF composition, bounded to 100 validated frames. Native code and commands can open a page in the Browser panel with `context.browser.open`. Any plugin with native code can show a Settings status section (`settings-status`), not only connection plugins. MCP servers can declare `setup` and `docs`, and their Settings tab tests them. |
-| 2.35.0 | Commands can go in the Game panel's `game.start` slot, which shows when the panel has no web build to play, such as an engine's project. Library sources can declare `collections`, their own ways to browse them, and `cacheSeconds`, how long their browses are shown again; audio results can carry a `preview` to listen to before adding, and any result an `embed` page from a host the plugin lists in `capabilities.network`, which its details load on request. [Tools a panel's page answers](#page-tools-and-context) (`tools[].panel`, `host.tools.handle`), and what a page says the person is looking at for the next message (`context.set`, with `composer`). A page's writes and deletes under the plugin's `projectFiles` wait while an agent works instead of being refused. Pages and native code ask the language models the person set up ([AI models](#ai-models): `capabilities.models`, `host.models`, `context.models`). Pages import the project's modules from the folders `ui.projectModules` names ([project modules](#project-modules), `host.modules.import`). Commands, pages (`host.panels.open`) and native code (`context.panels.open`) open a panel with a `state` its page hears ([opening a panel](#opening-a-panel): `host.opened`, the `open` event). Pages add what they make to the person's Library ([adding to the Library](#adding-to-the-library): `capabilities.library`, `host.library.add`). Pages `fetch` their own plugin's files ([plugin pages](#plugin-pages)). A panel's assistant runs the person's model with the plugin's tools and keeps its conversation ([panel assistant](#panel-assistant): `host.assistant`). |
-| 2.36.0 | Plugins can give [project templates](#project-templates) (`contributes.templates`). |
+| 2.35.0 | Commands can go in the Game panel's `game.start` slot, which shows when the panel has no web build to play, such as an engine's project. Library sources can declare `collections`, their own ways to browse them, and `cacheSeconds`, how long their browses are shown again; audio results can carry a `preview` to listen to before adding, and any result an `embed` page from a host the plugin lists in `capabilities.network`, which its details load on request. [Tools a panel's page answers](#page-tools-and-context) (`tools[].panel`, `host.tools.handle`), and what a page says the person is looking at for the next message (`context.set`, with `composer`). A page's writes and deletes under the plugin's `projectFiles` wait while an agent works instead of being refused. Pages and native code ask the language models the person set up ([AI models](#ai-models): `capabilities.models`, `host.models`, `context.models`). Pages import the project's modules from the folders `ui.projectModules` names ([project modules](#project-modules), `host.modules.import`). Commands, pages (`host.panels.open`) and native code (`context.panels.open`) open a panel with a `state` its page hears ([opening a panel](#opening-a-panel): `host.opened`, the `open` event). Pages add what they make to the project's media ([adding to the project's assets](#adding-to-the-projects-assets): `capabilities.library`, `host.library.add`). Pages `fetch` their own plugin's files ([plugin pages](#plugin-pages)). A panel's assistant runs the person's model with the plugin's tools and keeps its conversation ([panel assistant](#panel-assistant): `host.assistant`). |
+| 2.36.0 | Plugins could give project templates (`contributes.templates`). Since removed: the app ignores the field, and a plugin that has it loads without it. |
 | 2.37.0 | A panel can wait to be opened with `opens: "onRequest"` ([in the app](#in-the-app)). Pages reach the hosts in `capabilities.network` with `net.fetch` ([plugin pages](#plugin-pages)). `context.game` opens a path in the preview (`path`), plays several sessions at once (`actTogether`), reloads a web game page and takes it offline and back (`reload`, `setOnline`, `networkControl`). |
-| 2.38.0 | Pages make images and audio with the models the person set up ([images and audio](#images-and-audio): `capabilities.media`, `host.media`). Image models can declare `params`, settings of their own the Image node shows and the adapter receives as `input.params`, and `referenceImageLabels` for their reference slots ([media provider plugins](media-provider-plugins.md)). A select setting's option, of a canvas node or a model, can be `{ value, title }`. Encoded audio responses support an explicit error-only status field for single JSON objects. A canvas preset can give a `preview` picture; presets moved from the add menu to Asset presets. A project type's `cover`, its picture on Home and in the new project dialog. Project plugins can open a [native editor](#native-editor-sessions). A panel draws its assistant from `host.assistant.session()`, which keeps the conversation as turns and the model the person chose ([panel assistant](#panel-assistant)). A panel's assistant can run on a coding agent's model. A coding agent can declare a `sealed` launch, with none of its own tools, to answer outside conversations ([coding agents](#coding-agents)). |
+| 2.38.0 | Pages make images and audio with the models the person set up ([images and audio](#images-and-audio): `capabilities.media`, `host.media`). Image models can declare `params`, settings of their own the Image node shows and the adapter receives as `input.params`, and `referenceImageLabels` for their reference slots ([media provider plugins](media-provider-plugins.md)). A select setting's option, of a canvas node or a model, can be `{ value, title }`. Encoded audio responses support an explicit error-only status field for single JSON objects. A canvas preset can give a `preview` picture; presets moved from the add menu to Asset presets. A project type's `cover`, its picture on Home and in the new project dialog. Project plugins can open a [native editor](#native-editor-sessions). A panel draws its assistant from `host.assistant.session()`, which keeps the conversation as turns and the model the person chose ([panel assistant](#panel-assistant)). A panel's assistant can run on a coding agent's model. A coding agent can declare a `sealed` launch, with none of its own tools, to answer outside conversations ([coding agents](#coding-agents)). Pages add what they make to the project's assets with `host.assets.add`, which resolves with its path; `host.library.add` is deprecated ([adding to the project's assets](#adding-to-the-projects-assets)). |
 | 2.30.0 | Image models declare required references and a reference size limit; image adapters can return GIF and key-authenticated result downloads. |
 | 2.24.0 | Speech providers can bind their default voice to a non-secret plugin setting; explicit voices and prompt-audio reference choices remain independent. |
 | 2.23.0 | Recoverable audio can decode bounded JSON/JSON-lines Base64 responses, retain metadata/usage and generate request IDs only at the actual send boundary. |
@@ -544,8 +544,8 @@ it, through the same runtime and so within the same session limits.
 The host asks the daemon (`game` and `game-reply` messages,
 `src/daemon/plugin-game-bridge.ts`), which checks on every request that the
 plugin is on in the project and asks for `game`. Its sessions are its own and
-end when it is unloaded or its host stops. A recording goes to the Library
-named for the plugin, for at most 60 seconds. The plugin that runs a native
+end when it is unloaded or its host stops. A recording goes to the project's
+media, for at most 60 seconds; `recordStop` gives its `path` there. The plugin that runs a native
 type's game can't play it this way.
 
 API 2.37.0 adds what testing a multiplayer web game needs.
@@ -583,7 +583,7 @@ host, and the add review and the plugin's page list the events.
 
 | Event | When | Input |
 | --- | --- | --- |
-| `asset.added` | A generated asset is saved in the project, or a Library asset is added to it | `path`, `origin` (`generated` or `imported`), `prompt` |
+| `asset.added` | A generated asset is saved in the project, or another is copied into it | `path`, `origin` (`generated` or `imported`), `prompt` |
 | `turn.completed` | A run's turns are closed, however the run ended | `conversationId`, `status`, `changes` (each file once, at most 500) |
 | `build.started`, `build.completed` | Around packing the project for export or publishing | `purpose`, then `status` with `bytes` or `error` |
 | `files.changed` | Files changed, in OhMyGame or outside it | `paths` (at most 200 every half second), `truncated` |
@@ -668,11 +668,10 @@ and `size`, or `resolution` and `aspectRatio`, in the kind the request
 already uses. It can't add or remove reference images. Plugins run in the
 project's order, each seeing the one before's changes, before the image's
 model is resolved; one that fails, takes over 10 seconds, or answers with
-a field or value it can't set changes nothing. The Library keeps the
-prompt as it was generated, with `requestedPrompt` and `pluginChanges`
-(which plugin and version changed which fields), and shows them on the
-asset; the agent's result says which plugins changed the request and the
-prompt used.
+a field or value it can't set changes nothing. The generation's run keeps
+the prompt as asked, with `requestedPrompt` and `pluginChanges` (which
+plugin and version changed which fields); the agent's result says which
+plugins changed the request and the prompt used.
 
 ## When a plugin misbehaves
 
@@ -734,7 +733,7 @@ On the board the node is `type: "plugin"` with `data.node`
 (`publisher/name:id`), `data.params`, and `data.inputs`, a list of references
 per input id. Each input has its own port; a drop elsewhere fills the first
 input that takes that kind and has room. Text and Document nodes give
-`text`, image, video, audio and 3D nodes and Library assets give their file,
+`text`, and image, video, audio and 3D nodes give their file,
 and another plugin node gives its output.
 
 Running the node starts a canvas job (`toolId: "plugin-node"`). The command
@@ -744,7 +743,7 @@ each input as `[{ type: "text", text }]` or
 result. It returns `{ text }` for a `text` output (up to 100,000
 characters), or `{ file }`, a regular file inside `output` whose kind
 matches the node's output, up to 512 MB. The app adds that file to the
-Library and sets `data.assetId`. A missing required input, a param that
+project's media and the canvas, and sets `data.assetId`. A missing required input, a param that
 doesn't fit, or a plugin that is off fails the job with a message. Rerunning
 with the same params, inputs and output reuses the last result. A node whose
 plugin is off stays on the board with its links and last output, and says
@@ -761,7 +760,7 @@ list. Each preset is
 `board` is a JSON file in the package holding `{ nodes, edges }` in the
 board's own node format. A preset holds up to 200 nodes of the kinds that
 stand alone (text, image, video, audio, 3D, group and plugin nodes) and no
-outputs or Library assets (no `assetId` anywhere). Installing and
+outputs or project media (no `assetId` anywhere). Installing and
 `plugin:check` refuse one that breaks these rules or links to a node it
 doesn't hold. Adding a preset gives its nodes new ids, keeps the links
 between them, and puts them in a new group named after it where the view is;
@@ -784,7 +783,7 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
 | TapTap Maker | `@ohmygame/taptap-maker` | `test/taptap-maker.test.ts` |
 | Services, tools, commands, settings | `src/daemon/plugin-services.ts`, `src/daemon/plugin-values.ts` | `test/extension-hosts.test.ts`, `test/external-mcp.test.ts` |
 | MCP host | `src/daemon/plugin-mcp-host.ts`, `src/daemon/mcp-definitions.ts` | `test/plugin-mcp-host.test.ts` |
-| Project types, project templates and web builds | `src/daemon/project-types.ts`, `src/daemon/examples.ts`, `src/daemon/preview.ts` | `test/extension-hosts.test.ts`, `test/preview.test.ts` |
+| Project types and web builds | `src/daemon/project-types.ts`, `src/daemon/preview.ts` | `test/extension-hosts.test.ts`, `test/preview.test.ts` |
 | A native type's game for `game_use` | `src/daemon/plugin-game-runtime.ts`, `src/daemon/project-types.ts` | `test/plugin-game-runtime.test.ts`, `test/extension-hosts.test.ts`, `test/playtest-tools.test.ts` |
 | Writes outside a turn | `src/daemon/plugin-writes.ts` | `test/checkpoints.test.ts` |
 | Plugin pages | `src/daemon/plugin-ui-server.ts`, `src/shared/plugin-ui-protocol.ts`, `src/renderer/plugin-frame.tsx`, `src/daemon/plugin-page-storage.ts`, `src/daemon/plugin-files.ts`, `packages/plugin-ui/` | `test/preview-static.test.ts`, `test/plugin-ui-components.test.ts`, `test/plugin-files-api.test.ts` |
@@ -830,6 +829,10 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   call to it is refused. When an HTTP server reports an expired session, the
   adapter reconnects and resends a call it already approved without asking
   again, so that one call can still finish after the change.
+- In `mcpScript`, choose an item from `await tools.search({ query })`. Pass
+  its `path` unchanged to `tools.describe({ path: item.path })` and
+  `tools.call(item.path, args)`. For a native Pi tool, call it directly from
+  the agent session.
 - An HTTP MCP server's `url` must be https, or http on this computer
   (`127.0.0.1`, `localhost`), carry no user name or password, and be on a
   host `capabilities.network` lists: an entry names a host with any port, or
@@ -843,6 +846,10 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   `allowedOrigins`: every request stays on it, redirects are refused, the
   URL and headers are used as written (no `${VAR}` or `!command`), and OAuth,
   header commands and the failure probe are off.
+- A server can publish distinct tool names such as `asset.info` and
+  `asset_info`. If names would share a path, discovery lists a distinct
+  path for each and the shared path is retired. Plugin manifests continue
+  to list the server's original tool names.
 - An MCP server can say how to get it running: `setup`, plain text up to
   1,000 characters (`%key%` for a translation), and `docs`, an https page.
   Neither is part of how it starts. The plugin's Settings tab lists its
@@ -990,43 +997,6 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   it from `/plugins/:id/project-types/:type/cover`. Without one, the card
   shows the app's picture for plugin types. An older app ignores the field.
 
-## Project templates
-
-`contributes.templates` (API 2.36.0, at most 10) gives files a new project
-starts from, as a packaged example does, without a project type of its own:
-
-```json
-{ "contributes": { "templates": [{
-  "id": "studio", "title": "%template.title%", "description": "%template.description%",
-  "projectType": "general", "folder": "./template/"
-}] } }
-```
-
-- `projectType` is the app type the project gets: `general` or `web-game`.
-  `interactive-story`, from when OhMyGame had that type, is still accepted
-  until plugin API 3 and starts a web game. `folder` must be a folder in the package; like a
-  project type's `template`, it may hold only files and folders.
-- The new-project dialog offers each installed plugin's templates, from its
-  newest version, as the other way to start: with templates installed, its
-  type row's label switches between **Type** and **Template**, which lists
-  them with their plugin's icon and description (`GET /project-templates?locale=`,
-  `availableProjectTemplates` in `src/daemon/project-types.ts`), leaving out
-  plugins turned off. A chosen template sets the project's type, so the
-  dialog doesn't ask for one, and names the project unless the person does:
-  `POST /projects` with `template: "publisher/name:id"`. Templates aren't on
-  Home's Explore, which holds games to play.
-- As an example, a template needs an empty folder. Its files are copied once
-  (`createTemplateProject` in `src/daemon/examples.ts`, with `copyTemplate`),
-  except an `ohmygame.json`, which the app writes. From then on the project is
-  the person's own: updating or removing the plugin doesn't touch it.
-- The add review and the plugin's page list templates (`adds.templates`).
-  Templates run nothing, so a plugin of Skills and templates is still one
-  that applies by itself, and one of templates alone joins the app, so
-  projects' switches don't show it.
-- Nothing in a template runs when it's copied. What a coding agent does with
-  files in it, such as Claude Code's `.claude/settings.json` hooks, is up to
-  that agent, as for a folder the person cloned.
-
 ## Plugins for every project
 
 The person's choice for every project is `grants.json`'s `everyProject`. Until
@@ -1153,8 +1123,8 @@ projects keep the installed plugin. Deleting the folder goes back to it.
   `dev` script. A project from elsewhere (opened or imported) loads no copy,
   as it starts nothing, until the person first presses Play or sends a
   message ([preview runtime](preview-runtime.md)). Safe mode loads none.
-- **Project parts only.** Model and media providers, coding agents, templates
-  and `sessions` join the app itself. They come only from installed plugins;
+- **Project parts only.** Model and media providers, coding agents and
+  `sessions` join the app itself. They come only from installed plugins;
   a copy's are left out, with a line in its log.
 - **Edits apply.** `PluginServices` reads copies again when
   `.ohmygame/plugins/` changes. It restarts the project's extension host, and
@@ -1298,14 +1268,14 @@ app and isn't disabled everywhere; projects' plugin switches don't apply.
   kind says which (`execute`, `read`, `edit`), and OhMyGame's own tools show
   what they returned.
 
-## Library sources
+## Asset sources
 
-`contributes.assetSources` (plugin API 2.5.0) adds a tab to the Library page
-next to **Local**, for media a plugin can find: a stock or CC0 library, a
-team's asset server, sounds made on request. The person searches it there
-and adds what they pick; only an added item becomes a Library asset.
-`src/daemon/library-sources.ts` checks what the plugin returns, and
-`src/renderer/library-source-browser.tsx` shows it.
+`contributes.assetSources` (plugin API 2.5.0) adds a tab to each project's
+Assets panel next to **This project**, for media a plugin can find: a stock or
+CC0 library, a team's asset server, sounds made on request. The person
+searches it there and adds what they pick to the project; nothing else is
+downloaded. `src/daemon/library-sources.ts` checks what the plugin returns,
+and `src/renderer/asset-source-browser.tsx` shows it.
 
 ```json
 "entrypoints": { "native": "./dist/index.mjs" },
@@ -1325,14 +1295,14 @@ and adds what they pick; only an added item becomes a Library asset.
   manifest check asks for a native entry. `media` lists the kinds it offers
   (`image`, `video`, `audio`, `model`), and the tab filters by them when
   there is more than one. `timeoutSeconds` lengthens both calls. From API
-  2.35.0, `cacheSeconds` (0 to 86400) says how long the Library shows a browse
+  2.35.0, `cacheSeconds` (0 to 86400) says how long the tab shows a browse
   of it again, by kind and without search words, before asking `search`
   again: ten minutes when left out, never with 0. Searches with words always
   ask. A source with a request limit, or whose results rarely change, can
   keep them longer.
 - From API 2.35.0, `collections` (2 to 12 of `{ id, title }`) are the
   source's own ways to browse it, shown in their order as one row of choices
-  in place of the media kinds; the first is chosen at first and the Library
+  in place of the media kinds; the first is chosen at first and the tab
   remembers the last one. `search` gets the chosen `collection`, and a browse
   is kept per collection. A request naming a collection the source doesn't
   declare is refused.
@@ -1346,13 +1316,13 @@ and adds what they pick; only an added item becomes a Library asset.
   details play before it is added; another kind's is dropped. A whole page of
   results stays under 8 MB, so a source that carries its sounds keeps them
   short. `next` is an opaque cursor for the next
-  page, which the tab asks for when the end of its list scrolls into view. Results the Library can't read are an error, not a partial page.
+  page, which the tab asks for when the end of its list scrolls into view. Results OhMyGame can't read are an error, not a partial page.
 - From API 2.35.0, an item's `embed` is a page that shows it, such as a 3D
   viewer with its animations, for its details to show in place of the
-  thumbnail (`SourceEmbed` in `library-source-browser.tsx`). It is kept only
+  thumbnail (`SourceEmbed` in `asset-source-browser.tsx`). It is kept only
   when it is https, carries no user name, password or port, and its host is
   one the plugin's `capabilities.network` lists (as `host` or `host:443`),
-  which the person saw when allowing the plugin; `GET /library/sources` gives
+  which the person saw when allowing the plugin; `GET /asset-sources` gives
   them as the source's `embedHosts` (`src/shared/library-embeds.ts`). Any
   other `embed` is dropped and the item still shows. Nothing reaches the site
   until the person chooses **Load interactive preview**, which says the host.
@@ -1366,25 +1336,25 @@ and adds what they pick; only an added item becomes a Library asset.
   window's own page, never a frame.
 - `fetch` gets `{ id, mediaType }`, saves the file in `context.dataFolder`
   and returns `{ file, name?, author?, license?, url? }`, `file` relative to
-  that folder. The Library takes the file only from inside the folder, checks
+  that folder. OhMyGame takes the file only from inside the folder, checks
   its extension and first bytes as for an upload (200 MB at most), copies it
-  in and deletes the plugin's copy. A plugin's adds run one at a time, so it
-  may save every fetch under the same name. `author`, `license` and `url`
-  stay with the asset as `sourcedFrom` and show in its details; each one
-  `fetch` leaves out is taken from the result as its search showed it, so a
-  source may name them in its results alone.
-- Adding the same item again finds the same asset without fetching it again,
-  and puts it back in the Library after a remove.
+  into the project's `.ohmygame/media/imported/` and deletes the plugin's
+  copy. A plugin's adds run one at a time, so it may save every fetch under
+  the same name. `author`, `license` and `url` go in the workspace's
+  `CREDITS.md`; each one `fetch` leaves out is taken from the result as its
+  search showed it, so a source may name them in its results alone.
+- Adding the same item again, to this project or another, uses the file
+  already downloaded.
 - These calls run outside any project, in an app-wide extension host, so a
   project's own plugin choices don't apply. A source is offered only while
   its plugin is installed, runs in this app, is on (its switch on the Plugins
   page) and has been allowed everything it asks for; the host stops when that
   ends.
 - Agents search a source too, with
-  [`library_search`](runtime.md#library): the same `search` call, whose words
+  [`asset_search`](runtime.md#assets-and-their-sources): the same `search` call, whose words
   an agent writes, so a source's description should say when its queries
   reach another site. Its results reach the agent without `data:` thumbnails
-  or previews. `library_use` adds one through the same `fetch` once the
+  or previews. `asset_use` adds one through the same `fetch` once the
   person allows it.
 
 ## Making a plugin
@@ -1517,7 +1487,7 @@ as any package is checked.
   (`src/daemon/plugin-export.ts`, `POST /plugin-store/:publisher/:name/export`)
   copies it into `<folder>/<name>` as `<publisher>/<name>`, with the
   `package.json`, README and release workflow a new package gets from the
-  [template](#tools-for-plugin-authors). Project templates' `.gitignore` files
+  [template](#tools-for-plugin-authors). Project type templates' `.gitignore` files
   go back to `gitignore`, as npm's packing rules need. Nothing installed changes.
 - **Publish to GitHub**, in the workspace's name menu once the plugin is
   installed (`src/daemon/plugin-github.ts`, `PluginPublishDialog`), releases
@@ -1656,8 +1626,7 @@ adds, the same `pluginAdds` rows as the plugin's page.
   The size and file limits are the release ones.
 - npm leaves `.gitignore` files out of what it publishes, so a template ships
   `gitignore`, and packages from the market or a `.tgz` get it back as `.gitignore` in
-  each project type's `template` folder and each [project template](#project-templates)'s
-  `folder`, unless one is already there.
+  each project type's `template` folder, unless one is already there.
 - Where a package came from is in `<data>/plugin-store/origins.json`, and shows on
   its page; a GitHub origin keeps the branch or tag it was added from.
 
@@ -2318,25 +2287,29 @@ own that changes when it loads and when a `files` event names a `.js` or
 runs the module as it is now; modules a page already imported stay as they
 were in it until it imports them again.
 
-### Adding to the Library
+### Adding to the project's assets
 
 With `capabilities.library` (API 2.35.0), a page puts what it makes in the
-person's Library rather than offering a download, such as an effect rendered
+project's media rather than offering a download, such as an effect rendered
 as a sprite sheet:
 
 ```js
-const asset = await host.library.add(blob, { name: "ricochet.png", prompt: "An impact that bounces" });
+const { path } = await host.assets.add(blob, { name: "ricochet.png", prompt: "An impact that bounces" });
 ```
 
 The file is a PNG, JPEG or WebP image, a sound, a video or a 3D model of at
 most 200 MB, named with its type; a `File` keeps its own name unless given
 one. Its data must be the type its name says, and SVG isn't taken, since it
 can hold a script. `prompt`, at most 1,000 characters, says what it was made
-from. It is saved in the Library as generated, with `addedBy` naming the
-plugin, which the Library's details show; the person sees a toast as each
-one comes. Only a page that shows adds, at most 2 at once and 20 a minute;
-a Plugin Builder preview doesn't add to the person's Library
+from. It is copied into the project's `.ohmygame/media/imported/` as
+generated; the person sees a toast as each one comes.
+Only a page that shows adds, at most 2 at once and 20 a minute; a Plugin
+Builder preview doesn't add to the person's projects
 (`/projects/:id/plugin-library/:publisher/:name` in `src/daemon/app.ts`).
+`assets.add` (API 2.38.0) resolves with the file's `path` in the project.
+`host.library.add`, its name before the Library became the project's assets,
+is deprecated: it adds the same way and resolves with an `id`, the file's
+path, and goes in API 3.0.0.
 
 ### AI models
 
@@ -2460,8 +2433,8 @@ API 2.38.0 lets a page make images and audio with the models the person set
 up in OhMyGame, with `capabilities.media` (`src/daemon/plugin-generation.ts`).
 The person sees before the plugin is installed or turned on that this may
 cost them. Each request is made the way the app's own generation makes it:
-the project's default model, other plugins' image hooks, and the Library,
-where each file is kept as generated and added by the plugin.
+the project's default model and other plugins' image hooks. The files come
+back to the page and nothing is kept; `host.assets.add` keeps one.
 
 ```js
 const { default: chosen, models } = await host.media.models("image");
@@ -2472,7 +2445,7 @@ const { files } = await host.media.generate({
   aspectRatio: "16:9",
   transparentBackground: true,
 }, { signal });
-// files: [{ name, type, data: Blob, assetId }]
+// files: [{ name, type, data: Blob }]
 const sound = await host.media.generate({ media: "audio", kind: "sound-effect", prompt: "A short electric zap", durationSeconds: 1 });
 ```
 

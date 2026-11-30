@@ -10,10 +10,12 @@
   animation: ui-pop-in var(--duration-fast) var(--ease-out);
 }
 
+/* Menus and popovers grow out of their trigger (useAnchoredPosition sets the
+   origin), and close at once. */
 @keyframes ui-pop-in {
   from {
     opacity: 0;
-    transform: translateY(-2px);
+    transform: scale(0.96);
   }
 }
 
@@ -174,7 +176,7 @@
   --dialog-inset: calc(var(--space-4) + var(--space-1));
   border-radius: var(--radius-lg);
   background: var(--color-surface);
-  box-shadow: var(--shadow-float);
+  box-shadow: var(--shadow-overlay);
   animation: ui-dialog-in var(--duration-base) var(--ease-out);
 }
 
@@ -185,14 +187,15 @@
   }
 }
 
+/* Three widths, after opencode-rune's: a question, a form, a workspace. */
 .ui-dialog-sm {
-  max-width: 400px;
+  max-width: 480px;
 }
 .ui-dialog-md {
-  max-width: 520px;
+  max-width: 680px;
 }
 .ui-dialog-lg {
-  max-width: 760px;
+  max-width: 880px;
 }
 
 .ui-dialog-media {
@@ -262,7 +265,7 @@
   --dialog-inset: calc(var(--space-4) + var(--space-1));
   border-radius: var(--radius-lg);
   background: var(--color-surface);
-  box-shadow: var(--shadow-float);
+  box-shadow: var(--shadow-overlay);
   animation: ui-sheet-in var(--duration-base) var(--ease-out);
 }
 
@@ -305,7 +308,7 @@
   min-width: 280px;
   max-width: 380px;
   padding: var(--space-3);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-float);
   animation: ui-sheet-in var(--duration-base) var(--ease-out);
@@ -361,7 +364,7 @@
   overflow: hidden;
   border-radius: var(--radius-lg);
   background: var(--color-surface);
-  box-shadow: var(--shadow-float);
+  box-shadow: var(--shadow-overlay);
   animation: ui-dialog-in var(--duration-base) var(--ease-out);
 }
 

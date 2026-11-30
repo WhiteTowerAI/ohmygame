@@ -1,11 +1,15 @@
-/* panel layout: four areas of tabbed panels, one sheet split by hairlines */
+/* panel layout: four areas of tabbed panels, each a raised card on the
+   window's canvas, the gap between them the divider. The gap is GAP in
+   panel-layout.tsx. */
 .dock {
+  --dock-gap: 8px;
+  --dock-radius: 10px;
   position: relative;
   display: grid;
-  gap: 1px;
+  gap: var(--dock-gap);
   height: 100%;
   min-height: 0;
-  background: var(--color-border);
+  padding: 0 var(--dock-gap) var(--dock-gap) 0;
 }
 
 /* Closed panels' views, kept rendered off screen (see parkingLot). */
@@ -35,7 +39,9 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  border-radius: var(--dock-radius);
   background: var(--color-surface);
+  box-shadow: var(--shadow-raised);
   /* panels lay out their toolbars by the area's width, not the window's */
   container: dock-area / inline-size;
 }
@@ -46,6 +52,7 @@
   position: absolute;
   inset: 0;
   z-index: 10;
+  border-radius: inherit;
   background: color-mix(in srgb, var(--color-accent) 8%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 55%, transparent);
   pointer-events: none;
@@ -55,27 +62,10 @@
   display: flex;
   flex: none;
   align-items: center;
-  height: 36px;
-  padding: 0 var(--space-1);
+  height: 44px;
+  padding: 0 var(--space-2);
   /* Clipping, not scrolling: the toolbar's menus still open below the strip. */
   overflow-x: clip;
-}
-
-/* Along the window's top the strips are the title bar: its height and its line. */
-.dock-tabs.is-titlebar {
-  gap: var(--space-1);
-  height: var(--titlebar-height, 48px);
-  padding: 0 var(--space-2);
-  border-bottom: 1px solid var(--color-border);
-}
-
-.dock-title-start,
-.dock-title-end {
-  display: contents;
-}
-
-.dock-tab-list[hidden] {
-  display: none;
 }
 
 /* The tabs take what they need up to 60% of the strip, and scroll past it;
@@ -169,15 +159,15 @@
   display: inline-flex;
   flex: 1;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
   height: 100%;
-  padding: 0 10px;
+  padding: 0 var(--space-3);
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -315,6 +305,7 @@
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+  border-radius: 0 0 var(--dock-radius) var(--dock-radius);
 }
 
 .dock-body > .ui-empty {
@@ -345,7 +336,7 @@
   justify-content: center;
 }
 
-/* resize handles sit in the gap beside their area */
+/* resize handles sit in the middle of the gap beside their area */
 .dock-resizer {
   position: absolute;
   z-index: 5;
@@ -361,15 +352,15 @@
 }
 
 .dock-resizer-left {
-  right: calc(var(--space-1) * -1);
+  right: calc((var(--dock-gap) + var(--space-2)) / -2);
 }
 
 .dock-resizer-right {
-  left: calc(var(--space-1) * -1);
+  left: calc((var(--dock-gap) + var(--space-2)) / -2);
 }
 
 .dock-resizer-bottom {
-  top: calc(var(--space-1) * -1);
+  top: calc((var(--dock-gap) + var(--space-2)) / -2);
   right: 0;
   left: 0;
   height: var(--space-2);

@@ -86,7 +86,7 @@ export function matchingMentions(capabilities: ConversationCapabilities, query: 
       .map((value) => ({ type: "plugin" as const, value }))
     : [];
   return [...plugins, ...capabilities.skills
-    .filter((skill) => `${skill.name} ${skillDisplayName(skill.name)} ${skill.pluginDisplayName ?? ""} ${skill.description}`.toLowerCase().includes(query.query))
+    .filter((skill) => `${skill.name} ${skill.displayName ?? skillDisplayName(skill.name)} ${skill.pluginDisplayName ?? ""} ${skill.description}`.toLowerCase().includes(query.query))
     .map((value) => ({ type: "skill" as const, value }))];
 }
 

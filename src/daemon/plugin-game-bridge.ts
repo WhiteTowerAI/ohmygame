@@ -25,6 +25,8 @@ export interface ProjectGame {
   target(signal?: AbortSignal): Promise<GameUseOpenTarget>;
   /** For a native type's game, the type, `publisher/name:type`, whose plugin runs it. */
   provider?: string;
+  /** The project whose media keeps a recording. */
+  projectId: string;
 }
 
 export interface PluginGameCaller {
@@ -123,7 +125,7 @@ export class PluginGameBridge {
           return result.operation === "captureFrame" ? result.capture : null;
         }
         case "recordStart": {
-          const result = await owner.driver.request({ operation: "recordStart", sessionId, title: `${caller.plugin} playtest` }, signal);
+          const result = await owner.driver.request({ operation: "recordStart", sessionId, projectId: game.projectId, title: `${caller.plugin} playtest` }, signal);
           return result.operation === "recordStart" ? { maxSeconds: result.maxSeconds } : null;
         }
       }

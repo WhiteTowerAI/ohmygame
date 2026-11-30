@@ -49,7 +49,7 @@ import { OpenAIImageModels } from "./openai-image-models.js";
 import { ProviderResponsesTransport } from "./responses-transport-settings.js";
 import { Provider3DBalance } from "./provider-3d-balance.js";
 import { MODEL3D_CONNECTION_ID } from "../shared/model3d-operations.js";
-import { ChatModelDefaultRow, GlobalMediaModelDefaults } from "./media-model-defaults.js";
+import { GlobalMediaModelDefaults } from "./media-model-defaults.js";
 import { useModelProviderAuth } from "./use-model-provider-auth.js";
 import { ExternalLinkFallback, useExternalLink } from "./external-link.js";
 import { Badge, Button, Dialog, Disclosure, IconButton, SearchInput, Switch, Tabs, type MenuEntry } from "./ui/index.js";
@@ -88,13 +88,14 @@ const PROVIDER_CAPABILITY_LABELS: Record<ProviderCapability, string> = {
   audio: t("capability.audio"),
 };
 
-export function ModelsSettings({ view, onViewChange, onOpenAgents }: { view: ModelsView; onViewChange: (view: ModelsView) => void; onOpenAgents: () => void }) {
+export function ModelsSettings({ view, kind, onViewChange, onOpenAgents }: { view: ModelsView; kind?: ProviderCapability; onViewChange: (view: ModelsView) => void; onOpenAgents: () => void }) {
   const openProvider = (provider: ProviderSummary): void => onViewChange({ page: "provider", provider });
-  if (view.page === "providers") return <ProviderList onProvider={openProvider} />;
+  if (view.page === "providers") return <ProviderList kind={kind} onProvider={openProvider} />;
   return <ProviderAuthView provider={view.provider} onBack={() => onViewChange({ page: "providers" })} onCompleted={() => onViewChange({ page: "providers" })} onOpenAgents={onOpenAgents} />;
 }
 
-function ProviderList({ onProvider }: { onProvider: (provider: ProviderSummary) => void }) {
+/** `kind` filters the catalogue to the providers that make it. */
+function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvider: (provider: ProviderSummary) => void }) {
   const auth = useAuth();
   const userId = auth.state.status === "signed-in" ? auth.state.user.id : undefined;
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
@@ -104,7 +105,8 @@ function ProviderList({ onProvider }: { onProvider: (provider: ProviderSummary) 
   const [moreOpen, setMoreOpen] = useState(false);
   const [adding, setAdding] = useState<"custom" | LocalModelProviderId>();
   const [pending, setPending] = useState<Set<string>>(new Set());
-  const [capability, setCapability] = useState<"all" | ProviderCapability>("all");
+  const [capability, setCapability] = useState<"all" | ProviderCapability>(kind ?? "all");
+  useEffect(() => { if (kind) setCapability(kind); }, [kind]);
   // The market says which vendors' plugins can be installed; without it the built-in connections stay.
   const [market, setMarket] = useState<readonly MarketPlugin[]>();
   useEffect(() => {
@@ -209,7 +211,7 @@ function ProviderList({ onProvider }: { onProvider: (provider: ProviderSummary) 
       </>}>{deleteQuestion(removing.provider)}</Dialog> : null}
       {connectedProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.connected")} providers={connectedProviders} onProvider={openProvider} /> : null}
       {pluginProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.plugins")} providers={pluginProviders} onProvider={openProvider} /> : null}
-      {hasConnections ? <GlobalMediaModelDefaults leading={<ChatModelDefaultRow />} /> : null}
+      {hasConnections ? <GlobalMediaModelDefaults /> : null}
       <section className="settings-catalogue" aria-label={t("providers.catalogue")}>
         <header className="settings-catalogue-head">
           <div>

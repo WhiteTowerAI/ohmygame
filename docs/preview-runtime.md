@@ -156,11 +156,11 @@ application relaunches. If another process occupies that port, an available port
 is used and saved; browser storage at the previous origin cannot migrate
 automatically. Duplicated projects receive a separate origin.
 
-The Game panel shows a page picker when the preview has a route to choose.
-In a narrow panel the picker shrinks to its chevron. **More** contains device
-sizes, page reload, opening in a browser, restarting the preview service and
-preview logs. Element picking and **AI playtest** also move there when space
-is tight.
+The Game panel shows a page picker when the preview has a route to choose,
+element picking and page reload. In a narrow panel the picker shrinks to its
+chevron, and element picking, **AI playtest** and reload fold into **More** as
+space runs short. **More** contains device sizes, opening in a browser,
+restarting the preview service and preview logs.
 The project's top bar keeps **Play** in the same place across views. For Web
 previews it opens the game window directly, or focuses it with **Return to game**.
 External previews instead reveal the Game panel. In Fit mode, Play requests
@@ -261,8 +261,8 @@ lets `game_use` use its game through the plugin; see
 
 ## Recording a game
 
-The desktop app records a running game to a video in the Library, where the
-trimmer can cut it down. **Record the game** in the game toolbar's more menu
+The desktop app records a running game to a video in the project's Assets,
+where the trimmer can cut it down. **Record the game** in the game toolbar's more menu
 starts it while the game runs; the recording's time then shows beside Play in
 the top bar and stops it. {Cmd or Ctrl}+Shift+R starts and stops it with the
 game in focus. In the Play

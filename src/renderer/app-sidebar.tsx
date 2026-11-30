@@ -1,4 +1,5 @@
 import { cloneElement, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import { useHeldOrder } from "./held-order.js";
 import {
   ArrowDownToLine,
   ChevronDown,
@@ -12,8 +13,6 @@ import {
   House,
   HouseBold,
   InfoCircle,
-  Layers3,
-  Layers3Bold,
   LogIn,
   MessageCircle,
   PanelToggle,
@@ -318,7 +317,6 @@ function SidebarResizer({ width }: { width: number }) {
 const SECTIONS: { page: SidebarPage; label: () => string; icon: IconComponent; activeIcon: IconComponent }[] = [
   { page: "home", label: () => t("sidebar.home"), icon: House, activeIcon: HouseBold },
   { page: "projects", label: () => t("sidebar.projects"), icon: FolderWithFiles, activeIcon: FolderWithFilesBold },
-  { page: "library", label: () => t("sidebar.library"), icon: Layers3, activeIcon: Layers3Bold },
   { page: "community", label: () => t("sidebar.community"), icon: UsersGroupRounded, activeIcon: UsersGroupRoundedBold },
   { page: "plugins", label: () => t("sidebar.plugins"), icon: Plug, activeIcon: PlugBold },
 ];
@@ -362,8 +360,7 @@ export function AppSidebar({ active, onNavigate }: { active?: SidebarActive; onN
           <SidebarItem icon={<Search size="md" />} label={t("sidebar.search")} shortcut={shortcutKeys("k")} onClick={openCommandMenu} />
         </div>
         <div className="sidebar-group">
-          {/* The library is on its way out: it stays listed only while open. */}
-          {SECTIONS.filter((item) => item.page !== "library" || active === "library").map(({ page, label, icon: Icon, activeIcon: ActiveIcon }) => (
+          {SECTIONS.map(({ page, label, icon: Icon, activeIcon: ActiveIcon }) => (
             <SidebarItem key={page} icon={active === page ? <ActiveIcon size="md" /> : <Icon size="md" />} label={label()} active={active === page}
               onClick={() => onNavigate(page)} />
           ))}
@@ -514,6 +511,8 @@ export function RailConversationsItem({ projectId, name, updatedAt, cover, hash,
   const [loaded, setLoaded] = useState<readonly ConversationSummary[]>();
   const active = !!conversations;
   const items = conversations?.items ?? loaded ?? [];
+  // Newest first, held still while the list is open.
+  const listed = useHeldOrder([...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), open);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   // The list may be longer than the rail.
   useEffect(() => {
@@ -616,7 +615,7 @@ export function RailConversationsItem({ projectId, name, updatedAt, cover, hash,
             <strong>{name}</strong>
             <small>{t("sidebar.editedAgo", { time: editedAgo(updatedAt) })}</small>
           </div>
-          {[...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((item) => (
+          {listed.map((item) => (
             <RailConversationButton key={item.id} projectId={projectId} item={item} current={item.id === conversations?.current}
               onClick={() => pick(item.id)} />
           ))}

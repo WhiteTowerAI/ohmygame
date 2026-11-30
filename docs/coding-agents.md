@@ -20,8 +20,9 @@ enables a CLI.
 
 **Settings → Agents** lists who can work in a conversation. OhMyGame's own
 agent comes first: it uses the models set up in Providers, and its page
-chooses the one new conversations start on, as **Chat** under Providers'
-**Default models** does (a conversation that switches model moves it too).
+chooses the one new conversations start on (a conversation that switches
+model moves it too). This is the only place to choose it; Providers' **Default
+models** covers image, video, 3D and audio, and shows once one of them has a model.
 The coding agent CLIs follow, under **Coding agent CLIs on this computer**; **Rescan** checks for them again. Each row shows whether the CLI
 was found and its version; its page (`#/settings/agents/<id>`) provides
 account and permission controls. The agent whose model new conversations start with is marked **Default**.
@@ -318,7 +319,7 @@ aspect-ratio controls for this provider. Built-in Codex chat generation remains
 a separate native path; the image provider does not force a Codex chat to stop
 using its own tools.
 
-Validation includes simulated canvas-to-Library generation, image-toggle
+Validation includes simulated canvas generation, image-toggle
 persistence, failure/cancellation fixtures, and a real image generation with
 Codex 0.163.0-alpha.10.2 on macOS while its conversation agent was disabled.
 
@@ -730,6 +731,33 @@ image catalog independently probes Codex when checking image providers.
    (`setAgentProcessSpawner`), as `test/agent-runtime-drivers.test.ts` does.
 
 The Provider, media, canvas, checkpoint and plugin code does not change.
+
+## Recorded turns
+
+`test/agent-transcript-replay.test.ts` plays turns recorded from the real
+Claude Code and Codex CLIs back to their adapters. Each transcript in
+`test/fixtures/agent-transcripts/<agent>/` holds every line between the CLI and
+the adapter. The test fails when the adapter writes a line the CLI did not
+receive or leaves one out, and compares what the adapter reported (text, tool
+calls and results, proposed plans, approvals) with the `.reported.json` file
+beside the transcript. A change to what an adapter reports shows in that file's
+diff; update it with `bunx vitest run test/agent-transcript-replay.test.ts -u`.
+
+Record a turn again after a CLI update or to add a scenario:
+
+```sh
+node --import tsx scripts/record-agent-transcript.ts claude-code-cli edit
+node --import tsx scripts/record-agent-transcript.ts codex-cli plan <model>
+```
+
+The script runs one short turn in `/tmp/ohmygame-transcript` with the installed,
+signed-in CLI, and uses a little of the account's quota. It leaves out the
+person's own setup (commands, agents, plugins, Skills, MCP servers, account
+fields and Codex configuration) and replaces the home folder, user name, host
+name and email addresses. Read a transcript before committing it.
+
+OpenCode talks over HTTP, which the recorder does not capture yet; its adapter
+is tested with the fake server in `test/agent-runtime-drivers.test.ts`.
 
 ## Compatibility and real acceptance
 

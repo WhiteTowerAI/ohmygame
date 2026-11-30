@@ -228,6 +228,14 @@ it("leads with connections, then default models, then the catalogue it filters",
   expect(catalogue.querySelector("input")).not.toBeNull();
   expect(catalogue.textContent).toContain("tripo");
   expect(catalogue.textContent).not.toContain("meshy");
+
+  // A link for one kind opens the catalogue filtered to it.
+  for (const [kind, shown] of [["audio", false], ["3d", true]] as const) {
+    await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} kind={kind} onViewChange={() => {}} onOpenAgents={() => {}} />));
+    const filtered = container.querySelector('[aria-label="Add a provider"]')!;
+    expect(filtered.querySelector('[aria-selected="true"]')?.textContent).toBe(kind === "3d" ? "3D" : "Audio");
+    expect(filtered.textContent?.includes("tripo")).toBe(shown);
+  }
 });
 
 it("finds more providers in Discover, at the section for the kind picked", async () => {

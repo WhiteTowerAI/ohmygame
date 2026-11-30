@@ -3,11 +3,12 @@ import i18next from "i18next";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAppNavigation } from "../src/renderer/app-navigation.js";
+import { historyState, useAppNavigation } from "../src/renderer/app-navigation.js";
 import {
   conversationHash,
   projectHash,
   projectsHash,
+  settingsHash,
 } from "../src/renderer/routes.js";
 
 let root: ReturnType<typeof createRoot>;
@@ -71,9 +72,9 @@ describe("project return navigation", () => {
     const previousLanguage = i18next.language;
     try {
       await i18next.changeLanguage("zh-CN");
-      await mount("#/library");
+      await mount("#/community/games");
       await navigate(projectHash("project"));
-      expect(container.textContent).toBe("返回素材库");
+      expect(container.textContent).toBe("返回社区");
     } finally {
       await i18next.changeLanguage(previousLanguage);
     }
@@ -81,7 +82,6 @@ describe("project return navigation", () => {
 
   it.each([
     ["#/", "Home"],
-    ["#/library", "Library"],
     ["#/community/games", "Community"],
     ["#/plugins", "Plugins"],
     ["#/plugins/plugin", "Plugins"],
@@ -123,23 +123,23 @@ describe("project return navigation", () => {
   });
 
   it("captures plain hash links and inherits the entry when opening another project from the canvas", async () => {
-    await mount("#/library");
+    await mount("#/community/games");
     await followHash(projectHash("canvas"));
     expect(navigation.route).toEqual({ page: "project", projectId: "canvas" });
     await navigate(conversationHash("canvas", "chat"), true);
     await followHash(projectHash("game"));
     expect(navigation.route).toEqual({ page: "project", projectId: "game" });
-    expect(navigation.projectReturnTo).toBe("#/library");
+    expect(navigation.projectReturnTo).toBe("#/community/games");
   });
 
   it("restores each project's own entry through browser back and forward", async () => {
-    await mount("#/library");
+    await mount("#/community/games");
     await navigate(projectHash("first"));
     await navigate("#/plugins");
     await navigate(projectHash("second"));
     await traverseHistory(-2);
     expect(navigation.route).toEqual({ page: "project", projectId: "first" });
-    expect(navigation.projectReturnTo).toBe("#/library");
+    expect(navigation.projectReturnTo).toBe("#/community/games");
     await traverseHistory(2);
     expect(navigation.route).toEqual({ page: "project", projectId: "second" });
     expect(navigation.projectReturnTo).toBe("#/plugins");
@@ -209,5 +209,21 @@ describe("project return navigation", () => {
     expect(container.textContent).toBe("Back to Plugins");
     await act(async () => container.querySelector("button")!.click());
     expect(navigation.route).toEqual({ page: "plugins", pluginId: "plugin" });
+  });
+});
+
+describe("leaving Settings", () => {
+  it("goes back to the page it was opened from, keeping that page's own way back", async () => {
+    await mount("#/community/games");
+    await navigate(projectHash("project"));
+    await navigate(settingsHash("general"));
+    // Moving between sections keeps the way out.
+    await act(async () => navigation.navigate(settingsHash("appearance"), { replace: true, state: historyState() }));
+    await act(async () => navigation.leaveSettings());
+    expect(navigation.route).toEqual({ page: "project", projectId: "project" });
+    expect(navigation.projectReturnTo).toBe("#/community/games");    // Another project opened from Settings goes back where Settings would, not to Settings.
+    await navigate(settingsHash("general"));
+    await navigate(projectHash("other"));
+    expect(navigation.projectReturnTo).toBe("#/community/games");
   });
 });

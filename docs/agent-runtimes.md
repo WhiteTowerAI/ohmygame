@@ -436,15 +436,31 @@ Each agent reads its staged roots without asking: Claude Code through
 read them. Running staged scripts follows the agent's own rules.
 Remove staged files only after the CLI stops.
 
+A conversation with a built-in coding agent lists OhMyGame's Skills, which are
+staged, and then the project's own Skills that this agent reads by itself
+(`project-skills.ts`): Claude Code `.claude/skills` and `.claude/commands`,
+Codex `.agents/skills` and `.codex/skills`, and OpenCode `.opencode/skills`,
+`.opencode/skill`, `.claude/skills` and `.agents/skills`. OpenCode accepts
+flat Markdown files at the root of these folders and nested `SKILL.md` files.
+The picker can show the frontmatter name and inserts the file or directory ID
+that OpenCode uses to load the Skill. A folder another agent reads is not
+listed, and a name OhMyGame's Skills already use is not either. An agent from
+a plugin lists what Pi finds. The list is read when the session starts, and
+read again when the conversation moves to another agent. The composer lists the
+project's own first, under "This project".
+
 A message names Skills as `$name`, anywhere and any number; only names the
 agent has count. The message stays as written, and each agent gets the named
 Skills its own way: Pi a `<skill>` block per Skill before the message (the
 block Pi writes for `/skill:`, which takes only one), Codex a `skill` input
-item with the staged `SKILL.md`, and Claude Code (`ohmygame:<name>`, the
-session plugin's names) and OpenCode a first line asking them to load the
-Skills with their own tool. A Skill that was not staged for the session, such
-as one of the project's own, is asked for in words by its own name. A restored
-Pi message drops its blocks and shows the `$name` again.
+item with the staged or project `SKILL.md`, and Claude Code (`ohmygame:<name>`,
+the session plugin's names) and OpenCode a first line asking them to load the
+Skills with their own tool. Claude Code starts a project Skill itself only
+from a `/name` that opens the message's last block, and only one, so the last
+project Skill named goes there with the text after it; this also starts one
+only the person may start (`disable-model-invocation`). Any other is asked for
+by its file. A restored Pi message drops its blocks and shows the `$name`
+again.
 
 New plugin capabilities must be expressible as Skills or MCP. Pi extensions are
 not portable. Native canvas file edits still need `canvas_check`; media jobs,
@@ -456,14 +472,14 @@ Codex also has a separate `codex-cli` image provider with the logical model
 conversation enablement, without a separate image-capability probe. Image access
 and compatibility errors are reported when generating.
 `ProviderImages` dispatches it without an HTTP API source; canvas jobs, image
-defaults, Library registration and cancellation use the ordinary media flow.
+defaults, saving and cancellation use the ordinary media flow.
 Each job runs a private ephemeral thread and reads completed images through
 the same bounded decoder as native imports. No dynamic media tools are
 registered in the image thread, preventing recursive `generate_image` calls.
 
 Codex can also return images from its own built-in image generation. The
 adapter imports completed `imageGeneration` items through the same project
-generated-asset and Library pipeline as `generate_image`, and records a file
+generated-asset pipeline as `generate_image`, and records a file
 artifact in the conversation. Chat displays that artifact outside the tool
 details, including after reopening the conversation; the game Preview still
 shows only the running game. Imports finish before turn-end checkpoints are
