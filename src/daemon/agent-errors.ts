@@ -101,7 +101,7 @@ function classifyAgentError(message: string, diagnostics: AgentErrorDiagnostics)
   }
   if (status >= 500 && status <= 599) return "provider_unavailable";
   // Coding agents say so in words when their account is signed out.
-  if (/invalid[_ ]api[_ ]key|authentication[_ ]error|credentials.*expired|not (?:logged|signed) in|please run \/login|authentication required/i.test(text)) return "authentication_failed";
+  if (/invalid[_ ]api[_ ]key|authentication[_ ]error|credentials.*expired|not (?:logged|signed) in|please run \/login|(?<!proxy[ -])authentication required/i.test(text)) return "authentication_failed";
   if (/rate.?limit|too many requests/i.test(text)) return "rate_limited";
   if (/CERT|TLS|SSL|UNABLE_TO_VERIFY|SELF_SIGNED|ERR_TLS/.test(codes) || /certificate|TLS handshake/i.test(transportText)) return "tls_error";
   if (/ENOTFOUND|EAI_AGAIN/.test(codes) || /getaddrinfo|ENOTFOUND|EAI_AGAIN/i.test(transportText)) return "dns_error";
@@ -116,8 +116,7 @@ function classifyAgentError(message: string, diagnostics: AgentErrorDiagnostics)
 /** Failures of an answer outside chat that the person fixes themselves, which canvas words as chat does. */
 const FIXABLE = new Set<ThreadItemErrorCode>(["model_not_configured", "authentication_failed", "access_denied", "quota_exceeded", "rate_limited"]);
 
-/** What kind of failure a model's error message is, when the person can fix it. */
-export function fixableModelError(message: string | undefined): ThreadItemErrorCode | undefined {
-  const code = message ? normalizeAgentError(message).code : undefined;
-  return code && FIXABLE.has(code) ? code : undefined;
+/** A model failure's kind, when the person can fix it. */
+export function fixableModelError(error: ThreadItemError): ThreadItemErrorCode | undefined {
+  return error.code && FIXABLE.has(error.code) ? error.code : undefined;
 }

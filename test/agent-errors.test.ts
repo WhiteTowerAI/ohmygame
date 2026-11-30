@@ -85,8 +85,10 @@ describe("agent error diagnostics", () => {
     expect(error.code).toBeUndefined();
     expect(agentErrorPresentation(error).title).toBe("Model request failed");
     // Outside chat, only what the person fixes is worded as chat words it.
-    expect(fixableModelError("You've hit your session limit · resets 8pm")).toBe("quota_exceeded");
-    expect(fixableModelError("connection timed out")).toBeUndefined();
+    expect(fixableModelError(normalizeAgentError("You've hit your session limit · resets 8pm"))).toBe("quota_exceeded");
+    expect(fixableModelError(normalizeAgentError("connection timed out"))).toBeUndefined();
+    // A proxy's sign-in is the network's, not the model account's.
+    expect(normalizeAgentError("Proxy Authentication Required (407)").code).not.toBe("authentication_failed");
     expect(modelFailureText("quota_exceeded")).toBe("Provider quota exhausted. Check your balance or usage limits with the provider, or choose another model.");
     expect(modelFailureText("made_up")).toBeUndefined();
   });

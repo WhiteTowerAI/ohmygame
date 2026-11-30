@@ -1,5 +1,4 @@
 import type { BuiltinProjectType, PromptImage, TextEffort, ThreadItemErrorCode } from "../shared/contracts.js";
-import { fixableModelError } from "./agent-errors.js";
 import type { CanvasDocumentGenerationResult, CanvasMarkdownDocument } from "../shared/canvas-document.js";
 import { isCanvasTable, type CanvasTable, type CanvasTableGenerationResult } from "../shared/canvas-table.js";
 import type { TextAnswer, TextMessage, TextModel, TextModels } from "./text-models.js";
@@ -57,7 +56,9 @@ export async function generateGameIdea(models: TextModels, model: TextModel, { t
 
 /** A model's failed answer, with the kind of failure the person can fix when it is one. */
 export class ModelAnswerError extends Error {
-  readonly code = fixableModelError(this.message);
+  constructor(message: string, readonly code?: ThreadItemErrorCode) {
+    super(message);
+  }
 }
 
 /** Text for a canvas node. A model that fails says why; one that returns nothing gives undefined. */
@@ -70,7 +71,7 @@ export async function generateCreativeText(models: TextModels, model: TextModel,
     signal: AbortSignal.timeout(model.kind === "agent" ? 120_000 : 60_000),
     ...effort,
   });
-  if (response.stopReason === "error" && response.errorMessage) throw new ModelAnswerError(response.errorMessage);
+  if (response.stopReason === "error" && response.errorMessage) throw new ModelAnswerError(response.errorMessage, response.errorCode);
   if (response.stopReason === "error" || response.stopReason === "aborted") return undefined;
   return response.text || undefined;
 }
@@ -134,7 +135,7 @@ async function generateDraft(models: TextModels, model: TextModel, { message, sy
   });
   const text = response.text || streamed;
   if (response.stopReason === "stop" && response.text) return { status: "complete", text: response.text };
-  const errorCode = signal.aborted ? undefined : fixableModelError(response.errorMessage);
+  const errorCode = signal.aborted ? undefined : response.errorCode;
   return { status: text ? "incomplete" : "empty", text, error: draftFailure(response, kind, signal.aborted), ...(errorCode ? { errorCode } : {}) };
 }
 
