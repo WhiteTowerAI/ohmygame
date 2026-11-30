@@ -722,7 +722,7 @@ panel, usually Chat, shows no tab of its own. When the panels stack, or the
 area at the end is narrower than 560px, the title bar is a row of its own above
 the panels.
 The title bar holds the project's name as its menu (**Project settings**,
-**Plugins**, **Open in folder** in the desktop app, **Export project**, the
+**Plugins**, **Open folder** in the desktop app, **Export project**, the
 plugins' own commands, and **Remove from OhMyGame**, which asks first, then
 goes Home once the daemon has removed it), a recording under way, which
 stops it, **Play** (an icon, named in its tooltip, so the row leaves room
@@ -945,7 +945,7 @@ project** (the same dialog as the new game dialog's **Blank project**), **Import
 right-click: open, rename, duplicate, open in folder (desktop app), export and
 delete, which asks first in a dialog.
 
-In the desktop app, the project card menu's **Open in folder** action opens the
+In the desktop app, the project card menu's **Open folder** action opens the
 project's workspace in the system file manager, including projects using an
 existing folder. It is available in recent projects and the Projects list.
 See the [project menu example](assets/project-card-menu.png).

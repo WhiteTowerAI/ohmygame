@@ -482,8 +482,11 @@ handle("ohmygame:browse-account-directory", async (event, runtime: unknown, prof
 });
 // The code editors that can open a project's files here: the ones that took
 // their link scheme, which is how they install on every platform.
-handle("ohmygame:installed-editors", () => (Object.keys(PROJECT_FILE_EDITORS) as ProjectFileEditor[])
-  .filter((editor) => app.getApplicationNameForProtocol(`${editor}://`) !== ""));
+handle("ohmygame:installed-editors", (event) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid editor source");
+  return (Object.keys(PROJECT_FILE_EDITORS) as ProjectFileEditor[])
+    .filter((editor) => app.getApplicationNameForProtocol(`${editor}://`) !== "");
+});
 handle("ohmygame:open-project-file", async (event, projectId: unknown, filePath: unknown, mode: unknown = "default") => {
   if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid file open source");
   if (!validRouteId(projectId) || typeof filePath !== "string" || !filePath || filePath.length > 1_000 ||
