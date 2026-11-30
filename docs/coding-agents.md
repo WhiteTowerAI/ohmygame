@@ -69,7 +69,15 @@ conversation test on the target installation, including on Windows.
 
 ![Codex settings showing the desktop-bundled executable and automatic detection](assets/codex-cli-discovery.png)
 
-The model picker lists each agent's models in a group named after the agent.
+The model picker opens as a small card: the current model's **Thinking**
+levels (one click sets a level and closes it), up to three recent models, each
+at the level it was last used at, and **All models**. Typing in its search box,
+or choosing **All models**, shows every model grouped by provider, with a tab
+for each provider. A model chosen anywhere in the picker comes back at its last
+level when it still offers that level. The recent models live in the
+renderer's local storage (`ohmygame:recent-models`), shared by every picker.
+
+The full list shows each agent's models in a group named after the agent.
 Each CLI group shows its brand icon; the conversation's model button keeps the
 same icon beside the selected model name.
 OpenCode's model rows also show the upstream provider beside the model name.

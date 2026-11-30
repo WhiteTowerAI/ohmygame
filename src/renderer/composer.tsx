@@ -56,7 +56,8 @@ interface ComposerProps {
   onCompact: (instructions?: string) => Promise<void>;
   /** `passive` reads what is known without loading the agent's session. */
   onContextUsage: (passive?: boolean) => Promise<AgentContextUsage | undefined>;
-  onModelChange: (model: AgentModel) => void;
+  /** `rememberedLevel` is the level the picker last used this model at, Pi's or the agent's own. */
+  onModelChange: (model: AgentModel, rememberedLevel?: string) => void;
   onReasoningChange: (level: AgentReasoningLevel) => void;
   onNativeReasoningChange?: (level: string) => void;
   onStop: () => void;
@@ -489,7 +490,7 @@ export function Composer({
           models={models} status={modelStatus} value={model} reasoningLevel={reasoningLevel}
           nativeReasoningLevel={nativeReasoningLevel} onNativeReasoningChange={onNativeReasoningChange}
           disabled={!conversationReady || running || stopping || modelChanging}
-          onChange={onModelChange} onReasoningChange={onReasoningChange}
+          onChange={(selected, _level, rememberedLevel) => onModelChange(selected, rememberedLevel)} onReasoningChange={onReasoningChange}
           showStop={showStop} stopping={stopping} onStop={onStop}
           sendDisabled={inputDisabled || (!prompt.trim() && attachments.length === 0 && carried.length === 0) || stopping}
           sendLabel={running ? t("composer.queue") : t("composer.send")}

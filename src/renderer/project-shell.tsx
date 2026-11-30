@@ -1,6 +1,7 @@
 import type { GameTuningState } from "../shared/game-tuning.js";
 import { HOOK_FILES_MAX } from "../shared/plugin-hooks.js";
 import { isAccountRuntimeId, isAgentRuntimeId, type ApprovalDecision, type AgentAccountProfileStatus } from "../shared/agent-runtimes.js";
+import { parseReasoningLevel } from "../shared/reasoning.js";
 import {
   Play,
   Plug,
@@ -1134,12 +1135,18 @@ export function ProjectShell({
     finally { setModelChanging(false); }
   }
 
-  async function changeModel(model: AgentModel) {
+  /** A remembered level is the one this model was last used at; it follows the model change. */
+  async function changeModel(model: AgentModel, rememberedLevel?: string) {
     if (!project || !conversation || agentBusy || modelChanging) return;
     setModelChanging(true);
     dispatch({ type: "notice", message: undefined });
     try {
-      const settings = await setConversationModel(project.id, conversation.id, model);
+      let settings = await setConversationModel(project.id, conversation.id, model);
+      const native = isAgentRuntimeId(model.provider);
+      if (rememberedLevel && rememberedLevel !== (native ? settings.nativeReasoningLevel : settings.reasoningLevel)) {
+        const level = await setConversationReasoning(project.id, conversation.id, rememberedLevel);
+        settings = native ? { ...settings, nativeReasoningLevel: level } : { ...settings, reasoningLevel: parseReasoningLevel(level) };
+      }
       dispatch({ type: "conversation-settings", settings });
     } catch (error) {
       dispatch({ type: "notice", message: errorMessage(error) });
@@ -1850,7 +1857,7 @@ export function ProjectShell({
       }}
       onCompact={compactCurrentConversation}
       onContextUsage={currentContextUsage}
-      onModelChange={(model) => void changeModel(model)}
+      onModelChange={(model, rememberedLevel) => void changeModel(model, rememberedLevel)}
       onReasoningChange={(level) => void changeReasoning(level)}
       onNativeReasoningChange={(level) => void changeNativeReasoning(level)}
       onStop={() => void stopAgent()}
