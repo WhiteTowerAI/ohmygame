@@ -6,6 +6,7 @@ import path from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/daemon/app.js";
+import { AgentRuntimeService, type AgentRunRequest } from "../src/daemon/agent-runtimes/service.js";
 import type { CodingSession } from "../src/daemon/agent.js";
 import { CHECKPOINT_ENTRY, TURN_END_ENTRY } from "../src/daemon/checkpoint-extension.js";
 import { ConversationManager } from "../src/daemon/conversations.js";
@@ -14,20 +15,6 @@ import { generateOnCanvas } from "./canvas-generation.js";
 
 const apps: ReturnType<typeof createApp>[] = [];
 afterEach(async () => { await Promise.all(apps.splice(0).map((app) => app.close())); });
-
-async function saveProjectAsset(app: Awaited<ReturnType<typeof createApp>>, projectId: string, filePath: string) {
-  const saved = await app.inject({ method: "POST", url: `/projects/${projectId}/assets/library?path=${encodeURIComponent(filePath)}` });
-  expect(saved.statusCode, saved.body).toBe(201);
-  return saved.json();
-}
-
-/** Removing an asset a project uses takes it out of the Library and leaves it stored for the project. */
-async function expectRemovedButKept(app: Awaited<ReturnType<typeof createApp>>, assetId: string) {
-  expect((await app.inject({ method: "DELETE", url: `/library/assets/${assetId}` })).statusCode).toBe(204);
-  const assets = (await app.inject({ method: "GET", url: "/library/assets" })).json<{ id: string; saved: boolean }[]>();
-  expect(assets.find((asset) => asset.id === assetId)).toMatchObject({ saved: false });
-  expect((await app.inject({ method: "GET", url: `/library/assets/${assetId}/content` })).statusCode).toBe(200);
-}
 
 describe("daemon", () => {
   it("exposes project activity without requiring a conversation event subscription", async () => {
@@ -421,7 +408,8 @@ describe("daemon", () => {
     // The app's Godot kind starts as the Godot plugin's type, with its template and the plugin on.
     expect(godot.json()).toMatchObject({ name: "Platformer", type: "godot-game", pluginType: { id: "ohmygame/godot:godot-game", plugin: "ohmygame/godot", preview: "web-build" } });
     const file = JSON.parse(await readFile(path.join(godot.json().workspacePath, "ohmygame.json"), "utf8"));
-    expect(file).toMatchObject({ type: "ohmygame/godot:godot-game", plugins: { "ohmygame/godot": expect.any(String) } });
+    // The type's plugin is written at its installed version, which releases up to beta.5.11 require.
+    expect(file).toMatchObject({ type: "ohmygame/godot:godot-game", plugins: { "ohmygame/godot": expect.stringMatching(/^\d+\.\d+\.\d+/) } });
     expect(await readdir(godot.json().workspacePath)).toContain("project.godot");
     expect(general.statusCode).toBe(201);
     expect(general.json()).toMatchObject({ type: "general", webPreviewEnabled: true, preview: { status: "waiting" } });
@@ -560,224 +548,38 @@ describe("daemon", () => {
     expect((await app.inject({ method: "GET", url: `/projects/${project.id}/files` })).json()).not.toContainEqual(expect.objectContaining({ path: "opening.mp4" }));
   });
 
-  it("saves project media once in the global Library and keeps it for projects that use it", async () => {
-    const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-library-api-")) });
+  it("adds SVG, GIF, AVIF, Ogg, M4A and GLB files whose data matches their type to a project's media", async () => {
+    const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-media-upload-")) });
     apps.push(app);
-    const project = (await app.inject({
-      method: "POST",
-      url: "/projects",
-      payload: { name: "Source" },
-    })).json();
-    await writeFile(path.join(project.workspacePath, "opening.mp4"), "video bytes");
-    expect((await app.inject({ method: "GET", url: "/library/assets" })).json()).toEqual([]);
-    await saveProjectAsset(app, project.id, "opening.mp4");
-
-    const first = (await app.inject({ method: "GET", url: "/library/assets" })).json();
-    const second = (await app.inject({ method: "GET", url: "/library/assets" })).json();
-    expect(first).toHaveLength(1);
-    expect(second).toEqual(first);
-    expect(first[0]).toMatchObject({ name: "opening.mp4", mediaType: "video", contentType: "video/mp4", size: 11 });
-    const content = await app.inject({ method: "GET", url: `/library/assets/${first[0].id}/content` });
-    expect(content.rawPayload.toString()).toBe("video bytes");
-
-    await useLibraryAsset(app, first[0].id);
-    await expectRemovedButKept(app, first[0].id);
-    expect((await app.inject({ method: "GET", url: `/projects/${project.id}/files` })).json()).toContainEqual(expect.objectContaining({ path: "opening.mp4" }));
-  });
-
-  it("materializes a Library asset once", async () => {
-    const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-library-materialize-"));
-    const app = createApp({ dataDirectory });
-    apps.push(app);
-    const source = (await app.inject({ method: "POST", url: "/projects", payload: { name: "Source" } })).json();
-    const target = (await app.inject({ method: "POST", url: "/projects", payload: { name: "Target" } })).json();
-    await writeFile(path.join(source.workspacePath, "sprite.png"), "image bytes");
-    await saveProjectAsset(app, source.id, "sprite.png");
-    const [asset] = (await app.inject({ method: "GET", url: "/library/assets" })).json();
-
-    const [first, second] = await Promise.all([
-      app.inject({ method: "POST", url: `/projects/${target.id}/library-assets/${asset.id}` }),
-      app.inject({ method: "POST", url: `/projects/${target.id}/library-assets/${asset.id}` }),
-    ]);
-
-    expect(first.statusCode).toBe(201);
-    expect(second.json()).toEqual(first.json());
-    expect(await readdir(path.join(target.workspacePath, ".ohmygame", "media", "imported"))).toEqual(["sprite.png"]);
-    const missing = await app.inject({ method: "POST", url: `/projects/${target.id}/library-assets/missing` });
-    expect(missing.statusCode).toBe(404);
-    await expectRemovedButKept(app, asset.id);
-  });
-
-  it("renames and deletes an unreferenced Library asset", async () => {
-    const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-library-actions-")) });
-    apps.push(app);
-    const project = (await app.inject({ method: "POST", url: "/projects", payload: {} })).json();
-    await writeFile(path.join(project.workspacePath, "sprite.png"), "image bytes");
-    await saveProjectAsset(app, project.id, "sprite.png");
-    const [asset] = (await app.inject({ method: "GET", url: "/library/assets" })).json();
-    await app.inject({ method: "DELETE", url: `/projects/${project.id}/assets?path=sprite.png` });
-
-    const renamed = await app.inject({ method: "PATCH", url: `/library/assets/${asset.id}`, payload: { name: "hero" } });
-    expect(renamed.statusCode).toBe(200);
-    expect(renamed.json().name).toBe("hero.png");
-    const removed = await app.inject({ method: "DELETE", url: `/library/assets/${asset.id}` });
-    expect(removed.statusCode).toBe(204);
-    expect((await app.inject({ method: "GET", url: `/library/assets/${asset.id}/content` })).statusCode).toBe(404);
-  });
-
-  it("imports a local image into the global Library", async () => {
-    const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-library-upload-")) });
-    apps.push(app);
-
-    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const response = await app.inject({
-      method: "POST",
-      url: "/library/assets",
-      payload: {
-        name: "reference.webp",
-        image: { mediaType: "image/png", data: png.toString("base64") },
-      },
-    });
-
-    expect(response.statusCode, response.body).toBe(201);
-    expect(response.json()).toMatchObject({ name: "reference.png", mediaType: "image", contentType: "image/png" });
-    const content = await app.inject({ method: "GET", url: `/library/assets/${response.json().id}/content` });
-    expect(content.rawPayload).toEqual(png);
-
-    await useLibraryAsset(app, response.json().id);
-    await expectRemovedButKept(app, response.json().id);
-  });
-
-  it("rejects Library image data that does not match its media type", async () => {
-    const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-library-upload-")) });
-    apps.push(app);
-
-    const response = await app.inject({
-      method: "POST",
-      url: "/library/assets",
-      payload: {
-        name: "reference.png",
-        image: { mediaType: "image/png", data: Buffer.from("not a png").toString("base64") },
-      },
-    });
-
-    expect(response.statusCode).toBe(400);
-    expect(response.json()).toEqual({ error: "Image data does not match its media type" });
-    expect((await app.inject({ method: "GET", url: "/library/assets" })).json()).toEqual([]);
-  });
-
-  it("uploads a video into the global Library", async () => {
-    const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-library-upload-")) });
-    apps.push(app);
-    const mp4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
-
-    const response = await app.inject({
-      method: "POST",
-      url: "/library/assets/upload?name=opening.mp4&mediaType=video%2Fmp4&duration=6.5",
-      headers: { "content-type": "application/octet-stream" },
-      payload: mp4,
-    });
-
-    expect(response.statusCode, response.body).toBe(201);
-    // An upload from a project is stored for it; only one sent with `saved` shows in the Library.
-    expect(response.json()).toMatchObject({ name: "opening.mp4", mediaType: "video", contentType: "video/mp4", duration: 6.5, saved: false });
-    const kept = await app.inject({
-      method: "POST",
-      url: "/library/assets/upload?name=kept.mp4&mediaType=video%2Fmp4&saved=true",
-      headers: { "content-type": "application/octet-stream" },
-      payload: mp4,
-    });
-    expect(kept.json()).toMatchObject({ name: "kept.mp4", saved: true });
-    const content = await app.inject({ method: "GET", url: `/library/assets/${response.json().id}/content` });
-    expect(content.rawPayload).toEqual(mp4);
-
-    await useLibraryAsset(app, response.json().id);
-    await expectRemovedButKept(app, response.json().id);
-    // Nothing uses this one, so removing it deletes its file.
-    expect((await app.inject({ method: "DELETE", url: `/library/assets/${kept.json().id}` })).statusCode).toBe(204);
-    expect((await app.inject({ method: "GET", url: `/library/assets/${kept.json().id}/content` })).statusCode).toBe(404);
-  });
-
-  it("records the Library video a trimmed upload was cut from, and rejects an unknown or partial source", async () => {
-    const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-library-trim-"));
-    const app = createApp({ dataDirectory });
-    apps.push(app);
-    const mp4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
-    const upload = (query: string) => app.inject({
-      method: "POST",
-      url: `/library/assets/upload?${query}`,
-      headers: { "content-type": "application/octet-stream" },
-      payload: mp4,
-    });
-    const original = (await upload("name=opening.mp4&mediaType=video%2Fmp4&duration=10")).json();
-
-    const trimmed = await upload(`name=opening%20(trimmed).mp4&mediaType=video%2Fmp4&duration=3.2&trimSource=${original.id}&trimStart=2.2&trimEnd=5.4`);
-    expect(trimmed.statusCode, trimmed.body).toBe(201);
-    expect(trimmed.json()).toMatchObject({ name: "opening (trimmed).mp4", duration: 3.2, derivedFrom: { assetId: original.id, trim: { start: 2.2, end: 5.4 } } });
-    expect((await upload("name=plain.mp4&mediaType=video%2Fmp4")).json().derivedFrom).toBeUndefined();
-
-    for (const query of [
-      "name=a.mp4&mediaType=video%2Fmp4&trimSource=missing&trimStart=1&trimEnd=2",
-      `name=a.mp4&mediaType=video%2Fmp4&trimSource=${original.id}&trimStart=1`,
-      `name=a.mp4&mediaType=video%2Fmp4&trimSource=${original.id}&trimStart=3&trimEnd=2`,
-    ]) {
-      const response = await upload(query);
-      expect(response.statusCode, query).toBe(400);
-      expect(response.json()).toEqual({ error: "Invalid trim source" });
-    }
-
-    // The record survives a restart.
-    const reopened = createApp({ dataDirectory });
-    apps.push(reopened);
-    const listed = (await reopened.inject({ method: "GET", url: "/library/assets" })).json() as { id: string; derivedFrom?: unknown }[];
-    expect(listed.find((asset) => asset.id === trimmed.json().id)?.derivedFrom).toEqual({ assetId: original.id, trim: { start: 2.2, end: 5.4 } });
-  });
-
-  it("uploads and serves an SVG image from the global Library", async () => {
-    const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-library-upload-")) });
-    apps.push(app);
-    const svg = Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0h10v10H0z"/></svg>');
-
-    const response = await app.inject({
-      method: "POST",
-      url: "/library/assets/upload?name=logo.svg&mediaType=image%2Fsvg%2Bxml",
-      headers: { "content-type": "application/octet-stream" },
-      payload: svg,
-    });
-
-    expect(response.statusCode, response.body).toBe(201);
-    expect(response.json()).toMatchObject({ name: "logo.svg", mediaType: "image", contentType: "image/svg+xml" });
-    const content = await app.inject({ method: "GET", url: `/library/assets/${response.json().id}/content` });
-    expect(content.headers["content-type"]).toMatch(/^image\/svg\+xml/);
-    expect(content.rawPayload).toEqual(svg);
-  });
-
-  it("uploads GIF, AVIF, Ogg, M4A and GLB files whose data matches their type", async () => {
-    const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-library-upload-")) });
-    apps.push(app);
+    const project = (await app.inject({ method: "POST", url: "/projects", payload: { name: "Media" } })).json();
     const ftyp = (brand: string) => Buffer.concat([Buffer.from([0, 0, 0, 0x14]), Buffer.from(`ftyp${brand}\0\0\0\0mif1`, "latin1")]);
     const glb = Buffer.alloc(12);
     glb.write("glTF", 0, "ascii");
     glb.writeUInt32LE(2, 4);
     glb.writeUInt32LE(12, 8);
+    const svg = Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0h10v10H0z"/></svg>');
     const upload = (name: string, mediaType: string, payload: Buffer) => app.inject({
       method: "POST",
-      url: `/library/assets/upload?name=${name}&mediaType=${encodeURIComponent(mediaType)}`,
+      url: `/projects/${project.id}/media?name=${name}&mediaType=${encodeURIComponent(mediaType)}`,
       headers: { "content-type": "application/octet-stream" },
       payload,
     });
-    for (const [name, mediaType, kind, payload] of [
-      ["walk.gif", "image/gif", "image", Buffer.from("GIF89a\x01\0\x01\0", "latin1")],
-      ["sky.avif", "image/avif", "image", ftyp("avif")],
-      ["theme.ogg", "audio/ogg", "audio", Buffer.from("OggS\0\x02", "latin1")],
-      ["voice.m4a", "audio/mp4", "audio", ftyp("M4A ")],
-      ["hero.glb", "model/gltf-binary", "model", glb],
+    for (const [name, mediaType, payload] of [
+      ["logo.svg", "image/svg+xml", svg],
+      ["walk.gif", "image/gif", Buffer.from("GIF89a\x01\0\x01\0", "latin1")],
+      ["sky.avif", "image/avif", ftyp("avif")],
+      ["theme.ogg", "audio/ogg", Buffer.from("OggS\0\x02", "latin1")],
+      ["voice.m4a", "audio/mp4", ftyp("M4A ")],
+      ["hero.glb", "model/gltf-binary", glb],
     ] as const) {
       const response = await upload(name, mediaType, payload);
       expect(response.statusCode, response.body).toBe(201);
-      expect(response.json()).toMatchObject({ name, mediaType: kind, contentType: mediaType });
+      expect(response.json()).toEqual({ path: `.ohmygame/media/imported/${name}` });
     }
+    const shown = await app.inject({ method: "GET", url: `/projects/${project.id}/files/raw?path=${encodeURIComponent(".ohmygame/media/imported/logo.svg")}` });
+    expect(shown.rawPayload).toEqual(svg);
     for (const [name, mediaType, payload] of [
+      ["logo.svg", "image/svg+xml", Buffer.from("not an svg")],
       ["sky.avif", "image/avif", ftyp("isom")],
       ["clip.mp4", "video/mp4", ftyp("avif")],
       ["hero.glb", "model/gltf-binary", Buffer.from("not a model")],
@@ -786,21 +588,6 @@ describe("daemon", () => {
       expect(response.statusCode, name).toBe(400);
       expect(response.json()).toEqual({ error: "File data does not match its media type" });
     }
-  });
-
-  it("rejects non-SVG data uploaded as SVG", async () => {
-    const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-library-upload-")) });
-    apps.push(app);
-
-    const response = await app.inject({
-      method: "POST",
-      url: "/library/assets/upload?name=logo.svg&mediaType=image%2Fsvg%2Bxml",
-      headers: { "content-type": "application/octet-stream" },
-      payload: Buffer.from("not an svg"),
-    });
-
-    expect(response.statusCode).toBe(400);
-    expect(response.json()).toEqual({ error: "File data does not match its media type" });
   });
 
   it("rejects unsafe workspace file paths", async () => {
@@ -880,11 +667,19 @@ describe("daemon", () => {
       payload: { prompt: "Use @Game Studio", mentions: [mention] },
     });
     await vi.waitFor(() => expect(prompt).toHaveBeenCalledWith("Use [@Game Studio](plugin://game-studio@ohmygame)"));
+    // The label the picker gives a plugin whose name another one shares reaches the agent whole.
+    const labelled = (await app.inject({ method: "POST", url: `/projects/${project.id}/conversations` })).json();
+    await app.inject({
+      method: "POST",
+      url: `/projects/${project.id}/conversations/${labelled.id}/turns`,
+      payload: { prompt: "Use @Game Studio (ohmygame)", mentions: [{ ...mention, displayName: "Game Studio (ohmygame)" }] },
+    });
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledWith("Use [@Game Studio (ohmygame)](plugin://game-studio@ohmygame)"));
     const incompatible = (await app.inject({ method: "POST", url: "/projects", payload: { type: "web-game" } })).json();
     const otherConversation = (await app.inject({ method: "POST", url: `/projects/${incompatible.id}/conversations` })).json();
     const mismatch = await app.inject({ method: "POST", url: `/projects/${incompatible.id}/conversations/${otherConversation.id}/turns`, payload: { prompt: "Use @Game Studio", mentions: [mention] } });
     expect(mismatch.statusCode).toBe(409);
-    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(prompt).toHaveBeenCalledTimes(2);
     const rejected = await app.inject({
       method: "POST",
       url: `/projects/${project.id}/conversations/${conversation.id}/turns`,
@@ -997,8 +792,6 @@ describe("daemon", () => {
       expect(detail.json().agent.status).toBe("idle");
     });
     expect((await app.inject({ method: "POST", url: `/projects/${project.id}/conversations/${conversation.id}/turns`, payload: { prompt: "Again", images: [image] } })).statusCode).toBe(202);
-    const [asset] = (await app.inject({ method: "GET", url: "/library/assets" })).json();
-    expect(asset).toMatchObject({ name: "狗大王.png", mediaType: "image" });
     // A sent image is a reference kept on this computer, out of the game's files and every build.
     const files = (await app.inject({ method: "GET", url: `/projects/${project.id}/files` })).json();
     expect(files).toEqual(expect.arrayContaining([
@@ -1011,7 +804,7 @@ describe("daemon", () => {
     expect((await app.inject({ method: "GET", url: `/projects/${project.id}/files?directory=.ohmygame` })).json()).toEqual([{ path: ".ohmygame/local", size: 0, directory: true }]);
     expect((await app.inject({ method: "GET", url: `/projects/${project.id}/files?directory=.ohmygame/local` })).json()).toEqual([{ path: ".ohmygame/local/references", size: 0, directory: true }]);
     // Using it in the game takes a copy of its own, and the reference can go.
-    const used = await app.inject({ method: "POST", url: `/projects/${project.id}/library-assets/${asset.id}` });
+    const used = await app.inject({ method: "POST", url: `/projects/${project.id}/media/copy`, payload: { projectId: project.id, path: ".ohmygame/local/references/狗大王.png" } });
     expect(used.json()).toMatchObject({ path: ".ohmygame/media/imported/狗大王.png" });
     const removed = await app.inject({ method: "DELETE", url: `/projects/${project.id}/files?path=${encodeURIComponent(".ohmygame/local/references/狗大王.png")}` });
     expect(removed.statusCode, removed.body).toBe(204);
@@ -1095,9 +888,6 @@ describe("daemon", () => {
     await vi.waitFor(() => expect(prompt).toHaveBeenCalledWith(expect.stringContaining("hero.png"), {
       images: [{ type: "image", mimeType: "image/png", data: image.toString("base64") }],
     }));
-    expect((await app.inject({ method: "GET", url: "/library/assets" })).json()).toEqual([
-      expect.objectContaining({ name: "hero.png", mediaType: "image" }),
-    ]);
     expect((await app.inject({ method: "GET", url: `/projects/${project.id}/files` })).json()).toEqual(expect.arrayContaining([
       expect.objectContaining({ path: ".ohmygame/local/references/hero.png", mediaType: "image", purpose: "reference" }),
     ]));
@@ -1439,16 +1229,17 @@ describe("daemon", () => {
     expect(unchangedProject.json().name).toBe(project.name);
   });
 
-  it("suggests a new game idea with the chosen model, or Pi's default for a coding agent's", async () => {
+  it("suggests a new game idea with the chosen model, else the default, also with only a coding agent", async () => {
     const model = { provider: "provider-one", id: "model-one", name: "Model One", reasoning: false, input: ["text"], maxTokens: 4_000 };
     const completeSimple = vi.fn(async () => ({ role: "assistant", content: [{ type: "text", text: '{"idea":"Make a moth racing game"}' }], stopReason: "stop" }));
-    const runtime = Object.assign(fakeModelRuntime([model]), { completeSimple });
+    let piModels = [model];
+    const runtime = Object.assign(fakeModelRuntime([]), { completeSimple, getAvailable: async () => piModels });
     const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-ideas-")), createModelRuntime: async () => runtime });
     apps.push(app);
     const idea = (payload: object) => app.inject({ method: "POST", url: "/ideas/game", payload });
 
-    // Without a model it can use, the dialog falls back to its own ideas.
-    expect((await idea({ type: "general", locale: "en", model: { provider: "claude-code-cli", id: "opus" } })).statusCode).toBe(409);
+    // A coding agent's model that isn't set up leaves the idea to the default model.
+    expect((await idea({ type: "general", locale: "en", model: { provider: "claude-code-cli", id: "opus" } })).json()).toEqual({ idea: "Make a moth racing game" });
     expect((await idea({ type: "board-game", locale: "en" })).statusCode).toBe(400);
     const chosen = await idea({ type: "web-game", locale: "zh-CN", model: { provider: model.provider, id: model.id }, avoid: "Make a maze" });
     expect(chosen.json()).toEqual({ idea: "Make a moth racing game" });
@@ -1461,6 +1252,17 @@ describe("daemon", () => {
     expect((await idea({ type: "general", locale: "en", model: { provider: "claude-code-cli", id: "opus" } })).json()).toEqual({ idea: "Make a moth racing game" });
     completeSimple.mockResolvedValueOnce({ role: "assistant", content: [{ type: "text", text: "Not JSON" }], stopReason: "stop" });
     expect((await idea({ type: "general", locale: "en" })).statusCode).toBe(502);
+
+    // Without any model, the dialog falls back to its own ideas.
+    piModels = [];
+    expect((await idea({ type: "general", locale: "en" })).statusCode).toBe(409);
+    // With only a coding agent, its model answers as a sealed turn.
+    const sonnet = { provider: "claude-code-cli", id: "sonnet", name: "Sonnet", providerName: "Claude Code", reasoningLevels: [], standalone: true };
+    vi.spyOn(AgentRuntimeService.prototype, "models").mockResolvedValue({ models: [sonnet], loading: [] });
+    const run = vi.spyOn(AgentRuntimeService.prototype, "run").mockImplementation(async () => ({ text: '{"idea":"Make a lantern ferry game"}', stopReason: "stop" }));
+    expect((await idea({ type: "web-game", locale: "en" })).json()).toEqual({ idea: "Make a lantern ferry game" });
+    expect(run.mock.calls[0]![0]).toMatchObject({ runtime: "claude-code-cli", model: "sonnet", instructions: expect.stringContaining("browser game") } satisfies Partial<AgentRunRequest>);
+    vi.restoreAllMocks();
   });
 
   it("lists Pi models and stores a conversation model without starting a session", async () => {
@@ -1730,7 +1532,6 @@ describe("daemon", () => {
     apps.push(app);
     expect((await app.inject({ method: "GET", url: "/settings/models/providers/doubao-voice" })).statusCode).toBe(404);
     expect((await app.inject({ method: "PUT", url: "/settings/models/providers/doubao-voice", payload: { apiKey: "key" } })).statusCode).toBe(404);
-    for (const file of ["audio.audio.json", "audio.srt", "audio.vtt"]) expect((await app.inject({ method: "GET", url: `/library/assets/unused/audio/${file}` })).statusCode).toBe(404);
     for (const removed of [{ subtitles: true }, { references: [{ type: "audio", assetId: "rain" }] }, { referenceAssetId: "rain" }]) {
       expect((await generateOnCanvas(app, "audio", { prompt: "rain", ...removed })).response.statusCode).toBe(400);
     }
@@ -2182,13 +1983,6 @@ describe("daemon", () => {
   });
 });
 
-/** Copies a Library asset into a new project, which then uses it. */
-async function useLibraryAsset(app: ReturnType<typeof createApp>, assetId: string): Promise<void> {
-  const project = (await app.inject({ method: "POST", url: "/projects", payload: { name: "User" } })).json();
-  const used = await app.inject({ method: "POST", url: `/projects/${project.id}/library-assets/${assetId}` });
-  expect(used.statusCode, used.body).toBe(201);
-}
-
 function sessionEntry(id: string, parentId: string | null, timestamp: string, message: object): string {
   return JSON.stringify({ type: "message", id, parentId, timestamp, message });
 }
@@ -2358,41 +2152,4 @@ describe("Asset Canvas projects", () => {
     expect((await saveCanvas(app, project.id, document)).statusCode).toBe(400);
   });
 
-  it("keeps Library assets used by a canvas", async () => {
-    const app = await createCanvasApp("ohmygame-asset-canvas-library-");
-    const source = (await app.inject({ method: "POST", url: "/projects", payload: { name: "Source" } })).json();
-    await writeFile(path.join(source.workspacePath, "portrait.png"), "image bytes");
-    await saveProjectAsset(app, source.id, "portrait.png");
-    const [asset] = (await app.inject({ method: "GET", url: "/library/assets" })).json();
-    await app.inject({ method: "DELETE", url: `/projects/${source.id}/assets?path=portrait.png` });
-    const project = (await app.inject({ method: "POST", url: "/projects", payload: { type: "asset-canvas" } })).json();
-    const document = (await getCanvas(app, project.id)).board;
-    document.nodes = [
-      { id: "asset", type: "asset", position: { x: 0, y: 0 }, data: { assetId: asset.id, mediaType: "image" } },
-      { id: "image", type: "image", position: { x: 320, y: 0 }, data: { prompt: "", resolution: "1K", aspectRatio: "1:1", images: [{ type: "node", nodeId: "asset" }, { type: "library", assetId: asset.id }] } },
-    ];
-    document.edges = [{ id: "asset-image", source: "asset", target: "image" }];
-    document.editorLayout.nodes = { asset: { x: 0, y: 0 }, image: { x: 320, y: 0 } };
-    expect((await saveCanvas(app, project.id, document)).statusCode).toBe(200);
-
-    await expectRemovedButKept(app, asset.id);
-    expect((await getCanvas(app, project.id)).board.nodes).toHaveLength(2);
-  });
-
-  it("keeps Library models used by an Animate 3D node", async () => {
-    const app = await createCanvasApp("ohmygame-asset-canvas-animate-library-");
-    const source = (await app.inject({ method: "POST", url: "/projects", payload: { name: "Source" } })).json();
-    await writeFile(path.join(source.workspacePath, "hero.glb"), "glb bytes");
-    await saveProjectAsset(app, source.id, "hero.glb");
-    const [asset] = (await app.inject({ method: "GET", url: "/library/assets" })).json();
-    await app.inject({ method: "DELETE", url: `/projects/${source.id}/assets?path=hero.glb` });
-    const project = (await app.inject({ method: "POST", url: "/projects", payload: { type: "asset-canvas" } })).json();
-    const document = (await getCanvas(app, project.id)).board;
-    document.nodes = [{ id: "animate", type: "animate-3d", position: { x: 0, y: 0 }, data: { source: { type: "library", assetId: asset.id }, heightMeters: 1.7, actionIds: [0] } }];
-    document.editorLayout.nodes = { animate: { x: 0, y: 0 } };
-    expect((await saveCanvas(app, project.id, document)).statusCode).toBe(200);
-
-    await expectRemovedButKept(app, asset.id);
-    expect((await getCanvas(app, project.id)).board.nodes).toEqual([expect.objectContaining({ id: "animate", data: expect.objectContaining({ source: { type: "library", assetId: asset.id } }) })]);
-  });
 });

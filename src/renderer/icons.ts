@@ -10,6 +10,7 @@ import {
   AltArrowLeftIcon,
   AltArrowRightIcon,
   AltArrowUpIcon,
+  ArrowDownIcon,
   ArchiveIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -17,6 +18,7 @@ import {
   ArrowUpIcon,
   BalloonIcon,
   BellIcon,
+  BoltIcon,
   BookIcon,
   BotIcon,
   BoxIcon,
@@ -145,9 +147,9 @@ import {
   RunningIcon,
 } from "@solar-icons/react/linear";
 import {
+  BoltIcon as BoltBoldIcon,
   FolderWithFilesIcon as FolderWithFilesBoldIcon,
   HomeIcon as HomeBoldIcon,
-  LayersIcon as LayersBoldIcon,
   PlugCircleIcon as PlugCircleBoldIcon,
   UsersGroupRoundedIcon as UsersGroupRoundedBoldIcon,
 } from "@solar-icons/react/bold";
@@ -258,12 +260,14 @@ export const CircleDot = drawn("circle-dot-linear", [
 ]);
 
 export const Archive = icon(ArchiveIcon);
+export const ArrowDown = icon(ArrowDownIcon);
 export const ArrowDownToLine = icon(DownloadMinimalisticIcon);
 export const ArrowLeft = icon(ArrowLeftIcon);
 export const ArrowRight = icon(ArrowRightIcon);
 export const ArrowUp = icon(ArrowUpIcon);
 export const Balloon = icon(BalloonIcon);
 export const Bell = icon(BellIcon);
+export const Bolt = icon(BoltIcon);
 export const Book = icon(BookIcon);
 export const Bot = icon(BotIcon);
 export const Box = icon(BoxIcon);
@@ -401,6 +405,6 @@ export const X = icon(CloseIcon);
 /** Filled versions for the sidebar page that is open. */
 export const HouseBold = icon(HomeBoldIcon);
 export const FolderWithFilesBold = icon(FolderWithFilesBoldIcon);
-export const Layers3Bold = icon(LayersBoldIcon);
 export const UsersGroupRoundedBold = icon(UsersGroupRoundedBoldIcon);
 export const PlugBold = icon(PlugCircleBoldIcon);
+export const BoltBold = icon(BoltBoldIcon);

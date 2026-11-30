@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/daemon/app.js";
 import { readAssetMetadata, writeAssetMetadata } from "../src/daemon/asset-metadata.js";
 import type { CanvasBoardDetail } from "../src/shared/canvas-workspace.js";
-import type { LibraryAsset, ProjectState, WorkspaceFile } from "../src/shared/contracts.js";
+import type { ProjectState, WorkspaceFile } from "../src/shared/contracts.js";
 
 const realpathAlias = vi.hoisted(() => ({ from: "", to: "" }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -153,46 +153,36 @@ describe("project file management", () => {
     }
   });
 
-  it("keeps provenance across folder renames and leaves Library copies intact after deletion", async () => {
+  it("keeps provenance across folder renames and clears it after deletion", async () => {
     const { app, project, base } = await setup();
     await mkdir(path.join(project.workspacePath, "media"));
     await mkdir(path.join(project.workspacePath, ".ohmygame", "asset-previews"), { recursive: true });
     await writeFile(path.join(project.workspacePath, "media", "hero.png"), "local bytes");
     await writeFile(path.join(project.workspacePath, ".ohmygame", "asset-previews", "hero.jpg"), "preview");
     await writeAssetMetadata(project.workspacePath, "media/hero.png", { origin: "generated", purpose: "asset", prompt: "hero", previewPath: ".ohmygame/asset-previews/hero.jpg" });
-    const saved = await app.inject({ method: "POST", url: `/projects/${project.id}/assets/library?path=media/hero.png` });
-    expect(saved.statusCode, saved.body).toBe(201);
-    const asset = saved.json<LibraryAsset>();
-    // Local provenance remains authoritative for generated files saved for the first time.
     expect((await app.inject({ method: "GET", url: base })).json<WorkspaceFile[]>()).toContainEqual(expect.objectContaining({ path: "media/hero.png", origin: "generated", purpose: "asset" }));
     expect((await app.inject({ method: "PATCH", url: `${base}?path=media`, payload: { name: "art" } })).statusCode).toBe(200);
-    expect(await readAssetMetadata(project.workspacePath)).toMatchObject({ origins: { "art/hero.png": "generated" }, libraryAssets: { "art/hero.png": asset.id } });
-    await writeFile(path.join(project.workspacePath, "art", "hero.png"), "edited local bytes");
-    expect((await app.inject({ method: "GET", url: `/projects/${project.id}/files/raw?path=art/hero.png` })).body).toBe("edited local bytes");
-    expect((await app.inject({ method: "GET", url: `/library/assets/${asset.id}/content` })).body).toBe("local bytes");
+    expect(await readAssetMetadata(project.workspacePath)).toMatchObject({ origins: { "art/hero.png": "generated" }, prompts: { "art/hero.png": "hero" } });
     expect((await app.inject({ method: "DELETE", url: `${base}?path=art` })).statusCode).toBe(204);
-    expect((await app.inject({ method: "GET", url: `/library/assets/${asset.id}/content` })).statusCode).toBe(200);
-    expect(await readAssetMetadata(project.workspacePath)).toMatchObject({ origins: {}, purposes: {}, libraryAssets: {}, prompts: {}, previews: {} });
+    expect(await readAssetMetadata(project.workspacePath)).toMatchObject({ origins: {}, purposes: {}, prompts: {}, previews: {} });
     await expect(readFile(path.join(project.workspacePath, ".ohmygame", "asset-previews", "hero.jpg"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("reads legacy upload/reference provenance and changes its use when it becomes a canvas asset", async () => {
+  it("follows a canvas asset's file when it is renamed, and takes it off the canvas when it is deleted", async () => {
     const { app, project, base } = await setup();
-    const upload = await app.inject({ method: "POST", url: "/library/assets", payload: { name: "ref.png", purpose: "reference", image: { mediaType: "image/png", data: "iVBORw0KGgo=" } } });
-    expect(upload.statusCode, upload.body).toBe(201);
-    const asset = upload.json<LibraryAsset>();
-    // Emulates historical project metadata containing only a Library link.
     await writeFile(path.join(project.workspacePath, "ref.png"), "image");
-    await writeAssetMetadata(project.workspacePath, "ref.png", { libraryAssetId: asset.id });
+    await writeAssetMetadata(project.workspacePath, "ref.png", { origin: "uploaded", purpose: "reference" });
     expect((await app.inject({ method: "GET", url: base })).json<WorkspaceFile[]>().find((file) => file.path === "ref.png")).toMatchObject({ origin: "uploaded", purpose: "reference" });
     const canvas = `/projects/${project.id}/canvas`;
     const workspace = (await app.inject({ method: "GET", url: `${canvas}/workspace` })).json();
+    const added = await app.inject({ method: "POST", url: `${canvas}/assets/media`, payload: { projectId: project.id, path: "ref.png" } });
+    expect(added.statusCode, added.body).toBe(201);
+    const asset = added.json<{ id: string }>();
     const boardUrl = `${canvas}/boards/${workspace.boards[0].id}`;
     const board = (await app.inject({ method: "GET", url: boardUrl })).json<CanvasBoardDetail>();
     board.board.nodes.push({ id: "portrait", type: "asset", position: { x: 0, y: 0 }, data: { assetId: asset.id, mediaType: "image" } });
     board.board.editorLayout.nodes.portrait = { x: 0, y: 0 };
     expect((await app.inject({ method: "PUT", url: boardUrl, payload: board })).statusCode).toBe(200);
-    expect((await app.inject({ method: "GET", url: base })).json<WorkspaceFile[]>().find((file) => file.path === "ref.png")).toMatchObject({ origin: "uploaded", purpose: "asset" });
     expect((await app.inject({ method: "PATCH", url: `${base}?path=ref.png`, payload: { name: "portrait.png" } })).statusCode).toBe(200);
     expect((await app.inject({ method: "GET", url: `${canvas}/workspace` })).json().assets[0].path).toBe("portrait.png");
     expect((await app.inject({ method: "DELETE", url: `${base}?path=portrait.png` })).statusCode).toBe(204);

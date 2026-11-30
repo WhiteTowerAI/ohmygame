@@ -1,10 +1,9 @@
-/* The project workspace: the rail, and the body under the title bar. The
-   panels' top strips are the title bar; the frame's own row (.project-top)
-   shows only while no layout carries it, as when the panels stack. */
+/* The project workspace: the rail, the title bar, and the body under it, on
+   the window's canvas. The panels are cards in the body (panel-layout.css). */
 .project-frame {
   position: relative;
   --sidebar-width: 56px;
-  --titlebar-height: 48px;
+  --titlebar-height: 42px;
   /* where the window's own controls end, from the window's left edge */
   --titlebar-controls: 0px;
   display: grid;
@@ -14,12 +13,12 @@
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas: "rail top" "rail body";
-  background: var(--color-surface);
+  background: var(--color-canvas);
   transition: grid-template-columns var(--duration-base) var(--ease-out);
 }
 
 .desktop-macos .project-frame {
-  --titlebar-controls: 76px;
+  --titlebar-controls: 68px;
 }
 
 .project-frame.is-rail-hidden {
@@ -30,12 +29,16 @@
   visibility: hidden;
 }
 
-/* The rail shares the panels' surface, as the title bar above it does; only
-   the hairline sets it apart, so the narrow strip doesn't stand out. */
+/* The rail and the title bar sit on the canvas, beside and above the cards. */
 .project-frame > .sidebar {
   grid-area: rail;
-  background: var(--color-surface);
-  border-right: 1px solid var(--color-border);
+  border-right: 0;
+  background: transparent;
+}
+
+/* With the rail hidden, the cards keep the gap from the window's edge too. */
+.project-frame.is-rail-hidden .dock {
+  padding-left: var(--dock-gap);
 }
 
 .project-top {
@@ -47,23 +50,13 @@
   min-width: 0;
   height: var(--titlebar-height);
   padding: 0 var(--space-2);
-  border-bottom: 1px solid var(--color-border);
-}
-
-.project-frame:has(.dock-title-start) > .project-top {
-  display: none;
 }
 
 .project-body {
   grid-area: body;
-  grid-row: 1 / -1;
   display: flex;
   min-width: 0;
   min-height: 0;
-}
-
-.project-frame:not(:has(.dock-title-start)) > .project-body {
-  grid-row: body;
 }
 
 .project-body > * {
@@ -108,25 +101,20 @@
   display: none;
 }
 
-/* A thin line between the open panel's tools and the project's actions. */
-.dock-tabs:has(> .dock-toolbar:not([hidden]) :is(button, a, input, select)) .project-title-end::before {
-  content: "";
-  flex: none;
-  width: 1px;
-  height: 16px;
-  margin-right: var(--space-1);
-  background: var(--color-border);
-}
-
-/* Everything on the title bar's row is the tabs' height, so the row lines up
-   with itself and with the macOS window controls at its middle. Menus that
-   open from it keep their own sizes. */
-:is(.project-top, .dock-tabs.is-titlebar) :is(.ui-button, .ui-icon-button, .icon-button, .project-name):not(:is([role="menu"], [role="dialog"], [role="listbox"]) *) {
+/* Everything on the title bar's row is one height, so the row lines up with
+   itself and with the macOS window controls at its middle. Menus that open
+   from it keep their own sizes. */
+.project-top :is(.ui-button, .ui-icon-button, .icon-button, .project-name):not(:is([role="menu"], [role="dialog"], [role="listbox"]) *) {
   height: 26px;
 }
 
-:is(.project-top, .dock-tabs.is-titlebar) :is(.ui-icon-button, .icon-button):not(:is([role="menu"], [role="dialog"], [role="listbox"]) *) {
+.project-top :is(.ui-icon-button, .icon-button):not(:is([role="menu"], [role="dialog"], [role="listbox"]) *) {
   width: 26px;
+}
+
+/* Chrome icons stay quieter than the work until pointed at. */
+:is(.project-top, .dock-tabs) .ui-icon-button:not(:hover, [aria-expanded="true"], [aria-pressed="true"]) {
+  color: color-mix(in srgb, var(--color-text-secondary) 55%, var(--color-text-tertiary));
 }
 
 /* the project's name, as its menu */
@@ -292,8 +280,7 @@
   color: var(--color-text-secondary);
 }
 
-/* The rail's corner of the title bar: the title bar's surface and line, so
-   the macOS window controls sit on one row with the panels' tabs. */
+/* The rail's corner of the title bar, where the macOS window controls sit. */
 .project-frame .sidebar-titlebar {
   position: absolute;
   z-index: 1;
@@ -305,26 +292,37 @@
   height: var(--titlebar-height);
   margin: 0;
   padding: 0;
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
+  background: transparent;
 }
 
-/* The rail's first item sits clear of the title bar's line. */
+/* The rail's first item starts level with the cards. */
 .project-frame .sidebar {
-  padding-top: calc(var(--titlebar-height) + var(--space-2));
+  padding-top: var(--titlebar-height);
 }
 
 .project-frame .sidebar-head {
   height: 40px;
 }
 
+/* Without the macOS window controls, the rail's logo takes their corner of the
+   title bar. */
+.project-rail:not(:has(> .sidebar-titlebar)) {
+  padding-top: 0;
+}
+
+.project-rail:not(:has(> .sidebar-titlebar)) > .sidebar-head {
+  align-self: stretch;
+  height: var(--titlebar-height);
+  margin-inline: calc(var(--space-2) * -1);
+}
+
 /* macOS: the title bar drags the window, except where it can be pressed. */
-.desktop-macos :is(.project-top, .project-rail .sidebar-titlebar, .dock-tabs.is-titlebar) {
+.desktop-macos :is(.project-top, .project-rail .sidebar-titlebar) {
   app-region: drag;
   -webkit-app-region: drag;
 }
 
-.desktop-macos :is(.project-top, .dock-tabs.is-titlebar) :is(button, a, input, select, textarea, label, [role="tab"], [draggable="true"]) {
+.desktop-macos .project-top :is(button, a, input, select, textarea, label, [role="tab"], [draggable="true"]) {
   app-region: no-drag;
   -webkit-app-region: no-drag;
 }

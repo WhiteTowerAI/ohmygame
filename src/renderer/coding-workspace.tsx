@@ -41,11 +41,14 @@ import {
   type IconComponent,
 } from "./icons.js";
 import { usePluginSlot } from "./project-plugin-contributions.js";
-import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Tree, type NodeRendererProps, type TreeApi } from "react-arborist";
-import { isBuiltinPreviewViewport, PREVIEW_VIEWPORTS } from "../shared/contracts.js";
-import type { PreviewViewport, ProjectFileOpenMode, ProjectState, WorkspaceFile, WorkspaceFileContent } from "../shared/contracts.js";
+import { isBuiltinPreviewViewport, PREVIEW_VIEWPORTS, PROJECT_FILE_EDITORS } from "../shared/contracts.js";
+import type { LibrarySource, PreviewViewport, ProjectFileEditor, ProjectFileOpenMode, ProjectState, WorkspaceFile, WorkspaceFileContent } from "../shared/contracts.js";
+import { AssetSourceBrowser } from "./asset-source-browser.js";
+import { trimmedVideoFile } from "./video-trimmer.js";
+import { forgetSourceSearches } from "./library-source-searches.js";
 import type { GameRename } from "../shared/publish-v1.js";
 import type { ProjectInputMap, ProjectPreviewDevice, ProjectPreviewFilter } from "../shared/plugins.js";
 import { colorMatrixValues, type PreviewColorFilter } from "../shared/preview-filter.js";
@@ -55,7 +58,7 @@ import { buildsWebPreview, projectEngaged, supportsWebPreview } from "../shared/
 import { isProjectDataPath, isProjectMediaPath } from "../shared/project-layout.js";
 import type { GameTuningState } from "../shared/game-tuning.js";
 import { GameTuningPanel } from "./game-tuning-panel.js";
-import { createWorkspaceEntry, deleteWorkspaceEntry, setPreviewInputMap, setPreviewPicking, getProjectCover, getProjectCoverState, getWorkspaceFile, listWorkspaceFiles, renameWorkspaceEntry, saveProjectAssetToLibrary, setProjectCover } from "./api.js";
+import { uploadProjectMedia, createWorkspaceEntry, deleteWorkspaceEntry, setPreviewInputMap, setPreviewPicking, getProjectCover, getProjectCoverState, getWorkspaceFile, listWorkspaceFiles, renameWorkspaceEntry, setProjectCover, listLibrarySources, getWorkspaceAsset } from "./api.js";
 import { captureElementImage } from "./page-capture.js";
 import { AssetThumbnail, WorkspaceAssetDialog, assetSortDetail, fileExtension, fileName, filterAssets, hasMediaType, libraryAssetOriginLabel, mediaTypeLabel, type BrowsableAsset, type MediaFilter, type ProjectAssetFilters } from "./asset-browser.js";
 import { sortAssets, type AssetSort } from "./asset-sort.js";
@@ -82,14 +85,14 @@ import { GitChangesList, useWorkspaceGitChanges, WorkspaceGitDiff } from "./work
 import type { PanelNodes } from "./panel-layout.js";
 import { PanelTool, PanelTools, PanelToolsMenu } from "./panel-tools.js";
 import { useCanvasDocuments } from "./use-canvas-documents.js";
-import { Button, CategoryMark, Disclosure, Empty, ErrorDetails, IconButton, Loading, MediaTile, SearchInput, Tabs, type MenuEntry, type MenuItem } from "./ui/index.js";
+import { Button, CategoryMark, Disclosure, Empty, ErrorDetails, IconButton, Loading, MediaTile, MenuAtPoint, SearchInput, Tabs, type MenuEntry, type MenuItem } from "./ui/index.js";
 import { GameIcon } from "./game-icon.js";
 
 const CanvasWorkspace = lazy(() => import("./canvas-workspace.js").then((module) => ({ default: module.CanvasWorkspace })));
 const DesignDocumentPanel = lazy(() => import("./design-document-panel.js").then((module) => ({ default: module.DesignDocumentPanel })));
 type WorkspaceContextMenu = { path: string; directory: boolean; x: number; y: number };
 type WorkspaceFileChange = { from?: string; to?: string };
-type WorkspaceEntryAction = "new-file" | "new-folder" | "rename" | "delete" | "copy-path" | "save-library";
+type WorkspaceEntryAction = "new-file" | "new-folder" | "rename" | "delete" | "copy-path";
 
 export function workspacePathAfterChange(selectedPath: string | undefined, change: WorkspaceFileChange): string | undefined {
   if (!change.from) return change.to ?? selectedPath;
@@ -406,6 +409,8 @@ export function CodingWorkspace({
   const recording = useGameRecording(supportsPreview ? project?.id : undefined);
   const recordItem = recordMenuItem(recording, player.open || preview?.status === "ready");
   const recordButton = <GameRecordStatus recording={recording} />;
+  // A finished recording is a new file in the project's media.
+  useEffect(() => { if (recording.state.saved) setFilesRevision((value) => value + 1); }, [recording.state.saved]);
   const [codeToolbar, setCodeToolbar] = useState<HTMLDivElement | null>(null);
   const openCode = (path: string) => {
     setCodeFileRequest({ path, id: ++codeRequestId.current });
@@ -502,6 +507,7 @@ export function CodingWorkspace({
         error={filesError}
         revision={workspaceRevision + filesRevision}
         onShowInCode={openCode}
+        onFilesChanged={() => setFilesRevision((value) => value + 1)}
       />,
     },
   };
@@ -630,11 +636,13 @@ function PreviewControls({
             icon={<Gamepad2 size="sm" />} onClick={onToggleAgentPlaytestWatch}>{t("workspace.agentPlaytest")}</Button>
         </PanelTool>
       ) : null}
+      <PanelTool id="refresh" priority={3} menu={[{ label: t("workspace.reloadPreview"), icon: <RefreshCw size="sm" />, disabled: status !== "ready", onSelect: onRefresh }]}>
+        <IconButton size="sm" label={t("workspace.reloadPreview")} disabled={status !== "ready"} onClick={onRefresh}><RefreshCw size="sm" /></IconButton>
+      </PanelTool>
       <PanelToolsMenu placement="bottom-end" trigger={(props) => <IconButton {...props} size="sm" label={t("workspace.moreActions")}><MoreHorizontal size="sm" /></IconButton>} items={[
         ...(onToggleTuning ? [{ label: t("gameTuning.title"), icon: <SlidersHorizontal size="sm" />, checked: tuningOpen, onSelect: onToggleTuning }] : []),
         ...(recordItem ? [recordItem] : []),
         ...(onToggleTuning || recordItem ? ["separator" as const] : []),
-        { label: t("workspace.reloadPreview"), icon: <RefreshCw size="sm" />, disabled: status !== "ready", onSelect: onRefresh },
         ...(previewUrl ? [{ label: t("workspace.openInBrowser"), icon: <ExternalLink size="sm" />, onSelect: () => openPreviewInBrowser(previewUrl) }] : []),
         { label: t("projectSettings.restartPreview"), icon: <Server size="sm" />, disabled: status === "waiting" || status === "starting", onSelect: onRestart },
         { label: logsOpen ? t("workspace.closeLogs") : t("workspace.logs"), icon: <Terminal size="sm" />, onSelect: onLogs },
@@ -1093,6 +1101,7 @@ export function WorkspaceFileBrowser({
   const selectedMedia = selectedEntry && hasMediaType(selectedEntry) ? selectedEntry : undefined;
   const [treeElement, setTreeElement] = useState<HTMLDivElement | null>(null);
   const [contextMenu, setContextMenu] = useState<WorkspaceContextMenu>();
+  const editors = useInstalledEditors();
   // The tree renders its children as the row component, so a new function on
   // each render would remount every row. The menu reads the latest state instead.
   const rowMenu = useRef({ busy: false, onSelect });
@@ -1172,12 +1181,29 @@ export function WorkspaceFileBrowser({
       void navigator.clipboard.writeText(entry.path).catch((cause) => setActionError(errorMessage(cause)));
       return;
     }
-    if (action === "save-library") {
-      void mutate(async () => { await saveProjectAssetToLibrary(projectId, entry.path); return {}; });
-      return;
-    }
     if (!window.confirm(entry.directory ? t("workspace.confirmDeleteFolder", { path: entry.path }) : t("workspace.confirmDelete", { path: entry.path }))) return;
     void mutate(async () => { await deleteWorkspaceEntry(projectId, entry.path); return { from: entry.path }; });
+  }
+  // A right-clicked entry's actions; empty space in the tree offers the first two.
+  function entryMenu(entry: WorkspaceContextMenu): MenuEntry[] {
+    const act = (action: WorkspaceEntryAction) => () => entryAction(action, entry);
+    const openExternal = entry.path ? onOpenExternal : undefined;
+    const openOptions = openExternal ? projectEntryOpenOptions(entry.directory, editors) : [];
+    return [
+      { label: t("workspace.newFile"), icon: <Plus size="sm" />, onSelect: act("new-file") },
+      { label: t("workspace.newFolder"), icon: <FolderPlus size="sm" />, onSelect: act("new-folder") },
+      ...(entry.path ? [
+        "separator" as const,
+        { label: t("common.rename"), icon: <Pencil size="sm" />, onSelect: act("rename") },
+        { label: t("workspace.copyPath"), icon: <Copy size="sm" />, onSelect: act("copy-path") },
+      ] : []),
+      ...(openOptions.length ? ["separator" as const] : []),
+      ...openOptions.map(({ mode, label, icon: Icon }) => ({ label, icon: <Icon size="sm" />, onSelect: () => {
+        setActionError(undefined);
+        void openExternal!(entry.path, mode).catch((cause: unknown) => setActionError(errorMessage(cause)));
+      } })),
+      ...(entry.path ? ["separator" as const, { label: t("common.delete"), icon: <Trash2 size="sm" />, danger: true, onSelect: act("delete") }] : []),
+    ];
   }
   const shownFile = openFile && !showChanges ? openFile : undefined;
   const fileTools = shownFile ? <>
@@ -1310,7 +1336,7 @@ export function WorkspaceFileBrowser({
         ) : error ? <WorkspaceState error={error} /> : loading ? <WorkspaceState loading label={t("workspace.loadingFile")} /> : <WorkspaceState icon={<FolderOpen size="md" />} label={t("workspace.selectFile")} />}
       </div>
     </div>
-    {contextMenu ? <WorkspaceTreeContextMenu menu={contextMenu} file={files.find((file) => file.path === contextMenu.path)} onClose={() => setContextMenu(undefined)} onOpen={onOpenExternal} onAction={(action) => entryAction(action, contextMenu)} /> : null}
+    <MenuAtPoint point={contextMenu} items={contextMenu ? entryMenu(contextMenu) : []} onClose={() => setContextMenu(undefined)} />
     {entryDialog ? <ProjectRenameDialog title={entryDialog.kind === "rename" ? t("workspace.renameEntry", { name: fileName(entryDialog.path) }) : entryDialog.kind === "file" ? t("workspace.newFile") : t("workspace.newFolder")} name={entryDialog.kind === "rename" ? fileName(entryDialog.path) : ""} onClose={() => setEntryDialog(undefined)} onConfirm={(name) => {
       const entry = entryDialog;
       setEntryDialog(undefined);
@@ -1433,8 +1459,7 @@ function WorkspaceCodeContent({ projectId, revision, openFileRequest, toolbarTar
 function FileOpenActions({ path, onOpen }: { path: string; onOpen: (path: string, mode: ProjectFileOpenMode) => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const actions = useRef<HTMLDivElement>(null);
-  const platform = typeof window === "undefined" ? "" : window.ohMyGameDesktop?.platform;
-  const options = projectEntryOpenOptions(platform, false);
+  const options = projectEntryOpenOptions(false, useInstalledEditors());
   const opener = useProjectEntryOpener(path, onOpen, () => setOpen(false), () => setOpen(true));
 
   useEffect(() => {
@@ -1473,85 +1498,6 @@ function FileOpenActions({ path, onOpen }: { path: string; onOpen: (path: string
   );
 }
 
-function WorkspaceTreeContextMenu({ menu, file, onClose, onOpen, onAction }: {
-  menu: WorkspaceContextMenu;
-  file?: WorkspaceFile;
-  onClose: () => void;
-  onOpen?: (path: string, mode: ProjectFileOpenMode) => Promise<void>;
-  onAction: (action: WorkspaceEntryAction) => void;
-}) {
-  const root = useRef<HTMLDivElement>(null);
-  const [position, setPosition] = useState({ x: menu.x, y: menu.y });
-  const platform = window.ohMyGameDesktop?.platform;
-  const options = onOpen && menu.path ? projectEntryOpenOptions(platform, menu.directory) : [];
-  const opener = useProjectEntryOpener(menu.path, onOpen, onClose);
-
-  useLayoutEffect(() => {
-    const bounds = root.current?.getBoundingClientRect();
-    if (!bounds) return;
-    setPosition({
-      x: Math.max(6, Math.min(menu.x, window.innerWidth - bounds.width - 6)),
-      y: Math.max(6, Math.min(menu.y, window.innerHeight - bounds.height - 6)),
-    });
-    root.current?.focus();
-  }, [menu.x, menu.y]);
-
-  useEffect(() => {
-    const closeOutside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) onClose();
-    };
-    const closeOnKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    const closeOnLayout = () => onClose();
-    document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("scroll", closeOnLayout, true);
-    window.addEventListener("keydown", closeOnKey);
-    window.addEventListener("resize", closeOnLayout);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("scroll", closeOnLayout, true);
-      window.removeEventListener("keydown", closeOnKey);
-      window.removeEventListener("resize", closeOnLayout);
-    };
-  }, [onClose]);
-
-  return createPortal(
-    <div
-      ref={root}
-      className="workspace-tree-context-menu"
-      role="menu"
-      aria-label={menu.directory ? t("workspace.folderActions") : t("workspace.fileActions")}
-      tabIndex={-1}
-      style={{ left: position.x, top: position.y }}
-      onContextMenu={(event) => event.preventDefault()}
-      onKeyDown={(event) => {
-        const items = [...(root.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
-        if (!items.length || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-        event.preventDefault();
-        const current = items.indexOf(document.activeElement as HTMLButtonElement);
-        const index = current < 0 && event.key === "ArrowUp" ? 0 : current;
-        const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-        items[next]?.focus();
-      }}
-    >
-      <button type="button" role="menuitem" onClick={() => onAction("new-file")}><Plus size="sm" /><span>{t("workspace.newFile")}</span></button>
-      <button type="button" role="menuitem" onClick={() => onAction("new-folder")}><FolderPlus size="sm" /><span>{t("workspace.newFolder")}</span></button>
-      {menu.path ? <>
-        <hr />
-        <button type="button" role="menuitem" onClick={() => onAction("rename")}><Pencil size="sm" /><span>{t("common.rename")}</span></button>
-        <button type="button" role="menuitem" onClick={() => onAction("copy-path")}><Copy size="sm" /><span>{t("workspace.copyPath")}</span></button>
-        {file?.mediaType ? <button type="button" role="menuitem" onClick={() => onAction("save-library")}><Layers3 size="sm" /><span>{t("workspace.saveToLibrary")}</span></button> : null}
-      </> : null}
-      {options.length ? <hr /> : null}
-      {options.map(({ mode, label, icon: Icon }) => (
-        <button type="button" role="menuitem" disabled={opener.opening} key={mode} onClick={() => void opener.choose(mode)}><Icon size={14} /><span>{label}</span></button>
-      ))}
-      {menu.path ? <><hr /><button type="button" role="menuitem" className="workspace-file-delete" onClick={() => onAction("delete")}><Trash2 size="sm" /><span>{t("common.delete")}</span></button></> : null}
-      {opener.error ? <p className="file-open-error" role="alert">{opener.error}</p> : null}
-    </div>,
-    document.body,
-  );
-}
-
 function useProjectEntryOpener(
   path: string,
   onOpen: ((path: string, mode: ProjectFileOpenMode) => Promise<void>) | undefined,
@@ -1579,19 +1525,33 @@ function useProjectEntryOpener(
   return { opening, error, choose };
 }
 
-function projectEntryOpenOptions(platform: string | undefined, directory: boolean): Array<{ mode: ProjectFileOpenMode; label: string; icon: IconComponent }> {
-  const fileManager = platform === "darwin" ? "Finder" : platform === "win32" ? t("workspace.fileExplorer") : t("workspace.fileManager");
+// Where a file or folder opens outside the app. A folder opens in the file
+// manager itself; a file opens in its default app or shows in its folder.
+function projectEntryOpenOptions(directory: boolean, editors: readonly ProjectFileEditor[]): Array<{ mode: ProjectFileOpenMode; label: string; icon: IconComponent }> {
+  const platform = window.ohMyGameDesktop?.platform;
   return [
-    { mode: "default", label: directory ? t("workspace.openIn", { app: fileManager }) : t("workspace.defaultApp"), icon: ExternalLink },
-    { mode: "reveal", label: directory ? t("workspace.showInFolder") : t("workspace.showIn", { app: fileManager }), icon: FolderOpen },
-    { mode: "vscode", label: directory ? t("workspace.openFolderIn", { app: "VS Code" }) : t("workspace.openIn", { app: "VS Code" }), icon: Code2 },
-    { mode: "zed", label: directory ? t("workspace.openFolderIn", { app: "Zed" }) : t("workspace.openIn", { app: "Zed" }), icon: Code2 },
+    ...(directory ? [{ mode: "default" as const, label: t("workspace.openFolder"), icon: FolderOpen }] : [
+      { mode: "default" as const, label: t("workspace.openDefault"), icon: ExternalLink },
+      { mode: "reveal" as const, label: t("workspace.showInFolder"), icon: FolderOpen },
+    ]),
+    ...editors.map((editor) => ({ mode: editor, label: t("workspace.openIn", { app: PROJECT_FILE_EDITORS[editor] }), icon: Code2 })),
     ...(!directory && (platform === "darwin" || platform === "win32") ? [{
       mode: "text-editor" as const,
-      label: t("workspace.openIn", { app: platform === "darwin" ? t("workspace.textEdit") : t("workspace.notepad") }),
+      label: platform === "darwin" ? t("workspace.openInTextEdit") : t("workspace.openInNotepad"),
       icon: FileText,
     }] : []),
   ];
+}
+
+/** The code editors installed on this computer, as the desktop app finds them. */
+function useInstalledEditors(): readonly ProjectFileEditor[] {
+  const [editors, setEditors] = useState<readonly ProjectFileEditor[]>([]);
+  useEffect(() => {
+    let live = true;
+    void window.ohMyGameDesktop?.installedEditors?.().then((found) => { if (live) setEditors(found); }, () => undefined);
+    return () => { live = false; };
+  }, []);
+  return editors;
 }
 
 function WorkspaceMediaPreview({ projectId, file, revision, imageRevision }: {
@@ -1750,13 +1710,102 @@ function useElementHeight(element: HTMLElement | null): number {
   return height;
 }
 
-export function AssetsView({
+/** The project's own media; each plugin source's tab is its id, as `publisher/name:source`, which never reads this. */
+const PROJECT_ASSETS = "project";
+
+/** Assets beside an asset canvas, which has no game workspace to list its files: listed again each time it shows. */
+export function AssetsPanel({ projectId, shown, revision, onShowInCode, onFilesChanged }: { projectId: string; shown: boolean; revision: number; onShowInCode: (path: string) => void; onFilesChanged: () => void }) {
+  const [files, setFiles] = useState<WorkspaceFile[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    if (!shown) return;
+    let disposed = false;
+    setLoading(true);
+    setError(undefined);
+    void listWorkspaceFiles(projectId)
+      .then((result) => { if (!disposed) setFiles(result); }, (cause: unknown) => { if (!disposed) setError(errorMessage(cause)); })
+      .finally(() => { if (!disposed) setLoading(false); });
+    return () => { disposed = true; };
+  }, [projectId, shown, revision]);
+  return <section className="viewer-pane coding-workspace" data-active-tab="assets" aria-label={t("workspace.label")}>
+    <AssetsView projectId={projectId} files={files.filter((file) => file.mediaType && !file.directory)} loading={loading} error={error}
+      revision={revision} onShowInCode={onShowInCode} onFilesChanged={onFilesChanged} />
+  </section>;
+}
+
+/**
+ * The project's media and, when plugins offer them, tabs for their sources:
+ * searching one and adding a result puts it in the project.
+ */
+export function AssetsView(props: {
+  projectId?: string;
+  files: WorkspaceFile[];
+  loading: boolean;
+  error?: string;
+  revision: number;
+  onShowInCode: (path: string) => void;
+  /** Lists the project's files again, as after an add or a trim. */
+  onFilesChanged?: () => void;
+}) {
+  const generation = useReadyRuntimeGeneration();
+  const [sources, setSources] = useState<LibrarySource[]>([]);
+  const [tab, setTab] = useState(PROJECT_ASSETS);
+  const [query, setQuery] = useState("");
+  // Each source's results added here, by item, for as long as the panel is open.
+  const [added, setAdded] = useState<ReadonlyMap<string, ReadonlyMap<string, string>>>(new Map());
+  const [shown, setShown] = useState<{ path: string }>();
+  // A source that fails to list is left out; the project's own tab still works.
+  useEffect(() => {
+    let current = true;
+    listLibrarySources().then((next) => {
+      if (!current) return;
+      setSources(next);
+      // A source whose plugin went off, or away, searches afresh when it comes back.
+      forgetSourceSearches((id) => next.some((candidate) => candidate.id === id));
+    }, () => { if (current) setSources([]); });
+    return () => { current = false; };
+  }, [generation]);
+  // A source whose plugin is turned off or removed takes the panel back to the project.
+  const source = props.projectId ? sources.find((candidate) => candidate.id === tab) : undefined;
+  const tabs = sources.length && props.projectId ? <Tabs label={t("assetSources.tabs")} value={source ? source.id : PROJECT_ASSETS} onChange={setTab} tabs={[
+    { value: PROJECT_ASSETS, label: t("assetSources.thisProject") },
+    ...sources.map((candidate) => ({ value: candidate.id, label: candidate.title })),
+  ]} /> : null;
+  if (!source) return <ProjectAssets {...props} tabs={tabs} shown={shown} />;
+  return (
+    <div className="assets-view">
+      <div className="library-filter-row assets-filter-row">{tabs}</div>
+      <AssetSourceBrowser key={source.id} source={source} query={query} projectId={props.projectId!}
+        search={<div className="assets-search"><SearchInput size="sm" value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} /></div>}
+        added={added.get(source.id) ?? new Map()}
+        onAdded={(item, path) => {
+          setAdded((current) => new Map(current).set(source.id, new Map(current.get(source.id)).set(item, path)));
+          props.onFilesChanged?.();
+        }}
+        onShow={(path) => {
+          // A file deleted since it was added is added again instead.
+          if (!props.loading && !props.files.some((file) => file.path === path)) {
+            setAdded((current) => new Map(current).set(source.id, new Map([...current.get(source.id) ?? []].filter(([, kept]) => kept !== path))));
+            return;
+          }
+          setTab(PROJECT_ASSETS);
+          setShown({ path });
+        }} />
+    </div>
+  );
+}
+
+function ProjectAssets({
   projectId,
   files,
   loading,
   error,
   revision,
   onShowInCode,
+  tabs,
+  shown,
+  onFilesChanged,
 }: {
   projectId?: string;
   files: WorkspaceFile[];
@@ -1764,6 +1813,10 @@ export function AssetsView({
   error?: string;
   revision: number;
   onShowInCode: (path: string) => void;
+  tabs: ReactNode;
+  /** An asset to open, as one just added from a source; a new object opens it again. */
+  shown?: { path: string };
+  onFilesChanged?: () => void;
 }) {
   const [mediaFilter, setMediaFilter] = useState<MediaFilter>("all");
   const [query, setQuery] = useState("");
@@ -1771,7 +1824,7 @@ export function AssetsView({
   const [filters, setFilters] = useState<ProjectAssetFilters>({});
   const [sort, setSort] = useAssetSort("ohmygame:project-assets-sort");
   // Of OhMyGame's own folder, only its media and the images sent in conversations are assets; the project's panels show in Code.
-  const assets = useMemo(() => files.filter(hasMediaType).filter((file) => !isProjectDataPath(file.path) || isProjectMediaPath(file.path)).map((file) => ({ ...file, projectId: projectId ?? "", revision, referenceOnly: file.purpose === "reference" })), [files, projectId, revision]);
+  const assets = useMemo(() => files.filter(hasMediaType).filter((file) => !isProjectDataPath(file.path) || isProjectMediaPath(file.path)).map((file) => ({ ...file, projectId: projectId ?? "", revision })), [files, projectId, revision]);
   // Laid out as the Library page: kind tabs with counts, the source and use
   // filters beside them, and tiles below.
   const narrowed = useMemo(() => filterAssets(assets, "all", query, filters), [assets, query, filters]);
@@ -1779,10 +1832,19 @@ export function AssetsView({
   const selectedAsset = assets.find((asset) => asset.path === selectedPath);
   const filtered = Boolean(query.trim()) || (filters.origin ?? "all") !== "all" || (filters.purpose ?? "all") !== "all" || (filters.period ?? "all") !== "all";
   const resetFilters = () => { setQuery(""); setFilters({}); };
+  // One just added from a source opens once its file is listed, past any filter.
+  useEffect(() => {
+    if (!shown) return;
+    setMediaFilter("all");
+    resetFilters();
+    setSelectedPath(shown.path);
+  }, [shown]);
 
-  if (loading && files.length === 0) return <WorkspaceState loading label={t("workspace.loadingAssets")} />;
-  if (error) return <WorkspaceState error={error} />;
-  if (!projectId || assets.length === 0) return <WorkspaceState art={<GameIcon name="palette" tone="neutral" size={40} />} label={t("workspace.noMedia")} description={t("workspace.noMediaHint")} />;
+  const empty = loading && files.length === 0 ? <WorkspaceState loading label={t("workspace.loadingAssets")} />
+    : error ? <WorkspaceState error={error} />
+    : !projectId || assets.length === 0 ? <WorkspaceState art={<GameIcon name="palette" tone="neutral" size={40} />} label={t("workspace.noMedia")} description={t("workspace.noMediaHint")} />
+    : undefined;
+  if (empty) return tabs ? <div className="assets-view"><div className="library-filter-row assets-filter-row">{tabs}</div>{empty}</div> : empty;
   // Only the kinds the project has get a tab, and one kind needs none; a
   // tile names its kind and source only where those differ between assets.
   const kinds = ASSET_KINDS.filter((kind) => kind === mediaFilter || assets.some((asset) => asset.mediaType === kind));
@@ -1790,6 +1852,7 @@ export function AssetsView({
   const showOrigin = new Set(assets.map((asset) => asset.origin ?? "workspace")).size > 1;
   return (
     <div className="assets-view">
+      {tabs ? <div className="library-filter-row assets-filter-row">{tabs}</div> : null}
       <div className="library-filter-row assets-filter-row">
         {kinds.length > 1 || mediaFilter !== "all" ? <Tabs variant="pills" label={t("assets.mediaTypes")} value={mediaFilter} onChange={setMediaFilter} tabs={[
           { value: "all", label: t("assets.filter.all"), icon: <Layers3 size="sm" />, count: narrowed.length },
@@ -1803,11 +1866,21 @@ export function AssetsView({
       </div>
       {visibleAssets.length ? <div className="library-tiles">{visibleAssets.map((asset) => (
         <ProjectAssetTile key={asset.path} asset={asset} sort={sort} showKind={showKind} showOrigin={showOrigin} selected={selectedPath === asset.path} onOpen={() => setSelectedPath(asset.path)} />
-      ))}</div> : <Empty title={t("library.noMatch")} action={filtered ? <Button size="sm" onClick={resetFilters}>{t("libraryFilters.reset")}</Button> : undefined} />}
+      ))}</div> : <Empty title={t("assets.noMatch")} action={filtered ? <Button size="sm" onClick={resetFilters}>{t("libraryFilters.reset")}</Button> : undefined} />}
       {selectedAsset ? <WorkspaceAssetDialog
         asset={selectedAsset}
         onClose={() => setSelectedPath(undefined)}
         onShowInCode={() => { setSelectedPath(undefined); onShowInCode(selectedAsset.path); }}
+        // A recording, or any video, is cut down here; the kept part is a new video beside it.
+        trimmer={selectedAsset.mediaType === "video" && projectId ? {
+          loadSource: () => getWorkspaceAsset(projectId, selectedAsset.path),
+          onSave: async (video) => {
+            const { file, mediaType } = trimmedVideoFile(video, fileName(selectedAsset.path));
+            const saved = await uploadProjectMedia(projectId, file, mediaType);
+            onFilesChanged?.();
+            setSelectedPath(saved.path);
+          },
+        } : undefined}
       /> : null}
     </div>
   );
@@ -1826,7 +1899,7 @@ function ProjectAssetTile({ asset, sort, showKind, showOrigin, selected, onOpen 
   const meta = [
     assetSortDetail(asset, sort),
     showKind ? mediaTypeLabel(asset.mediaType) : undefined,
-    asset.referenceOnly ? t("assets.reference") : showOrigin ? libraryAssetOriginLabel(asset.origin) : undefined,
+    asset.purpose === "reference" ? t("assets.reference") : showOrigin ? libraryAssetOriginLabel(asset.origin) : undefined,
   ].filter(Boolean).join(" · ");
   return <MediaTile ref={tile} category={asset.mediaType} name={fileName(asset.path)} selected={selected} onClick={onOpen}
     meta={meta || undefined}

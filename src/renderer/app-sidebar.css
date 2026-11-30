@@ -580,9 +580,10 @@
 }
 
 /* macOS: the top row is the title bar, with the window controls at its left
-   and the sidebar toggle at its right end. It is 48px, and the window places
-   the controls at 24, 16, which puts their 12px circles' middle 24px down:
-   the row's middle. */
+   and the sidebar toggle at its right end. It is 42px, as the project's is,
+   and the window places the controls at 13, 13, which puts their 12px
+   circles' middle 21px down: the row's middle, 15px in from the left as from
+   the top. */
 .sidebar-titlebar {
   display: flex;
   flex: none;
@@ -590,9 +591,9 @@
   justify-content: flex-end;
   align-self: stretch;
   gap: 6px;
-  height: 48px;
+  height: 42px;
   margin-bottom: calc(var(--space-4) * -1);
-  padding-left: 92px;
+  padding-left: 84px;
   app-region: drag;
   -webkit-app-region: drag;
 }
@@ -606,7 +607,7 @@
    bar spans the window: controls, back, forward, toggle, from the left. */
 .desktop-macos .page-frame.is-sidebar-collapsed {
   position: relative;
-  padding-top: 48px;
+  padding-top: 42px;
 }
 
 .desktop-macos .is-sidebar-collapsed .sidebar-titlebar {
@@ -643,8 +644,33 @@
   min-height: 0;
 }
 
+/* Without the sidebar (Settings), the sheet takes the window, raised on its
+   canvas, and its side column takes the sidebar's place. */
+.page-frame.is-bare {
+  --sidebar-width: 0px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "sheet";
+  background: var(--color-canvas);
+}
+
+.page-frame.is-bare > .page-sheet {
+  margin: 6px;
+  box-shadow: var(--shadow-raised);
+}
+
+/* The page grid: at most --page-width (1056) and centred, a 256 column
+   beside an 800 one (720 of content and its margins). The aside sits still; the page
+   beside it scrolls, out to the sheet's edge. */
 .page-sheet-with-aside {
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: minmax(var(--space-4), 1fr) 256px minmax(0, 800px) minmax(0, 1fr);
+}
+
+.page-sheet-with-aside > * {
+  grid-column: 3 / -1;
+}
+
+.page-sheet-with-aside > .page-aside {
+  grid-column: 2;
 }
 
 .page-aside {
@@ -652,52 +678,13 @@
   flex-direction: column;
   gap: 1px;
   min-height: 0;
-  padding: var(--space-4) var(--space-3);
+  padding: var(--space-6) 0 var(--space-4);
   overflow: auto;
 }
 
-/* the settings sections, in the sheet's side column */
-.settings-page-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.settings-page-nav-title {
-  padding: 0 var(--space-2) var(--space-2);
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-}
-
-.settings-page-nav-item {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 6px var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-size: var(--text-md);
-  text-align: left;
-  cursor: pointer;
-}
-
-.settings-page-nav-item:hover {
-  background: var(--color-hover);
-  color: var(--color-text);
-}
-
-.settings-page-nav-item:focus-visible {
-  outline: 2px solid var(--color-focus);
-  outline-offset: -2px;
-}
-
-.settings-page-nav-item.is-active {
-  background: var(--color-selected);
-  color: var(--color-text);
-  font-weight: var(--weight-medium);
+/* macOS: the aside starts below the window's buttons. */
+.desktop-macos .page-aside {
+  padding-top: 42px;
 }
 
 /* Installing: nothing to click while the app closes to put the update in place. */

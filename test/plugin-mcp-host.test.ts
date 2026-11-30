@@ -26,6 +26,20 @@ async function environment() {
   cleanup.push(() => host.close());
   return { directory, agentDir, host };
 }
+async function scriptSession(host: PluginMcpHost, directory: string, factory: Awaited<ReturnType<PluginMcpHost["extension"]>>) {
+  const settingsManager = SettingsManager.inMemory({ packages: [] });
+  const loader = new DefaultResourceLoader({
+    cwd: directory, agentDir: directory, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true,
+    extensionFactories: [{ name: "plugin-mcp", factory }],
+  });
+  await loader.reload();
+  const { session } = await createAgentSession({
+    cwd: directory, agentDir: directory, settingsManager, resourceLoader: loader, sessionManager: SessionManager.inMemory(directory),
+  });
+  const close = host.manage(session);
+  await session.bindExtensions({ mode: "rpc" });
+  return { session, close };
+}
 describe("plugin MCP host", () => {
   it("gates every nested script call and reports only actual RPC outcomes", async () => {
     const { host, directory } = await environment();
@@ -36,14 +50,9 @@ describe("plugin MCP host", () => {
     const after = vi.fn(async () => {});
     const toolNames = new Set<string>();
     const config = { mcpServers: { local: { command: process.execPath, args: [path.resolve("test/fixtures/plugin-mcp-server.mjs"), path.join(directory, "pid"), callsFile] } } };
-    const settingsManager = SettingsManager.inMemory({ packages: [] });
-    const loader = new DefaultResourceLoader({ cwd: directory, agentDir: directory, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true,
-      extensionFactories: [{ name: "plugin-mcp", factory: await host.extension(config, { toolHooks: { before, after }, toolNames }) }] });
-    await loader.reload();
-    const { session } = await createAgentSession({ cwd: directory, agentDir: directory, settingsManager, resourceLoader: loader, noTools: "builtin", sessionManager: SessionManager.inMemory(directory) });
-    const close = host.manage(session);
+    const factory = await host.extension(config, { toolHooks: { before, after }, toolNames });
+    const { session, close } = await scriptSession(host, directory, factory);
     try {
-      await session.bindExtensions({ mode: "rpc" });
       const script = session.getToolDefinition("mcpScript")!;
       expect(toolNames).toContain("mcpScript");
       const result = await script.execute("batch", { code: 'for (const value of ["first", "denied", "third"]) emit(await tools.local_echo({ value }));' }, undefined, undefined, session.extensionRunner.createToolContext("batch", undefined));
@@ -54,6 +63,42 @@ describe("plugin MCP host", () => {
       expect(after.mock.calls).toMatchObject([[{ source: "mcp", server: "local", tool: "echo", status: "succeeded", text: "first" }], [{ text: "third" }]]);
       expect((after.mock.calls[0] as unknown as [{ callId: string }])[0].callId).toBe((before.mock.calls[0]![0] as { callId?: string }).callId);
     } finally { await close(); }
+  });
+
+  it("uses the discovered path and distinguishes native tools from missing MCP tools", async () => {
+    const { host, directory } = await environment();
+    const factory = await host.extension({ mcpServers: { local: {
+      command: process.execPath, args: [path.resolve("test/fixtures/plugin-mcp-server.mjs")],
+    } } });
+    const { session } = await scriptSession(host, directory, factory);
+    const ctx = session.extensionRunner.createToolContext("discovery", undefined);
+    const proxy = session.getToolDefinition("mcp")!;
+    await proxy.execute("connect", { connect: "local" }, undefined, undefined, ctx);
+    const script = session.getToolDefinition("mcpScript")!;
+    const result = await script.execute("discovery", { code: `
+      const { items } = await tools.search({ server: "local", query: "echo" });
+      const { path } = items[0];
+      return {
+        descriptor: await tools.describe({ path }),
+        echo: await tools.call(path, { value: "found" }),
+        guessed: await tools.call("local.echo", {}),
+        missing: await tools.describe({ path: "no_such_tool" }),
+        nativeDescribe: await tools.describe({ path: "read" }),
+        nativeCall: await tools.call("read", {}),
+      };
+    ` }, undefined, undefined, ctx);
+    const payload = JSON.parse((result.content[0] as { text: string }).text);
+    expect(payload).toMatchObject({
+      descriptor: { server: "local", name: "echo", path: "local_echo" },
+      echo: { ok: true, data: { content: [{ text: "found" }] } },
+      guessed: { ok: false, error: { code: "tool_not_found", message: expect.stringContaining("item.path") } },
+      missing: { error: { code: "tool_not_found" } },
+      nativeDescribe: { error: { code: "native_tool", suggestions: [] } },
+      nativeCall: { ok: false, error: { code: "native_tool" } },
+    });
+    expect(payload.nativeDescribe.error.message).toBe(payload.nativeCall.error.message);
+    expect((await proxy.execute("describe", { describe: "read" }, undefined, undefined, ctx)).details)
+      .toMatchObject({ error: "native_tool" });
   });
 
   it("uses the same live gate for native agents and refuses a changed server after approval", async () => {
@@ -68,6 +113,106 @@ describe("plugin MCP host", () => {
       expect(JSON.stringify(result)).toContain("server changed");
       expect(after).not.toHaveBeenCalled();
     } finally { await native.close(); }
+  });
+
+  it("routes each discovered path to its original tool when names flatten alike", async () => {
+    const { host, directory } = await environment();
+    const callsFile = path.join(directory, "calls.jsonl");
+    const longStem = "long_audio_track".repeat(3);
+    const tools = ["asset.info", "asset_info", "asset-info", "echo", longStem + ".info", longStem + "_info"];
+    const definition = { command: process.execPath, args: [
+      path.resolve("test/fixtures/plugin-mcp-server.mjs"), path.join(directory, "pid"), callsFile, ...tools,
+    ], directTools: true };
+    const config = { mcpServers: { local: definition } };
+    vi.stubEnv("PI_CODING_AGENT_DIR", directory);
+    try {
+      const { tool, close } = await host.tool(config, directory);
+      const invoke = (params: Record<string, unknown>) => tool.execute("test", params, undefined, undefined, undefined as never);
+      await invoke({ connect: "local" });
+      const long = await invoke({ search: longStem, server: "local" });
+      const longMatches = (long.details as { matches: { tool: string; originalName?: string }[] }).matches
+        .filter(match => match.originalName?.startsWith(longStem));
+      expect(longMatches).toHaveLength(2);
+      expect(new Set(longMatches.map(match => match.tool)).size).toBe(2);
+      for (const { tool: path } of longMatches) expect(path.length).toBeLessThanOrEqual(64);
+      const search = await invoke({ search: "asset", server: "local" });
+      const { matches } = search.details as { matches: { tool: string }[] };
+      expect(matches).toHaveLength(3);
+      expect(matches).toEqual(expect.arrayContaining([
+        expect.objectContaining({ originalName: "asset.info" }),
+        expect.objectContaining({ originalName: "asset_info" }),
+      ]));
+      const byOriginal = new Map<string, string>();
+      for (const { tool: path } of matches) {
+        const descriptor = await invoke({ describe: path });
+        const { originalName } = (descriptor.details as { tool: { originalName: string } }).tool;
+        byOriginal.set(originalName, path);
+        await invoke({ tool: path, args: { value: originalName } });
+      }
+      expect([...byOriginal.keys()].sort()).toEqual(tools.slice(0, 3).sort());
+      expect(new Set(byOriginal.values()).size).toBe(3);
+      expect((await invoke({ describe: "local_echo" })).details).toMatchObject({ tool: { originalName: "echo" } });
+      expect((await invoke({ tool: "local_asset_info", args: { value: "ambiguous" } })).details).toHaveProperty("error");
+      const calls = (await readFile(callsFile, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+      expect(calls.sort((a, b) => a.tool.localeCompare(b.tool))).toEqual(
+        tools.slice(0, 3).sort((a, b) => a.localeCompare(b)).map(name => ({ tool: name, value: name })),
+      );
+      await close();
+
+      // Cache v1 stores original names. Reordering them must preserve every path, including direct tools.
+      const cacheFile = path.join(directory, "mcp-cache.json");
+      const cache = JSON.parse(await readFile(cacheFile, "utf8"));
+      cache.servers.local.tools.reverse();
+      await writeFile(cacheFile, JSON.stringify(cache));
+      const cached = await host.tool(config, directory);
+      for (const [originalName, path] of byOriginal) {
+        const result = await cached.tool.execute("cached", { describe: path }, undefined, undefined, undefined as never);
+        expect(result.details).toMatchObject({ tool: { originalName } });
+      }
+      await cached.close();
+
+      // An exact manifest allow-list exposes only the declared original, at its discovered path.
+      for (const originalName of ["asset.info", "asset-info"]) {
+        const filtered = await host.tool({ mcpServers: { local: { ...definition, includeTools: [originalName] } } }, directory);
+        await filtered.tool.execute("connect", { connect: "local" }, undefined, undefined, undefined as never);
+        const listed = await filtered.tool.execute("list", { server: "local" }, undefined, undefined, undefined as never);
+        expect(listed.details).toMatchObject({ tools: [byOriginal.get(originalName)] });
+        const retired = await filtered.tool.execute("retired", { tool: "local_asset_info", args: { value: "retired" } }, undefined, undefined, undefined as never);
+        expect(retired.details).toMatchObject({ error: "tool_not_found" });
+        await filtered.close();
+      }
+
+      const adapterDir = path.dirname(createRequire(import.meta.url).resolve("pi-mcp-adapter"));
+      const { resolveDirectTools } = await createJiti(import.meta.url).import(path.join(adapterDir, "direct-tools.ts")) as { resolveDirectTools: (...args: unknown[]) => { originalName: string; prefixedName: string }[] };
+      const direct = resolveDirectTools(config, cache, "server");
+      for (const [originalName, prefixedName] of byOriginal) {
+        expect(direct).toContainEqual(expect.objectContaining({ originalName, prefixedName }));
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("can reconnect by a discovered path when the server prefix itself was shortened", async () => {
+    const { host, directory } = await environment();
+    const server = "studio-" + "s".repeat(48);
+    const config = { mcpServers: { [server]: { command: process.execPath, args: [
+      path.resolve("test/fixtures/plugin-mcp-server.mjs"), path.join(directory, "pid"), "", "mix.v1", "mix_v1",
+    ] } } };
+    vi.stubEnv("PI_CODING_AGENT_DIR", directory);
+    try {
+      const warm = await host.tool(config, directory);
+      const search = await warm.tool.execute("find", { search: "mix", server }, undefined, undefined, undefined as never);
+      const { matches } = search.details as { matches: { tool: string; originalName: string }[] };
+      const selected = matches.find(match => match.originalName === "mix.v1")!;
+      expect(selected.tool.length).toBeLessThanOrEqual(64);
+      await warm.close();
+
+      // The session still knows the path, but the adapter must rediscover the tool on demand.
+      await writeFile(path.join(directory, "mcp-cache.json"), JSON.stringify({ version: 1, servers: {} }));
+      const cold = await host.tool(config, directory);
+      const call = await cold.tool.execute("call", { tool: selected.tool, args: { value: "cold" } }, undefined, undefined, undefined as never);
+      expect(call.details).toMatchObject({ server, tool: "mix.v1" });
+      await cold.close();
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("connects to a real STDIO server, lists tools and shuts the process down", async () => {

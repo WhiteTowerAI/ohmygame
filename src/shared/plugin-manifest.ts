@@ -49,6 +49,13 @@ const SnakeId = Type.String({
   pattern: "^[a-z][a-z0-9_]*$",
   maxLength: 64,
 });
+const PLUGIN_DISPLAY_NAME_MAX = 80;
+export function pluginDisplayNameIssue(name: string): string | undefined {
+  if (!name || name.trim() !== name || /[\r\n\u0085\u2028\u2029]/u.test(name) || [...name].length > PLUGIN_DISPLAY_NAME_MAX)
+    return "displayName must be a single line of 1 to " + PLUGIN_DISPLAY_NAME_MAX + " characters without surrounding whitespace";
+  return undefined;
+}
+
 /** Shown in the UI: literal text, or a `%key%` from the plugin's locales. */
 const Text = (maxLength = 200) => Type.String({ minLength: 1, maxLength });
 const HttpsUrl = Type.String({ pattern: "^https://[^\\s]+$", maxLength: 500 });
@@ -188,10 +195,10 @@ const Capabilities = Type.Object(
     models: Type.Optional(Type.Boolean()),
     /**
      * Pages make images and audio with the models the person set up, which
-     * may cost them; what they make goes in the Library too (API 2.38.0).
+     * may cost them (API 2.38.0).
      */
     media: Type.Optional(Type.Boolean()),
-    /** Pages add files they make to the person's Library, under the plugin's name (API 2.35.0). */
+    /** Pages add files they make to the project's media (API 2.35.0). */
     library: Type.Optional(Type.Boolean()),
     network: Type.Optional(
       Type.Array(
@@ -489,8 +496,8 @@ const CanvasNode = Type.Object(
 export const ASSET_SOURCE_MEDIA = ["image", "video", "audio", "model"] as const;
 
 /**
- * A place the Library browses for media, such as a free asset site, shown as
- * a tab beside Local. Its `search` and `fetch` are native command handlers
+ * A place the Assets panel browses for media, such as a free asset site,
+ * shown as a tab beside This project. Its `search` and `fetch` are native command handlers
  * (API 2.5.0).
  */
 const AssetSource = Type.Object(
@@ -503,7 +510,7 @@ const AssetSource = Type.Object(
     fetch: CamelId,
     timeoutSeconds: Type.Optional(TimeoutSeconds),
     /**
-     * How long the Library shows a browse of it again (no search words, by
+     * How long the panel shows a browse of it again (no search words, by
      * kind) without asking the plugin; 0 never. Ten minutes when left out
      * (API 2.35.0).
      */
@@ -990,6 +997,29 @@ const Agent = Type.Object(
     installUrl: Type.Optional(HttpsUrl),
     /** What to run in a terminal to sign in. */
     loginCommand: Type.Optional(Type.String({ minLength: 1, maxLength: 300 })),
+    /**
+     * How the agent starts with none of its own tools, MCP servers or
+     * configured instructions, so it can answer outside a conversation, such
+     * as for canvas text or a plugin's models (API 2.38.0). An agent without
+     * it is offered only in conversations.
+     */
+    sealed: Type.Optional(
+      Type.Object(
+        {
+          args: Type.Optional(
+            Type.Array(Type.String({ minLength: 1, maxLength: 2000 }), { maxItems: 20 }),
+          ),
+          env: Type.Optional(
+            Type.Record(
+              Type.String({ pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }),
+              Type.String({ maxLength: 4000 }),
+              { additionalProperties: false, maxProperties: 20 },
+            ),
+          ),
+        },
+        { additionalProperties: false },
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -1175,7 +1205,7 @@ export const PluginManifestV2Schema = Type.Object(
       { "ohmygame-api": VersionRange },
       { additionalProperties: false },
     ),
-    displayName: Text(80),
+    displayName: Text(PLUGIN_DISPLAY_NAME_MAX),
     description: Text(300),
     /** The plugin's page shows it under About. */
     longDescription: Type.Optional(Text(2000)),

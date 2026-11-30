@@ -2601,6 +2601,32 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 300
+              },
+              "sealed": {
+                "type": "object",
+                "properties": {
+                  "args": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2000
+                    },
+                    "maxItems": 20
+                  },
+                  "env": {
+                    "type": "object",
+                    "patternProperties": {
+                      "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "additionalProperties": false,
+                    "maxProperties": 20
+                  }
+                },
+                "additionalProperties": false
               }
             },
             "additionalProperties": false

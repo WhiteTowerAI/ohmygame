@@ -1,4 +1,5 @@
 import { Archive, Check, ChevronLeft, Pencil, FileText, History, Spinner, RotateCcw, Search, Trash2, X } from "./icons.js";
+import { useHeldOrder } from "./held-order.js";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { ConversationSummary } from "../shared/contracts.js";
 import { t } from "./i18n.js";
@@ -126,7 +127,9 @@ export function ConversationMenu({
   }
 
   const normalizedQuery = query.trim().toLowerCase();
-  const visibleConversations = conversations.filter((conversation) => !normalizedQuery || conversation.title.toLowerCase().includes(normalizedQuery));
+  // Held still while the menu is open, so a conversation that changes doesn't move under the pointer.
+  const heldConversations = useHeldOrder(conversations, open);
+  const visibleConversations = heldConversations.filter((conversation) => !normalizedQuery || conversation.title.toLowerCase().includes(normalizedQuery));
 
   return (
     <>
