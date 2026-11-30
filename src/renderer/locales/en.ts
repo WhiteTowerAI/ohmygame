@@ -233,7 +233,6 @@ const en = {
       agents: "Agents",
       account: "Account",
       appearance: "Appearance",
-      notifications: "Notifications",
       webSearch: "Web Search",
       network: "Network",
       mcpServer: "MCP Server",

@@ -1221,10 +1221,11 @@ service restart.
 - On Windows, closing the main window quits the app unless desktop background
   running is enabled. With it enabled, notifications also arrive while hidden
   in the system tray.
-- **Settings → Notifications** has one switch that turns notifications off.
-  It preserves the earlier General → Notifications choice when upgrading.
-  Desktop completion notices use this main-process path; browser notifications
-  and the optional General completion sound keep their existing behavior.
+- **Settings → General → Notifications** has the switch that turns them off,
+  beside the completion sound. In the desktop app it replaces the browser's
+  run-finished switch, and it starts from that switch's earlier choice when
+  upgrading. Desktop completion notices use this main-process path; browser
+  notifications and the optional completion sound keep their existing behavior.
   Sound follows the system's notification settings. The renderer stores the
   choice and sends it to the main process with the notification wording in
   the UI language.

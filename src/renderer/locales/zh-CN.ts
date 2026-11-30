@@ -234,7 +234,6 @@ const zhCN: typeof en = {
       agents: "Agent",
       account: "账户",
       appearance: "外观",
-      notifications: "通知",
       webSearch: "联网搜索",
       network: "网络",
       mcpServer: "MCP 服务",
