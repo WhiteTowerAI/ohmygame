@@ -931,11 +931,11 @@ once, with the prompt as its first message: the type comes from the dialog,
 the plugins from the prompt box, the name from the prompt, and the folder from
 Settings → General → Project location. With no model connected, a row in the
 box leads to Settings → Providers and sending waits. The new-project dialog (name, type and folder) opens only when
-something needs the person: a type's plugin asking for access, a chosen type
-that is no longer available, plugins that fail to load, or creating failing or
-being cancelled. The dialog waits while it is made. **Blank project** creates
-an empty project of the selected type the same way, with the default name and
-folder, and opens it; the name can change later. **Choose project** (desktop app) picks an existing folder,
+something needs the person: a chosen type that is no longer available, plugins
+that fail to load, or creating failing or being cancelled. The dialog waits
+while it is made. **Blank project** creates an empty project of the selected
+type right away, with the default name and folder, and opens it (any error
+stays in the dialog without opening a second one; the name can change later). **Choose project** (desktop app) picks an existing folder,
 opening its project if it already has one; both sit at the dialog's foot. The
 dialog offers every project type, narrowed to those the prompt's plugins
 support. The type switcher adds the enabled plugins that set up their own
