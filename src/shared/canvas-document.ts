@@ -1,4 +1,4 @@
-import type { AgentModelRef, AssetCanvasTextGenerationRequest } from "./contracts.js";
+import type { AgentModelRef, AssetCanvasTextGenerationRequest, ThreadItemErrorCode } from "./contracts.js";
 
 export const CANVAS_INDEX_FILE = "canvas/index.json";
 export const canvasDocumentPath = (id: string) => `canvas/documents/${id}.md`;
@@ -7,7 +7,7 @@ export interface CanvasDocumentDetail { document: CanvasMarkdownDocument; revisi
 export interface CanvasDocumentGenerationRequest extends AssetCanvasTextGenerationRequest { revision: string }
 export type CanvasDocumentGenerationResult =
   | { status: "complete"; markdown: string }
-  | { status: "incomplete" | "empty"; markdown: string; error: string };
+  | { status: "incomplete" | "empty"; markdown: string; error: string; errorCode?: ThreadItemErrorCode };
 export type CanvasDocumentGenerationResponse = CanvasDocumentGenerationResult & { model: AgentModelRef; revision: string };
 export function createCanvasDocument(title: string): CanvasMarkdownDocument {
   return { id: crypto.randomUUID(), title, markdown: "" };

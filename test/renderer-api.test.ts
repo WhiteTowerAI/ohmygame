@@ -26,6 +26,20 @@ describe("renderer event stream", () => {
     } finally { await i18next.changeLanguage(previousLanguage); }
   });
 
+  it("words a missing language model, and a model failure the person fixes, in the UI language", async () => {
+    installWindow();
+    const previousLanguage = i18next.language;
+    try {
+      await i18next.changeLanguage("zh-CN");
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "No language model is set up.", code: "no_text_model" }, { status: 409 })));
+      await expect(getProjectCoverState("project-1")).rejects.toMatchObject({ status: 409, code: "no_text_model", message: "还没有语言模型。请在「设置 → 服务商」连接一个服务商，或在「设置 → Agent」开启一个 Agent。" });
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "Not logged in · Please run /login", errorCode: "authentication_failed" }, { status: 502 })));
+      await expect(getProjectCoverState("project-1")).rejects.toMatchObject({ status: 502, message: "认证失败。服务商拒绝了你的凭据。请在设置中检查 API 密钥或重新登录。" });
+    } finally {
+      await i18next.changeLanguage(previousLanguage);
+    }
+  });
+
   it("explains retired MiniMax tasks in the selected UI language", async () => {
     installWindow();
     const previousLanguage = i18next.language;

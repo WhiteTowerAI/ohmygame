@@ -77,7 +77,7 @@ import { ConversationImageStore } from "./conversation-images.js";
 import { OwnedPlaytestDriver } from "./owned-playtest.js";
 import { createGameUseTool } from "./playtest-tools.js";
 import { ExternalMcpService } from "./external-mcp.js";
-import { generateCreativeText, generateDesignDocumentMarkdown, generateDesignTable, generateGameIdea, generateProjectName } from "./text-generation.js";
+import { generateCreativeText, generateDesignDocumentMarkdown, generateDesignTable, generateGameIdea, generateProjectName, ModelAnswerError } from "./text-generation.js";
 import { TextModels } from "./text-models.js";
 import { ProjectNaming, type ProjectNameGenerator } from "./project-naming.js";
 import { resolveCanvasTextReferences } from "./canvas-text-references.js";
@@ -119,7 +119,7 @@ import type { NetworkSettings } from "../shared/network-settings.js";
 import { migrateAzureProviderId } from "./azure-provider-migration.js";
 import { ProviderModelSettingsStore } from "./provider-model-settings.js";
 import { customModelCatalog } from "./custom-model-capabilities.js";
-import { CUSTOM_IMAGE_MODEL_APIS, MEDIA_MODEL_USAGES } from "../shared/contracts.js";
+import { CUSTOM_IMAGE_MODEL_APIS, MEDIA_MODEL_USAGES, NO_TEXT_MODEL } from "../shared/contracts.js";
 import { Model3DGenerationError, type Model3DGenerator } from "./model3d.js";
 import { CloudModelsClient } from "./cloud-models.js";
 import { MeshyProvider } from "./meshy-provider.js";
@@ -3875,7 +3875,7 @@ export function createApp(options: AppOptions = {}) {
     if (request.body.model && !isAgentRuntimeId(request.body.model.provider) && !providerEnabled(request.body.model.provider))
       return reply.code(409).send({ error: "The selected provider is disabled. Enable it in Settings to continue." });
     const model = await textModels.choose(request.body.model, project.workspacePath);
-    if (!model) return reply.code(409).send({ error: request.body.model ? "The selected language model is not available" : "No language model is configured" });
+    if (!model) return reply.code(409).send(request.body.model ? { error: "The selected language model is not available" } : { error: "No language model is set up. Connect a provider in Settings → Providers, or turn on a coding agent in Settings → Agents.", code: NO_TEXT_MODEL });
     const selected = model.ref;
     let effort: { reasoningLevel?: AgentReasoningLevel; nativeReasoningLevel?: string };
     if (model.kind === "pi") {
@@ -3904,7 +3904,7 @@ export function createApp(options: AppOptions = {}) {
       if (!text) return reply.code(502).send({ error: "The language model returned no text" });
       return { text, model: selected };
     } catch (cause) {
-      return reply.code(cause instanceof CanvasError ? cause.statusCode : 502).send({ error: cause instanceof Error ? cause.message : String(cause) });
+      return reply.code(cause instanceof CanvasError ? cause.statusCode : 502).send({ error: cause instanceof Error ? cause.message : String(cause), ...(cause instanceof ModelAnswerError && cause.code ? { errorCode: cause.code } : {}) });
     }
   };
 

@@ -1185,6 +1185,7 @@ const en = {
     loading: "Loading models...",
     error: "Could not load models",
     none: "No model available",
+    setup: "Connect a provider, or turn on an agent.",
     thinking: "Thinking",
     recent: "Recent",
     allModels: "All models",
@@ -2347,6 +2348,7 @@ const en = {
     notAnswered: "Questions not answered",
   },
   agentError: {
+    inline: "{{title}}. {{message}}",
     runtime_probe_failed: {
       title: "Local CLI check failed",
       message: "The local coding agent could not be checked or started. Review the CLI details below and try checking it again in Settings.",
@@ -2856,6 +2858,7 @@ const en = {
     },
   },
   api: {
+    noTextModel: "No language model yet. Connect a provider in Settings → Providers, or turn on an agent in Settings → Agents.",
     model3DRetiredProvider: "This 3D provider now runs through its plugin. Choose a plugin model; the built-in provider is no longer available.",
     seedanceRetiredProvider: "Seedream and Seedance now run through their plugin. Choose a Seedream or Seedance plugin model; the built-in provider is no longer available.",
     doubaoRetiredProvider: "Doubao audio now runs through its plugin. Choose a Doubao plugin model; the built-in provider is no longer available.",

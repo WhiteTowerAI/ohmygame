@@ -487,6 +487,16 @@ describe("ModelSelector interaction", () => {
     expect(onChange).toHaveBeenCalledExactlyOnceWith(other, "medium", undefined, undefined);
   });
 
+  it("says where a model comes from on the canvas when there is none", async () => {
+    await act(async () => root.render(<ModelSelector variant="canvas" models={[]} onChange={() => {}} onReasoningChange={() => {}} />));
+    await act(async () => container.querySelector<HTMLButtonElement>("button")!.click());
+    const setup = document.querySelector(".model-picker-setup")!;
+    expect(setup.textContent).toBe("Connect a provider, or turn on an agent.ProvidersAgents");
+    await act(async () => [...setup.querySelectorAll("button")].at(-1)!.click());
+    expect(window.location.hash).toBe("#/settings/agents");
+    expect(document.querySelector(".model-picker")).toBeNull();
+  });
+
   it("anchors the card and the list beside the button at their own heights", async () => {
     // The list 400px tall and the card 200px, opened from a button at y=700.
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {

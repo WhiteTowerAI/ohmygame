@@ -1167,6 +1167,7 @@ const zhCN: typeof en = {
     loading: "正在加载模型…",
     error: "无法加载模型",
     none: "没有可用的模型",
+    setup: "连接一个服务商，或开启一个 Agent。",
     thinking: "思考",
     recent: "最近",
     allModels: "全部模型",
@@ -2325,6 +2326,7 @@ const zhCN: typeof en = {
     notAnswered: "未回答问题",
   },
   agentError: {
+    inline: "{{title}}。{{message}}",
     runtime_probe_failed: {
       title: "本地 CLI 检查失败",
       message: "无法检查或启动本地编程 agent。请查看下方 CLI 详情，并在设置中重新检查。",
@@ -2811,6 +2813,7 @@ const zhCN: typeof en = {
     },
   },
   api: {
+    noTextModel: "还没有语言模型。请在「设置 → 服务商」连接一个服务商，或在「设置 → Agent」开启一个 Agent。",
     model3DRetiredProvider: "此 3D 服务已迁移到插件。请选择插件模型，旧内置服务已停用。",
     seedanceRetiredProvider: "Seedream 和 Seedance 已迁移到插件。请选择插件模型，旧内置服务已停用。",
     doubaoRetiredProvider: "豆包语音已改为通过插件提供。请选择豆包插件模型；旧内置服务已不再可用。",

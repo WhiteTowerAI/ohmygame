@@ -1040,7 +1040,7 @@ describe("coding agent sessions", () => {
     await expect(run.result).rejects.toThrow("not signed in");
     expect(
       received.find((event) => event.type === "agent.error")?.data,
-    ).toEqual({ error: "Claude Code exited with code 1: not signed in", diagnostics: { provider: "claude-code-cli", model: "sonnet" } });
+    ).toEqual({ error: "Claude Code exited with code 1: not signed in", code: "authentication_failed", diagnostics: { provider: "claude-code-cli", model: "sonnet" } });
   });
 
   it("asks the person each time the agent asks, and passes always allowing back to the agent", async () => {

@@ -659,6 +659,9 @@ export interface AssetCanvasTextGenerationSource {
   nodeId: string;
 }
 
+/** The error code of a request for text when no language model is set up at all. */
+export const NO_TEXT_MODEL = "no_text_model";
+
 export interface AssetCanvasTextGenerationResponse {
   text: string;
   model: AgentModelRef;

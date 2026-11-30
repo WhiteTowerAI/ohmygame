@@ -77,7 +77,7 @@ export class PluginModels {
   /** The model a request names, or the default one; refused when it isn't one the person set up. */
   async choose(workspacePath: string | undefined, wanted?: { provider: string; id: string }): Promise<TextModel> {
     const model = await this.options.models.choose(wanted, workspacePath);
-    if (!model) throw new PluginModelError(wanted ? "That model isn't one the person set up. Pick one from models.list." : "No language model is set up. Ask the person to choose one in Settings.", 409);
+    if (!model) throw new PluginModelError(wanted ? "That model isn't one the person set up. Pick one from models.list." : "No language model is set up. Ask the person to connect a provider in Settings → Providers, or turn on a coding agent in Settings → Agents.", 409);
     return model;
   }
 
