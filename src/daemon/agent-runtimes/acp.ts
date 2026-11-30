@@ -550,7 +550,7 @@ export class AcpDriver implements NativeDriver {
   ): Promise<unknown[]> {
     const prompt: unknown[] = [];
     const root = path.join(this.context.privateDirectory, "skills");
-    const skills = await (this.#skills ??= this.context.skillDirectories.length
+    const skills = await (this.#skills ??= !this.context.sealed && this.context.skillDirectories.length
       ? stageSkills(this.context.skillDirectories, root).catch(() => [])
       : Promise.resolve([]));
     const listed = skills.length
@@ -766,10 +766,14 @@ export class AcpDriver implements NativeDriver {
     const allow = pick("allow_once", "allow_always");
     const reject = pick("reject_once", "reject_always");
     const call = this.#merge(turn, record(params.toolCall) ?? {});
-    // OhMyGame's own tools need no permission; the daemon runs them.
-    if (call?.bridged) return select(allow);
+    // OhMyGame's own tools need no permission; the daemon runs them. A
+    // sealed turn trusts the title only for a call no tool of the agent's
+    // own could be, since an agent names its calls itself.
+    if (call?.bridged && (!this.context.sealed || !call.kind || call.kind === "other"))
+      return select(allow);
     // Planning never stops to ask: what the agent would ask about is not reading.
-    if (turn.readOnly) return select(reject);
+    // A sealed turn grants nothing beyond the bridge's tools.
+    if (turn.readOnly || this.context.sealed) return select(reject);
     if (this.context.permissionMode === "allow") return select(allow);
     if (call) this.#announce(turn, call);
     const always = pick("allow_always");

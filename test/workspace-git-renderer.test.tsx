@@ -260,7 +260,7 @@ describe("Code file browser refresh", () => {
     expect(labels()).toEqual([]);
     // A folder opens in the file manager itself; showing it in its own parent would say the same.
     await rightClick("src");
-    expect(labels()).toEqual(["New file", "New folder", "Rename", "Copy relative path", "Open in folder", "Open in Zed", "Delete"]);
+    expect(labels()).toEqual(["New file", "New folder", "Rename", "Copy relative path", "Open folder", "Open in Zed", "Delete"]);
   });
 
   it("brings the file back into view when it is asked for again", async () => {

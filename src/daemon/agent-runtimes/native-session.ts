@@ -1235,7 +1235,8 @@ export function latestNativeSession(
   return undefined;
 }
 
-async function bounded(
+/** Whether `work` settles within `timeout` milliseconds. */
+export async function bounded(
   work: Promise<unknown>,
   timeout: number,
 ): Promise<boolean> {

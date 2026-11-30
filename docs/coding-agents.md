@@ -94,7 +94,10 @@ Native effort/variant strings are exposed as `nativeReasoningLevels` and stored
 separately from Pi's reasoning enum. Saving a native default keeps both model
 and effort as `defaultModel` in `agent-runtimes.json`; it applies while that
 agent is enabled and offers the model. Choosing a Pi default clears it. Plain
-`GET /models` continues to report Pi's default for one-off generation.
+`GET /models` reports Pi's default as `defaultModel`; answers outside a
+conversation use the
+[default language model](custom-models.md#global-and-project-defaults), which
+`GET /models?runtimes=1` names as `textDefaultModel`.
 An explicitly chosen different model does not inherit an incompatible effort.
 Context usage uses the native context window when reported. Stored assistant
 messages record the latest model request's usage, as Pi's own messages do,
@@ -481,6 +484,7 @@ approval step: the plan stays in the conversation, and the person carries it
 out, or asks for changes, with an ordinary message. Plan is a switch on the
 message, kept with the draft until the person turns it off. A new project's
 first message sent in plan mode from Home leaves it on in that conversation.
+Editing or retrying the latest message runs it in the mode the switch shows.
 
 Each agent plans in its own plan mode: Claude Code in its `plan` permission
 mode, Codex in its native Plan mode and `:read-only` profile, OpenCode with its
@@ -593,7 +597,7 @@ discovery chooses the newest SemVer, including prerelease ordering, and retries
 failed version probes. Recheck also invalidates successful probes. Catalog
 refreshes honor their TTL and discard results from a superseded configuration.
 
-All three runtimes load the person's existing CLI configuration, including
+In conversations, all three runtimes load the person's existing CLI configuration, including
 settings, hooks, MCP servers, Skills and instructions supported by that CLI.
 There is no configuration-isolation switch. Stored `isolateUserConfig` values
 from earlier versions are ignored and dropped when settings are next saved.
@@ -615,6 +619,51 @@ retained, alongside XDG roots.
 
 Discovery probes may suppress external MCP servers and hooks while inspecting
 protocol compatibility and model catalogs; they do not send inference prompts.
+
+### Sealed turns
+
+Outside a conversation, such as a canvas answer or a plugin's models, an agent
+runs a **sealed** turn (`AgentRuntimeService.run`). It sees only OhMyGame's
+instructions, the prompt and the tools it is given, works in an empty folder of
+its own (`agent-runtimes/sealed/<agent>`), and every permission it asks for is
+refused without asking:
+
+| Agent       | How it is sealed                                                                                                                                                                                                          |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code | `--tools ""`, `--strict-mcp-config`, `--setting-sources ""`, `--disable-slash-commands`, `--system-prompt`; default mode, and every tool but OhMyGame's refused                                                           |
+| Codex       | A thread with Codex's tool features off (shell, code mode host, plugins, apps, browser and computer use, image viewing, worktrees, hooks; `sealedCodexConfig`), web search, MCP servers and Skill instructions off, no project `AGENTS.md` or configured developer instructions, `baseInstructions`, `:read-only` and `never` |
+| OpenCode    | An agent of OhMyGame's own that denies OpenCode's tools by name, a session rule denying the person's other MCP servers, and no Claude Code or project files (`OPENCODE_DISABLE_CLAUDE_CODE`, `…_PROJECT_CONFIG`)          |
+| Plugin ACP  | Its manifest's `sealed` launch ([plugin coding agents](plugins.md#coding-agents)); a call named like one of OhMyGame's tools is allowed only if it is of no kind the agent's own tools have                                  |
+
+OpenCode 2.1 drops every MCP tool, OhMyGame's included, once a rule denies
+`"*"`, so its own tools are denied by name; one a later version adds is still
+refused if it asks permission. What no setting removes, checked against Codex
+0.162 and OpenCode 2.1:
+
+- Codex reads `$CODEX_HOME/AGENTS.md`, and its models keep a code-mode
+  `exec` and helper-agent tools. `exec` reaches only OhMyGame's tools, and a
+  helper is sealed the same way.
+- OpenCode reads its global `AGENTS.md` and loads the person's plugins, whose
+  tools stay available. Its code mode still lists tools that only manage its
+  own sessions.
+
+A turn keeps no native session unless the caller asks to continue it
+(Claude's `--no-session-persistence`, an ephemeral Codex thread, an OpenCode
+session deleted afterwards); a plugin ACP agent may keep its own history. A
+continued session keeps the instructions it began with. Only agents that can
+be sealed list their models with `standalone: true`; a plugin agent without a
+`sealed` launch is offered only in conversations.
+
+Canvas text, documents and tables, random ideas, project names and plugins'
+`models.complete` answer with these models in one sealed turn each
+(`TextModels`, `src/daemon/text-models.ts`). Several messages become one
+transcript prompt; images go with the last message, to Claude Code and Codex
+only. A request's effort is the agent's own (`nativeReasoningLevel`), and
+the agent sets its own output limit and may report no token usage.
+
+Stopping a turn asks the
+agent to stop, then stops its process if the turn hasn't ended within
+a few seconds.
 
 ## Settings and API
 
@@ -641,7 +690,7 @@ coding agent with OhMyGame's, after them.
 | `PUT /projects/:p/conversations/:c/account-profile` | Select an account for the conversation |
 | `POST /agent-runtimes/:id/login`                          | Start the CLI's sign-in; returns a browser URL or a command            |
 | `PUT /projects/:p/conversations/:c/reasoning`             | Select a native effort/variant string                                  |
-| `PUT /models/default`, `POST /projects/:p/conversations`  | Take `nativeReasoningLevel` for a native model, never `reasoningLevel` |
+| `PUT /models/default`, `POST /projects/:p/conversations`, Canvas text, document and table `…/generate` | Take `nativeReasoningLevel` for a native model, never `reasoningLevel` |
 | `GET /settings/questions`, `PUT /settings/questions` | Automatic recommendation delay: `delaySeconds` is 0, 60, 180 or 300 |
 | `POST /projects/:p/conversations/:c/questionnaire` | Answer or skip questions; multi-select answers carry explicit `values` |
 | `POST /projects/:p/conversations/:c/questionnaire/:requestId/hold` | Cancel a question's automatic deadline on manual interaction |
@@ -659,7 +708,9 @@ image catalog independently probes Codex when checking image providers.
 2. Teach `probeAuth` and `probeModels` how to ask it who it is and what models
    it has.
 3. Write a `NativeDriver` that runs a turn and reports through the
-   `NativeTurnSink`, and create it in `AgentRuntimeService.createSession`.
+   `NativeTurnSink`, honours `DriverContext.sealed` (see
+   [sealed turns](#sealed-turns)), and create it in `driverFor`
+   (`src/daemon/agent-runtimes/service.ts`).
 4. Add an icon to `PROVIDER_ICONS` and test the driver against a fake process
    (`setAgentProcessSpawner`), as `test/agent-runtime-drivers.test.ts` does.
 

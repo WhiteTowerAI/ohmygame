@@ -5,7 +5,7 @@ import { isNewerPluginVersion, isOfficialRepository, OHMYGAME_GITHUB_OWNER, rele
 import { appWidePluginSuits, PLUGIN_PROJECT_KINDS, pluginAppliesTo } from "../shared/project-runtime.js";
 import { PERSONAL_PUBLISHER } from "../shared/plugin-manifest.js";
 import { openPluginBuilder } from "./plugin-builder-navigation.js";
-import { exportStorePlugin, readPluginScreenshotImage, readPluginUninstall, readPluginUsage, readStorePluginConfiguration, restartStorePlugin, saveStorePluginConfiguration, setStorePluginEveryProject, uninstallStorePlugin } from "./api.js";
+import { exportStorePlugin, readPluginScreenshotImage, readPluginUninstall, readStorePluginConfiguration, restartStorePlugin, saveStorePluginConfiguration, setStorePluginEveryProject, uninstallStorePlugin } from "./api.js";
 import { appliesToLabels, categoryLabel, isOfficialPlugin, PluginKeywords, pluginPublisherName, PluginScreenshots, repositoryLabel } from "./plugin-catalog.js";
 import { OfficialMark, PluginMarks } from "./plugin-marks.js";
 import { formatBytes } from "./format-bytes.js";
@@ -28,8 +28,6 @@ import { PluginPublishDialog } from "./plugin-publish.js";
 // one is turned on or off for every project it suits, and a project's
 // Plugins sheet can still switch it there. A plugin's page also gets the
 // person's consent, takes its settings, stops it everywhere and uninstalls.
-// Several versions can be installed side by side, since a project can pin
-// its own.
 
 /** An installed plugin: its newest version, and every version installed. */
 export interface StorePluginGroup {
@@ -352,16 +350,6 @@ export function StorePluginDetail({ group, openOn, market, updates, onUpdate, on
   const update = marketUpdate(plugin, market);
   const fromSource = sourceUpdate(plugin, market, updates);
   const blocks = marketBlocks(versions, market);
-  // Versions some project uses; an older one none uses can go.
-  const [usage, setUsage] = useState<Record<string, string[]>>();
-  const versionKey = versions.map((version) => version.version).join(",");
-  useEffect(() => {
-    if (versions.length < 2) return;
-    let active = true;
-    void readPluginUsage(plugin.id).then((value) => { if (active) setUsage(value); }, () => {});
-    return () => { active = false; };
-  }, [plugin.id, versionKey]);
-  const unused = usage ? versions.slice(1).filter((version) => !version.bundled && !usage[version.version]?.length) : [];
   const local = !plugin.origin && !plugin.bundled && !plugin.preinstalled && !personal;
   const tryIt = useStorePluginTry(plugin, onTry);
   // Trying it turns it on in the project, which allows it.
@@ -408,10 +396,6 @@ export function StorePluginDetail({ group, openOn, market, updates, onUpdate, on
       if (versions.length === 1) onRemoved();
     });
   };
-  const removeUnused = () => void act("remove-unused", async () => {
-    for (const version of unused) await uninstallStorePlugin(plugin.id, version.version);
-    setUsage(undefined);
-  });
   const adds = pluginAddRows(plugin.adds);
   const updateAction = update && onUpdate ? { label: t("pluginStore.updateTo", { version: update.version }), run: () => onUpdate(update) }
     : fromSource && onUpdateSource ? {
@@ -520,7 +504,6 @@ export function StorePluginDetail({ group, openOn, market, updates, onUpdate, on
             {versions.length > 1 ? <ul className="plugin-store-versions">
               {versions.map((version) => <li key={version.version}>
                 <span className="plugins-mono">v{version.version}</span>
-                {unused.includes(version) ? <span className="plugins-note">{t("pluginStore.unusedVersion")}</span> : null}
                 {!version.bundled ? <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setRemoving(version)}>
                   {t("pluginStore.uninstall")}
                 </Button> : null}
@@ -528,9 +511,6 @@ export function StorePluginDetail({ group, openOn, market, updates, onUpdate, on
             </ul> : <span className="plugins-mono">v{plugin.version}</span>}
           </dd>
         </dl>
-        {unused.length ? <div className="plugin-side-actions">
-          <Button disabled={!!busy} onClick={removeUnused}>{t("pluginStore.removeUnused", { count: unused.length })}</Button>
-        </div> : null}
         {/* Nothing is released on npm any more; OhMyGame's own update from its GitHub releases instead. */}
         {plugin.origin?.type === "npm" && !releaseJoins(plugin.origin, `${OHMYGAME_GITHUB_OWNER}/ohmygame-plugins`) ? <div className="plugin-side-actions">
           <p className="plugins-note">{t("pluginStore.npmNoUpdates")}</p>

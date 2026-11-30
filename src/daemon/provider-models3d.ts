@@ -25,6 +25,8 @@ interface ProviderModels3DOptions {
   isEnabled: (provider: string) => boolean;
   isVisible: (model: Model3DModelRef) => boolean;
   request?: typeof fetch;
+  /** For custom connections; undefined keeps each provider's own interval. */
+  pollIntervalMs?: number;
   defaultModel: () => Model3DModelRef | undefined;
   cloud?: CloudModelsClient;
   /** Plugins' model providers that make 3D models from a prompt or pictures. */
@@ -151,7 +153,7 @@ export class ProviderModels3D implements Model3DGenerator {
     let cached = this.#customConnections.get(key);
     if (!cached || cached.fingerprint !== fingerprint) {
       const Provider = PROVIDERS[settings.protocol];
-      cached = { fingerprint, generator: new Provider(() => source.apiKey, this.options.request ?? fetch, undefined,
+      cached = { fingerprint, generator: new Provider(() => source.apiKey, this.options.request ?? fetch, this.options.pollIntervalMs,
         () => this.options.isEnabled(provider.id), { ...source, settings }) };
       this.#customConnections.set(key, cached);
     }

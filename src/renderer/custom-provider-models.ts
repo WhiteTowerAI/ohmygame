@@ -1,6 +1,6 @@
 import { AGENT_REASONING_LEVELS, DISCOVERED_LANGUAGE_FIELDS, type DiscoveredProviderModel, type CustomProviderModel, type CustomThinkingLevelMap } from "../shared/contracts.js";
 import { automaticThinkingLevelMap, compatibleReasoningProtocols, supportedReasoningLevels } from "../shared/reasoning.js";
-import { modelUsages, normalizeModelUsages } from "../shared/custom-models.js";
+import { modelUsages, namedNotForChat, normalizeModelUsages } from "../shared/custom-models.js";
 import { t } from "./i18n.js";
 
 export type ModelRow = { model: CustomProviderModel; enabled: boolean };
@@ -15,13 +15,19 @@ export function applyDiscoveredLanguageFields(model: CustomProviderModel, discov
   return updated;
 }
 
+/**
+ * New models start hidden. One the list doesn't give a use is taken for a
+ * language model, as a chat protocol's list mostly holds, unless its name says
+ * otherwise; such a model waits for a use.
+ */
 export function mergeDiscoveredProviderModels(current: ModelRow[], discovered: DiscoveredProviderModel[], baseUrl?: string): ModelRow[] {
   const merged = new Map(current.map((row) => [row.model.id, row]));
   for (const result of discovered) {
     const { reportedFields: _, ...model } = result;
     const existing = merged.get(model.id);
     if (!existing) {
-      merged.set(model.id, { model: { ...model, automaticFields: [...DISCOVERED_LANGUAGE_FIELDS] }, enabled: false });
+      const usages = Object.values(model.usages ?? {}).some(Boolean) || namedNotForChat(model.id) ? model.usages : { language: true as const };
+      merged.set(model.id, { model: { ...model, usages, automaticFields: [...DISCOVERED_LANGUAGE_FIELDS] }, enabled: false });
       continue;
     }
     const saved = existing.model;

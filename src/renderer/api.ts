@@ -943,9 +943,9 @@ export async function readProjectTypeCover(type: string, signal?: AbortSignal): 
   return response.blob();
 }
 
-/** Turns a plugin on in a project, at a version or its newest, or off. `id` is `publisher/name`. */
-export async function setProjectPlugin(projectId: string, id: string, on: boolean, version?: string): Promise<void> {
-  await request(`/projects/${encodeURIComponent(projectId)}/plugins/${pluginPath(id)}`, { method: "PUT", body: JSON.stringify(version ? { on, version } : { on }) });
+/** Turns a plugin on or off in a project. `id` is `publisher/name`. */
+export async function setProjectPlugin(projectId: string, id: string, on: boolean): Promise<void> {
+  await request(`/projects/${encodeURIComponent(projectId)}/plugins/${pluginPath(id)}`, { method: "PUT", body: JSON.stringify({ on }) });
 }
 
 /** Copies an installed plugin into a project, replacing a copy already there; Undo in Plugin changes takes it back. */
@@ -968,7 +968,7 @@ export async function turnOnProjectPlugin(projectId: string, id: string): Promis
   if (!item) return "not-offered";
   if (item.status === "active") return undefined;
   if (item.status === "invalid") return item.status;
-  if (item.used) return item.status;
+  if (item.used !== undefined) return item.status;
   await setProjectPlugin(projectId, id, true);
   return undefined;
 }
@@ -1045,9 +1045,6 @@ export function readPluginUpdates(): Promise<PluginSourceUpdate[]> {
 }
 
 /** The projects using each installed version of a plugin. */
-export function readPluginUsage(id: string): Promise<Record<string, string[]>> {
-  return request(`/plugin-store/${pluginPath(id)}/usage`);
-}
 
 export function readPluginUninstall(id: string, version: string): Promise<PluginUninstallPreview> {
   return request(`/plugin-store/${pluginPath(id)}/${encodeURIComponent(version)}/uninstall`);
@@ -1549,10 +1546,11 @@ export async function reviseLastPrompt(
   projectId: string,
   conversationId: string,
   prompt: string,
+  mode: PromptMode = "normal",
 ): Promise<PromptResponse> {
   return request(`/projects/${projectId}/conversations/${conversationId}/revise-last`, {
     method: "POST",
-    body: JSON.stringify({ prompt }),
+    body: JSON.stringify({ prompt, ...(mode === "planning" ? { mode } : {}) }),
   });
 }
 
