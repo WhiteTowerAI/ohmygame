@@ -44,17 +44,19 @@ afterEach(async () => {
 
 async function render(permission: AgentNotificationPermission): Promise<void> {
   notifications.permission.mockResolvedValue(permission);
-  await act(async () => root.render(<SettingsPage section="notifications" onLeave={() => {}} onSectionChange={() => {}} />));
+  await act(async () => root.render(<SettingsPage section="general" onLeave={() => {}} onSectionChange={() => {}} />));
 }
 
 function toggle(): HTMLButtonElement {
-  return container.querySelector('[role="switch"]') as HTMLButtonElement;
+  return container.querySelector('[role="switch"][aria-label="Notify me about agent work"]') as HTMLButtonElement;
 }
 
 it("asks macOS when notifications are turned on and it has not asked yet", async () => {
   localStorage.setItem("ohmygame:notifications", JSON.stringify({ enabled: false }));
   await render("not-determined");
-  expect(container.querySelectorAll('[role="switch"]')).toHaveLength(1);
+  // General holds the desktop switch beside the sound, in place of the browser's own.
+  const group = toggle().closest("section")!;
+  expect([...group.querySelectorAll('[role="switch"]')].map((item) => item.getAttribute("aria-label"))).toEqual(["Notify me about agent work", "Sound"]);
   await act(async () => toggle().click());
   expect(toggle().getAttribute("aria-checked")).toBe("true");
   expect(notifications.requestPermission).toHaveBeenCalledOnce();

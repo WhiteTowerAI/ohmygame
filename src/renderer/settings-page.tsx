@@ -102,7 +102,6 @@ export function SettingsPage({ section, agent, onSectionChange, onLeave, onOpenO
           {section === "appearance" ? <AppearanceSettings /> : null}
           {section === "account" ? <AccountSettings /> : null}
           {section === "billing" ? <BillingSettings /> : null}
-          {section === "notifications" ? <NotificationSettings /> : null}
           {section === "providers" ? <ModelsSettings view={modelsView} onViewChange={setModelsView} onOpenAgents={() => chooseSection("agents")} /> : null}
           {section === "agents" ? <AgentsSettings agent={agent} onOpen={(id) => onSectionChange("agents", id)} onBack={() => onSectionChange("agents")} onOpenSection={chooseSection} /> : null}
           {section === "web-search" ? <WebSearchSettingsPanel /> : null}
@@ -157,9 +156,9 @@ function GeneralSettings() {
         <FileHistoryAutoClear />
       </SettingsGroup>
       <SettingsGroup title={t("settings.general.notifications")}>
-        {!window.ohMyGameDesktop?.notifications ? <SettingsRow title={t("settings.general.runNotifications")} description={t("settings.general.runNotificationsHint")}>
+        {window.ohMyGameDesktop?.notifications ? <DesktopNotificationRow /> : <SettingsRow title={t("settings.general.runNotifications")} description={t("settings.general.runNotificationsHint")}>
           <Switch label={t("settings.general.runNotifications")} checked={preferences.runNotifications} onChange={(value) => change("runNotifications", value)} />
-        </SettingsRow> : null}
+        </SettingsRow>}
         <SettingsRow title={t("settings.general.runSound")}>
           <Switch label={t("settings.general.runSound")} checked={preferences.runSound} onChange={(value) => change("runSound", value)} />
         </SettingsRow>
@@ -289,7 +288,8 @@ function ProjectLocationRow() {
 
 // ---------- notifications ----------
 
-function NotificationSettings() {
+/** The desktop app's system notifications, in General beside the completion sound. */
+function DesktopNotificationRow() {
   const [notifications, updateNotifications] = useState<NotificationPreferences>(readNotificationSettings);
   const [permission, setPermission] = useNotificationPermission();
   const desktop = window.ohMyGameDesktop?.notifications;
@@ -304,16 +304,16 @@ function NotificationSettings() {
 
   return (
     <>
-      <SettingsGroup>
-        <SettingsRow title={t("settings.notifications.enabled")} description={t("settings.notifications.enabledDescription")}>
-          <Switch label={t("settings.notifications.enabled")} checked={notifications.enabled} onChange={changeEnabled} />
-        </SettingsRow>
-      </SettingsGroup>
+      <SettingsRow title={t("settings.notifications.enabled")} description={t("settings.notifications.enabledDescription")}>
+        <Switch label={t("settings.notifications.enabled")} checked={notifications.enabled} onChange={changeEnabled} />
+      </SettingsRow>
       {notifications.enabled && permission === "denied" ? (
-        <SettingsNote role="status">
-          {t("settings.notifications.blocked")}{" "}
-          <Button size="sm" variant="ghost" onClick={() => void desktop?.openSettings()}>{t("settings.notifications.openSystemSettings")}</Button>
-        </SettingsNote>
+        <div className="settings-pad">
+          <SettingsNote role="status">
+            {t("settings.notifications.blocked")}{" "}
+            <Button size="sm" variant="ghost" onClick={() => void desktop?.openSettings()}>{t("settings.notifications.openSystemSettings")}</Button>
+          </SettingsNote>
+        </div>
       ) : null}
     </>
   );
