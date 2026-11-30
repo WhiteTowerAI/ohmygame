@@ -11354,31 +11354,26 @@ summary.work-summary:hover {
 .custom-provider-reasoning-row { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 1fr); align-items: center; gap: 12px; }
 .custom-provider-reasoning-row > label { display: flex; align-items: center; gap: 7px; }
 .custom-provider-reasoning-row > input { min-width: 0; }
-.custom-provider-model-picker { display: grid; min-width: 0; gap: 12px; padding-top: 16px; border-top: 1px solid var(--border); }
-.custom-provider-model-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.custom-provider-model-heading h3 { margin: 0; color: var(--text); font-size: var(--text-md); }
-.custom-provider-model-heading h3 > small { margin-left: 8px; color: var(--text-muted); font-size: var(--text-xs); font-weight: var(--weight-regular); }
-.custom-provider-model-picker > .custom-provider-hint { overflow-wrap: anywhere; }
-.custom-provider-model-picker .custom-provider-model-search { display: flex; min-width: 0; align-items: center; gap: 8px; padding-left: 10px; border-radius: var(--radius); background: var(--control-surface); }
-.custom-provider-model-search input { min-width: 0; flex: 1; background: transparent; padding-left: 0; font-family: inherit; }
-.custom-provider-model-results { max-height: 240px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius); scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
-.custom-provider-model-results.is-editing { max-height: none; overflow: visible; }
-.custom-provider-model-picker :is(.custom-provider-model-choice, .custom-provider-select-all) { display: flex; align-items: center; gap: 10px; cursor: pointer; }
-.custom-provider-model-choice { min-height: 48px; padding: 9px 10px; }
-.custom-provider-model-item + .custom-provider-model-item { border-top: 1px solid var(--border); }
-.custom-provider-model-row { display: flex; align-items: center; gap: 8px; }
-.custom-provider-model-row > label { min-width: 0; flex: 1; }
-.custom-provider-model-row > button { flex-shrink: 0; }
-.custom-provider-model-row > button:last-child { margin-right: 8px; }
-.custom-provider-model-editor { padding: 4px 12px 14px; }
-.custom-provider-model-empty { margin: 0; padding: 14px 12px; border: 1px dashed var(--border); border-radius: var(--radius); color: var(--text-faint); font-size: var(--text-xs); }
-.custom-provider-model-choice:hover { background: var(--surface-hover); }
-.custom-provider-model-picker input[type="checkbox"] { width: 14px; height: 14px; flex: 0 0 auto; margin: 0; padding: 0; accent-color: var(--theme-accent); }
-.custom-provider-model-choice > span { display: grid; min-width: 0; gap: 4px; }
-.custom-provider-model-choice strong { overflow-wrap: anywhere; color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-medium); }
-.custom-provider-model-choice small { overflow-wrap: anywhere; color: var(--text-faint); font-size: var(--text-xs); font-weight: var(--weight-regular); }
-.custom-provider-manual-fields { display: grid; gap: 16px; padding: 16px; border-radius: var(--radius-md); background: var(--settings-row-surface); }
-.custom-provider-manual-add { justify-self: end; }
+/* Choosing a new provider's models: one list, the dialog's only scrolling part. */
+.custom-provider-pick { display: grid; min-width: 0; gap: 12px; }
+.custom-provider-pick > .custom-provider-hint { overflow-wrap: anywhere; }
+.custom-provider-pick-list { max-height: min(360px, 50vh); overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius); scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
+.custom-provider-pick-list > .custom-provider-hint { padding: 12px; }
+/* Outranks the settings dialog's stacked labels, which the inline onboarding form also uses. */
+.custom-provider-pick .custom-provider-pick-row { display: flex; min-height: 40px; align-items: center; gap: 10px; padding: 6px 12px; color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-regular); cursor: pointer; }
+.custom-provider-pick-row + .custom-provider-pick-row { border-top: 1px solid var(--border); }
+.custom-provider-pick-row:hover { background: var(--surface-hover); }
+.custom-provider-pick-row.is-muted { color: var(--text-faint); cursor: default; }
+.custom-provider-pick-row input[type="checkbox"] { width: 14px; height: 14px; flex: 0 0 auto; margin: 0; padding: 0; accent-color: var(--theme-accent); }
+.custom-provider-pick-name { display: grid; min-width: 0; flex: 1; gap: 2px; }
+.custom-provider-pick-name > strong { overflow: hidden; color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+.custom-provider-pick-row.is-muted .custom-provider-pick-name > strong { color: var(--text-muted); }
+.custom-provider-pick-row small { overflow: hidden; color: var(--text-faint); font-size: var(--text-xs); font-weight: var(--weight-regular); text-overflow: ellipsis; white-space: nowrap; }
+.custom-provider-pick-row > small { flex: 0 0 auto; }
+.custom-provider-add-row { display: flex; min-width: 0; gap: 8px; }
+.custom-provider-add-row > input { min-width: 0; flex: 1; }
+.custom-provider-connect-error { display: grid; justify-items: start; gap: 6px; }
+.custom-provider-connect-error > p { margin: 0; color: var(--danger); font-size: var(--text-sm); overflow-wrap: anywhere; }
 @media (max-width: 720px) {
   .custom-provider-dialog .project-settings-field-row { grid-template-columns: minmax(0, 1fr); }
 }

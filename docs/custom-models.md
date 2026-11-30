@@ -1,6 +1,6 @@
 # Custom providers and models
 
-In **Providers**, choose **Add provider**, enter a name, Base URL and
+In **Providers**, choose **Custom** beside the catalogue, enter a name, Base URL and
 authentication, and select a service preset if one fits your endpoint. Presets
 provide connection defaults; each model can use its own generation protocol.
 The default language protocol also determines how the general model list is fetched.
@@ -12,23 +12,39 @@ windows. While visible, these views also check every 30 seconds for changes made
 outside the app, such as a CLI login or a cloud quota update. They check again
 when a hidden window returns.
 
-Choose **Fetch** to load the complete model list, or **Add a model manually** to
-enter a model ID that the endpoint does not list. Model discovery is optional;
-services such as Meshy, Tripo and Hyper3D may require manual IDs. Their official connections
-offer **Load presets** instead of requesting a language `/models` endpoint. This
-loads documented starter definitions and does not check key access. Compatible
-custom relays can still fetch their own model lists. Discovery never generates media.
+Adding a provider takes two steps. **Connect** fetches the service's model list;
+then choose the models to use and finish with **Add N models**. Models not chosen
+are saved hidden and can be shown later. A model the list doesn't list can be
+typed into the ID field: Enter adds it, and an ID left in the field is added on
+finish. If the list can't be fetched, the error stays on the first step and
+**Enter models yourself** continues with typed IDs only. Services such as Meshy,
+Tripo and Hyper3D may need manual IDs. Their official connections offer **Load
+presets** instead of requesting a language `/models` endpoint. This loads
+documented starter definitions and does not check key access. Compatible custom
+relays can still fetch their own model lists. Discovery never generates media.
+The provider's page opens once it is added.
 
-Newly fetched models start disabled. Edit a model and choose one or more uses:
-**Language**, **Image**, **Video**, or **3D**, then enable it. The same model ID can
-serve several uses. Unknown models remain **Unassigned** until you configure them.
-**Enable all configured models** skips unassigned models.
+A fetched model gets the uses its list reports: **Language**, **Image**, **Video**,
+or **3D**. One without a reported use is taken for a language model, unless its
+ID names an embedding, reranking, speech, moderation or image/video generation
+model; such a model shows **Needs a use** and can't be chosen until it has one. A
+typed ID is a language model, or a 3D model on a 3D service. Only uses other than
+language are shown as tags.
 
-For newly fetched models, **Fetch** updates the context window, maximum output,
+The provider's page lists its models as a built-in provider's does: shown models
+first, the rest under **Other models (n)**, each row's checkbox showing or hiding
+it. **Refresh models** fetches the list again and adds new models hidden. **Add
+model** adds a typed ID, shown. A row's pencil (or **Set use** on a model without
+one) opens its uses, display name and **Language settings**, and **Delete**. Each
+change saves the provider. Editing the API key, Base URL or protocol opens the
+connection form alone.
+
+For newly fetched models, fetching updates the context window, maximum output,
 reasoning support and image input when the endpoint reports them. Editing one of
 these fields makes it manual. Models saved by earlier versions keep their values.
-To use the latest fetched values and follow future updates, fetch the list, edit
-the model, and choose **Use fetched limits and capabilities** in **Language settings**.
+To use the latest fetched values and follow future updates, choose **Refresh
+models**, open the model, and choose **Use fetched limits and capabilities** in
+**Language settings**.
 This adopts only fields in that response. An ID-only response leaves manual
 values and their update settings intact. Names, uses, visibility and models
 omitted from the list stay as configured.
@@ -230,7 +246,7 @@ without add-ons. Displayed generation credits are estimates, not a live key bala
 Custom relays can choose the Hyper3D protocol and their own endpoint/model alias.
 
 Built-in **Meshy**, **Tripo** and **Hyper3D** use the same searchable model list and visibility
-controls as other providers. Choose **Edit**, then edit a model or **Add model**.
+controls as other providers. Choose **Add model**, or **Edit** to edit a model.
 An added version uses its exact ID with the existing provider key and protocol;
 start from an official template, then verify the new version's capabilities.
 Language token fields are not required for 3D-only definitions.
@@ -284,7 +300,7 @@ description. Built-in language providers show a
 **Connection** row for the current sign-in (**Reconnect**) or API key (edit
 icon); when the provider offers both methods, the section heading has a button
 to switch. The model list shows the global default language model
-first with a **Default** badge; hidden models stay under **Hidden models (n)**.
+first with a **Default** badge; hidden models stay under **Other models (n)**.
 Each row's checkbox shows or hides its model. A model switched off there stays
 in place, unchecked, until the page changes, so the list does not jump.
 Base URL and Responses connection settings sit in the **Advanced** section.
