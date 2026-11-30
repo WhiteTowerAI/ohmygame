@@ -56,7 +56,7 @@ explicitly; desktop development and packaged apps run the daemon with
 Electron's embedded Node.js. Desktop packages retain the checksum-pinned
 Node.js 22.19.0/npm distribution for workspace commands and MCP servers.
 New workspaces still default to npm, and existing package-manager choices remain
-authoritative. Prepared examples retain their npm lockfiles.
+authoritative. Remixed examples retain their npm lockfiles.
 
 Build and test commands select Bun explicitly. `bunfig.toml` disables automatic
 dotenv loading, automatic peer installation, and global Node-to-Bun substitution,
@@ -139,8 +139,8 @@ enabled, visible provider model or an enabled CLI model, without sending inferen
 **Skip this step** on the connection screen, shown when no model is ready, moves
 to the last step without saving a model.
 
-The final `start` step asks where to begin: **Describe a game** (Home's prompt
-box gets focus), **Blank project** (Home opens the new-project dialog), or
+The final `start` step asks where to begin: **Describe a game** (the new game
+dialog opens), **Blank project** (Home opens the new-project dialog), or
 **Import folder** (Home opens the folder picker; desktop only). Choosing one, or
 **Not now**, finishes setup and records `completed` when a conversation model is
 available, otherwise `skipped`. Home acts on the choice once, after the
@@ -155,6 +155,16 @@ connected or not. Unconnected providers follow as **Free cloud**, **Popular
 providers** (OpenAI, Anthropic, OpenRouter, Google, DeepSeek, Meshy, Tripo,
 filtered by capability), **Local providers**, and the collapsed **More
 providers**.
+
+Settings → Providers is ordered by what the person already has. Connected
+providers and **From plugins** come first, then **Default models**: the chat
+model (chosen in Agents; the row opens them), which also writes Canvas text,
+ideas, project names and plugins' answers, and one compact row per media use
+that has a model to pick. Uses with no supporting provider share one quiet line
+instead of their own rows. **Add a provider** follows with the search box and
+capability tabs that filter it, and a **Custom** button for a custom provider.
+With nothing connected, that catalogue is the whole page, headed **Connect a
+provider to start**.
 
 The connection step lists language providers only. Without a search, connected and
 popular providers come first, and the rest, including local services, stay
@@ -217,6 +227,10 @@ preferences bypass the animation, including when changed during the greeting.
 **Settings → Web Search** selects Auto, Exa, Parallel, or Custom MCP. Auto assigns
 each session to Exa or Parallel and can retry with the other public provider.
 An explicitly selected provider never falls back to another service.
+The page shows only what applies: with search off, just the switch; the
+fallback switch only for Auto; and only the keys the chosen service uses
+(keys for the other service stay saved). **Save** is enabled once something
+changed.
 
 Custom MCP supports HTTP endpoints that accept `tools/list` and `tools/call`
 without an MCP initialization handshake. The selected tool must declare a string
@@ -241,9 +255,9 @@ the person's own instructions, which come after OhMyGame's in every project,
 for OhMyGame's agent and the coding agents alike. They are told to give way
 to the current request. A project's `AGENTS.md` still adds its own.
 
-Detailed panel and Scene video-trimming contracts live in
-`src/daemon/project-guides.ts`. The base prompt routes relevant requests to the
-read-only `project_guide` tool (`panels` or `scene-media`), available in normal
+The plugin authoring contract lives in `src/daemon/project-guides.ts`. The
+base prompt routes relevant requests to the read-only `project_guide` tool
+(`plugins`), available in normal
 and planning mode, coding-agent tool bridges and external MCP. Browser service
 instructions and setup tools remain available when Web preview is disabled,
 but are omitted for known native plugin project types. Other General projects
@@ -368,8 +382,7 @@ engine-independent workspaces with Code, Design, Canvas, Assets and Web preview.
 The conversation pane can still be collapsed manually; see the
 [workspace example](assets/general-game-conversation.png).
 The bundled Game Studio plugin provides game production,
-architecture, and verification Skills for General Game, Godot, and Interactive
-Story projects. Web Game keeps its independent Web Game Studio plugin and
+architecture, and verification Skills for General Game and Godot projects. Web Game keeps its independent Web Game Studio plugin and
 existing creation instructions. Plugins are enabled by default; a saved disabled
 setting is respected when creating a project or agent session. Compatible
 Skills are listed for the agent, which reads the relevant ones for its task.
@@ -485,9 +498,8 @@ included in those capabilities and, for General Game, its Web preview switch
 is enabled, or when the project's plugin type brings a runtime of its own
 (below).
 
-The shipped adapter is `web` for `web-game`, `interactive-story` (the story
-opens its own page through the preview; one made before web stories is
-refused until the Story editor upgrades it), and configured Web previews in `general` projects
+The shipped adapter is `web` for `web-game` (a static game, such as a
+story from an earlier version, opens its own page through the preview) and configured Web previews in `general` projects
 and uses Electron's bundled Chromium. Godot and Unity projects do not receive this tool yet. Their
 runtime bridges can come as [plugin game runtimes](#plugin-game-runtimes),
 for launch or attach, input, screenshots, state and shutdown. An editor MCP connection alone is not a runtime adapter and
@@ -582,7 +594,7 @@ OhMyGame's own files in the workspace are in `.ohmygame/`:
 ├── media/            media OhMyGame generated (generated/) or copied in from
 │                     the Library (imported/) for the game to use
 ├── cover.webp        uploaded cover, retained while automatic mode is enabled
-├── cover-frozen.webp frozen automatic cover or Interactive Story thumbnail
+├── cover-frozen.webp frozen automatic cover
 ├── cover-state.json  explicit cover mode, including when no cover exists
 ├── logo.webp         uploaded logo, shown in the sidebar instead of the icon
 ├── settings.json     the name, run and preview settings, appearance and media
@@ -590,20 +602,16 @@ OhMyGame's own files in the workspace are in `.ohmygame/`:
 ├── build/            what plugins build, such as a Godot web build
 └── local/            this computer's files: the last automatic cover
                       (cover-auto.webp), agent attachments, images sent in
-                      conversations (references/), Node thumbnails, newer
-                      story runtime files
+                      conversations (references/)
 ```
 
 No build takes `.ohmygame/`, so nothing in `media/` ships until the game takes
 a copy into its own files, as the agent's instructions ask. Generated media is
-named after its prompt, such as `red-dragon-sprite.png`. An Interactive Story
-keeps the same folders under `assets/` (`assets/generated/`,
-`assets/imported/`): it publishes only the media its graph declares. Files a
-project already has in `assets/` stay there.
+named after its prompt, such as `red-dragon-sprite.png`.
 
 The project's type is in `ohmygame.json` at the folder's root, beside
-`.ohmygame/`; see [plugins](plugins.md#files). It names `interactive-story`,
-a plugin's type, or `general` for the app's General projects, Web games and
+`.ohmygame/`; see [plugins](plugins.md#files). It names a plugin's type, or
+`general` for the app's General projects, Web games and
 Asset Canvases, which `settings.json` tells apart with `kind` (`web-game` or
 `asset-canvas`). `kind` also names the types the file can't: a plugin's
 workspace (`plugin`) and a Godot project from before Godot was a plugin
@@ -616,6 +624,25 @@ plugin's type previews as `project.json` last recorded it until the app reads
 the version the file pins. Opening a folder whose file names a type as
 another type is refused, and the new-project dialog starts on the folder's
 type (`POST /projects/folder-type`).
+
+OhMyGame no longer has an Interactive Story type: a story is a web game. A
+folder whose `ohmygame.json` names `interactive-story` loads as one: the file
+is rewritten to name `general` and `settings.json` gets `kind: "web-game"`
+(left alone when it can't be read), and `project.json` follows. An archive
+naming the type imports as a web game. Opening an old local Story copies media
+still referenced by Library ID into `assets/library/` and updates its graph.
+If a referenced asset is missing, restore it or correct the graph and reopen
+the project. A Story without its own page still needs a web entry point.
+A web story keeps its own page and
+`story/` runtime, so it plays and publishes as any static web game. Publishing a static folder includes unused media and
+editor drafts under the ordinary web build rules. Review the publishing
+contents and keep private files outside the publish folder.
+
+The old project's `AGENTS.md` and `README.md` described the Story editor and its tools: in a web
+story (`graph.json`, `index.html` and `story/`), each one OhMyGame wrote and
+no one changed is replaced with the Interactive Story template's, and an
+`AGENTS.md` changed since gains a note that the editor is gone
+(`src/daemon/story-guides.ts`).
 
 Everything but `local/` and `build/` goes with the project into snapshots,
 exports and its repository, except that snapshots leave out the settings,
@@ -651,7 +678,12 @@ project of its own.
 
 New projects created without an explicit name can be named once from their first
 meaningful chat request, using the conversation's selected language model and
-the request's language. This separate background request has a 15-second limit
+the request's language. A coding agent's model names it in a
+[sealed turn](coding-agents.md#sealed-turns); one whose agent can't run sealed
+(a plugin's without a `sealed` launch) names with the
+[default language model](custom-models.md#global-and-project-defaults)
+instead; with none, the project keeps its name. A
+name the model wraps in a Markdown code fence still counts. This separate background request has a 45-second limit
 and never blocks the agent turn. Greetings, attachment-only messages and failed
 naming requests leave the project eligible for a later message. Manual names,
 duplicates and legacy projects are preserved; a delayed AI result cannot replace
@@ -669,32 +701,54 @@ first, so an open Projects page does not hold shutdown open.
 ## Project navigation
 
 Inside a project the sidebar becomes a rail: the logo (Home), the person's
-projects as covers, the list's options, **New project** (Home), Search, the
+projects as covers, the list's options, **New project** (the new game dialog), Search, the
 desktop update and the account. The open project is marked; hovering a project
 lists its conversations, newest first, and the open project's list ends with
-**New conversation**. The rail's Back and Forward lead the top bar: beside the
-window controls on macOS, at the window's edge on Linux and in a browser. On
+**New conversation**. The title bar's toggle beside the window controls, or
+⌘B / Ctrl+B outside a text field, hides the rail; the choice is kept. There are
+no Back and Forward buttons: ⌘[ and ⌘] (Ctrl+[ and Ctrl+] elsewhere) go back
+and forward outside a text field. On
 Windows the app draws the window's controls itself (`desktop-window-frame.tsx`):
 Minimize, Maximize or Restore, and Close in the app's colours over the page's
 top right corner. The controls remain available when Community asks to unpublish
-a game or the application shows its error page. Back and Forward lead the
-sidebar and the project rail.
-The top bar holds the project's name as its menu (**Project settings**,
+a game or the application shows its error page.
+
+The panels' tab strips along the window's top are the title bar
+(`project-frame.tsx`, `panel-layout.tsx`): the leftmost strip starts with the
+rail's toggle and the project's name, the rightmost ends with the project's
+actions, and the panels' tabs sit between them. Beside the project's name a lone
+panel, usually Chat, shows no tab of its own. When the panels stack, or the
+area at the end is narrower than 560px, the title bar is a row of its own above
+the panels.
+The title bar holds the project's name as its menu (**Project settings**,
 **Plugins**, **Open in folder** in the desktop app, **Export project** and the
-plugins' own commands), the record button only while the game runs, **Play** while the Game
-panel isn't on screen, which shows it, and the **Publish** menu, which an asset
+plugins' own commands), a recording under way, which stops it, **Play** (an
+icon, named in its tooltip, so the row leaves room for the Windows window
+buttons) while the Game panel isn't on screen, which shows it, and the
+**Publish** menu, which an asset
 canvas does not have and Godot and plugin projects show disabled. Publish sends the game to the
 OhMyGame community or exports the web build: the publish artifact as a ZIP
 without the upload size limit, to host elsewhere. Leaving through the rail or
 the project's menu, and either export, saves the open design first.
 
-Actions for the whole project stay in the top bar and its menu; a panel's
+Actions for the whole project stay in the title bar and its menu; a panel's
 toolbar holds only what acts on that panel, and no action repeats across panels.
+A thin line separates the open panel's toolbar from the project's actions. The
+Game panel's toolbar keeps the viewport, element picking and reload in view;
+tuning, recording, opening in the browser, restarting the preview service and
+the logs wait in its more menu.
+
+A panel's toolbar keeps to one row (`panel-tools.tsx`). When its area is too
+narrow, the other tabs drop to icons first, then the toolbar's tools fold into
+its more menu one at a time, lowest priority first: Design's reference to chat
+and then its read, edit and split choices; Game's element picking, then the
+viewport, then reload; a plugin panel's buttons from the last. A segmented
+control folds as choices to pick from, and a panel without a more menu of its
+own gets one. Each tool comes back once the area has the room it lacked.
 
 **Project settings** (`src/renderer/project-settings.tsx`) has a **General** tab
 for every project's name and appearance. Web games and General projects add
-**Preview**, and interactive stories add **Screen**: the workspace renders that
-tab into a slot in the dialog. The tabs stay mounted, so an unsaved Preview form survives moving
+**Preview**. The tabs stay mounted, so an unsaved Preview form survives moving
 between them, and the dialog stays open while a tab saves. The Plugin Builder
 has its own top bar and no project settings.
 
@@ -705,8 +759,9 @@ project link opened without an entry page returns to Projects. The Projects URL
 preserves its type filter, search (`q`), and name sorting (`sort=name`) when
 returning or refreshing.
 
-Pages outside a project share one sidebar: Search, Home, Projects, Library,
-Community, Plugins, **Quick access**, and the account.
+Pages outside a project share one sidebar: Search, Home, Projects,
+Community, Plugins, **Quick access**, and the account. Library is listed only
+while it is open; projects' assets and the command menu lead to it.
 
 ### Library
 
@@ -741,8 +796,7 @@ licenses and credit authors. An answer is reused for the source's
 `cacheSeconds` or ten minutes, and one conversation may ask a source ten times
 a minute, so an agent can't spend a site's request limit.
 
-`library_use` copies one into the project's `.ohmygame/media/imported/`
-(`assets/imported/` in an Interactive Story), as the canvas does: one of the person's saved assets at once, and a source's result,
+`library_use` copies one into the project's `.ohmygame/media/imported/`, as the canvas does: one of the person's saved assets at once, and a source's result,
 one library_search showed in the same conversation, only after the person
 allows it there; it is then added to the Library as from its tab. An agent outside OhMyGame has
 no conversation to ask in, so it takes only saved assets. A copy whose asset
@@ -796,7 +850,7 @@ Search, in the sidebar and the project rail, opens the command menu (also
 **⌘K** or **Ctrl+K** anywhere; `src/renderer/command-menu.tsx`). Typing filters
 it; the arrows move and Enter runs. It lists, under headings: what the page in
 view adds (a project's panels and layout presets), the app's pages and **New
-project** (also **⌘N** or **Ctrl+N**, which focuses Home's prompt), every
+project** (also **⌘N** or **Ctrl+N**, which opens the new game dialog), every
 project, most recently edited first, the Settings sections, and switching
 between dark and light. Leaving an open project from the menu or a shortcut
 saves its design first, as the rail does. While a dialog is open, the menu and
@@ -827,30 +881,70 @@ font; both are stored in the renderer and applied as `data-palette` and
 screen: the older colour variables at the top of `styles.css` point at the
 design tokens in `ui/tokens.css`.
 
-Every project starts from Home. Sending its prompt creates the project at once,
-with the prompt as its first message: the type and plugins come from the prompt
-box, the name from the prompt, and the folder from Settings → General → Project
-location. The new-project dialog (name, type and folder) opens only when
+Home leads with **Recent projects** for people with projects: one row of project
+cards, latest first, on the same grid as Explore below, so a single project
+sits at the row's start; with two or more, **All projects** sits beside the
+heading. Its chevron folds it to one line that still opens the
+latest project; the choice stays in that browser. **New project** shows a card per
+project type, plugin types included: the type's icon, name and line on the
+left, and its picture filling the right, cut off by the card's edges and
+dissolving in from its left edge in fine grain, so the words stay on the
+card's own surface in light and dark. The app's types have their
+own pictures (`src/renderer/project-type-images.ts`); a plugin's type shows
+its `cover` ([plugins](plugins.md)), or the picture for plugin types. The
+icon is the plugin's own, or the plug when it has none. Beside its heading, a
+help mark says plugins can add more types, without leaving Home, and
+**+** (or **⌘N**) skips the choice.
+With no projects yet, Home opens on a heading over the type cards instead,
+which holds those two actions.
+Explore follows with playable examples. The app ships their catalog and covers.
+Play downloads a static build when the example has one. Remix downloads the
+editable project. An example that plays from its own files shares a download
+between the two actions. The daemon verifies and caches each download by
+example revision under its data directory, so downloaded examples can be played
+or remixed offline. When the bundled catalog switches revisions, the daemon
+removes older revision caches in the background at startup. Remixed projects
+keep their own workspace copies.
+Asset presets are available in the canvas.
+
+![New project dialog showing Web Game and the available project types](assets/new-project-dialog.webp)
+
+Every project starts from the new game dialog (`src/renderer/new-game.tsx`),
+which a type card, the rail's **New project**, the command menu and **⌘N** all
+open. It grows out of the card it was opened from (it only fades with reduced
+motion), shows the type's picture, name and description, and switches type in
+place without losing the text typed. The dialog remembers the last type selected in its switcher. When opened over a project,
+it saves the current design when the person confirms creation or opens an existing project.
+If saving fails, the person stays in the current project.
+Sending its prompt creates the project at
+once, with the prompt as its first message: the type comes from the dialog,
+the plugins from the prompt box, the name from the prompt, and the folder from
+Settings → General → Project location. With no model connected, a row in the
+box leads to Settings → Providers and sending waits. The new-project dialog (name, type and folder) opens only when
 something needs the person: a type's plugin asking for access, a chosen type
 that is no longer available, plugins that fail to load, or creating failing or
-being cancelled. Home waits while it is made. **Blank project** opens
-the dialog empty, and **Choose project** (desktop app) picks an existing folder,
-opening its project if it already has one. The dialog offers every project
-type, narrowed to those the prompt's plugins support. The prompt
-box's type menu adds the enabled plugins that set up their own projects, such
-as TapTap Maker. Beside it, a plugin menu chooses any number of plugins to
+being cancelled. The dialog waits while it is made. **Blank project** opens
+the dialog empty with the selected type, and **Choose project** (desktop app) picks an existing folder,
+opening its project if it already has one; both sit at the dialog's foot. The
+dialog offers every project type, narrowed to those the prompt's plugins
+support. The type switcher adds the enabled plugins that set up their own
+projects, such as TapTap Maker. In
+the prompt box, a plugin menu chooses any number of plugins to
 start with, from the enabled plugins that start projects (Web Game Studio,
 Game Studio, Godot and the engine and mini-game plugins); their
-mentions lead the first message in the order chosen. **Ideas**, in the row under
-the box with **Blank project** and **Choose project**, lists a few prompts for
-the type that fill the box. The former studio pages are gone; their
+mentions lead the first message in the order chosen. Beside the box's **+**,
+**Random idea** fills it with one short idea for the type, which can be edited
+before sending: the daemon's `POST /ideas/game` asks the chosen model, or the
+default language model when it can't answer outside a conversation, in the app's language
+and away from the idea showing; with no such model, or when the call fails, it
+picks one of the type's own ideas. The former studio pages are gone; their
 links (`#/web-game`, `#/interactive-story`, `#/godot`, `#/asset-canvas`,
 `#/general`) open Home.
 
 Projects lists every project as covers or as a list (name, type and when it
 was edited); the layout choice stays in that browser. Search, the type filter
 and sorting sit beside the title, and **New project** opens a menu: **New
-project** (the same dialog as Home), **Import folder** (desktop app) and
+project** (the same dialog as the new game dialog's **Blank project**), **Import folder** (desktop app) and
 **Import project ZIP**. Cards and rows share one menu, from **…** or a
 right-click: open, rename, duplicate, open in folder (desktop app), export and
 delete, which asks first in a dialog.
@@ -868,7 +962,10 @@ In the desktop app, every project offers **Browser** in a panel area's **+**
 menu. It starts closed. The panel has its own tabs, back/forward and reload
 controls, an address/search box, and an action to open the current page in the
 system browser. Bare host names open over HTTPS; localhost opens over HTTP;
-other text searches with the selected engine (Bing initially). In agent
+other text searches with the selected engine (Bing initially). A page that
+doesn't load says why in plain words (offline, site not found, refused, too
+slow, insecure), keeps the error name beside it, and offers **Try again** and
+opening it in the system browser. In agent
 conversations, hover or focus a web link to reveal the action that opens it in
 a new Browser tab. Clicking the link itself opens the system browser.
 
@@ -937,12 +1034,18 @@ selected project to be open in the desktop app.
 
 ## Workspace panels
 
-Below the top bar a project is a set of panels in four areas: left, middle,
-right and bottom. Each panel is a tab; its controls sit beside the tabs. A tab
-drags to another area or to an empty edge, its right-click menu moves or
-closes it, and an area's **+** reopens a closed panel there; it shows only while
-a panel is closed. A tab's right-click menu also restores the default layout.
-Area edges drag to
+A project is a set of panels in four areas: left, middle, right and bottom,
+divided by hairlines. Each panel is a tab; its controls sit beside the tabs. A tab
+drags to another area or to an empty edge, and its right-click menu moves it,
+maximizes its area, restores the default layout, or closes it or the area's
+other tabs. As in a browser, the selected tab has a close button, a middle click
+closes any tab, the arrow keys, Home and End move between an area's tabs, and a
+crowded strip scrolls sideways with the wheel and keeps the selected tab in
+view. An area's **+** reopens a closed panel there; it shows only while a panel
+is closed. An area's **Maximize**, or a double click on one of its tabs, lets it
+fill the project, chat included, until **Restore** or another double click; it
+isn't saved, and dragging a tab restores the layout first. A chat wider than
+its column, maximized or in the middle area, reads in one centered column. Area edges drag to
 resize. A moved or closed panel keeps its state, such as the open file, the
 design canvas or a running game, until the project closes: a closed panel's
 view waits hidden in the page, and views move with `moveBefore`, which keeps an
@@ -950,18 +1053,17 @@ iframe from reloading. When the window is too narrow for the side areas beside
 the middle one, the areas stack in one scrolling column. Every tab is named for
 screen readers, also when a narrow area shows only its icon.
 
-Every project shares one layout. Its type only names the panels it offers, in
+Each project keeps its own layout. Its type only names the panels it offers, in
 the order they open (`src/renderer/workspace-layout.ts`):
 
 | Project types | Panels |
 |---|---|
 | Web games, General projects, Godot | Chat, Game, Design, Canvas, Code, Assets |
-| Interactive Story | Chat, Story, Design, Canvas, Code, Assets |
 | Asset canvas | Chat, Canvas |
 
 The default puts Chat on the left and the rest in the middle, the first in
 front. A project without a preview, such as Godot without a web build, has no
-Game and opens on Code; a story opens on its Story map; panels new to the saved layout join it in the
+Game and opens on Code; panels new to the saved layout join it in the
 default's order and front tab. A chat moved to the middle reads in one centered
 column.
 
@@ -973,6 +1075,9 @@ To show a project image in an assistant reply, use Markdown such as
 project root, or takes an absolute path inside the project, and reads the file from the workspace each time it loads the image.
 Keep the file in the project so earlier replies can still display it.
 
+File links and images in replies also accept Windows drive paths inside the
+project, such as `[Source](E:/my-game/src/main.ts)`.
+
 When an agent runs several tool calls one at a time, the calls waiting behind
 the running one are labelled **Queued**, and the group is named for the call
 that is running.
@@ -981,19 +1086,25 @@ Generated images, videos and 3D models appear as small thumbnails under the
 tool calls that made them, without opening those calls. A call still running
 holds its place with a loading tile. Choosing an image shows it larger, with
 the same copy and save actions as other chat images; choosing a video or a 3D
-model opens it in a dialog, where the model can be turned and played. A 3D
-model's tile shows the model itself, held still; a row of them loads two at a
-time as it nears the screen. Results
+model opens it in a dialog, where the model can be turned and played. Results
 are not repeated under the response; open a finished turn's work to see them.
-The files remain in the project's media (`.ohmygame/media/generated/`, or
-`assets/generated/` in an Interactive Story), and the conversation keeps their
-references.
+The files remain in the project's media (`.ohmygame/media/generated/`), and
+the conversation keeps their references.
+
+In chat, project assets and the local Library, a model tile shows a small cube
+until its rendered frame is ready. You can open the model at any time. On
+first view, up to two tiles at a time load their models and capture a frame.
+Later visits use the saved image. The app keeps up to 256 frames of up to
+1 MiB each in its local cache and regenerates them when a model changes.
+Image-to-3D input references stay in the project.
+
+![The same four project model tiles while loading and after their rendered thumbnails appear](assets/model-thumbnail-loading.webp)
 
 Chat's controls beside its tab name the open conversation; it opens the
 conversation list, to search, switch and rename, and **+** starts a new one.
 
 With Chat closed, its composer floats over the middle area instead
-(`src/renderer/floating-chat.tsx`), with the approval, question and plan cards
+(`src/renderer/floating-chat.tsx`), with the approval and question cards
 when they wait on an answer. Turns sent while it is open stack above it, the
 latest three at most; the chat panel keeps the whole conversation. The bar
 drags by its top edge (double-click puts it back), folds to a pill at the
@@ -1012,7 +1123,7 @@ with it in the text.
 Design is the game design document, the Markdown the agent reads as the game's
 design (`src/renderer/design-document-panel.tsx`). Its toolbar picks one of the
 canvas documents, the main one first, and switches between reading it beside its
-outline, editing its Markdown, or both side by side. **Reference in chat**
+outline, editing its Markdown, or both side by side. **Document options → Reference in chat**
 references the document in the next message, as the composer's design reference
 does, and text picked in it can be added to the chat as a quote. Canvas shows the
 same documents as nodes, so the two share one copy: an edit in either shows in the
@@ -1020,11 +1131,13 @@ other and saves once. Neither loads the documents, which creates the project's
 `canvas/` folder, until one of them has opened.
 
 The command menu applies the presets: Default, and Art and Code, which bring
-Canvas or Code forward where a project has them. The arrangement is kept once in local storage
-(`ohmygame-workspace-layout`) and fitted to each project's panels, so moving
-the chat to the right holds in every project. A change keeps other types'
-panels where they were; a panel the layout never knew opens where the default
-puts it, and closed ones stay closed. The chat side used to be a setting; a
+Canvas or Code forward where a project has them. Each project's arrangement is
+kept in local storage (`ohmygame-workspace-layout:<project id>`), and the
+latest one any project kept is also kept as `ohmygame-workspace-layout`, which
+every project once shared. A project without its own starts from that latest
+one, fitted to its panels, with its own default tab in front, so a new project
+opens the way the person last arranged things. A panel the layout never knew
+opens where the default puts it, and closed ones stay closed. The chat side used to be a setting; a
 saved **Right** still decides where the chat first opens. The route's
 `design` view brings the Canvas panel forward and follows it, and a file link
 in the chat opens the file in Code, reopening its panel if it was closed; an
@@ -1071,23 +1184,24 @@ has finished, in any project, including while the main window is closed.
 Recent Projects, the Projects grid and list, and the sidebar show when a
 project has a new result or needs input. The editor's project rail shows which
 conversation needs attention. Opening the corresponding conversation at the
-end of its timeline in a focused window clears a new result. An approval,
-question, or plan stays marked until it is resolved. These indicators work
+end of its timeline in a focused window clears a new result. An approval or
+question stays marked until it is resolved. These indicators work
 independently of desktop notification preferences. Unread results are kept
 across navigation for the current app session and reset on app reload or
 service restart.
 
 - The daemon's `AgentNoticeLog` (`src/daemon/agent-notices.ts`) reads runtime
-  events from every project. It records an approval request, a question, a
-  plan offered for review, a finished turn, or a failed turn; a stopped turn
-  records nothing. A planning turn that leaves a plan is recorded as the plan,
-  not as a finished turn. It also lists what still waits for the user.
+  events from every project. It records an approval request, a question,
+  a finished turn, or a failed turn; a stopped turn records nothing. A turn
+  that proposed a plan finishes with a `plan` notice instead, shown like a
+  finished turn but worded as a plan to review. It also lists what still
+  waits for the user.
 - `GET /agent-notices?after=<seq>` returns the notices after `seq` and the
   waiting list. Notices hold IDs, the kind and the project name, never prompt
   or reply text. The log is in memory with a per-process `epoch`, so a daemon
   restart never replays old notices.
 - The main process (`src/desktop/agent-notifications.ts`) polls the log every
-  two seconds. Requests, questions and plans are shown unless the window is in
+  two seconds. Requests and questions are shown unless the window is in
   front showing that conversation; finished and failed turns only while the
   window is not in front. Each conversation keeps one notification, replaced
   by its newer one and withdrawn once its request is answered or the
@@ -1211,10 +1325,8 @@ logo.
 Project covers are saved independently of publishing. Selecting an image in the
 publish dialog previews it; **Apply cover** saves it and stops automatic cover
 replacement. The **Automatic** switch beside **Cover** can also stop replacement
-without uploading an image: it freezes the current cover, including an
-Interactive Story's Scene thumbnail, or keeps the cover empty if none exists.
-Turning it back on returns to the last automatic cover, or an Interactive
-Story's Scene thumbnail when available. Uploaded covers are retained: turning
+without uploading an image: it freezes the current cover, or keeps the cover
+empty if none exists. Turning it back on returns to the last automatic cover. Uploaded covers are retained: turning
 **Automatic** off again restores the uploaded image. Without an uploaded image,
 turning it off freezes the current automatic cover. Automatic captures
 cannot overwrite a custom cover, including captures already in flight. Existing
@@ -1229,7 +1341,7 @@ when an update is published; publication details show that snapshot.
 
 ## Publishing
 
-In web game, General, and interactive story chats, type `/publish` and select
+In web game and General chats, type `/publish` and select
 the command or send it to open the existing publish dialog. The command is
 handled locally and is not sent to the agent. It is available while the agent
 and publishing are idle; Godot projects do not offer it. Confirm the title,
@@ -1246,21 +1358,13 @@ The dialog shows what publishes before it does
 limit, the largest files and top-level folders, and what publishing optimizes.
 It reads files without building: a game with a build script shows its last
 `dist`, `build` or `out`, or nothing until it has one. Sizes are before packing
-and optimization, so the ZIP is usually smaller. Stories list the files their
-graph publishes.
+and optimization, so the ZIP is usually smaller.
 
 Publishing optimizes temporary copies of media; workspace and Library
 originals and project exports are unchanged. For every game, PNG scanlines are
 recompressed losslessly, preserving transparency and metadata, and JPEGs lose
 their Exif, XMP and IPTC blocks (where a camera records place, device and
-author) but keep their image data, colour profile and orientation. A story's
-videos are also re-encoded, which loses some quality; a game's videos are left
-as they are. MP4 files in a story are encoded as H.264 (CRF 23) with AAC audio at 128 kbit/s when FFmpeg
-is available on PATH or selected by `OHMYGAME_FFMPEG_PATH`. No encoder is bundled.
-Video dimensions are rounded down to even pixels for H.264 compatibility.
-Encoding has a two-minute limit per video. Missing encoders, failed encodes,
-and larger results keep the original. PNGs and videos below 256 KiB are skipped; PNG
-optimization is bounded to 64 MiB and video encoding to 200 MiB per source.
+author) but keep their image data, colour profile and orientation. PNG recompression applies to files from 256 KiB to 64 MiB.
 Other media formats keep their original encoding. ZIP compression alone offers
 little reduction for already compressed images, audio, or video.
 
@@ -1276,7 +1380,7 @@ install dependencies at the owning workspace root. The build script runs in the
 configured startup directory.
 The workspace, Pi sessions, conversations, and credentials are never sent.
 `POST /projects/:projectId/build` returns the same static output as a ZIP for
-web games, General projects, and Interactive Stories, without the upload size
+web games and General projects, without the upload size
 limit or the publish-copy optimizations.
 
 Each publish creates an immutable Deployment of the same Game, so the play link
@@ -1306,9 +1410,13 @@ only be changed once `pageUrl` is a `/g/<name>` page. The Cloud's rules are in i
 Community displays games in a responsive grid with 16:10 covers, titles, creator
 links, and view and like counts visible below each cover. Search across title,
 description, and author, sorting by first listing, views, or likes, the
-first-listed time filter, and reset stay above the grid. Clicking or tapping the
-cover opens the game detail, including on the owner's profile; creator links and
-likes stay independently clickable. Covers are requested only when cards approach
+first-listed time filter stay in one row above the grid (the time filter and
+search at its end, with no reset: each choice is one click back), under the page's title, and stick to the top while the list
+scrolls. Clicking or tapping a card opens the game's page, including on the
+owner's profile, where the game starts. Creator links and likes stay
+independently clickable. On
+the creator's own profile each card shows its publish date instead of their
+name, and a menu with the game's actions (edit, open the project, unpublish). Covers are requested only when cards approach
 the visible area; hosted covers are lazy images the browser keeps cached.
 Creator profiles and related games use the same cards, with
 colors following the app's light or dark theme. See the
@@ -1320,11 +1428,22 @@ card shapes instead of a message. `src/renderer/community-cache.ts` keeps what
 the Community pages have read in the window: going back to the list or a
 profile shows it at once, with its filters and scroll position, and reloads it
 in the background, keeping it if that fails. A game opened from a card shows
-its title, creator, actions and related games, and starts its player, before
-its own read returns; a game opened by link shows placeholder details until
-then. The player is black with the controller's halftone loading animation
-(the website's player loader) until the game's page loads, and stays at least
-long enough not to flash. Likes and edits made on one page update the kept
+its title, creator, actions and related games before its own read returns; a
+game opened by link shows placeholder details until then.
+
+A game page starts its game as it opens, in the page and nowhere else: the
+player is black with the controller's halftone loading animation (the website's
+player loader) until the game's page loads, and stays at least long enough not
+to flash. Beside the game's views and likes, under the player, are share, a
+new window (desktop app only) and fullscreen (also with F); reloading the app
+starts the game again. The new
+window is a sandboxed window of the game's own, one per game, without the app's
+preload; it shows the published address (HTTPS, or loopback from local
+publishing) and nothing else: other sites open in the browser and only the
+account service's sign-in may open a popup, as in the app. It shares the
+player's session, so a game's saves carry over, and can go fullscreen itself.
+While it is open the page stops its copy and shows **Play here** and **Go to
+window**, including after navigating back or reloading. Closing the window brings the game back to the page. Likes and edits made on one page update the kept
 copies. A different account, or signing out, clears them, so likes and an
 owner's hidden works never carry over; a game that is no longer found leaves
 them too.

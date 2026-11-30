@@ -19,12 +19,13 @@ import type { PixelArtCheckBatch, PixelArtCheckExpectations } from "../shared/pi
 import { MAX_MEDIA_FRAMES, type CanvasMediaOperation } from "../shared/media-tools.js";
 import { ensureCanvasAssets, readCanvasAssets } from "./canvas-assets.js";
 import { getWorkspaceMedia } from "./workspace.js";
+import type { ProjectWrites } from "./project-writes.js";
 import { AudioGenerationError, type AudioGenerator } from "./audio-generation.js";
 
 export function registerCanvasRoutes(app: FastifyInstance, options: {
-  projects: ProjectManager; library: AssetLibrary; tools: ToolRunner; plugins?: CanvasPluginRunner; audio?: AudioGenerator; mediaMigrations?: MediaMigrationState;
+  projects: ProjectManager; library: AssetLibrary; tools: ToolRunner; plugins?: CanvasPluginRunner; audio?: AudioGenerator; mediaMigrations?: MediaMigrationState; writes?: ProjectWrites;
 }): CanvasStore {
-  const store = new CanvasStore(options.projects, options.library, options.tools, options.plugins, options.mediaMigrations);
+  const store = new CanvasStore(options.projects, options.library, options.tools, options.plugins, options.mediaMigrations, options.writes);
   const failure = (cause: unknown, reply: FastifyReply) => reply.code(cause instanceof CanvasError || cause instanceof ToolRunError || cause instanceof MediaLimitError || cause instanceof PixelArtFixerError || cause instanceof PixelArtCheckError ? cause.statusCode : 500).send({ error: cause instanceof Error ? cause.message : String(cause) });
   const base = "/projects/:projectId/canvas";
   const documentId = (query: unknown): string | undefined => {
@@ -135,8 +136,8 @@ export function registerCanvasRoutes(app: FastifyInstance, options: {
   app.get<{ Params: { projectId: string } }>(`${base}/jobs`, async (request, reply) => {
     try { return await store.jobs(request.params.projectId); } catch (cause) { return failure(cause, reply); }
   });
-  for (const action of ["cancel", "retry"] as const) app.post<{ Params: { projectId: string; jobId: string } }>(`${base}/jobs/:jobId/${action}`, async (request, reply) => {
-    try { return await store[action](request.params.projectId, request.params.jobId); } catch (cause) { return failure(cause, reply); }
+  app.post<{ Params: { projectId: string; jobId: string } }>(`${base}/jobs/:jobId/cancel`, async (request, reply) => {
+    try { return await store.cancel(request.params.projectId, request.params.jobId); } catch (cause) { return failure(cause, reply); }
   });
   return store;
 }

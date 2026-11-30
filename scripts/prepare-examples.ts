@@ -1,47 +1,28 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { buildPlayableProject } from "../src/daemon/playable-project.js";
+import { isDeepStrictEqual } from "node:util";
 import { isExampleSummary, isPreparedExampleCatalog, type PreparedExample, type PreparedExampleCatalog } from "../src/shared/examples.js";
 import { git, replaceDirectory } from "./runtime-directory.js";
 
-// Downloads the pinned commit of the examples repository and packages the
-// examples its catalog lists into .runtime/examples for the daemon and the
-// desktop build: each example's source (copied into new projects), its cover,
-// and for web games a static build played straight from Home. Interactive
-// stories are checked with the Playable Nodes compiler here and compiled again
-// by the daemon when played. Pass --require to fail when the repository is unreachable;
-// otherwise a missing download only disables examples.
-
-interface LockFile {
-  version: 1;
-  repository: string;
-  commit: string;
-  release?: string;
-}
+// Prepare the complete examples for publication or a developer preview.
+// Ordinary desktop builds and dev startup only use the checked-in covers.
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
-const lock = JSON.parse(await readFile(path.join(repositoryRoot, "config", "examples.json"), "utf8")) as LockFile;
-if (lock.version !== 1 || !/^[\w.-]+\/[\w.-]+$/.test(lock.repository) || !/^[0-9a-f]{40}$/.test(lock.commit)) {
+const bundled: unknown = JSON.parse(await readFile(path.join(repositoryRoot, "resources", "examples", "catalog.json"), "utf8"));
+if (!isPreparedExampleCatalog(bundled) || bundled.version !== 2) {
   throw new Error("Invalid examples lock file");
 }
-const required = process.argv.includes("--require");
+const lock = bundled.source;
 const output = path.join(repositoryRoot, ".runtime", "examples");
-const lockSha256 = createHash("sha256").update(JSON.stringify(lock)).digest("hex");
 
-if (await isCurrentOutput(output, lockSha256)) {
+if (await isCurrentOutput(output)) {
   console.log("Reusing prepared examples");
 } else {
-  try {
-    await prepareExamples(output, lockSha256);
-  } catch (error) {
-    if (required) throw error;
-    console.warn(`Examples are unavailable: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  await prepareExamples(output);
 }
 
-async function prepareExamples(destination: string, expectedLockSha256: string): Promise<void> {
+async function prepareExamples(destination: string): Promise<void> {
   const runtimeDirectory = path.dirname(destination);
   await mkdir(runtimeDirectory, { recursive: true });
   const temporary = await mkdtemp(path.join(runtimeDirectory, "examples-build-"));
@@ -59,8 +40,6 @@ async function prepareExamples(destination: string, expectedLockSha256: string):
     const examples: PreparedExample[] = [];
     for (const sourceEntry of listed.examples as Array<Record<string, unknown>>) {
       const entry = { ...sourceEntry };
-      // The examples repository still uses the former interactive story type.
-      if (entry.type === "interactive-drama") entry.type = "interactive-story";
       if (!isExampleSummary(entry) || typeof entry.path !== "string" || typeof entry.cover !== "string") {
         throw new Error(`Invalid catalog entry: ${JSON.stringify(entry)}`);
       }
@@ -74,17 +53,12 @@ async function prepareExamples(destination: string, expectedLockSha256: string):
       });
       await cp(coverFile, path.join(prepared, cover));
       const summary = { id: entry.id, type: entry.type, name: entry.name, description: entry.description, directory, cover };
-      if (entry.type === "interactive-story") {
-        console.log(`Checking ${entry.id}…`);
-        try {
-          if (!(await buildPlayableProject(path.join(prepared, directory), "publish"))) throw new Error("graph.json is missing");
-        } catch (error) {
-          throw new Error(`${entry.id} does not compile: ${error instanceof Error ? error.message : String(error)}`);
-        }
+      // A game without package.json, such as an interactive story, plays as it is from its index.html.
+      if (!(await stat(path.join(exampleDirectory, "package.json")).catch(() => undefined))?.isFile()) {
+        await stat(path.join(exampleDirectory, "index.html"));
         examples.push(summary);
         continue;
       }
-      if (!(await stat(path.join(exampleDirectory, "package.json"))).isFile()) throw new Error(`${entry.id} has no package.json`);
       const play = `${entry.id}/play`;
       console.log(`Building ${entry.id}…`);
       await npm(["ci", "--no-audit", "--no-fund"], exampleDirectory);
@@ -95,12 +69,11 @@ async function prepareExamples(destination: string, expectedLockSha256: string):
     }
     const catalog: PreparedExampleCatalog = {
       version: 1,
-      source: { repository: lock.repository, commit: lock.commit, ...(lock.release ? { release: lock.release } : {}) },
+      source: lock,
       examples,
     };
     if (!isPreparedExampleCatalog(catalog)) throw new Error("Generated example catalog is invalid");
     await writeFile(path.join(prepared, "catalog.json"), `${JSON.stringify(catalog, null, 2)}\n`);
-    await writeFile(path.join(prepared, "lock.sha256"), `${expectedLockSha256}\n`);
     await replaceDirectory(prepared, destination);
     console.log(`Prepared ${examples.length} example${examples.length === 1 ? "" : "s"} from ${lock.repository}@${lock.release ?? lock.commit}`);
   } finally {
@@ -131,13 +104,12 @@ function resolveInside(root: string, relativePath: string): string {
   return resolved;
 }
 
-async function isCurrentOutput(directory: string, expectedLockSha256: string): Promise<boolean> {
+async function isCurrentOutput(directory: string): Promise<boolean> {
   try {
-    if ((await readFile(path.join(directory, "lock.sha256"), "utf8")).trim() !== expectedLockSha256) return false;
     const catalog: unknown = JSON.parse(await readFile(path.join(directory, "catalog.json"), "utf8"));
-    if (!isPreparedExampleCatalog(catalog)) return false;
+    if (!isPreparedExampleCatalog(catalog) || catalog.version !== 1 || !isDeepStrictEqual(catalog.source, lock)) return false;
     for (const example of catalog.examples) {
-      await stat(path.join(directory, example.directory, example.type === "web-game" ? "package.json" : "graph.json"));
+      await stat(path.join(directory, example.directory, example.play ? "package.json" : "index.html"));
       await stat(path.join(directory, example.cover));
       if (example.play) await stat(path.join(directory, example.play, "index.html"));
     }

@@ -66,6 +66,38 @@ describe("plugin catalog API", () => {
     expect((await app.inject({ method: "POST", url: `/plugin-sources/file/install?digest=short`, headers: { "content-type": "application/gzip" }, payload: Buffer.from("nope") })).statusCode).toBe(400);
   });
 
+  it("returns localized plugin image models from the list and catalog", async () => {
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-image-models-"));
+    const source = path.join(dataDirectory, "source");
+    await mkdir(path.join(source, ".ohmygame-plugin"), { recursive: true });
+    await mkdir(path.join(source, "locales"));
+    await writeFile(path.join(source, "locales/en.json"), JSON.stringify({ name: "Sprite", angle: "Angle", side: "Side", subject: "Subject" }));
+    await writeFile(path.join(source, "locales/zh-CN.json"), JSON.stringify({ name: "精灵", angle: "视角", side: "侧面", subject: "主体" }));
+    await writeFile(path.join(source, "adapter.js"), "export default {};");
+    await writeFile(path.join(source, ".ohmygame-plugin/plugin.json"), JSON.stringify({
+      id: "acme/art", version: "1.0.0", engines: { "ohmygame-api": "^2.38.0" }, displayName: "Art", description: "Makes sprites",
+      capabilities: { network: ["api.example.com"] },
+      configuration: { key: { type: "secret", title: "Key" } },
+      contributes: { providers: [{ id: "art", title: "Art", apiKey: "key", media: { adapter: "./adapter.js", image: { models: [{
+        id: "sprite", title: "%name%", resolutions: ["1K"], aspectRatios: ["1:1"], maxReferenceImages: 1,
+        referenceImageLabels: ["%subject%"], params: { angle: { type: "select", title: "%angle%", options: [{ value: "side", title: "%side%" }] } },
+      }] } } }] },
+    }));
+    const app = createApp({ dataDirectory });
+    apps.push(app);
+    await addPlugin(app, source);
+    const key = await app.inject({ method: "PUT", url: "/plugin-store/acme/art/configuration", payload: { key: "test-key" } });
+    expect(key.statusCode, key.body).toBe(200);
+    const expected = expect.objectContaining({
+      id: "sprite", name: "精灵", referenceImageLabels: ["主体"],
+      params: [{ key: "angle", type: "select", title: "视角", options: [{ value: "side", title: "侧面" }] }],
+    });
+    const list = await app.inject({ method: "GET", url: "/image-models?locale=zh-CN" });
+    const catalog = await app.inject({ method: "GET", url: "/image-models/catalog?locale=zh-CN" });
+    expect(list.json()).toContainEqual(expected);
+    expect(catalog.json().models).toContainEqual(expected);
+  });
+
   it("gives the market's listing over its route, off when no index is set", async () => {
     const off = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-plugin-market-api-")) });
     apps.push(off);
@@ -195,6 +227,37 @@ describe("plugin catalog API", () => {
       expect((await app.inject({ method: "GET", url: `/plugins/${id}/screenshots/${index}` })).statusCode).toBe(404);
   });
 
+  it("lists a plugin project type's cover and serves it, and leaves it out for a type without one", async () => {
+    const source = await mkdtemp(path.join(tmpdir(), "ohmygame-plugin-type-cover-"));
+    await mkdir(path.join(source, ".ohmygame-plugin"), { recursive: true });
+    await mkdir(path.join(source, "art"));
+    await mkdir(path.join(source, "template"));
+    await writeFile(path.join(source, "template", "index.html"), "<!doctype html>");
+    await writeFile(path.join(source, ".ohmygame-plugin", "plugin.json"), JSON.stringify({
+      id: "acme/covers", version: "1.0.0", engines: { "ohmygame-api": "^2.38.0" }, displayName: "Covers", description: "Covers",
+      contributes: { projectTypes: [
+        { id: "drawn", title: "Drawn", template: "./template", preview: "web", cover: "./art/cover.png" },
+        { id: "plain", title: "Plain", template: "./template", preview: "web" },
+      ] },
+    }));
+    const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+    await writeFile(path.join(source, "art", "cover.png"), png);
+    const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-plugin-type-cover-data-")) });
+    apps.push(app);
+    await app.ready();
+    await addPlugin(app, source);
+    const types = (await app.inject({ method: "GET", url: "/project-types?locale=en" })).json() as { id: string; cover?: boolean; plugin?: { revision?: string } }[];
+    expect(types.find((type) => type.id === "acme/covers:drawn")).toMatchObject({ cover: true, plugin: { id: "acme/covers", revision: expect.any(String) } });
+    expect(types.find((type) => type.id === "acme/covers:plain")?.cover).toBeUndefined();
+    const id = encodeURIComponent("acme/covers");
+    const cover = await app.inject({ method: "GET", url: `/plugins/${id}/project-types/drawn/cover` });
+    expect(cover.statusCode).toBe(200);
+    expect(cover.headers["content-type"]).toBe("image/png");
+    expect(cover.rawPayload).toEqual(png);
+    for (const type of ["plain", "missing"])
+      expect((await app.inject({ method: "GET", url: `/plugins/${id}/project-types/${type}/cover` })).statusCode).toBe(404);
+  });
+
   it("finishes indexing the bundled plugins before it closes the plugin store", async () => {
     let indexed = false;
     let finishIndexing!: () => void;
@@ -249,13 +312,6 @@ describe("plugin catalog API", () => {
     const project = (await app.inject({ method: "POST", url: "/projects", payload: { type: "general" } })).json();
     const general = (await app.inject({ method: "GET", url: `/projects/${project.id}/plugins?locale=en` })).json();
     expect(ids(general)).toEqual(expect.arrayContaining(["ohmygame/godot", "ohmygame/unreal-engine", "ohmygame/game-studio"]));
-    // An Interactive Story neither lists nor turns them on.
-    const story = (await app.inject({ method: "POST", url: "/projects", payload: { type: "interactive-story" } })).json();
-    const storyView = (await app.inject({ method: "GET", url: `/projects/${story.id}/plugins?locale=en` })).json();
-    expect(ids(storyView)).not.toContain("ohmygame/godot");
-    expect(ids(storyView)).not.toContain("ohmygame/unreal-engine");
-    expect((await app.inject({ method: "PUT", url: `/projects/${story.id}/plugins/ohmygame/godot`, payload: { on: true } })).json())
-      .toEqual({ error: "ohmygame/godot doesn't work in interactive-story projects" });
     const godot = general.plugins.find((plugin: { id: string }) => plugin.id === "ohmygame/godot");
     expect(godot).toMatchObject({ displayName: "Godot", version: GODOT, providesType: false, everyProject: false });
     expect(godot.used).toBeUndefined();
@@ -283,7 +339,7 @@ describe("plugin catalog API", () => {
       return folder;
     };
     const older = await version("1.0.0", ["general"]);
-    const newer = await version("2.0.0", ["interactive-story"]);
+    const newer = await version("2.0.0", ["web-game"]);
     const addBundled = PluginServices.prototype.addBundled;
     vi.spyOn(PluginServices.prototype, "addBundled").mockImplementation(async function (this: PluginServices, directory) {
       const results = await addBundled.call(this, directory);
@@ -299,8 +355,8 @@ describe("plugin catalog API", () => {
     const view = (await app.inject({ method: "GET", url: `/projects/${project.id}/plugins` })).json();
     expect(view.plugins.find((plugin: { id: string }) => plugin.id === "acme/tools")).toBeUndefined();
     expect((await app.inject({ method: "PUT", url: `/projects/${project.id}/plugins/acme/tools`, payload: { on: true } })).statusCode).toBe(409);
-    const story = (await app.inject({ method: "POST", url: "/projects", payload: { type: "interactive-story" } })).json();
-    expect((await app.inject({ method: "PUT", url: `/projects/${story.id}/plugins/acme/tools`, payload: { on: true } })).statusCode).toBe(204);
+    const web = (await app.inject({ method: "POST", url: "/projects", payload: { type: "web-game" } })).json();
+    expect((await app.inject({ method: "PUT", url: `/projects/${web.id}/plugins/acme/tools`, payload: { on: true } })).statusCode).toBe(204);
   });
 
   it("lists plugins with their settings, switches them, and keeps bundled ones installed", async () => {
@@ -445,7 +501,7 @@ describe("plugin catalog API", () => {
       expect.objectContaining({ id: "acme/web-only", icon: { type: "asset", path: "./icon.svg" }, iconRevision: expect.any(String) }),
       // Home knows no project yet, so it offers each with what it suits; a mention keeps its old form.
       expect.objectContaining({ id: "ohmygame/web-game-studio", name: "web-game-studio", marketplaceId: "ohmygame", marketplaceDisplayName: "OhMyGame", projectTypes: ["web-game"] }),
-      expect.objectContaining({ id: "ohmygame/game-studio", projectTypes: ["general", "interactive-story", "godot-game"] }),
+      expect.objectContaining({ id: "ohmygame/game-studio", projectTypes: ["general", "godot-game"] }),
       // One off in every project is offered too; preinstalled network access still needs consent.
       expect.objectContaining({ id: "ohmygame/unity", off: true }),
       expect.objectContaining({ id: "ohmygame/unreal-engine", off: true }),
@@ -461,7 +517,7 @@ describe("plugin catalog API", () => {
     expect(off.skills.map((skill: { name: string }) => skill.name)).not.toContain("game-studio");
     // A prompt can't mention one that is off in its project; the composer turns it on first.
     const mention = { name: "unity", marketplaceId: "ohmygame", displayName: "Unity" };
-    const story = (await app.inject({ method: "POST", url: "/projects", payload: { type: "interactive-story" } })).json();
+    const story = (await app.inject({ method: "POST", url: "/projects", payload: { type: "web-game" } })).json();
     const storyConversation = (await app.inject({ method: "POST", url: `/projects/${story.id}/conversations` })).json();
     const refused = await app.inject({ method: "POST", url: `/projects/${story.id}/conversations/${storyConversation.id}/turns`, payload: { prompt: `${pluginMentionToken(mention)} build`, mentions: [mention] } });
     expect(refused.statusCode).toBe(409);

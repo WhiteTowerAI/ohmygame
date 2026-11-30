@@ -53,7 +53,7 @@ import {
   recoverAgentProcesses,
   recoverAgentDirectories,
 } from "./process-recovery.js";
-import { NativeCodingSession, type NativeDriver, type NativeTurnSink } from "./native-session.js";
+import { bounded, NativeCodingSession, type NativeDriver, type NativeTurnSink, type NativeUsage, type PromptImage } from "./native-session.js";
 import type { HostedToolHooks } from "../tool-hooks.js";
 import { ToolBridge } from "./tool-bridge.js";
 import type { DriverContext, HttpBridgeHandlers, SaveGeneratedImage } from "./driver-context.js";
@@ -82,17 +82,19 @@ const CLAUDE_CLIENT_ENV = {
 const STATUS_TTL_MS = 60_000;
 
 /**
- * Coding agents see OhMyGame's tools under their CLI's MCP names and follow
- * their own planning habits, such as plan files; Pi needs neither line.
+ * Coding agents see OhMyGame's tools under their CLI's MCP names; Pi needs
+ * no such line. They plan in their own plan modes.
  */
 const NATIVE_INSTRUCTIONS =
-  "OhMyGame's own tools (canvas checks, image, video, 3D and audio generation, game playtesting, questionnaire, update_plan and plugin services) come from its ohmygame tool server; your CLI may name them with a prefix such as mcp__ohmygame__ or ohmygame_. For clarifying choices use questionnaire in any turn; mark a recommended option only when you have a clear preference. Never use questionnaire for action permissions. In a planning turn, record the plan with update_plan before you finish, rather than writing a plan file or only describing it. The Skills your CLI lists are readable where it lists them, even outside the workspace: read a Skill's files directly when a request calls for it.";
+  "OhMyGame's own tools (canvas checks, image, video, 3D and audio generation, game playtesting, questionnaire, update_plan and plugin services) come from its ohmygame tool server; your CLI may name them with a prefix such as mcp__ohmygame__ or ohmygame_. Use questionnaire for choices or confirmations in any turn. The Skills your CLI lists are readable where it lists them, even outside the workspace: read a Skill's files directly when a request calls for it.";
 /** What a coding agent hears from OhMyGame: a project's instructions, then how to use OhMyGame's tools. */
 export function nativeAgentInstructions(projectInstructions: string): string {
   return `${projectInstructions}\n\n${NATIVE_INSTRUCTIONS}`;
 }
 const MODELS_TTL_MS = 10 * 60_000;
 const MODELS_WAIT_MS = 6_000;
+/** How long a stopped sealed turn may take to settle, once asked and once more before its process is stopped. */
+const RUN_STOP_MS = 1_500;
 
 /** A catalog load's result, or undefined when it is still loading after MODELS_WAIT_MS. */
 async function withinModelsWait<T>(load: Promise<T>): Promise<T | undefined> {
@@ -145,6 +147,64 @@ export interface NativeSessionRequest {
     signal?: AbortSignal,
   ): Promise<ApprovalDecision>;
   skills?: () => SkillCatalogItem[];
+}
+
+/** One sealed turn outside a conversation: an answer, or work done only with `tools`. */
+export interface AgentRunRequest {
+  runtime: AgentRuntimeId;
+  profileId?: string;
+  model: string;
+  reasoningLevel?: string;
+  /** Replaces the CLI's own system prompt. */
+  instructions: string;
+  prompt: string;
+  images?: PromptImage[];
+  /** The only tools the agent may call, under their own names; none for a plain answer. */
+  tools?: ToolDefinition[];
+  /** Hears each call the agent makes to `tools`, including one refused for its arguments. */
+  onToolCall?(name: string): void;
+  /** A native session an earlier run kept, to continue it, with the same `instructions`. */
+  resume?: string;
+  /** Keeps the native session, returned as `nativeSession`, for a later run to continue. */
+  keepSession?: boolean;
+  signal?: AbortSignal;
+  /** The answer so far, each time it grows; a later text block replaces an earlier one. */
+  onText?(text: string): void;
+}
+
+export interface AgentRunResult {
+  /** The turn's last text block: remarks made before calling a tool are left out. */
+  text: string;
+  /** Tokens the turn spent, when the agent reported them. */
+  usage?: NativeUsage;
+  stopReason: "stop" | "aborted";
+  nativeSession?: string;
+}
+
+/** Whether an agent can run sealed: the built-in CLIs can, plugin agents when they declare how. */
+export function standaloneRuntime(runtime: AgentRuntimeId): boolean {
+  if (isBuiltInAgentRuntimeId(runtime)) return true;
+  return Boolean(agentRuntimeDefinition(runtime).acp?.sealed);
+}
+
+/** The protocol adapter for an agent. A sealed turn starts a plugin agent with its declared launch. */
+function driverFor(runtime: AgentRuntimeId, context: DriverContext): NativeDriver {
+  if (runtime === "claude-code-cli") return new ClaudeCodeDriver(context);
+  if (runtime === "codex-cli") return new CodexDriver(context);
+  if (runtime === "opencode-cli") return new OpenCodeDriver(context);
+  const definition = agentRuntimeDefinition(runtime);
+  if (!definition.acp) throw new Error(`${definition.name} has no protocol adapter`);
+  const sealed = context.sealed ? definition.acp.sealed : undefined;
+  if (context.sealed && !sealed)
+    throw new Error(`${definition.name} cannot run without its own tools`);
+  return new AcpDriver(
+    sealed ? { ...context, env: { ...context.env, ...sealed.env } } : context,
+    {
+      name: definition.name,
+      args: sealed?.args ?? definition.acp.args,
+      ...(definition.loginCommand ? { loginCommand: definition.loginCommand } : {}),
+    },
+  );
 }
 
 /**
@@ -651,24 +711,11 @@ export class AgentRuntimeService {
       resume: string | undefined,
       current: { model: string; reasoningLevel?: string },
     ): NativeDriver => {
-      const driverContext = context(
+      return driverFor(request.runtime, context(
         resume,
         current.model,
         current.reasoningLevel,
-      );
-      if (request.runtime === "claude-code-cli")
-        return new ClaudeCodeDriver(driverContext);
-      if (request.runtime === "codex-cli")
-        return new CodexDriver(driverContext);
-      if (definition.acp)
-        return new AcpDriver(driverContext, {
-          name: definition.name,
-          args: definition.acp.args,
-          ...(definition.loginCommand
-            ? { loginCommand: definition.loginCommand }
-            : {}),
-        });
-      return new OpenCodeDriver(driverContext);
+      ));
     };
     return new NativeCodingSession({
       runtime: request.runtime,
@@ -696,6 +743,145 @@ export class AgentRuntimeService {
         await folder.remove();
       },
     });
+  }
+
+  /**
+   * Runs one sealed turn: the agent sees only `instructions`, `prompt` and
+   * `tools`, works in an empty folder, and cannot use its own tools, MCP
+   * servers, hooks, Skills or configured instructions. Approvals are refused
+   * and questions cancelled, since nobody is watching. Failures throw.
+   */
+  async run(request: AgentRunRequest): Promise<AgentRunResult> {
+    const runtime = request.runtime;
+    if (!isBuiltInAgentRuntimeId(runtime)) await this.#pluginAgents;
+    const profileId = isAccountRuntimeId(runtime) ? this.#profileId(runtime, request.profileId) : undefined;
+    const settings = this.settings.get(runtime);
+    const definition = agentRuntimeDefinition(runtime);
+    if (!settings.enabled)
+      throw new Error(`${definition.name} is turned off. Turn it on in Settings → Agents to continue.`);
+    if (!standaloneRuntime(runtime))
+      throw new Error(`${definition.name} can only be used in conversations`);
+    const binary = await resolveBinary(runtime, settings.binaryPath);
+    if (!binary)
+      throw new Error(`${definition.name} is not installed. Install it, then check again in Settings → Agents.`);
+    const probe = await this.#probe(runtime, binary, false, profileId);
+    if (probe?.requirementError) throw probe.requirementError;
+    // One empty folder per agent, so a kept session resumes where it was made.
+    const workspace = path.join(this.#root, "sealed", runtime);
+    await mkdir(workspace, { recursive: true, mode: 0o700 });
+    await mkdir(path.join(this.#root, "sessions"), { recursive: true, mode: 0o700 });
+    const folder = await privateFolder(path.join(this.#root, "sessions"), runtime);
+    const revoke = new Set<() => void>();
+    const controller = new AbortController();
+    let driver: NativeDriver | undefined;
+    let settled = false;
+    let turn: Promise<unknown> | undefined;
+    // Stop as a conversation does: ask the agent, then stop its process.
+    const abort = () => {
+      controller.abort();
+      const running = driver;
+      if (!running || !turn) return;
+      void (async () => {
+        await bounded(running.interrupt().catch(() => {}), RUN_STOP_MS);
+        if (!settled && !(await bounded(turn, RUN_STOP_MS)))
+          await Promise.resolve(running.dispose()).catch(() => {});
+      })();
+    };
+    request.signal?.addEventListener("abort", abort, { once: true });
+    try {
+      request.signal?.throwIfAborted();
+      const bridge = new ToolBridge(request.tools ?? [], undefined, "agent", { ...(request.onToolCall ? { onCall: request.onToolCall } : {}) });
+      const env = await this.#environment(runtime, binary.path, profileId);
+      if (runtime === "claude-code-cli" && settings.identifyAsOhMyGame)
+        Object.assign(env, CLAUDE_CLIENT_ENV);
+      const codexServer =
+        runtime === "codex-cli"
+          ? await codexServerIdentity(this.#root, binary.path, env, [])
+          : undefined;
+      request.signal?.throwIfAborted();
+      driver = driverFor(runtime, {
+        binaryPath: binary.path,
+        workspacePath: workspace,
+        env,
+        privateDirectory: folder.path,
+        processDirectory: path.join(this.#root, "processes"),
+        instructions: request.instructions,
+        bridge,
+        permissionMode: "default",
+        skillDirectories: [],
+        ...(codexServer ? { codexServer } : {}),
+        httpBridge: async (handlers) => {
+          const registered = this.#registerBridge(bridge, handlers);
+          revoke.add(registered.revoke);
+          return registered;
+        },
+        model: request.model,
+        ...(request.reasoningLevel ? { reasoningLevel: request.reasoningLevel } : {}),
+        ...(request.resume ? { resume: request.resume } : {}),
+        sealed: { ephemeral: !request.keepSession },
+      });
+      const blocks = new Map<string, string>();
+      let last: string | undefined;
+      let usage: NativeUsage | undefined;
+      let nativeSession: string | undefined;
+      const cacheKey = this.#key(runtime, profileId);
+      const update = (key: string, text: string) => {
+        blocks.set(key, text);
+        if (!text) return;
+        last = key;
+        request.onText?.(text);
+      };
+      const sink: NativeTurnSink = {
+        limits: (limits) => this.#recordLimits(cacheKey, limits),
+        text: (key, delta) => update(key, (blocks.get(key) ?? "") + delta),
+        textDone: (key, text) => {
+          if (text !== undefined && text !== blocks.get(key)) update(key, text);
+        },
+        thinking: () => {},
+        thinkingDone: () => {},
+        toolCall: () => {},
+        toolStarted: () => {},
+        toolUpdate: () => {},
+        toolResult: () => {},
+        proposedPlan: () => {},
+        usage: () => {},
+        spent: (spent) => {
+          usage = {
+            input: (usage?.input ?? 0) + spent.input,
+            output: (usage?.output ?? 0) + spent.output,
+            cacheRead: (usage?.cacheRead ?? 0) + spent.cacheRead,
+            cacheWrite: (usage?.cacheWrite ?? 0) + spent.cacheWrite,
+          };
+        },
+        compaction: () => {},
+        nativeSession: (sessionId) => {
+          nativeSession = sessionId;
+        },
+        requestUserInput: async () => ({ answers: [], cancelled: true }),
+        requestApproval: async () => "deny",
+      };
+      const running = driver.runTurn(
+        { text: request.prompt, images: request.images ?? [], readOnly: false },
+        sink,
+        controller.signal,
+      );
+      turn = running.catch(() => {});
+      const outcome = await running;
+      settled = true;
+      if (outcome.status === "failed") throw new Error(outcome.error);
+      return {
+        text: last === undefined ? "" : blocks.get(last)!,
+        ...(usage ? { usage } : {}),
+        stopReason: outcome.status === "aborted" ? "aborted" : "stop",
+        ...(request.keepSession && nativeSession ? { nativeSession } : {}),
+      };
+    } finally {
+      settled = true;
+      request.signal?.removeEventListener("abort", abort);
+      for (const stop of revoke) stop();
+      await Promise.resolve(driver?.dispose()).catch(() => {});
+      await folder.remove();
+    }
   }
 
   /**
@@ -1107,12 +1293,11 @@ export class AgentRuntimeService {
       const env = await this.#environment(id, binary.path, profileId);
       const folder = await privateFolder(path.join(this.#root, "probes"), id);
       try {
-        const { models, account, limits, signedOut } = await probeModels(
-          binary.path,
-          id,
-          env,
-          folder.path,
-        );
+        const probed = await probeModels(binary.path, id, env, folder.path);
+        const { account, limits, signedOut } = probed;
+        const models = standaloneRuntime(id)
+          ? probed.models.map((model) => ({ ...model, standalone: true }))
+          : probed.models;
         if (this.#revisions.get(cacheKey) !== revision) return [];
         this.#models.set(cacheKey, {
           signature: binary.signature,

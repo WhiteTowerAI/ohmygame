@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { initialCustomThinkingLevelMap, invalidateCustomModelCapabilities, mergeDiscoveredProviderModels, modelError } from "../src/renderer/custom-provider-models.js";
+import { applyDiscoveredLanguageFields, initialCustomThinkingLevelMap, invalidateCustomModelCapabilities, mergeDiscoveredProviderModels, modelError } from "../src/renderer/custom-provider-models.js";
 import { AGENT_REASONING_LEVELS, type CustomProviderModel } from "../src/shared/contracts.js";
 import { supportedReasoningLevels } from "../src/shared/reasoning.js";
 import { defaultImageSettings, defaultVideoSettings } from "../src/shared/custom-models.js";
@@ -48,6 +48,37 @@ describe("custom provider model refresh", () => {
     expect(row.model).not.toHaveProperty("reasoningCapabilities");
   });
 
+  it("takes new models without a listed use for language models unless the name says otherwise", () => {
+    const image = { image: defaultImageSettings("openai-images", "painter") };
+    const merged = mergeDiscoveredProviderModels([{ model: { ...model, id: "kept", usages: {} }, enabled: false }], [
+      { ...model, id: "relay-chat", usages: {} }, { ...model, id: "text-embedding-4", usages: {} }, { ...model, id: "painter", usages: image }, { ...model, id: "kept", usages: {} },
+    ]);
+    const usages = Object.fromEntries(merged.map((row) => [row.model.id, row.model.usages]));
+    expect(usages).toEqual({ "relay-chat": { language: true }, "text-embedding-4": {}, painter: image, kept: {} });
+    expect(merged.every((row) => !row.enabled)).toBe(true);
+    expect(modelError(merged.find((row) => row.model.id === "text-embedding-4")!.model, true)).toContain("Choose a use");
+  });
+
+  it("refreshes reported automatic fields and retains overrides through ID-only fetches", () => {
+    const discovered = { ...model, contextWindow: 65536, maxTokens: 8192, reasoning: true, supportsImages: false };
+    const [imported] = mergeDiscoveredProviderModels([], [discovered]);
+    const customized: CustomProviderModel = { ...imported.model, contextWindow: 4096, automaticFields: ["maxTokens", "reasoning"] };
+    const current = [{ ...imported, model: customized }];
+    const [updated] = mergeDiscoveredProviderModels(current, [{ ...discovered, maxTokens: 10000, reasoning: false, reportedFields: ["contextWindow", "maxTokens", "reasoning"] }]);
+    expect(updated.model).toMatchObject({ contextWindow: 4096, maxTokens: 4096, reasoning: false });
+    const [sparse] = mergeDiscoveredProviderModels([updated], [{ ...discovered, maxTokens: 16_384, reportedFields: [] }]);
+    expect(sparse).toEqual(updated);
+    const override = { ...updated, model: { ...updated.model, baseUrl: "https://other.example" } };
+    expect(mergeDiscoveredProviderModels([override], [discovered], "https://gateway.example")[0]).toBe(override);
+  });
+
+  it("adopts a reported limit without copying fallback values for other fields", () => {
+    const manual: CustomProviderModel = { ...model, automaticFields: ["reasoning", "maxTokens"] };
+    const fetched = { ...model, contextWindow: 128_000, maxTokens: 8192, reasoning: true, supportsImages: false };
+    expect(applyDiscoveredLanguageFields(manual, { ...fetched, reportedFields: ["maxTokens"] })).toEqual({ ...manual, maxTokens: 8192 });
+    expect(applyDiscoveredLanguageFields(manual, { ...fetched, reportedFields: [] })).toEqual(manual);
+  });
+
   it("preserves configured media uses and manual aliases when discovery changes or removes a model", () => {
     const configured = { ...model, usages: { image: { ...defaultImageSettings("gemini-generate-content"), baseUrl: "https://images.example/v1beta", maxReferenceImages: 7 }, video: defaultVideoSettings("seedance") } };
     const row = { model: configured, enabled: true };
@@ -55,8 +86,7 @@ describe("custom provider model refresh", () => {
     const merged = mergeDiscoveredProviderModels([row, manual], [{ ...model, name: "Remote name", usages: { language: true } }, { ...model, id: "new-alias", name: "New", usages: {} }]);
     expect(merged.find((item) => item.model.id === model.id)).toEqual({ ...row, model: { ...configured, reasoningCapabilities: undefined } });
     expect(merged.find((item) => item.model.id === "manual-alias")).toBe(manual);
-    expect(merged.find((item) => item.model.id === "new-alias")).toMatchObject({ enabled: false, model: { usages: {} } });
-    expect(modelError(merged.find((item) => item.model.id === "new-alias")!.model, true)).toContain("Choose a use");
+    expect(merged.find((item) => item.model.id === "new-alias")).toMatchObject({ enabled: false, model: { usages: { language: true } } });
   });
 
   it("replaces stale remote capabilities when a subsequent fetch reports no capabilities", () => {

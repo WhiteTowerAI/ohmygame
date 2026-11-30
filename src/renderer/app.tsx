@@ -24,6 +24,7 @@ import { useNotificationTargets } from "./agent-notifications.js";
 import { rememberLastProject } from "./general-preferences.js";
 import { useRunAlerts } from "./run-alerts.js";
 import { GameRecordingNotices } from "./game-recording.js";
+import { NewGameHost } from "./new-game.js";
 
 // Home and onboarding stay in the main chunk; every other route loads on first visit.
 const CommunityProfilePage = lazy(() => import("./community-profile.js").then((module) => ({ default: module.CommunityProfilePage })));
@@ -54,8 +55,6 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
   const [start, setStart] = useState<OnboardingStart>();
   const [initialPrompt, setInitialPrompt] = useState<{ generation: number; conversationId: string; prompt: string; mentions: PluginMention[]; images: PromptImage[]; mode: PromptMode; attachments?: PromptAttachment[] }>();
   const [initialDraft, setInitialDraft] = useState<{ conversationId: string; draft: ComposerDraft }>();
-  const [initialCanvasNode, setInitialCanvasNode] = useState<{ projectId: string; nodeId: string }>();
-  const [playtestEditorProjectId, setPlaytestEditorProjectId] = useState<string>();
 
   // A reconnected runtime may have different providers; model pickers reload theirs.
   useEffect(() => {
@@ -66,16 +65,15 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
     void syncPluginTheme(listPluginThemes);
   }, [serviceGeneration]);
 
-  // A Playtest window that cannot play asks for its project's editor.
   const routeProjectId = route.page === "project" ? route.projectId : undefined;
   // Settings → General can reopen it at the next launch.
   useEffect(() => { if (routeProjectId) rememberLastProject(routeProjectId); }, [routeProjectId]);
-  useEffect(() => window.ohMyGameDesktop?.onShowPlaytestEditor?.((projectId) => {
-    if (projectId !== routeProjectId) openProject(projectId);
-    setPlaytestEditorProjectId(projectId);
-  }), [routeProjectId]);
   useNotificationTargets((target) => navigateToConversation(target.projectId, target.conversationId));
 
+  // The new game dialog opens over any page: Home's cards, ⌘N, the command menu and the rail's +.
+  return <>{routeElement()}<NewGameHost onCreate={openCreatedProject} onOpen={openProject} /></>;
+
+  function routeElement() {
   if ((route.page === "home" || onboarding.replaying) && onboarding.state?.status === "pending") {
     return <Onboarding step={onboarding.state.step}
       onStepChange={(step) => onboarding.save({ status: "pending", step })}
@@ -96,7 +94,7 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
       onTabChange={tab => navigate(pluginsTabHash(tab), { replace: true, state: historyState() })} onTryPlugin={tryPlugin} /></Suspense>
   </SidebarPageLayout>;
   if (route.page === "home") {
-    return <><Home inert={welcoming} start={start} onStartHandled={() => setStart(undefined)} onNavigate={navigateToSidebarPage} onCreate={openCreatedProject} onOpen={openProject} onOpenAssetCanvas={openAssetCanvasProject} />{welcoming ? <OnboardingArrival onComplete={() => setWelcoming(false)} /> : null}</>;
+    return <><Home inert={welcoming} start={start} onStartHandled={() => setStart(undefined)} onNavigate={navigateToSidebarPage} onOpen={openProject} />{welcoming ? <OnboardingArrival onComplete={() => setWelcoming(false)} /> : null}</>;
   }
   if (route.page === "community") {
     return <Suspense fallback={sidebarFallback("community")}><GamesPage onNavigate={navigateToSidebarPage} onOhMyGame={ohMyGame} /></Suspense>;
@@ -105,7 +103,6 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
   if (route.page === "game") return <Suspense fallback={sidebarFallback("community")}><GamePlayer gameId={route.gameId} onBack={goToGames} onNavigate={navigateToSidebarPage} onOhMyGame={ohMyGame} /></Suspense>;
   if (route.page === "projects") return <Suspense fallback={sidebarFallback("projects")}><ProjectsPage projectType={route.projectType} query={route.query} sort={route.sort} onFiltersChange={(filters, replace) => navigate(projectsHash(filters), { replace })} onNavigate={navigateToSidebarPage} onOpenProject={openProject} /></Suspense>;
   if (route.page === "library") return <Suspense fallback={sidebarFallback("library")}><LibraryPage onNavigate={navigateToSidebarPage} onOpenProject={openProject} /></Suspense>;
-  if (route.page === "playtest") return null;
   if (route.page !== "project") return null;
   return (
     <Suspense fallback={<RouteLoading />}><ProjectShell
@@ -120,10 +117,6 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
       }}
       initialPrompt={initialPrompt && initialPrompt.conversationId === route.conversationId ? initialPrompt : undefined}
       initialDraft={initialDraft && initialDraft.conversationId === route.conversationId ? initialDraft.draft : undefined}
-      initialCanvasNodeId={initialCanvasNode?.projectId === route.projectId ? initialCanvasNode.nodeId : undefined}
-      onInitialCanvasNodeHandled={() => setInitialCanvasNode(undefined)}
-      showStoryMap={playtestEditorProjectId === route.projectId}
-      onStoryMapShown={() => setPlaytestEditorProjectId(undefined)}
       onInitialPromptHandled={clearInitialPrompt}
       onInitialDraftHandled={() => setInitialDraft(undefined)}
       onOpenConversation={(conversationId, replace = false) => navigateToConversation(route.projectId, conversationId, replace)}
@@ -132,6 +125,7 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
       homeLabel={projectBackLabel}
     /></Suspense>
   );
+  }
 
   // Keeps the sidebar in place while a sidebar page's chunk loads.
   function sidebarFallback(active: SidebarActive) {
@@ -148,14 +142,6 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
     setInitialPrompt(undefined);
     setInitialDraft(undefined);
     navigate(projectHash(projectId, view));
-  }
-
-  // Home's creation templates open their new canvas on the node to start from.
-  function openAssetCanvasProject(projectId: string, nodeId?: string): void {
-    setInitialPrompt(undefined);
-    setInitialDraft(undefined);
-    setInitialCanvasNode(nodeId ? { projectId, nodeId } : undefined);
-    navigate(projectHash(projectId));
   }
 
   async function tryPlugin({ mention, turnOn, newProjectType }: PluginTryTarget, prompt: string, projectId?: string): Promise<void> {

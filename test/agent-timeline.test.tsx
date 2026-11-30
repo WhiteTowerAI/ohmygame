@@ -127,6 +127,18 @@ describe("AgentTimeline", () => {
     expect(html).not.toContain("Worked for");
   });
 
+  it("shows a proposed plan as a card in the conversation", () => {
+    const html = renderToStaticMarkup(<AgentTimeline items={[
+      user(),
+      { id: "turn-1:proposed-plan:p1", turnId: "turn-1", type: "proposedPlan", markdown: "## Boss fight\n1. Add the boss" },
+    ]} />);
+
+    expect(html).toContain('class="proposed-plan"');
+    expect(html).toContain("Proposed plan");
+    expect(html).toContain("<h2>Boss fight</h2>");
+    expect(html).not.toContain("Worked for");
+  });
+
   it("shows initial Thinking in a stable shimmering header without a loading icon", () => {
     const html = renderToStaticMarkup(
       <AgentTimeline items={[user()]} activeTurnId="turn-1" />,
@@ -136,7 +148,7 @@ describe("AgentTimeline", () => {
     expect(html).toContain("work-summary-thinking");
     expect(html).toContain("work-activity-active");
     expect(html).toContain('<span class="activity-shimmer">Thinking<span class="activity-shimmer-highlight" aria-hidden="true">Thinking</span></span>');
-    expect(html).not.toContain("solar-refresh-linear spin");
+    expect(html).not.toContain("solar-spinner-linear");
     expect(html).not.toContain("Working for");
     expect(html).not.toContain("Worked");
     expect(html).not.toContain("<details");
@@ -158,7 +170,7 @@ describe("AgentTimeline", () => {
     );
 
     expect(html).toContain("Working for");
-    expect(html.match(/<div class="work-summary work-summary-active">([\s\S]*?)<\/div>/)?.[1]).not.toContain("solar-refresh-linear");
+    expect(html.match(/<div class="work-summary work-summary-active">([\s\S]*?)<\/div>/)?.[1]).not.toContain("solar-spinner-linear");
     expect(html).toContain("Thinking");
     expect(html).toContain("Read package.json");
     expect(html).toContain('class="tool-activity-group"');
@@ -240,7 +252,7 @@ describe("AgentTimeline", () => {
     vi.useRealTimers();
   });
 
-  it("keeps unclassified text in the stable Working container until its phase is known", () => {
+  it("keeps unclassified text under the Working header until its phase is known", () => {
     const streaming = renderToStaticMarkup(<AgentTimeline items={[
       user(),
       { ...assistant("commentary", "I will inspect it."), status: "inProgress", phase: undefined },
@@ -583,6 +595,23 @@ describe("AgentTimeline", () => {
     container.remove();
   });
 
+  it("offers Retry on the latest failed turn only, sending its message again", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const onRevise = vi.fn(async () => true);
+    const failed = (id: string, text: string): Turn => ({ id, conversationId: "conversation-1", status: "failed", items: [
+      { ...user(), id: `${id}-user`, turnId: id, text },
+      { id: `${id}-error`, turnId: id, type: "agentMessage", text: "", status: "failed", error: { code: "provider_unavailable", message: "failed" } },
+    ] });
+    await act(async () => root.render(<ThreadTimeline turns={[failed("turn-1", "First"), failed("turn-2", "Make it faster")]} onRevise={onRevise} />));
+    const cards = container.querySelectorAll(".agent-error-card");
+    const retry = (card: Element) => [...card.querySelectorAll("button")].find((button) => button.textContent === "Retry");
+    expect(retry(cards[0]!)).toBeUndefined();
+    await act(async () => retry(cards[1]!)!.click());
+    expect(onRevise).toHaveBeenCalledExactlyOnceWith("Make it faster");
+    await act(async () => root.unmount());
+  });
+
   describe("continue after a usage limit", () => {
     const stopped = (turnId: string): ThreadItem => ({ id: `${turnId}-error`, turnId, type: "agentMessage", text: "", status: "failed", error: { code: "quota_exceeded", message: "failed" } });
     const turn = (id: string): Turn => ({ id, conversationId: "conversation-1", status: "failed", items: [stopped(id)] });
@@ -702,17 +731,17 @@ describe("AgentTimeline", () => {
       error: { message: error },
     }]} activeTurnId="turn-1" />);
 
-    expect(html).toContain("Reconnecting 1/3");
+    expect(html).toContain("Retrying 1/3");
     expect(html.match(/OpenAI Responses stream ended before a terminal response event/g)).toHaveLength(1);
     expect(html.match(/connection-activity-details/g)).toHaveLength(1);
     expect(html).toContain("tool-detail-chevron");
-    expect(html).not.toContain("solar-refresh-linear spin");
-    expect(html).toContain('<span class="tool-label activity-shimmer" title="Reconnecting 1/3" role="status">Reconnecting 1/3');
+    expect(html).not.toContain("solar-spinner-linear");
+    expect(html).toContain('<span class="tool-label activity-shimmer" title="Retrying 1/3" role="status">Retrying 1/3');
   });
 
   it.each([
-    { counts: {}, label: "Reconnecting…" },
-    { counts: { attempt: 2 }, label: "Reconnecting, attempt 2" },
+    { counts: {}, label: "Retrying…" },
+    { counts: { attempt: 2 }, label: "Retrying, attempt 2" },
   ])("shows only the reconnect counts the runtime reported", ({ counts, label }) => {
     const html = renderToStaticMarkup(<AgentTimeline items={[user(), {
       id: "retry", turnId: "turn-1", type: "retry", status: "inProgress",
@@ -743,11 +772,11 @@ describe("AgentTimeline", () => {
       error: { message: "stream disconnected" },
     }, assistant("commentary", "I resumed the work.", "commentary")]} activeTurnId="turn-1" />);
 
-    expect(html).toContain("Reconnecting 1/3");
+    expect(html).toContain("Retrying 1/3");
     expect(html).not.toContain('<summary>Details');
-    expect(html).toContain('<span class="tool-label" title="Reconnecting 1/3">Reconnecting 1/3</span>');
-    expect(html).not.toContain("solar-refresh-linear spin");
-    expect(html).not.toContain('class="tool-label activity-shimmer" title="Reconnecting');
+    expect(html).toContain('<span class="tool-label" title="Retrying 1/3">Retrying 1/3</span>');
+    expect(html).not.toContain("solar-spinner-linear");
+    expect(html).not.toContain('class="tool-label activity-shimmer" title="Retrying');
   });
 
   it.each([20, 30])("shimmers a reused retry row with timestamp %s after another failed attempt", (timestamp) => {
@@ -758,7 +787,7 @@ describe("AgentTimeline", () => {
       ...assistant("attempt-1", "Partial reply", "commentary"), status: "failed", timestamp: 20,
       error: { message: "stream disconnected" },
     }]} activeTurnId="turn-1" />);
-    expect(html).toContain('<span class="tool-label activity-shimmer" title="Reconnecting 2/3" role="status">Reconnecting 2/3');
+    expect(html).toContain('<span class="tool-label activity-shimmer" title="Retrying 2/3" role="status">Retrying 2/3');
     expect(html).not.toContain("Thinking");
   });
 
@@ -769,18 +798,19 @@ describe("AgentTimeline", () => {
     }, {
       id: "thinking", turnId: "turn-1", type: "reasoning", status: "completed", text: "Resumed reasoning", timestamp: 20,
     }]} activeTurnId="turn-1" />);
-    expect(html).toContain('<span class="tool-label" title="Reconnecting 1/3">Reconnecting 1/3</span>');
+    expect(html).toContain('<span class="tool-label" title="Retrying 1/3">Retrying 1/3</span>');
     const summary = html.match(/<summary class="tool-activity tool-row timeline-activity connection-activity">([\s\S]*?)<\/summary>/)?.[1];
     expect(summary).not.toContain("activity-shimmer");
   });
 
-  it("does not present an intermediate stream failure as a final connection error", () => {
+  it.each([undefined, "final_answer"] as const)("does not present intermediate failures in phase %s as a final connection error", (phase) => {
     const html = renderToStaticMarkup(<AgentTimeline items={[user(), {
       id: "assistant-error",
       turnId: "turn-1",
       type: "agentMessage",
       text: "I started checking the project.",
       status: "failed",
+      phase,
       error: { message: "stream disconnected" },
     }]} activeTurnId="turn-1" />);
 
@@ -840,9 +870,9 @@ describe("AgentTimeline", () => {
       error: { message: "stream disconnected" },
     }, assistant("response", "Done.", "final_answer")]} />);
 
-    expect(html).not.toContain("Reconnecting 1/3");
+    expect(html).not.toContain("Retrying 1/3");
     expect(html).not.toContain("Connection error");
-    expect(html).not.toContain("solar-refresh-linear spin");
+    expect(html).not.toContain("solar-spinner-linear");
     expect(html).toContain("Done.");
   });
 
@@ -913,7 +943,7 @@ describe("AgentTimeline", () => {
     expect(html).toContain("package.json");
     expect(html).toContain('class="tool-activity-group"');
     expect(html.match(/class="tool-label activity-shimmer"/g)).toHaveLength(1);
-    expect(html).not.toContain("solar-refresh-linear spin");
+    expect(html).not.toContain("solar-spinner-linear");
   });
 
   it("collapses an earlier activity group after commentary starts a new stage", () => {
@@ -1317,7 +1347,7 @@ describe("AgentTimeline", () => {
     const html = renderToStaticMarkup(<AgentTimeline plugins={plugins}
       items={[{ ...user(), text: "@Web Game Studio hi with @Gone and @Someone", mentions }]} />);
 
-    expect(html).toMatch(/<div class="user-message"><span class="user-message-plugin" title="Plugin: Web Game Studio"><svg[^>]*>.*?<\/svg><span>Web Game Studio<\/span><\/span> hi with <span class="user-message-plugin" title="Plugin: Gone"><svg/);
+    expect(html).toMatch(/<div class="user-message"><span class="user-message-plugin" title="Plugin: Web Game Studio"><span class="game-icon[^"]*"[^>]*><span[^>]*><\/span><\/span><span>Web Game Studio<\/span><\/span> hi with <span class="user-message-plugin" title="Plugin: Gone"><svg/);
     expect(html).toContain("<span>Gone</span></span> and @Someone</div>");
     expect(html).not.toContain("@Web Game Studio");
   });
@@ -1547,13 +1577,34 @@ describe("AgentTimeline", () => {
     expect(html).toContain('class="assistant-response assistant-response-latest"');
   });
 
-  it("does not offer response copy while a final answer is streaming", () => {
-    const html = renderToStaticMarkup(<AgentTimeline items={[
-      user(),
-      { ...assistant("final", "Still writing", "final_answer"), status: "inProgress" },
-    ]} activeTurnId="turn-1" />);
-
-    expect(html).not.toContain('aria-label="Copy response"');
+  it("keeps streamed workspace and remote images mounted when the response actions appear", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const fetchImage = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new Blob(["image"], { type: "image/png" })));
+    const message = assistant("final", "![Map](assets/map.png)\n\n![Remote](https://example.test/map.png)", "final_answer");
+    const input = user();
+    const images = () => [...container.querySelectorAll(".assistant-response img")];
+    try {
+      await act(async () => root.render(<AgentTimeline projectId="project-1" items={[input, { ...message, phase: undefined, status: "inProgress" }]} activeTurnId="turn-1" />));
+      const [local, remote] = images();
+      expect(local?.getAttribute("src")).toMatch(/^blob:/);
+      expect(remote?.getAttribute("src")).toBe("https://example.test/map.png");
+      expect(container.querySelector('button[aria-label="Copy response"]')).toBeNull();
+      await act(async () => root.render(<AgentTimeline projectId="project-1" items={[input, message]} activeTurnId="turn-1" />));
+      expect(images()[0]).toBe(local);
+      expect(images()[1]).toBe(remote);
+      expect(container.querySelector('button[aria-label="Copy response"]')).toBeNull();
+      await act(async () => root.render(<AgentTimeline projectId="project-1" items={[input, message]} />));
+      expect(images()[0]).toBe(local);
+      expect(images()[1]).toBe(remote);
+      expect(fetchImage).toHaveBeenCalledExactlyOnceWith("/api/projects/project-1/files/raw?path=assets%2Fmap.png", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      expect(container.querySelector('button[aria-label="Copy response"]')).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      fetchImage.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("renders one copy action for multiple final text blocks in one turn", () => {
@@ -1566,7 +1617,10 @@ describe("AgentTimeline", () => {
     expect(html.match(/aria-label="Copy response"/g)).toHaveLength(1);
   });
 
-  it("loads workspace Markdown images in restored assistant replies", async () => {
+  it.each([
+    { workspacePath: "/work/game", absoluteImage: "/work/game/assets/hero.png", outsideImage: "/work/other/secret.png" },
+    { workspacePath: String.raw`E:\work\game`, absoluteImage: String.raw`E:\work\game\assets\hero.png`, outsideImage: "E:/work/other/secret.png" },
+  ])("loads workspace Markdown images in restored assistant replies ($workspacePath)", async ({ workspacePath, absoluteImage, outsideImage }) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const fetchImage = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => (
       String(input).includes("missing.png")
@@ -1578,13 +1632,13 @@ describe("AgentTimeline", () => {
       '![Remote image](https://example.net/image.png "Remote caption")',
       "![Outside workspace](../outside.png)",
       "![Missing image](missing.png)",
-      "![Absolute path](/work/game/assets/hero.png)",
-      "![Absolute outside](/work/other/secret.png)",
+      `![Absolute path](${absoluteImage})`,
+      `![Absolute outside](${outsideImage})`,
     ].join("\n\n"), "final_answer");
     const container = document.createElement("div");
     const root = createRoot(container);
     try {
-      await act(async () => root.render(<AgentTimeline projectId="project-1" workspacePath="/work/game" items={[user(), reply]} />));
+      await act(async () => root.render(<AgentTimeline projectId="project-1" workspacePath={workspacePath} items={[user(), reply]} />));
       const message = container.querySelector(".assistant-message")!;
       expect(message.querySelector('img[alt="Test QR"]')?.getAttribute("src")).toMatch(/^blob:/);
       expect(message.querySelector('img[alt="Remote image"]')?.getAttribute("src")).toBe("https://example.net/image.png");
@@ -1655,7 +1709,19 @@ describe("AgentTimeline", () => {
       observe(target: Element) { queueMicrotask(() => this.#callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver)); }
       disconnect() {}
     });
-    const fetchVideo = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(new Blob(["video"], { type: "video/mp4" })));
+    let finishModel!: () => void;
+    const modelFile = new Promise<void>(resolve => { finishModel = resolve; });
+    let modelReads = 0;
+    const fetchVideo = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/model-thumbnails?")) return Response.json({ version: "v1" });
+      if (url.includes("model.glb")) {
+        modelReads++;
+        await modelFile;
+        return new Response(new Blob(["model"], { type: "model/gltf-binary" }));
+      }
+      return new Response(new Blob(["video"], { type: "video/mp4" }));
+    });
     const call = (id: string, name: string, extra: Partial<ThreadItemOf<"dynamicToolCall">>): ThreadItem =>
       ({ ...tool(), id, toolCallId: id, arguments: undefined, tool: name, ...extra });
     const items: ThreadItem[] = [
@@ -1683,8 +1749,16 @@ describe("AgentTimeline", () => {
       expect(dialog.querySelector("video")?.hasAttribute("controls")).toBe(true);
       await act(async () => dialog.querySelector<HTMLButtonElement>('button[aria-label="Close asset preview"]')!.click());
       expect(document.querySelector('[role="dialog"]')).toBeNull();
-      // A model's tile shows the model, inside the button that opens it.
-      await vi.waitFor(() => expect(container.querySelector('button[aria-label="Open Generated 3D model"] model-viewer')).not.toBeNull());
+      // Open during the tile's first read. Closing the dialog leaves that read with the tile.
+      const modelButton = container.querySelector<HTMLButtonElement>('button[aria-label="Open model.glb"]')!;
+      await vi.waitFor(() => expect(modelReads).toBe(1));
+      await act(async () => { modelButton.focus(); modelButton.click(); });
+      expect(document.querySelector('[role="dialog"] [role="status"]')).not.toBeNull();
+      await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Close asset preview"]')!.click());
+      expect(document.activeElement).toBe(modelButton);
+      await act(async () => finishModel());
+      await vi.waitFor(() => expect(modelButton.querySelector("model-viewer")).not.toBeNull());
+      expect(modelReads).toBe(1);
     } finally {
       await act(async () => root.unmount());
       container.remove();

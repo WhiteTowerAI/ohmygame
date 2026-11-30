@@ -33,8 +33,9 @@ import {
   acquireCodexServer,
   type CodexServerLease,
 } from "./codex-server-pool.js";
+import { sealedCodexConfig } from "./codex-sealed.js";
 import { NativeSessionExpiredError, type NativeUsage } from "./native-session.js";
-import type { AgentContextUsage } from "../../shared/contracts.js";
+import type { AgentContextUsage, QuestionnaireInput } from "../../shared/contracts.js";
 import { runtimeStartupError } from "./compatibility.js";
 import { importCodexImage } from "./codex-images.js";
 import { BRIDGE_SERVER_NAME } from "./tool-bridge.js";
@@ -111,6 +112,14 @@ export function turnFiguresAt(
   return cacheHitPercent !== undefined ? { cacheHitPercent } : undefined;
 }
 
+interface AsyncQuestions {
+  controller: AbortController;
+  /** A seen item stays here through turn end. Only a submitted answer has a delivery. */
+  deliveries: Map<string, Promise<void> | undefined>;
+  /** Messages whose card is open. One that closes without an answer is shown as Codex sent it. */
+  unanswered: Map<string, Record<string, unknown>>;
+}
+
 interface CodexTurn {
   sink: NativeTurnSink;
   signal: AbortSignal;
@@ -120,6 +129,7 @@ interface CodexTurn {
   readOnly?: boolean;
   images: Map<string, Promise<void>>;
   imageError?: string;
+  asyncQuestions?: AsyncQuestions;
   finishing?: boolean;
   /** Events may arrive before turn/start's response identifies their turn. */
   pending?: Array<{ method: string; params: Record<string, unknown> }>;
@@ -156,12 +166,12 @@ export class CodexDriver implements NativeDriver {
 
   constructor(private readonly context: DriverContext) {
     this.#threadId = context.resume;
-    this.#writeProfile = isAgentPermissionMode(
-      "codex-cli",
-      context.permissionMode,
-    )
-      ? context.permissionMode
-      : FULL_ACCESS_PERMISSION_MODES["codex-cli"];
+    // A sealed thread has no tools of Codex's own to write with.
+    this.#writeProfile = context.sealed
+      ? READ_PROFILE
+      : isAgentPermissionMode("codex-cli", context.permissionMode)
+        ? context.permissionMode
+        : FULL_ACCESS_PERMISSION_MODES["codex-cli"];
   }
 
   async runTurn(
@@ -355,15 +365,21 @@ export class CodexDriver implements NativeDriver {
   }
 
   async #thread(server: CodexAppServer, sink: NativeTurnSink): Promise<string> {
+    const sealed = this.context.sealed;
     const settings = {
       cwd: this.context.workspacePath,
-      // Codex asks when a command needs more than its sandbox allows; full access never asks.
+      // Codex asks when a command needs more than its sandbox allows; full
+      // access never asks, and a sealed thread has nothing to ask about.
       approvalPolicy:
-        this.#writeProfile === ":danger-full-access" ? "never" : "on-request",
+        sealed || this.#writeProfile === ":danger-full-access" ? "never" : "on-request",
       permissions: this.#writeProfile,
       model: this.context.model,
-      developerInstructions: this.context.instructions,
-      config: await codexConfig(server, this.context.workspacePath),
+      ...(sealed
+        ? { baseInstructions: this.context.instructions }
+        : { developerInstructions: this.context.instructions }),
+      config: sealed
+        ? sealedCodexConfig(await readCodexConfig(server, this.context.workspacePath, true))
+        : await codexConfig(server, this.context.workspacePath),
     };
     if (this.#threadId) {
       // Bind first: the resume reports the thread's usage so far, which the
@@ -404,7 +420,11 @@ export class CodexDriver implements NativeDriver {
     const started = await server.request<{
       thread?: { id?: string };
       activePermissionProfile?: { id?: string };
-    }>("thread/start", { ...settings, dynamicTools: tools });
+    }>("thread/start", {
+      ...settings,
+      ...(sealed?.ephemeral ? { ephemeral: true } : {}),
+      dynamicTools: tools,
+    });
     requireCodexPermissionProfile(started, this.#writeProfile);
     const id = started.thread?.id;
     if (!id) throw new Error("Codex did not start a thread");
@@ -448,7 +468,7 @@ export class CodexDriver implements NativeDriver {
     const sink = turn.sink;
     switch (method) {
       case "item/agentMessage/delta":
-        if (typeof params.itemId === "string" && typeof params.delta === "string" && params.delta) {
+        if (typeof params.itemId === "string" && !turn.asyncQuestions?.deliveries.has(params.itemId) && typeof params.delta === "string" && params.delta) {
           sink.retryRecovered?.();
           sink.text(params.itemId, params.delta);
         }
@@ -463,14 +483,14 @@ export class CodexDriver implements NativeDriver {
       case "item/started": {
         const item = record(params.item) ?? {};
         if (typeof item.id === "string") sink.retryRecovered?.();
-        this.#itemStarted(sink, item);
+        if (!this.#showAsyncQuestion(turn, item)) this.#itemStarted(sink, item);
         return;
       }
       case "item/completed": {
         const item = record(params.item) ?? {};
         if (item.type === "agentMessage" && typeof item.id === "string" && typeof item.text === "string" && item.text)
           sink.retryRecovered?.();
-        this.#itemCompleted(sink, item);
+        if (!this.#showAsyncQuestion(turn, item)) this.#itemCompleted(sink, item);
         return;
       }
       case "item/commandExecution/outputDelta":
@@ -525,7 +545,66 @@ export class CodexDriver implements NativeDriver {
     }
   }
 
+  /** Async questions are messages. A reply steers the originating turn; there is no RPC waiter to answer. */
+  #showAsyncQuestion(turn: CodexTurn, item: Record<string, unknown>): boolean {
+    if (item.type !== "agentMessage" || typeof item.id !== "string") return false;
+    const id = item.id;
+    if (turn.asyncQuestions?.deliveries.has(id)) return true;
+    if (item.delivery !== "async" || !item.questions) return false;
+
+    let input: QuestionnaireInput;
+    try {
+      input = nativeQuestions(item.questions, "codex-async");
+    } catch {
+      // The message's own text remains readable when this host cannot represent its questions.
+      return false;
+    }
+    const server = this.#lease!.server;
+    const threadId = this.#threadId!;
+    const expectedTurnId = turn.turnId!;
+    const questions = turn.asyncQuestions ??= { controller: new AbortController(), deliveries: new Map(), unanswered: new Map() };
+    const signal = AbortSignal.any([turn.signal, questions.controller.signal]);
+    questions.deliveries.set(id, undefined);
+    questions.unanswered.set(id, item);
+    const showMessage = () => {
+      if (questions.unanswered.delete(id)) this.#itemCompleted(turn.sink, item);
+    };
+    const showCard = async () => turn.sink.requestUserInput({ ...input, blocking: false }, {
+      callId: id, signal, allowAutomatic: false,
+      deliver: (answers) => {
+        if (turn.finishing || signal.aborted) throw new Error("The Codex turn has ended");
+        const text = JSON.stringify(answers.map((answer) => ({
+          question: input.questions.find((question) => question.id === answer.questionId)!.prompt,
+          answer: answer.label,
+        })));
+        const delivery = server.request<{ turnId: string }>("turn/steer", {
+          threadId, expectedTurnId, input: [{ type: "text", text, text_elements: [] }],
+        }).then((response) => {
+          if (response.turnId !== expectedTurnId) throw new Error("Codex did not confirm the answer for this turn");
+          questions.unanswered.delete(id);
+        });
+        questions.deliveries.set(id, delivery);
+        return delivery;
+      },
+    });
+    void showCard().then((result) => {
+      if (result.cancelled) showMessage();
+    }, (cause) => {
+      if (!questions.unanswered.has(id)) return;
+      turn.sink.error?.(String(cause));
+      showMessage();
+    });
+    return true;
+  }
+
   #cancelInputs(): void {
+    const turn = this.#turn;
+    if (turn?.asyncQuestions) {
+      // The turn is ending, so its open cards close. Their messages stay readable in the chat.
+      for (const item of turn.asyncQuestions.unanswered.values()) this.#itemCompleted(turn.sink, item);
+      turn.asyncQuestions.unanswered.clear();
+      turn.asyncQuestions.controller.abort();
+    }
     for (const controller of this.#inputRequests.values()) controller.abort();
     this.#inputRequests.clear();
   }
@@ -543,6 +622,10 @@ export class CodexDriver implements NativeDriver {
     turn: CodexTurn,
     completed: Record<string, unknown>,
   ): Promise<void> {
+    // A steer sent just before normal completion can still be awaiting its acknowledgement.
+    if (completed.status === "completed" && turn.asyncQuestions)
+      await Promise.allSettled(turn.asyncQuestions.deliveries.values());
+    if (this.#turn !== turn) return;
     this.#cancelInputs();
     // Image imports must reach the shared transcript before checkpoints and turn-end are recorded.
     await Promise.all(turn.images.values());
@@ -716,6 +799,11 @@ export class CodexDriver implements NativeDriver {
           typeof item.text === "string" ? item.text : undefined,
         );
         return;
+      // The plan Codex proposes in its plan mode, shown as the turn's plan.
+      case "plan":
+        if (typeof item.text === "string" && item.text.trim())
+          sink.proposedPlan(id, item.text);
+        return;
       case "reasoning": {
         const summary = Array.isArray(item.summary)
           ? item.summary.filter((part) => typeof part === "string").join("\n\n")
@@ -836,6 +924,8 @@ export class CodexDriver implements NativeDriver {
     if (!matches)
       return refusal(method);
     const approval = codexApproval(method, params);
+    // A sealed thread grants nothing beyond its dynamic tools.
+    if (approval && this.context.sealed) return refusal(method, SEALED_DENIAL);
     if (approval) {
       // Planning never stops to ask: what Codex would ask about is not reading.
       if (turn.readOnly) return refusal(method, PLANNING_DENIAL);
@@ -936,6 +1026,8 @@ function codexError(message: unknown): string {
 }
 
 const READ_PROFILE = ":read-only";
+/** What a sealed thread answers a request for more than its dynamic tools. */
+const SEALED_DENIAL = "Only the tools OhMyGame provides are available here.";
 
 const APPROVAL_METHODS = new Set([
   "item/commandExecution/requestApproval",
@@ -946,22 +1038,36 @@ const APPROVAL_METHODS = new Set([
 ]);
 
 /** Keeps the person's Codex configuration, without a recursive connection to OhMyGame. */
-async function codexConfig(
+/**
+ * The person's Codex configuration. A sealed thread needs it to turn their MCP
+ * servers off, so for one (`required`) a failed read stops the thread.
+ */
+async function readCodexConfig(
   server: CodexAppServer,
   workspacePath: string,
-): Promise<Record<string, unknown>> {
+  required = false,
+): Promise<Record<string, unknown> | undefined> {
   try {
     const read = await server.request<{ config?: Record<string, unknown> }>(
       "config/read",
       { cwd: workspacePath },
     );
-    // Avoid recursively reconnecting to OhMyGame through the person's own MCP config.
-    return record(record(read.config?.mcp_servers)?.[EXTERNAL_MCP_SERVER_NAME])
-      ? { [`mcp_servers.${EXTERNAL_MCP_SERVER_NAME}.enabled`]: false }
-      : {};
-  } catch {
-    return {};
+    return read.config;
+  } catch (cause) {
+    if (required) throw cause;
+    return undefined;
   }
+}
+
+async function codexConfig(
+  server: CodexAppServer,
+  workspacePath: string,
+): Promise<Record<string, unknown>> {
+  const config = await readCodexConfig(server, workspacePath);
+  // Avoid recursively reconnecting to OhMyGame through the person's own MCP config.
+  return record(record(config?.mcp_servers)?.[EXTERNAL_MCP_SERVER_NAME])
+    ? { [`mcp_servers.${EXTERNAL_MCP_SERVER_NAME}.enabled`]: false }
+    : {};
 }
 
 /** What Codex asks to be allowed, for the approval card; undefined for other requests. */

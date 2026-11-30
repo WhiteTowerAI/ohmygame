@@ -108,15 +108,13 @@ describe("new project dialog", () => {
     expect(typeSelect().textContent).toBe("Web Game");
     expect(await typeOptions()).toEqual([
       "Web Game",
-      "Interactive Story",
       "Asset Canvas",
       "Godot",
       "General Game",
       "Tile Map",
-      "More types",
     ]);
     const dialog = document.querySelector('[role="dialog"]')!.textContent;
-    // Examples are played and remixed from Explore, and a story's format is set in its settings.
+    // Examples are played and remixed from Explore.
     expect(dialog).not.toContain("Start from");
     expect(dialog).not.toContain("Canvas format");
     expect(dialog).not.toContain("First message");
@@ -151,7 +149,7 @@ describe("new project dialog", () => {
     ).toBe("Named from the first message");
     expect(typeSelect().textContent).toBe("Godot");
     // Only the types it works in; a plugin's type is a General project, so it works there too.
-    expect(await typeOptions()).toEqual(["Godot", "General Game", "Tile Map", "More types"]);
+    expect(await typeOptions()).toEqual(["Godot", "General Game", "Tile Map"]);
 
     await act(async () => button("Create and start").click());
     expect(createProject).toHaveBeenCalledWith({ type: "godot-game" });
@@ -337,17 +335,6 @@ describe("new project dialog", () => {
     expect(setProjectPlugin).toHaveBeenCalledWith("maze", "ohmygame/godot", true);
   });
 
-  it("leaves for the plugins that add project types from More types", async () => {
-    const onClose = vi.fn();
-    await act(async () => root.render(<ProjectCreateDialog onClose={onClose} onCreated={() => {}} />));
-    await act(async () => typeSelect().click());
-    const more = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent?.includes("More types"))!;
-    await act(async () => more.click());
-    expect(onClose).toHaveBeenCalled();
-    expect(window.location.hash).toBe("#/plugins?adds=projectType");
-    expect(createProject).not.toHaveBeenCalled();
-  });
-
   it("waits for the plugins before creating, so the type follows the starting plugin", async () => {
     let answer!: (value: ConversationCapabilities) => void;
     getHomeComposerCapabilities.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
@@ -426,7 +413,7 @@ describe("new project dialog", () => {
     await act(async () =>
       root.render(
         <ProjectCreateDialog
-          initialType="interactive-story"
+          initialType="asset-canvas"
           initialWorkspacePath="/Users/me/Games/story"
           onClose={() => {}}
           onCreated={onCreated}
@@ -437,7 +424,7 @@ describe("new project dialog", () => {
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("The project uses this folder as it is.");
     await act(async () => button("Create").click());
     expect(createProject).toHaveBeenCalledWith({
-      type: "interactive-story",
+      type: "asset-canvas",
       workspacePath: "/Users/me/Games/story",
     });
     expect(createConversation).not.toHaveBeenCalled();

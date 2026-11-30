@@ -288,6 +288,9 @@ function checkPackage(
   file("/entrypoints/native", manifest.entrypoints?.native);
   contributes.projectTypes?.forEach((type, index) => {
     file(`/contributes/projectTypes/${index}/icon`, type.icon);
+    const cover = type.cover ? files.get(type.cover) : undefined;
+    if (type.cover && !cover) issue(`/contributes/projectTypes/${index}/cover`, `${type.cover} is not in the package`);
+    else if (cover && cover.length > PLUGIN_SCREENSHOT_MAX_BYTES) issue(`/contributes/projectTypes/${index}/cover`, `${type.cover} is larger than ${PLUGIN_SCREENSHOT_MAX_BYTES / 1024 / 1024} MB`);
     folder(`/contributes/projectTypes/${index}/template`, type.template);
   });
   contributes.templates?.forEach((template, index) => folder(`/contributes/templates/${index}/folder`, template.folder));
@@ -307,6 +310,12 @@ function checkPackage(
     if (bytes.length > CANVAS_PRESET_MAX_BYTES) return issue(at, `${preset.board} is larger than ${CANVAS_PRESET_MAX_BYTES / 1024} KB`);
     const problem = canvasPresetIssue(parseJson(bytes));
     if (problem) issue(at, `${preset.board} ${problem}`);
+  });
+  contributes.canvasPresets?.forEach((preset, index) => {
+    if (!preset.preview) return;
+    const at = `/contributes/canvasPresets/${index}/preview`, bytes = files.get(preset.preview);
+    if (!bytes) issue(at, `${preset.preview} is not in the package`);
+    else if (bytes.length > PLUGIN_SCREENSHOT_MAX_BYTES) issue(at, `${preset.preview} is larger than ${PLUGIN_SCREENSHOT_MAX_BYTES / 1024 / 1024} MB`);
   });
   contributes.panels?.forEach((panel, index) => {
     file(`/contributes/panels/${index}/entry`, panel.entry);

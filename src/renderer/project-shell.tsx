@@ -7,9 +7,8 @@ import {
   ArrowLeft,
   Download,
   FolderOpen,
-  LoaderCircle,
+  Spinner,
   MessageSquarePlus,
-  Book,
   ChatSquare,
   Code,
   FileDocument,
@@ -19,11 +18,12 @@ import {
   LayoutGrid,
   Settings,
   RefreshCw,
-  Globe2,
   Share2,
   Upload,
-  X,
-  Package
+  TriangleAlert,
+  Package,
+  WindowFrame,
+  UsersGroupRounded,
 } from "./icons.js";
 import { createPortal } from "react-dom";
 import { observeWorkspaceVersion, workspaceVersion } from "./workspace-version.js";
@@ -40,9 +40,10 @@ import {
   Suspense,
   type ReactNode,
 } from "react";
-import { previewElementContext } from "../shared/playable-chat-context.js";
+import { previewElementContext } from "../shared/preview-element-context.js";
 import { isProgressLink } from "../shared/extension-host-protocol.js";
 import { publicationOf } from "../shared/publish-v1.js";
+import { isAppProjectType } from "./project-types.js";
 import type { AgentContextUsage, AgentModel, AgentReasoningLevel, CheckpointChangeItem, ConversationCapabilities, ConversationDetail, ConversationSummary, LimitResume, PendingPrompt, PluginMention, PromptAttachment, PromptContext, PromptImage, PromptMode, PromptReference, QuestionnaireResponse, RuntimeEvent, RuntimeEventData, ThreadItem } from "../shared/contracts.js";
 import { findAgentModel, preferredAgentModel } from "../shared/agent-models.js";
 import { isWebRuntimeProjectType, supportsWebPreview } from "../shared/project-runtime.js";
@@ -54,12 +55,10 @@ import {
   renameProject,
   releasePreview,
   stopPreview,
-  approvePlan,
   answerApproval,
   answerQuestionnaire,
   holdQuestionnaire,
   cancelPrompt,
-  cancelPlan,
   compactConversation,
   createConversation,
   branchConversation,
@@ -86,7 +85,6 @@ import {
   reapplyCheckpoint,
   restoreUnfinished,
   reviseLastPrompt,
-  refinePlan,
   sendPrompt,
   steerPendingPrompt,
   setConversationModel,
@@ -139,8 +137,6 @@ import { ProjectSettings, type ProjectSettingsSlot, type ProjectSettingsTab } fr
 import { AgentTimeline } from "./agent-timeline.js";
 import type { TurnChangesControls } from "./turn-changes.js";
 import { CodingWorkspace, WorkspaceCodeView } from "./coding-workspace.js";
-import { PlayableEditorWorkspace, type StoryView } from "./playable-editor-workspace.js";
-import type { PlayableChatState } from "./playable-chat.js";
 import { Composer, type ComposerDraft } from "./composer.js";
 import { useViewedProjectResult } from "./project-attention.js";
 import { FloatingChat } from "./floating-chat.js";
@@ -150,18 +146,17 @@ import { canvasDocumentPath } from "../shared/canvas-document.js";
 import { QuestionnaireCard } from "./questionnaire-card.js";
 import { ApprovalCard } from "./approval-card.js";
 import { notifyPromptSent, useNotificationView } from "./agent-notifications.js";
-import { PlanApprovalCard } from "./plan-approval-card.js";
 import { initialRendererState, rendererReducer } from "./state.js";
 import { useAgentModels } from "./model-selector.js";
 import { useAuth } from "./auth.js";
 import { forgetPendingPublish, rememberPendingPublish, takePendingPublish } from "./pending-publish.js";
 import type { PluginUiConfirm } from "../shared/plugin-ui-protocol.js";
 import type { PublishDetails } from "./publish-dialog.js";
-import { usePlaytestAskRequests } from "./playable-playtest.js";
 import { useRuntimeConnection } from "./runtime-connection.js";
 import { ErrorBoundary } from "./error-boundary.js";
 import { createPanelNodes, PanelLayout, PanelMount, place, showPanel, visiblePanels, areaOf, type Layout, type PanelNodes } from "./panel-layout.js";
-import { fitLayout, gamePanelAddable, homeOf, panelTitle, loadingLayout, mergeLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, type OnRequestPanels, type PanelHomes, type PanelId, type SavedLayout, type WorkspacePanel } from "./workspace-layout.js";
+import { PanelTool, PanelTools } from "./panel-tools.js";
+import { fitLayout, gamePanelAddable, homeOf, keepLayout, panelTitle, loadingLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, type OnRequestPanels, type PanelHomes, type PanelId, type SavedLayout, type WorkspacePanel } from "./workspace-layout.js";
 import { announceProjectPluginsChanged, commandPrompt, commandsForSlot, pageCommand, type PluginCommandTarget, pluginPanelId, PluginPanelToolbar, PluginSlotsContext, slashCommands, useProjectPluginContributions } from "./project-plugin-contributions.js";
 import { currentTheme, PluginFrame, PLUGIN_TOAST_LIMIT, PLUGIN_TOAST_WINDOW_MS, rateLimit, type CommandProgress, type PageToolHost, type PluginToolbarRun } from "./plugin-frame.js";
 import { draftSetupId, PANEL_SCREENSHOT_CAPTURE_MS, type PanelCapture } from "../shared/plugin-setup.js";
@@ -174,9 +169,10 @@ import { ProjectRail, type RailConversations } from "./app-sidebar.js";
 import { refreshSidebarProject } from "./sidebar-projects.js";
 import { desktopSave } from "./desktop-save.js";
 import { ProjectFrame, ProjectTop, publishAction } from "./project-frame.js";
-import { Button, Dialog, DropdownMenu, Empty, IconButton, useToast, type Command, type MenuEntry } from "./ui/index.js";
+import { Button, Dialog, DropdownMenu, Empty, IconButton, Loading, useToast, type Command, type MenuEntry } from "./ui/index.js";
 import { openPluginWorkspace } from "./plugin-builder-navigation.js";
-import { useCommands, useLeaveGuard } from "./command-menu.js";
+import { leave, useLeaveGuard } from "./app-navigation.js";
+import { useCommands } from "./command-menu.js";
 import type { IconComponent } from "./icons.js";
 import { BrowserPanel, type BrowserOpenRequest } from "./browser-panel.js";
 import type { AppNavigationTarget } from "./routes.js";
@@ -207,11 +203,6 @@ interface ProjectShellProps {
   onViewChange?: (view: "design" | "workspace", options?: { replace?: boolean }) => void;
   initialPrompt?: { generation: number; prompt: string; mentions: PluginMention[]; images: PromptImage[]; mode: PromptMode; attachments?: PromptAttachment[] };
   initialDraft?: ComposerDraft;
-  /** A canvas node to select once an Asset Canvas project opens, such as a new template's start. */
-  initialCanvasNodeId?: string;
-  onInitialCanvasNodeHandled?: () => void;
-  showStoryMap?: boolean;
-  onStoryMapShown?: () => void;
   onInitialPromptHandled?: () => void;
   onInitialDraftHandled?: () => void;
   onOpenConversation: (conversationId: string, replace?: boolean) => void;
@@ -251,10 +242,9 @@ const PANEL_ICONS: Record<WorkspacePanel, IconComponent> = {
   design: FileDocument,
   code: Code,
   assets: Layers3,
-  story: Book,
   canvas: GalleryWide,
   plugin: Package,
-  browser: Globe2,
+  browser: WindowFrame,
 };
 const EMPTY_CAPABILITIES: ConversationCapabilities = { plugins: [], skills: [] };
 /** How many of those files are named before they are only counted. */
@@ -285,10 +275,6 @@ export function ProjectShell({
   onViewChange,
   initialPrompt,
   initialDraft,
-  initialCanvasNodeId,
-  onInitialCanvasNodeHandled,
-  showStoryMap,
-  onStoryMapShown,
   onInitialPromptHandled,
   onInitialDraftHandled,
   onOpenConversation,
@@ -335,7 +321,7 @@ export function ProjectShell({
   /** What the panel menu lists: what the project offers, and the Game panel it can add. */
   const listed: PanelId[] = state.project ? [...panelsOf(state.project, gameAddable), ...pluginPanels.keys()] : [];
   const [saved, setSaved] = useState<SavedLayout | undefined>();
-  const opening = useMemo(() => state.project ? openingLayout(offered, homes, onRequest) : undefined, [!!state.project]);
+  const opening = useMemo(() => state.project ? openingLayout(state.project.id, offered, homes, onRequest) : undefined, [!!state.project]);
   const current = saved ?? opening;
   const layout = state.project && current ? fitLayout(current, offered, presetLayout("default", offered, homes, onRequest), onRequest) : undefined;
   const visible = layout ? visiblePanels(layout, new Set(offered)) : [];
@@ -369,10 +355,10 @@ export function ProjectShell({
   function changeLayout(next: Layout): void {
     const { current, offered, layout } = latestLayout.current;
     if (!offered.length || !layout) return;
-    const value = mergeLayout(current, layout, next, offered);
+    const value = keepLayout(current, next, offered);
     latestLayout.current = { ...latestLayout.current, current: value, layout: next };
     setSaved(value);
-    saveLayout(value);
+    saveLayout(projectId, value);
   }
   /** Shows a plugin's panel; with `state`, its page hears it was opened with that. */
   function openPluginPanel(plugin: string, panel: string, state?: unknown): void {
@@ -418,9 +404,6 @@ export function ProjectShell({
   const [modelChanging, setModelChanging] = useState(false);
   const [accountProfiles, setAccountProfiles] = useState<AgentAccountProfileStatus[]>([]);
   const [capabilities, setCapabilities] = useState<ConversationCapabilities>(EMPTY_CAPABILITIES);
-  const [playableChat, setPlayableChat] = useState<PlayableChatState>();
-  /** The Playable surface whose chip the user removed from the next message. */
-  const [dismissedSurface, setDismissedSurface] = useState<string>();
   const saveDesign = useRef<(() => Promise<void>) | undefined>(undefined);
   const registerDesignSave = useCallback((save: (() => Promise<void>) | undefined) => { saveDesign.current = save; }, []);
   const [designContext, setDesignContext] = useState<PromptContext>();
@@ -432,7 +415,7 @@ export function ProjectShell({
   pickingRef.current = pickingClient;
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [playSlot, setPlaySlot] = useState<HTMLSpanElement | null>(null);
-  // The project's settings, on this tab while they are open. A game or story shows its own tab through the slot.
+  // The project's settings, on this tab while they are open. A game shows its own tab through the slot.
   const [settingsTab, setSettingsTab] = useState<ProjectSettingsTab>();
   const [settingsNode, setSettingsNode] = useState<HTMLDivElement | null>(null);
   const [settingsBusy, setSettingsBusy] = useState(false);
@@ -466,9 +449,6 @@ export function ProjectShell({
     if (pluginConfirm && !pluginPanels.has(pluginConfirm.panel)) answerPluginConfirm(false);
   }, [pluginConfirm, plugins.panels]);
   const toast = useToast();
-  // "Ask AI to fix" in the Playtest window lands in this chat, ready to send.
-  // The chat takes the request once its conversation is open.
-  usePlaytestAskRequests(state.conversation ? state.project?.id : undefined, requestPrompt);
   const accountRuntime = isAccountRuntimeId(state.settings.model?.provider) ? state.settings.model.provider : undefined;
   const storedProfileId = accountRuntime ? state.settings.accountProfiles?.[accountRuntime] ?? "system" : "system";
   const selectedProfileId = accountProfiles.length && !accountProfiles.some((profile) => profile.id === storedProfileId) ? "system" : storedProfileId;
@@ -511,10 +491,8 @@ export function ProjectShell({
   }, [chatShown, chatInputNode]);
   const followTimeline = useRef(true);
 
-  // Games and stories put their canvas beside their other panels. Their
-  // route's design view is the canvas, which it brings forward, and the route
-  // follows it.
-  const story = offered.includes("story");
+  // Games put their canvas beside their other panels. Their route's design
+  // view is the canvas, which it brings forward, and the route follows it.
   // An asset canvas is the canvas, with its files in a Code panel beside it.
   const canvasOnly = state.project?.type === "asset-canvas";
   // A plugin workspace has its files in a Code panel beside its Overview.
@@ -530,7 +508,7 @@ export function ProjectShell({
       .then(() => { if (!disposed) setCanvasCodeRevision((value) => value + 1); });
     return () => { disposed = true; };
   }, [canvasCode]);
-  const coding = offered.includes("code") && !story && !codeBeside;
+  const coding = offered.includes("code") && !codeBeside;
   const panelled = offered.includes("code") && !codeBeside;
   const designShown = visible.includes("canvas");
   useEffect(() => { if (view === "design" && panelled) revealPanel("canvas"); }, [view, panelled]);
@@ -805,6 +783,8 @@ export function ProjectShell({
     initialPromptAttempted.current = true;
     setSendingInitialPrompt(true);
     notifyPromptSent();
+    // Plan is a switch on the conversation's input box; a first message sent in plan mode turns it on there.
+    if (initialPrompt.mode === "planning") composerDrafts.get({ projectId: project.id, conversationId: conversation.id }).update({ planning: true });
     void sendPrompt(project.id, conversation.id, initialPrompt.prompt, [], initialPrompt.images, initialPrompt.mode, initialPrompt.mentions, initialPrompt.attachments).then(() => {
       readStartingSettings(project.id, conversation.id);
       if (initialPrompt.images.length || initialPrompt.attachments?.length) setWorkspaceRevision((value) => value + 1);
@@ -860,13 +840,13 @@ export function ProjectShell({
     }
     observer.observe(element);
     return () => observer.disconnect();
-  }, [state.conversation?.id, state.agent.status, state.plan.mode, chatShown]);
+  }, [state.conversation?.id, state.agent.status, chatShown]);
 
   useEffect(() => {
     const project = state.project;
     const busy = sendingInitialPrompt ||
       state.agent.status === "running" || state.agent.status === "cancelling";
-    if (runtime.recovered || !project || (!isWebRuntimeProjectType(project.type) && project.type !== "interactive-story") || auth.state.status !== "signed-in" || state.phase !== "ready" || publishing || busy) return;
+    if (runtime.recovered || !project || !isWebRuntimeProjectType(project.type) || auth.state.status !== "signed-in" || state.phase !== "ready" || publishing || busy) return;
     const pending = takePendingPublish(sessionStorage, project.id);
     if (pending) void publish(pending).catch(() => undefined);
   }, [auth.state.status, state.phase, state.project?.id, state.project?.type, state.agent.status, sendingInitialPrompt, publishing]);
@@ -895,14 +875,10 @@ export function ProjectShell({
   const activePlanItem = activeTurn
     ? activeTurn.items.findLast((item) => item.type === "plan")
     : undefined;
-  const activePlan = activePlanItem?.type === "plan"
-    ? activePlanItem.plan
-    : state.plan.mode !== "normal" ? state.plan.plan : undefined;
+  const activePlan = activePlanItem?.type === "plan" ? activePlanItem.plan : undefined;
 
   const canvasOpen = designShown || project?.type === "asset-canvas";
-  // The open Scene goes with the message while the story shows, the canvas's selection while the canvas does.
-  const storyShown = visible.includes("story");
-  const playableSurface = storyShown && playableChat?.surface && playableChat.surface.key !== dismissedSurface ? playableChat.surface : undefined;
+  // The canvas's selection goes with the message while the canvas shows.
   const designChipKey = designContext ? `design:${designContext.text}` : undefined;
   const currentDesignContext = canvasOpen && designChipKey !== dismissedDesign ? designContext : undefined;
   // What showing plugin panels say the person is looking at, unless the person removed it.
@@ -913,7 +889,7 @@ export function ProjectShell({
       ? [{ key, context: { kind: "plugin-panel" as const, label: panelContextLabel(panel.title, value.label), text: value.text } }]
       : [];
   }).slice(0, MAX_PANEL_CONTEXTS);
-  const chatContexts = [playableSurface?.chip, ...(storyShown ? playableChat?.attachments ?? [] : []).map((attachment) => attachment.chip), ...(currentDesignContext ? [{ key: designChipKey!, kind: currentDesignContext.kind, label: currentDesignContext.label }] : []),
+  const chatContexts = [...(currentDesignContext ? [{ key: designChipKey!, kind: currentDesignContext.kind, label: currentDesignContext.label }] : []),
     ...previewPicks.map(({ key, context }) => ({ key, kind: context.kind, label: context.label })),
     ...shownPanelContexts.map(({ key, context }) => ({ key, kind: context.kind, label: context.label }))].filter((chip) => chip !== undefined);
 
@@ -931,20 +907,13 @@ export function ProjectShell({
     dispatch({ type: "notice", message: undefined });
     try {
       await saveDesign.current?.();
-      const surface = playableSurface;
-      const previewContexts = storyShown ? playableChat?.attachments ?? [] : [];
-      const previewImage = previewContexts.length ? await playableChat?.capture().catch(() => undefined) : undefined;
-      const contexts = [surface?.context, ...previewContexts.map((attachment) => attachment.context)].filter((context) => context !== undefined);
-      const sentImages = previewImage ? [...images, previewImage] : images;
-      const allReferences = [...(surface?.references ?? []), ...references.filter((reference) => !(surface?.references ?? []).some((current) => current.path === reference.path))];
       notifyPromptSent();
       const picks = previewPicks;
-      const sent = [...contexts, ...designContexts, ...(currentDesignContext ? [currentDesignContext] : []), ...picks.map((item) => item.context)];
-      await sendPrompt(project.id, conversation.id, nextPrompt, allReferences, sentImages, mode, mentions, attachments, [...sent, ...shownPanelContexts.slice(0, Math.max(0, MAX_PROMPT_CONTEXTS - sent.length)).map((item) => item.context)]);
+      const sent = [...designContexts, ...(currentDesignContext ? [currentDesignContext] : []), ...picks.map((item) => item.context)];
+      await sendPrompt(project.id, conversation.id, nextPrompt, references, images, mode, mentions, attachments, [...sent, ...shownPanelContexts.slice(0, Math.max(0, MAX_PROMPT_CONTEXTS - sent.length)).map((item) => item.context)]);
       readStartingSettings(project.id, conversation.id);
       if (picks.length) setPreviewPicks((current) => current.filter((item) => !picks.includes(item)));
-      if (sentImages.length || attachments.length) setWorkspaceRevision((value) => value + 1);
-      if (previewContexts.length) playableChat?.clearAttachments();
+      if (images.length || attachments.length) setWorkspaceRevision((value) => value + 1);
       setInitialPromptReturned(undefined);
       return true;
     } catch (error) {
@@ -960,27 +929,6 @@ export function ProjectShell({
     const at = error.panel.lastIndexOf(":");
     revealPanel(pluginPanelId({ plugin: error.panel.slice(0, at), id: error.panel.slice(at + 1) }));
     return true;
-  }
-
-  /**
-   * Sends a request the editor wrote, such as a text edit it cannot make
-   * itself, with the open Node as context. Picks stay for the user's message.
-   */
-  async function sendEditorRequest(text: string, contexts: PromptContext[]): Promise<boolean> {
-    if (!project || !conversation || state.connection !== "open") return false;
-    followTimeline.current = true;
-    const surface = playableChat?.surface;
-    try {
-      await saveDesign.current?.();
-      notifyPromptSent();
-      await sendPrompt(project.id, conversation.id, text, surface?.references ?? [], [], "normal", [], [], [...(surface ? [surface.context] : []), ...contexts]);
-      readStartingSettings(project.id, conversation.id);
-      revealPanel("chat");
-      return true;
-    } catch (error) {
-      dispatch({ type: "notice", message: errorMessage(error) });
-      return false;
-    }
   }
 
   async function compactCurrentConversation(instructions?: string): Promise<void> {
@@ -1016,40 +964,6 @@ export function ProjectShell({
   const onLimitResumeChange = useCallback((on: boolean): void => {
     if (isAgentRuntimeId(limitProvider)) changeLimitResume(updateAgentRuntime(limitProvider, { autoContinue: on }));
   }, [limitProvider, changeLimitResume]);
-
-  async function executePlan(): Promise<boolean> {
-    if (!project || !conversation) return false;
-    try {
-      await saveDesign.current?.();
-      await approvePlan(project.id, conversation.id);
-      return true;
-    } catch (error) {
-      dispatch({ type: "notice", message: errorMessage(error) });
-      return false;
-    }
-  }
-
-  async function discardPlan(): Promise<boolean> {
-    if (!project || !conversation) return false;
-    try {
-      await cancelPlan(project.id, conversation.id);
-      return true;
-    } catch (error) {
-      dispatch({ type: "notice", message: errorMessage(error) });
-      return false;
-    }
-  }
-
-  async function refineCurrentPlan(feedback: string): Promise<boolean> {
-    if (!project || !conversation || !feedback.trim()) return false;
-    try {
-      await refinePlan(project.id, conversation.id);
-      return submitPrompt(feedback.trim(), [], [], "planning");
-    } catch (error) {
-      dispatch({ type: "notice", message: errorMessage(error) });
-      return false;
-    }
-  }
 
   async function respondToApproval(decision: ApprovalDecision): Promise<boolean> {
     if (!project || !conversation || !approval) return false;
@@ -1290,15 +1204,9 @@ export function ProjectShell({
     setConversations((items) => [restored, ...items.filter((item) => item.id !== restored.id)].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
   }
 
-  // Leaving the project saves the open design first.
-  function leave(go: () => void): void {
-    const save = saveDesign.current;
-    if (!save) { go(); return; }
-    void save().then(go).catch((cause) => {
-      dispatch({ type: "notice", message: errorMessage(cause) });
-    });
-  }
-  useLeaveGuard(leave);
+  useLeaveGuard(() => saveDesign.current?.(), (cause) => {
+    dispatch({ type: "notice", message: errorMessage(cause) });
+  });
 
   const [exporting, setExporting] = useState<"project" | "web">();
   const openProjectFile = window.ohMyGameDesktop?.openProjectFile;
@@ -1420,7 +1328,7 @@ export function ProjectShell({
   /** Menu entries for the plugin commands a slot shows. */
   function pluginCommandEntries(slot: string): MenuEntry[] {
     const commands = commandsForSlot(plugins.commands, slot, plugins.when);
-    return commands.length ? ["separator", ...commands.map((command): MenuEntry => ({ label: command.title, icon: <Plug size={14} />, onSelect: () => void runProjectPluginCommand(command) }))] : [];
+    return commands.length ? ["separator", ...commands.map((command): MenuEntry => ({ label: command.title, icon: <Plug size="sm" />, onSelect: () => void runProjectPluginCommand(command) }))] : [];
   }
   /** Refreshes the views of the project's files once a page's change to them lands. */
   async function changedFiles<T>(change: Promise<T>): Promise<T> {
@@ -1588,7 +1496,9 @@ export function ProjectShell({
     // A plugin the project made for itself can become a plugin for every project.
     if (!panel.plugin.startsWith("project/")) return toolbar;
     return <>
-      <IconButton size="sm" label={t("projectPlugins.makeShared")} onClick={() => void makeSharedPlugin(panel.plugin)}><Package size={14} /></IconButton>
+      <PanelTool id="make-shared" menu={[{ label: t("projectPlugins.makeShared"), icon: <Package size="sm" />, onSelect: () => void makeSharedPlugin(panel.plugin) }]}>
+        <IconButton size="sm" label={t("projectPlugins.makeShared")} onClick={() => void makeSharedPlugin(panel.plugin)}><Package size="sm" /></IconButton>
+      </PanelTool>
       {toolbar}
     </>;
   }
@@ -1605,17 +1515,16 @@ export function ProjectShell({
       makingPlugin.current = false;
     }
   }
-  // Stories and web projects add a tab of their own to the project's settings.
-  const workspaceSettingsTab = story ? t("projectSettings.tab.screen")
-    : project && coding && project.pluginType?.preview !== "native" && isWebRuntimeProjectType(project.type) ? t("projectSettings.tab.preview") : undefined;
+  // Web projects add a tab of their own to the project's settings.
+  const workspaceSettingsTab = project && coding && project.pluginType?.preview !== "native" && isWebRuntimeProjectType(project.type) ? t("projectSettings.tab.preview") : undefined;
   const projectMenu: MenuEntry[] = [
-    { label: t("projectShell.settings"), icon: <Settings size={14} />, disabled: !project, onSelect: () => setSettingsTab("general") },
-    { label: t("projectPlugins.menu"), icon: <Plug size={14} />, disabled: !project, onSelect: () => setPluginsOpen(true) },
+    { label: t("projectShell.settings"), icon: <Settings size="sm" />, disabled: !project, onSelect: () => setSettingsTab("general") },
+    { label: t("projectPlugins.menu"), icon: <Plug size="sm" />, disabled: !project, onSelect: () => setPluginsOpen(true) },
     "separator",
-    ...(openProjectFile && project ? [{ label: t("projectCard.openFolder"), icon: <FolderOpen size={14} />, onSelect: () => {
+    ...(openProjectFile && project ? [{ label: t("projectCard.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => {
       void openProjectFile(project.id, ".", "default").catch((cause: unknown) => dispatch({ type: "notice", message: errorMessage(cause) }));
     } }] : []),
-    { label: exporting === "project" ? t("projectCard.exporting") : t("projectCard.export"), icon: <Download size={14} />, disabled: !project || !!exporting, onSelect: () => void exportFile("project") },
+    { label: exporting === "project" ? t("projectCard.exporting") : t("projectCard.export"), icon: <Download size="sm" />, disabled: !project || !!exporting, onSelect: () => void exportFile("project") },
     ...pluginCommandEntries("project.menu"),
   ];
   const publishCommands = project ? commandsForSlot(plugins.commands, "project.publish", plugins.when) : [];
@@ -1637,9 +1546,9 @@ export function ProjectShell({
   // The code panel opens the file, and comes back if it was closed. A game's
   // workspace brings it forward itself.
   const openWorkspaceFile = useCallback((path: string): void => {
-    if (story || codeBeside) revealPanel("code");
+    if (codeBeside) revealPanel("code");
     setOpenFileRequest((current) => ({ path, id: (current?.id ?? 0) + 1 }));
-  }, [story, codeBeside]);
+  }, [codeBeside]);
   const addToChat = useCallback((text: string) => {
     if (!conversation) return;
     composerDrafts.get({ projectId, conversationId: conversation.id }).update({ reference: { text } });
@@ -1713,7 +1622,7 @@ export function ProjectShell({
         if (before && shown !== before && latestLayout.current.current === shown) {
           latestLayout.current = { ...latestLayout.current, current: before };
           setSaved(before);
-          saveLayout(before);
+          saveLayout(projectId, before);
         }
       }
     };
@@ -1836,12 +1745,12 @@ export function ProjectShell({
       return { id: `panel-${id}`, group: t("commandMenu.panels"), label: t("commandMenu.showPanel", { panel: title }), keywords: id, icon: <Icon size={16} />, run: () => revealPanel(id) };
     }),
     ...presetsFor(offered).map((preset): Command => ({
-      id: `layout-${preset}`, group: t("commandMenu.panels"), label: t("commandMenu.layout", { preset: t(`panels.preset.${preset}`) }), keywords: `layout ${preset}`, icon: <LayoutGrid size={16} />,
+      id: `layout-${preset}`, group: t("commandMenu.panels"), label: t("commandMenu.layout", { preset: t(`panels.preset.${preset}`) }), keywords: `layout ${preset}`, icon: <LayoutGrid size="md" />,
       run: () => changeLayout(presetLayout(preset, offered, homes, onRequest)),
     })),
     // Plugins' layouts, which open the panels they need.
     ...commandsForSlot(plugins.commands, "project.layout", plugins.when).map((command): Command => ({
-      id: `plugin-layout-${command.id}`, group: t("commandMenu.panels"), label: command.title, keywords: `layout ${command.plugin}`, icon: <LayoutGrid size={16} />,
+      id: `plugin-layout-${command.id}`, group: t("commandMenu.panels"), label: command.title, keywords: `layout ${command.plugin}`, icon: <LayoutGrid size="md" />,
       run: () => void runProjectPluginCommand(command),
     })),
   ] : []);
@@ -1870,24 +1779,13 @@ export function ProjectShell({
       />
     ) : null}
 
-    {state.plan.mode === "awaiting_approval" ? (
-      <div className="plan-review">
-        <PlanApprovalCard
-          disabled={agentBusy || state.connection !== "open"}
-          onApprove={executePlan}
-          onRefine={refineCurrentPlan}
-          onCancel={discardPlan}
-        />
-      </div>
-    ) : null}
-
     {unfinishedRestore ? <UnfinishedRestoreBanner
       projectId={projectId}
       disabled={agentBusy || state.connection !== "open"}
       workspaceRevision={workspaceRevision}
       onClose={() => setUnfinishedRestore(false)}
     /> : null}
-    {(!questionnaire || questionnaire.blocking === false) && state.plan.mode !== "awaiting_approval" ? <Composer
+    {!questionnaire || questionnaire.blocking === false ? <Composer
       key={conversation?.id}
       projectId={project?.id}
       conversationId={conversation?.id}
@@ -1899,7 +1797,6 @@ export function ProjectShell({
       pendingPrompts={state.pendingPrompts}
       scheduledMessages={state.scheduledMessages}
       plan={activePlan}
-      planMode={state.plan.mode}
       notice={state.connection === "reconnecting" ? t("projectShell.reconnecting") : state.notice}
       status={initialPromptReturned}
       limitResumeArmed={limitResume?.state === "armed"}
@@ -1928,12 +1825,9 @@ export function ProjectShell({
         if (key === designChipKey) setDismissedDesign(key);
         else if (shownPanelContexts.some((item) => item.key === key)) setDismissedPanelContexts((current) => new Set(current).add(key));
         else if (previewPicks.some((item) => item.key === key)) setPreviewPicks((current) => current.filter((item) => item.key !== key));
-        else if (key === playableChat?.surface?.key) setDismissedSurface(key);
-        else playableChat?.removeAttachment(key);
       }}
       onCompact={compactCurrentConversation}
       onContextUsage={currentContextUsage}
-      onCancelPlan={discardPlan}
       onModelChange={(model) => void changeModel(model)}
       onReasoningChange={(level) => void changeReasoning(level)}
       onNativeReasoningChange={(level) => void changeNativeReasoning(level)}
@@ -1943,7 +1837,7 @@ export function ProjectShell({
       onEditPending={editFollowUp}
       onScheduleMessage={(prompt, at) => conversationAction((projectId, conversationId) => scheduleMessage(projectId, conversationId, { prompt, at }))}
       onRemoveScheduled={(id) => conversationAction((projectId, conversationId) => removeScheduledMessage(projectId, conversationId, id))}
-      canPublish={Boolean(project && (isWebRuntimeProjectType(project.type) || project.type === "interactive-story") && !publishing && !agentBusy)}
+      canPublish={Boolean(project && isWebRuntimeProjectType(project.type) && !publishing && !agentBusy)}
       onPublish={project ? () => setPublishDialog({ projectId: project.id, status: "open" }) : undefined}
       pluginCommands={{ slash: slashCommands(plugins.commands, plugins.when), add: commandsForSlot(plugins.commands, "composer.add", plugins.when) }}
       onTurnOnPlugin={turnOnMentionedPlugin}
@@ -1951,7 +1845,6 @@ export function ProjectShell({
     /> : null}
   </>, chatInputNode);
   const codingVisible = new Set(visible.flatMap((id): CodingView[] => id === "game" ? ["preview"] : id === "design" || id === "canvas" || id === "code" || id === "assets" ? [id] : []));
-  const storyVisible = new Set(visible.filter((id): id is StoryView => id === "story" || id === "design" || id === "canvas" || id === "code" || id === "assets"));
 
   // After every hook, so a project that fails to load renders the same hooks.
   if (state.phase === "fatal") {
@@ -1991,22 +1884,21 @@ export function ProjectShell({
       rail={workspace ? workspace.rail(railConversations) : <ProjectRail projectId={projectId} project={project} onNavigate={onNavigate} onLeave={leave} conversations={railConversations} />}
       top={workspace ? <span className="project-top-slot" ref={setWorkspaceTop} /> : <ProjectTop name={project?.name ?? ""} menu={projectMenu}>
         {project ? <PluginPanelToolbar commands={commandsForSlot(plugins.commands, "project.toolbar", plugins.when)} onRun={runProjectPluginCommand} /> : null}
-        {/* Play stays in place from every view. A Web preview or a story fills
-            the slot with Play in its own window; an external preview can only be shown. */}
-        {project && story ? <span className="project-top-play" ref={setPlaySlot} />
-          : project && offered.includes("game") && !gameAddable ? previewSupported ? <span className="project-top-play" ref={setPlaySlot} />
-          : <Button size="sm" variant="ghost" icon={<Play size={14} />} onClick={() => revealPanel("game")}>{t("workspace.play")}</Button> : null}
+        {/* Play stays in place from every view. A Web preview fills the slot
+            with Play in its own window; an external preview can only be shown. */}
+        {project && offered.includes("game") && !gameAddable ? previewSupported ? <span className="project-top-play" ref={setPlaySlot} />
+          : <IconButton size="sm" label={t("workspace.play")} onClick={() => revealPanel("game")}><Play size="sm" /></IconButton> : null}
         {project && publishButton ? <DropdownMenu placement="bottom-end" items={[
           ...(publishButton.builtIn ? [
-            { label: t("workspace.publishToCommunity"), icon: <Globe2 size={14} />, disabled: exporting === "web", onSelect: () => setPublishDialog({ projectId: project.id, status: "open" }) },
+            { label: t("workspace.publishToCommunity"), icon: <UsersGroupRounded size="sm" />, disabled: exporting === "web", onSelect: () => setPublishDialog({ projectId: project.id, status: "open" }) },
             "separator",
-            { label: exporting === "web" ? t("workspace.exportingWebBuild") : t("workspace.exportWebBuild"), icon: <Upload size={14} />, disabled: !!exporting, onSelect: () => void exportFile("web") },
+            { label: exporting === "web" ? t("workspace.exportingWebBuild") : t("workspace.exportWebBuild"), icon: <Upload size="sm" />, disabled: !!exporting, onSelect: () => void exportFile("web") },
           ] satisfies MenuEntry[] : []),
           // Plugins' ways to publish; one that builds the game waits for an export.
           ...(publishButton.builtIn && publishCommands.length ? ["separator" as const] : []),
           ...publishCommands.map((command): MenuEntry => ({
             label: command.title,
-            icon: <Plug size={14} />,
+            icon: <Plug size="sm" />,
             disabled: "native" in command.run && command.run.build === "web" && !!exporting,
             // Plugin code shows as publishing until it ends; the rest only opens or fills something.
             onSelect: () => void ("native" in command.run || "tool" in command.run
@@ -2014,7 +1906,7 @@ export function ProjectShell({
               : runProjectPluginCommand(command)),
           })),
         ]} trigger={(props) => (
-          <Button {...props} size="sm" variant="primary" icon={publishing || exporting === "web" ? <LoaderCircle className="spin" size={14} /> : <Share2 size={14} />}
+          <Button {...props} size="sm" variant="primary" icon={publishing || exporting === "web" ? <Spinner size="sm" /> : <Share2 size="sm" />}
             disabled={publishButton.disabled} title={publishButton.label}>{t("workspace.publish")}</Button>
         )} /> : null}
       </ProjectTop>}>
@@ -2047,19 +1939,20 @@ export function ProjectShell({
           </ErrorBoundary>
         )}
         running={currentConversationBusy}
-        attention={Boolean(approval || questionnaire || state.plan.mode === "awaiting_approval")}
+        attention={Boolean(approval || questionnaire)}
         onExpand={() => revealPanel("chat")}
         input={chatInputNode}
       /> : undefined}
-      empty={project ? <Empty title={t("panels.empty")} action={<Button onClick={() => changeLayout(presetLayout("default", offered, homes, onRequest))}>{t("panels.reset")}</Button>} /> : null} /> : null}
-    {createPortal(<div className="pane-header-actions chat-header-actions">
-            <span className="chat-header-spacer" />
-            {accountRuntime && accountProfiles.length > 1 ? <div className="chat-account-selector">
-              <AgentAccountMenu runtime={accountRuntime} profiles={accountProfiles} value={selectedProfileId}
-                disabled={agentBusy || modelChanging || state.connection !== "open"} onChange={(profileId) => void changeAccountProfile(profileId)}
-                // Checking again clears the daemon's cache; the usual reload then reads the fresh accounts and models.
-                onRefresh={async () => { await listAccountProfiles(accountRuntime, true); window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)); }} />
-            </div> : null}
+      empty={project ? <Empty title={t("panels.empty")} action={<Button onClick={() => changeLayout(presetLayout("default", offered, homes, onRequest))}>{t("panels.reset")}</Button>} />
+        // While the project loads, its loading state shows only if it takes a moment.
+        : <Loading />} /> : null}
+    {createPortal(<div className="chat-header-actions">
+            {accountRuntime && accountProfiles.length > 1 ? <AgentAccountMenu
+              runtime={accountRuntime} profiles={accountProfiles} value={selectedProfileId}
+              disabled={agentBusy || modelChanging || state.connection !== "open"} onChange={(profileId) => void changeAccountProfile(profileId)}
+              // Checking again clears the daemon's cache; the usual reload then reads the fresh accounts and models.
+              onRefresh={async () => { await listAccountProfiles(accountRuntime, true); window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)); }}
+            /> : null}
             <ConversationMenu
               conversations={conversations}
               currentConversationId={conversation?.id}
@@ -2075,16 +1968,13 @@ export function ProjectShell({
               } : undefined}
               onShowInstructions={() => setInstructionsOpen(true)}
             />
-            <button
-              className="icon-button pane-header-action"
-              type="button"
+            <IconButton size="sm"
               disabled={!project || creatingConversation}
               onClick={() => void newConversation()}
-              title={t("projectShell.newConversation")}
-              aria-label={t("projectShell.newConversation")}
+              label={t("projectShell.newConversation")}
             >
-              {creatingConversation ? <LoaderCircle className="spin" size={14} /> : <MessageSquarePlus size={14} />}
-            </button>
+              {creatingConversation ? <Spinner size="sm" /> : <MessageSquarePlus size="sm" />}
+            </IconButton>
     </div>, nodes.chat.toolbar)}
     {instructionsOpen && projectId && conversation ? <ConversationInstructionsDialog projectId={projectId} conversationId={conversation.id} onClose={() => setInstructionsOpen(false)} /> : null}
     {createPortal(<section className="agent-pane" aria-label={t("workspace.agent")}>
@@ -2095,6 +1985,7 @@ export function ProjectShell({
       }}>
           <div className="timeline" aria-live="polite">
             {state.phase === "loading" ? <TimelineSkeleton /> : null}
+            {project && state.phase !== "loading" && state.turns.length === 0 && state.pendingPrompts.length === 0 ? <ChatStart type={project.type} /> : null}
             <Activity mode={chatShown ? "visible" : "hidden"}>
               <ErrorBoundary label={t("errorBoundary.label.conversation")} resetKey={conversation?.id}>
               <AgentTimeline
@@ -2103,7 +1994,7 @@ export function ProjectShell({
                 workspacePath={project?.workspacePath}
                 onOpenWorkspaceFile={project ? openWorkspaceFile : undefined}
                 onOpenInBrowser={browserProjectId ? openInBrowserPanel : undefined}
-                revisionDisabled={agentBusy || restoring || unfinishedRestore || state.plan.mode !== "normal" || state.pendingPrompts.length > 0 || state.connection !== "open"}
+                revisionDisabled={agentBusy || restoring || unfinishedRestore || state.pendingPrompts.length > 0 || state.connection !== "open"}
                 waitingForInput={Boolean((questionnaire && questionnaire.blocking !== false) || approval)}
                 onRevise={revisePrompt}
                 changeControls={turnChanges}
@@ -2159,58 +2050,30 @@ export function ProjectShell({
             play: playSlot,
           }}
         />
-      ) : story ? <PlayableEditorWorkspace
-        project={project}
-        showStoryMap={showStoryMap}
-        onStoryMapShown={onStoryMapShown}
-        onProjectUpdated={(updated) => dispatch({ type: "project-updated", project: updated })}
-          onGameRenamed={(renamed) => dispatch({ type: "game-renamed", projectId: project.id, renamed })}
-        onDesignSaveReady={registerDesignSave}
-        onDesignContextChange={setDesignContext}
-        publishing={publishing}
-        workspaceRevision={workspaceRevision}
-        openFileRequest={openFileRequest}
-        onPublish={publish}
-        publishDialog={publishDialogStatus}
-        onClosePublish={() => setPublishDialog(undefined)}
-        onChatContextChange={setPlayableChat}
-        onAskAgent={requestPrompt}
-        onSendToAgent={sendEditorRequest}
-        referencedDocument={referencedDocument}
-        onReferenceDocument={referenceDocument}
-        onQuoteDocument={quoteDocument}
-        settingsSlot={settingsSlot}
-        panels={{
-          nodes: { story: nodes.story, design: nodes.design, canvas: nodes.canvas, code: nodes.code, assets: nodes.assets },
-          visible: storyVisible,
-          onShow: revealPanel,
-          play: playSlot,
-        }}
-      /> : canvasOnly ? createPortal(<ErrorBoundary label={panelTitle("canvas")} resetKey={project.id}><Suspense fallback={<div className="design-loading"><LoaderCircle className="spin" size={18} /></div>}><CanvasWorkspace
+      ) : canvasOnly ? createPortal(<ErrorBoundary label={panelTitle("canvas")} resetKey={project.id}><Suspense fallback={<Loading />}><CanvasWorkspace
         project={project}
         onProjectUpdated={(updated) => dispatch({ type: "project-updated", project: updated })}
         onSaveReady={registerDesignSave}
         onContextChange={setDesignContext}
         headerActionsTarget={nodes.canvas.toolbar}
-        initialNodeId={initialCanvasNodeId}
-        onInitialNodeHandled={onInitialCanvasNodeHandled}
       /></Suspense></ErrorBoundary>, nodes.canvas.body) : null}
-      {project ? [...pluginNodes].flatMap(([id, target]) => {
-        const panel = pluginPanels.get(id);
-        return panel ? [createPortal(pluginPanelContent(panel, visible.includes(id)), target.body, id), createPortal(pluginPanelToolbar(panel), target.toolbar, `${id}:toolbar`)] : [];
-      }) : null}
       {project && browserOpenedIn === project.id && window.ohMyGameDesktop?.browser ? createPortal(<ErrorBoundary label={panelTitle("browser")} resetKey={project.id}>
         <BrowserPanel key={project.id} bridge={window.ohMyGameDesktop.browser} projectId={project.id} visible={visible.includes("browser")} pluginsRevision={capabilitiesRevision} openRequests={browserOpenRequests.filter((request) => request.projectId === project.id)} onOpened={(opened) => setBrowserOpenRequests((requests) => requests.filter((request) => request !== opened))} />
       </ErrorBoundary>, nodes.browser.body) : null}
       {project && workspace && workspaceTop ? workspace.render({
         busy: agentBusy, revision: workspaceRevision, ask: requestPrompt, openFile: openWorkspaceFile, top: workspaceTop, panel: nodes.plugin,
       }) : null}
-      {project && codeBeside && visible.includes("code") ? createPortal(<main className="story-code-view" aria-label={panelTitle("code")}>
+      {project && codeBeside && visible.includes("code") ? createPortal(<main className="canvas-code-view" aria-label={panelTitle("code")}>
         <ErrorBoundary label={panelTitle("code")} resetKey={project.id}>
           <WorkspaceCodeView projectId={project.id} revision={workspaceRevision + canvasCodeRevision} openFileRequest={openFileRequest} />
         </ErrorBoundary>
       </main>, nodes.code.body) : null}
       </ErrorBoundary>
+      {/* Outside the workspace's boundary, which a restore remounts: a page follows the files itself, and reloading would stop its assistant's run. */}
+      {project ? [...pluginNodes].flatMap(([id, target]) => {
+        const panel = pluginPanels.get(id);
+        return panel ? [createPortal(<ErrorBoundary label={panel.title} resetKey={project.id}>{pluginPanelContent(panel, visible.includes(id))}</ErrorBoundary>, target.body, id), createPortal(<PanelTools from={target.toolbar}>{pluginPanelToolbar(panel)}</PanelTools>, target.toolbar, `${id}:toolbar`)] : [];
+      }) : null}
     </ProjectFrame>
     </PluginSlotsContext.Provider>
   );
@@ -2266,7 +2129,7 @@ function UnfinishedRestoreBanner({ projectId, disabled, workspaceRevision, onClo
       {changes?.length === 0 ? <>
         <p>{t("checkpoints.unfinished.alreadyBack")}</p>
         <div className="unfinished-restore-actions">
-          <button type="button" disabled={busy || disabled} onClick={() => void attempt(async () => { await restoreUnfinished(projectId); onClose(); })}>{t("checkpoints.unfinished.ok")}</button>
+          <Button size="sm" variant="primary" disabled={busy || disabled} onClick={() => void attempt(async () => { await restoreUnfinished(projectId); onClose(); })}>{t("checkpoints.unfinished.ok")}</Button>
         </div>
       </> : changes ? <>
         <p>{t("checkpoints.unfinished.willPutBack", { count: changes.length })}</p>
@@ -2275,10 +2138,10 @@ function UnfinishedRestoreBanner({ projectId, disabled, workspaceRevision, onClo
           {changes.length > NAMED_UNFINISHED_FILES ? <li>{t("checkpoints.andMore", { count: changes.length - NAMED_UNFINISHED_FILES })}</li> : null}
         </ul>
         <div className="unfinished-restore-actions">
-          <button type="button" disabled={busy || disabled} onClick={() => void attempt(async () => { await restoreUnfinished(projectId); onClose(); })}>{t("checkpoints.unfinished.putBack", { count: changes.length })}</button>
-          <button type="button" disabled={busy} onClick={onClose}>{t("checkpoints.unfinished.notNow")}</button>
+          <Button size="sm" variant="primary" disabled={busy || disabled} onClick={() => void attempt(async () => { await restoreUnfinished(projectId); onClose(); })}>{t("checkpoints.unfinished.putBack", { count: changes.length })}</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={onClose}>{t("checkpoints.unfinished.notNow")}</Button>
         </div>
-      </> : <button type="button" disabled={busy || disabled} onClick={() => void attempt(async () => setChanges(await getUnfinishedChanges(projectId)))}>{t("checkpoints.unfinished.putFilesBack")}</button>}
+      </> : <div className="unfinished-restore-actions"><Button size="sm" variant="primary" disabled={busy || disabled} onClick={() => void attempt(async () => setChanges(await getUnfinishedChanges(projectId)))}>{t("checkpoints.unfinished.putFilesBack")}</Button></div>}
     </div>
   );
 }
@@ -2286,13 +2149,10 @@ function UnfinishedRestoreBanner({ projectId, disabled, workspaceRevision, onClo
 function FatalState({ message, onHome, homeLabel }: { message: string; onHome: () => void; homeLabel: string }) {
   return (
     <main className="fatal-state">
-      <X size={24} />
-      <h1>{t("projectShell.unavailable")}</h1>
-      <p>{message}</p>
-      <div className="fatal-actions">
-        <button type="button" onClick={onHome}><ArrowLeft size={15} />{homeLabel}</button>
-        <button type="button" onClick={() => window.location.reload()}><RefreshCw size={15} />{t("common.reload")}</button>
-      </div>
+      <Empty fill tone="error" icon={<TriangleAlert size="md" />} title={t("projectShell.unavailable")} description={message} action={<>
+        <Button variant="primary" icon={<ArrowLeft size="sm" />} onClick={onHome}>{homeLabel}</Button>
+        <Button icon={<RefreshCw size="sm" />} onClick={() => window.location.reload()}>{t("common.reload")}</Button>
+      </>} />
     </main>
   );
 }
@@ -2321,4 +2181,10 @@ export function mergeFileChanges(
   const all = [...new Set([...earlier.paths, ...later.paths])].sort();
   const truncated = earlier.truncated || later.truncated || all.length > HOOK_FILES_MAX;
   return { paths: all.slice(0, HOOK_FILES_MAX), ...(truncated ? { truncated: true } : {}) };
+}
+
+/** A conversation with nothing in it yet asks what to make, with a line on what happens for the project's type. */
+function ChatStart({ type }: { type: string }) {
+  const key = isAppProjectType(type) ? type : "other";
+  return <div className="chat-start"><Empty fill title={t("projectShell.start.title")} description={t(`projectShell.start.${key}`)} /></div>;
 }

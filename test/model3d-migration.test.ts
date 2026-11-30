@@ -1,7 +1,7 @@
 import { ProjectManager } from "../src/daemon/projects.js";
 import { CanvasStore } from "../src/daemon/canvas-workspace.js";
 import { AssetLibrary } from "../src/daemon/asset-library.js";
-import type { ToolJob } from "../src/shared/contracts.js";
+import type { Model3DOptions } from "../src/shared/contracts.js";
 
 import { migrateModel3DSettings } from "../src/daemon/model3d-settings-migration.js";
 import { killAt } from "./fixtures/settings-transaction-process.js";
@@ -19,12 +19,10 @@ import { describe, expect, it, vi } from "vitest";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createApp } from "../src/daemon/app.js";
 import { ToolRunner } from "../src/daemon/tools.js";
-import { MeshyProvider } from "../src/daemon/meshy-provider.js";
-import { TripoProvider } from "../src/daemon/tripo-provider.js";
 import { TEST_GLB } from "./model3d-fixture.js";
 import {
   MODEL3D_MIGRATION_PACKAGES,
-  model3DMigrationPackageIssue,
+  checkModel3DMigrationPackage,
 } from "../src/daemon/model3d-migration-package.js";
 import { PluginIndex } from "../src/daemon/plugin-index.js";
 import { capabilityGrants } from "../src/daemon/project-plugins.js";
@@ -45,6 +43,7 @@ import { migratedMediaBoard, migratedMediaModel, type MediaMigrationState } from
 import { createCanvasBoard } from "../src/shared/canvas-workspace.js";
 import { createHash } from "node:crypto";
 import { model3DTransactionFiles, model3DSettingsTransaction, proposeModel3DTransaction } from "../src/daemon/model3d-settings-transaction.js";
+import { generateOnCanvas, libraryReference } from "./canvas-generation.js";
 
 describe("prepared 3D model reference migration", () => {
   const state: MediaMigrationState = { model3D: [{ source: "meshy", target: "plugin.ohmygame.meshy.meshy", models: [{ id: "custom-version", operations: ["text", "image"] }], processing: { id: "connection", operations: ["remesh", "retexture", "animate"] } }] };
@@ -92,7 +91,7 @@ describe("prepared 3D model reference migration", () => {
   });
 });
 
-describe("prepared Hyper3D enablement split", () => {
+describe("Hyper3D enablement split", () => {
   it.each([[], ["hyper3d"], ["cloud-hyper3d"], ["hyper3d", "cloud-hyper3d"]].map((disabled) => ({ disabled })))("preserves both effective switches from $disabled", async ({ disabled }) => {
     const directory = await mkdtemp(path.join(tmpdir(), "hyper3d-switches-"));
     try {
@@ -116,6 +115,14 @@ describe("prepared Hyper3D enablement split", () => {
 describe.each(MODEL3D_MIGRATION_PACKAGES)(
   "$provider reviewed Beta migration package",
   (pin) => {
+    const host = { meshy: "assets.meshy.ai", tripo: "openapi-dl.data.tripo3d.com", hyper3d: "file.hyper3d.com" }[pin.provider];
+    function rodinResponse(url: string, artifact: string, submit: () => string) {
+      if (url.endsWith("/status")) return Response.json({ jobs: [{ status: "Done" }] });
+      if (url.endsWith("/download")) return Response.json({ list: [{ name: "model.glb", url: artifact }] });
+      if (url.endsWith("/rodin") || url.endsWith("/rodin_texture_only"))
+        return Response.json({ uuid: submit(), jobs: { subscription_key: "status-key" } });
+      throw new Error("Unexpected Rodin endpoint");
+    }
     async function fixture(
       check: (directory: string, root: string) => Promise<void>,
     ) {
@@ -148,7 +155,9 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
         await writeFile(
           path.join(directory, "plugin-store/origins.json"),
           JSON.stringify({
-            [`${pin.id}@${pin.version}`]: {
+            [`${pin.id}@${pin.version}`]: pin.type === "release" ? {
+              type: "github", repository: "WhiteTowerAI/ohmygame-plugins", release: `${pin.provider}-v${pin.version}`,
+            } : {
               type: "npm",
               package: pin.package,
               version: pin.version,
@@ -241,8 +250,8 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
         }
         const before = await snapshot(directory);
         expect(
-          await model3DMigrationPackageIssue(directory, pin.provider),
-        ).toBeUndefined();
+          (await checkModel3DMigrationPackage(directory, pin.provider)).manifest,
+        ).toEqual(manifest);
         expect(await snapshot(directory)).toEqual(before);
         const prepared = JSON.parse(
           await readFile(".runtime/preinstalled-plugins/index.json", "utf8"),
@@ -252,6 +261,22 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
         ).toBe(false);
       });
     });
+
+    if (pin.provider === "meshy") {
+      it("defers an installation indexed as 0.1.1 before changing any settings", async () => {
+        await fixture(async (directory) => {
+          const indexFile = path.join(directory, "plugin-store/index.json");
+          const index = JSON.parse(await readFile(indexFile, "utf8"));
+          index.entries[0].version = "0.1.1";
+          await writeFile(indexFile, JSON.stringify(index));
+          const before = await snapshot(directory);
+          expect(await migrateModel3DSettings(directory, "meshy")).toEqual({
+            status: "deferred", reasons: ["plugin-release-not-reviewed"],
+          });
+          expect(await snapshot(directory)).toEqual(before);
+        });
+      });
+    }
 
     const target = `plugin.ohmygame.${pin.provider}.${pin.provider}`;
     const files = model3DSettingsFiles(pin.provider);
@@ -345,14 +370,15 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
         board.board.nodes.push({ id: "future", type: "model-3d", position: { x: 0, y: 0 }, data: { model: legacy, operation: "text", prompt: "Future tower", images: [], targetPolycount: 4000, texture: true, pbr: false } });
         board.board.editorLayout.nodes.future = { x: 0, y: 0 };
         await oldCanvas.saveBoard(project.id, board.board, board.revision);
-        await oldCanvas.close(); await oldTools.close();
+        await oldCanvas.close();
         const runtime = await ModelRuntime.create({ authPath: path.join(directory, "auth.json"), modelsPath: path.join(directory, "models.json"), modelsStorePath: path.join(directory, "catalog.json"), allowModelNetwork: false });
         const request = vi.fn<typeof fetch>(async () => { throw new Error("Unexpected provider request"); });
-        const artifact = pin.provider === "meshy" ? "https://assets.meshy.ai/model.glb" : "https://cdn.tripo3d.ai/model.glb";
+        const artifact = `https://${host}/model.glb`;
         let taskNumber = 0;
         const pluginRequest = vi.fn<typeof fetch>(async (url, init) => {
           if (String(url) === artifact) return new Response(new Uint8Array(TEST_GLB));
           if (String(url).endsWith("/files")) return Response.json({ code: 0, data: { file_token: "source-file" } });
+          if (pin.provider === "hyper3d") return rodinResponse(String(url), artifact, () => `plugin-${++taskNumber}`);
           const id = init?.method === "POST" ? `plugin-${++taskNumber}` : String(url).split("/").at(-1);
           if (pin.provider === "meshy") return init?.method === "POST" ? Response.json({ result: id }) : Response.json({ id, status: "SUCCEEDED", model_urls: { glb: artifact } });
           return init?.method === "POST" ? Response.json({ code: 0, data: { task_id: id } }) : Response.json({ code: 0, data: { task_id: id, status: "success", output: { model_url: artifact } } });
@@ -383,21 +409,21 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
           ] as const) statuses.push((await app.inject({ method, url: endpoint + suffix, ...(payload ? { payload } : {}) })).statusCode);
           expect(statuses).toEqual(Array(10).fill(409));
           expect(await settingsSnapshot(directory, model3DTransactionFiles(pin.provider))).toEqual(beforeRequests);
-          const started = await app.inject({ method: "POST", url: "/tools/image-to-3d/jobs", payload: { model: { provider: pin.provider, id: definition.id }, operation: "text", prompt: "A stone tower", images: [], texture: false, pbr: false } });
-          expect(started.statusCode, started.body).toBe(202);
-          let completed: ToolJob | undefined;
-          await expect.poll(async () => { completed = (await app.inject("/tool-jobs")).json().find((job: { id: string }) => job.id === started.json().id); return completed?.status; }, { timeout: 10_000 }).not.toBe("running");
+          let completed = await (await generateOnCanvas(app, "model-3d", { model: { provider: pin.provider, id: definition.id }, operation: "text", prompt: "A stone tower", images: [], texture: false, pbr: false })).finished();
           expect(completed, JSON.stringify(completed)).toMatchObject({ status: "succeeded", model: { provider: target, id: definition.id } });
           expect(taskNumber).toBe(1);
-          const sourceAssetId = completed!.run?.files[0]?.assetId;
+          const sourceAssetId = completed.assetId;
           expect(sourceAssetId).toBeTruthy();
-          const options = pin.provider === "meshy" ? { textureModel: "meshy-6" } : { textureQuality: "detailed" };
-          const textured = await app.inject({ method: "POST", url: "/tools/image-to-3d/jobs", payload: { model: { provider: pin.provider, id: definition.id }, operation: "retexture", sourceAssetId, prompt: "Weathered stone", images: [], options } });
-          expect(textured.statusCode).toBe(202);
-          await expect.poll(async () => { completed = (await app.inject("/tool-jobs")).json().find((job: { id: string }) => job.id === textured.json().id); return completed?.status; }, { timeout: 10_000 }).not.toBe("running");
+          const options = ({ meshy: { textureModel: "meshy-6" }, tripo: { textureQuality: "detailed" }, hyper3d: {} } satisfies Record<string, Model3DOptions>)[pin.provider] as Model3DOptions;
+          const images = pin.provider === "hyper3d" ? [await libraryReference(app)] : [];
+          completed = await (await generateOnCanvas(app, "model-3d", { model: { provider: pin.provider, id: definition.id }, operation: "retexture", source: { type: "library", assetId: sourceAssetId! }, prompt: "Weathered stone", images, options })).finished();
           expect(completed, JSON.stringify(completed)).toMatchObject({ status: "succeeded", model: { provider: target, id: "connection" } });
-          const texturePost = pluginRequest.mock.calls.find(([url, init]) => init?.method === "POST" && String(url).endsWith(pin.provider === "meshy" ? "/retexture" : "/models/texture"));
-          expect(JSON.parse(String(texturePost?.[1]?.body))).toMatchObject(pin.provider === "meshy" ? { ai_model: "meshy-6", model_url: expect.stringContaining("data:") } : { texture_quality: "detailed", input: "source-file" });
+          const texturePost = pluginRequest.mock.calls.find(([url, init]) => init?.method === "POST" && String(url).endsWith({ meshy: "/retexture", tripo: "/models/texture", hyper3d: "/rodin_texture_only" }[pin.provider]));
+          if (pin.provider === "hyper3d") {
+            const form = texturePost?.[1]?.body as FormData;
+            expect(form.get("model")).toBeInstanceOf(Blob);
+            expect(form.get("image")).toBeInstanceOf(Blob);
+          } else expect(JSON.parse(String(texturePost?.[1]?.body))).toMatchObject(pin.provider === "meshy" ? { ai_model: "meshy-6", model_url: expect.stringContaining("data:") } : { texture_quality: "detailed", input: "source-file" });
           expect(taskNumber).toBe(2); expect(request).not.toHaveBeenCalled();
         } finally { await app.close(); }
 
@@ -491,66 +517,6 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
       });
     });
 
-    it.each(["enabled", "cleared-key", "changed-key", "plugin-disabled", "provider-disabled", "missing-grants", "uninstalled", "unapproved-host", "insecure-url"])("uses current plugin authorization for an old native job (%s)", async (mode) => {
-      await fixture(async (directory, root) => {
-        let failDownload = true;
-        const host = pin.provider === "meshy" ? "assets.meshy.ai" : "cdn.tripo3d.ai";
-        const artifact = mode === "unapproved-host" ? "https://unapproved.test/model.glb" : `${mode === "insecure-url" ? "http" : "https"}://${host}/model.glb`;
-        const request = vi.fn<typeof fetch>(async (url, init) => {
-          if (String(url) === artifact) return failDownload ? new Response("offline", { status: 503 }) : new Response(new Uint8Array(TEST_GLB));
-          if (pin.provider === "meshy") return init?.method === "POST" ? Response.json({ result: "owned-task" }) : Response.json({ status: "SUCCEEDED", model_urls: { glb: artifact } });
-          if (String(url).endsWith("/files")) return Response.json({ code: 0, data: { file_token: "owned-file" } });
-          return init?.method === "POST" ? Response.json({ code: 0, data: { task_id: "owned-task" } }) : Response.json({ code: 0, data: { status: "success", output: { model_url: artifact } } });
-        });
-        const Native = pin.provider === "meshy" ? MeshyProvider : TripoProvider;
-        const original = new ToolRunner(directory, { generate: vi.fn() }, new Native(() => "private-canary", request, 0));
-        await original.load();
-        const job = original.start("image-to-3d", { model: { provider: pin.provider, id: MODEL_3D_PRESETS[pin.provider][0]!.id }, images: [{ mediaType: "image/png", data: "aW1hZ2U=" }] });
-        await expect.poll(() => original.jobs()[0]?.status).toBe("failed"); await original.close();
-        const { before, plan, transaction } = await transactionPlan(directory, root);
-        await transaction.prepareSettingsTransaction(directory, before, plan.changes);
-        await transaction.resumeSettingsTransaction(directory);
-        await transaction.commitSettingsTransaction(directory);
-        const record = (await transaction.committedMigration(directory))!;
-        if (mode === "cleared-key" || mode === "changed-key") {
-          const file = path.join(directory, "plugin-store/configuration.json"), stored = JSON.parse(await readFile(file, "utf8"));
-          if (mode === "cleared-key") delete stored.plugins[pin.id].apiKey;
-          else stored.plugins[pin.id].apiKey.value = "changed-plugin-key";
-          await writeFile(file, JSON.stringify(stored));
-        }
-        if (mode === "plugin-disabled" || mode === "missing-grants") {
-          const file = path.join(directory, "plugin-store/grants.json"), stored = JSON.parse(await readFile(file, "utf8"));
-          if (mode === "plugin-disabled") stored.plugins[pin.id].enabled = false;
-          else stored.plugins[pin.id].allowed = [];
-          await writeFile(file, JSON.stringify(stored));
-        }
-        if (mode === "provider-disabled") await writeFile(path.join(directory, "model-visibility.json"), JSON.stringify({ version: 1, hidden: {}, disabled: [target] }));
-        if (mode === "uninstalled") await rm(root, { recursive: true });
-        const runtime = await ModelRuntime.create({ authPath: path.join(directory, "auth.json"), modelsPath: path.join(directory, "models.json"), modelsStorePath: path.join(directory, "catalog.json"), allowModelNetwork: false });
-        const app = createApp({ dataDirectory: directory, piAgentDirectory: directory, createModelRuntime: async () => runtime, model3DFetch: request, model3DMigrations: [record] });
-        try {
-          await app.ready(); failDownload = false; request.mockClear();
-          expect((await app.inject({ method: "POST", url: `/tool-jobs/${job.id}/retry` })).statusCode).toBe(202);
-          let current: { status: string; error?: string } | undefined;
-          await expect.poll(async () => {
-            current = (await app.inject("/tool-jobs")).json()[0]; return current?.status;
-          }).toBe(mode === "enabled" ? "succeeded" : "failed");
-          if (mode === "enabled") {
-            expect(request.mock.calls.length).toBeGreaterThan(0);
-            expect(request.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
-            expect(request.mock.calls.every(([, init]) => init?.redirect === "error")).toBe(true);
-          } else {
-            if (mode === "unapproved-host" || mode === "insecure-url") {
-              expect(request).toHaveBeenCalledTimes(1);
-              expect(request.mock.calls.some(([url]) => String(url) === artifact)).toBe(false);
-            } else expect(request).not.toHaveBeenCalled();
-            expect(current?.error).toMatch(/plugin|connection or input changed|address/);
-          }
-          expect(JSON.parse(await readFile(path.join(directory, `${pin.provider}.json`), "utf8")).apiKey).toBe("private-canary");
-        } finally { await app.close(); }
-      });
-    });
-
     it("seals the exact custom/preset and processing identities independently of later settings or uninstall", async () => {
       await fixture(async (directory, root) => {
         await seed(directory);
@@ -617,7 +583,7 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
         const record = JSON.parse(plan.changes.get(file)!.toString());
         if (failure === "version") record.version = 2;
         if (failure === "operation") record.models[0].operations = ["animate"];
-        if (failure === "source") record.source = "hyper3d";
+        if (failure === "source") record.source = pin.provider === "hyper3d" ? "meshy" : "hyper3d";
         if (failure === "duplicate") record.models.push(record.models[0]);
         if (failure === "extra") record.future = "keep";
         if (failure === "conflict") {
@@ -697,7 +663,7 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
         expect(plan.counts).toEqual({
           keys: 1,
           definitions: 1,
-          providerPreferences: 1,
+          providerPreferences: pin.provider === "hyper3d" ? 2 : 1,
           defaultModel3D: true,
           modelStoreUpgrade: true,
         });
@@ -709,7 +675,7 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
         });
         expect(config.plugins.unrelated.token.extra).toBe(true);
         const prefs = JSON.parse(plan.changes.get(files[2])!.toString());
-        expect(prefs.disabled).toEqual([pin.provider, "unrelated", target]);
+        expect(prefs.disabled).toEqual([pin.provider, "unrelated", ...(pin.provider === "hyper3d" ? ["cloud-hyper3d"] : []), target]);
         expect(prefs.defaultModel3D).toEqual({
           provider: target,
           id: custom.id,
@@ -1033,7 +999,9 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
             });
           if (failure === "permissions")
             await edit("grants.json", (value) => {
-              value.plugins[pin.id].allowed = [];
+              value.plugins[pin.id].allowed = pin.provider === "meshy"
+                ? value.plugins[pin.id].allowed.filter((grant: string) => grant !== "network:cdn.meshy.ai")
+                : [];
             });
           if (failure === "source")
             await edit("origins.json", (value) => {
@@ -1041,7 +1009,7 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
             });
           const before = await snapshot(directory);
           expect(
-            await model3DMigrationPackageIssue(directory, pin.provider),
+            (await checkModel3DMigrationPackage(directory, pin.provider)).issue,
           ).toBe(expected);
           expect(await snapshot(directory)).toEqual(before);
         });
@@ -1049,9 +1017,3 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
     );
   },
 );
-
-it("does not treat an unreviewed Hyper3D package as a migration target", async () => {
-  expect(await model3DMigrationPackageIssue("/unused", "hyper3d")).toBe(
-    "plugin-release-not-reviewed",
-  );
-});

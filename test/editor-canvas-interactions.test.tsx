@@ -36,7 +36,7 @@ function Canvas({ id = "primary" }: { id?: string }) {
     },
   ]);
   return (
-    <div className="interactive-story-canvas" tabIndex={0}>
+    <div className="canvas-surface" tabIndex={0}>
       <EditorCanvas
         id={id}
         nodes={nodes}
@@ -252,7 +252,7 @@ async function clickTool(label: string) {
 }
 
 it("uses the hand tool for left-drag and returns to selection after switching tools", async () => {
-  await clickTool("Pan canvas");
+  await clickTool("Pan");
   await act(async () => {
     firstNode().dispatchEvent(new MouseEvent("click", { bubbles: true }));
     firstNode().dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));

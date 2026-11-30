@@ -34,7 +34,7 @@ describe("AI table editing", () => {
       revision: base.revision,
     });
     storage.changeGeneration("items", { instruction: "Balance equipment" });
-    await storage.generate("items", model, "high");
+    await storage.generate("items", model, { reasoningLevel: "high" });
     expect(api.generate).toHaveBeenCalledWith("project", "items", {
       instruction: "Balance equipment",
       model,
@@ -59,7 +59,7 @@ describe("AI table editing", () => {
         }),
     );
     storage.changeGeneration("items", { instruction: "Add weapons" });
-    const pending = storage.generate("items", model);
+    const pending = storage.generate("items", model, {});
     await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
     storage.update({ ...base.table, title: "My manual edit" });
     const candidate = { ...base.table, title: "AI weapons" };
@@ -89,7 +89,7 @@ describe("AI table editing", () => {
       revision: "remote",
     });
     storage.changeGeneration("items", { instruction: "Add weapons" });
-    await storage.generate("items", model);
+    await storage.generate("items", model, {});
     expect(storage.sessions.get("items")!.local).toEqual(base.table);
     expect(storage.generations.items!.proposal).toEqual(candidate);
     expect(api.save).not.toHaveBeenCalled();
@@ -105,7 +105,7 @@ describe("AI table editing", () => {
       revision: "base",
     });
     storage.changeGeneration("items", { instruction: "Create items" });
-    await storage.generate("items", model);
+    await storage.generate("items", model, {});
     expect(storage.generations.items).toMatchObject({
       instruction: "Create items",
       error: "Output limit",

@@ -1,7 +1,7 @@
 import { followCanvasChanges } from "./canvas-sync.js";
 import { workspaceVersion } from "./workspace-version.js";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AGENT_REASONING_LEVELS, type AgentModelRef, type AgentReasoningLevel, type AssetCanvasTextGenerationSource } from "../shared/contracts.js";
+import { AGENT_REASONING_LEVELS, type AgentModelRef, type AgentReasoningLevel, type AssetCanvasTextGenerationSource, type TextEffort } from "../shared/contracts.js";
 import type { CanvasWorkspaceDetail } from "../shared/canvas-workspace.js";
 import {
   canvasDocumentPath,
@@ -27,6 +27,7 @@ export interface DocumentGenerationState {
   instruction: string;
   model?: AgentModelRef;
   reasoningLevel?: AgentReasoningLevel;
+  nativeReasoningLevel?: string;
   generating?: boolean;
   applying?: boolean;
   error?: string;
@@ -392,13 +393,13 @@ export function useCanvasDocuments(projectId: string, enabled = true) {
     [update, flush, changeGeneration],
   );
   const generate = useCallback(
-    async (id: string, model: AgentModelRef, reasoningLevel?: AgentReasoningLevel, referenceSource?: AssetCanvasTextGenerationSource, prepare?: () => Promise<void>) => {
+    async (id: string, model: AgentModelRef, effort: TextEffort, referenceSource?: AssetCanvasTextGenerationSource, prepare?: () => Promise<void>) => {
       const state = generationStates.current[id],
         instruction = state?.instruction.trim();
       if (!instruction || state?.generating || state?.applying)
         return;
       let autoApply = false;
-      changeGeneration(id, { generating: true, model, reasoningLevel, error: undefined });
+      changeGeneration(id, { generating: true, model, reasoningLevel: effort.reasoningLevel, nativeReasoningLevel: effort.nativeReasoningLevel, error: undefined });
       try {
         await prepare?.();
         await flush();
@@ -407,7 +408,7 @@ export function useCanvasDocuments(projectId: string, enabled = true) {
         const result = await generateCanvasDocument(projectId, id, {
           instruction,
           model,
-          reasoningLevel,
+          ...effort,
           referenceSource,
           revision: base.revision,
         }, version);
@@ -502,6 +503,7 @@ export function readDocumentGenerations(key: string): Record<string, DocumentGen
         instruction: state.instruction,
         model: typeof state.model?.provider === "string" && typeof state.model?.id === "string" ? { provider: state.model.provider, id: state.model.id } : undefined,
         reasoningLevel: AGENT_REASONING_LEVELS.includes(state.reasoningLevel!) ? state.reasoningLevel : undefined,
+        nativeReasoningLevel: typeof state.nativeReasoningLevel === "string" && state.nativeReasoningLevel ? state.nativeReasoningLevel.slice(0, 100) : undefined,
         proposal: typeof state.proposal === "string" ? state.proposal : undefined,
         proposalStatus: state.proposalStatus === "complete" || state.proposalStatus === "incomplete" ? state.proposalStatus : undefined,
         error: state.generating ? t("canvasDocs.generationInterrupted")

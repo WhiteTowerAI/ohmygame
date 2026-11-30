@@ -64,7 +64,6 @@ function detail(turnId: string, changes?: TurnChanges): ConversationDetail {
     cursor: 0,
     agent: { status: "idle" },
     settings: {},
-    plan: { mode: "normal" },
     pendingPrompts: [], scheduledMessages: [],
     turns: [
       {
@@ -347,6 +346,20 @@ describe("project shell layout", () => {
     ).toContain("history-entry");
   });
 
+  it("asks what to make in a conversation with nothing in it yet, and not once it has turns", async () => {
+    vi.doMock(CODING_WORKSPACE, () => ({ CodingWorkspace: () => null }));
+    await openProject(() => undefined, { ...detail("history"), turns: [] });
+    await settle();
+    expect(container.querySelector(".chat-start .ui-empty-title")?.textContent).toBe("What should we make?");
+    // The line says what happens for the project's type, here a General project.
+    expect(container.querySelector(".chat-start .ui-empty-description")?.textContent).toBe("Say what game you want; the agent suggests what to build it with.");
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await openProject(() => undefined, detail("history"));
+    await settle();
+    expect(container.querySelector(".chat-start")).toBeNull();
+  });
+
   it("applies streamed text together on a frame, at most every 50 ms, before any later event", async () => {
     vi.doMock(CODING_WORKSPACE, () => ({ CodingWorkspace: () => null }));
     const daemon = await openProject(() => undefined, detail("history"));
@@ -513,7 +526,7 @@ describe("plugins in the project shell", () => {
 
   it("shows a Plugin Builder draft's panel page under a Preview tab, as an installed plugin's", async () => {
     vi.doMock(CODING_WORKSPACE, () => ({ CodingWorkspace: () => null }));
-    await openProject(
+    const daemon = await openProject(
       (route) => {
         if (route.startsWith("/projects/project/plugin-panels")) return Response.json([
           { id: "main", plugin: "acme/board", version: "1.0.0", title: "Board", area: "right", capabilities: {}, commands: [], url: "http://plugins.test/acme/board/1.0.0/panel/index.html" },
@@ -533,6 +546,12 @@ describe("plugins in the project shell", () => {
       "http://plugins.test/acme/board/1.0.0/panel/index.html",
       "http://plugins.test/_draft/2b2c8e0a-0000-4000-8000-000000000000/panel/index.html?revision=abc",
     ]));
+    // A restore, such as a plugin's change outside a turn, remounts the workspace but not the pages, which hear it as files.
+    const before = [...document.querySelectorAll("iframe.plugin-frame")];
+    await act(async () => daemon.send(1, "workspace.restored", { version: "restored", changed: ["fx/spark.js"] }));
+    await settle();
+    expect([...document.querySelectorAll("iframe.plugin-frame")]).toEqual(before);
+    expect(before.every((frame) => frame.isConnected)).toBe(true);
   });
 
   it("captures a plugin panel for an agent's panel_screenshot, only in the desktop app", async () => {
@@ -592,9 +611,23 @@ describe("plugins in the project shell", () => {
     );
     await settle();
     expect(handled).toHaveBeenCalledOnce();
-    expect(container.querySelector(".composer-error")?.textContent).toContain("Failed to fetch");
+    // Said in the person's words, not the browser's "Failed to fetch".
+    expect(container.querySelector(".composer-error")?.textContent).toContain("Background service unavailable");
     expect(container.querySelector(".composer-info")).toBeNull();
     expect(promptText(container)).toBe("");
+  });
+
+  it("keeps Plan on in the conversation after a first message sent in plan mode", async () => {
+    vi.doMock(CODING_WORKSPACE, () => ({ CodingWorkspace: () => null }));
+    const handled = vi.fn();
+    await openProject(
+      () => undefined,
+      detail("live-turn"),
+      { initialPrompt: { generation: 1, prompt: "Plan my game", mentions: [], images: [], mode: "planning" }, onInitialPromptHandled: handled },
+    );
+    await settle();
+    expect(handled).toHaveBeenCalledOnce();
+    expect(container.querySelector(".composer-plan-mode")).not.toBeNull();
   });
 
   it("shows a plugin's frame once its page has the app's theme", async () => {
@@ -1933,30 +1966,6 @@ describe("checkpoints in the project shell", () => {
     expect(save).toHaveBeenCalledTimes(2);
     expect(exported()).toBe(1);
     expect(document.body.textContent).toContain("Disk full");
-  });
-
-  it("reopens a story's closed Code panel to show a file the chat links to", async () => {
-    const PLAYABLE = path.resolve("src/renderer/playable-editor-workspace.tsx");
-    vi.doMock(PLAYABLE, () => ({ PlayableEditorWorkspace: () => <p>Story editor</p> }));
-    const linked = detail("live-turn");
-    linked.turns[0]!.items[1] = { ...linked.turns[0]!.items[1]!, text: "Edited [the story](story/scenes.json)." } as never;
-    try {
-      await openProject((route) => route === "/projects/project" ? Response.json({
-        id: "project", name: "Test", type: "interactive-story", workspacePath: "/tmp/project",
-        updatedAt: new Date(0).toISOString(), preview: { status: "stopped" },
-      }) : undefined, linked);
-      // A story offers a canvas too, but its panels belong to the story editor.
-      expect(container.textContent).toContain("Story editor");
-      const codeTab = () => [...container.querySelectorAll('[role="tab"]')].find((tab) => tab.getAttribute("aria-label") === "Code");
-      expect(codeTab()).toBeDefined();
-      await click("Close Code");
-      expect(codeTab()).toBeUndefined();
-      await act(async () => container.querySelector<HTMLAnchorElement>(".workspace-file-link")!.click());
-      await settle();
-      expect(codeTab()?.getAttribute("aria-selected")).toBe("true");
-    } finally {
-      vi.doUnmock(PLAYABLE);
-    }
   });
 
   it("publishes from the top bar's Publish menu, or exports the web build there after saving", async () => {

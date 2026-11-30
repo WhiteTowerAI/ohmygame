@@ -5,7 +5,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
 import { AUDIO_VOICE_ID_MAX_LENGTH, AUDIO_VOICE_ID_PATTERN, type AudioGenerationRequest, type AudioModel, type AudioOutputFormat, type AudioTranscription, type AudioTranscriptionRequest, type AudioVoice, type AudioVoicePage, type GeneratedAudio } from "../shared/audio.js";
-import type { BackgroundRemovalModel, ImageModelRef, ImageModel, Model3DModel, Model3DOptions, Model3DAnimationAction, Model3DBalance, PromptImage, VideoModel, VideoReferenceMode } from "../shared/contracts.js";
+import type { BackgroundRemovalModel, ImageModelRef, ImageModel, MediaProviderStatus, Model3DModel, Model3DOptions, Model3DAnimationAction, Model3DBalance, PromptImage, VideoModel, VideoReferenceMode } from "../shared/contracts.js";
 import { MAX_ANIMATION_ACTIONS } from "../shared/generation-config.js";
 import { MAX_MEDIA_FRAMES } from "../shared/media-tools.js";
 import { mergeAnimationClips } from "./merge-animations.js";
@@ -21,7 +21,8 @@ import { applyBackgroundAlpha, BACKGROUND_IMAGE_MAX_BYTES, prepareBackgroundImag
 import { GenerationShutdown, MediaTaskBusyError, MEDIA_TASK_FILE_MAX_BYTES, type MediaTaskJournal, type MediaTaskStart } from "./media-task-journal.js";
 import { MediaTaskReuse } from "./media-task-reuse.js";
 import { ImageGenerationError, type GeneratedImage, type ImageGenerationInput, type ImageGenerationRecovery } from "./openai-image.js";
-import { localizePluginString, type PluginIndexEntry } from "./plugin-index.js";
+import { localizePluginString, type PluginIndexEntry, type PluginLocale } from "./plugin-index.js";
+import { pluginParams, pluginParamViews } from "../shared/canvas-plugin-nodes.js";
 import { MediaInputFiles } from "./plugin-media-files.js";
 import { composeGif, withMediaTask } from "./media-tools.js";
 import { PluginMediaModelChoiceError, PluginMediaModelChoices, type PluginMediaModelChoice } from "./plugin-media-models.js";
@@ -104,6 +105,24 @@ function audioFormat(audio: { codec: string; mime: string }): AudioOutputFormat 
 }
 
 /** A model's `data`, given back to the adapter. */
+/**
+ * The settings an image model's adapter gets: each one it declares, with its
+ * default where the request gave none. A value it doesn't declare, or one
+ * that doesn't fit, is refused rather than dropped, so a caller learns its
+ * request wasn't what ran.
+ */
+function imageModelParams(entry: PluginIndexEntry, model: PluginMediaModels["image"] | undefined, values: Record<string, string | number | boolean> | undefined): Record<string, string | number | boolean> | undefined {
+  const declared = model?.params ?? {};
+  const unknown = Object.keys(values ?? {}).filter((key) => !Object.hasOwn(declared, key));
+  if (unknown.length) {
+    const known = Object.keys(declared);
+    throw new ImageGenerationError(`${model?.id ?? "This model"} has no setting ${unknown.join(", ")}. ${known.length ? `Its settings are ${known.join(", ")}.` : "It has no settings."}`, 400);
+  }
+  if (!Object.keys(declared).length) return undefined;
+  try { return pluginParams(declared, values ?? {}, (title) => localizePluginString(entry, title, "en")); }
+  catch (cause) { throw new ImageGenerationError(cause instanceof Error ? cause.message : String(cause), 400); }
+}
+
 function modelData(model: { data?: Record<string, unknown> } | undefined): { modelData?: Record<string, unknown> } {
   return model?.data ? { modelData: model.data } : {};
 }
@@ -124,10 +143,8 @@ interface RunOptions {
   limitMs: number;
   signal?: AbortSignal | undefined;
   Failure: Failure;
-  /** Where a task is kept so a retry after a restart resumes it. */
+  /** Keeps the task receipt for this recovery ID. */
   journal?: MediaTaskJournal | undefined;
-  /** Do not reinterpret a missing pre-upgrade receipt as a new submission. */
-  resumeOnly?: boolean;
   preserveTaskOnStop?: boolean;
 }
 
@@ -167,10 +184,26 @@ export class PluginMediaProviders {
     return providers;
   }
 
-  /** The image models of each provider that makes images, as the image catalog lists them. */
-  async imageProviders(): Promise<Array<{ id: string; name: string; models: ImageModel[] }>> {
+  /**
+   * The providers of `kind` whose API key hasn't been set, which list no
+   * models, as a model menu's status saying what to set up.
+   */
+  async waitingForKey(kind: PluginMediaKind): Promise<MediaProviderStatus[]> {
+    const waiting: MediaProviderStatus[] = [];
+    for (const entry of await this.services.everyProject()) {
+      for (const provider of entry.manifest.contributes?.providers ?? []) {
+        if (!provider.media?.[kind] || !provider.apiKey || this.services.values.secret(entry, provider.apiKey) !== undefined) continue;
+        waiting.push({ provider: pluginModelProviderId(entry.id, provider.id), providerName: localizePluginString(entry, provider.title, "en"), state: "empty", setup: "api-key", message: "Add its API key in Providers." });
+      }
+    }
+    return waiting;
+  }
+
+  /** The image models of each provider that makes images, as the image catalog lists them, in `locale`. */
+  async imageProviders(locale: PluginLocale = "en"): Promise<Array<{ id: string; name: string; models: ImageModel[] }>> {
     return Promise.all((await this.providers()).filter((item) => item.media.image).map(async (item) => {
       const name = this.#name(item);
+      const text = (value: string) => localizePluginString(item.entry, value, locale);
       return {
         id: item.id,
         name,
@@ -178,7 +211,7 @@ export class PluginMediaProviders {
           provider: item.id,
           providerName: name,
           id: model.id,
-          name: model.title ? localizePluginString(item.entry, model.title, "en") : model.id,
+          name: model.title ? text(model.title) : model.id,
           protocol: "plugin",
           sizes: [],
           generationOptions: model.supportsResolution === false && model.supportsAspectRatio === false ? [] : (model.resolutions.length ? model.resolutions : ["1K" as const]).flatMap((resolution) => (model.aspectRatios.length ? model.aspectRatios : ["1:1" as const]).map((aspectRatio) => ({ resolution, aspectRatio }))),
@@ -188,6 +221,8 @@ export class PluginMediaProviders {
           maxReferenceImages: model.maxReferenceImages ?? 0,
           ...(model.minReferenceImages ? { minReferenceImages: model.minReferenceImages } : {}),
           ...(model.promptOptionalWithReference ? { promptOptionalWithReference: true } : {}),
+          ...(model.params && Object.keys(model.params).length ? { params: pluginParamViews(model.params, text) } : {}),
+          ...(model.referenceImageLabels ? { referenceImageLabels: model.referenceImageLabels.map(text) } : {}),
           maxOutputs: 1,
         })),
       };
@@ -717,21 +752,21 @@ export class PluginMediaProviders {
     const item = (await this.providers()).find((candidate) => candidate.id === model.provider);
     if (!item?.media.image) throw new ImageGenerationError("The selected image provider is unavailable. Check its plugin and key.", 503);
     const recoverable = item.media.image.recoverable;
-    if (!recoverable && recovery?.resuming && recovery.receiptRecorded !== false)
-      throw new ImageGenerationError("This provider no longer supports image recovery. Restore its recovery support to retry the saved task.", 409);
     if (recoverable && !recovery) throw new ImageGenerationError("This provider requires a durable image job", 409);
     if (recoverable && (recovery!.outputs ?? 1) !== 1) throw new ImageGenerationError("Recoverable images take one output per generation", 400);
     const declared = (await this.#models(item, "image")).find((candidate) => candidate.id === model.id);
+    const params = imageModelParams(item.entry, declared, input.params);
     return this.#produce(item, "image", {
       model: model.id,
       prompt: input.prompt,
+      ...(params ? { params } : {}),
       ...(declared?.supportsResolution !== false && input.resolution ? { resolution: input.resolution } : {}),
       ...(declared?.supportsAspectRatio !== false && input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
       ...(input.transparentBackground ? { transparentBackground: true } : {}),
       references: await scaleReferences(input.images ?? [], declared?.maxReferenceImageDimension),
       ...modelData(declared),
     }, { limitMs: item.media.image.maxMinutes ? item.media.image.maxMinutes * 60_000 : IMAGE_LIMIT_MS, signal, Failure: ImageGenerationError,
-      ...(recoverable ? { journal: recovery!.journal, resumeOnly: recovery!.resuming, preserveTaskOnStop: true, configuration: item.media.image.configuration } : {}),
+      ...(recoverable ? { journal: recovery!.journal, preserveTaskOnStop: true, configuration: item.media.image.configuration } : {}),
       ...(declared?.animationFrames === true ? { outputLimit: MAX_MEDIA_FRAMES } : {}) }, async (outputs, stopped) => {
       if (declared?.animationFrames === true && outputs.length > 1) {
         if (!this.#dataDirectory) throw new ImageGenerationError("Animation frame output needs an application data directory", 500);
@@ -1099,13 +1134,8 @@ export class PluginMediaProviders {
       if (begun.state === "changed" || begun.state === "unconfirmed") {
         journal.release();
         throw new Failure(begun.state === "changed"
-          ? `${name}: the provider, its key or the request changed since this ${kind} started. Restore them to resume, or start a new generation.`
-          : `${name} may have started this ${kind} already, but its answer was lost. Check ${name}'s own site before starting a new one; retrying won't start another.`, 409);
-      }
-      // A staged start also returns "new", but must replay its saved submit responses.
-      if (options.resumeOnly && begun.state === "new" && !journal.hasSubmissions()) {
-        try { await journal.clear(); } finally { journal.release(); }
-        throw new Failure(`${name}: no saved image task can be resumed. Check the provider's result before explicitly starting a new generation.`, 409);
+          ? `${name}: the provider, its key or the request changed since this ${kind} started. Check the provider before starting a new generation.`
+          : `${name} may have started this ${kind} already, but its answer was lost. Check ${name}'s own site before starting a new generation.`, 409);
       }
     }
     let task = begun.state === "resume" ? begun.task : undefined;
@@ -1114,7 +1144,7 @@ export class PluginMediaProviders {
     let settled = false;
     // Whether the vendor has the result ready, so only fetching it is left.
     let ready = false;
-    // Whether the journal keeps the request after this run, for a retry to resume.
+    // Whether the journal keeps the receipt after this run.
     let keep = false;
     try {
       let answer: Answer;
@@ -1190,7 +1220,7 @@ export class PluginMediaProviders {
     } catch (cause) {
       const shutdown = signal?.aborted && signal.reason instanceof GenerationShutdown;
       if (shutdown) {
-        // The app is closing: keep the task for a retry to resume, and let the vendor go on.
+        // The app is closing: keep the receipt and let the vendor go on.
         if (task !== undefined || ready) keep = true;
       } else if (ready) {
         // A failed or stopped download must not discard an already-paid result.
@@ -1345,7 +1375,7 @@ export class PluginMediaProviders {
       if (!journal) throw new Failure("A host-owned output needs its original generation");
       signal.throwIfAborted();
       const bytes = await journal.readOutput(output.file).catch(() => {
-        throw new Failure("The saved audio result is missing, changed or unreadable. Retry will not submit another paid request.");
+        throw new Failure("The saved audio result is missing, changed or unreadable. Check the provider before starting a new generation.");
       });
       if (bytes.length > maxBytes) throw new Failure("The host-owned output is too large");
       return bytes;

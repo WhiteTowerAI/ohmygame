@@ -17,7 +17,7 @@ export interface CanvasNodeReferencesRuntime {
 
 export function CanvasNodeReferenceStrip({ references, onRemoveReference, busy = false }: CanvasNodeReferencesRuntime & { busy?: boolean }) {
   if (!references.length) return null;
-  return <div className="story-media-references" aria-label={t("canvasNode.references")}>
+  return <div className="canvas-media-references" aria-label={t("canvasNode.references")}>
     {references.map((reference, index) => <CanvasReferenceThumbnail key={reference.nodeId} reference={{ ...reference, label: reference.name }} caption={reference.name} disabled={busy} onRemove={() => onRemoveReference(index)} />)}
   </div>;
 }
@@ -33,12 +33,12 @@ export function CanvasReferenceThumbnail({ reference, caption, disabled, onRemov
   const assetPreview = useWorkspaceAssetUrl(undefined, "", 0, reference.type === "image" || reference.type === "video" ? reference.assetId : undefined);
   const preview = !reference.assetId && reference.exampleUrl ? { ...assetPreview, url: reference.exampleUrl } : assetPreview;
   const title = preview.error ?? reference.text ?? `${reference.label}: ${reference.name}`;
-  return <div className={`story-media-reference${textual ? " story-text-reference" : ""}${preview.error ? " is-unavailable" : ""}`} title={title}>
+  return <div className={`canvas-media-reference${textual ? " canvas-text-reference" : ""}${preview.error ? " is-unavailable" : ""}`} title={title}>
     {preview.url && reference.type === "image" ? <TemplateExampleImage src={preview.url} alt={reference.name} /> : null}
     {preview.url && reference.type === "video" ? <video src={preview.url} muted playsInline preload="metadata" /> : null}
-    {textual ? <FileText size={19} /> : reference.type === "audio" ? <Music2 size={18} /> : reference.type === "model" ? <Box size={18} /> : !preview.url ? reference.type === "video" ? <Film size={18} /> : <ImageIcon size={18} /> : null}
+    {textual ? <FileText size="lg" /> : reference.type === "audio" ? <Music2 size="md" /> : reference.type === "model" ? <Box size="md" /> : !preview.url ? reference.type === "video" ? <Film size="md" /> : <ImageIcon size="md" /> : null}
     {caption ? <small>{caption}</small> : null}
     {preview.error ? <button className="canvas-reference-retry" type="button" title={t("canvasNode.recheckDetail", { name: reference.name, error: preview.error })} aria-label={t("canvasNode.recheck", { name: reference.name })} disabled={preview.loading} onClick={preview.retry}>↻</button> : null}
-    <button type="button" title={t("attachments.remove", { name: reference.name })} aria-label={t("attachments.remove", { name: reference.name })} disabled={disabled} onClick={onRemove}><X size={11} /></button>
+    <button type="button" title={t("attachments.remove", { name: reference.name })} aria-label={t("attachments.remove", { name: reference.name })} disabled={disabled} onClick={onRemove}><X size="xs" /></button>
   </div>;
 }

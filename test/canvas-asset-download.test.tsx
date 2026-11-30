@@ -261,7 +261,7 @@ async function clickNodeAction(nodeId: string, label: string): Promise<void> {
 
 async function openViewer(nodeId: string): Promise<void> {
   const target = document.createElement("button");
-  target.className = "story-media-view-button";
+  target.className = "canvas-media-view-button";
   await act(async () =>
     props.onNodeClick!(
       { target } as never,
@@ -348,7 +348,7 @@ it("downloads the current title after renaming a node and falls back when cleare
   ]) {
     await clickNodeAction("image-0", t("assetCanvas.nodeDetails"));
     const input = document.querySelector<HTMLInputElement>(
-      ".design-modal input",
+      "#canvas-node-details-form input",
     )!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(

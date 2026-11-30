@@ -127,6 +127,7 @@ function recordingSink(
       calls.push(`toolResult:${callId}:${isError}`);
       results.set(callId, { result, isError });
     },
+    proposedPlan: (callId, markdown) => calls.push(`proposedPlan:${callId}:${markdown}`),
     limits: (limits) => calls.push(`limits:${JSON.stringify(limits)}`),
     usage: (usage, contextWindow, tokens) =>
       calls.push(
@@ -219,6 +220,7 @@ describe("Claude Code adapter", () => {
     request: Record<string, unknown>,
     readOnly: boolean,
     decide?: Parameters<typeof recordingSink>[0],
+    overrides: Partial<DriverContext> = {},
   ) {
     let answer: Record<string, unknown> | undefined;
     fakeCli((message, cli) => {
@@ -242,7 +244,7 @@ describe("Claude Code adapter", () => {
         cli.send({ type: "result", subtype: "success" });
       }
     });
-    const driver = new ClaudeCodeDriver(await context());
+    const driver = new ClaudeCodeDriver(await context(overrides));
     cleanup.push(() => driver.dispose());
     const recorded = recordingSink(decide);
     await driver.runTurn(
@@ -278,7 +280,7 @@ describe("Claude Code adapter", () => {
     }
   });
 
-  it("keeps planning from changing files and points it at update_plan", async () => {
+  it("keeps planning out of the project and leaves the proposed plan with the person", async () => {
     const refused = (reason: string) => ({
       hookSpecificOutput: expect.objectContaining({
         permissionDecision: "deny",
@@ -286,14 +288,17 @@ describe("Claude Code adapter", () => {
       }),
     });
     for (const readOnly of [false, true])
-      expect((await claudeRequest(hook("ExitPlanMode"), readOnly)).answer).toEqual(
-        refused("update_plan"),
+      expect((await claudeRequest(hook("ExitPlanMode", { plan: "# Plan" }), readOnly)).answer).toEqual(
+        refused("proposed plan"),
       );
-    for (const tool of ["Write", "Edit", "MultiEdit", "NotebookEdit"]) {
-      expect((await claudeRequest(hook(tool), true)).answer).toEqual(
-        refused("planning turn"),
-      );
-      expect((await claudeRequest(hook(tool), false)).answer).toEqual({});
+    for (const [tool, key] of [["Write", "file_path"], ["Edit", "file_path"], ["MultiEdit", "file_path"], ["NotebookEdit", "notebook_path"]] as const) {
+      for (const target of ["/tmp/workspace/a.txt", "src/a.txt"])
+        expect((await claudeRequest(hook(tool, { [key]: target }), true)).answer).toEqual(
+          refused("planning turn"),
+        );
+      // Claude Code's plan mode writes its own plan file, outside the project.
+      expect((await claudeRequest(hook(tool, { [key]: "/home/me/.claude/plans/boss.md" }), true)).answer).toEqual({});
+      expect((await claudeRequest(hook(tool, { [key]: "/tmp/workspace/a.txt" }), false)).answer).toEqual({});
     }
     // Claude Code judges commands itself; reads it allows run, and what it would ask about is refused.
     expect(
@@ -450,7 +455,7 @@ describe("Claude Code adapter", () => {
     ]);
   });
 
-  it("works in the Claude Code mode the person chose and plans in default mode", async () => {
+  it("works in the Claude Code mode the person chose and plans in plan mode", async () => {
     const skill = await mkdtemp(path.join(tmpdir(), "ohmygame-skill-"));
     cleanup.push(() => rm(skill, { recursive: true, force: true }));
     await writeFile(path.join(skill, "SKILL.md"), "---\nname: fixture\n---\n");
@@ -501,16 +506,71 @@ describe("Claude Code adapter", () => {
       const plugin = args[args.indexOf("--plugin-dir") + 1];
       expect(args[args.indexOf("--add-dir") + 1]).toBe(plugin);
     });
-    // Each session plans in default mode and returns to its own; default mode stays.
+    // Each session plans in Claude Code's plan mode and returns to its own.
     expect(modes).toEqual([
+      "plan",
       "default",
+      "plan",
       "acceptEdits",
-      "default",
+      "plan",
       "auto",
-      "default",
+      "plan",
       "bypassPermissions",
     ]);
     expect(clis[0]!.env).not.toHaveProperty("npm_config_cache");
+  });
+
+  it("runs sealed with only OhMyGame's tools, its instructions as the system prompt", async () => {
+    const skill = await mkdtemp(path.join(tmpdir(), "ohmygame-skill-"));
+    cleanup.push(() => rm(skill, { recursive: true, force: true }));
+    await writeFile(path.join(skill, "SKILL.md"), "---\nname: fixture\n---\n");
+    const clis = fakeCli((message, cli) => {
+      if (message.type === "control_request")
+        cli.send({
+          type: "control_response",
+          response: { subtype: "success", request_id: message.request_id, response: {} },
+        });
+      if (message.type === "user") cli.send({ type: "result", subtype: "success" });
+    });
+    for (const sealed of [{ ephemeral: true }, {}]) {
+      const driver = new ClaudeCodeDriver(
+        await context({ sealed, permissionMode: "bypassPermissions", skillDirectories: [skill] }),
+      );
+      cleanup.push(() => driver.dispose());
+      await driver.runTurn(
+        { text: "answer", images: [], readOnly: false },
+        recordingSink().sink,
+        new AbortController().signal,
+      );
+    }
+    for (const [index, cli] of clis.entries()) {
+      const args = cli.args;
+      const value = (flag: string) => args[args.indexOf(flag) + 1];
+      expect(value("--system-prompt")).toBe("Project instructions");
+      expect(args).not.toContain("--append-system-prompt");
+      expect(value("--tools")).toBe("");
+      expect(value("--setting-sources")).toBe("");
+      expect(args).toEqual(expect.arrayContaining(["--strict-mcp-config", "--disable-slash-commands"]));
+      expect(value("--permission-mode")).toBe("default");
+      expect(args).not.toContain("--plugin-dir");
+      expect(args).not.toContain("--allow-dangerously-skip-permissions");
+      // Only an ephemeral turn leaves no session behind.
+      expect(args.includes("--no-session-persistence")).toBe(index === 0);
+    }
+    // Whatever Claude Code would still ask about is refused without asking.
+    const sealed = { sealed: {}, permissionMode: "bypassPermissions" } as const;
+    expect((await claudeRequest(hook("Bash", { command: "ls" }), false, () => "allow", sealed)).answer).toEqual({
+      hookSpecificOutput: expect.objectContaining({ permissionDecision: "deny" }),
+    });
+    const asked = await claudeRequest(
+      { subtype: "can_use_tool", tool_name: "Bash", tool_use_id: "bash-1", input: { command: "ls" } },
+      false,
+      () => "allow",
+      sealed,
+    );
+    expect(asked.answer).toEqual({ behavior: "deny", message: expect.stringContaining("Only the tools OhMyGame provides") });
+    expect(asked.asked).toEqual([]);
+    expect((await claudeRequest(hook("mcp__ohmygame__echo_tool"), false, () => "allow", sealed)).answer).toEqual({});
   });
 
   it("follows Claude Code into default mode when the model has no auto mode", async () => {
@@ -956,6 +1016,13 @@ describe("Claude Code adapter", () => {
               name: "ToolSearch",
               input: { query: "select:x" },
             },
+            // The plan Claude Code proposes is shown as the turn's plan, not as a tool.
+            {
+              type: "tool_use",
+              id: "toolu_4",
+              name: "ExitPlanMode",
+              input: { plan: "# Plan" },
+            },
           ],
         },
       });
@@ -1117,6 +1184,7 @@ describe("Claude Code adapter", () => {
       "textDone:m1:0",
       'toolCall:toolu_1:echo_tool:{"value":"x"}',
       'toolCall:toolu_2:bash:{"command":"git push"}',
+      "proposedPlan:toolu_4:# Plan",
       "toolResult:toolu_1:false",
       "toolResult:toolu_2:true",
       "textDone:m2:0:Done",
@@ -1166,7 +1234,7 @@ describe("Claude Code adapter", () => {
         "--resume",
         "earlier-session",
         "--permission-mode",
-        "default",
+        "plan",
       ]),
     );
     expect(clis[0]!.args).not.toContain("--strict-mcp-config");
@@ -1841,6 +1909,92 @@ describe("Codex adapter", () => {
     }
   });
 
+  it("starts a sealed thread with only its dynamic tools, read-only and asking nothing", async () => {
+    let started: Record<string, unknown> = {};
+    const answers: unknown[] = [];
+    fakeCli((message, cli) => {
+      if (message.method === undefined && message.id === "ask") {
+        answers.push(message.result);
+        return;
+      }
+      if (typeof message.method !== "string" || message.id === undefined)
+        return;
+      const params = message.params as Record<string, unknown>;
+      const routing = { threadId: "thread-1", turnId: `turn-${String(message.id)}` };
+      if (message.method === "thread/start") started = params;
+      cli.send({
+        id: message.id,
+        result:
+          message.method === "config/read"
+            ? { config: { mcp_servers: { personal: { command: "x" } } } }
+            : message.method === "thread/start"
+              ? { thread: { id: "thread-1" }, activePermissionProfile: { id: params.permissions } }
+              : message.method === "turn/start" ? { turn: { id: routing.turnId } } : {},
+      });
+      if (message.method === "turn/start")
+        setTimeout(() => {
+          cli.send({
+            id: "ask",
+            method: "item/commandExecution/requestApproval",
+            params: { ...routing, itemId: "c1", command: "ls" },
+          });
+          setTimeout(() =>
+            cli.send({
+              method: "turn/completed",
+              params: { ...routing, turn: { id: routing.turnId, status: "completed" } },
+            }),
+          );
+        });
+    });
+    const driver = new CodexDriver(
+      await context({ sealed: { ephemeral: true }, permissionMode: ":danger-full-access" }),
+    );
+    cleanup.push(() => driver.dispose());
+    const recorded = recordingSink(() => "allow");
+    expect(
+      await driver.runTurn({ text: "hi", images: [], readOnly: false }, recorded.sink, new AbortController().signal),
+    ).toEqual({ status: "completed" });
+    expect(started).toMatchObject({
+      permissions: ":read-only",
+      approvalPolicy: "never",
+      baseInstructions: "Project instructions",
+      ephemeral: true,
+    });
+    expect(started).not.toHaveProperty("developerInstructions");
+    expect((started.dynamicTools as Array<{ name: string }>).map((tool) => tool.name)).toEqual(["ohmygame_echo_tool"]);
+    expect(started.config).toMatchObject({
+      "features.shell_tool": false,
+      "features.unified_exec": false,
+      "features.multi_agent": false,
+      "features.multi_agent_v2.enabled": false,
+      "features.code_mode_host": false,
+      "features.hooks": false,
+      "features.view_image": false,
+      "features.image_generation": false,
+      "agents_md.max_total": 0,
+      web_search: "disabled",
+      "mcp_servers.personal.enabled": false,
+    });
+    expect(answers).toEqual([{ decision: "decline" }]);
+    expect(recorded.asked).toEqual([]);
+  });
+
+  it("does not start a sealed thread when it cannot read which MCP servers to turn off", async () => {
+    const methods: string[] = [];
+    fakeCli((message, cli) => {
+      if (typeof message.method !== "string" || message.id === undefined) return;
+      methods.push(message.method);
+      if (message.method === "config/read")
+        return cli.send({ id: message.id, error: { code: -32603, message: "config unreadable" } });
+      cli.send({ id: message.id, result: {} });
+    });
+    const driver = new CodexDriver(await context({ sealed: { ephemeral: true } }));
+    cleanup.push(() => driver.dispose());
+    const outcome = await driver.runTurn({ text: "hi", images: [], readOnly: false }, recordingSink().sink, new AbortController().signal);
+    expect(outcome).toMatchObject({ status: "failed", error: expect.stringContaining("config unreadable") });
+    expect(methods).not.toContain("thread/start");
+  });
+
   it("leaves out an external OhMyGame connection from the person's own configuration", async () => {
     let config: Record<string, unknown> = {};
     fakeCli((message, cli) => {
@@ -2309,6 +2463,11 @@ describe("Codex adapter", () => {
         ...turn,
         item: { type: "agentMessage", id: "msg-1", text: "Working" },
       });
+      // The plan Codex proposes in its plan mode is shown as the turn's plan.
+      notify(cli, "item/completed", {
+        ...turn,
+        item: { type: "plan", id: "plan-1", text: "# Plan" },
+      });
       notify(cli, "item/started", {
         ...turn,
         item: {
@@ -2423,6 +2582,7 @@ describe("Codex adapter", () => {
     expect(recorded.calls).toEqual([
       "text:msg-1:Working",
       "textDone:msg-1:Working",
+      "proposedPlan:plan-1:# Plan",
       `toolCall:call-1:${toolName}:{"value":"y"}`,
       "toolStarted:call-1",
       `toolResult:call-1:${!enabled}`,
@@ -2527,6 +2687,13 @@ describe("OpenCode adapter", () => {
       response.setHeader("content-type", "application/json");
       const reply = (value: unknown) => response.end(JSON.stringify(value));
       if (route === "/api/info") return reply({ version: "2.1.0" });
+      if (route === "/api/mcp")
+        return reply({
+          data: [
+            { name: "ohmygame", status: { status: "connected" } },
+            { name: "chrome devtools", status: { status: "connected" } },
+          ],
+        });
       if (route === "/api/location") {
         expect(url.searchParams.get("location[directory]")).toBe(
           ctx.workspacePath,
@@ -2539,7 +2706,9 @@ describe("OpenCode adapter", () => {
       if (route === "/api/agent" && pendingConfiguration-- > 0)
         return reply({ data: [{ id: "build" }] });
       if (route === "/api/agent")
-        return reply({ data: ["build", "plan"].map((id) => ({ id })) });
+        return reply({
+          data: ["build", "plan", ...(ctx.sealed ? ["ohmygame-sealed"] : [])].map((id) => ({ id })),
+        });
       if (route === "/api/session" && request.method === "POST")
         return reply({ data: { id: "ses_1" } });
       if (route === "/api/session/ses_1") {
@@ -2633,6 +2802,85 @@ describe("OpenCode adapter", () => {
       },
     };
   }
+
+  it("does not cache the early model list before OpenCode registers its providers", async () => {
+    const ctx = await context();
+    let catalogReady = false;
+    let modelReads = 0;
+    const server = createServer((request, response) => {
+      const route = new URL(request.url!, "http://localhost").pathname;
+      response.setHeader("content-type", "application/json");
+      const reply = (value: unknown) =>
+        response.end(JSON.stringify({ data: value }));
+      if (route === "/api/event") {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write("data: {}\n\n");
+        return;
+      }
+      if (route === "/api/info")
+        return response.end(JSON.stringify({ version: "2.4.1" }));
+      if (route === "/api/location")
+        return response.end(
+          JSON.stringify({
+            directory: ctx.privateDirectory,
+            project: { id: "project" },
+          }),
+        );
+      if (route === "/api/agent")
+        return reply(["build", "plan"].map((id) => ({ id })));
+      if (route === "/api/provider")
+        return reply(
+          catalogReady
+            ? [{ id: "opencode" }, { id: "opencode-go" }]
+            : [{ id: "opencode" }],
+        );
+      if (route === "/api/model") {
+        modelReads++;
+        // Before the provider registers, its models are merged into opencode.
+        if (modelReads >= 3) catalogReady = true;
+        return reply([
+          {
+            id: "deepseek-v4.1-flash",
+            providerID: "opencode",
+            enabled: true,
+            capabilities: { tools: true },
+          },
+          {
+            id: "kimi-k3",
+            providerID: catalogReady ? "opencode-go" : "opencode",
+            enabled: true,
+            capabilities: { tools: true },
+          },
+        ]);
+      }
+      response.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        }),
+    );
+    const port = (server.address() as { port: number }).port;
+    fakeCli((message, cli) => {
+      if (message.type === "spawned")
+        queueMicrotask(() => cli.send({ url: `http://127.0.0.1:${port}` }));
+    });
+    const output = await OpenCodeDriver.discover({
+      binaryPath: "/usr/local/bin/fake",
+      env: {},
+      privateDirectory: ctx.privateDirectory,
+    });
+    expect(modelReads).toBeGreaterThanOrEqual(3);
+    expect(discovery.parseOpenCodeModels(output)).toEqual([
+      expect.objectContaining({ id: "opencode/deepseek-v4.1-flash" }),
+      expect.objectContaining({ id: "opencode-go/kimi-k3" }),
+    ]);
+  });
 
   it("waits for v2 configuration transforms before offering a turn", async () => {
     const f = await openCodeFixture();
@@ -2913,6 +3161,45 @@ describe("OpenCode adapter", () => {
     expect(f.sent.filter((r) => r.method === "PATCH")).toHaveLength(3);
   });
 
+  it("runs a sealed turn as an agent of its own with only OhMyGame's tools", async () => {
+    const f = await openCodeFixture({ sealed: { ephemeral: true }, permissionMode: "allow" });
+    const recorded = recordingSink(() => "allow");
+    f.onPrompt(() => {
+      f.emit("permission.asked", { id: "per_1", action: "bash", resources: ["ls"], save: ["ls"] });
+      setTimeout(() => f.emit("session.execution.succeeded"), 20);
+    });
+    expect(
+      await f.driver.runTurn({ text: "go", images: [], readOnly: false }, recorded.sink, new AbortController().signal),
+    ).toEqual({ status: "completed" });
+    const env = f.clis[0]!.env;
+    expect(env).toMatchObject({ OPENCODE_DISABLE_CLAUDE_CODE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1" });
+    const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT!);
+    const agent = config.agent["ohmygame-sealed"];
+    expect(agent).toMatchObject({ mode: "primary", prompt: "Project instructions" });
+    // Its own tools are denied by name: a "*" rule would drop OhMyGame's MCP tools too.
+    expect(agent.permission).toMatchObject({ bash: "deny", shell: "deny", read: "deny", edit: "deny", webfetch: "deny", task: "deny" });
+    expect(Object.keys(agent.permission)).not.toContain("*");
+    expect(Object.keys(agent.permission).some((name) => name.startsWith("ohmygame"))).toBe(false);
+    expect(config).not.toHaveProperty("instructions");
+    expect(f.sent.find((r) => r.route.endsWith("/agent") && r.method === "POST")?.body).toEqual({ agent: "ohmygame-sealed" });
+    // Nothing is asked and nothing allowed beyond the bridge.
+    expect(recorded.asked).toEqual([]);
+    // An ephemeral turn leaves no session behind.
+    await f.driver.dispose();
+    expect(f.sent.filter((r) => r.method === "DELETE").map((r) => r.route)).toEqual(["/api/session/ses_1"]);
+    // A session it continues, rather than made, is not its to delete.
+    const resumed = await openCodeFixture({ sealed: { ephemeral: true }, resume: "opencode-v2:ses_1" });
+    resumed.onPrompt(() => resumed.emit("session.execution.succeeded"));
+    await resumed.driver.runTurn({ text: "go", images: [], readOnly: false }, recordingSink().sink, new AbortController().signal);
+    await resumed.driver.dispose();
+    expect(resumed.sent.filter((r) => r.method === "DELETE")).toEqual([]);
+    // The person's other MCP servers are denied for the session; OhMyGame's stays.
+    expect(f.sessionPermissions()).toEqual([
+      { action: "chrome devtools_*", resource: "*", effect: "deny" },
+      { action: "chrome_devtools_*", resource: "*", effect: "deny" },
+    ]);
+  });
+
   it("asks the person what OpenCode asks and saves its patterns when always allowed", async () => {
     const f = await openCodeFixture();
     const recorded = recordingSink(() => "allow-always");
@@ -2989,6 +3276,8 @@ describe("ACP adapter", () => {
     options: {
       loadSession?: boolean;
       authRequired?: boolean;
+      /** The agent has no plan mode. */
+      noPlanMode?: boolean;
       prompt?: (turn: {
         message: Record<string, unknown>;
         update: (update: Record<string, unknown>) => void;
@@ -3039,7 +3328,7 @@ describe("ACP adapter", () => {
               currentModeId: "default",
               availableModes: [
                 { id: "default", name: "Default" },
-                { id: "plan", name: "Plan" },
+                ...(options.noPlanMode ? [] : [{ id: "plan", name: "Plan" }]),
               ],
             },
             configOptions: [
@@ -3143,6 +3432,73 @@ describe("ACP adapter", () => {
     await expect(
       discovery.probeModels("/bin/gemini", PLUGIN_AGENT, {}, directory),
     ).resolves.toEqual({ models: [], signedOut: true });
+  });
+
+  it("answers one sealed turn with a plugin agent's declared launch, and only with one", async () => {
+    const sealedAgent = "agent.acme.gem.sealed" as const;
+    setPluginAgentDefinitions([
+      { id: PLUGIN_AGENT, name: "Gemini", binaries: ["gemini"], versionArgs: ["--version"], acp: { plugin: "acme/gem", args: ["--acp"] } },
+      {
+        id: sealedAgent,
+        name: "Sealed Gemini",
+        binaries: ["gemini"],
+        versionArgs: ["--version"],
+        acp: { plugin: "acme/gem", args: ["--acp"], sealed: { args: ["--acp", "--no-tools"], env: { GEM_TOOLS: "none" } } },
+      },
+    ]);
+    let stall = false;
+    const { clis, received } = acpAgent({
+      prompt: ({ update, reply }) => {
+        // An agent that never finishes, nor answers its cancellation.
+        if (stall) return;
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hel" } });
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "lo" } });
+        reply({ stopReason: "end_turn" });
+      },
+    });
+    vi.spyOn(discovery, "probeVersion").mockResolvedValue("1.0.0");
+    vi.spyOn(discovery, "probeAuth").mockResolvedValue({ status: "signed-in", billing: "subscription" });
+    const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-acp-run-"));
+    cleanup.push(() => rm(directory, { recursive: true, force: true }));
+    const service = new AgentRuntimeService(directory, () => "http://127.0.0.1:9");
+    cleanup.push(() => service.close());
+    await service.load();
+    for (const id of [PLUGIN_AGENT, sealedAgent])
+      await service.update(id, { enabled: true, binaryPath: process.execPath });
+    const { models } = await service.models();
+    const listed = (provider: string) =>
+      models.filter((model) => model.provider === provider).map((model) => [model.id, model.standalone ?? false]);
+    expect(listed(sealedAgent)).toEqual([["fast", true], ["smart", true]]);
+    expect(listed(PLUGIN_AGENT)).toEqual([["fast", false], ["smart", false]]);
+    await expect(
+      service.run({ runtime: PLUGIN_AGENT, model: "fast", instructions: "Answer briefly.", prompt: "hi" }),
+    ).rejects.toThrow("can only be used in conversations");
+    const before = clis.length;
+    const streamed: string[] = [];
+    const result = await service.run({
+      runtime: sealedAgent,
+      model: "smart",
+      instructions: "Answer briefly.",
+      prompt: "hi",
+      onText: (delta) => streamed.push(delta),
+    });
+    expect(result).toEqual({ text: "Hello", stopReason: "stop" });
+    expect(streamed).toEqual(["Hel", "Hello"]);
+    const cli = clis[before]!;
+    expect(cli.args).toEqual(["--acp", "--no-tools"]);
+    expect(cli.env.GEM_TOOLS).toBe("none");
+    // It works in an empty folder of its own, not in a project.
+    const session = received.filter((message) => message.method === "session/new").at(-1)!;
+    expect(String((session.params as { cwd: string }).cwd)).toContain(directory);
+    expect(JSON.stringify(received.filter((message) => message.method === "session/prompt").at(-1))).toContain("Answer briefly.");
+    // Stopping ends the turn even when the agent ignores it, and stops its process.
+    stall = true;
+    const controller = new AbortController();
+    const stopped = service.run({ runtime: sealedAgent, model: "smart", instructions: "Answer briefly.", prompt: "hi", signal: controller.signal });
+    await vi.waitFor(() => expect(received.filter((message) => message.method === "session/prompt")).toHaveLength(2));
+    controller.abort();
+    await expect(stopped).resolves.toMatchObject({ stopReason: "aborted" });
+    expect(clis.at(-1)!.exited).toBe(true);
   });
 
   it("streams a turn, asks what the agent asks and shows OhMyGame's tools with their results", async () => {
@@ -3290,6 +3646,49 @@ describe("ACP adapter", () => {
     // Only a new session's first prompt carries the instructions.
     const prompts = received.filter((message) => message.method === "session/prompt");
     expect(JSON.stringify(prompts[1]!.params)).not.toContain("Project instructions");
+    // The plan mode says what planning is; the prompt doesn't.
+    expect(JSON.stringify(prompts[0]!.params)).not.toContain("planning turn");
+  });
+
+  it("refuses whatever a sealed agent asks without asking the person", async () => {
+    const answers: unknown[] = [];
+    acpAgent({
+      prompt: async ({ ask, reply }) => {
+        answers.push(await ask({ toolCall: { toolCallId: "w", title: "Write file", kind: "edit" }, options: permissionOptions }));
+        // A call of its own named like one of OhMyGame's tools is still refused.
+        answers.push(await ask({ toolCall: { toolCallId: "s", title: "mcp__ohmygame__echo_tool", kind: "edit" }, options: permissionOptions }));
+        answers.push(await ask({ toolCall: { toolCallId: "b", title: "mcp__ohmygame__echo_tool", kind: "other" }, options: permissionOptions }));
+        reply({ stopReason: "end_turn" });
+      },
+    });
+    const skill = await mkdtemp(path.join(tmpdir(), "ohmygame-skill-"));
+    cleanup.push(() => rm(skill, { recursive: true, force: true }));
+    await writeFile(path.join(skill, "SKILL.md"), "---\nname: fixture\n---\n");
+    const driver = new AcpDriver(
+      await context({ sealed: {}, permissionMode: "allow", skillDirectories: [skill] }),
+      { name: "Gemini", args: [] },
+    );
+    cleanup.push(() => driver.dispose());
+    const recording = recordingSink(() => "allow");
+    expect(
+      await driver.runTurn({ text: "go", images: [], readOnly: false }, recording.sink, new AbortController().signal),
+    ).toEqual({ status: "completed" });
+    expect(answers).toEqual([
+      { outcome: { outcome: "selected", optionId: "no" } },
+      { outcome: { outcome: "selected", optionId: "no" } },
+      { outcome: { outcome: "selected", optionId: "yes" } },
+    ]);
+    expect(recording.asked).toEqual([]);
+  });
+
+  it("tells an agent without a plan mode that it is planning", async () => {
+    const { received } = acpAgent({ noPlanMode: true, prompt: ({ reply }) => reply({ stopReason: "end_turn" }) });
+    const driver = new AcpDriver(await context(), { name: "Gemini", args: [] });
+    for (const readOnly of [true, false])
+      await driver.runTurn({ text: "go", images: [], readOnly }, recordingSink().sink, new AbortController().signal);
+    const prompts = received.filter((message) => message.method === "session/prompt").map((message) => JSON.stringify(message.params));
+    expect(prompts[0]).toContain("This is a planning turn");
+    expect(prompts[1]).not.toContain("planning turn");
   });
 
   it("loads the session it continues without showing its history again, or hands off when it cannot", async () => {
@@ -3440,6 +3839,91 @@ describe("native user input", () => {
     await run;
     expect(recorded.asked).toEqual([]);
     if (action === "exit") expect(input.mock.calls[0]![1].signal.aborted).toBe(true);
+  });
+
+  it.each(["answer", "skip", "end"] as const)("handles a Codex async question message through %s", async (action) => {
+    const threadId = "project";
+    const turnId = "release";
+    const steers: Record<string, unknown>[] = [];
+    const clis = fakeCli((message, cli) => {
+      if (message.id === undefined) return;
+      const params = message.params as Record<string, unknown>;
+      if (message.method === "turn/steer") { steers.push(message); return; }
+      const result = message.method === "thread/start" ? { thread: { id: threadId }, activePermissionProfile: { id: params.permissions } }
+        : message.method === "turn/start" ? { turn: { id: turnId } } : {};
+      cli.send({ id: message.id, result });
+    });
+    const driver = new CodexDriver(await context());
+    cleanup.push(() => driver.dispose());
+    const recorded = recordingSink();
+    let skip!: () => void;
+    const ask = vi.fn<NativeTurnSink["requestUserInput"]>((_input, { signal }) => new Promise((resolve) => {
+      skip = () => resolve({ cancelled: true, answers: [] });
+      signal.addEventListener("abort", skip, { once: true });
+    }));
+    recorded.sink.requestUserInput = ask;
+    const run = driver.runTurn({ text: "Check the release", images: [], readOnly: false }, recorded.sink, new AbortController().signal);
+    await vi.waitFor(() => expect(recorded.sessionId()).toBe(threadId));
+    const cli = clis[0]!;
+    const title = "要现在生成预览吗？";
+    const options = ["生成预览", "稍后处理"];
+    const item = { type: "agentMessage", id: "question", delivery: "async", phase: "final_answer",
+      text: [title, ...options].join("\n- "), questions: [{ title, options }, { title: "备注", options: null }] };
+    const completed = (message: object) => cli.send({ method: "item/completed", params: { threadId, turnId, item: message } });
+    // Some streams only send the completed item. Repeated events must not create extra cards.
+    if (action === "answer") {
+      cli.send({ method: "item/started", params: { threadId, turnId, item } });
+      cli.send({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: item.id, delta: title } });
+    }
+    completed(item);
+    completed(item);
+    completed({ ...item, id: "plain", delivery: null });
+    completed({ ...item, id: "notice", questions: null, text: "Build finished" });
+    completed({ ...item, id: "unsupported", questions: [{ title, options: [42] }] });
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce());
+    expect(recorded.calls).not.toContain(`textDone:question:${item.text}`);
+    expect(recorded.calls).not.toContain(`text:question:${title}`);
+    expect(recorded.calls).toEqual(expect.arrayContaining([`textDone:plain:${item.text}`, "textDone:notice:Build finished", `textDone:unsupported:${item.text}`]));
+    const [input, request] = ask.mock.calls[0]!;
+    expect(input).toEqual({ blocking: false, questions: [
+      { id: "0", prompt: title, allowOther: true, options: options.map((label) => ({ label, value: label })) },
+      { id: "1", prompt: "备注", allowOther: true, options: [] },
+    ] });
+    const end = () => cli.send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+    if (action === "answer") {
+      const sending = request.deliver!([
+        { questionId: "1", value: "请等待", label: "请等待", custom: true },
+        { questionId: "0", value: options[1]!, label: options[1]!, custom: false },
+      ]);
+      await vi.waitFor(() => expect(steers).toHaveLength(1));
+      expect(steers[0]?.params).toEqual({ threadId, expectedTurnId: turnId, input: [{
+        type: "text", text: JSON.stringify([{ question: "备注", answer: "请等待" }, { question: title, answer: options[1] }]), text_elements: [],
+      }] });
+      end();
+      cli.send({ id: steers[0]!.id, result: { turnId } });
+      await sending;
+    } else {
+      if (action === "skip") {
+        skip();
+      } else {
+        recorded.sink.error = vi.fn();
+        ask.mockRejectedValueOnce(new Error("Card unavailable"));
+        completed({ ...item, id: "unavailable" });
+        await vi.waitFor(() => expect(recorded.calls).toContain(`textDone:unavailable:${item.text}`));
+        expect(recorded.sink.error).toHaveBeenCalledWith("Error: Card unavailable");
+        completed({ ...item, id: "second" });
+        await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(3));
+      }
+      end();
+      expect(steers).toHaveLength(0);
+    }
+    await expect(run).resolves.toEqual({ status: "completed" });
+    // A card that closes without an answer leaves the message Codex sent.
+    const shown = recorded.calls.filter((call) => /^textDone:(question|second):/.test(call));
+    expect(shown).toEqual(action === "answer" ? [] : action === "skip" ? [`textDone:question:${item.text}`]
+      : [`textDone:question:${item.text}`, `textDone:second:${item.text}`]);
+    for (const [, options] of ask.mock.calls) expect(options.signal.aborted).toBe(true);
+    expect(() => request.deliver!([])).toThrow("turn has ended");
   });
 
   it.each([false, true])("answers Claude multi-select in planning=%s and handles native cancellation", async (readOnly) => {

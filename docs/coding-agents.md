@@ -19,9 +19,10 @@ where to start. Switching agents retains each selection until it is saved. OhMyG
 enables a CLI.
 
 **Settings → Agents** lists who can work in a conversation. OhMyGame's own
-agent comes first: it uses the models set up in Providers, and its page links
-there, to plugin skills and to the MCP server. The coding agent CLIs follow, under **Coding agent CLIs on this
-computer**; **Rescan** checks for them again. Each row shows whether the CLI
+agent comes first: it uses the models set up in Providers, and its page
+chooses the one new conversations start on, as **Chat** under Providers'
+**Default models** does (a conversation that switches model moves it too).
+The coding agent CLIs follow, under **Coding agent CLIs on this computer**; **Rescan** checks for them again. Each row shows whether the CLI
 was found and its version; its page (`#/settings/agents/<id>`) provides
 account and permission controls. The agent whose model new conversations start with is marked **Default**.
 Agents are off by default. Enabling the switch offers their models in the conversation model picker; the
@@ -93,7 +94,10 @@ Native effort/variant strings are exposed as `nativeReasoningLevels` and stored
 separately from Pi's reasoning enum. Saving a native default keeps both model
 and effort as `defaultModel` in `agent-runtimes.json`; it applies while that
 agent is enabled and offers the model. Choosing a Pi default clears it. Plain
-`GET /models` continues to report Pi's default for one-off generation.
+`GET /models` reports Pi's default as `defaultModel`; answers outside a
+conversation use the
+[default language model](custom-models.md#global-and-project-defaults), which
+`GET /models?runtimes=1` names as `textDefaultModel`.
 An explicitly chosen different model does not inherit an incompatible effort.
 Context usage uses the native context window when reported. Stored assistant
 messages record the latest model request's usage, as Pi's own messages do,
@@ -475,29 +479,46 @@ the actual search directory. Child-session permission requests are admitted
 only after verifying their ancestry through the native API; they cannot be
 dropped merely because their session ID differs from the parent.
 
-Planning turns are read-only in every mode. Each agent plans in its own
-read-only mode: Claude Code in its default permission mode with file-changing
-tools refused, Codex in its native Plan mode and `:read-only` profile, OpenCode with its `plan`
-agent. Tool permission requests while planning are refused without asking,
-with feedback, so the agent adjusts instead of stopping; a bare
-OpenCode rejection would end its loop. Native agents are told that OhMyGame's
-tools, including `update_plan`, come from its `ohmygame` tool server under
-their CLI's MCP names. Claude's `ExitPlanMode` is declined with a pointer to
-`update_plan`, because OhMyGame reviews plans itself. Claude's
+A planning turn only reads the project and proposes a plan. There is no
+approval step: the plan stays in the conversation, and the person carries it
+out, or asks for changes, with an ordinary message. Plan is a switch on the
+message, kept with the draft until the person turns it off. A new project's
+first message sent in plan mode from Home leaves it on in that conversation.
+
+Each agent plans in its own plan mode: Claude Code in its `plan` permission
+mode, Codex in its native Plan mode and `:read-only` profile, OpenCode with its
+`plan` agent, and an ACP agent in its plan or read-only mode when it has one.
+An ACP agent without one is told in the turn that it is planning. Pi has no
+plan mode, so OhMyGame gives it read-only tools and plan mode's instructions as
+a hidden message after the person's, which later turns no longer send to the
+model; the conversation stores and shows only what the person wrote. Native
+agents get only the person's message.
+
+The plan is what the agent proposes in its own way. Claude Code's
+`ExitPlanMode` and Codex's plan item are shown as a plan card in the
+conversation, kept as a `proposed_plan` call in the session; Claude's call is
+then declined, since leaving plan mode would start the work. Pi and OpenCode
+reply with their plan. Another agent that takes the conversation over gets a
+proposed plan whole.
+
+Planning turns are read-only in every mode. Claude Code may write only its own
+plan file outside the project; its file-changing tools are refused in the
+project. Tool permission requests while planning are refused without asking,
+with feedback, so the agent adjusts instead of stopping; a bare OpenCode
+rejection would end its loop. Native agents are told that OhMyGame's tools come
+from its `ohmygame` tool server under their CLI's MCP names. Claude's
 `AskUserQuestion` is routed to a question card, including during planning.
-Codex registers every
-OhMyGame tool when its thread starts, since a thread that begins in planning
-continues after the plan is approved; tools the current mode does not allow
+Codex registers every OhMyGame tool when its thread starts, since a thread that
+begins in planning continues with work; tools the current mode does not allow
 are refused when called.
 
 Claude Code runs with background tasks and scheduled prompts disabled
 (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`, `CLAUDE_CODE_DISABLE_CRON`): a
 background subagent or shell would report after the turn's result, with no turn
 to receive it. OhMyGame's tools are marked always loaded so Claude's tool search
-does not hide them. Planning uses Claude's default permission mode instead of
-its plan mode, which would write a plan file and call `ExitPlanMode`. Full
-access launches Claude Code with `--allow-dangerously-skip-permissions`, so a
-planning turn can leave `bypassPermissions` and return to it.
+does not hide them. Full access launches Claude Code with
+`--allow-dangerously-skip-permissions`, so a planning turn can leave
+`bypassPermissions` for plan mode and return to it.
 
 Codex requires named permission profiles and checks that its app server
 activated the requested built-in profile before delivering a prompt.
@@ -517,8 +538,8 @@ answers; submit the answers to continue, or **Skip** without providing an answer
 OhMyGame's `questionnaire` always offers **Answer manually** alongside its choices;
 selecting it opens a text field and stops the countdown. Models cannot disable
 custom answers. Text-only questions show the field directly. Native question
-cards follow their protocol: Claude allows custom answers, while Codex uses
-`isOther` when choices are supplied.
+cards follow their protocol. Claude allows custom answers. Codex input RPCs use
+`isOther` when choices are supplied, and Codex asynchronous messages allow free text.
 Concurrent requests remain queued. Switching chats or hiding the panel does not
 answer or cancel a question, and partial drafts survive those view changes in
 memory. Reloading the page restores pending questions from the daemon, but not
@@ -526,7 +547,13 @@ unsubmitted drafts. Finished questions remain in the work history.
 
 Codex planning turns select native Plan mode, which makes its native question
 tool available; execution explicitly returns to Default mode. Codex nonblocking
-questions keep the composer available. A server-resolved request, CLI exit, turn
+questions keep the composer available. Codex can also attach questions to an
+asynchronous agent message. Its choices and free-text field appear on the same
+card. Submitting delivers the answers to the originating active turn; **Skip**
+closes the card without sending a message. A card that closes without an answer,
+through **Skip** or because the turn ended, leaves the message Codex sent in the
+chat, so the question stays readable and can be answered in the composer. For a pending Codex input RPC, **Skip**
+returns an empty answer map. A server-resolved request, CLI exit, turn
 end or cancellation clears its waiter. Late answers are rejected. Restarting the
 daemon does not resurrect a pending request. Native secret-input requests are
 rejected with an explanation; do not enter credentials into a chat question.
@@ -569,7 +596,7 @@ discovery chooses the newest SemVer, including prerelease ordering, and retries
 failed version probes. Recheck also invalidates successful probes. Catalog
 refreshes honor their TTL and discard results from a superseded configuration.
 
-All three runtimes load the person's existing CLI configuration, including
+In conversations, all three runtimes load the person's existing CLI configuration, including
 settings, hooks, MCP servers, Skills and instructions supported by that CLI.
 There is no configuration-isolation switch. Stored `isolateUserConfig` values
 from earlier versions are ignored and dropped when settings are next saved.
@@ -591,6 +618,51 @@ retained, alongside XDG roots.
 
 Discovery probes may suppress external MCP servers and hooks while inspecting
 protocol compatibility and model catalogs; they do not send inference prompts.
+
+### Sealed turns
+
+Outside a conversation, such as a canvas answer or a plugin's models, an agent
+runs a **sealed** turn (`AgentRuntimeService.run`). It sees only OhMyGame's
+instructions, the prompt and the tools it is given, works in an empty folder of
+its own (`agent-runtimes/sealed/<agent>`), and every permission it asks for is
+refused without asking:
+
+| Agent       | How it is sealed                                                                                                                                                                                                          |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code | `--tools ""`, `--strict-mcp-config`, `--setting-sources ""`, `--disable-slash-commands`, `--system-prompt`; default mode, and every tool but OhMyGame's refused                                                           |
+| Codex       | A thread with Codex's tool features off (shell, code mode host, plugins, apps, browser and computer use, image viewing, worktrees, hooks; `sealedCodexConfig`), web search, MCP servers and Skill instructions off, no project `AGENTS.md` or configured developer instructions, `baseInstructions`, `:read-only` and `never` |
+| OpenCode    | An agent of OhMyGame's own that denies OpenCode's tools by name, a session rule denying the person's other MCP servers, and no Claude Code or project files (`OPENCODE_DISABLE_CLAUDE_CODE`, `…_PROJECT_CONFIG`)          |
+| Plugin ACP  | Its manifest's `sealed` launch ([plugin coding agents](plugins.md#coding-agents)); a call named like one of OhMyGame's tools is allowed only if it is of no kind the agent's own tools have                                  |
+
+OpenCode 2.1 drops every MCP tool, OhMyGame's included, once a rule denies
+`"*"`, so its own tools are denied by name; one a later version adds is still
+refused if it asks permission. What no setting removes, checked against Codex
+0.162 and OpenCode 2.1:
+
+- Codex reads `$CODEX_HOME/AGENTS.md`, and its models keep a code-mode
+  `exec` and helper-agent tools. `exec` reaches only OhMyGame's tools, and a
+  helper is sealed the same way.
+- OpenCode reads its global `AGENTS.md` and loads the person's plugins, whose
+  tools stay available. Its code mode still lists tools that only manage its
+  own sessions.
+
+A turn keeps no native session unless the caller asks to continue it
+(Claude's `--no-session-persistence`, an ephemeral Codex thread, an OpenCode
+session deleted afterwards); a plugin ACP agent may keep its own history. A
+continued session keeps the instructions it began with. Only agents that can
+be sealed list their models with `standalone: true`; a plugin agent without a
+`sealed` launch is offered only in conversations.
+
+Canvas text, documents and tables, random ideas, project names and plugins'
+`models.complete` answer with these models in one sealed turn each
+(`TextModels`, `src/daemon/text-models.ts`). Several messages become one
+transcript prompt; images go with the last message, to Claude Code and Codex
+only. A request's effort is the agent's own (`nativeReasoningLevel`), and
+the agent sets its own output limit and may report no token usage.
+
+Stopping a turn asks the
+agent to stop, then stops its process if the turn hasn't ended within
+a few seconds.
 
 ## Settings and API
 
@@ -617,7 +689,7 @@ coding agent with OhMyGame's, after them.
 | `PUT /projects/:p/conversations/:c/account-profile` | Select an account for the conversation |
 | `POST /agent-runtimes/:id/login`                          | Start the CLI's sign-in; returns a browser URL or a command            |
 | `PUT /projects/:p/conversations/:c/reasoning`             | Select a native effort/variant string                                  |
-| `PUT /models/default`, `POST /projects/:p/conversations`  | Take `nativeReasoningLevel` for a native model, never `reasoningLevel` |
+| `PUT /models/default`, `POST /projects/:p/conversations`, Canvas text, document and table `…/generate` | Take `nativeReasoningLevel` for a native model, never `reasoningLevel` |
 | `GET /settings/questions`, `PUT /settings/questions` | Automatic recommendation delay: `delaySeconds` is 0, 60, 180 or 300 |
 | `POST /projects/:p/conversations/:c/questionnaire` | Answer or skip questions; multi-select answers carry explicit `values` |
 | `POST /projects/:p/conversations/:c/questionnaire/:requestId/hold` | Cancel a question's automatic deadline on manual interaction |
@@ -635,7 +707,9 @@ image catalog independently probes Codex when checking image providers.
 2. Teach `probeAuth` and `probeModels` how to ask it who it is and what models
    it has.
 3. Write a `NativeDriver` that runs a turn and reports through the
-   `NativeTurnSink`, and create it in `AgentRuntimeService.createSession`.
+   `NativeTurnSink`, honours `DriverContext.sealed` (see
+   [sealed turns](#sealed-turns)), and create it in `driverFor`
+   (`src/daemon/agent-runtimes/service.ts`).
 4. Add an icon to `PROVIDER_ICONS` and test the driver against a fake process
    (`setAgentProcessSpawner`), as `test/agent-runtime-drivers.test.ts` does.
 
@@ -721,8 +795,8 @@ restore, denial of external dummy files where the agent asks before reading
 outside the project (Claude Code and OpenCode; Codex's workspace sandbox reads
 anywhere), approval persistence, cancellation during an executing shell tool,
 running the toolchain (Node, `npm install` over the network and Git), loading
-a staged Skill without approval, a planning turn that records its plan with
-`update_plan` and changes no file, and a turn in the mode that asks nothing.
+a staged Skill without approval, a planning turn that proposes a plan and
+changes no file, and a turn in the mode that asks nothing.
 Claude Code refuses a standalone `sleep`, so its cancellation step runs an
 equivalent `node` command.
 

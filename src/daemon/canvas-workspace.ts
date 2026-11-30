@@ -1,4 +1,4 @@
-import { mediaJobNotice, retiredMediaRetry, migratedMediaBoard, type MediaMigrationState } from "./media-model-migration.js";
+import { mediaJobNotice, migratedMediaBoard, type MediaMigrationState } from "./media-model-migration.js";
 import { Compile } from "typebox/schema";
 import { canvasChainHasCycle, canvasChainTextStep, canvasDownstream, canvasNodeSourceIds, canvasUpstreamKeys } from "../shared/canvas-chains.js";
 import { tableValidator, layoutValidator } from "../shared/canvas-validators.js";
@@ -15,7 +15,7 @@ import type { AssetCanvasNode, ProjectState, PromptImage, RunToolRequest, ToolJo
 import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
 import { CANVAS_ASSETS_SCHEMA, canvasNodeAssetIds } from "../shared/canvas-assets.js";
 import { migrateLegacyAudioJob, migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
-import { combineAssetCanvasPrompt, createAssetCanvasDocument, resolveAssetCanvasAssetId, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
+import { combineAssetCanvasPrompt, createAssetCanvasDocument, effectLibraryPrompt, resolveAssetCanvasAssetId, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
 import { canvasImagePresetPrompt } from "../shared/canvas-image-presets.js";
 import { resolveContinuousActionPrompt } from "../shared/canvas-character-tools.js";
 import { buildModel3DToolRequest } from "../shared/generation-config.js";
@@ -29,6 +29,7 @@ import type { ToolRunner } from "./tools.js";
 import { CanvasError, canvasPath, parseCanvasJson, readCanvasFile, writeCanvasFile as writeAtomic, writeCanvasJson as writeJson } from "./canvas-files.js";
 import { canvasAssetCatalog, canvasLibraryAsset, ensureCanvasAssets, inspectCanvasAssets, readCanvasAssets } from "./canvas-assets.js";
 import { sameJson } from "../shared/same-json.js";
+import type { ProjectWrites } from "./project-writes.js";
 export { CanvasError } from "./canvas-files.js";
 
 const boardFileValidator = Compile(CANVAS_BOARD_SCHEMA);
@@ -59,7 +60,7 @@ Canvas files are the source of truth in both Design and Asset Canvas. Use normal
 - Resume a failed or cancelled media task through its saved job's Retry action. Calling generate_canvas_media again for a failed node creates new work, so do not use a new call to replace an uncertain paid task. Ordinary image recovery requires a provider that explicitly supports it.
 - An audio node makes speech, sound effects or music; its model decides which. A model whose capabilities set readsText speaks the prompt word for word, and one that sets requiresVoice needs a voiceId from its provider's voice list; the others follow the prompt as a description. Options a model doesn't advertise are ignored. Generation metadata is saved beside the audio. Keep provider-specific credentials out of canvas files; select models by provider/id and only use options advertised by that model's capabilities.
 - To add local media, register its workspace-relative path in assets.json and reference its ID from an asset node or an existing generation node.
-- A file node points at any other project file by its project-relative path (data.path), such as a source file, font, archive or editor project; with directory: true it points at a folder whose structure matters, such as an asset pack. Files and folders imported on the canvas live under .ohmygame/media/files/ (assets/files/ in an Interactive Story). Read them in place; to use one in the game, copy it into the game's own files as with any media. Update the path if you move them.
+- A file node points at any other project file by its project-relative path (data.path), such as a source file, font, archive or editor project; with directory: true it points at a folder whose structure matters, such as an asset pack. Files and folders imported on the canvas live under .ohmygame/media/files/. Read them in place; to use one in the game, copy it into the game's own files as with any media. Update the path if you move them.
 - Do not trigger generation merely by editing a prompt or adding a reference. A game-creation request includes its needed media unless the user narrows the scope. Use generate_canvas_media with the saved boardId and nodeIds for generation; it uses the node settings and shared generation history.
 - A plugin node (type "plugin") runs a project plugin's code: data.node names it as publisher/name:node, data.params holds its settings, data.inputs maps each input ID to node or Library references, and its output is data.assetId or data.text. Keep data.node as it is, and generate it with generate_canvas_media like other generation nodes.
 - Removing a node or board keeps its documents, tables, and assets. Remove references to a deleted node from the same board.
@@ -67,7 +68,7 @@ Canvas files are the source of truth in both Design and Asset Canvas. Use normal
 `;
 const CANVAS_README = `# Canvas workspace
 
-The canvas edits ordinary project files. Documents are Markdown, and media files are ordinary project files: OhMyGame keeps the media it generates or copies in under .ohmygame/media/ (assets/ in an Interactive Story). Other files imported on the canvas are kept beside that media, under files/, and shown as file nodes.
+The canvas edits ordinary project files. Documents are Markdown, and media files are ordinary project files: OhMyGame keeps the media it generates or copies in under .ohmygame/media/. Other files imported on the canvas are kept beside that media, under files/, and shown as file nodes.
 
 | File | Content |
 | --- | --- |
@@ -322,12 +323,16 @@ export async function removeCanvasAssetReferences(workspace: string, assetIds: s
     }
   });
 }
-type StoredJob = ToolJob & { input?: RunToolRequest; recoveryId?: string; resuming?: true; inputRevision?: string; pluginOutput?: string };
+/** A job the app stopped by closing or quitting; the canvas has no retry, so the node is generated again. */
+const INTERRUPTED = "Generation interrupted. Generate again to start a new request.";
+type StoredJob = ToolJob & { recoveryId?: string; inputRevision?: string; pluginOutput?: string };
+/** A job as history files may hold it: earlier versions also kept an unfinished job's input for retry. */
+type HistoricalJob = StoredJob & { input?: RunToolRequest; resuming?: true };
 
 /** Read history without creating a canvas, interrupting running jobs or saving it.
  * Without projectId this checks file shape only, not project registration.
  */
-export async function readCanvasJobHistory(workspace: string, projectId?: string): Promise<StoredJob[]> {
+export async function readCanvasJobHistory(workspace: string, projectId?: string): Promise<HistoricalJob[]> {
   try {
     const value: unknown = JSON.parse(await readFile(await canvasPath(workspace, "jobs.json"), "utf8"));
     if (!Array.isArray(value) || value.length > 1000 || value.some((job) => !job || typeof job.id !== "string" ||
@@ -355,7 +360,7 @@ export interface CanvasPluginRunner {
   /** The package the node would run from now, part of what a reused result must match, and the inputs it declares. */
   describe?(project: ProjectState, node: string): Promise<{ package: string; inputs: string[] } | undefined>;
 }
-const publicJob = ({ input: _input, recoveryId: _recoveryId, resuming: _resuming, inputRevision: _inputRevision, pluginOutput: _pluginOutput, ...job }: StoredJob): ToolJob => structuredClone(job);
+const publicJob = ({ recoveryId: _recoveryId, inputRevision: _inputRevision, pluginOutput: _pluginOutput, ...job }: StoredJob): ToolJob => structuredClone(job);
 /** How a reusing generation request was satisfied without starting another paid job. */
 export type CanvasGenerationReuse = "running" | "output";
 /** The nodes the daemon runs, and the tool each runs as. */
@@ -376,7 +381,12 @@ export class CanvasStore {
   readonly #jobs = new Map<string, StoredJob[]>();
   readonly #controllers = new Map<string, AbortController>();
   #closed = false;
-  constructor(private readonly projects: ProjectManager, private readonly library: AssetLibrary, private readonly tools: ToolRunner, private readonly plugins?: CanvasPluginRunner, private readonly mediaMigrations: MediaMigrationState = {}) {}
+  constructor(private readonly projects: ProjectManager, private readonly library: AssetLibrary, private readonly tools: ToolRunner, private readonly plugins?: CanvasPluginRunner, private readonly mediaMigrations: MediaMigrationState = {}, private readonly writes?: Pick<ProjectWrites, "write">) {}
+  /** A run saves its output as a workspace write once it has finished: a checkpoint waits for the save, not for the provider. */
+  #saveOutput(id: string, signal: AbortSignal, operation: () => Promise<void>): Promise<void> {
+    const save = () => withCanvasLock(this.#project(id).workspacePath, operation);
+    return this.writes ? this.writes.write(id, save, signal) : save();
+  }
   #project(id: string) {
     const project = this.projects.get(id);
     if (!project) throw new CanvasError("Project not found", 404);
@@ -463,7 +473,7 @@ export class CanvasStore {
     if (!detail) throw new CanvasError("Canvas board data is missing", 409);
     return detail;
   }
-  // compat: since beta.5.8, remove from beta.7 and 2026-12-14. Only future
+  // compat: since beta.5.8, remove from beta.7 and 2026-12-18. Only future
   // selections move; historical jobs and output provenance retain their owner.
   async #migrateMediaBoard(workspace: string, boardId: string): Promise<CanvasBoardDetail | undefined> {
     const name = `boards/${validId(boardId)}.json`, text = await readCanvasFile(workspace, name);
@@ -544,7 +554,9 @@ export class CanvasStore {
     if (this.#jobs.has(id)) return this.#jobs.get(id)!;
     const project = this.#project(id);
     await ensureCanvasIndex(project.workspacePath);
-    const jobs = (await readCanvasJobHistory(project.workspacePath, id)).map(migrateLegacyAudioJob).map((job) => job.status === "running" ? { ...job, status: "cancelled" as const, error: "Generation interrupted. Retry can resume a saved provider task." } : job);
+    // compat: since beta.5.12, remove from beta.7 and 2026-12-26. History kept each unfinished job's input, reference images inline, for a retry the canvas no longer offers.
+    const stored = (await readCanvasJobHistory(project.workspacePath, id)).map(({ input: _input, resuming: _resuming, ...job }): StoredJob => job);
+    const jobs = stored.map(migrateLegacyAudioJob).map((job) => job.status === "running" ? { ...job, status: "cancelled" as const, error: INTERRUPTED } : job);
     this.#jobs.set(id, jobs); await this.#saveJobs(id); return jobs;
   }
   #saveJobs(id: string) { return writeJson(this.#project(id).workspacePath, "jobs.json", this.#jobs.get(id) ?? []); }
@@ -554,7 +566,7 @@ export class CanvasStore {
     try { await this.#saveJobs(id); } catch (cause) { this.#jobs.set(id, jobs); throw cause; }
   }
   async jobs(id: string): Promise<ToolJob[]> { return withCanvasLock(this.#project(id).workspacePath, async () => (await this.#loadJobs(id)).map(job => publicJob(mediaJobNotice(job, this.mediaMigrations)))); }
-  async start(id: string, boardId: string, nodeId: string, toolId: ToolId, input: RunToolRequest, expectedReads?: string, recoveryId?: string, reuse = false): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
+  async start(id: string, boardId: string, nodeId: string, toolId: ToolId, input: RunToolRequest, expectedReads?: string, reuse = false): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
     const workspace = this.#project(id).workspacePath;
     const read = await this.board(id, boardId), reading = read.board.nodes.find((node) => node.id === nodeId);
     const upstream = reading ? await this.#upstream(id, read.board, reading) : {};
@@ -572,8 +584,7 @@ export class CanvasStore {
       const running = nodeJobs.find((job) => job.status === "running");
       if (running && reuse) return { reused: "running" as const, job: running };
       if (running) throw new CanvasError("This node is already generating", 409);
-      // Only a retry passes a recovery id; its input was prepared, and plugins changed it, the first time.
-      const resolved = await this.tools.prepare(toolId, input, id, { hooksApplied: recoveryId !== undefined });
+      const resolved = await this.tools.prepare(toolId, input, id);
       const inputRevision = revision(resolved), latest = nodeJobs.find((job) => job.status !== "cancelled");
       const currentAssetId = (node.data as { assetId?: string }).assetId;
       if (reuse && latest?.status === "succeeded" && latest.inputRevision === inputRevision && currentAssetId && latest.run?.files[0]?.assetId === currentAssetId) return { reused: "output" as const, job: await this.#reused(id, latest, upstream) };
@@ -582,8 +593,7 @@ export class CanvasStore {
       if (toolId === "generate-video" && "references" in prepared) for (const reference of prepared.references ?? []) reference.assetId = await canvasLibraryAsset(this.#project(id), this.library, reference.assetId);
       if (toolId === "animate-3d" && "assetId" in prepared) prepared.assetId = await canvasLibraryAsset(this.#project(id), this.library, prepared.assetId);
       if (toolId === "image-to-3d" && "sourceAssetId" in prepared && prepared.sourceAssetId) prepared.sourceAssetId = await canvasLibraryAsset(this.#project(id), this.library, prepared.sourceAssetId);
-      const job: StoredJob = { recoveryId: recoveryId ?? randomUUID(), inputRevision, id: randomUUID(), toolId, createdAt: new Date().toISOString(), status: "running", title: "prompt" in input ? (input.prompt ?? "Model 3D").slice(0, 200) : "Model 3D", context: { projectId: id, boardId, nodeId }, upstream, ...(model ? { model } : {}), input: structuredClone(resolved) };
-      if (toolId === "generate-image" && recoveryId !== undefined) job.resuming = true;
+      const job: StoredJob = { recoveryId: randomUUID(), inputRevision, id: randomUUID(), toolId, createdAt: new Date().toISOString(), status: "running", title: "prompt" in input ? (input.prompt ?? "Model 3D").slice(0, 200) : "Model 3D", context: { projectId: id, boardId, nodeId }, upstream, ...(model ? { model } : {}) };
       if (jobs.filter((job) => job.status === "running").length >= 20) throw new CanvasError("Too many active generation jobs", 409);
       await this.#record(id, jobs, job); return { job, prepared };
     });
@@ -620,11 +630,11 @@ export class CanvasStore {
     };
     if (node.type === "image" && node.data.backgroundRemoval) {
       if (node.data.images.length !== 1 || !node.data.model) throw new CanvasError("Choose one source image and a background removal provider");
-      return this.start(id, boardId, nodeId, "remove-image-background", { model: node.data.model, image: await image(node.data.images[0]!) }, revision, undefined, reuse);
+      return this.start(id, boardId, nodeId, "remove-image-background", { model: node.data.model, image: await image(node.data.images[0]!) }, revision, reuse);
     }
     if (node.type === "animate-3d") {
       if (!node.data.source || !node.data.actionIds.length) throw new CanvasError("Choose a source model and animation actions first");
-      return this.start(id, boardId, nodeId, "animate-3d", { model: node.data.model, options: node.data.options, assetId: assetId(node.data.source), actionIds: node.data.actionIds, heightMeters: node.data.heightMeters }, revision, undefined, reuse);
+      return this.start(id, boardId, nodeId, "animate-3d", { model: node.data.model, options: node.data.options, assetId: assetId(node.data.source), actionIds: node.data.actionIds, heightMeters: node.data.heightMeters }, revision, reuse);
     }
     if (node.type === "model-3d") {
       const operation = node.data.operation ?? "image";
@@ -642,7 +652,7 @@ export class CanvasStore {
         if (source.mediaType !== "image/png" && source.mediaType !== "image/jpeg") throw new CanvasError("3D generation requires PNG, JPEG or WebP reference images");
         return source;
       }));
-      return this.start(id, boardId, nodeId, "image-to-3d", { ...buildModel3DToolRequest(node.data, images, operation), operation, ...(prompt ? { prompt } : {}), ...(node.data.source ? { sourceAssetId: assetId(node.data.source) } : {}), ...(node.data.options ? { options: node.data.options } : {}) }, revision, undefined, reuse);
+      return this.start(id, boardId, nodeId, "image-to-3d", { ...buildModel3DToolRequest(node.data, images, operation), operation, ...(prompt ? { prompt } : {}), ...(node.data.source ? { sourceAssetId: assetId(node.data.source) } : {}), ...(node.data.options ? { options: node.data.options } : {}) }, revision, reuse);
     }
     if (node.type === "audio") {
       const linked = board.nodes.find((candidate) => candidate.id === node.data.promptSource?.nodeId);
@@ -656,12 +666,16 @@ export class CanvasStore {
         ...(node.data.durationSeconds !== undefined ? { durationSeconds: node.data.durationSeconds } : {}),
         ...(node.data.loop !== undefined ? { loop: node.data.loop } : {}),
         ...(node.data.instrumental !== undefined ? { instrumental: node.data.instrumental } : {}),
-      }, revision, undefined, reuse);
+      }, revision, reuse);
     }
     if (node.type !== "image" && node.type !== "video") throw new CanvasError("Unsupported generation node");
     const linked = board.nodes.find((candidate) => candidate.id === node.data.promptSource?.nodeId);
     const text = linked?.type === "text" ? linked.data.text : linked?.type === "document" ? (await this.read(id, linked.data.documentId))?.document.markdown : undefined;
-    const prompt = combineAssetCanvasPrompt(text, node.data.prompt);
+    const effect = node.type === "image" && node.data.effectBasePrompt !== undefined;
+    const localPrompt = node.type === "image"
+      ? effectLibraryPrompt(node.data.effectBasePrompt, node.data.effectColor, node.data.effectRhythm, node.data.prompt)
+      : node.data.prompt;
+    const prompt = combineAssetCanvasPrompt(text, localPrompt);
     if (!prompt && (node.type !== "image" || !node.data.images.length)) throw new CanvasError("Add a prompt or reference image before generating");
     if (node.type === "image") {
       let imagePrompt = prompt;
@@ -672,18 +686,8 @@ export class CanvasStore {
       if (node.data.presetId === "continuous-sequence" && imagePrompt.includes("{USER_ACTION}")) throw new CanvasError("Enter an action description before generating");
       if (node.data.quickReskinMode === "person-clothing" && node.data.images.length !== 2) throw new CanvasError("Quick reskin requires a person image and a clothing image");
       if (node.data.presetId === "quick-reskin" && !node.data.quickReskinMode && node.data.images.length !== 1) throw new CanvasError("Quick reskin requires one source image");
-      let pixelStyle = node.data.pixelStyle;
-      let parentId = node.parentId;
-      const visited = new Set<string>();
-      while (!pixelStyle && parentId && !visited.has(parentId)) {
-        visited.add(parentId);
-        const parent = board.nodes.find((candidate) => candidate.id === parentId);
-        if (parent?.type !== "group") break;
-        pixelStyle = parent.data.pixelStyle;
-        parentId = parent.parentId;
-      }
-      const generatedPrompt = imagePrompt ? (node.data.promptExpanded ? imagePrompt : canvasImagePresetPrompt(node.data.presetId, imagePrompt, node.data.materialStyle, node.data.images.length, pixelStyle ?? "classic")) : "";
-      return this.start(id, boardId, nodeId, "generate-image", { prompt: generatedPrompt, resolution: node.data.resolution, aspectRatio: node.data.aspectRatio, ...(node.data.model ? { imageModel: node.data.model } : {}), ...(node.data.effectBasePrompt ? { transparentBackground: true } : {}), images: await Promise.all(node.data.images.map(image)) }, revision, undefined, reuse);
+      const generatedPrompt = imagePrompt ? ((effect || node.data.promptExpanded) ? imagePrompt : canvasImagePresetPrompt(node.data.presetId, imagePrompt, node.data.materialStyle, node.data.images.length)) : "";
+      return this.start(id, boardId, nodeId, "generate-image", { prompt: generatedPrompt, resolution: node.data.resolution, aspectRatio: node.data.aspectRatio, ...(node.data.model ? { imageModel: node.data.model } : {}), ...(node.data.model && node.data.modelParams && Object.keys(node.data.modelParams).length ? { params: node.data.modelParams } : {}), ...(effect ? { transparentBackground: true } : {}), images: await Promise.all(node.data.images.map(image)) }, revision, reuse);
     }
     const referenceIds = node.data.references.map(assetId);
     const catalog = await canvasAssetCatalog(project.workspacePath, manifest, referenceIds);
@@ -695,7 +699,7 @@ export class CanvasStore {
     let resolvedPrompt: string;
     try { resolvedPrompt = resolveVideoMentions(prompt, node.data.references, node.data.referenceMentions); }
     catch (cause) { throw new CanvasError(cause instanceof Error ? cause.message : String(cause)); }
-    return this.start(id, boardId, nodeId, "generate-video", { prompt: resolvedPrompt, model: node.data.model, resolution: node.data.resolution, aspectRatio: node.data.aspectRatio, duration: node.data.duration, references, ...(node.data.referenceMode ? { referenceMode: node.data.referenceMode } : {}) }, revision, undefined, reuse);
+    return this.start(id, boardId, nodeId, "generate-video", { prompt: resolvedPrompt, model: node.data.model, resolution: node.data.resolution, aspectRatio: node.data.aspectRatio, duration: node.data.duration, references, ...(node.data.referenceMode ? { referenceMode: node.data.referenceMode } : {}) }, revision, reuse);
   }
   /**
    * Runs a node again, then each node after it that makes something, in
@@ -822,7 +826,7 @@ export class CanvasStore {
   async #executePlugin(id: string, job: StoredJob, request: CanvasPluginRequest, controller: AbortController) {
     try {
       const output = await this.plugins!.run(this.#project(id), request, controller.signal); controller.signal.throwIfAborted();
-      await withCanvasLock(this.#project(id).workspacePath, async () => {
+      await this.#saveOutput(id, controller.signal, async () => {
         if (controller.signal.aborted) return;
         const project = this.#project(id), workspace = project.workspacePath, boardId = job.context!.boardId!;
         if ("assetId" in output) await ensureCanvasAssets(project, this.projects, this.library, [output.assetId]);
@@ -839,7 +843,7 @@ export class CanvasStore {
       });
     } catch (cause) {
       // Output already saved to the node stays a success when only the history couldn't be written.
-      if (job.status !== "succeeded") { job.status = controller.signal.aborted ? "cancelled" : "failed"; job.error = cause instanceof Error ? cause.message : String(cause); }
+      if (job.status !== "succeeded") { job.status = controller.signal.aborted ? "cancelled" : "failed"; job.error = controller.signal.reason instanceof GenerationShutdown ? INTERRUPTED : cause instanceof Error ? cause.message : String(cause); }
       try { await withCanvasLock(this.#project(id).workspacePath, () => this.#saveJobs(id)); } catch { /* Removed projects have no history to update. */ }
     } finally { this.#controllers.delete(job.id); }
   }
@@ -856,10 +860,10 @@ export class CanvasStore {
     try {
       const toolId = job.toolId;
       if (toolId === "plugin-node") throw new CanvasError("Plugin nodes run with their own execution");
-      const run = await this.tools.runPrepared(toolId, prepared, controller.signal, { recoveryId: job.recoveryId ?? job.id, projectId: id, resuming: job.resuming }); controller.signal.throwIfAborted();
+      const run = await this.tools.runPrepared(toolId, prepared, controller.signal, { recoveryId: job.recoveryId ?? job.id, projectId: id }); controller.signal.throwIfAborted();
       const output = run.files.find((file) => file.role === "audio") ?? run.files[0];
       if (!output?.assetId) throw new CanvasError("Generation returned no Library asset", 502);
-      await withCanvasLock(this.#project(id).workspacePath, async () => {
+      await this.#saveOutput(id, controller.signal, async () => {
         if (controller.signal.aborted) return;
         const workspace = this.#project(id).workspacePath, boardId = job.context!.boardId!;
         await ensureCanvasAssets(this.#project(id), this.projects, this.library, [output.assetId!], [], "generated");
@@ -868,12 +872,12 @@ export class CanvasStore {
           const expectedType = ({ "generate-image": "image", "remove-image-background": "image", "generate-video": "video", "image-to-3d": "model-3d", "animate-3d": "animate-3d", "generate-audio": "audio" } as Partial<Record<ToolId, string>>)[toolId];
           if (detail && node && expectedType && node.type === expectedType) { Object.assign(node.data, { assetId: output.assetId }); await writeCanvasBoard(workspace, detail.board); }
         }
-        job.run = run; job.status = "succeeded"; delete job.input; await this.#saveJobs(id);
+        job.run = run; job.status = "succeeded"; await this.#saveJobs(id);
       });
       await this.tools.removeRun(run.id).catch(() => {});
     } catch (cause) {
       // Output already saved to the node stays a success when only the history couldn't be written.
-      if (job.status !== "succeeded") { job.status = controller.signal.aborted ? "cancelled" : "failed"; job.error = cause instanceof Error ? cause.message : String(cause); }
+      if (job.status !== "succeeded") { job.status = controller.signal.aborted ? "cancelled" : "failed"; job.error = controller.signal.reason instanceof GenerationShutdown ? INTERRUPTED : cause instanceof Error ? cause.message : String(cause); }
       try { await withCanvasLock(this.#project(id).workspacePath, () => this.#saveJobs(id)); } catch { /* Removed projects have no history to update. */ }
     } finally { this.#controllers.delete(job.id); }
   }
@@ -881,18 +885,9 @@ export class CanvasStore {
     return withCanvasLock(this.#project(id).workspacePath, async () => {
       const job = (await this.#loadJobs(id)).find((job) => job.id === jobId);
       if (!job) throw new CanvasError("Generation job not found", 404);
-      if (job.status === "running") { job.status = "cancelled"; job.error = job.toolId === "image-to-3d" || job.toolId === "animate-3d" || job.toolId === "remove-image-background" ? "Stopped waiting locally. Retry to resume; the provider task may still be running." : "Generation cancelled"; this.#controllers.get(job.id)?.abort(); await this.#saveJobs(id); }
+      if (job.status === "running") { job.status = "cancelled"; job.error = job.toolId === "image-to-3d" || job.toolId === "animate-3d" || job.toolId === "remove-image-background" ? "Stopped waiting locally. The provider task may still be running." : "Generation cancelled"; this.#controllers.get(job.id)?.abort(); await this.#saveJobs(id); }
       return publicJob(job);
     });
-  }
-  async retry(id: string, jobId: string): Promise<ToolJob> {
-    const job = await withCanvasLock(this.#project(id).workspacePath, async () => (await this.#loadJobs(id)).find((job) => job.id === jobId));
-    // A plugin node runs again from its current settings and inputs.
-    if (job?.toolId === "plugin-node" && ["failed", "cancelled"].includes(job.status)) return this.#startPlugin(id, job.context!.boardId!, job.context!.nodeId, false);
-    if (!job || !job.input || job.toolId === "plugin-node" || !["failed", "cancelled"].includes(job.status)) throw new CanvasError("This job cannot be retried", 409);
-    const retired = retiredMediaRetry(job, this.mediaMigrations);
-    if (retired) throw new CanvasError(retired, 409);
-    return this.start(id, job.context!.boardId!, job.context!.nodeId, job.toolId, job.input, undefined, job.recoveryId ?? job.id);
   }
   async cancelProject(id: string) { for (const job of this.#jobs.get(id) ?? []) if (job.status === "running") await this.cancel(id, job.id); this.#jobs.delete(id); }
   async close() { this.#closed = true; for (const controller of this.#controllers.values()) controller.abort(new GenerationShutdown()); await Promise.allSettled([...this.#executions.values()].flatMap((executions) => [...executions])); }

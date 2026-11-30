@@ -3,28 +3,26 @@ import { ChangeCounts } from "./change-counts.js";
 import { FileDiff } from "./file-diff.js";
 import { sendsMessage } from "./general-preferences.js";
 import {
-  Box,
   Check,
   ChatSquare,
   Film,
   GitBranch,
-  LoaderCircle,
+  Spinner,
   ChevronRight,
   Copy,
   DangerCircle,
   Diskette,
-  FilePenLine,
   FileText,
   Gamepad2,
   Image,
   InfoCircle,
   Pencil,
   Plug,
+  RefreshCw,
   Search,
   Terminal,
-  Wrench,
+  Toolbox,
   WandSparkles,
-  Wifi,
   X,
   type IconComponent,
 } from "./icons.js";
@@ -40,7 +38,8 @@ import { AssetDialogShell, AssetMedia, useNearViewport } from "./asset-gallery.j
 import { mcpToolBrand, mcpToolLabel } from "./mcp-tool-presentation.js";
 import { formatBytes } from "./format-bytes.js";
 import { toolGroupSummary, type ToolItem } from "./work-items.js";
-import { ModelPreview } from "./model-preview.js";
+import { ModelThumbnail } from "./model-thumbnail.js";
+import { useWorkspaceAssetUrl } from "./use-workspace-asset-url.js";
 import { collectArtifacts, mergeCompletedCompactionTurns, projectTurnDisplay, turnDisplayClock, type TurnDisplay } from "./turn-display.js";
 import { SelectedTextMenu } from "./selected-text-menu.js";
 import { PromptContextIcon } from "./chat-reference.js";
@@ -79,10 +78,13 @@ interface AgentTimelineProps {
   onLimitResumeChange?: (on: boolean) => void;
 }
 
+const ModelRevision = createContext(0);
 const WorkspaceLinkContext = createContext<Pick<AgentTimelineProps, "workspacePath" | "onOpenWorkspaceFile" | "onOpenInBrowser"> & { projectId: string }>({ projectId: "" });
 const PluginsContext = createContext<ConversationCapabilities["plugins"]>([]);
 const NO_PLUGINS: ConversationCapabilities["plugins"] = [];
 const LimitResumeContext = createContext<(LimitResume & { onChange?: (on: boolean) => void }) | undefined>(undefined);
+/** Sends the failed latest message again, on the turn whose error card offers it. */
+const RetryContext = createContext<{ onRetry: () => void; disabled: boolean } | undefined>(undefined);
 const completedDisplays = new WeakMap<ThreadTurn, TurnDisplay>();
 
 function turnDisplay(turn: ThreadTurn): TurnDisplay {
@@ -93,7 +95,7 @@ function turnDisplay(turn: ThreadTurn): TurnDisplay {
 }
 
 export const AgentTimeline = memo(function AgentTimeline(props: AgentTimelineProps) {
-  return <ConversationTimeline key={props.turns[0]?.conversationId} {...props} />;
+  return <ModelRevision.Provider value={props.workspaceRevision ?? 0}><ConversationTimeline key={props.turns[0]?.conversationId} {...props} /></ModelRevision.Provider>;
 });
 
 const HISTORY_PAGE = 40;
@@ -149,6 +151,7 @@ function ConversationTimeline({ turns: sourceTurns, projectId = "", workspacePat
   const steeringPending = activeIndex >= 0 && latestSteeringIndex > activeIndex;
   const latestUserId = turns.findLast((turn) => turn.items.some((item) => item.type === "userMessage"))?.items.find((item) => item.type === "userMessage")?.id;
   const latestAssistantId = displays
+    .filter((display) => display.status !== "inProgress")
     .flatMap((display) => display.finalMessages)
     .findLast((item) => item.status === "completed" && Boolean(item.text.trim()))
     ?.id;
@@ -194,6 +197,17 @@ function ConversationTimeline({ turns: sourceTurns, projectId = "", workspacePat
     }
   }, [onRevise, submitting, revisionDisabled, draft]);
 
+  // A failed latest turn can be sent again as it was, without retyping it.
+  const latestUserText = turns.at(-1)?.items.find((item) => item.type === "userMessage")?.text;
+  const retryLatest = useMemo(() => onRevise && latestUserText?.trim() ? {
+    disabled: Boolean(revisionDisabled || submitting),
+    onRetry: () => {
+      if (submitting || revisionDisabled) return;
+      setSubmitting(true);
+      void Promise.resolve(onRevise(latestUserText)).finally(() => setSubmitting(false));
+    },
+  } : undefined, [onRevise, latestUserText, revisionDisabled, submitting]);
+
   return (
     <WorkspaceLinkContext.Provider value={workspaceLinks}>
       <PluginsContext.Provider value={plugins}>
@@ -202,6 +216,7 @@ function ConversationTimeline({ turns: sourceTurns, projectId = "", workspacePat
           <TurnChangesViews key={turns[0]?.conversationId} workspaceRevision={workspaceRevision}>
             {visible.map((turn, index) => (
               <LimitResumeContext.Provider key={turn.id} value={start + index === lastFailedIndex ? limitResumeControl : undefined}>
+              <RetryContext.Provider value={start + index === turns.length - 1 && turn.status === "failed" ? retryLatest : undefined}>
               <Turn
                 turn={turn}
                 waitingForInput={turn.status === "inProgress" && waitingForInput}
@@ -227,6 +242,7 @@ function ConversationTimeline({ turns: sourceTurns, projectId = "", workspacePat
                   onSubmit: submitRevision,
                 }}
               />
+              </RetryContext.Provider>
               </LimitResumeContext.Provider>
             ))}
           </TurnChangesViews>
@@ -293,8 +309,9 @@ const Turn = memo(function Turn({ turn, waitingForInput, steeringPending = false
       {display.status !== "inProgress" && (display.work.length > 0 || display.status === "cancelled") ? <CompletedWork display={display} /> : null}
       {display.messages.map((item) => <TimelineItem key={item.id} item={item} />)}
       {display.finalMessages.length > 0
-        ? <FinalResponse items={display.finalMessages} controls={assistantControls} changes={fileChanges} />
+        ? <FinalResponse items={display.finalMessages} controls={assistantControls} changes={fileChanges} active={active} />
         : null}
+      {display.waitingAfterResponse ? <ThinkingActivity /> : null}
       {display.finalMessages.length === 0 ? fileChanges : null}
       {steeringPending ? <SteeringActivity /> : null}
     </article>
@@ -316,26 +333,28 @@ function SteeringActivity() {
   );
 }
 
-function FinalResponse({ items, controls, changes }: {
+function FinalResponse({ items, controls, changes, active }: {
   items: Extract<ThreadItem, { type: "agentMessage" }>[];
   controls: AssistantControls;
   changes: ReactNode;
+  active: boolean;
 }) {
-  const copyable = items.filter((item) => item.status === "completed" && Boolean(item.text.trim()));
-  const responseId = copyable.at(-1)?.id;
+  const copyable = active ? [] : items.filter((item) => item.status === "completed" && Boolean(item.text.trim()));
+  const last = copyable.at(-1);
+  const responseId = last?.id;
   const text = copyable.map((item) => item.text).join("\n\n");
-  const timestamp = copyable.at(-1)?.timestamp;
-  const branchEntryId = copyable.at(-1)?.branchEntryId;
+  const timestamp = last?.timestamp;
+  const branchEntryId = last?.branchEntryId;
   return (
-    <div className={`assistant-response${responseId === controls.latestItemId ? " assistant-response-latest" : ""}`}>
-      {items.map((item) => <TimelineItem key={item.id} item={item} />)}
+    <div className={`assistant-response${responseId && responseId === controls.latestItemId ? " assistant-response-latest" : ""}`}>
+      {items.map((item) => <TimelineItem key={item.id} item={item} hideError={active && Boolean(item.error)} />)}
       {changes}
       {responseId ? (
         <div className="assistant-response-footer">
           <button type="button" aria-label={t("timeline.copyResponse")} title={t("common.copy")} onClick={() => controls.onCopy(responseId, text)}>
-            {responseId === controls.copiedItemId ? <Check size={13} /> : <Copy size={13} />}
+            {responseId === controls.copiedItemId ? <Check size="sm" /> : <Copy size="sm" />}
           </button>
-          {controls.onBranch ? <button type="button" aria-label={t("timeline.branchChat")} title={t("timeline.branchChat")} disabled={controls.branchDisabled || !branchEntryId} onClick={() => branchEntryId && controls.onBranch?.(branchEntryId)}><GitBranch size={13} /></button> : null}
+          {controls.onBranch ? <button type="button" aria-label={t("timeline.branchChat")} title={t("timeline.branchChat")} disabled={controls.branchDisabled || !branchEntryId} onClick={() => branchEntryId && controls.onBranch?.(branchEntryId)}><GitBranch size="sm" /></button> : null}
           {timestamp ? <time dateTime={new Date(timestamp).toISOString()}>{formatResponseTime(timestamp)}</time> : null}
         </div>
       ) : null}
@@ -390,7 +409,7 @@ function UserInput({ item, controls }: { item: Extract<ThreadItem, { type: "user
         <PluginGlyph plugin={plugin ?? { id: source.plugin }} size={14} />
         <span title={source.plugin}>{t("timeline.pluginSource", { plugin: plugin?.displayName ?? source.plugin })}</span>
         {marker ? <Tooltip content={<><div>{source.plugin}</div><div>{marker[1]}</div></>}>
-          <button type="button" className="user-message-source-details" aria-label={t("timeline.pluginSourceDetails")}><InfoCircle size={13} aria-hidden="true" /></button>
+          <button type="button" className="user-message-source-details" aria-label={t("timeline.pluginSourceDetails")}><InfoCircle size="sm" aria-hidden="true" /></button>
         </Tooltip> : null}
       </div> : null}
       {item.images?.length ? (
@@ -422,11 +441,11 @@ function UserInput({ item, controls }: { item: Extract<ThreadItem, { type: "user
           <div className="user-message"><UserMessageText text={text} mentions={item.mentions} /></div>
           <div className="user-message-actions">
             <button type="button" aria-label={t("timeline.copyMessage")} title={t("common.copy")} onClick={() => controls.onCopy(visibleItem)}>
-              {controls.copied ? <Check size={13} /> : <Copy size={13} />}
+              {controls.copied ? <Check size="sm" /> : <Copy size="sm" />}
             </button>
             {controls.canEdit ? (
               <button type="button" aria-label={t("timeline.editMessage")} title={t("common.edit")} onClick={() => controls.onEdit(visibleItem)} disabled={controls.disabled}>
-                <Pencil size={13} />
+                <Pencil size="sm" />
               </button>
             ) : null}
           </div>
@@ -448,7 +467,7 @@ function UserContexts({ contexts }: { contexts: PromptContextLabel[] }) {
 function UserAttachments({ attachments }: { attachments: ConversationAttachment[] }) {
   return <div className="user-message-attachments" aria-label={t("attachments.files")}>
     {attachments.map((attachment, index) => <div className="user-message-attachment" key={`${attachment.relativePath}:${index}`} title={`${attachment.relativePath} · ${formatBytes(attachment.size)}`}>
-      <FileText size={13} />
+      <FileText size="sm" />
       <span>{attachment.relativePath}</span>
       <small>{attachment.kind}</small>
     </div>)}
@@ -526,7 +545,7 @@ function CompletedWork({ display }: { display: TurnDisplay }) {
     <LazyDetails className="work-activity" summary={
       <summary className="work-summary">
         <span>{t("timeline.workedFor", { duration: turnDuration(display) })}</span>
-        <ChevronRight className="work-chevron" size={13} />
+        <ChevronRight className="work-chevron" size="sm" />
       </summary>}>
       {content}
     </LazyDetails>
@@ -576,7 +595,7 @@ function ToolActivityGroup({ tools, thinking }: { tools: ToolItem[]; thinking: b
       <summary className={`tool-group-summary${showThinking ? " tool-group-summary-thinking" : ""}`}>
         {showThinking ? null : <Icon size={13} aria-hidden="true" />}
         <ShimmerText text={summaryLabel} active={Boolean(runningTool || showThinking)} className="tool-label" title={summaryLabel} role={showThinking ? "status" : undefined} />
-        <ChevronRight className="tool-group-chevron" size={13} aria-hidden="true" />
+        <ChevronRight className="tool-group-chevron" size="sm" aria-hidden="true" />
       </summary>}>
       <div className="tool-group-items">
         {tools.map((tool) => <ToolActivity key={tool.id} item={tool} completed={tool.status === "completed" || tool.status === "failed"} queued={busy && isQueued(tool)} />)}
@@ -591,7 +610,7 @@ type ToolIcon = IconComponent | typeof GodotIcon;
 
 function toolGroupIcon(tools: ToolItem[]): ToolIcon {
   if (tools.some((tool) => tool.type === "dynamicToolCall" && tool.tool === "generate_image")) return WandSparkles;
-  if (tools.some((tool) => tool.type === "dynamicToolCall" && (tool.tool === "edit" || tool.tool === "write"))) return FilePenLine;
+  if (tools.some((tool) => tool.type === "dynamicToolCall" && (tool.tool === "edit" || tool.tool === "write"))) return Pencil;
   if (tools.some((tool) => tool.type === "dynamicToolCall" && (tool.tool === "read" || tool.tool === "ls"))) return FileText;
   if (tools.some((tool) => tool.type === "dynamicToolCall" && (tool.tool === "grep" || tool.tool === "find"))) return Search;
   if (tools.some((tool) => tool.type === "dynamicToolCall" && tool.tool === "bash")) return Terminal;
@@ -599,7 +618,7 @@ function toolGroupIcon(tools: ToolItem[]): ToolIcon {
   const mcpCalls = tools.filter((tool): tool is Extract<ToolItem, { type: "mcpToolCall" }> => tool.type === "mcpToolCall");
   if (mcpCalls.some((call) => mcpToolBrand(call) === "godot")) return GodotIcon;
   if (mcpCalls.length > 0) return Plug;
-  return Wrench;
+  return Toolbox;
 }
 
 function turnDuration(display: TurnDisplay): string {
@@ -662,9 +681,9 @@ function TimelineItem({ item, images, hideError = false }: { item: ThreadItem; i
   if (item.type === "reasoning") return null;
   if (item.type === "userInputRequest") return <LazyDetails className="questionnaire-outcome" summary={
     <summary className={`timeline-event timeline-event-expandable${item.status === "completed" ? "" : " timeline-event-muted"}`}>
-      <ChatSquare size={13} aria-hidden="true" />
+      <ChatSquare size="sm" aria-hidden="true" />
       <span>{t(item.autoAnswered ? "questionnaire.answeredAutomatically" : item.status === "completed" ? "questionnaire.answered" : "questionnaire.notAnswered")}</span>
-      <ChevronRight className="tool-detail-chevron" size={12} aria-hidden="true" />
+      <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" />
     </summary>}>
     <dl className="questionnaire-answers">{item.questions.map((question) => {
       const answer = item.answers?.find((answer) => answer.questionId === question.id);
@@ -687,9 +706,9 @@ function TimelineItem({ item, images, hideError = false }: { item: ThreadItem; i
       return (
         <LazyDetails className="image-read-details" summary={
           <summary className="timeline-event timeline-event-expandable">
-            <Image size={13} aria-hidden="true" />
+            <Image size="sm" aria-hidden="true" />
             <span>{label}</span>
-            <ChevronRight className="tool-detail-chevron" size={12} aria-hidden="true" />
+            <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" />
           </summary>}>
           <ImageGallery className="image-read-previews" images={images}
             alt={(index) => images[index]!.name ?? t("timeline.viewedImageName", { number: index + 1 })} />
@@ -698,7 +717,7 @@ function TimelineItem({ item, images, hideError = false }: { item: ThreadItem; i
     }
     return (
       <div className="timeline-event">
-        <Image size={13} aria-hidden="true" />
+        <Image size="sm" aria-hidden="true" />
         <span>{label}</span>
       </div>
     );
@@ -708,14 +727,14 @@ function TimelineItem({ item, images, hideError = false }: { item: ThreadItem; i
     const label = approvalOutcomeLabel(item);
     return (
       <div className={`timeline-event${item.status === "completed" && item.decision !== "deny" ? "" : " timeline-event-muted"}`} title={label}>
-        <Terminal size={13} aria-hidden="true" />
+        <Terminal size="sm" aria-hidden="true" />
         <span className="approval-outcome">{label}</span>
       </div>
     );
   }
   if (item.type === "contextCompaction") {
     const label = compactionLabel(item);
-    const icon = <Diskette size={13} aria-hidden="true" />;
+    const icon = <Diskette size="sm" aria-hidden="true" />;
     const shimmering = item.status === "inProgress";
     if (item.status === "completed" && item.summary) {
       return (
@@ -723,7 +742,7 @@ function TimelineItem({ item, images, hideError = false }: { item: ThreadItem; i
           <summary className="timeline-event timeline-event-expandable">
             {icon}
             <ShimmerText text={label} active={shimmering} />
-            <ChevronRight className="tool-detail-chevron" size={12} aria-hidden="true" />
+            <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" />
           </summary>}>
           <div className="compaction-content">
             {item.tokensBefore !== undefined ? <p className="compaction-stats">{compactionStats(item.tokensBefore, item.estimatedTokensAfter)}</p> : null}
@@ -737,6 +756,14 @@ function TimelineItem({ item, images, hideError = false }: { item: ThreadItem; i
         {icon}
         <ShimmerText text={label} active={shimmering} />
       </div>
+    );
+  }
+  if (item.type === "proposedPlan") {
+    return (
+      <section className="proposed-plan" aria-label={t("proposedPlan.label")}>
+        <span className="chat-card-kind">{t("proposedPlan.label")}</span>
+        <MarkdownContent text={item.markdown} {...workspaceLinks} />
+      </section>
     );
   }
   if (item.type === "agentMessage") {
@@ -771,9 +798,9 @@ function AgentErrorActivity({ error, retry, active = false }: { error: ThreadIte
   return (
     <LazyDetails className="connection-activity-details" summary={
       <summary className="tool-activity tool-row timeline-activity connection-activity">
-        <Wifi size={13} aria-hidden="true" />
+        <RefreshCw size="sm" aria-hidden="true" />
         <ShimmerText text={label} active={shimmering} className="tool-label" title={label} role={shimmering ? "status" : undefined} />
-        <ChevronRight className="tool-detail-chevron" size={12} aria-hidden="true" />
+        <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" />
       </summary>}>
       <AgentErrorDetails error={error} />
     </LazyDetails>
@@ -807,6 +834,7 @@ function AgentErrorCard({ error }: { error: ThreadItemError }) {
   const preview = error.code ? "" : error.message.replace(/\s+/g, " ").trim();
   const settings = errorSettings(error.code);
   const limitResume = useContext(LimitResumeContext);
+  const retry = useContext(RetryContext);
   async function copyDiagnostics() {
     try {
       await navigator.clipboard.writeText(agentErrorDiagnosticText(error));
@@ -816,7 +844,7 @@ function AgentErrorCard({ error }: { error: ThreadItemError }) {
   return (
     <div className="agent-error-card" role="alert">
       <div className="agent-error-head">
-        <DangerCircle size={15} aria-hidden="true" />
+        <DangerCircle size="sm" aria-hidden="true" />
         <strong>{presentation.title}</strong>
       </div>
       {preview ? <p className="agent-error-preview" title={preview}>{preview}</p> : null}
@@ -830,6 +858,7 @@ function AgentErrorCard({ error }: { error: ThreadItemError }) {
         <Switch size="sm" label={t("timeline.limitResume.label")} checked={limitResume.state === "armed"} onChange={(on) => limitResume.onChange?.(on)} />
       </div> : null}
       <div className="agent-error-actions">
+        {retry ? <Button size="sm" variant="primary" icon={<RefreshCw size="sm" />} disabled={retry.disabled} onClick={retry.onRetry}>{t("common.retry")}</Button> : null}
         {settings ? <Button size="sm" onClick={() => { window.location.hash = settingsHash(settings); }}>{t("timeline.openSettings")}</Button> : null}
         <span className="agent-error-spacer" />
         {open ? <Button size="sm" variant="ghost" onClick={() => void copyDiagnostics()}>{copied ? t("timeline.diagnosticsCopied") : t("timeline.copyDiagnostics")}</Button> : null}
@@ -860,7 +889,7 @@ function AgentErrorDetails({ error }: { error: ThreadItemError }) {
       <dl className="connection-activity-error">{rows.map(([label, value], index) => <div key={`${label}:${index}`}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       {copyStatus === "failed" ? <p className="connection-activity-guidance" role="status">{t("timeline.copyFailed")}</p> : null}
       <button type="button" className="connection-activity-copy" aria-label={copied ? t("timeline.diagnosticsCopied") : t("timeline.copyDiagnostics")} title={copied ? t("common.copied") : t("timeline.copyDiagnostics")} onClick={() => void copyDiagnostics()}>
-        {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+        {copied ? <Check size="sm" aria-hidden="true" /> : <Copy size="sm" aria-hidden="true" />}
       </button>
     </div>
   );
@@ -883,9 +912,9 @@ function ToolActivity({ item, completed = false, queued = false }: { item: Extra
       <Icon size={13} aria-hidden="true" />
       <span className="tool-label" title={label}>{label}</span>
       {item.type === "dynamicToolCall" && ["edit", "write"].includes(item.tool) && item.status === "completed" && item.lineChanges ? <ChangeCounts lines={item.lineChanges} /> : null}
-      {expandable ? <ChevronRight className="tool-detail-chevron" size={12} aria-hidden="true" /> : null}
+      {expandable ? <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" /> : null}
       <span className="tool-result" aria-label={item.status}>
-        {item.status === "failed" ? <X size={12} /> : null}
+        {item.status === "failed" ? <X size="xs" /> : null}
       </span>
     </div>
   );
@@ -1003,11 +1032,34 @@ function formatToolValue(value: unknown): string {
 function ArtifactStrip({ projectId, artifacts, pending }: { projectId?: string; artifacts: ToolArtifact[]; pending: number }) {
   if (!projectId || artifacts.length + pending === 0) return null;
   return <div className="tool-artifact-strip">
-    {artifacts.map((artifact) => <ArtifactThumbnail key={artifact.path} projectId={projectId} artifact={artifact} />)}
+    {artifacts.map((artifact) => artifact.type === "model"
+      ? <ModelResult key={artifact.path} projectId={projectId} path={artifact.path} />
+      : <ArtifactThumbnail key={artifact.path} projectId={projectId} artifact={artifact} />)}
     {Array.from({ length: pending }, (_, index) => <span key={index} className="tool-artifact-tile tool-artifact-pending" role="status" aria-label={t("timeline.generating")}>
-      <LoaderCircle className="spin" size={16} aria-hidden="true" />
+      <Spinner size="md" aria-hidden="true" />
     </span>)}
   </div>;
+}
+
+function ModelResult({ projectId, path }: { projectId: string; path: string }) {
+  const [open, setOpen] = useState(false);
+  const revision = useContext(ModelRevision);
+
+  const name = path.split("/").at(-1) ?? path;
+  const titleId = useId();
+  return <div className="tool-artifact-tile" title={name}>
+    <button type="button" className="tool-artifact-open" aria-label={t("imageViewer.open", { name })} onClick={() => setOpen(true)}>
+      <ModelThumbnail project={projectId} path={path} revision={revision} label={name} />
+    </button>
+    {open ? createPortal(<AssetDialogShell title={name} labelledBy={titleId} footer={null} onClose={() => setOpen(false)}
+      preview={<ResultModelPreview projectId={projectId} path={path} revision={revision} label={name} />} />, document.body) : null}
+  </div>;
+}
+
+function ResultModelPreview({ projectId, path, revision, label }: { projectId: string; path: string; revision: number; label: string }) {
+  const preview = useWorkspaceAssetUrl(projectId, path, revision, undefined, true, true);
+  if (preview.url) return <AssetMedia type="model" url={preview.url} label={label} />;
+  return preview.error ? <span role="alert">{preview.error}</span> : <span role="status">{t("modelPreview.loading")}</span>;
 }
 
 function ArtifactThumbnail({ projectId, artifact }: { projectId: string; artifact: ToolArtifact }) {
@@ -1015,7 +1067,7 @@ function ArtifactThumbnail({ projectId, artifact }: { projectId: string; artifac
   const [open, setOpen] = useState(false);
   const [target, visible] = useNearViewport<HTMLDivElement>();
   const titleId = useId();
-  // For now a model's tile is the model itself, held still; ModelPreview loads a row of them two at a time.
+
   useEffect(() => {
     if (!visible) return;
     let disposed = false;
@@ -1037,13 +1089,11 @@ function ArtifactThumbnail({ projectId, artifact }: { projectId: string; artifac
       ? <ImageGallery className="tool-generated-image-gallery" images={[{ ...preview, name }]} alt={() => t("timeline.generatedImage")} />
       : null}</div>;
   }
-  const label = artifact.type === "model" ? t("timeline.generated3d") : t("timeline.generatedVideo");
+  const label = t("timeline.generatedVideo");
   return <div ref={target} className="tool-artifact-tile" title={name}>
-    {artifact.type === "model" ? <button type="button" className="tool-artifact-open" aria-label={t("imageViewer.open", { name: label })} onClick={() => setOpen(true)}>
-      {preview ? <ModelPreview source={preview.url} label={label} minHeight={96} interactive={false} controls={false} /> : <Box size={28} aria-hidden="true" />}
-    </button> : preview ? <button type="button" className="tool-artifact-open" aria-label={t("imageViewer.open", { name: label })} onClick={() => setOpen(true)}>
+    {preview ? <button type="button" className="tool-artifact-open" aria-label={t("imageViewer.open", { name: label })} onClick={() => setOpen(true)}>
       <video src={preview.url} muted playsInline preload="metadata" onLoadedMetadata={(event) => { event.currentTarget.currentTime = 0.01; }} />
-      <span className="tool-artifact-badge" aria-hidden="true"><Film size={11} /></span>
+      <span className="tool-artifact-badge" aria-hidden="true"><Film size="xs" /></span>
     </button> : null}
     {/* In the page body: a chat column can be narrower than the window the dialog covers. */}
     {open && preview ? createPortal(<AssetDialogShell title={name} labelledBy={titleId} footer={null} onClose={() => setOpen(false)}
@@ -1088,7 +1138,7 @@ function toolPresentation(item: Extract<ThreadItem, { type: "dynamicToolCall" | 
   const values = record(args);
   switch (toolName) {
     case "bash": return { icon: Terminal, label: t("timeline.running", { command: text(values?.command) || t("timeline.detail.command") }) };
-    case "edit": return { icon: FilePenLine, label: withTarget("editing", values) };
+    case "edit": return { icon: Pencil, label: withTarget("editing", values) };
     case "write": return { icon: FileText, label: withTarget("writing", values) };
     case "read": return { icon: FileText, label: withTarget("reading", values) };
     case "grep": return { icon: Search, label: searchLabel("searchingFor", values) };
@@ -1097,7 +1147,7 @@ function toolPresentation(item: Extract<ThreadItem, { type: "dynamicToolCall" | 
     case "web_search": return { icon: Search, label: searchLabel("searchingWeb", values) };
     case "game_use": return { icon: Gamepad2, label: playtestLabel(values, false) };
     case "generate_image": return { icon: WandSparkles, label: t("timeline.generatingImage") };
-    default: return { icon: Wrench, label: toolName };
+    default: return { icon: Toolbox, label: toolName };
   }
 }
 
@@ -1111,7 +1161,7 @@ function completedToolPresentation(item: Extract<ThreadItem, { type: "dynamicToo
   switch (toolName) {
     case "bash": return { icon: Terminal, label: t("timeline.ran", { command: text(values?.command) || t("timeline.detail.command") }) };
     case "edit":
-    case "write": return { icon: FilePenLine, label: withTarget("edited", values) };
+    case "write": return { icon: Pencil, label: withTarget("edited", values) };
     case "read": return { icon: FileText, label: withTarget("read", values) };
     case "grep": return { icon: Search, label: searchLabel("searchedFor", values) };
     case "find": return { icon: Search, label: searchLabel("searchedFor", values) };
@@ -1119,7 +1169,7 @@ function completedToolPresentation(item: Extract<ThreadItem, { type: "dynamicToo
     case "web_search": return { icon: Search, label: searchLabel("searchedWeb", values) };
     case "game_use": return { icon: Gamepad2, label: playtestLabel(values, true) };
     case "generate_image": return { icon: WandSparkles, label: t("timeline.generatedImage") };
-    default: return { icon: Wrench, label: t("timeline.used", { tool: toolName }) };
+    default: return { icon: Toolbox, label: t("timeline.used", { tool: toolName }) };
   }
 }
 

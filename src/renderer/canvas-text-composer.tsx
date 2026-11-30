@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type InputHTMLAttributes, type TextareaHTMLAttributes, type ReactNode, type KeyboardEvent } from "react";
-import type { AgentModel, AgentModelRef, AgentReasoningLevel } from "../shared/contracts.js";
+import type { AgentModel, AgentModelRef, AgentReasoningLevel, TextEffort } from "../shared/contracts.js";
+import { isAgentRuntimeId, nativeEffort } from "../shared/agent-runtimes.js";
 import { clampReasoningLevel } from "../shared/reasoning.js";
 import { ModelSelector, type AgentModelCatalogStatus } from "./model-selector.js";
-import { ArrowUp, LoaderCircle } from "./icons.js";
+import { ArrowUp, Spinner } from "./icons.js";
 import { CanvasComposer } from "./canvas-node-interactions.js";
 import { t } from "./i18n.js";
 
@@ -11,11 +12,28 @@ export interface CanvasTextModels {
   modelStatus: AgentModelCatalogStatus;
   defaultModel?: AgentModelRef;
   defaultReasoningLevel?: AgentReasoningLevel;
+  /** The chat default's effort, when the default is a coding agent's model. */
+  defaultNativeReasoningLevel?: string;
 }
 
-export function CanvasTextComposer({ models, modelStatus, defaultModel, defaultReasoningLevel = "medium", model, reasoningLevel, instruction, generating, busy, error, references, label = t("textComposer.label"), placeholder = t("textComposer.placeholder"), generateLabel = t("textComposer.generate"), onInstruction, onModel, onReasoningChange, onGenerate }: CanvasTextModels & {
+/**
+ * The effort a model runs with: Pi's level for a Pi model, or the agent's own
+ * for a coding agent's, from what was chosen, else the defaults.
+ */
+export function textEffort(model: AgentModel | undefined, chosen: TextEffort, defaults: Pick<CanvasTextModels, "defaultModel" | "defaultReasoningLevel" | "defaultNativeReasoningLevel">): TextEffort {
+  if (!model) return {};
+  if (isAgentRuntimeId(model.provider)) {
+    const isDefault = defaults.defaultModel?.provider === model.provider && defaults.defaultModel.id === model.id;
+    const level = nativeEffort(model, chosen.nativeReasoningLevel, isDefault ? defaults.defaultNativeReasoningLevel : undefined);
+    return level ? { nativeReasoningLevel: level } : {};
+  }
+  return { reasoningLevel: clampReasoningLevel(chosen.reasoningLevel ?? defaults.defaultReasoningLevel ?? "medium", model.reasoningLevels) };
+}
+
+export function CanvasTextComposer({ models, modelStatus, defaultModel, defaultReasoningLevel = "medium", defaultNativeReasoningLevel, model, effort = {}, instruction, generating, busy, error, references, label = t("textComposer.label"), placeholder = t("textComposer.placeholder"), generateLabel = t("textComposer.generate"), onInstruction, onModel, onEffort, onGenerate }: CanvasTextModels & {
   model?: AgentModelRef;
-  reasoningLevel?: AgentReasoningLevel;
+  /** What was chosen for the model; the defaults fill in the rest. */
+  effort?: TextEffort;
   instruction: string;
   generating?: boolean;
   busy?: boolean;
@@ -25,24 +43,27 @@ export function CanvasTextComposer({ models, modelStatus, defaultModel, defaultR
   placeholder?: string;
   generateLabel?: string;
   onInstruction(value: string): void;
-  onModel(model: AgentModelRef, reasoningLevel: AgentReasoningLevel): void;
-  onReasoningChange(level: AgentReasoningLevel): void;
-  onGenerate(model: AgentModelRef, reasoningLevel: AgentReasoningLevel): void;
+  onModel(model: AgentModelRef, effort: TextEffort): void;
+  onEffort(effort: TextEffort): void;
+  onGenerate(model: AgentModelRef, effort: TextEffort): void;
 }) {
+  const defaults = { defaultModel, defaultReasoningLevel, defaultNativeReasoningLevel };
   const effectiveModel = model ?? defaultModel;
   const selectedModel = models.find((candidate) => candidate.provider === effectiveModel?.provider && candidate.id === effectiveModel.id);
-  const effectiveReasoning = clampReasoningLevel(reasoningLevel ?? defaultReasoningLevel, selectedModel?.reasoningLevels ?? []);
+  const effective = textEffort(selectedModel, effort, defaults);
   const canGenerate = !busy && !generating && Boolean(instruction.trim() && selectedModel);
-  const generate = () => { if (canGenerate && selectedModel) onGenerate({ provider: selectedModel.provider, id: selectedModel.id }, effectiveReasoning); };
-  return <CanvasComposer className="story-text-composer nodrag nowheel">
+  const generate = () => { if (canGenerate && selectedModel) onGenerate({ provider: selectedModel.provider, id: selectedModel.id }, effective); };
+  return <CanvasComposer className="canvas-text-composer nodrag nowheel">
     {references}
     <CanvasTextarea aria-label={label} rows={3} value={instruction} disabled={busy} placeholder={placeholder} onChange={onInstruction} onSubmit={generate} />
     {error ? <p role="alert">{error}</p> : null}
     <div className="canvas-text-composer-actions">
-      <ModelSelector variant="canvas" models={models} status={modelStatus} value={effectiveModel} reasoningLevel={reasoningLevel ?? defaultReasoningLevel} disabled={busy}
-        onChange={(selected, level) => onModel({ provider: selected.provider, id: selected.id }, level)} onReasoningChange={onReasoningChange} />
+      <ModelSelector variant="canvas" models={models} status={modelStatus} value={effectiveModel} reasoningLevel={effort.reasoningLevel ?? defaultReasoningLevel} nativeReasoningLevel={effective.nativeReasoningLevel} disabled={busy}
+        onChange={(selected) => onModel({ provider: selected.provider, id: selected.id }, textEffort(selected, effort, defaults))}
+        onReasoningChange={(reasoningLevel) => onEffort({ reasoningLevel })}
+        onNativeReasoningChange={(nativeReasoningLevel) => onEffort({ nativeReasoningLevel })} />
       <button type="button" title={generateLabel} aria-label={generateLabel} disabled={!canGenerate} onClick={generate}>
-        {generating ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}
+        {generating ? <Spinner size="md" /> : <ArrowUp size="md" />}
       </button>
     </div>
   </CanvasComposer>;
@@ -100,4 +121,9 @@ export function submitCanvasPrompt(event: KeyboardEvent<HTMLTextAreaElement>, on
   event.preventDefault();
   event.stopPropagation();
   if (!event.repeat) onSubmit();
+}
+
+/** An effort as node or draft data: setting one kind clears the other. */
+export function textEffortData(effort: TextEffort): TextEffort {
+  return { reasoningLevel: effort.reasoningLevel, nativeReasoningLevel: effort.nativeReasoningLevel };
 }

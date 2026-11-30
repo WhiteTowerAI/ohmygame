@@ -16,6 +16,7 @@ import {
   requireCodexPermissionProfile,
 } from "./codex-app-server.js";
 import { readCodexImage } from "./codex-images.js";
+import { sealedCodexConfig } from "./codex-sealed.js";
 import { privateFolder } from "./discovery.js";
 import { record } from "./driver-context.js";
 import type { AgentRuntimeService } from "./service.js";
@@ -237,6 +238,10 @@ export class CodexImageProvider {
                     );
               void image.catch(() => {});
               images.set(item.id, image);
+              // The image is the whole result: the model's closing reply after it can wait
+              // minutes on a capacity retry, past the generation timeout, and add nothing.
+              // An image that can't be read leaves the turn's end to report the failure.
+              void image.then(resolve, () => {});
             }
             if (method === "turn/completed") {
               finished = true;
@@ -287,20 +292,8 @@ export class CodexImageProvider {
             network: { enabled: true },
           },
         },
-        "features.image_generation": true,
-        "features.shell_tool": false,
-        "features.unified_exec": false,
-        "features.shell_snapshot": false,
-        "features.multi_agent": false,
-        "features.multi_agent_v2": false,
-        "features.code_mode": false,
-        "features.plugins": false,
-        web_search: "disabled",
-        notify: [],
-        project_root_markers: [],
+        ...sealedCodexConfig(read.config, { imageGeneration: true }),
       };
-      for (const name of Object.keys(record(read.config?.mcp_servers) ?? {}))
-        config[`mcp_servers.${name}.enabled`] = false;
       const started = await server.request<{
         thread: { id: string };
         activePermissionProfile?: { id?: string };

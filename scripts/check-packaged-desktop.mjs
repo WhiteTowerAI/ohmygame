@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { access, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { access, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { extractFile } from "@electron/asar";
 import { startDaemon } from "../dist/desktop/daemon-process.js";
-import { checkStoryWeb } from "./check-story-web.mjs";
+import { isPreparedExampleCatalog } from "../dist/shared/examples.js";
 import { isolateDesktopArchive } from "./isolated-desktop-archive.mjs";
 
 // Run against the assembled app, before creating installers or publishing it.
@@ -15,11 +15,6 @@ export default async function checkPackagedDesktop(context) {
   const archive = path.join(resources, "app.asar");
   const appDirectory = packager.info.appDir;
   const metadata = JSON.parse(await readFile(path.join(appDirectory, "package.json"), "utf8"));
-  const storyResources = path.join("dist", "story-web", "resources.json");
-  assert(
-    extractFile(archive, storyResources).equals(await readFile(path.join(appDirectory, storyResources))),
-    "Packaged story resources must match the build",
-  );
   const piVersion = metadata.dependencies["@earendil-works/pi-ai"];
   const patch = await readFile(path.join(appDirectory, metadata.patchedDependencies[`@earendil-works/pi-ai@${piVersion}`]), "utf8");
   const patchedFiles = [...patch.matchAll(/^diff --git .* b\/(\S+\.js)$/gm)].map(match => match[1]);
@@ -29,9 +24,17 @@ export default async function checkPackagedDesktop(context) {
     const expected = await readFile(path.join(appDirectory, entry));
     assert(extractFile(archive, entry).equals(expected), `Packaged Pi patch differs from the installed dependency: ${file}`);
   }
+  const examplesDirectory = path.join(resources, "examples");
+  const examples = JSON.parse(await readFile(path.join(examplesDirectory, "catalog.json"), "utf8"));
+  assert(isPreparedExampleCatalog(examples) && examples.version === 2 && examples.examples.length, "Packaged example catalog is missing");
+  const expectedFiles = ["catalog.json", ...examples.examples.map((example) => path.normalize(example.cover))].sort();
+  const packagedFiles = (await readdir(examplesDirectory, { recursive: true, withFileTypes: true }))
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => path.relative(examplesDirectory, path.join(entry.parentPath, entry.name))).sort();
+  assert.deepEqual(packagedFiles, expectedFiles, "Package only the Explore catalog and covers");
 
   if (electronPlatformName !== process.platform) {
-    console.log("Packaged Pi patch and story resources verified; daemon startup requires the target platform.");
+    console.log("Packaged Pi patch verified; daemon startup requires the target platform.");
     return;
   }
   const ffmpegDirectory = path.join(resources, "app.asar.unpacked", "node_modules", "ffmpeg-static");
@@ -67,7 +70,7 @@ export default async function checkPackagedDesktop(context) {
       environment,
       runtimeBin: path.join(resources, "runtime", "node", ...(electronPlatformName === "win32" ? [] : ["bin"])),
       preinstalledPluginsDirectory: path.join(resources, "preinstalled-plugins"),
-      examplesDirectory: path.join(resources, "examples"),
+      examplesDirectory,
       healthTimeoutMs: 30_000,
     });
     const unauthorized = await fetch(`${daemon.runtime.url}/projects`, { signal: AbortSignal.timeout(5_000) });
@@ -81,8 +84,7 @@ export default async function checkPackagedDesktop(context) {
     await access(path.join(resources, "integrations", "skills", "ohmygame-studio", "SKILL.md"));
     const handshake = await externalMcpHandshake(executable, path.join(isolatedArchive, "dist", "desktop", "external-mcp-main.js"), path.join(directory, "data"), environment);
     assert.equal(handshake.result?.serverInfo?.name, "ohmygame-studio", "Packaged MCP launcher must answer from the app archive");
-    await checkStoryWeb(daemon.runtime);
-    console.log("Packaged Pi patch, daemon startup, authenticated API, MCP launcher and story creation, upgrade and preview passed.");
+    console.log("Packaged Pi patch, daemon startup, authenticated API and MCP launcher passed.");
   } finally {
     await daemon?.stop();
     // Windows can retain the executable image lock briefly after the process

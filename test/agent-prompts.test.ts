@@ -7,7 +7,7 @@ function prompt(project: Parameters<typeof appendSystemPromptForProject>[0]): st
 
 describe("OhMyGame system prompt", () => {
   it("preserves shared interaction guidance for every project type", () => {
-    for (const type of ["general", "web-game", "godot-game", "interactive-story", "asset-canvas"] as const) {
+    for (const type of ["general", "web-game", "godot-game", "asset-canvas"] as const) {
       const text = prompt({ type });
 
       expect(text).toContain("brief commentary update before the first tool call");
@@ -28,8 +28,12 @@ describe("OhMyGame system prompt", () => {
     expect(text).toContain("OhMyGame owns the dev server");
     expect(text).toContain("inside an iframe of any size");
     expect(text).toContain("__OHMYGAME_PLAYTEST__");
+    expect(text).toContain("call game_sdk_setup only when the request needs OhMyGame cloud saves, leaderboards, or account sign-in");
+    expect(text).toContain("and the project still needs to set up that service");
+    expect(text).toContain("Use local storage for device-only checkpoints and settings");
+    expect(text).toContain("multiplayer_setup already configures the SDK");
     expect(text).toContain("Colyseus + WebSocket");
-    expect(text).toContain("multiplayer_setup");
+    expect(text).toContain("For browser multiplayer using OhMyGame, call multiplayer_setup");
     expect(text).toContain("Do not silently substitute PeerJS");
     // The SDK's own direct connections are allowed; a hand-made WebRTC stack is not.
     expect(text).toContain("built-in p2p option");
@@ -99,17 +103,4 @@ describe("OhMyGame system prompt", () => {
     expect(text).toContain("existing folder as the workspace");
   });
 
-  it("tells the Interactive Story agent how to build, use media in, and check Playable Nodes", () => {
-    const text = prompt({ type: "interactive-story" });
-
-    expect(text).toContain("playable_add_node");
-    expect(text).toContain("playable_check");
-    expect(text).toContain('mode "publish"');
-    expect(text).toContain('"kind": "workspace"');
-    expect(text).toContain("viewport from graph.json");
-    expect(text).toContain("<editor-context>");
-    expect(text).toContain("drawing");
-    expect(text).not.toContain("create and evolve browser games");
-    expect(text).not.toContain("OhMyGame owns the dev server");
-  });
 });

@@ -6,14 +6,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CustomProviderDetails, ProviderSummary } from "../src/shared/contracts.js";
 import { defaultModel3DSettings } from "../src/shared/custom-models.js";
 
-const api = { balance: vi.fn(), providers: vi.fn(), custom: vi.fn() };
+const api = { balance: vi.fn(), providers: vi.fn(), custom: vi.fn(), enabled: vi.fn() };
 vi.doMock(path.resolve("src/renderer/api.ts"), () => ({
-  model3DBalance: api.balance, listProviders: api.providers, getCustomProvider: api.custom, MODELS_CHANGED_EVENT: "ohmygame-models-changed",
+  setProviderEnabled: api.enabled, model3DBalance: api.balance, listProviders: api.providers, getCustomProvider: api.custom, MODELS_CHANGED_EVENT: "ohmygame-models-changed",
 }));
 vi.doMock(path.resolve("src/renderer/auth.tsx"), () => ({ useAuth: () => ({ state: { status: "signed-in", user: { id: "u", name: "Player" } }, openSignIn: vi.fn() }) }));
-vi.doMock(path.resolve("src/renderer/provider-models.tsx"), () => ({ ProviderModels: () => <div>Models</div> }));
+vi.doMock(path.resolve("src/renderer/provider-models.tsx"), () => ({ ProviderModels: ({ providerId }: { providerId: string }) => <div data-model-provider={providerId}>Models</div> }));
+vi.doMock(path.resolve("src/renderer/custom-provider-model-list.tsx"), () => ({ CustomProviderModels: ({ settings }: { settings: { id: string } }) => <div data-model-provider={settings.id}>Models</div> }));
 vi.doMock(path.resolve("src/renderer/plugin-media-models.tsx"), () => ({ PluginMediaModels: () => <div>Plugin models</div> }));
-vi.doMock(path.resolve("src/renderer/media-model-defaults.tsx"), () => ({ GlobalMediaModelDefaults: () => null }));
+vi.doMock(path.resolve("src/renderer/media-model-defaults.tsx"), () => ({ GlobalMediaModelDefaults: () => <section aria-label="Default models" />, ChatModelDefaultRow: () => null }));
 const { ModelsSettings } = await import("../src/renderer/models-settings.js");
 
 let container: HTMLDivElement;
@@ -50,6 +51,19 @@ it("keeps Hyper3D's free daily quota separate from its API-key balance", async (
   expect(container.querySelector('[aria-label="Daily quota"]')?.textContent).toContain("3 / 5 credits");
   expect(container.querySelector('[aria-label="API balance"]')?.textContent).toContain("10 credits");
   expect(api.balance).toHaveBeenCalledWith({ provider: "hyper3d", id: "connection" });
+});
+
+it("opens the free cloud model settings after the native Hyper3D connection retires", async () => {
+  const cloud = { ...provider("cloud-hyper3d"), managed: "free_cloud" as const };
+  api.providers.mockResolvedValue([cloud]);
+  api.enabled.mockResolvedValue({ ...cloud, enabled: false });
+  await render(cloud);
+  expect(container.querySelector("[data-model-provider]")?.getAttribute("data-model-provider")).toBe(cloud.id);
+  expect(api.balance).not.toHaveBeenCalled();
+  const toggle = container.querySelector<HTMLButtonElement>('[role="switch"]');
+  expect(toggle).toBeTruthy();
+  await act(async () => toggle!.click());
+  expect(api.enabled).toHaveBeenCalledWith("cloud-hyper3d", false);
 });
 
 it("deduplicates custom balances while keeping distinct model-level endpoints separate", async () => {
@@ -121,4 +135,28 @@ it("lists a connected plugin provider under From plugins", async () => {
   expect(group("From plugins")).toContain("Mesh Hosted");
   expect(group("Connected providers")).toContain("meshy");
   expect(group("Connected providers")).not.toContain("Mesh Hosted");
+});
+
+it("leads with connections, then default models, then the catalogue it filters", async () => {
+  const idle = (id: string): ProviderSummary => ({ ...provider(id), configured: false, status: "not_configured" });
+  const show = () => act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
+  const sections = () => [...container.querySelectorAll("section[aria-label]")].map((section) => section.getAttribute("aria-label"));
+
+  api.providers.mockResolvedValue([idle("meshy"), idle("tripo")]);
+  await show();
+  expect(sections()[0]).toBe("Add a provider");
+  expect(sections()).not.toContain("Default models");
+  expect(container.querySelector('[aria-label="Add a provider"] h2')?.textContent).toBe("Connect a provider to start");
+
+  api.providers.mockResolvedValue([provider("meshy"), idle("tripo")]);
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await show();
+  const order = sections();
+  expect(order.indexOf("Connected providers")).toBeLessThan(order.indexOf("Default models"));
+  expect(order.indexOf("Default models")).toBeLessThan(order.indexOf("Add a provider"));
+  const catalogue = container.querySelector('[aria-label="Add a provider"]')!;
+  expect(catalogue.querySelector("input")).not.toBeNull();
+  expect(catalogue.textContent).toContain("tripo");
+  expect(catalogue.textContent).not.toContain("meshy");
 });

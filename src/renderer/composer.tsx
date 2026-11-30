@@ -1,6 +1,6 @@
 import { DangerCircle, FileText, InfoCircle, X } from "./icons.js";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { AgentModel, AgentModelRef, AgentReasoningLevel, ConversationCapabilities, PendingPrompt, PlanMode, PlanState, PluginMention, PromptAttachment, PromptContext, PromptImage, PromptMode, PromptReference, ScheduledMessage } from "../shared/contracts.js";
+import type { AgentModel, AgentModelRef, AgentReasoningLevel, ConversationCapabilities, PendingPrompt, PlanState, PluginMention, PromptAttachment, PromptContext, PromptImage, PromptMode, PromptReference, ScheduledMessage } from "../shared/contracts.js";
 import { AttachmentStrip, appendAttachments, attachmentFiles, uploadAttachments, type ComposerAttachment } from "./composer-attachments.js";
 import type { AgentModelCatalogStatus } from "./model-selector.js";
 import { MessageQueue, ScheduledMessages } from "./message-queue.js";
@@ -34,7 +34,6 @@ interface ComposerProps {
   pendingPrompts: PendingPrompt[];
   scheduledMessages: ScheduledMessage[];
   plan?: PlanState;
-  planMode: PlanMode;
   notice?: string;
   /** Something to know that isn't a failure, such as a message put back in the box. */
   status?: string;
@@ -57,7 +56,6 @@ interface ComposerProps {
   onCompact: (instructions?: string) => Promise<void>;
   /** `passive` reads what is known without loading the agent's session. */
   onContextUsage: (passive?: boolean) => Promise<AgentContextUsage | undefined>;
-  onCancelPlan: () => Promise<boolean>;
   onModelChange: (model: AgentModel) => void;
   onReasoningChange: (level: AgentReasoningLevel) => void;
   onNativeReasoningChange?: (level: string) => void;
@@ -92,7 +90,6 @@ export function Composer({
   pendingPrompts,
   scheduledMessages,
   plan,
-  planMode,
   notice,
   status,
   limitResumeArmed,
@@ -112,7 +109,6 @@ export function Composer({
   onSubmit,
   onCompact,
   onContextUsage,
-  onCancelPlan,
   onModelChange,
   onReasoningChange,
   onNativeReasoningChange,
@@ -132,7 +128,6 @@ export function Composer({
   const [draftSession] = useState(() => composerDrafts.get(
     projectId && conversationId ? { projectId, conversationId } : undefined,
     initialDraft,
-    planMode === "planning",
   ));
   const draft = useSyncExternalStore(draftSession.subscribe, draftSession.getSnapshot, draftSession.getSnapshot);
   const { prompt, mentions: pluginMentions, attachments, uploaded: carried = [], designReference, reference, planning, submitting } = draft;
@@ -283,11 +278,11 @@ export function Composer({
   }
 
   const showStop = running && !prompt.trim() && attachments.length === 0 && carried.length === 0;
-  const awaitingApproval = planMode === "awaiting_approval";
-  const canTogglePlanning = conversationReady && !running && !stopping && !awaitingApproval && planMode !== "executing";
+  const canTogglePlanning = conversationReady && !running && !stopping;
   const showPlanCommand = canTogglePlanning && matchesPlanCommand(prompt);
   const showCompactCommand = conversationReady && !running && !stopping && matchesCompactCommand(prompt);
-  const planInputLocked = awaitingApproval || planMode === "executing" || (planMode === "planning" && running);
+  // A planning turn takes no follow-ups: a message for it waits until it ends.
+  const planInputLocked = planning && running;
   const textareaDisabled = !conversationReady || planInputLocked;
   // A disabled field drops focus to the page, where canvas shortcuts such as
   // Backspace (delete the selected Node) would take the next keystrokes.
@@ -319,7 +314,7 @@ export function Composer({
     canTogglePlanning,
     onFiles: addAttachments,
     onDesignReference: supportsDesign ? () => { void referenceDesign(); } : undefined,
-    onTogglePlanning: () => { void togglePlanning(false); },
+    onTogglePlanning: () => { togglePlanning(false); },
     onCompact: conversationReady && !running && !stopping ? () => { void runCompact(compactInstructions(prompt) ?? undefined); } : undefined,
     onLater: later,
     onPublish,
@@ -363,13 +358,7 @@ export function Composer({
     if (writing && limitResumeArmed) onSkipLimitResume?.();
   }, [writing, limitResumeArmed]);
 
-  useEffect(() => {
-    if (planMode === "planning") updateDraft({ planning: true });
-    else if (planMode !== "normal") updateDraft({ planning: false });
-  }, [planMode]);
-
-  async function togglePlanning(clearDraft = true) {
-    if (planning && planMode === "planning" && !await onCancelPlan()) return;
+  function togglePlanning(clearDraft = true) {
     updateDraft((current) => ({
       planning: !current.planning,
       ...(clearDraft ? { prompt: "", mentions: [] } : {}),
@@ -395,7 +384,7 @@ export function Composer({
       return;
     }
     if (showPlanCommand) {
-      void togglePlanning();
+      togglePlanning();
       return;
     }
     void submit();
@@ -470,7 +459,7 @@ export function Composer({
   return (
     <div className="composer">
       <PlanStatus
-        plan={awaitingApproval ? undefined : plan}
+        plan={plan}
       />
       <MessageQueue
         prioritizeOnly={isAgentRuntimeId(model?.provider)}
@@ -488,11 +477,11 @@ export function Composer({
         onRemove={(id) => { void onRemoveScheduled(id); }}
       />
       {status ? <div className="composer-notice composer-info" role="status">
-        <InfoCircle size={14} aria-hidden="true" />
+        <InfoCircle size="sm" aria-hidden="true" />
         <span>{status}</span>
       </div> : null}
       {notice || attachmentError ? <div className="composer-notice composer-error" role="alert">
-        <DangerCircle size={14} aria-hidden="true" />
+        <DangerCircle size="sm" aria-hidden="true" />
         <span>{attachmentError ?? notice}</span>
       </div> : null}
       <PromptBox
@@ -504,6 +493,7 @@ export function Composer({
           showStop={showStop} stopping={stopping} onStop={onStop}
           sendDisabled={inputDisabled || (!prompt.trim() && attachments.length === 0 && carried.length === 0) || stopping}
           sendLabel={running ? t("composer.queue") : t("composer.send")}
+          usage={<ComposerStatus usage={runtimeUsage ?? statusUsage} />}
         />}
         content={<>
           {contexts.length ? <div className="composer-contexts" aria-label={t("composer.contexts")}>
@@ -511,7 +501,7 @@ export function Composer({
               <PromptContextIcon kind={context.kind} />
               <span>{context.label}</span>
               {context.detail ? <small>{context.detail}</small> : null}
-              <button type="button" onClick={() => onRemoveContext?.(context.key)} aria-label={t("composer.removeContext", { label: context.label })}><X size={11} /></button>
+              <button type="button" onClick={() => onRemoveContext?.(context.key)} aria-label={t("composer.removeContext", { label: context.label })}><X size="xs" /></button>
             </div>)}
           </div> : null}
           {reference ? <div className="composer-reference">
@@ -521,10 +511,10 @@ export function Composer({
           </div> : null}
           {designReference ? <div className="composer-contexts" aria-label={t("composer.referencedDesign")}>
             <div className="composer-context is-design-document" title={designReference.context.label}>
-              <FileText size={12} />
+              <FileText size="xs" />
               <span>{designReference.context.label}</span>
               <small>{t("composer.gameDesign")}</small>
-              <button type="button" onClick={() => updateDraft({ designReference: undefined })} aria-label={t("composer.removeDesign")}><X size={11} /></button>
+              <button type="button" onClick={() => updateDraft({ designReference: undefined })} aria-label={t("composer.removeDesign")}><X size="xs" /></button>
             </div>
           </div> : null}
           <AttachmentStrip items={attachments} uploaded={carried} onRemove={(id) => updateDraft((current) => ({
@@ -538,7 +528,7 @@ export function Composer({
           <>
             {contextMenu.button}
             {planning ? (
-              <PlanModeIndicator disabled={running || stopping} onExit={() => { void togglePlanning(); }} />
+              <PlanModeIndicator disabled={running || stopping} onExit={() => { togglePlanning(); }} />
             ) : null}
           </>
         )}
@@ -551,7 +541,7 @@ export function Composer({
         onSubmit={submitOrRunCommand}
         suggestions={contextMenu.suggestions}
         overlay={contextMenu.open ? contextMenu.overlay : null}
-        placeholder={awaitingApproval ? t("composer.placeholder.review") : planMode === "executing" ? t("composer.placeholder.executing") : planning ? t("creator.planPlaceholder") : running ? t("composer.placeholder.followUp") : idlePlaceholder ?? t("composer.placeholder.change")}
+        placeholder={planning ? t("creator.planPlaceholder") : running ? t("composer.placeholder.followUp") : idlePlaceholder ?? t("composer.placeholder.change")}
         inputRef={input}
         onSelectionChange={setMentionCursor}
         value={prompt}
@@ -560,7 +550,6 @@ export function Composer({
         plugins={capabilities.plugins}
         skills={skillNames}
       />
-      <ComposerStatus usage={runtimeUsage ?? statusUsage} />
     </div>
   );
 }

@@ -10,7 +10,7 @@ import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { defineTool, type ToolDefinition as PiToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { IMAGE_ASPECT_RATIOS, IMAGE_RESOLUTIONS, VIDEO_ASPECT_RATIOS, VIDEO_RESOLUTIONS, MODEL_3D_MIN_POLYCOUNT, type Model3DAnimationAction, type PlanMode, type PlanState, type ProjectState, type QuestionnaireResult, type QuestionnaireInput, type RunVideoToolRequest, type ToolId, type ToolJob, type ToolRun } from "../shared/contracts.js";
+import { IMAGE_ASPECT_RATIOS, IMAGE_RESOLUTIONS, VIDEO_ASPECT_RATIOS, VIDEO_RESOLUTIONS, MODEL_3D_MIN_POLYCOUNT, type Model3DAnimationAction, type PlanState, type ProjectState, type PromptMode, type QuestionnaireResult, type QuestionnaireInput, type RunVideoToolRequest, type ToolId, type ToolJob, type ToolRun } from "../shared/contracts.js";
 import { DEFAULT_ANIMATION_ACTION_IDS, DEFAULT_CHARACTER_HEIGHT_METERS, MAX_ANIMATION_ACTIONS } from "../shared/generation-config.js";
 import { buildsWebPreview, supportsWebPreview } from "../shared/project-runtime.js";
 import { isAppWidePlugin } from "../shared/plugin-manifest.js";
@@ -20,9 +20,6 @@ import { getWorkspaceMedia } from "./workspace.js";
 import type { GameRuntimeAdapter, GameUseOpenTarget } from "../shared/playtest.js";
 import type { WebSearchExecution, WebSearchInput } from "../shared/web-search.js";
 import { createGameUseTool } from "./playtest-tools.js";
-import { addPlayableNode } from "./playable-add-node.js";
-import { validatePlayableProject } from "./playable-project.js";
-import { PLAYABLE_PRESET_IDS, PLAYABLE_PRESETS } from "./playable-presets.js";
 import { checkCanvasWorkspace } from "./canvas-check.js";
 import type { CanvasStore } from "./canvas-workspace.js";
 import { readCanvasAssets } from "./canvas-assets.js";
@@ -59,11 +56,11 @@ export function activePiToolNames(enabledTools: readonly ToolId[], registeredToo
 }
 
 export function planningPiToolNames(webSearchEnabled = true): string[] {
-  return ["read", "grep", "find", "ls", "web_fetch", ...(webSearchEnabled ? ["web_search"] : []), "questionnaire", "update_plan"];
+  return ["read", "grep", "find", "ls", "web_fetch", ...(webSearchEnabled ? ["web_search"] : []), "questionnaire"];
 }
 
 export function projectPiToolNames(
-  mode: PlanMode,
+  mode: PromptMode,
   enabledTools: readonly ToolId[],
   registeredToolNames: readonly string[] = [],
   webSearchEnabled = true,
@@ -200,8 +197,8 @@ export function createAgentTools(
   return reportUnrecognizedArguments([createWebFetchTool(), defineTool({
     name: "project_guide",
     label: "Read project guide",
-    description: "Read the current OhMyGame authoring contract before adding a panel or other tool for this project, or changing a plugin for it (plugins), or trimming a Playable Nodes Scene background video (scene-media). Read-only; does not create or change files.",
-    parameters: Type.Object({ topic: Type.Union([Type.Literal("plugins"), Type.Literal("scene-media")]) }),
+    description: "Read the current OhMyGame authoring contract before adding a panel or other tool for this project, or changing a plugin for it (plugins). Read-only; does not create or change files.",
+    parameters: Type.Object({ topic: Type.Literal("plugins") }),
     execute: async (_toolCallId, input) => ({ content: [{ type: "text" as const, text: PROJECT_GUIDES[input.topic] }], details: { topic: input.topic } }),
   }), ...(browser ? [createBrowserUseTool(project.id, browser)] : []), ...(panelScreenshots ? [createPanelScreenshotTool(project.id, panelScreenshots)] : []), ...(configureMultiplayer && supportsBrowserGameServices(project) ? [defineTool({
     name: "multiplayer_setup",
@@ -250,7 +247,7 @@ export function createAgentTools(
   })] : []), ...(supportsBrowserGameServices(project) ? [defineTool({
     name: "game_sdk_setup",
     label: "Set up the OhMyGame SDK",
-    description: "Write the OhMyGame browser SDK and its guide into this browser or WebView game, for saves that follow the player (game.storage), leaderboards (game.leaderboard) and OhMyGame sign-in (game.auth). Use it when a browser game needs OhMyGame player services; preserve existing saves and migrate deliberately. It is not a native-engine or mini-game API. multiplayer_setup already includes the SDK. Locally it points the game at OhMyGame's local service, which signs in test players by name and keeps saves and leaderboards in memory; publishing to OhMyGame switches to the real services with no code change.",
+    description: "In the game's startup directory, install the OhMyGame browser SDK and guide under src/ohmygame and prepare public/manifest.json for local testing. The tool starts the local game service if needed, with test sign-in by name and in-memory saves and leaderboards.",
     parameters: Type.Object({}),
     execute: async (_toolCallId, _input, signal) => {
       signal?.throwIfAborted();
@@ -265,7 +262,7 @@ export function createAgentTools(
   })] : []), defineTool({
     name: "questionnaire",
     label: "Ask Questions",
-    description: "Ask the user up to three high-impact clarifying questions when their answer is necessary to continue correctly. Do not ask for information you can discover from the project. Mark at most one option recommended when you have a clear recommendation. The UI always offers a custom text answer; do not add an Other option. This tool is for clarifying choices, never for permission to perform an action.",
+    description: "Ask the user to clarify a choice or confirm a next step. The UI provides free-text input.",
     parameters: Type.Object({
       questions: Type.Array(Type.Object({
         id: Type.String({ minLength: 1, maxLength: 80, description: "Unique question identifier" }),
@@ -286,7 +283,7 @@ export function createAgentTools(
         questions: input.questions.map((question) => ({ ...question, allowOther: true })),
       }, signal);
       if (result.cancelled) {
-        return { content: [{ type: "text", text: "The user skipped these questions. Continue with reasonable defaults." }], details: result };
+        return { content: [{ type: "text", text: "The user skipped these questions." }], details: result };
       }
       return {
         content: [{ type: "text", text: (result.autoAnswered ? "The configured timeout selected the recommended answers automatically.\n" : "") + result.answers.map((answer) => `${answer.questionId}: ${answer.label}`).join("\n") }],
@@ -453,6 +450,7 @@ export function createAgentTools(
       ], { description: "Legacy output size. Do not combine with resolution or aspectRatio." })),
       resolution: Type.Optional(Type.Union(IMAGE_RESOLUTIONS.map((value) => Type.Literal(value)), { description: "Output resolution. If omitted with an aspect ratio, OhMyGame picks a compatible resolution. Do not combine with size." })),
       aspectRatio: Type.Optional(Type.Union(IMAGE_ASPECT_RATIOS.map((value) => Type.Literal(value)), { description: "Output aspect ratio, for example 9:16 for portrait. If omitted with a resolution, OhMyGame picks a compatible ratio. Do not combine with size." })),
+      params: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Number(), Type.Boolean()]), { description: "Values for the model's own settings, by key, such as a camera view. inspect_media_models lists a model's settings under params; leave out a setting to use its default. Only for a model that lists settings." })),
     }),
     execute: async (_toolCallId, input, signal) => {
       signal?.throwIfAborted();
@@ -464,6 +462,7 @@ export function createAgentTools(
         ...(input.size !== undefined ? { size: input.size } : {}),
         ...(input.resolution !== undefined ? { resolution: input.resolution } : {}),
         ...(input.aspectRatio !== undefined ? { aspectRatio: input.aspectRatio } : {}),
+        ...(input.params && Object.keys(input.params).length ? { params: input.params } : {}),
       };
       const ignored = mediaModels ? mediaModels.ignored("image", request, signal).catch(() => []) : Promise.resolve([]);
       const run = await tools.run("generate-image", request, signal, project.id);
@@ -473,8 +472,8 @@ export function createAgentTools(
         const file = await tools.file(run.id, output.name);
         if (!file) throw new Error("Generated image could not be read");
         signal?.throwIfAborted();
-        const extension = output.mediaType === "image/png" ? "png" : output.mediaType === "image/jpeg" ? "jpg" : "webp";
-        const fileName = `image-${run.id}.${extension}`;
+        // The run already named its output by type, such as output.gif.
+        const fileName = `image-${run.id}${path.extname(output.name)}`;
         const relativePath = await projects.addGeneratedAsset(project.id, fileName, file.bytes, {
           prompt: run.prompt ?? input.prompt,
           ...(file.assetId ? { libraryAssetId: file.assetId } : {}),
@@ -820,63 +819,7 @@ export function createAgentTools(
       ...audioSettings(input), prompt: input.prompt, kind: input.kind, model: input.model,
       durationSeconds: input.durationSeconds, loop: input.loop, instrumental: input.instrumental,
     }, input.prompt, input.kind ?? "audio", signal),
-  }), ...(project.type === "interactive-story" ? [defineTool({
-    name: "playable_add_node",
-    label: "Add Node",
-    description: [
-      "Create a Playable Node from a Preset. Presets are starting points, not Node types: the starter source uses the Project Style and is yours to rewrite.",
-      `Presets: ${PLAYABLE_PRESETS.map((preset) => `${preset.id} (${preset.label})`).join(", ")}.`,
-      "The Node is added to graph.json with its starter Signals and placed on the canvas. Connect it with an edge afterwards, then edit the written files.",
-    ].join("\n"),
-    parameters: Type.Object({
-      preset: Type.Union(
-        PLAYABLE_PRESET_IDS.map((id) => Type.Literal(id)),
-        { description: "Preset to start from" },
-      ),
-      id: Type.String({ minLength: 1, maxLength: 60, description: "Node ID, used as the directory name under nodes/" }),
-      title: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Node title; defaults to the next Node N" })),
-    }),
-    execute: async (_toolCallId, input, signal) => {
-      signal?.throwIfAborted();
-      const result = await addPlayableNode(project.workspacePath, input);
-      const signals = result.signals.length ? result.signals.join(", ") : "none";
-      return {
-        content: [{
-          type: "text",
-          text: [
-            `Added Node "${result.id}" (${result.title}) from the ${result.preset} Preset.`,
-            `Files: ${result.files.join(", ")}`,
-            `Starter Signals: ${signals}`,
-            result.brief,
-          ].join("\n"),
-        }],
-        details: { playableNode: { id: result.id, preset: result.preset, files: result.files, signals: result.signals } },
-      };
-    },
   }), defineTool({
-    name: "playable_check",
-    label: "Check Project",
-    description: [
-      "Validate the Playable Nodes project: graph.json against its schema and references, then check every Node's files and what they import the way the story's page loads them.",
-      "Run after graph, Node, shared runtime or referenced-asset changes. Fix introduced issues; report unrelated ones. Before publishing, use mode \"publish\" and resolve blockers: every non-navigation Signal must connect and every source must exist.",
-    ].join("\n"),
-    parameters: Type.Object({
-      mode: Type.Optional(Type.Union([Type.Literal("draft"), Type.Literal("publish")], { description: "Validation strictness; defaults to draft" })),
-    }),
-    execute: async (_toolCallId, input, signal) => {
-      signal?.throwIfAborted();
-      const mode = input.mode ?? "draft";
-      const result = await validatePlayableProject(project.workspacePath, mode);
-      const issues = result.issues.map(({ phase, code, path: issuePath, message, surfaceId }) => ({ phase, code, path: issuePath, message, ...(surfaceId ? { surfaceId } : {}) }));
-      const text = result.ok
-        ? `The project passes ${mode} validation.`
-        : [
-          `The project has ${issues.length} ${mode} validation ${issues.length === 1 ? "issue" : "issues"}:`,
-          ...issues.map((issue) => `- [${issue.phase}] ${issue.surfaceId ? `${issue.surfaceId} ` : ""}${issue.path}: ${issue.message} (${issue.code})`),
-        ].join("\n");
-      return { content: [{ type: "text", text }], details: { playableCheck: { mode, ok: result.ok, issues } } };
-    },
-  })] : []), defineTool({
     name: "canvas_check",
     label: "Check Canvas",
     description: "Validate the canvas workspace files, node/document/table references and local media paths. Run after canvas edits; fix introduced issues and report unrelated ones. This tool only reads files.",
@@ -985,7 +928,7 @@ export function createAgentTools(
       };
     },
   })] : []), ...(playtest?.driver.available && offersGameUse(project, playtest.driver)
-    ? [createGameUseTool(playtest.driver, playtest.resolveOpenTarget, { bridge: project.type === "interactive-story" ? "reset" : "full", maxFrame: playtest.maxFrame })]
+    ? [createGameUseTool(playtest.driver, playtest.resolveOpenTarget, { maxFrame: playtest.maxFrame })]
     : [])]);
 }
 

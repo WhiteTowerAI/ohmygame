@@ -1,4 +1,4 @@
-import { mediaJobNotice, retiredMediaRetry, migratedAudioSelection, migratedModel3DSelection, type MediaMigrationState } from "./media-model-migration.js";
+import { migratedAudioSelection, migratedModel3DSelection, type MediaMigrationState } from "./media-model-migration.js";
 import { AUDIO_SETTING_KEYS, audioExtension, audioCompanionFiles } from "../shared/audio.js";
 import { migrateLegacyAudioJob } from "../shared/audio-legacy.js";
 import { randomUUID } from "node:crypto";
@@ -29,8 +29,6 @@ import {
   type RunVideoToolRequest,
   type RunToolRequest,
   type ToolId,
-  type ToolJob,
-  type ToolJobContext,
   type ToolRun,
   type ToolRunFile,
 } from "../shared/contracts.js";
@@ -38,7 +36,7 @@ import { ImageGenerationError, type ImageGenerator, type ImageGenerationRecovery
 import { sniffImageType } from "./image-format.js";
 import { BACKGROUND_IMAGE_MAX_BYTES } from "./image-background.js";
 import { Model3DGenerationError, type Generated3DModel, type Model3DAnimationAction, type Model3DGenerator } from "./model3d.js";
-import { GenerationShutdown, inspectMediaTaskJournal, mediaTaskJournal, type MediaTaskJournal } from "./media-task-journal.js";
+import { mediaTaskJournal, type MediaTaskJournal } from "./media-task-journal.js";
 import { model3DJournal } from "./model3d-journal.js";
 import type { NativeModel3DRecovery } from "./model3d-native-recovery.js";
 import { inspectModel3D } from "./model3d-inspect.js";
@@ -52,25 +50,10 @@ import { AudioGenerationError, type AudioGenerator } from "./audio-generation.js
 import type { AudioGenerationRequest } from "../shared/audio.js";
 
 const VIDEO_DEFAULT_DURATION = 6;
-const HISTORY_LIMIT = 20;
-
-interface ToolJobRecord extends ToolJob {
-  recoveryId: string;
-  resuming?: true;
-  input?: RunToolRequest;
-  metadata: ToolJobMetadata;
-  controller: AbortController;
-  prepared: boolean;
-}
 
 interface StoredToolRun extends ToolRun {
   version: 1;
   preview?: { fileName: string; mediaType: "image/png" | "image/jpeg" };
-}
-
-interface ToolJobMetadata {
-  title?: string;
-  context?: ToolJobContext;
 }
 
 export class ToolRunError extends Error {
@@ -81,9 +64,6 @@ export class ToolRunError extends Error {
 
 export class ToolRunner {
   readonly #runsDirectory: string;
-  readonly #jobs = new Map<string, ToolJobRecord>();
-  #jobWrites = Promise.resolve();
-  #closed = false;
   #log?: GenerationLogger;
 
   constructor(
@@ -117,127 +97,6 @@ export class ToolRunner {
 
   async load(): Promise<void> {
     await mkdir(this.#runsDirectory, { recursive: true });
-    try {
-      const jobs: ToolJobRecord[] = JSON.parse(await readFile(path.join(this.#runsDirectory, "../jobs.json"), "utf8"));
-      if (jobs.some(job => job.resuming !== undefined && job.resuming !== true)) throw new ToolRunError("Unsupported generation retry state", 409);
-      for (const job of jobs.map(migrateLegacyAudioJob)) this.#jobs.set(job.id, { ...job, controller: new AbortController(),
-        ...(job.status === "running" ? { status: "cancelled", error: "Generation interrupted. Retry can resume a saved provider task." } : {}) });
-    } catch (cause) { if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause; }
-  }
-  #saveJobs(): Promise<void> {
-    this.#jobWrites = this.#jobWrites.catch(() => {}).then(async () => {
-      const file = path.join(this.#runsDirectory, "../jobs.json");
-      const temporary = `${file}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(temporary, JSON.stringify([...this.#jobs.values()].map(({ controller: _, ...job }) => job)), { mode: 0o600 });
-        await rename(temporary, file);
-      } finally { await rm(temporary, { force: true }).catch(() => {}); }
-    });
-    return this.#jobWrites;
-  }
-  async #saveJobsSafely(): Promise<void> {
-    await this.#saveJobs().catch((cause) => console.error("Could not save generation history", cause));
-  }
-
-  start(toolId: string, input: RunToolRequest, metadata: ToolJobMetadata = {}, prepared = false, recoveryId: string = randomUUID(), resuming = false): ToolJob {
-    if (this.#closed) throw new ToolRunError("Generation is shutting down", 503);
-    if (!isToolId(toolId)) throw new ToolRunError("Tool not found", 404);
-    const id = randomUUID();
-    const controller = new AbortController();
-    const job: ToolJobRecord = {
-      id,
-      recoveryId,
-      ...(resuming && toolId === "generate-image" ? { resuming: true as const } : {}),
-      toolId,
-      createdAt: new Date().toISOString(),
-      status: "running",
-      title: promptTitle("prompt" in input ? input.prompt : undefined) ?? metadata.title ?? toolName(toolId),
-      ...(metadata.context ? { context: metadata.context } : {}),
-      input: structuredClone(input),
-      prepared,
-      metadata,
-      controller,
-    };
-    this.#jobs.set(id, job);
-    void this.#execute(job);
-    return publicJob(job);
-  }
-
-  jobs(): ToolJob[] {
-    return [...this.#jobs.values()]
-      .reverse()
-      .map(job => publicJob(mediaJobNotice(job, this.mediaMigrations)));
-  }
-
-  cancelJob(jobId: string): ToolJob {
-    const job = this.#jobs.get(jobId);
-    if (!job) throw new ToolRunError("Generation job not found", 404);
-    if (job.status === "running") {
-      job.status = "cancelled";
-      job.error = "Generation cancelled";
-      job.controller.abort();
-      void this.#saveJobsSafely();
-    }
-    return publicJob(job);
-  }
-
-  retryJob(jobId: string): ToolJob {
-    const job = this.#jobs.get(jobId);
-    if (!job) throw new ToolRunError("Generation job not found", 404);
-    if (job.status !== "failed" && job.status !== "cancelled") throw new ToolRunError("Only failed or cancelled jobs can be retried", 409);
-    if (!job.input) throw new ToolRunError("Generation job can no longer be retried", 409);
-    const retired = retiredMediaRetry(job, this.mediaMigrations);
-    if (retired) throw new ToolRunError(retired, 409);
-    this.#jobs.delete(jobId);
-    return this.start(job.toolId, job.input, job.metadata, job.prepared, job.recoveryId, true);
-  }
-
-  async close(): Promise<void> {
-    this.#closed = true;
-    let changed = false;
-    for (const job of this.#jobs.values()) {
-      if (job.status === "running") { changed = true; job.status = "cancelled"; job.error = "Generation interrupted. Retry can resume a saved provider task."; job.controller.abort(new GenerationShutdown()); }
-    }
-    if (changed) await this.#saveJobsSafely();
-    else await this.#jobWrites.catch((cause) => console.error("Could not save generation history", cause));
-  }
-
-  async #execute(job: ToolJobRecord): Promise<void> {
-    try {
-      job.run = await this.#withGenerationLog(job.toolId, () => job.input!, job.controller.signal, job.context?.projectId, async () => {
-        await this.#saveJobs();
-        if (!job.prepared) {
-          job.input = await this.#prepare(job.toolId, job.input!, job.context?.projectId);
-          job.prepared = true;
-        }
-        await this.#saveJobs();
-        job.model = selectedModel(job.toolId, job.input!);
-        return this.#runPrepared(job.toolId, job.input!, job.controller.signal, job.recoveryId, job.resuming);
-      });
-      if (job.run.files.length && job.run.files.every((file) => file.assetId)) {
-        await this.removeRun(job.run.id);
-      }
-      job.status = "succeeded";
-      job.input = undefined;
-    } catch (cause) {
-      if (job.controller.signal.aborted || cause instanceof Error && cause.name === "AbortError") {
-        job.status = "cancelled";
-        job.error = "Generation cancelled";
-      } else {
-        job.status = "failed";
-        job.error = cause instanceof Error ? cause.message : String(cause);
-      }
-    } finally {
-      this.#pruneJobs();
-      if (!this.#closed) await this.#saveJobsSafely();
-    }
-  }
-
-  #pruneJobs(): void {
-    const terminal = [...this.#jobs.values()]
-      .filter((job) => job.status !== "running")
-      .reverse();
-    for (const job of terminal.slice(HISTORY_LIMIT)) this.#jobs.delete(job.id);
   }
 
   async backgroundRemovalModels() {
@@ -256,7 +115,7 @@ export class ToolRunner {
     let prepared = input;
     return this.#withGenerationLog(toolId, () => prepared, signal, projectId, async () => {
       prepared = await this.#prepare(toolId, input, projectId);
-      return this.#runPrepared(toolId, prepared, signal, randomUUID(), false, options.addedBy);
+      return this.#runPrepared(toolId, prepared, signal, randomUUID(), options.addedBy);
     });
   }
 
@@ -298,9 +157,9 @@ export class ToolRunner {
   }
 
   /** Executes an input whose model and generation options have already been resolved. */
-  async runPrepared(toolId: string, input: RunToolRequest, signal?: AbortSignal, options: { recoveryId?: string; projectId?: string; resuming?: boolean } = {}): Promise<ToolRun> {
+  async runPrepared(toolId: string, input: RunToolRequest, signal?: AbortSignal, options: { recoveryId?: string; projectId?: string } = {}): Promise<ToolRun> {
     const { recoveryId = randomUUID(), projectId } = options;
-    return this.#withGenerationLog(toolId, () => input, signal, projectId, () => this.#runPrepared(toolId, input, signal, recoveryId, options.resuming));
+    return this.#withGenerationLog(toolId, () => input, signal, projectId, () => this.#runPrepared(toolId, input, signal, recoveryId));
   }
 
   async #withGenerationLog(toolId: string, input: () => RunToolRequest, signal: AbortSignal | undefined, projectId: string | undefined, execute: () => Promise<ToolRun>): Promise<ToolRun> {
@@ -334,7 +193,7 @@ export class ToolRunner {
     } catch { /* Logging must not change the result or prevent job persistence. */ }
   }
 
-  async #runPrepared(toolId: string, input: RunToolRequest, signal: AbortSignal | undefined, recoveryId: string, resuming = false, addedBy?: string): Promise<ToolRun> {
+  async #runPrepared(toolId: string, input: RunToolRequest, signal: AbortSignal | undefined, recoveryId: string, addedBy?: string): Promise<ToolRun> {
     if (toolId === "image-to-3d") {
       assertOnlyKeys(input, ["images", "model", "targetPolycount", "texture", "pbr", "operation", "prompt", "sourceAssetId", "options"]);
       return this.#run3D(input as Run3DToolRequest, signal, await model3DJournal(path.join(this.#runsDirectory, "../model3d-tasks"), recoveryId),
@@ -358,11 +217,9 @@ export class ToolRunner {
       return this.#runBackgroundRemoval(input as RunBackgroundRemovalRequest, signal, await mediaTaskJournal(path.join(this.#runsDirectory, "../media-tasks"), recoveryId));
     }
     if (toolId !== "generate-image") throw new ToolRunError("Tool not found", 404);
-    assertOnlyKeys(input, ["prompt", "imageModel", "transparentBackground", "size", "resolution", "aspectRatio", "outputs", "images", "requestedPrompt", "pluginChanges"]);
-    const directory = path.join(this.#runsDirectory, "../media-tasks");
+    assertOnlyKeys(input, ["prompt", "imageModel", "params", "transparentBackground", "size", "resolution", "aspectRatio", "outputs", "images", "requestedPrompt", "pluginChanges"]);
     return this.#runImage(input as RunImageToolRequest, signal, {
-      journal: await mediaTaskJournal(directory, recoveryId), resuming,
-      ...(resuming ? { receiptRecorded: await inspectMediaTaskJournal(directory, recoveryId) !== "missing" } : {}),
+      journal: await mediaTaskJournal(path.join(this.#runsDirectory, "../media-tasks"), recoveryId),
     }, addedBy);
   }
 
@@ -384,6 +241,9 @@ export class ToolRunner {
     if (aspectRatio !== undefined && !isImageAspectRatio(aspectRatio)) throw new ToolRunError("Unsupported image aspect ratio", 400);
     if (!isImageOutputCount(outputs)) throw new ToolRunError("Unsupported image output count", 400);
     if (imageInput && (imageInput.length > IMAGE_MAX_REFERENCE_IMAGES || imageInput.some((image) => !isPromptImage(image, true)))) throw new ToolRunError(`Up to ${IMAGE_MAX_REFERENCE_IMAGES} PNG, JPEG, or WebP images are supported`, 400);
+    const params = input.params;
+    if (params !== undefined && (!params || typeof params !== "object" || Array.isArray(params) || Object.values(params).some((value) => !["string", "number", "boolean"].includes(typeof value))))
+      throw new ToolRunError("params must be an object of text, number or true/false values", 400);
 
     const changed = input.pluginChanges?.length && input.requestedPrompt !== undefined
       ? { requestedPrompt: input.requestedPrompt, pluginChanges: input.pluginChanges }
@@ -391,6 +251,7 @@ export class ToolRunner {
     return this.#storeImageRun("generate-image", input.imageModel, prompt, changed, signal, () => Promise.all(Array.from({ length: outputs }, () => this.imageGenerator.generate({
         prompt,
         ...(input.imageModel ? { imageModel: input.imageModel } : {}),
+        ...(params && Object.keys(params).length ? { params } : {}),
         ...(input.transparentBackground ? { transparentBackground: true } : {}),
         ...(usesConfiguredOptions ? { resolution: resolution!, aspectRatio: aspectRatio!, ...(imageInput?.length ? { images: imageInput } : {}) } : { size }),
       }, signal, { ...recovery, outputs }))), addedBy);
@@ -794,18 +655,6 @@ function publicRun({ version: _, preview: __, ...run }: StoredToolRun): ToolRun 
   return { ...run, files: run.files.map((file) => ({ ...file })) };
 }
 
-function publicJob({ input: _, metadata: __, controller: ___, prepared: ____, recoveryId: _____, resuming: ______, ...job }: ToolJobRecord): ToolJob {
-  return { ...job, ...(job.run ? { run: { ...job.run, files: job.run.files.map((file) => ({ ...file })) } } : {}) };
-}
-
-function toolName(toolId: ToolId): string {
-  if (toolId === "generate-video") return "Generated Video";
-  if (toolId === "image-to-3d") return "Generated 3D Model";
-  if (toolId === "animate-3d") return "Animated 3D Model";
-  if (toolId === "generate-audio") return "Generated Audio";
-  return "Generated Image";
-}
-
 /**
  * What a generation is called in the Library and in the project it is copied
  * to: the start of its prompt, such as `red-dragon-sprite.png`, rather than
@@ -816,12 +665,6 @@ function mediaName(prompt: string, fileName: string): string {
   if (!stem) return fileName;
   const index = /^output(-\d+)\./.exec(fileName)?.[1] ?? "";
   return `${stem}${index}${path.extname(fileName)}`;
-}
-
-function promptTitle(value?: string): string | undefined {
-  const prompt = value?.replace(/\s+/g, " ").trim();
-  if (!prompt) return undefined;
-  return prompt.length > 60 ? `${prompt.slice(0, 57).trimEnd()}...` : prompt;
 }
 
 function assertOnlyKeys(input: RunToolRequest, allowed: readonly string[]): void {

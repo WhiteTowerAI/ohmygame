@@ -23,7 +23,7 @@ import type { PluginServices } from "../src/daemon/plugin-services.js";
 import { ProviderImages } from "../src/daemon/provider-images.js";
 import { ProviderVideos } from "../src/daemon/provider-videos.js";
 import { ProviderAudio } from "../src/daemon/audio-generation.js";
-import { readEncodedAudio } from "../src/daemon/plugin-audio-response.js";
+import { audioResponseEncoding, readEncodedAudio } from "../src/daemon/plugin-audio-response.js";
 import { PluginValues } from "../src/daemon/plugin-values.js";
 import { TEST_GLB, model3DFixture } from "./model3d-fixture.js";
 import { AssetLibrary } from "../src/daemon/asset-library.js";
@@ -87,6 +87,13 @@ describe("plugin media providers", () => {
       supportsReferenceImage: true, maxReferenceImages: 1, maxOutputs: 1,
     })] }]);
     expect(await (await setup(IMAGE_START, { key: undefined })).media.imageProviders()).toEqual([]);
+  });
+
+  it("names a provider waiting for its key, for each kind it makes, so a model menu can say so", async () => {
+    const waiting = (await setup(IMAGE_START, { key: undefined })).media;
+    expect(await waiting.waitingForKey("image")).toEqual([{ provider: "plugin.acme.flow.flow", providerName: "Flow", state: "empty", setup: "api-key", message: "Add its API key in Providers." }]);
+    expect(await waiting.waitingForKey("video")).toEqual([]);
+    expect(await (await setup(IMAGE_START)).media.waitingForKey("image")).toEqual([]);
   });
 
   it("makes a picture through the adapter, adding the key where it asks, and downloads the result", async () => {
@@ -161,6 +168,39 @@ describe("plugin media providers", () => {
     expect(scaled!.mediaType).toBe("image/png");
     expect(await sharp(Buffer.from(scaled!.base64, "base64")).metadata()).toMatchObject({ format: "png", width: 16, height: 8 });
     expect(kept).toEqual({ mediaType: "image/png", base64: small.toString("base64") });
+  });
+
+  it("lists a model's settings in the asked language and sends them with their defaults", async () => {
+    const adapter = `export default { image: { async start(input, host) {
+      await host.fetch("https://api.flow.example/v1/sprite", { method: "POST", auth: true, json: { params: input.params ?? null } });
+      return { outputs: [{ url: "https://cdn.flow.example/one.png" }] };
+    } } };`;
+    const params = {
+      view: { type: "select", title: "%view%", default: "side", options: [{ value: "side", title: "%view.side%" }, { value: "low top-down", title: "%view.low%" }] },
+      directions: { type: "number", title: "Directions", minimum: 4, maximum: 8, default: 4 },
+    };
+    const { media, requests, entry } = await setup(adapter, { media: { image: { models: [{ id: "sprite", title: "Sprite", resolutions: ["1K"], aspectRatios: ["1:1"], maxReferenceImages: 2, referenceImageLabels: ["%start%", "End"], params }, { id: "plain", title: "Plain", resolutions: ["1K"], aspectRatios: ["1:1"] }] } } as Partial<Media> });
+    entry.strings = { en: { provider: "Flow", view: "View", "view.side": "Side", "view.low": "Low top-down", start: "Start" }, "zh-CN": { view: "视角", "view.side": "侧面", start: "起始" } };
+    const [sprite, plain] = (await media.imageProviders("zh-CN"))[0]!.models;
+    expect(sprite).toMatchObject({
+      referenceImageLabels: ["起始", "End"],
+      params: [
+        { key: "view", type: "select", title: "视角", default: "side", options: [{ value: "side", title: "侧面" }, { value: "low top-down", title: "Low top-down" }] },
+        { key: "directions", type: "number", title: "Directions", minimum: 4, maximum: 8, default: 4 },
+      ],
+    });
+    expect(plain!.params).toBeUndefined();
+    const images = new ProviderImages(async () => { throw new Error("no runtime"); }, fetch, () => undefined, () => true, { pluginImages: media });
+    const model = { provider: "plugin.acme.flow.flow", id: "sprite" };
+    await images.generate({ prompt: "knight", imageModel: model, resolution: "1K", aspectRatio: "1:1", params: { directions: 8 } });
+    expect(JSON.parse(requests[0]!.body!)).toEqual({ params: { view: "side", directions: 8 } });
+    await expect(images.generate({ prompt: "knight", imageModel: model, resolution: "1K", aspectRatio: "1:1", params: { facing: "east" } })).rejects.toThrow("sprite has no setting facing. Its settings are view, directions.");
+    await expect(images.generate({ prompt: "knight", imageModel: model, resolution: "1K", aspectRatio: "1:1", params: { view: "top" } })).rejects.toThrow("View must be one of: side, low top-down");
+    await expect(images.generate({ prompt: "knight", imageModel: model, resolution: "1K", aspectRatio: "1:1", params: { directions: 12 } })).rejects.toThrow("Directions must be between 4 and 8");
+    await expect(images.generate({ prompt: "knight", imageModel: { ...model, id: "plain" }, resolution: "1K", aspectRatio: "1:1", params: { view: "side" } })).rejects.toThrow("plain has no setting view. It has no settings.");
+    await images.generate({ prompt: "knight", imageModel: { ...model, id: "plain" }, resolution: "1K", aspectRatio: "1:1" });
+    // Refused requests never reach the adapter; a model without settings gets none.
+    expect(requests.filter((request) => request.method === "POST").map((request) => JSON.parse(request.body!))).toEqual([{ params: { view: "side", directions: 8 } }, { params: null }]);
   });
 
   it.each(["complete", "deadline", "cancel"] as const)("keeps synchronous image requests within their three-minute budget: %s", async (ending) => {
@@ -370,6 +410,9 @@ describe("plugin media providers", () => {
     const catalog = await images.catalog();
     expect(catalog.models.map((model) => `${model.provider}/${model.id}`)).toEqual(["plugin.acme.flow.flow/kolors"]);
     expect(catalog.providers).toEqual([{ provider: "plugin.acme.flow.flow", providerName: "Flow", state: "ready" }]);
+    // Waiting for its key, it lists no models but stays in the menu saying what to set up.
+    const waiting = new ProviderImages(async () => { throw new Error("no runtime"); }, fetch, () => undefined, () => true, { pluginImages: (await setup(IMAGE_START, { key: undefined })).media });
+    expect(await waiting.catalog()).toMatchObject({ models: [], providers: [{ provider: "plugin.acme.flow.flow", providerName: "Flow", state: "empty", setup: "api-key" }] });
     // A legacy size becomes the model's nearest resolution and aspect ratio.
     const image = await images.generate({ prompt: "a fox", imageModel: { provider: "plugin.acme.flow.flow", id: "kolors" }, size: "1024x1024" });
     expect(image.mediaType).toBe("image/png");
@@ -405,7 +448,7 @@ describe("opted-in image recovery", () => {
 
   const imagesFor = (media: PluginMediaProviders) => new ProviderImages(async () => { throw new Error("no runtime"); }, fetch, () => undefined, () => true, { pluginImages: media });
 
-  it("refuses unsupported retry state without rewriting canvas or tool-job history", async () => {
+  it("refuses unsupported retry state without rewriting canvas history", async () => {
     const record = JSON.stringify([{ id: "future", toolId: "generate-image", status: "failed", resuming: 2,
       context: { projectId: "p", boardId: "b", nodeId: "n" }, futureData: { keep: true } }]);
     const workspace = path.join(root, "project");
@@ -414,13 +457,6 @@ describe("opted-in image recovery", () => {
     await writeFile(canvasHistory, record);
     await expect(readCanvasJobHistory(workspace, "p")).rejects.toThrow("Invalid generation history");
     expect(await readFile(canvasHistory, "utf8")).toBe(record);
-    await mkdir(path.join(root, "tools"));
-    const toolHistory = path.join(root, "tools/jobs.json");
-    await writeFile(toolHistory, record);
-    const tools = new ToolRunner(root, { generate: vi.fn() });
-    await expect(tools.load()).rejects.toThrow("Unsupported generation retry state");
-    await tools.close();
-    expect(await readFile(toolHistory, "utf8")).toBe(record);
   });
 
   const workflowConfiguration = {
@@ -458,7 +494,7 @@ describe("opted-in image recovery", () => {
     await values.update(first.entry, { workflow: null, promptNode: "other" });
     const restored = new PluginValues(file); await restored.load();
     const next = await setup(WORKFLOW_START, { media: workflowMedia, configuration: workflowConfiguration, values: restored });
-    expect((await next.media.generateImage(model, { prompt: "fox", resolution: "4K", aspectRatio: "21:9" }, undefined, { journal: await journalAt(), resuming: true })).bytes).toEqual(PNG);
+    expect((await next.media.generateImage(model, { prompt: "fox", resolution: "4K", aspectRatio: "21:9" }, undefined, { journal: await journalAt() })).bytes).toEqual(PNG);
     expect(first.requests.map(request => request.method)).toEqual(["POST"]);
     expect(next.requests.map(request => request.method)).toEqual(["GET", "GET"]);
     // A new job uses current settings and fails before any request if the required workflow is absent.
@@ -479,7 +515,7 @@ describe("opted-in image recovery", () => {
     const next = await setup(WORKFLOW_START, { media: changed === "binding" ? { image: { ...workflowMedia.image!, configuration: ["workflow"] } } : workflowMedia,
       configuration: workflowConfiguration, values, ...(changed === "package" ? { digest: "d2" } : {}),
     });
-    await expect(next.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt(), resuming: true })).rejects.toThrow(/changed|uncertain|confirm|lost/);
+    await expect(next.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt() })).rejects.toThrow(/changed|uncertain|confirm|lost/);
     expect(first.requests).toHaveLength(1); expect(next.requests).toHaveLength(0);
     expect(await readFile(path.join(root, "media-tasks/job-1.json"), "utf8")).toBe(saved);
   });
@@ -494,42 +530,6 @@ describe("opted-in image recovery", () => {
     const unsafe = await setup(WORKFLOW_START, { media: { image: { ...workflowMedia.image!, configuration: ["apiKey"] } }, configuration, values });
     await expect(unsafe.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt() })).rejects.toThrow("Invalid image setting");
     expect(first.requests).toHaveLength(0); expect(unsafe.requests).toHaveLength(0);
-  });
-
-  it("recreates the canvas and tool runner after import failure without another image submission", async () => {
-    const image = await sharp({ create: { width: 2, height: 2, channels: 3, background: "red" } }).png().toBuffer();
-    const { media, requests } = await setup(IMAGE_START, { media: recoverable, reply: url => url.startsWith("https://cdn.") ? new Response(new Uint8Array(image)) : undefined });
-    const library = new AssetLibrary(root), projects = new ProjectManager(root, library);
-    let tools = new ToolRunner(root, imagesFor(media), undefined, undefined, library);
-    await Promise.all([library.load(), projects.load(), tools.load()]);
-    const project = await projects.create("Recover image", "asset-canvas");
-    let store = new CanvasStore(projects, library, tools);
-    try {
-      const boardId = (await store.workspace(project.id)).boards[0]!.id;
-      const detail = await store.board(project.id, boardId);
-      const node = createAssetGenerationNode("image", { x: 0, y: 0 });
-      if (node.type !== "image") throw new Error("Expected image");
-      const { provider, id } = await firstModel(media);
-      Object.assign(node.data, { prompt: "fox", model: { provider, id }, resolution: "1K", aspectRatio: "1:1" });
-      detail.board.nodes.push(node); detail.board.editorLayout.nodes[node.id] = node.position;
-      await store.saveBoard(project.id, detail.board, detail.revision);
-      const materialize = vi.spyOn(projects, "materializeLibraryAsset").mockRejectedValueOnce(new Error("Import disk unavailable"));
-      const first = await store.generateNode(project.id, boardId, node.id);
-      await expect.poll(async () => (await store.jobs(project.id))[0]?.status).toBe("failed");
-      expect((await store.jobs(project.id))[0]?.error).toContain("Import disk unavailable");
-      materialize.mockRestore();
-      await store.close(); await tools.close();
-      tools = new ToolRunner(root, imagesFor(media), undefined, undefined, library);
-      await tools.load(); store = new CanvasStore(projects, library, tools);
-      await store.retry(project.id, first.id);
-      await expect.poll(async () => (await store.jobs(project.id))[0]?.status).toBe("succeeded");
-      expect(requests.filter(request => request.method === "POST")).toHaveLength(1);
-      expect((await store.jobs(project.id))[0]).not.toHaveProperty("resuming");
-      const history = JSON.parse(await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8"));
-      expect(history[0].resuming).toBe(true);
-      expect(history[0].recoveryId).toBe(history[1].recoveryId);
-      expect(await inspectMediaTaskJournal(path.join(root, "tools/media-tasks"), history[0].recoveryId)).toBe("result-recorded");
-    } finally { await store.close(); await tools.close(); await media.close(); }
   });
 
   it("saves a GIF result on the canvas and passes its first frame on as a scaled PNG reference", async () => {
@@ -566,62 +566,19 @@ describe("opted-in image recovery", () => {
       const sent = (JSON.parse(requests.filter(request => request.method === "POST")[1]!.body!) as { references: Array<{ mediaType: string; base64: string }> }).references[0]!;
       expect(sent.mediaType).toBe("image/png");
       expect(await sharp(Buffer.from(sent.base64, "base64")).metadata()).toMatchObject({ format: "png", width: 64, height: 64 });
-    } finally { await store.close(); await tools.close(); await media.close(); }
+    } finally { await store.close(); await media.close(); }
   });
 
-  it.each([[true, true], [false, true], [true, false], [false, false]])("recreates tool-job history across recovery capability changes: %s → %s", async (optedIn, nextOptedIn) => {
-    const first = await setup(IMAGE_START, { ...(optedIn ? { media: recoverable } : {}), reply: url => { if (url.startsWith("https://cdn.")) throw new Error("offline"); return undefined; } });
-    let tools = new ToolRunner(root, imagesFor(first.media));
-    await tools.load();
-    const { provider, id } = await firstModel(first.media);
-    const job = tools.start("generate-image", { prompt: "fox", imageModel: { provider, id }, resolution: "1K", aspectRatio: "1:1" });
-    await expect.poll(() => tools.jobs().find(item => item.id === job.id)?.status).toBe("failed");
-    await tools.close(); await first.media.close();
-    const next = await setup(IMAGE_START, { ...(nextOptedIn ? { media: recoverable } : {}) });
-    tools = new ToolRunner(root, imagesFor(next.media));
-    try {
-      await tools.load();
-      const retry = tools.retryJob(job.id);
-      await expect.poll(() => tools.jobs().find(item => item.id === retry.id)?.status).toBe(optedIn === nextOptedIn ? "succeeded" : "failed");
-      if (!optedIn && nextOptedIn) expect(tools.jobs().find(item => item.id === retry.id)?.error).toContain("no saved image task");
-      if (optedIn && !nextOptedIn) expect(tools.jobs().find(item => item.id === retry.id)?.error).toContain("no longer supports image recovery");
-      expect(first.requests.filter(request => request.method === "POST")).toHaveLength(1);
-      expect(next.requests.map(request => request.method)).toEqual(optedIn === nextOptedIn ? (optedIn ? ["GET"] : ["POST", "GET"]) : []);
-      expect(tools.jobs().find(item => item.id === retry.id)).not.toHaveProperty("resuming");
-    } finally { await tools.close(); await next.media.close(); }
-  });
-
-  it("retains a paid result after download failure and rejects changed input on retry", async () => {
+  it("retains a paid result after download failure and rejects changed input when resuming it", async () => {
     const first = await setup(IMAGE_START, { media: recoverable, reply: url => { if (url.startsWith("https://cdn.")) throw new Error("offline"); return undefined; } });
     const model = await firstModel(first.media);
     await expect(first.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt() })).rejects.toThrow("downloaded");
     const next = await setup(IMAGE_START, { media: recoverable });
-    await expect(next.media.generateImage(model, { prompt: "changed" }, undefined, { journal: await journalAt(), resuming: true })).rejects.toThrow("request changed");
+    await expect(next.media.generateImage(model, { prompt: "changed" }, undefined, { journal: await journalAt() })).rejects.toThrow("request changed");
     expect(next.requests).toHaveLength(0);
-    expect((await next.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt(), resuming: true })).bytes).toEqual(PNG);
+    expect((await next.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt() })).bytes).toEqual(PNG);
     expect(first.requests.filter(request => request.method === "POST")).toHaveLength(1);
     expect(next.requests.map(request => request.method)).toEqual(["GET"]);
-  });
-
-  it("does not turn a formerly non-recoverable image into a new paid task after a plugin upgrade", async () => {
-    const previous = await setup(IMAGE_START);
-    const model = await firstModel(previous.media);
-    await previous.media.generateImage(model, { prompt: "fox" });
-    const next = await setup(IMAGE_START, { media: recoverable });
-    await expect(next.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt(), resuming: true })).rejects.toThrow("no saved image task");
-    expect(next.requests).toHaveLength(0);
-    expect(await inspectMediaTaskJournal(path.join(root, "media-tasks"), "job-1")).toBe("missing");
-  });
-
-  it("does not discard a durable image receipt when the plugin loses recovery support", async () => {
-    const first = await setup(IMAGE_START, { media: recoverable, reply: url => { if (url.startsWith("https://cdn.")) throw new Error("offline"); return undefined; } });
-    const model = await firstModel(first.media);
-    await expect(first.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt() })).rejects.toThrow("downloaded");
-    const before = await readFile(path.join(root, "media-tasks/job-1.json"), "utf8");
-    const older = await setup(IMAGE_START);
-    await expect(older.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt(), resuming: true })).rejects.toThrow("no longer supports image recovery");
-    expect(older.requests).toHaveLength(0);
-    expect(await readFile(path.join(root, "media-tasks/job-1.json"), "utf8")).toBe(before);
   });
 
   it("requires one output and a durable owner before an opted-in image can be submitted", async () => {
@@ -637,7 +594,7 @@ describe("opted-in image recovery", () => {
     const model = await firstModel(first.media);
     await expect(first.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt() })).rejects.toThrow("could not be reached");
     const next = await setup(IMAGE_START, { media: recoverable });
-    await expect(next.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt(), resuming: true })).rejects.toThrow("answer was lost");
+    await expect(next.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt() })).rejects.toThrow("answer was lost");
     expect(first.requests).toHaveLength(1);
     expect(next.requests).toHaveLength(0);
   });
@@ -658,7 +615,7 @@ describe("opted-in image recovery", () => {
     vi.spyOn(journal, "save").mockRejectedValueOnce(new Error("Task receipt disk unavailable"));
     await expect(first.media.generateImage(model, { prompt: "fox" }, undefined, { journal })).rejects.toThrow("Task receipt disk unavailable");
     const next = await setup(adapter, { media: recoverable });
-    expect((await next.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt(), resuming: true })).bytes).toEqual(PNG);
+    expect((await next.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt() })).bytes).toEqual(PNG);
     expect(first.requests.filter(request => request.method === "POST")).toHaveLength(1);
     expect(next.requests.map(request => request.method)).toEqual(["GET", "GET"]);
     expect(await inspectMediaTaskJournal(path.join(root, "media-tasks"), "job-1")).toBe("task-recorded");
@@ -690,7 +647,7 @@ describe("opted-in image recovery", () => {
     await rejected; await first.media.close();
     const next = await setup(adapter, options);
     try {
-      expect((await next.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt(), resuming: true })).bytes).toEqual(PNG);
+      expect((await next.media.generateImage(model, { prompt: "fox" }, undefined, { journal: await journalAt() })).bytes).toEqual(PNG);
       expect(first.requests.filter(request => request.method === "POST").map(request => request.url)).toEqual(["http://127.0.0.1:8188/prompt"]);
       expect(first.requests.every(request => ["POST", "GET"].includes(request.method))).toBe(true);
       expect(next.requests.map(request => request.url)).toEqual(["http://127.0.0.1:8188/history/prompt-1", "http://127.0.0.1:8188/view"]);
@@ -1070,7 +1027,7 @@ describe("plugin media providers: audio", () => {
     } } };`;
     const body = format === "json"
       ? JSON.stringify({ code: 0, audio: bytes.toString("base64"), usage: { text_words: 0 }, original_duration: 1.2, message: "private-key" })
-      : [JSON.stringify({ code: 0, audio: bytes.subarray(0, 1024).toString("base64") }), JSON.stringify({ code: 0, audio: bytes.subarray(1024).toString("base64") }), JSON.stringify({ code: 20000000, usage: { text_words: 0 }, original_duration: 1.2, message: "private-key" })].join("\r\n");
+      : [JSON.stringify({ code: 0, audio: bytes.subarray(0, 1024).toString("base64") }), JSON.stringify({ code: 0, audio: bytes.subarray(1024).toString("base64") }), JSON.stringify({ code: 20000000, audio: null, usage: { text_words: 0 }, original_duration: 1.2, message: "private-key" })].join("\r\n");
     const first = await setup(source, { key: "private-key", media: AUDIO_MEDIA, reply: () => new Response(body, { headers: { "x-tt-logid": "trace-private-key" } }) });
     const audio = new ProviderAudio(async () => first.media.audioAdapters(() => true));
     const input = { prompt: "hello" };
@@ -1202,6 +1159,8 @@ describe("plugin media providers: audio", () => {
     const split = new ReadableStream<Uint8Array>({ start(controller) { for (const byte of raw) controller.enqueue(Uint8Array.of(byte)); controller.close(); } });
     expect(await readEncodedAudio(new Response(split), encoding, 6)).toEqual({ bytes: Buffer.from([1, 2, 3, 4, 5, 6]), metadata: { code: 0, message: "你好" } });
     await expect(readEncodedAudio(new Response(raw), encoding, 5)).rejects.toThrow("Decoded audio response is too large");
+    await expect(readEncodedAudio(Response.json({ code: 0, data: null }), encoding)).rejects.toThrow("contains no audio");
+    await expect(readEncodedAudio(Response.json({ code: 0, data: {} }), encoding)).rejects.toThrow("Invalid encoded audio field");
     const cancelled = vi.fn();
     const oversized = new Response(new ReadableStream({ cancel: cancelled }), { headers: { "content-length": String(100 * 1024 * 1024) } });
     await expect(readEncodedAudio(oversized, encoding)).rejects.toThrow("Encoded audio response is too large");
@@ -1210,6 +1169,18 @@ describe("plugin media providers: audio", () => {
     await expect(readEncodedAudio(tooMuch, encoding, 1)).rejects.toThrow("Encoded audio response is too large");
     expect(cancelled).toHaveBeenCalledTimes(2);
     await expect(readEncodedAudio(new Response(Uint8Array.of(0xff)), encoding)).rejects.toThrow();
+  });
+
+  it("accepts an omitted error-only status only for opted-in JSON with audio", async () => {
+    const encoding = { format: "json" as const, audioField: "audio", statusField: "code", successCodes: [0] };
+    const payload = { audio: "AQID" };
+    const optedIn = audioResponseEncoding({ ...encoding, statusOnlyOnError: true });
+    expect((await readEncodedAudio(Response.json(payload), optedIn)).bytes).toEqual(Buffer.from([1, 2, 3]));
+    await expect(readEncodedAudio(Response.json(payload), encoding)).rejects.toThrow("no valid status");
+    await expect(readEncodedAudio(Response.json({}), optedIn)).rejects.toThrow("contains no audio");
+    await expect(readEncodedAudio(Response.json({ ...payload, code: null }), optedIn)).rejects.toThrow("no valid status");
+    await expect(readEncodedAudio(Response.json({ ...payload, code: 42 }), optedIn)).rejects.toThrow("failed with code 42");
+    expect(() => audioResponseEncoding({ ...optedIn, format: "jsonl" })).toThrow("Invalid audio response encoding");
   });
 
   it("bounds hex output and preserves nested siblings without traversing arrays or inherited fields", async () => {
@@ -2575,27 +2546,18 @@ describe("plugin 3D processing", () => {
     await expect(service.generate({ model, operation: "remesh", source: TEST_GLB, images: [] })).rejects.toThrow("invalid");
   });
 
-  it("recovers a processing job through the Library without repeating its paid submission", async () => {
+  it("saves a processing job's model to the Library with its provider metadata", async () => {
     const adapter = `export default { "3d": { async start(input, host) {
       await host.submit("process", "https://api.flow.example/process", { method: "POST", auth: true, json: { source: { $mediaFile: input.source.file } } });
       return { outputs: [{ url: "https://cdn.flow.example/result.glb", forwardAxis: "+Z" }] };
     } } };`;
-    const first = await setup(adapter, { media: processingMedia, reply: url => { if (url.endsWith(".glb")) throw new TypeError("offline"); return undefined; } });
+    const { media, requests } = await setup(adapter, { media: processingMedia, reply: url => url.endsWith(".glb") ? new Response(new Uint8Array(TEST_GLB)) : undefined });
     const library = new AssetLibrary(root); await library.load();
     const source = await library.add("source.glb", TEST_GLB);
-    const runner = new ToolRunner(root, { generate: vi.fn() }, router(first.media), undefined, library); await runner.load();
-    const job = runner.start("image-to-3d", { operation: "retexture", model: { provider: "plugin.acme.flow.flow", id: "connection" }, sourceAssetId: source.id, images: [], prompt: "Stone", options: { textureModel: "meshy-7" } });
-    await expect.poll(() => runner.jobs()[0]?.status).toBe("failed"); await runner.close();
-    const restored = await setup(adapter, { media: processingMedia, reply: url => url.endsWith(".glb") ? new Response(new Uint8Array(TEST_GLB)) : undefined });
-    const restarted = new ToolRunner(root, { generate: vi.fn() }, router(restored.media), undefined, library); await restarted.load();
-    try {
-      const retry = restarted.retryJob(job.id);
-      await expect.poll(() => restarted.jobs().find(job => job.id === retry.id)?.status).toBe("succeeded");
-      const result = restarted.jobs().find(job => job.id === retry.id)!;
-      expect(library.get(result.run!.files[0]!.assetId!)?.model3d).toMatchObject({ provider: "plugin.acme.flow.flow", operation: "retexture", forwardAxis: "+Z", triangles: 1 });
-      expect(first.requests.filter(request => request.method === "POST")).toHaveLength(1);
-      expect(restored.requests.filter(request => request.method === "POST")).toEqual([]);
-    } finally { await restarted.close(); }
+    const runner = new ToolRunner(root, { generate: vi.fn() }, router(media), undefined, library); await runner.load();
+    const run = await runner.run("image-to-3d", { operation: "retexture", model: { provider: "plugin.acme.flow.flow", id: "connection" }, sourceAssetId: source.id, images: [], prompt: "Stone", options: { textureModel: "meshy-7" } });
+    expect(library.get(run.files[0]!.assetId!)?.model3d).toMatchObject({ provider: "plugin.acme.flow.flow", operation: "retexture", forwardAxis: "+Z", triangles: 1 });
+    expect(requests.filter(request => request.method === "POST")).toHaveLength(1);
   });
 
   it("preserves declared controls and defaults without changing provider identity", async () => {
@@ -2702,15 +2664,13 @@ describe("plugin 3D animation", () => {
     const library = new AssetLibrary(root); await library.load();
     const source = await library.add("hero.glb", TEST_GLB);
     const runner = new ToolRunner(root, { generate: vi.fn() }, router(media), undefined, library); await runner.load();
-    try {
-      const input = { assetId: source.id, model: { provider: "plugin.acme.flow.flow", id: "connection" }, heightMeters: 1.6 };
-      const idle = await runner.run("animate-3d", { ...input, actionIds: [0] });
-      const walk = await runner.run("animate-3d", { ...input, actionIds: [1] });
-      expect(library.get(idle.files[0]!.assetId!)?.model3d?.animations).toEqual(["Idle"]);
-      expect(library.get(walk.files[0]!.assetId!)?.model3d?.animations).toEqual(["Walk"]);
-      expect(requests.filter(request => request.url.endsWith("/animate"))).toHaveLength(2);
-      expect(requests.filter(request => request.url.endsWith("/rig"))).toHaveLength(1);
-    } finally { await runner.close(); }
+    const input = { assetId: source.id, model: { provider: "plugin.acme.flow.flow", id: "connection" }, heightMeters: 1.6 };
+    const idle = await runner.run("animate-3d", { ...input, actionIds: [0] });
+    const walk = await runner.run("animate-3d", { ...input, actionIds: [1] });
+    expect(library.get(idle.files[0]!.assetId!)?.model3d?.animations).toEqual(["Idle"]);
+    expect(library.get(walk.files[0]!.assetId!)?.model3d?.animations).toEqual(["Walk"]);
+    expect(requests.filter(request => request.url.endsWith("/animate"))).toHaveLength(2);
+    expect(requests.filter(request => request.url.endsWith("/rig"))).toHaveLength(1);
   });
 
   it("shares a rig across simultaneous VMs when the first animation is cancelled", async () => {
@@ -2873,7 +2833,7 @@ describe("plugin 3D animation", () => {
     expect(requests).toEqual([]);
   });
 
-  it("recovers every animation clip through the Library without submitting the rig or batches again", async () => {
+  it("merges every animation clip into one Library model with its provider metadata", async () => {
     const adapter = `export default { "3d": { async start(input, host) {
       if (input.operation !== "animate") throw new Error("Expected animation");
       await host.submit("rig", "https://api.flow.example/rig", { method: "POST", auth: true,
@@ -2882,22 +2842,13 @@ describe("plugin 3D animation", () => {
       return { outputs: input.actionIds.map(id => ({ url: "https://cdn.flow.example/" + id + ".glb", forwardAxis: "+Z" })) };
     } } };`;
     const clips = [await model3DFixture({ rigged: true, clips: ["Idle"] }), await model3DFixture({ rigged: true, clips: ["Walk"] })];
-    const first = await setup(adapter, { media: animationMedia, reply: url => { if (url.endsWith(".glb")) throw new TypeError("offline"); return undefined; } });
+    const { media, requests } = await setup(adapter, { media: animationMedia, reply: url => url.endsWith(".glb") ? new Response(new Uint8Array(clips[url.endsWith("0.glb") ? 0 : 1]!)) : undefined });
     const library = new AssetLibrary(root); await library.load();
     const source = await library.add("hero.glb", TEST_GLB);
-    const runner = new ToolRunner(root, { generate: vi.fn() }, router(first.media), undefined, library); await runner.load();
-    const job = runner.start("animate-3d", { assetId: source.id, model: { provider: "plugin.acme.flow.flow", id: "connection" }, actionIds: [0, 1], heightMeters: 1.6 });
-    await expect.poll(() => runner.jobs()[0]?.status).toBe("failed"); await runner.close();
-    expect(first.requests.filter(request => request.method === "POST")).toHaveLength(3);
-    const restored = await setup(adapter, { media: animationMedia, reply: url => url.endsWith(".glb") ? new Response(new Uint8Array(clips[url.endsWith("0.glb") ? 0 : 1]!)) : undefined });
-    const restarted = new ToolRunner(root, { generate: vi.fn() }, router(restored.media), undefined, library); await restarted.load();
-    try {
-      const retry = restarted.retryJob(job.id);
-      await expect.poll(() => restarted.jobs().find(job => job.id === retry.id)?.status).toBe("succeeded");
-      const result = restarted.jobs().find(job => job.id === retry.id)!;
-      expect(library.get(result.run!.files[0]!.assetId!)?.model3d).toMatchObject({ provider: "plugin.acme.flow.flow", operation: "animate", forwardAxis: "+Z", animations: ["Idle", "Walk"] });
-      expect(restored.requests.filter(request => request.method === "POST")).toEqual([]);
-    } finally { await restarted.close(); }
+    const runner = new ToolRunner(root, { generate: vi.fn() }, router(media), undefined, library); await runner.load();
+    const run = await runner.run("animate-3d", { assetId: source.id, model: { provider: "plugin.acme.flow.flow", id: "connection" }, actionIds: [0, 1], heightMeters: 1.6 });
+    expect(library.get(run.files[0]!.assetId!)?.model3d).toMatchObject({ provider: "plugin.acme.flow.flow", operation: "animate", forwardAxis: "+Z", animations: ["Idle", "Walk"] });
+    expect(requests.filter(request => request.method === "POST")).toHaveLength(3);
   });
 });
 
@@ -3187,44 +3138,6 @@ describe("plugin background removal", () => {
     const reply = await host.fetch("https://api.flow.example/cutout", { method: "POST", auth: true, json: { image: { $mediaFile: input.image.file } } });
     return { outputs: [{ url: (await reply.json()).url }] };
   } } };`;
-
-  it("retries a canvas import failure after restart with the same paid receipt and source snapshot", async () => {
-    const source = await png();
-    const { media, requests } = await setup(adapter, { media: processingMedia, reply: url => url.startsWith("https://cdn.") ? new Response(new Uint8Array(source)) : undefined });
-    const library = new AssetLibrary(root), projects = new ProjectManager(root, library);
-    const generator = { generate: vi.fn().mockRejectedValue(new Error("Wrong generation route")), removeBackground: media.removeBackground.bind(media) };
-    const tools = new ToolRunner(root, generator, undefined, undefined, library);
-    await Promise.all([library.load(), projects.load(), tools.load()]);
-    const project = await projects.create("Cutout", "asset-canvas");
-    let store = new CanvasStore(projects, library, tools);
-    try {
-      const boardId = (await store.workspace(project.id)).boards[0]!.id;
-      const detail = await store.board(project.id, boardId);
-      const input = await library.add("source.png", source);
-      const node = createAssetGenerationNode("image", { x: 0, y: 0 });
-      if (node.type !== "image") throw new Error("Expected image");
-      Object.assign(node.data, { backgroundRemoval: true, prompt: "", model, images: [{ type: "library", assetId: input.id }] });
-      detail.board.nodes.push(node); detail.board.editorLayout.nodes[node.id] = node.position;
-      await store.saveBoard(project.id, detail.board, detail.revision);
-      const importAsset = vi.spyOn(projects, "materializeLibraryAsset").mockRejectedValueOnce(new Error("Import disk unavailable"));
-      const job = await store.generateNode(project.id, boardId, node.id);
-      await expect.poll(async () => (await store.jobs(project.id))[0]?.status).toBe("failed");
-      expect((await store.jobs(project.id))[0]?.error).toContain("Import disk unavailable");
-      expect(requests.filter(request => request.method === "POST")).toHaveLength(1);
-      const history = JSON.parse(await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8"));
-      expect(history[0].input.image.data).toBe(source.toString("base64"));
-      importAsset.mockRestore();
-      await store.close();
-      store = new CanvasStore(projects, library, tools);
-      await store.retry(project.id, job.id);
-      await expect.poll(async () => (await store.jobs(project.id))[0]?.status).toBe("succeeded");
-      expect(requests.filter(request => request.method === "POST")).toHaveLength(1);
-      expect(generator.generate).not.toHaveBeenCalled();
-      expect((await store.board(project.id, boardId)).board.nodes.find(candidate => candidate.id === node.id)?.data).toMatchObject({ backgroundRemoval: true, model, assetId: expect.any(String) });
-      const receiptId = history[0].recoveryId ?? history[0].id;
-      expect(await inspectMediaTaskJournal(path.join(root, "tools/media-tasks"), receiptId)).toBe("result-recorded");
-    } finally { await store.close(); }
-  });
 
   it("rejects malformed, oversized, animated and fully transparent inputs before any submission", async () => {
     const { media, requests } = await setup(adapter, { media: processingMedia });
