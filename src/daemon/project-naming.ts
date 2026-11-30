@@ -36,7 +36,8 @@ export class ProjectNaming {
     const controller = new AbortController();
     const signal = AbortSignal.any([
       controller.signal,
-      AbortSignal.timeout(15_000),
+      // Room for a coding agent to start its process.
+      AbortSignal.timeout(45_000),
     ]);
     const done = this.#name(project.id, prompt, model, signal)
       .catch(() => {

@@ -6,12 +6,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CustomProviderDetails, ProviderSummary } from "../src/shared/contracts.js";
 import { defaultModel3DSettings } from "../src/shared/custom-models.js";
 
-const api = { balance: vi.fn(), providers: vi.fn(), custom: vi.fn(), enabled: vi.fn() };
+const api = { balance: vi.fn(), providers: vi.fn(), custom: vi.fn(), enabled: vi.fn(), remove: vi.fn() };
 vi.doMock(path.resolve("src/renderer/api.ts"), () => ({
-  setProviderEnabled: api.enabled, model3DBalance: api.balance, listProviders: api.providers, getCustomProvider: api.custom, MODELS_CHANGED_EVENT: "ohmygame-models-changed",
+  setProviderEnabled: api.enabled, model3DBalance: api.balance, listProviders: api.providers, getCustomProvider: api.custom, removeProvider: api.remove, MODELS_CHANGED_EVENT: "ohmygame-models-changed",
 }));
 vi.doMock(path.resolve("src/renderer/auth.tsx"), () => ({ useAuth: () => ({ state: { status: "signed-in", user: { id: "u", name: "Player" } }, openSignIn: vi.fn() }) }));
 vi.doMock(path.resolve("src/renderer/provider-models.tsx"), () => ({ ProviderModels: ({ providerId }: { providerId: string }) => <div data-model-provider={providerId}>Models</div> }));
+vi.doMock(path.resolve("src/renderer/custom-provider-model-list.tsx"), () => ({ CustomProviderModels: ({ settings }: { settings: { id: string } }) => <div data-model-provider={settings.id}>Models</div> }));
 vi.doMock(path.resolve("src/renderer/plugin-media-models.tsx"), () => ({ PluginMediaModels: () => <div>Plugin models</div> }));
 vi.doMock(path.resolve("src/renderer/media-model-defaults.tsx"), () => ({ GlobalMediaModelDefaults: () => <section aria-label="Default models" />, ChatModelDefaultRow: () => null }));
 const { ModelsSettings } = await import("../src/renderer/models-settings.js");
@@ -126,6 +127,38 @@ it.each(["undeclared", "disabled", "no-key"])("does not query plugin credits whe
   expect(container.querySelector('[aria-label="API balance"]')).toBeNull();
 });
 
+it("offers a connection's actions on right-click, and deletes it there after asking", async () => {
+  const meshy = { ...provider("meshy"), enabled: true };
+  api.providers.mockResolvedValue([meshy, { ...provider("cloud-hyper3d"), managed: "free_cloud" as const, cloud: { userId: "u", availability: "ready" } } as ProviderSummary]);
+  api.enabled.mockResolvedValue({ ...meshy, enabled: false });
+  const onViewChange = vi.fn();
+  const list = () => act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={onViewChange} onOpenAgents={() => {}} />));
+  const menuFor = async (name: string) => {
+    const row = [...container.querySelectorAll(".settings-provider-row")].find((item) => item.querySelector(".settings-provider-name")?.textContent === name)!;
+    await act(async () => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+    return [...document.querySelectorAll<HTMLButtonElement>(".ui-popover-menu [role^='menuitem']")];
+  };
+  await list();
+  // OhMyGame's free models have no delete.
+  expect((await menuFor("cloud-hyper3d")).map((item) => item.textContent)).toEqual(["Manage", "Enabled"]);
+  await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+  let items = await menuFor("meshy");
+  expect(items.map((item) => item.textContent)).toEqual(["Manage", "Enabled", "Delete"]);
+  expect(items[1]!.getAttribute("aria-checked")).toBe("true");
+  await act(async () => items[1]!.click());
+  expect(api.enabled).toHaveBeenCalledWith("meshy", false);
+  items = await menuFor("meshy");
+  await act(async () => items[2]!.click());
+  // It asks here, with its page's question, and stays on the list.
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("Delete this provider's saved connection and settings?");
+  api.providers.mockResolvedValue([]);
+  await act(async () => [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === "Delete provider")!.click());
+  expect(api.remove).toHaveBeenCalledWith("meshy");
+  expect(onViewChange).not.toHaveBeenCalled();
+  expect(container.querySelector('[aria-label="Connected providers"]')).toBeNull();
+});
+
 it("lists a connected plugin provider under From plugins", async () => {
   const value: ProviderSummary = { ...provider("plugin.acme.mesh.hosted"), name: "Mesh Hosted", plugin: { id: "acme/mesh", name: "Mesh" } };
   api.providers.mockResolvedValue([provider("meshy"), value]);
@@ -158,4 +191,15 @@ it("leads with connections, then default models, then the catalogue it filters",
   expect(catalogue.querySelector("input")).not.toBeNull();
   expect(catalogue.textContent).toContain("tripo");
   expect(catalogue.textContent).not.toContain("meshy");
+});
+
+it("finds more providers in Discover, at the section for the kind picked", async () => {
+  api.providers.mockResolvedValue([{ ...provider("tripo"), configured: false, status: "not_configured" }]);
+  await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
+  const browse = () => [...container.querySelectorAll(".settings-row")].find((row) => row.textContent?.includes("More from plugins"))!.querySelector("button")!;
+  await act(async () => browse().click());
+  expect(window.location.hash).toBe("#/plugins?tab=discover");
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === "Language")!.click());
+  await act(async () => browse().click());
+  expect(window.location.hash).toBe("#/plugins?section=agent");
 });

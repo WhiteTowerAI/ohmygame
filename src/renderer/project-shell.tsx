@@ -1,6 +1,7 @@
 import type { GameTuningState } from "../shared/game-tuning.js";
 import { HOOK_FILES_MAX } from "../shared/plugin-hooks.js";
 import { isAccountRuntimeId, isAgentRuntimeId, type ApprovalDecision, type AgentAccountProfileStatus } from "../shared/agent-runtimes.js";
+import { parseReasoningLevel } from "../shared/reasoning.js";
 import {
   Play,
   Plug,
@@ -24,6 +25,7 @@ import {
   Package,
   WindowFrame,
   UsersGroupRounded,
+  Trash2,
 } from "./icons.js";
 import { createPortal } from "react-dom";
 import { observeWorkspaceVersion, workspaceVersion } from "./workspace-version.js";
@@ -52,6 +54,7 @@ import {
   acquirePreview,
   buildWebGame,
   exportProject,
+  deleteProject,
   renameProject,
   releasePreview,
   stopPreview,
@@ -91,6 +94,7 @@ import {
   setConversationAccountProfile,
   listAccountProfiles,
   MODELS_CHANGED_EVENT,
+  setConversationFastMode,
   setConversationReasoning,
   startPreview,
   subscribeToProject,
@@ -156,7 +160,7 @@ import { useRuntimeConnection } from "./runtime-connection.js";
 import { ErrorBoundary } from "./error-boundary.js";
 import { createPanelNodes, PanelLayout, PanelMount, place, showPanel, visiblePanels, areaOf, type Layout, type PanelNodes } from "./panel-layout.js";
 import { PanelTool, PanelTools } from "./panel-tools.js";
-import { fitLayout, gamePanelAddable, homeOf, panelTitle, loadingLayout, mergeLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, type OnRequestPanels, type PanelHomes, type PanelId, type SavedLayout, type WorkspacePanel } from "./workspace-layout.js";
+import { fitLayout, gamePanelAddable, homeOf, keepLayout, panelTitle, loadingLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, type OnRequestPanels, type PanelHomes, type PanelId, type SavedLayout, type WorkspacePanel } from "./workspace-layout.js";
 import { announceProjectPluginsChanged, commandPrompt, commandsForSlot, pageCommand, type PluginCommandTarget, pluginPanelId, PluginPanelToolbar, PluginSlotsContext, slashCommands, useProjectPluginContributions } from "./project-plugin-contributions.js";
 import { currentTheme, PluginFrame, PLUGIN_TOAST_LIMIT, PLUGIN_TOAST_WINDOW_MS, rateLimit, type CommandProgress, type PageToolHost, type PluginToolbarRun } from "./plugin-frame.js";
 import { draftSetupId, PANEL_SCREENSHOT_CAPTURE_MS, type PanelCapture } from "../shared/plugin-setup.js";
@@ -165,8 +169,9 @@ import { blobBase64, captureElement, nextPaint } from "./page-capture.js";
 import { pluginHash } from "./routes.js";
 import type { ProjectPluginCommand } from "../shared/plugins.js";
 import type { CodingView } from "./coding-workspace.js";
-import { ProjectRail, type RailConversations } from "./app-sidebar.js";
+import { ProjectRail, reloadProjectLists, type RailConversations } from "./app-sidebar.js";
 import { refreshSidebarProject } from "./sidebar-projects.js";
+import { ProjectRemovalDialog } from "./project-card.js";
 import { desktopSave } from "./desktop-save.js";
 import { ProjectFrame, ProjectTop, publishAction } from "./project-frame.js";
 import { Button, Dialog, DropdownMenu, Empty, IconButton, Loading, useToast, type Command, type MenuEntry } from "./ui/index.js";
@@ -321,7 +326,7 @@ export function ProjectShell({
   /** What the panel menu lists: what the project offers, and the Game panel it can add. */
   const listed: PanelId[] = state.project ? [...panelsOf(state.project, gameAddable), ...pluginPanels.keys()] : [];
   const [saved, setSaved] = useState<SavedLayout | undefined>();
-  const opening = useMemo(() => state.project ? openingLayout(offered, homes, onRequest) : undefined, [!!state.project]);
+  const opening = useMemo(() => state.project ? openingLayout(state.project.id, offered, homes, onRequest) : undefined, [!!state.project]);
   const current = saved ?? opening;
   const layout = state.project && current ? fitLayout(current, offered, presetLayout("default", offered, homes, onRequest), onRequest) : undefined;
   const visible = layout ? visiblePanels(layout, new Set(offered)) : [];
@@ -355,10 +360,10 @@ export function ProjectShell({
   function changeLayout(next: Layout): void {
     const { current, offered, layout } = latestLayout.current;
     if (!offered.length || !layout) return;
-    const value = mergeLayout(current, layout, next, offered);
+    const value = keepLayout(current, next, offered);
     latestLayout.current = { ...latestLayout.current, current: value, layout: next };
     setSaved(value);
-    saveLayout(value);
+    saveLayout(projectId, value);
   }
   /** Shows a plugin's panel; with `state`, its page hears it was opened with that. */
   function openPluginPanel(plugin: string, panel: string, state?: unknown): void {
@@ -995,7 +1000,9 @@ export function ProjectShell({
     followTimeline.current = true;
     dispatch({ type: "notice", message: undefined });
     try {
-      await reviseLastPrompt(project.id, conversation.id, nextPrompt);
+      // Plan is a switch on the input box; an edit or a retry runs in the mode it shows.
+      const planning = composerDrafts.peek({ projectId: project.id, conversationId: conversation.id })?.planning;
+      await reviseLastPrompt(project.id, conversation.id, nextPrompt, planning ? "planning" : "normal");
       return true;
     } catch (error) {
       dispatch({ type: "notice", message: errorMessage(error) });
@@ -1123,18 +1130,25 @@ export function ProjectShell({
       dispatch({ type: "conversation-settings", settings: {
         ...state.settings,
         accountProfiles: { ...state.settings.accountProfiles, [accountRuntime]: profileId },
-        ...(changed.model ? { model: changed.model, nativeReasoningLevel: changed.nativeReasoningLevel } : {}),
+        ...(changed.model ? { model: changed.model, nativeReasoningLevel: changed.nativeReasoningLevel, fastMode: changed.fastMode } : {}),
       } });
     } catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
     finally { setModelChanging(false); }
   }
 
-  async function changeModel(model: AgentModel) {
+  /** What this model was last used with (its level, fast mode) follows the model change. */
+  async function changeModel(model: AgentModel, rememberedLevel?: string, rememberedFastMode?: boolean) {
     if (!project || !conversation || agentBusy || modelChanging) return;
     setModelChanging(true);
     dispatch({ type: "notice", message: undefined });
     try {
-      const settings = await setConversationModel(project.id, conversation.id, model);
+      let settings = await setConversationModel(project.id, conversation.id, model);
+      const native = isAgentRuntimeId(model.provider);
+      if (rememberedLevel && rememberedLevel !== (native ? settings.nativeReasoningLevel : settings.reasoningLevel)) {
+        const level = await setConversationReasoning(project.id, conversation.id, rememberedLevel);
+        settings = native ? { ...settings, nativeReasoningLevel: level } : { ...settings, reasoningLevel: parseReasoningLevel(level) };
+      }
+      if (rememberedFastMode !== undefined && rememberedFastMode !== !!settings.fastMode) settings = await setConversationFastMode(project.id, conversation.id, rememberedFastMode);
       dispatch({ type: "conversation-settings", settings });
     } catch (error) {
       dispatch({ type: "notice", message: errorMessage(error) });
@@ -1175,7 +1189,17 @@ export function ProjectShell({
     setModelChanging(true);
     try {
       const nativeReasoningLevel = await setConversationReasoning(project.id, conversation.id, level);
-      dispatch({ type: "conversation-settings", settings: { model: displayedModel, nativeReasoningLevel } });
+      dispatch({ type: "conversation-settings", settings: { model: displayedModel, nativeReasoningLevel, ...(state.settings.fastMode ? { fastMode: true } : {}) } });
+    } catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
+    finally { setModelChanging(false); }
+  }
+
+  async function changeFastMode(enabled: boolean) {
+    if (!project || !conversation || !displayedModel || agentBusy || modelChanging) return;
+    setModelChanging(true);
+    dispatch({ type: "notice", message: undefined });
+    try {
+      dispatch({ type: "conversation-settings", settings: await setConversationFastMode(project.id, conversation.id, enabled) });
     } catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
     finally { setModelChanging(false); }
   }
@@ -1232,6 +1256,21 @@ export function ProjectShell({
     } finally {
       setExporting(undefined);
     }
+  }
+  const [removing, setRemoving] = useState(false);
+  // Removed from inside, the project goes first and the page after, so a
+  // removal the daemon refuses, such as while the agent works, leaves it open.
+  async function removeThisProject(): Promise<void> {
+    setRemoving(false);
+    if (!project) return;
+    try {
+      await deleteProject(project.id);
+    } catch (cause) {
+      dispatch({ type: "notice", message: errorMessage(cause) });
+      return;
+    }
+    void reloadProjectLists().catch(() => undefined);
+    onNavigate("home");
   }
   async function renameTo(input: string): Promise<void> {
     const name = input.trim();
@@ -1526,6 +1565,8 @@ export function ProjectShell({
     } }] : []),
     { label: exporting === "project" ? t("projectCard.exporting") : t("projectCard.export"), icon: <Download size="sm" />, disabled: !project || !!exporting, onSelect: () => void exportFile("project") },
     ...pluginCommandEntries("project.menu"),
+    "separator",
+    { label: t("projectCard.remove"), icon: <Trash2 size="sm" />, danger: true, disabled: !project, onSelect: () => setRemoving(true) },
   ];
   const publishCommands = project ? commandsForSlot(plugins.commands, "project.publish", plugins.when) : [];
   // The game's toolbar and the canvas show their own slots, deep in the workspace.
@@ -1622,7 +1663,7 @@ export function ProjectShell({
         if (before && shown !== before && latestLayout.current.current === shown) {
           latestLayout.current = { ...latestLayout.current, current: before };
           setSaved(before);
-          saveLayout(before);
+          saveLayout(projectId, before);
         }
       }
     };
@@ -1806,6 +1847,7 @@ export function ProjectShell({
       model={effectiveModel}
       reasoningLevel={state.settings.reasoningLevel}
       nativeReasoningLevel={state.settings.nativeReasoningLevel}
+      fastMode={state.settings.fastMode}
       accountProfileId={accountRuntime ? selectedProfileId : undefined}
       modelChanging={modelChanging}
       promptHistory={[
@@ -1828,9 +1870,10 @@ export function ProjectShell({
       }}
       onCompact={compactCurrentConversation}
       onContextUsage={currentContextUsage}
-      onModelChange={(model) => void changeModel(model)}
+      onModelChange={(model, rememberedLevel, rememberedFastMode) => void changeModel(model, rememberedLevel, rememberedFastMode)}
       onReasoningChange={(level) => void changeReasoning(level)}
       onNativeReasoningChange={(level) => void changeNativeReasoning(level)}
+      onFastModeChange={(enabled) => void changeFastMode(enabled)}
       onStop={() => void stopAgent()}
       onRemovePending={removeFollowUp}
       onSteerPending={steerFollowUp}
@@ -1878,10 +1921,11 @@ export function ProjectShell({
       onChanged={() => setCapabilitiesRevision((value) => value + 1)} /> : null}
     {project && settingsTab ? <ProjectSettings project={project} initialTab={settingsTab} workspaceTab={workspaceSettingsTab} workspaceRef={setSettingsNode} busy={settingsBusy}
       onRename={(name) => void renameTo(name)} onClose={closeSettings} /> : null}
+    <ProjectRemovalDialog project={removing ? project : undefined} onClose={() => setRemoving(false)} onConfirm={() => void removeThisProject()} />
     {project ? <ProjectPluginsSheet projectId={project.id} open={pluginsOpen} busy={agentBusy} onClose={() => setPluginsOpen(false)} onChanged={() => setCapabilitiesRevision((value) => value + 1)}
       onUndone={() => setWorkspaceRevision((value) => value + 1)} onOpenPlugins={() => onNavigate("plugins")} /> : null}
     <ProjectFrame
-      rail={workspace ? workspace.rail(railConversations) : <ProjectRail projectId={projectId} project={project} onNavigate={onNavigate} onLeave={leave} conversations={railConversations} />}
+      rail={workspace ? workspace.rail(railConversations) : <ProjectRail projectId={projectId} project={project} menu={projectMenu} onNavigate={onNavigate} onLeave={leave} conversations={railConversations} />}
       top={workspace ? <span className="project-top-slot" ref={setWorkspaceTop} /> : <ProjectTop name={project?.name ?? ""} menu={projectMenu}>
         {project ? <PluginPanelToolbar commands={commandsForSlot(plugins.commands, "project.toolbar", plugins.when)} onRun={runProjectPluginCommand} /> : null}
         {/* Play stays in place from every view. A Web preview fills the slot
@@ -2057,10 +2101,6 @@ export function ProjectShell({
         onContextChange={setDesignContext}
         headerActionsTarget={nodes.canvas.toolbar}
       /></Suspense></ErrorBoundary>, nodes.canvas.body) : null}
-      {project ? [...pluginNodes].flatMap(([id, target]) => {
-        const panel = pluginPanels.get(id);
-        return panel ? [createPortal(pluginPanelContent(panel, visible.includes(id)), target.body, id), createPortal(<PanelTools from={target.toolbar}>{pluginPanelToolbar(panel)}</PanelTools>, target.toolbar, `${id}:toolbar`)] : [];
-      }) : null}
       {project && browserOpenedIn === project.id && window.ohMyGameDesktop?.browser ? createPortal(<ErrorBoundary label={panelTitle("browser")} resetKey={project.id}>
         <BrowserPanel key={project.id} bridge={window.ohMyGameDesktop.browser} projectId={project.id} visible={visible.includes("browser")} pluginsRevision={capabilitiesRevision} openRequests={browserOpenRequests.filter((request) => request.projectId === project.id)} onOpened={(opened) => setBrowserOpenRequests((requests) => requests.filter((request) => request !== opened))} />
       </ErrorBoundary>, nodes.browser.body) : null}
@@ -2073,6 +2113,11 @@ export function ProjectShell({
         </ErrorBoundary>
       </main>, nodes.code.body) : null}
       </ErrorBoundary>
+      {/* Outside the workspace's boundary, which a restore remounts: a page follows the files itself, and reloading would stop its assistant's run. */}
+      {project ? [...pluginNodes].flatMap(([id, target]) => {
+        const panel = pluginPanels.get(id);
+        return panel ? [createPortal(<ErrorBoundary label={panel.title} resetKey={project.id}>{pluginPanelContent(panel, visible.includes(id))}</ErrorBoundary>, target.body, id), createPortal(<PanelTools from={target.toolbar}>{pluginPanelToolbar(panel)}</PanelTools>, target.toolbar, `${id}:toolbar`)] : [];
+      }) : null}
     </ProjectFrame>
     </PluginSlotsContext.Provider>
   );

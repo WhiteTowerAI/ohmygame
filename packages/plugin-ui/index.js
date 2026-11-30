@@ -259,6 +259,14 @@ function bridge(port, hello) {
       clear() {
         return api.request("assistant.clear");
       },
+      /**
+       * The conversation as a page draws it: its turns, the run going on,
+       * the models to choose from and the one chosen, kept in the page's
+       * storage as `assistant.model`. The page draws it on each change.
+       */
+      session(options) {
+        return assistantSession(api, options);
+      },
     },
     /**
      * The image and audio models the person set up, for a plugin with the
@@ -338,6 +346,195 @@ function bridge(port, hello) {
     },
   };
   return api;
+}
+
+// ---------------------------------------------------------------------------
+// The assistant's conversation, kept as turns for a page to draw.
+
+const MODEL_KEY = "assistant.model";
+const sameModel = (a, b) => !!a && !!b && a.provider === b.provider && a.id === b.id;
+const reason = (error) => (error instanceof Error ? error.message : String(error));
+
+/** The turns of `history()`: each of the person's messages, and the assistant's steps after it as one turn. */
+function turnsOf(entries) {
+  const turns = [];
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (entry?.role === "user") turns.push({ role: "user", text: String(entry.text ?? ""), ...(entry.images ? { images: entry.images } : {}) });
+    else if (entry?.role === "assistant") {
+      let turn = turns.at(-1);
+      if (turn?.role !== "assistant") turns.push((turn = { role: "assistant", items: [] }));
+      if (entry.text) turn.items.push({ kind: "text", text: String(entry.text) });
+      for (const tool of entry.tools ?? [])
+        turn.items.push({ kind: "tool", id: tool.id, name: tool.name, input: tool.input, result: tool.result, ...(tool.error ? { error: true } : {}), done: true });
+    }
+  }
+  return turns;
+}
+
+/** The assistant's turn after one event of a run. */
+function withEvent(turn, event) {
+  const items = [...turn.items];
+  if (event?.type === "text" && event.text) items.push({ kind: "text", text: String(event.text) });
+  else if (event?.type === "tool") items.push({ kind: "tool", id: event.id, name: event.name, input: event.input, done: false });
+  else if (event?.type === "tool.result") {
+    const index = items.findIndex((item) => item.kind === "tool" && item.id === event.id);
+    const step = { kind: "tool", id: event.id, name: event.name, input: index >= 0 ? items[index].input : undefined, result: event.result, ...(event.error ? { error: true } : {}), done: true };
+    if (index >= 0) items[index] = step;
+    else items.push(step);
+  }
+  return { ...turn, items };
+}
+
+/** The turn once its run ends: its reply if no step said it, and tool steps left waiting marked stopped. */
+function ended(turn, { text, stopped, error }) {
+  const items = turn.items.map((item) => (item.kind === "tool" && !item.done ? { ...item, done: true, error: true, stopped: true } : item));
+  if (text && !items.some((item) => item.kind === "text" && item.text === text)) items.push({ kind: "text", text });
+  return { ...turn, items, ...(stopped ? { stopped } : {}), ...(error ? { error } : {}) };
+}
+
+function assistantSession(api, { system, maxTokens } = {}) {
+  const listeners = new Set();
+  let controller;
+  // Each load or clear takes the next number; a load whose number is no longer the latest drops what it read.
+  let epoch = 0;
+  let loading;
+  // The model the person chose here, which wins over what storage said when a load started.
+  let picked;
+  // Whether what's kept can't be read, so clearing it is the way on.
+  let unreadable = false;
+  let state = { status: "loading", turns: [], live: undefined, models: [], model: undefined, using: undefined, error: "", canClear: false };
+  const update = (patch) => {
+    const next = { ...state, ...patch };
+    // The model a run uses: the one chosen while it's still set up, else the default.
+    const chosen = next.models.find((model) => sameModel(model, next.model));
+    next.using = chosen ?? next.models.find((model) => model.default) ?? next.models[0];
+    next.canClear = next.status !== "running" && next.status !== "loading" && (unreadable || next.turns.length > 0);
+    state = next;
+    // A page's listener that throws mustn't leave the session half changed; its error still reaches the plugin's log.
+    for (const listener of listeners)
+      try {
+        listener(state);
+      } catch (error) {
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
+  };
+
+  function load() {
+    if (state.status === "running") return loading ?? Promise.resolve();
+    if (state.status === "loading" && loading) return loading;
+    const mine = ++epoch;
+    loading = (async () => {
+      update({ status: "loading", error: "" });
+      let models;
+      let saved;
+      try {
+        [models, saved] = await Promise.all([api.models.list(), api.request("storage.get", { key: MODEL_KEY }).catch(() => undefined)]);
+      } catch (error) {
+        if (mine === epoch) update({ status: "error", error: reason(error) });
+        return;
+      }
+      let turns;
+      let failure;
+      // The conversation is read even with no model, so it still shows and can be cleared.
+      try {
+        turns = turnsOf(await api.assistant.history());
+      } catch (error) {
+        failure = error;
+      }
+      if (mine !== epoch) return;
+      const wanted = picked !== undefined ? picked.model : saved;
+      const model = models.some((item) => sameModel(item, wanted)) ? { provider: wanted.provider, id: wanted.id } : undefined;
+      unreadable = !!failure;
+      if (failure) update({ status: "error", error: reason(failure), turns: [], models, model });
+      else update({ status: models.length ? "ready" : "no-model", turns, models, model });
+    })();
+    return loading;
+  }
+
+  async function send(text, { images } = {}) {
+    if (state.status !== "ready") return undefined;
+    const said = String(text ?? "").trim();
+    // The model this message goes to, named in the request, so the images checked against it are the ones it gets.
+    const model = state.using;
+    const sent = model?.images && images?.length ? images : undefined;
+    if (!said && !sent) return undefined;
+    const prompt = typeof system === "function" ? system() : system;
+    const run = (controller = new AbortController());
+    let live = { role: "assistant", items: [] };
+    update({ status: "running", error: "", turns: [...state.turns, { role: "user", text: said, ...(sent ? { images: sent.length } : {}) }], live });
+    try {
+      const result = await api.assistant.run(
+        {
+          text: said,
+          ...(sent ? { images: sent } : {}),
+          ...(prompt ? { system: String(prompt) } : {}),
+          ...(model ? { model: { provider: model.provider, id: model.id } } : {}),
+          ...(maxTokens ? { maxTokens } : {}),
+        },
+        {
+          signal: run.signal,
+          onEvent: (event) => {
+            live = withEvent(live, event);
+            update({ live });
+          },
+        },
+      );
+      live = ended(live, { text: result.text, stopped: result.stopped });
+      return result;
+    } catch (error) {
+      live = ended(live, run.signal.aborted ? { stopped: "user" } : { error: reason(error) });
+      return undefined;
+    } finally {
+      controller = undefined;
+      update({ status: "ready", live: undefined, turns: [...state.turns, live] });
+    }
+  }
+
+  return {
+    get state() {
+      return state;
+    },
+    /** Calls `listener(state)` on each change; returns a function that stops it. */
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    load,
+    send,
+    stop() {
+      controller?.abort();
+    },
+    async clear() {
+      if (state.status === "running" || state.status === "loading") return;
+      const before = state.status;
+      // Nothing is sent while it clears, and a load still reading drops what it read.
+      const mine = ++epoch;
+      update({ status: "loading" });
+      try {
+        await api.assistant.clear();
+      } catch (error) {
+        // The conversation is still there, so the page can go on or clear again.
+        if (mine === epoch) update({ status: before, error: reason(error) });
+        return;
+      }
+      if (mine !== epoch) return;
+      if (unreadable || before === "error") {
+        unreadable = false;
+        update({ status: before, turns: [] });
+        return load();
+      }
+      update({ status: before, turns: [], error: "" });
+    },
+    async setModel(model) {
+      const chosen = model ? state.models.find((item) => sameModel(item, model)) : undefined;
+      if (model && !chosen) throw new Error(`${model.provider}/${model.id} isn't one of the models set up`);
+      picked = { model: chosen ? { provider: chosen.provider, id: chosen.id } : undefined };
+      update({ model: picked.model });
+      await api.request("storage.set", { key: MODEL_KEY, value: chosen ? { provider: chosen.provider, id: chosen.id } : null });
+    },
+  };
 }
 
 /** The app's colour tokens, so `plugin-ui.css` and the page match the app. */

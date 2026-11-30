@@ -32,7 +32,7 @@ async function fixture(provider: "meshy" | "tripo" | "hyper3d", directory?: stri
     if (String(url).endsWith("/files")) return Response.json({ code: 0, data: { file_token: "file" } });
     return init?.method === "POST" ? Response.json({ code: 0, data: { task_id: "task" } }) : Response.json({ code: 0, data: { status: "success", output: { model_url: "https://files.test/model.glb" } } });
   });
-  const app = createApp({ ...options, dataDirectory: directory, piAgentDirectory: directory, createModelRuntime: async () => runtime, model3DFetch: request });
+  const app = createApp({ ...options, dataDirectory: directory, piAgentDirectory: directory, createModelRuntime: async () => runtime, model3DFetch: request, model3DPollIntervalMs: 0 });
   apps.push(app);
   const root = `/settings/models/providers/${provider}/models`;
   return { app, directory, request, root };
