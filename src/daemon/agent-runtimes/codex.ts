@@ -327,6 +327,7 @@ export class CodexDriver implements NativeDriver {
             key: shared?.key ?? this.#privateKey,
             directory: shared?.directory ?? this.context.privateDirectory,
             shared: Boolean(shared),
+            ...(shared?.idleMs ? { idleMs: shared.idleMs } : {}),
             binaryPath: this.context.binaryPath,
             env: this.context.env,
             processDirectory: this.context.processDirectory,

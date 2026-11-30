@@ -153,6 +153,10 @@ export class ClaudeCodeDriver implements NativeDriver {
     return outcome;
   }
 
+  async warm(): Promise<void> {
+    await this.#start(false);
+  }
+
   async interrupt(): Promise<void> {
     if (!this.#process?.running || !this.#turn) return;
     await this.#control({ subtype: "interrupt" }).catch(() => {});

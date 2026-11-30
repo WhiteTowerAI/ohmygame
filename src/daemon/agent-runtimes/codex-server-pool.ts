@@ -29,6 +29,8 @@ export interface CodexServerOptions {
   env: Record<string, string>;
   processDirectory?: string;
   skillDirectories: readonly string[];
+  /** How long the server waits after its last conversation for another, as sealed turns come one after another. */
+  idleMs?: number;
 }
 
 /** One conversation's use of a pooled app server. */
@@ -56,6 +58,8 @@ interface Pooled {
   limits: Limits;
   /** The shared folder's ownership record, written in the background. */
   lease?: AgentDirectoryLease;
+  /** Stops the server once it has waited `idleMs` with no conversation. */
+  idle?: NodeJS.Timeout;
 }
 
 const pool = new Map<string, Pooled>();
@@ -66,7 +70,8 @@ const stopping = new Map<string, Promise<void>>();
  * its executable, environment and staged Skills; the Skill roots are the one
  * server-wide setting. Thread configuration, permission profiles, dynamic
  * tools and turns are all per thread, so routing each message by its thread
- * keeps conversations apart. The server stops with its last conversation.
+ * keeps conversations apart. The server stops with its last conversation,
+ * or `idleMs` after it.
  */
 export async function acquireCodexServer(
   options: CodexServerOptions,
@@ -76,8 +81,13 @@ export async function acquireCodexServer(
   await stopping.get(options.key);
   let pooled = pool.get(options.key);
   if (pooled?.server && !pooled.server.process.running) {
+    clearTimeout(pooled.idle);
     pool.delete(options.key);
     pooled = undefined;
+  }
+  if (pooled?.idle) {
+    clearTimeout(pooled.idle);
+    pooled.idle = undefined;
   }
   if (!pooled) {
     const created = {
@@ -117,22 +127,41 @@ export async function acquireCodexServer(
       if (released) return;
       released = true;
       entry.leases.delete(lease);
-      for (const threadId of lease.threads)
-        if (entry.threads.get(threadId) === lease)
-          entry.threads.delete(threadId);
-      if (entry.leases.size || pool.get(options.key) !== entry) return;
-      pool.delete(options.key);
-      const stop = (async () => {
-        await ready.server.stop();
-        if (options.shared) {
-          await entry.lease?.release();
-          await rm(options.directory, { recursive: true, force: true });
-        }
-      })().finally(() => stopping.delete(options.key));
-      stopping.set(options.key, stop);
-      await stop;
+      const threads = [...lease.threads].filter((threadId) => entry.threads.get(threadId) === lease);
+      for (const threadId of threads) entry.threads.delete(threadId);
+      if (pool.get(options.key) !== entry) return;
+      // A server kept for sealed turns lets go of each turn's thread, as it may run for a while.
+      if (options.idleMs)
+        for (const threadId of threads)
+          void ready.server.request("thread/unsubscribe", { threadId }, 5_000).catch(() => {});
+      if (entry.leases.size) return;
+      if (options.idleMs) {
+        clearTimeout(entry.idle);
+        entry.idle = setTimeout(() => {
+          if (pool.get(options.key) === entry && !entry.leases.size) void stopEntry(options, entry, ready.server);
+        }, options.idleMs);
+        entry.idle.unref?.();
+        return;
+      }
+      await stopEntry(options, entry, ready.server);
     },
   };
+}
+
+/** Stops a pooled server that has no conversation, removing its shared folder. */
+async function stopEntry(options: CodexServerOptions, entry: Pooled, server: CodexAppServer): Promise<void> {
+  clearTimeout(entry.idle);
+  entry.idle = undefined;
+  if (pool.get(options.key) === entry) pool.delete(options.key);
+  const stop = (async () => {
+    await server.stop();
+    if (options.shared) {
+      await entry.lease?.release();
+      await rm(options.directory, { recursive: true, force: true });
+    }
+  })().finally(() => stopping.delete(options.key));
+  stopping.set(options.key, stop);
+  await stop;
 }
 
 async function start(
@@ -173,6 +202,8 @@ async function start(
             );
       },
       exit: (failure) => {
+        // One waiting for its next conversation has no lease left to remove its folder.
+        if (pooled.idle) void stopEntry(options, pooled, server);
         if (pool.get(options.key) === pooled) pool.delete(options.key);
         for (const lease of pooled.leases) lease.handlers.exit(failure);
       },
