@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createApp } from "../src/daemon/app.js";
 import { ExternalMcpService } from "../src/daemon/external-mcp.js";
 import type { ProjectState } from "../src/shared/contracts.js";
@@ -396,6 +396,46 @@ it("releases a session's playtest windows when it ends or changes project", asyn
   expect(await service.end(authorization, session)).toBe(204);
   expect(released).toEqual([`game:${session}`, `story:${session}`]);
   expect(await service.end(authorization, session)).toBe(404);
+});
+
+/** Removal refuses a folder, as it refuses a file another program holds on Windows. */
+async function holdEndpointFile(root: string) {
+  const file = path.join(root, "external-mcp", "endpoint.json");
+  await rm(file);
+  await mkdir(file);
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  // Undone before the fixture closes the service, which then has nothing to warn of.
+  cleanup.push(async () => {
+    await rm(file, { recursive: true });
+    warned.mockRestore();
+  });
+  return warned;
+}
+
+it("ends every session when turned off, even if the endpoint file cannot be removed", async () => {
+  const { root, game, service, authorization, open, released } = await fixture();
+  const session = await open([game]);
+  const warned = await holdEndpointFile(root);
+  await service.setEnabled(false);
+  expect(released).toEqual([`game:${session}`]);
+  expect(
+    await service.handle({
+      authorization,
+      sessionId: session,
+      roots: undefined,
+      body: { jsonrpc: "2.0", id: 1, method: "ping" },
+    }),
+  ).toMatchObject({ status: 401 });
+  expect(warned).toHaveBeenCalledOnce();
+});
+
+it("stops running jobs when closing, even if the endpoint file cannot be removed", async () => {
+  const { root, game, service, open, call, signals } = await fixture();
+  await call(await open([game]), "generate_image", { prompt: "a fox" });
+  const warned = await holdEndpointFile(root);
+  await service.close();
+  expect(signals[0]!.aborted).toBe(true);
+  expect(warned).toHaveBeenCalledOnce();
 });
 
 it("serves the public contract from the daemon without the app token", async () => {

@@ -123,7 +123,8 @@ Files in `<dataDirectory>/external-mcp/`:
 
 - The token is random for each daemon launch and is never stored elsewhere.
   Turning the feature off, or the daemon closing, deletes `endpoint.json`,
-  ends every session, and refuses the old token.
+  ends every session, and refuses the old token. If the file cannot be
+  deleted, the sessions still end and the token is still refused.
 - The token only authorizes `/external-mcp`. The daemon's own token never
   leaves the desktop process, as described in the
   [trust boundary](runtime.md#trust-boundary).
