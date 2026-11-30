@@ -395,7 +395,6 @@ const zhCN: typeof en = {
     },
     providers: {
       back: "回到服务商",
-      chatUsage: "对话",
     },
     webSearch: {
       toggleHint: "让 agent 在需要时搜索网页。",
