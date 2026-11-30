@@ -508,6 +508,9 @@ export function ProjectShell({
       .then(() => { if (!disposed) setCanvasCodeRevision((value) => value + 1); });
     return () => { disposed = true; };
   }, [canvasCode]);
+  // Code and Assets side by side: what one changes, the other lists again.
+  const [panelFilesRevision, setPanelFilesRevision] = useState(0);
+  const panelFilesChanged = () => setPanelFilesRevision((value) => value + 1);
   const coding = offered.includes("code") && !codeBeside;
   const panelled = offered.includes("code") && !codeBeside;
   const designShown = visible.includes("canvas");
@@ -2068,11 +2071,11 @@ export function ProjectShell({
       }) : null}
       {project && codeBeside && visible.includes("code") ? createPortal(<main className="canvas-code-view" aria-label={panelTitle("code")}>
         <ErrorBoundary label={panelTitle("code")} resetKey={project.id}>
-          <WorkspaceCodeView projectId={project.id} revision={workspaceRevision + canvasCodeRevision} openFileRequest={openFileRequest} />
+          <WorkspaceCodeView projectId={project.id} revision={workspaceRevision + canvasCodeRevision + panelFilesRevision} openFileRequest={openFileRequest} onFilesChanged={panelFilesChanged} />
         </ErrorBoundary>
       </main>, nodes.code.body) : null}
       {project && canvasOnly ? createPortal(<ErrorBoundary label={panelTitle("assets")} resetKey={project.id}>
-        <AssetsPanel key={project.id} projectId={project.id} shown={visible.includes("assets")} revision={workspaceRevision} onShowInCode={openWorkspaceFile} />
+        <AssetsPanel key={project.id} projectId={project.id} shown={visible.includes("assets")} revision={workspaceRevision + panelFilesRevision} onShowInCode={openWorkspaceFile} onFilesChanged={panelFilesChanged} />
       </ErrorBoundary>, nodes.assets.body) : null}
       </ErrorBoundary>
     </ProjectFrame>

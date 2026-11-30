@@ -1754,11 +1754,10 @@ function useElementHeight(element: HTMLElement | null): number {
 const PROJECT_ASSETS = "project";
 
 /** Assets beside an asset canvas, which has no game workspace to list its files: listed again each time it shows. */
-export function AssetsPanel({ projectId, shown, revision, onShowInCode }: { projectId: string; shown: boolean; revision: number; onShowInCode: (path: string) => void }) {
+export function AssetsPanel({ projectId, shown, revision, onShowInCode, onFilesChanged }: { projectId: string; shown: boolean; revision: number; onShowInCode: (path: string) => void; onFilesChanged: () => void }) {
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
-  const [changed, setChanged] = useState(0);
   useEffect(() => {
     if (!shown) return;
     let disposed = false;
@@ -1768,10 +1767,10 @@ export function AssetsPanel({ projectId, shown, revision, onShowInCode }: { proj
       .then((result) => { if (!disposed) setFiles(result); }, (cause: unknown) => { if (!disposed) setError(errorMessage(cause)); })
       .finally(() => { if (!disposed) setLoading(false); });
     return () => { disposed = true; };
-  }, [projectId, shown, revision, changed]);
+  }, [projectId, shown, revision]);
   return <section className="viewer-pane coding-workspace" data-active-tab="assets" aria-label={t("workspace.label")}>
     <AssetsView projectId={projectId} files={files.filter((file) => file.mediaType && !file.directory)} loading={loading} error={error}
-      revision={revision + changed} onShowInCode={onShowInCode} onFilesChanged={() => setChanged((value) => value + 1)} />
+      revision={revision} onShowInCode={onShowInCode} onFilesChanged={onFilesChanged} />
   </section>;
 }
 
