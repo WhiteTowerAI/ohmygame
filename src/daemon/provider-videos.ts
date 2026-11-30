@@ -26,6 +26,8 @@ import type { PluginMediaProviders } from "./plugin-media-providers.js";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const POLL_INTERVAL_MS = 5_000;
+const POLL_REQUEST_TIMEOUT_MS = 60_000;
+const MAX_POLL_FAILURES = 3;
 
 export class ProviderVideos implements VideoGenerator {
   constructor(
@@ -205,9 +207,19 @@ export class ProviderVideos implements VideoGenerator {
     if (!requestId || !pollingUrl) throw new VideoGenerationError("OpenRouter returned no video job ID");
 
     const deadline = Date.now() + MAX_WAIT_MS;
+    let failures = 0;
     while (Date.now() < deadline) {
       signal?.throwIfAborted();
-      const status = await json(await this.request(pollingUrl, { headers: new URL(pollingUrl).origin === new URL(source.baseUrl).origin ? openRouterHeaders(source) : {}, signal }), "OpenRouter video status request failed");
+      let status: Record<string, unknown>;
+      try {
+        status = await this.#openRouterStatus(source, pollingUrl, signal);
+        failures = 0;
+      } catch (cause) {
+        // The job is accepted and paid for, so one failed check must not lose it.
+        if (!(cause instanceof OpenRouterStatusUnavailable) || ++failures >= MAX_POLL_FAILURES) throw cause;
+        await delay(POLL_INTERVAL_MS, signal);
+        continue;
+      }
       const state = string(status.status)?.toLowerCase();
       if (state === "completed" || state === "succeeded" || state === "success") {
         const contentUrl = firstHttpUrl(status.unsigned_urls) ?? httpUrl(status.content_url) ?? `${source.baseUrl}/videos/${encodeURIComponent(requestId)}/content`;
@@ -222,7 +234,29 @@ export class ProviderVideos implements VideoGenerator {
     }
     throw new VideoGenerationError("OpenRouter video generation timed out", 504);
   }
+
+  /** One status check with a time limit of its own. A failure that may pass is an `OpenRouterStatusUnavailable`. */
+  async #openRouterStatus(source: OpenRouterMediaSource, pollingUrl: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    let response: Response;
+    try {
+      response = await this.request(pollingUrl, {
+        headers: new URL(pollingUrl).origin === new URL(source.baseUrl).origin ? openRouterHeaders(source) : {},
+        signal: AbortSignal.any([AbortSignal.timeout(POLL_REQUEST_TIMEOUT_MS), ...(signal ? [signal] : [])]),
+      });
+    } catch (cause) {
+      if (signal?.aborted) throw signal.reason ?? cause;
+      throw new OpenRouterStatusUnavailable("OpenRouter video status request failed", 502);
+    }
+    try {
+      return await json(response, "OpenRouter video status request failed");
+    } catch (cause) {
+      if (cause instanceof VideoGenerationError && (response.status === 429 || response.status >= 500)) throw new OpenRouterStatusUnavailable(cause.message, cause.statusCode);
+      throw cause;
+    }
+  }
 }
+
+class OpenRouterStatusUnavailable extends VideoGenerationError {}
 
 function sameModel(left: VideoModelRef | undefined, right: VideoModelRef | undefined): boolean {
   return Boolean(left && right && left.provider === right.provider && left.id === right.id);
