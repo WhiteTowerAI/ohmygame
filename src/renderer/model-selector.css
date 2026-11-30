@@ -175,6 +175,20 @@
   justify-content: center;
 }
 
+/* Without levels, fast mode alone keeps the row's right end. */
+.model-picker-thinking-gap {
+  flex: 1;
+}
+
+.model-picker-fast {
+  flex: none;
+}
+
+.model-selector-fast {
+  flex: none;
+  color: var(--color-text-tertiary);
+}
+
 .model-picker-tabs {
   display: flex;
   flex: none;

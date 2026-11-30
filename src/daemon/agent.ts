@@ -24,7 +24,7 @@ import { hasPluginMentionToken, parsePluginMentions, serializePluginMentions } f
 import type { RuntimeEventBus } from "../shared/events.js";
 import { terminalAgentItemId } from "../shared/turns.js";
 import type { AgentRuntimeId, ApprovalDecision, ApprovalRequestDetails } from "../shared/agent-runtimes.js";
-import { NATIVE_REASONING_ENTRY, savedConversationReasoningLevel, type StoredConversation } from "./conversations.js";
+import { NATIVE_FAST_MODE_ENTRY, NATIVE_REASONING_ENTRY, savedConversationReasoningLevel, type StoredConversation } from "./conversations.js";
 import { replayNativeMessages } from "./agent-runtimes/replay.js";
 import { PROPOSED_PLAN_TOOL } from "./agent-runtimes/driver-context.js";
 import { invokedSkills } from "./agent-runtimes/skills.js";
@@ -2457,7 +2457,7 @@ export class AgentManager {
  * that told the model of the undo is left behind either way.
  */
 /**
- * The model and reasoning level belong to the conversation and not its
+ * The model, reasoning level and fast mode belong to the conversation and not its
  * history, and a session keeps running on them, so moving back past where they
  * were chosen brings them along.
  */
@@ -2471,8 +2471,10 @@ export function carrySettings(sessionManager: NonNullable<CodingSession["session
   }
   const thinking = gone.findLast((entry) => entry.type === "thinking_level_change");
   if (thinking?.type === "thinking_level_change") sessionManager.appendThinkingLevelChange(thinking.thinkingLevel);
-  const native = gone.findLast((entry) => entry.type === "custom" && entry.customType === NATIVE_REASONING_ENTRY);
-  if (native?.type === "custom") sessionManager.appendCustomEntry(NATIVE_REASONING_ENTRY, native.data);
+  for (const type of [NATIVE_REASONING_ENTRY, NATIVE_FAST_MODE_ENTRY]) {
+    const native = gone.findLast((entry) => entry.type === "custom" && entry.customType === type);
+    if (native?.type === "custom") sessionManager.appendCustomEntry(type, native.data);
+  }
 }
 
 function carryTurnEnds(sessionManager: NonNullable<CodingSession["sessionManager"]>, left: readonly SessionEntry[], undone = false): void {
