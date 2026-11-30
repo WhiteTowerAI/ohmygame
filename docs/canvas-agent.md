@@ -165,6 +165,11 @@ Document and Table AI offers the providers' language models and the models of
 coding agents that can run [sealed](coding-agents.md#sealed-turns), such as
 Claude Code's and Codex's. A coding agent's model offers its own effort levels,
 saved on a Text node as `nativeReasoningLevel` instead of `reasoningLevel`.
+With no model at all, the picker points to Settings → Providers and Agents,
+and a generation answers 409 with `code: "no_text_model"`. A failure the
+person fixes themselves (signed out, quota, rate limit, access, setup) carries
+`errorCode`, the code chat uses (`src/daemon/agent-errors.ts`), and the canvas
+shows chat's wording for it.
 Each canvas job records `upstream`, what every node it read gave when it
 started (`asset:<id>`, or a hash of the text). A node whose last finished run
 read something that has changed since, and every node after it that made
