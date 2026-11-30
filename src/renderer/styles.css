@@ -11334,6 +11334,9 @@ summary.work-summary:hover {
 .project-media-defaults .canvas-chip[aria-expanded="true"] { background: var(--color-stage); box-shadow: inset 0 0 0 1px var(--color-text-tertiary); }
 .project-media-defaults .canvas-chip:disabled { background: none; box-shadow: none; color: var(--color-text-tertiary); opacity: 1; }
 .project-media-defaults .canvas-chip > svg { color: var(--color-text-tertiary); }
+.media-default-connect { height: 26px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-md); background: none; color: var(--color-accent); font-size: var(--text-sm); cursor: pointer; }
+.media-default-connect:hover { background: var(--color-stage); }
+.media-default-connect:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
 
 .project-media-defaults > .settings-error { margin: 0; padding: 6px var(--space-2); font-size: var(--text-sm); }
 .custom-provider-capabilities label { display: flex; align-items: center; gap: 7px; }

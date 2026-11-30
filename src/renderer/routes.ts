@@ -1,4 +1,4 @@
-import type { ProjectType } from "../shared/contracts.js";
+import type { ProjectType, ProviderCapability } from "../shared/contracts.js";
 import { PLUGIN_CONTRIBUTIONS, type PluginContribution } from "../shared/plugins.js";
 import { isProjectType } from "../shared/project-runtime.js";
 
@@ -32,7 +32,8 @@ export type AppRoute =
   | { page: "community-profile"; authorId: string }
   /** `adds` opens the marketplace filtered to plugins that add that. */
   | { page: "plugins"; pluginId?: string; adds?: PluginContribution; tab?: PluginsTab }
-  | { page: "settings"; section: SettingsSection; agent?: string }
+  /** `kind` opens Providers filtered to providers that make it. */
+  | { page: "settings"; section: SettingsSection; agent?: string; kind?: ProviderCapability }
   | { page: "plugin-builder"; sessionId: string; conversationId?: string }
   | { page: "game"; gameId: string }
   | { page: "project"; projectId: string; conversationId?: string; view?: "design" };
@@ -58,6 +59,8 @@ export function parseAppRoute(hash: string): AppRoute {
   }
   const settingsMatch = /^#\/settings(?:\/(general|account|billing|appearance|notifications|providers|agents|web-search|network|connections|mcp-server|about))?$/.exec(hash);
   if (settingsMatch) return { page: "settings", section: (settingsMatch[1] as SettingsSection | undefined) ?? DEFAULT_SETTINGS_SECTION };
+  const providersMatch = /^#\/settings\/providers\?kind=(language|image|video|3d|audio)$/.exec(hash);
+  if (providersMatch?.[1]) return { page: "settings", section: "providers", kind: providersMatch[1] as ProviderCapability };
   // Every agent, OhMyGame's own included, has its own settings page.
   const agentMatch = /^#\/settings\/agents\/([a-z0-9.-]+)$/.exec(hash);
   if (agentMatch?.[1]) return { page: "settings", section: "agents", agent: agentMatch[1] };
@@ -118,6 +121,11 @@ export function sidebarHash(page: SidebarPage): string {
 
 export function settingsHash(section: SettingsSection, agent?: string): string {
   return agent && section === "agents" ? `#/settings/agents/${agent}` : `#/settings/${section}`;
+}
+
+/** Providers, filtered to the providers that make `kind`. */
+export function providersHash(kind?: ProviderCapability): string {
+  return `#/settings/providers${kind ? `?kind=${kind}` : ""}`;
 }
 
 export function projectsHash({ projectType, query, sort }: ProjectListFilters = {}): string {

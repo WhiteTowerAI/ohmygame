@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { communityProfileHash, communityHash, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginBrowseHash, pluginHash, pluginBuilderHash, pluginsTabHash, projectHash, projectsHash, settingsHash, sidebarHash } from "../src/renderer/routes.js";
+import { communityProfileHash, communityHash, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginBrowseHash, pluginHash, pluginBuilderHash, pluginsTabHash, projectHash, projectsHash, providersHash, settingsHash, sidebarHash } from "../src/renderer/routes.js";
 
 describe("renderer routes", () => {
   it("uses Home as the default route", () => {
@@ -102,6 +102,9 @@ describe("renderer routes", () => {
     expect(parseAppRoute("#/settings/agents/agent.acme.fake-acp.fake")).toEqual({ page: "settings", section: "agents", agent: "agent.acme.fake-acp.fake" });
     expect(settingsHash("agents", "ohmygame")).toBe("#/settings/agents/ohmygame");
     expect(settingsHash("providers", "ohmygame")).toBe("#/settings/providers");
+    expect(providersHash("3d")).toBe("#/settings/providers?kind=3d");
+    expect(parseAppRoute(providersHash("audio"))).toEqual({ page: "settings", section: "providers", kind: "audio" });
+    expect(parseAppRoute("#/settings/providers?kind=music")).toEqual({ page: "home" });
     expect(parseAppRoute("#/settings/usage")).toEqual({ page: "home" });
     expect(parseAppRoute("#/settings/plans")).toEqual({ page: "home" });
     expect(parseAppRoute("#/settings/unknown")).toEqual({ page: "home" });

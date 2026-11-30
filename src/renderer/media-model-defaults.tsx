@@ -12,6 +12,7 @@ import { t } from "./i18n.js";
 import { SettingsGroup, SettingsNote, SettingsRow } from "./settings-parts.js";
 import { chipMark, ProviderMark, useAgentModels } from "./model-selector.js";
 import { Select } from "./ui/index.js";
+import { providersHash } from "./routes.js";
 
 type Catalog = MediaModelCatalog<ModelRef & { name: string; providerName: string }>;
 type Catalogs = Partial<Record<MediaModelUsage, Catalog>>;
@@ -79,6 +80,12 @@ function ModelDefaultField({ usage, catalog, selected, inherit = false, loading,
     ...(selected && !selectedModel ? [{ value: modelKey(selected), label: t("mediaDefaults.modelUnavailable", { id: selected.id }), group: selected.provider }] : []),
     ...(catalog?.models.map((model) => ({ value: modelKey(model), label: model.name, group: model.providerName, mark: chipMark(model) })) ?? []),
   ];
+  // Nothing makes this kind yet: the way out is connecting a provider that does.
+  if (catalog && !catalog.models.length && !selected) return <div className="media-default-field">
+    <span>{usageLabel(usage)}</span>
+    <button className="media-default-connect" type="button" aria-label={t("mediaDefaults.connectFor", { usage: usageLabel(usage) })}
+      onClick={() => { window.location.hash = providersHash(isAudioKind(usage) ? "audio" : usage); }}>{t("mediaDefaults.connect")}</button>
+  </div>;
   return <div className="media-default-field">
     <span>{usageLabel(usage)}</span>
     <CanvasChipSelect label={inherit ? t("mediaDefaults.projectModel", { usage: usageLabel(usage) }) : t("mediaDefaults.globalModel", { usage: usageLabel(usage) })}
