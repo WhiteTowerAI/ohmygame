@@ -933,8 +933,9 @@ Settings → General → Project location. With no model connected, a row in the
 box leads to Settings → Providers and sending waits. The new-project dialog (name, type and folder) opens only when
 something needs the person: a type's plugin asking for access, a chosen type
 that is no longer available, plugins that fail to load, or creating failing or
-being cancelled. The dialog waits while it is made. **Blank project** opens
-the dialog empty with the selected type, and **Choose project** (desktop app) picks an existing folder,
+being cancelled. The dialog waits while it is made. **Blank project** creates
+an empty project of the selected type the same way, with the default name and
+folder, and opens it; the name can change later. **Choose project** (desktop app) picks an existing folder,
 opening its project if it already has one; both sit at the dialog's foot. The
 dialog offers every project type, narrowed to those the prompt's plugins
 support. The type switcher adds the enabled plugins that set up their own
@@ -954,7 +955,7 @@ links (`#/web-game`, `#/interactive-story`, `#/godot`, `#/asset-canvas`,
 Projects lists every project as covers or as a list (name, type and when it
 was edited); the layout choice stays in that browser. Search, the type filter
 and sorting sit beside the title, and **New project** opens a menu: **New
-project** (the same dialog as the new game dialog's **Blank project**), **Import folder** (desktop app) and
+project** (the new-project dialog: name, type and folder), **Import folder** (desktop app) and
 **Import project ZIP**. Cards and rows share one menu, from **…** or a
 right-click: open, rename, duplicate, open in folder (desktop app), export and
 delete, which asks first in a dialog.
