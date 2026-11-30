@@ -347,10 +347,15 @@ index d1bcd1032a34627b0c7fd3adddf06fc063433ad9..0f2b30c9ae0891c4c6e5f440c2ee49eb
        ...(tool.inputSchema !== undefined ? { inputSchema: tool.inputSchema } : {}),
        ...(tool.uiResourceUri !== undefined ? { uiResourceUri: tool.uiResourceUri } : {}),
 diff --git a/proxy-modes.ts b/proxy-modes.ts
-index 04c122502709739ef9356c191f6b22d5cbcc7d11..1b2ef0a86d653a49fa2a96ea8cc49c63366f0c08 100644
+index 04c122502709739ef9356c191f6b22d5cbcc7d11..bd79064fe03c3a26666dd49bd5e8ff0d45e2c342 100644
 --- a/proxy-modes.ts
 +++ b/proxy-modes.ts
-@@ -7,7 +7,7 @@ import { getServerPrefix, isServerDisabled, parseUiPromptHandoff } from "./types
+@@ -3,11 +3,11 @@ import { UrlElicitationRequiredError, type Client } from "@modelcontextprotocol/
+ import { createRequire } from "node:module";
+ import type { McpExtensionState } from "./state.ts";
+ import type { ToolMetadata, McpContent } from "./types.ts";
+-import { getServerPrefix, isServerDisabled, parseUiPromptHandoff } from "./types.ts";
++import { collisionServerPrefix, getServerPrefix, resolveToolPrefix, isServerDisabled, parseUiPromptHandoff } from "./types.ts";
  import { lazyConnect, markKeepAliveAfterConnect, notifyToolMetadataUpdated, updateServerMetadata, updateMetadataCache, getFailureAgeSeconds, updateStatusBar, clearFailure, recordFailure } from "./init.ts";
  import { abortable, throwIfAborted } from "./abort.ts";
  import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
@@ -440,7 +445,25 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..1b2ef0a86d653a49fa2a96ea8cc49c63
        count: page.total,
        hasMore: page.hasMore,
        nextOffset: page.nextOffset,
-@@ -998,13 +1012,11 @@ export async function executeCall(
+@@ -945,13 +959,14 @@ export async function executeCall(
+
+   let prefixMatchedServer: string | undefined;
+
+-  if (!serverName && !toolMeta && prefixMode !== "none") {
++  if (!serverName && !toolMeta) {
+     const lazyExactMatches: { serverName: string; toolMeta: ToolMetadata }[] = [];
+     const lazyFallbackMatches: { serverName: string; toolMeta: ToolMetadata }[] = [];
+     const candidates = Object.keys(state.config.mcpServers)
+       .filter(name => !isServerDisabled(state.config.mcpServers[name]))
+-      .map(name => ({ name, prefix: getServerPrefix(name, prefixMode) }))
+-      .filter(c => c.prefix && toolName.startsWith(c.prefix + "_"))
++      .map(name => ({ name, prefix: getServerPrefix(name, resolveToolPrefix(state.config.mcpServers[name], prefixMode)) }))
++      .filter(c => c.prefix && (toolName.startsWith(c.prefix + "_")
++        || toolName.startsWith(collisionServerPrefix(c.name, c.prefix) + "_")))
+       .sort((a, b) => b.prefix.length - a.prefix.length);
+
+     for (const { name: configuredServer } of candidates) {
+@@ -998,13 +1013,11 @@ export async function executeCall(
    }
 
    if (!serverName || !toolMeta) {
@@ -458,7 +481,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..1b2ef0a86d653a49fa2a96ea8cc49c63
        };
      }
 
-@@ -1108,7 +1120,7 @@ export async function executeCall(
+@@ -1108,7 +1121,7 @@ export async function executeCall(
        updateStatusBar(state);
        const match = getSingleToolMatch(state.toolMetadata.get(serverName), toolName);
        if (match === "ambiguous") return ambiguousToolResult("call", toolName);
@@ -467,7 +490,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..1b2ef0a86d653a49fa2a96ea8cc49c63
        if (!toolMeta) {
          const available = getToolNames(state, serverName);
          const hint = available.length > 0
-@@ -1147,9 +1159,9 @@ export async function executeCall(
+@@ -1147,9 +1160,9 @@ export async function executeCall(
    );
    if (approval.ok === false) {
      const denied = approval.reason === "denied";
@@ -479,7 +502,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..1b2ef0a86d653a49fa2a96ea8cc49c63
      return {
        content: [{ type: "text" as const, text: message }],
        details: {
-@@ -1196,7 +1208,7 @@ export async function executeCall(
+@@ -1196,7 +1209,7 @@ export async function executeCall(
      state.manager.incrementInFlight(serverName);
 
      if (toolMeta.resourceUri) {
@@ -488,7 +511,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..1b2ef0a86d653a49fa2a96ea8cc49c63
          {
            manager: state.manager,
            config: state.config,
-@@ -1205,7 +1217,7 @@ export async function executeCall(
+@@ -1205,7 +1218,7 @@ export async function executeCall(
          },
          serverName,
          (conn) => conn.client.readResource({ uri: toolMeta.resourceUri! }, requestOptions),
@@ -497,7 +520,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..1b2ef0a86d653a49fa2a96ea8cc49c63
        const content = transformMcpResourceContents(result.contents ?? [], state.owner?.signal);
        const guarded = await guardMcpOutput(content.length > 0 ? content : [{ type: "text" as const, text: "(empty resource)" }], outputGuardOptions);
        return {
-@@ -1226,7 +1238,7 @@ export async function executeCall(
+@@ -1226,7 +1239,7 @@ export async function executeCall(
          })
        : null;
 
@@ -506,7 +529,7 @@ index 04c122502709739ef9356c191f6b22d5cbcc7d11..1b2ef0a86d653a49fa2a96ea8cc49c63
        {
          manager: state.manager,
          config: state.config,
-@@ -1239,7 +1251,7 @@ export async function executeCall(
+@@ -1239,7 +1252,7 @@ export async function executeCall(
          arguments: normalizedArgs,
          _meta: uiSession?.requestMeta,
        }, requestOptions), ownedSignal),
@@ -834,7 +857,7 @@ index 75050e0d4f9efe5eba9e9f88fc5e33fb02768a61..1783145021cd2ae923345a939127c09a
 
  export function formatSchema(schema: unknown, indent = "  "): string {
 diff --git a/types.ts b/types.ts
-index 1f95cf42e312286a4ca81fccc84ab1cc56a769f8..f035f876b47cc193ae232e4d543e609176f414cd 100644
+index 1f95cf42e312286a4ca81fccc84ab1cc56a769f8..7abeb3d891414a1a031e4a31f8b02c57f8de5ae9 100644
 --- a/types.ts
 +++ b/types.ts
 @@ -1,4 +1,5 @@
@@ -864,10 +887,19 @@ index 1f95cf42e312286a4ca81fccc84ab1cc56a769f8..f035f876b47cc193ae232e4d543e6091
    originalName: string;   // Original MCP tool name (e.g., "list_sims")
    description: string;
    resourceUri?: string;   // For resource tools: the URI to read
-@@ -701,6 +709,50 @@ export function formatToolName(
+@@ -701,6 +709,59 @@ export function formatToolName(
    return p ? `${p}_${sanitized}` : sanitized;
  }
 
++// Leave room for the separator and 12 digest characters within a 64-character direct tool name.
++const COLLISION_STEM_LENGTH = 50;
++
++export function collisionServerPrefix(server: string, prefix: string): string {
++  return prefix.length < COLLISION_STEM_LENGTH
++    ? prefix
++    : `mcp_${createHash("sha256").update(server).digest("hex").slice(0, 12)}`;
++}
++
 +/** Keep unique paths; retire ambiguous ones even if list order or tool filters change. */
 +export function collidingToolPaths(tools: readonly { name: string }[], server: string, prefix: ToolPrefix) {
 +  const retiredPaths = new Set<string>();
@@ -886,15 +918,15 @@ index 1f95cf42e312286a4ca81fccc84ab1cc56a769f8..f035f876b47cc193ae232e4d543e6091
 +  }
 +
 +  const paths = new Map<string, string>();
++  const namespace = collisionServerPrefix(server, getServerPrefix(server, prefix));
 +  for (const original of [...collisions].sort()) {
-+    const base = formatToolName(original, server, prefix);
-+    // A direct tool name may be at most 64 characters. Include the server in
-+    // the digest because truncation can remove part of its prefix.
++    const bare = formatToolName(original, server, "none");
++    const base = namespace ? `${namespace}_${bare}` : bare;
 +    let path: string;
 +    let attempt = 0;
 +    do {
 +      const suffix = createHash("sha256").update(JSON.stringify([server, original, attempt++])).digest("hex").slice(0, 12);
-+      path = `${base.slice(0, 50)}__${suffix}`;
++      path = `${base.slice(0, COLLISION_STEM_LENGTH)}__${suffix}`;
 +    } while (owners.has(path));
 +    owners.set(path, original);
 +    paths.set(original, path);
@@ -915,7 +947,7 @@ index 1f95cf42e312286a4ca81fccc84ab1cc56a769f8..f035f876b47cc193ae232e4d543e6091
  export function resolveToolPrefix(
    definition?: Pick<ServerEntry, "toolPrefix">,
    globalPrefix?: ToolPrefix,
-@@ -938,7 +990,14 @@ export function isToolAllowed(
+@@ -938,7 +999,14 @@ export function isToolAllowed(
    includeTools?: unknown,
    excludeTools?: unknown,
    otherCurrentCandidates?: ToolSelectorCandidateContext,

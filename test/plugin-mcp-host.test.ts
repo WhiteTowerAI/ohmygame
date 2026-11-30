@@ -191,6 +191,30 @@ describe("plugin MCP host", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
+  it("can reconnect by a discovered path when the server prefix itself was shortened", async () => {
+    const { host, directory } = await environment();
+    const server = "studio-" + "s".repeat(48);
+    const config = { mcpServers: { [server]: { command: process.execPath, args: [
+      path.resolve("test/fixtures/plugin-mcp-server.mjs"), path.join(directory, "pid"), "", "mix.v1", "mix_v1",
+    ] } } };
+    vi.stubEnv("PI_CODING_AGENT_DIR", directory);
+    try {
+      const warm = await host.tool(config, directory);
+      const search = await warm.tool.execute("find", { search: "mix", server }, undefined, undefined, undefined as never);
+      const { matches } = search.details as { matches: { tool: string; originalName: string }[] };
+      const selected = matches.find(match => match.originalName === "mix.v1")!;
+      expect(selected.tool.length).toBeLessThanOrEqual(64);
+      await warm.close();
+
+      // The session still knows the path, but the adapter must rediscover the tool on demand.
+      await writeFile(path.join(directory, "mcp-cache.json"), JSON.stringify({ version: 1, servers: {} }));
+      const cold = await host.tool(config, directory);
+      const call = await cold.tool.execute("call", { tool: selected.tool, args: { value: "cold" } }, undefined, undefined, undefined as never);
+      expect(call.details).toMatchObject({ server, tool: "mix.v1" });
+      await cold.close();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("connects to a real STDIO server, lists tools and shuts the process down", async () => {
     const { host, directory, agentDir } = await environment();
     const pidFile = path.join(directory, "server.pid");
