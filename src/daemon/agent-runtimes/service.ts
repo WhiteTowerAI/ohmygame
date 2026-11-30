@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, writeFile, stat, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type {
@@ -96,6 +96,13 @@ const MODELS_TTL_MS = 10 * 60_000;
 const MODELS_WAIT_MS = 6_000;
 /** How long a stopped sealed turn may take to settle, once asked and once more before its process is stopped. */
 const RUN_STOP_MS = 1_500;
+/**
+ * How long an agent started ahead for the next sealed answer waits before it
+ * stops, and how long Codex's app server waits for another sealed turn.
+ */
+const WARM_IDLE_MS = 2 * 60_000;
+/** How many settings of sealed answers keep an agent started ahead at once. */
+const WARM_LIMIT = 3;
 
 /** A catalog load's result, or undefined when it is still loading after MODELS_WAIT_MS. */
 async function withinModelsWait<T>(load: Promise<T>): Promise<T | undefined> {
@@ -185,6 +192,50 @@ export interface AgentRunResult {
   nativeSession?: string;
 }
 
+/** What a sealed turn's agent starts with. */
+interface SealedSetup {
+  runtime: AgentRuntimeId;
+  binaryPath: string;
+  env: Record<string, string>;
+  instructions: string;
+  model: string;
+  reasoningLevel?: string;
+  resume?: string;
+  keepSession: boolean;
+  tools: ToolDefinition[];
+  onToolCall?(name: string): void;
+}
+
+interface SealedDriver {
+  driver: NativeDriver;
+  /** Stops the agent and removes its private folder; once, however often it is called. */
+  dispose(): Promise<void>;
+}
+
+/** An agent started ahead for the next sealed answer. */
+interface WarmAgent {
+  runtime: AgentRuntimeId;
+  /** The agent, before it has started; undefined when its folder couldn't be made. */
+  made: Promise<SealedDriver | undefined>;
+  /** Whether it started; one that didn't is already stopped. */
+  ready: Promise<boolean>;
+  dropped: boolean;
+  timer: NodeJS.Timeout;
+}
+
+/** What `work` settles with, or undefined as soon as `signal` aborts. */
+function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    const stop = () => resolve(undefined);
+    signal.addEventListener("abort", stop, { once: true });
+    void work.then((value) => {
+      signal.removeEventListener("abort", stop);
+      resolve(value);
+    });
+  });
+}
+
 /** Whether an agent can run sealed: the built-in CLIs can, plugin agents when they declare how. */
 export function standaloneRuntime(runtime: AgentRuntimeId): boolean {
   if (isBuiltInAgentRuntimeId(runtime)) return true;
@@ -231,6 +282,9 @@ export class AgentRuntimeService {
     string,
     { bridge: ToolBridge; handlers: HttpBridgeHandlers }
   >();
+  /** Agents started ahead for sealed answers, by the settings they started with. */
+  #warm = new Map<string, WarmAgent>();
+  #closed = false;
   #modelErrors = new Map<
     string,
     {
@@ -322,6 +376,7 @@ export class AgentRuntimeService {
   /** Forgets what was checked about an agent, as when its plugin changes how it starts. */
   forget(id: AgentRuntimeId): void {
     this.#invalidate(id);
+    this.#dropWarmOf(id);
   }
 
   /** Whether the agent is built in, or added by a plugin that is installed and on. */
@@ -436,6 +491,7 @@ export class AgentRuntimeService {
       !path.isAbsolute(request.binaryPath)
     )
       throw new Error("The executable path must be absolute");
+    this.#dropWarmOf(id);
     // Supported npm shims are resolved to their launch target.
     if (
       request.binaryPath &&
@@ -772,13 +828,8 @@ export class AgentRuntimeService {
       throw new Error(`${definition.name} is not installed. Install it, then check again in Settings → Agents.`);
     const probe = await this.#probe(runtime, binary, false, profileId);
     if (probe?.requirementError) throw probe.requirementError;
-    // One empty folder per agent, so a kept session resumes where it was made.
-    const workspace = path.join(this.#root, "sealed", runtime);
-    await mkdir(workspace, { recursive: true, mode: 0o700 });
-    await mkdir(path.join(this.#root, "sessions"), { recursive: true, mode: 0o700 });
-    const folder = await privateFolder(path.join(this.#root, "sessions"), runtime);
-    const revoke = new Set<() => void>();
     const controller = new AbortController();
+    let sealed: SealedDriver | undefined;
     let driver: NativeDriver | undefined;
     let settled = false;
     let turn: Promise<unknown> | undefined;
@@ -794,38 +845,39 @@ export class AgentRuntimeService {
       })();
     };
     request.signal?.addEventListener("abort", abort, { once: true });
+    let answered = false;
     try {
       request.signal?.throwIfAborted();
-      const bridge = new ToolBridge(request.tools ?? [], undefined, "agent", { ...(request.onToolCall ? { onCall: request.onToolCall } : {}) });
       const env = await this.#environment(runtime, binary.path, profileId);
       if (runtime === "claude-code-cli" && settings.identifyAsOhMyGame)
         Object.assign(env, CLAUDE_CLIENT_ENV);
-      const codexServer =
-        runtime === "codex-cli"
-          ? await codexServerIdentity(this.#root, binary.path, env, [])
-          : undefined;
-      request.signal?.throwIfAborted();
-      driver = driverFor(runtime, {
+      const setup: SealedSetup = {
+        runtime,
         binaryPath: binary.path,
-        workspacePath: workspace,
         env,
-        privateDirectory: folder.path,
-        processDirectory: path.join(this.#root, "processes"),
         instructions: request.instructions,
-        bridge,
-        permissionMode: "default",
-        skillDirectories: [],
-        ...(codexServer ? { codexServer } : {}),
-        httpBridge: async (handlers) => {
-          const registered = this.#registerBridge(bridge, handlers);
-          revoke.add(registered.revoke);
-          return registered;
-        },
         model: request.model,
         ...(request.reasoningLevel ? { reasoningLevel: request.reasoningLevel } : {}),
         ...(request.resume ? { resume: request.resume } : {}),
-        sealed: { ephemeral: !request.keepSession },
-      });
+        keepSession: Boolean(request.keepSession),
+        tools: request.tools ?? [],
+        ...(request.onToolCall ? { onToolCall: request.onToolCall } : {}),
+      };
+      // A plain answer starts on an agent started ahead with the same settings, when there is one, and starts the next.
+      const warm = !setup.tools.length && !setup.resume && runtime !== "codex-cli"
+        ? createHash("sha256").update(JSON.stringify([definition, profileId, binary.path, env, request.model, request.reasoningLevel, request.instructions, setup.keepSession])).digest("hex")
+        : undefined;
+      const taken = warm ? this.#takeWarm(warm) : undefined;
+      if (warm) this.#startWarm(warm, setup);
+      if (taken) {
+        // Stopping doesn't wait for it to finish starting: stopping the agent ends its start.
+        sealed = await taken.made;
+        if (sealed && (await unlessAborted(taken.ready, controller.signal)) === false) sealed = undefined;
+      }
+      request.signal?.throwIfAborted();
+      sealed ??= await this.#sealedDriver(setup);
+      request.signal?.throwIfAborted();
+      driver = sealed.driver;
       const blocks = new Map<string, string>();
       let last: string | undefined;
       let usage: NativeUsage | undefined;
@@ -875,6 +927,7 @@ export class AgentRuntimeService {
       const outcome = await running;
       settled = true;
       if (outcome.status === "failed") throw new Error(outcome.error);
+      answered = outcome.status === "completed";
       return {
         text: last === undefined ? "" : blocks.get(last)!,
         ...(usage ? { usage } : {}),
@@ -884,10 +937,115 @@ export class AgentRuntimeService {
     } finally {
       settled = true;
       request.signal?.removeEventListener("abort", abort);
-      for (const stop of revoke) stop();
-      await Promise.resolve(driver?.dispose()).catch(() => {});
-      await folder.remove();
+      // An answer doesn't wait for the agent to stop; a kept session, a stop or a failure does, so the next turn finds it settled.
+      const closing = sealed?.dispose().catch(() => {});
+      if (!answered || request.keepSession) await closing;
     }
+  }
+
+  /** An agent for one sealed turn, in the agent's empty folder, with only `tools`. */
+  async #sealedDriver(setup: SealedSetup): Promise<SealedDriver> {
+    const { runtime } = setup;
+    // One empty folder per agent, so a kept session resumes where it was made.
+    const workspace = path.join(this.#root, "sealed", runtime);
+    await mkdir(workspace, { recursive: true, mode: 0o700 });
+    await mkdir(path.join(this.#root, "sessions"), { recursive: true, mode: 0o700 });
+    const folder = await privateFolder(path.join(this.#root, "sessions"), runtime);
+    const revoke = new Set<() => void>();
+    try {
+      const bridge = new ToolBridge(setup.tools, undefined, "agent", { ...(setup.onToolCall ? { onCall: setup.onToolCall } : {}) });
+      const codexServer = runtime === "codex-cli"
+        ? { ...(await codexServerIdentity(this.#root, setup.binaryPath, setup.env, [])), idleMs: WARM_IDLE_MS }
+        : undefined;
+      const driver = driverFor(runtime, {
+        binaryPath: setup.binaryPath,
+        workspacePath: workspace,
+        env: setup.env,
+        privateDirectory: folder.path,
+        processDirectory: path.join(this.#root, "processes"),
+        instructions: setup.instructions,
+        bridge,
+        permissionMode: "default",
+        skillDirectories: [],
+        ...(codexServer ? { codexServer } : {}),
+        httpBridge: async (handlers) => {
+          const registered = this.#registerBridge(bridge, handlers);
+          revoke.add(registered.revoke);
+          return registered;
+        },
+        model: setup.model,
+        ...(setup.reasoningLevel ? { reasoningLevel: setup.reasoningLevel } : {}),
+        ...(setup.resume ? { resume: setup.resume } : {}),
+        sealed: { ephemeral: !setup.keepSession },
+      });
+      let closed: Promise<void> | undefined;
+      return {
+        driver,
+        dispose: () => (closed ??= (async () => {
+          for (const stop of revoke) stop();
+          await Promise.resolve(driver.dispose()).catch(() => {});
+          await folder.remove();
+        })()),
+      };
+    } catch (cause) {
+      for (const stop of revoke) stop();
+      await folder.remove();
+      throw cause;
+    }
+  }
+
+  /** Takes the agent started ahead for these settings. */
+  #takeWarm(key: string): WarmAgent | undefined {
+    const entry = this.#warm.get(key);
+    if (!entry) return undefined;
+    this.#warm.delete(key);
+    clearTimeout(entry.timer);
+    return entry;
+  }
+
+  /** Starts an agent ahead for the next sealed answer with these settings, which stops after a while unused. */
+  #startWarm(key: string, setup: SealedSetup): void {
+    if (this.#closed || this.#warm.has(key)) return;
+    for (const [oldest, entry] of this.#warm) {
+      if (this.#warm.size < WARM_LIMIT) break;
+      void this.#dropWarm(oldest, entry);
+    }
+    const made = this.#sealedDriver(setup).catch(() => undefined);
+    const entry: WarmAgent = {
+      runtime: setup.runtime,
+      made,
+      // One dropped before its folder is made never starts.
+      ready: made.then(async (agent) => {
+        if (!agent) return false;
+        try {
+          if (entry.dropped) throw new Error("dropped");
+          await agent.driver.warm?.();
+          return true;
+        } catch {
+          await agent.dispose();
+          return false;
+        }
+      }),
+      dropped: false,
+      timer: setTimeout(() => {
+        if (this.#warm.get(key) === entry) void this.#dropWarm(key, entry);
+      }, WARM_IDLE_MS),
+    };
+    entry.timer.unref?.();
+    this.#warm.set(key, entry);
+  }
+
+  /** Stops an agent started ahead, even one still starting. */
+  #dropWarm(key: string, entry: WarmAgent): Promise<void> {
+    if (this.#warm.get(key) === entry) this.#warm.delete(key);
+    clearTimeout(entry.timer);
+    entry.dropped = true;
+    return entry.made.then((agent) => agent?.dispose());
+  }
+
+  /** An agent started ahead with old settings isn't used again. */
+  #dropWarmOf(runtime: AgentRuntimeId): void {
+    for (const [key, entry] of this.#warm) if (entry.runtime === runtime) void this.#dropWarm(key, entry);
   }
 
   /**
@@ -945,6 +1103,8 @@ export class AgentRuntimeService {
 
   /** Stops every CLI still running: sessions let go of theirs without waiting, sign-ins may still be open. */
   async close(): Promise<void> {
+    this.#closed = true;
+    await Promise.all([...this.#warm].map(([key, entry]) => this.#dropWarm(key, entry)));
     this.#bridges.clear();
     await stopAgentProcesses();
   }

@@ -264,6 +264,8 @@ interface AcpState {
   instruct: "new" | "again" | false;
   /** Each process stages the Skills afresh, so a continued session hears where they are now. */
   listSkills: boolean;
+  /** Whether a turn has heard the session's ID; the agent may start before any turn. */
+  reported: boolean;
 }
 
 // Tools whose kind says little are matched to OhMyGame's own before they are shown.
@@ -307,6 +309,10 @@ export class AcpDriver implements NativeDriver {
     this.#turn = turn;
     try {
       const state = await this.#ready();
+      if (!state.reported) {
+        state.reported = true;
+        sink.nativeSession(state.sessionId);
+      }
       signal.throwIfAborted();
       await this.#setMode(state, input.readOnly);
       const prompt = await this.#prompt(state, input);
@@ -352,6 +358,11 @@ export class AcpDriver implements NativeDriver {
     } finally {
       if (this.#turn === turn) this.#turn = undefined;
     }
+  }
+
+  /** Starts the agent and its session; the session's first prompt still carries the instructions. */
+  async warm(): Promise<void> {
+    await this.#ready();
   }
 
   async interrupt(): Promise<void> {
@@ -480,6 +491,7 @@ export class AcpDriver implements NativeDriver {
         lifetime,
         instruct: resume ? "again" : "new",
         listSkills: true,
+        reported: false,
         ...(workingMode(choices.mode)
           ? { workingMode: workingMode(choices.mode) }
           : {}),
@@ -488,7 +500,6 @@ export class AcpDriver implements NativeDriver {
       if (context.reasoningLevel)
         await this.#choose(state, "thought", context.reasoningLevel);
       this.#sessionId = sessionId;
-      this.#turn?.sink.nativeSession(sessionId);
       this.#state = state;
       return state;
     } catch (cause) {

@@ -681,6 +681,18 @@ Stopping a turn asks the
 agent to stop, then stops its process if the turn hasn't ended within
 a few seconds.
 
+Sealed answers come one after another, so their agents start ahead. A turn
+without tools or a session to continue takes an agent already started with
+the same settings (agent, profile, executable, environment, model, effort and
+instructions) and starts the next one (`NativeDriver.warm`). Claude Code,
+OpenCode and plugin ACP agents are started up to their first prompt: a
+process, or with ACP a session. A started agent waits 2 minutes and then
+stops, and at most 3 settings have one at a time. Codex's app server stays 2
+minutes after its last sealed turn instead; each turn starts a thread on it,
+which the server unloads (`thread/unsubscribe`) once the turn ends. An answer
+returns without waiting for its agent to stop. A turn that keeps a session,
+is stopped or fails waits for it.
+
 ## Settings and API
 
 `agent-runtimes.json` in the data directory stores, per agent, `enabled`
