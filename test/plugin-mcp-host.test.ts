@@ -70,6 +70,67 @@ describe("plugin MCP host", () => {
     } finally { await native.close(); }
   });
 
+  it("routes each discovered path to its original tool when names flatten alike", async () => {
+    const { host, directory } = await environment();
+    const callsFile = path.join(directory, "calls.jsonl");
+    const tools = ["asset.info", "asset_info", "asset-info", "echo"];
+    const definition = { command: process.execPath, args: [
+      path.resolve("test/fixtures/plugin-mcp-server.mjs"), path.join(directory, "pid"), callsFile, ...tools,
+    ], directTools: true };
+    const config = { mcpServers: { local: definition } };
+    vi.stubEnv("PI_CODING_AGENT_DIR", directory);
+    try {
+      const { tool, close } = await host.tool(config, directory);
+      const invoke = (params: Record<string, unknown>) => tool.execute("test", params, undefined, undefined, undefined as never);
+      await invoke({ connect: "local" });
+      const search = await invoke({ search: "asset", server: "local" });
+      const { matches } = search.details as { matches: { tool: string }[] };
+      expect(matches).toHaveLength(3);
+      const byOriginal = new Map<string, string>();
+      for (const { tool: path } of matches) {
+        const descriptor = await invoke({ describe: path });
+        const { originalName } = (descriptor.details as { tool: { originalName: string } }).tool;
+        byOriginal.set(originalName, path);
+        await invoke({ tool: path, args: { value: originalName } });
+      }
+      expect([...byOriginal.keys()].sort()).toEqual(tools.slice(0, 3).sort());
+      expect(new Set(byOriginal.values()).size).toBe(3);
+      expect((await invoke({ describe: "local_echo" })).details).toMatchObject({ tool: { originalName: "echo" } });
+      expect((await invoke({ tool: "local_asset_info", args: { value: "ambiguous" } })).details).toHaveProperty("error");
+      const calls = (await readFile(callsFile, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+      expect(calls.sort((a, b) => a.tool.localeCompare(b.tool))).toEqual(
+        tools.slice(0, 3).sort((a, b) => a.localeCompare(b)).map(name => ({ tool: name, value: name })),
+      );
+      await close();
+
+      // Cache v1 stores original names. Reordering them must preserve every path, including direct tools.
+      const cacheFile = path.join(directory, "mcp-cache.json");
+      const cache = JSON.parse(await readFile(cacheFile, "utf8"));
+      cache.servers.local.tools.reverse();
+      await writeFile(cacheFile, JSON.stringify(cache));
+      const cached = await host.tool(config, directory);
+      for (const [originalName, path] of byOriginal) {
+        const result = await cached.tool.execute("cached", { describe: path }, undefined, undefined, undefined as never);
+        expect(result.details).toMatchObject({ tool: { originalName } });
+      }
+      await cached.close();
+
+      // An exact manifest allow-list exposes only the declared original, at its discovered path.
+      const filtered = await host.tool({ mcpServers: { local: { ...definition, includeTools: ["asset.info"] } } }, directory);
+      await filtered.tool.execute("connect", { connect: "local" }, undefined, undefined, undefined as never);
+      const listed = await filtered.tool.execute("list", { server: "local" }, undefined, undefined, undefined as never);
+      expect(listed.details).toMatchObject({ tools: [byOriginal.get("asset.info")] });
+      await filtered.close();
+
+      const adapterDir = path.dirname(createRequire(import.meta.url).resolve("pi-mcp-adapter"));
+      const { resolveDirectTools } = await createJiti(import.meta.url).import(path.join(adapterDir, "direct-tools.ts")) as { resolveDirectTools: (...args: unknown[]) => { originalName: string; prefixedName: string }[] };
+      const direct = resolveDirectTools(config, cache, "server");
+      for (const [originalName, prefixedName] of byOriginal) {
+        expect(direct).toContainEqual(expect.objectContaining({ originalName, prefixedName }));
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("connects to a real STDIO server, lists tools and shuts the process down", async () => {
     const { host, directory, agentDir } = await environment();
     const pidFile = path.join(directory, "server.pid");
