@@ -94,6 +94,7 @@ import {
   setConversationAccountProfile,
   listAccountProfiles,
   MODELS_CHANGED_EVENT,
+  setConversationFastMode,
   setConversationReasoning,
   startPreview,
   subscribeToProject,
@@ -1129,14 +1130,14 @@ export function ProjectShell({
       dispatch({ type: "conversation-settings", settings: {
         ...state.settings,
         accountProfiles: { ...state.settings.accountProfiles, [accountRuntime]: profileId },
-        ...(changed.model ? { model: changed.model, nativeReasoningLevel: changed.nativeReasoningLevel } : {}),
+        ...(changed.model ? { model: changed.model, nativeReasoningLevel: changed.nativeReasoningLevel, fastMode: changed.fastMode } : {}),
       } });
     } catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
     finally { setModelChanging(false); }
   }
 
-  /** A remembered level is the one this model was last used at; it follows the model change. */
-  async function changeModel(model: AgentModel, rememberedLevel?: string) {
+  /** What this model was last used with (its level, fast mode) follows the model change. */
+  async function changeModel(model: AgentModel, rememberedLevel?: string, rememberedFastMode?: boolean) {
     if (!project || !conversation || agentBusy || modelChanging) return;
     setModelChanging(true);
     dispatch({ type: "notice", message: undefined });
@@ -1147,6 +1148,7 @@ export function ProjectShell({
         const level = await setConversationReasoning(project.id, conversation.id, rememberedLevel);
         settings = native ? { ...settings, nativeReasoningLevel: level } : { ...settings, reasoningLevel: parseReasoningLevel(level) };
       }
+      if (rememberedFastMode !== undefined && rememberedFastMode !== !!settings.fastMode) settings = await setConversationFastMode(project.id, conversation.id, rememberedFastMode);
       dispatch({ type: "conversation-settings", settings });
     } catch (error) {
       dispatch({ type: "notice", message: errorMessage(error) });
@@ -1187,7 +1189,17 @@ export function ProjectShell({
     setModelChanging(true);
     try {
       const nativeReasoningLevel = await setConversationReasoning(project.id, conversation.id, level);
-      dispatch({ type: "conversation-settings", settings: { model: displayedModel, nativeReasoningLevel } });
+      dispatch({ type: "conversation-settings", settings: { model: displayedModel, nativeReasoningLevel, ...(state.settings.fastMode ? { fastMode: true } : {}) } });
+    } catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
+    finally { setModelChanging(false); }
+  }
+
+  async function changeFastMode(enabled: boolean) {
+    if (!project || !conversation || !displayedModel || agentBusy || modelChanging) return;
+    setModelChanging(true);
+    dispatch({ type: "notice", message: undefined });
+    try {
+      dispatch({ type: "conversation-settings", settings: await setConversationFastMode(project.id, conversation.id, enabled) });
     } catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
     finally { setModelChanging(false); }
   }
@@ -1835,6 +1847,7 @@ export function ProjectShell({
       model={effectiveModel}
       reasoningLevel={state.settings.reasoningLevel}
       nativeReasoningLevel={state.settings.nativeReasoningLevel}
+      fastMode={state.settings.fastMode}
       accountProfileId={accountRuntime ? selectedProfileId : undefined}
       modelChanging={modelChanging}
       promptHistory={[
@@ -1857,9 +1870,10 @@ export function ProjectShell({
       }}
       onCompact={compactCurrentConversation}
       onContextUsage={currentContextUsage}
-      onModelChange={(model, rememberedLevel) => void changeModel(model, rememberedLevel)}
+      onModelChange={(model, rememberedLevel, rememberedFastMode) => void changeModel(model, rememberedLevel, rememberedFastMode)}
       onReasoningChange={(level) => void changeReasoning(level)}
       onNativeReasoningChange={(level) => void changeNativeReasoning(level)}
+      onFastModeChange={(enabled) => void changeFastMode(enabled)}
       onStop={() => void stopAgent()}
       onRemovePending={removeFollowUp}
       onSteerPending={steerFollowUp}

@@ -44,7 +44,7 @@ import { AgentNoticeLog } from "./agent-notices.js";
 import { diagnosticSection, registerDiagnosticsRoutes } from "./diagnostics.js";
 import { registerUsageRoutes, UsageIndex } from "./usage-stats.js";
 import { isGamepadKeyMap } from "../shared/preview-input.js";
-import { AGENT_REASONING_LEVELS, IMAGE_MAX_REFERENCE_IMAGES, PLUGIN_PREVIEW_DEVICE_PATTERN, PROJECT_TYPE_IDS, PREVIEW_VIEWPORTS, TOOL_IDS, type BuiltinProjectType, type AgentContextUsage, type AgentModelRef, type AgentReasoningLevel, type AnswerQuestionnaireRequest, type AssetCanvasTextGenerationRequest, type ConversationAgentSettings, type ConversationCapabilities, type ConversationDetail, type CreateConversationRequest, type CreateProjectRequest, type MediaModelDefaults, type ProjectAppearance, type ProjectRunSettings, type ProjectState, type PromptImage, type PromptRequest, type PublishProjectRequest, type RenameConversationRequest, type ReviseLastPromptRequest, ScheduleMessageRequest, type RunImageToolRequest, type RunVideoToolRequest, type RuntimeEvent, type SetConversationModelRequest, type SetConversationReasoningRequest, type UpdateAgentDefaultsRequest } from "../shared/contracts.js";
+import { AGENT_REASONING_LEVELS, IMAGE_MAX_REFERENCE_IMAGES, PLUGIN_PREVIEW_DEVICE_PATTERN, PROJECT_TYPE_IDS, PREVIEW_VIEWPORTS, TOOL_IDS, type BuiltinProjectType, type AgentContextUsage, type AgentModel, type AgentModelRef, type AgentReasoningLevel, type AnswerQuestionnaireRequest, type AssetCanvasTextGenerationRequest, type ConversationAgentSettings, type ConversationCapabilities, type ConversationDetail, type CreateConversationRequest, type CreateProjectRequest, type MediaModelDefaults, type ProjectAppearance, type ProjectRunSettings, type ProjectState, type PromptImage, type PromptRequest, type PublishProjectRequest, type RenameConversationRequest, type ReviseLastPromptRequest, ScheduleMessageRequest, type RunImageToolRequest, type RunVideoToolRequest, type RuntimeEvent, type SetConversationFastModeRequest, type SetConversationModelRequest, type SetConversationReasoningRequest, type UpdateAgentDefaultsRequest } from "../shared/contracts.js";
 import { findAgentModel, preferredAgentModel } from "../shared/agent-models.js";
 import { appWidePluginSuits, buildsWebPreview, isWebRuntimeProjectType, PLUGIN_PROJECT_KINDS, pluginAppliesTo, projectEngaged, supportsWebPreview, webPreviewSettingsChanged } from "../shared/project-runtime.js";
 import { groupThreadItems } from "../shared/turns.js";
@@ -70,7 +70,7 @@ import { BrowserSettingsStore, BrowserStoreError, ProjectBrowserStore } from "./
 import { USER_INSTRUCTIONS_MAX_CHARACTERS, type AgentInstructionsView, type ConversationInstructions } from "../shared/agent-instructions.js";
 import { LocalMultiplayerRuntime } from "./local-multiplayer.js";
 import { moveLocalGameServices, moveWorkspaceMultiplayer, readWorkspaceMultiplayer } from "./multiplayer-workspace.js";
-import { ACCOUNT_RUNTIME_IDS, isAccountRuntimeId, isAccountProfileIds, isAgentRuntimeId, nativeEffort, type AgentRuntimeId, type AnswerApprovalRequest } from "../shared/agent-runtimes.js";
+import { ACCOUNT_RUNTIME_IDS, isAccountRuntimeId, isAccountProfileIds, isAgentRuntimeId, nativeEffort, type AccountProfileIds, type AgentRuntimeId, type AnswerApprovalRequest } from "../shared/agent-runtimes.js";
 import { ConversationManager, sessionDirectory, type StoredConversation } from "./conversations.js";
 import { ConversationImageStore } from "./conversation-images.js";
 import { OwnedPlaytestDriver } from "./owned-playtest.js";
@@ -585,6 +585,14 @@ const gameIdeaSchema = {
       model: modelRefSchema,
       avoid: { type: "string", maxLength: 2_000 },
     },
+  },
+} as const;
+const setConversationFastModeSchema = {
+  body: {
+    type: "object",
+    additionalProperties: false,
+    required: ["enabled"],
+    properties: { enabled: { type: "boolean" } },
   },
 } as const;
 const setConversationReasoningSchema = {
@@ -1302,12 +1310,13 @@ export function createApp(options: AppOptions = {}) {
   /** A conversation run by a coding agent CLI, kept in the same session file and checkpoints as Pi's. */
   const createNativeSession = async (project: ProjectState, conversation: StoredConversation, runtime: AgentRuntimeId, modelId: string) => {
     const resolvePlugins = () => projectPluginSkills(project);
-    const [pluginSkills, ownSkills, catalog, effectiveMcp, reasoningLevel] = await Promise.all([
+    const [pluginSkills, ownSkills, catalog, effectiveMcp, reasoningLevel, fastMode] = await Promise.all([
       resolvePlugins(),
       skillFolders(path.join(piAgentDirectory, "skills")),
       loadPiSkills(project.workspacePath, piAgentDirectory, resolvePlugins).catch(() => []),
       projectMcp(project),
       conversations.nativeReasoningLevel(project, conversation, { provider: runtime, id: modelId }),
+      conversations.nativeFastMode(project, conversation, { provider: runtime, id: modelId }),
     ]);
     const profileId = isAccountRuntimeId(runtime) ? await conversations.accountProfileId(project, conversation, runtime) : undefined;
     const model = await agentRuntimes.model(runtime, modelId, profileId);
@@ -1317,6 +1326,7 @@ export function createApp(options: AppOptions = {}) {
       ...(profileId ? { profileId } : {}),
       model: modelId,
       ...(effort ? { reasoningLevel: effort } : {}),
+      ...(fastMode && model?.fastMode ? { fastMode: true } : {}),
       ...(model?.contextWindow ? { contextWindow: model.contextWindow } : {}),
       workspacePath: project.workspacePath,
       sessionManager: conversations.open(project, conversation),
@@ -1822,23 +1832,7 @@ export function createApp(options: AppOptions = {}) {
         { conversationId: conversation.summary.id, turnId: itemId },
       );
     }
-    if (agentModel) {
-      const effort = nativeEffort(
-        agentModel,
-        await conversations.nativeReasoningLevel(
-          project,
-          conversation,
-          agentModel,
-        ),
-      );
-      return {
-        ...(Object.values(accountProfiles).some((id) => id !== "system")
-          ? { accountProfiles }
-          : {}),
-        model: selection,
-        ...(effort ? { nativeReasoningLevel: effort } : {}),
-      } satisfies ConversationAgentSettings;
-    }
+    if (agentModel) return nativeSettings(project, conversation, agentModel, accountProfiles);
     const levels = supportedReasoningLevels(model!);
     const stored = await conversations.reasoningLevel(project, conversation);
     const fallback = defaultReasoningLevel(
@@ -1854,6 +1848,35 @@ export function createApp(options: AppOptions = {}) {
         ? { reasoningLevel: clampReasoningLevel(stored ?? fallback, levels) }
         : {}),
     } satisfies ConversationAgentSettings;
+  }
+
+  /** A coding agent model's settings as the conversation stored them. */
+  async function nativeSettings(project: ProjectState, conversation: StoredConversation, model: AgentModel, accountProfiles: AccountProfileIds): Promise<ConversationAgentSettings> {
+    const effort = nativeEffort(model, await conversations.nativeReasoningLevel(project, conversation, model));
+    return {
+      ...(Object.values(accountProfiles).some((id) => id !== "system") ? { accountProfiles } : {}),
+      model: { provider: model.provider, id: model.id },
+      ...(effort ? { nativeReasoningLevel: effort } : {}),
+      ...await conversationFastMode(project, conversation, model),
+    };
+  }
+
+  /** Fast mode as the conversation stored it for this model, while the model still offers it. */
+  async function conversationFastMode(project: ProjectState, conversation: StoredConversation, model: AgentModel | undefined): Promise<{ fastMode?: true }> {
+    return model?.fastMode && await conversations.nativeFastMode(project, conversation, model) ? { fastMode: true } : {};
+  }
+
+  /** Fast mode starts the agent's next session with it; the conversation and its native session carry on. */
+  async function applyConversationFastMode(project: ProjectState, conversation: StoredConversation, enabled: boolean) {
+    const modelRef = await conversations.model(project, conversation);
+    const model = modelRef && isAgentRuntimeId(modelRef.provider)
+      ? await agentRuntimes.model(modelRef.provider, modelRef.id, isAccountRuntimeId(modelRef.provider) ? await conversations.accountProfileId(project, conversation, modelRef.provider) : undefined)
+      : undefined;
+    if (!modelRef || !model?.fastMode)
+      throw Object.assign(new Error("Fast mode is not available for this model"), { statusCode: 400 });
+    await agents.replaceSession(project.id, conversation.summary.id, () =>
+      conversations.setNativeFastMode(project, conversation, model, enabled));
+    return model;
   }
 
   async function applyConversationReasoning(
@@ -1939,9 +1962,17 @@ export function createApp(options: AppOptions = {}) {
       const result = await applyConversationReasoning(project, conversation, level, authorize, expected);
       const model = (await conversations.model(project, conversation))!;
       const accountProfiles = await conversations.accountProfiles(project, conversation);
-      const settings: ConversationAgentSettings = { model, accountProfiles, ...(isAgentRuntimeId(model.provider) ? { nativeReasoningLevel: result.level } : { reasoningLevel: parseReasoningLevel(result.level)! }) };
+      const settings: ConversationAgentSettings = { model, accountProfiles, ...(isAgentRuntimeId(model.provider) ? { nativeReasoningLevel: result.level, ...await conversationFastMode(project, conversation, agentRuntimes.cachedModel(model.provider, model.id, isAccountRuntimeId(model.provider) ? accountProfiles[model.provider] ?? "system" : undefined)) } : { reasoningLevel: parseReasoningLevel(result.level)! }) };
       events.publish(project.id, "conversation.settings.changed", { settings }, { conversationId: conversation.summary.id });
       return result;
+    });
+  }
+  function changeConversationFastMode(project: ProjectState, conversation: StoredConversation, enabled: boolean) {
+    return withConversationSettings(project, conversation, async () => {
+      const model = await applyConversationFastMode(project, conversation, enabled);
+      const settings = await nativeSettings(project, conversation, model, await conversations.accountProfiles(project, conversation));
+      events.publish(project.id, "conversation.settings.changed", { settings }, { conversationId: conversation.summary.id });
+      return settings;
     });
   }
   async function conversationPluginSettings(project: ProjectState, conversation: StoredConversation) {
@@ -4795,11 +4826,16 @@ export function createApp(options: AppOptions = {}) {
       const nativeStoredLevel = agentRuntime && modelRef ? await conversations.nativeReasoningLevel(project, conversation, modelRef) : undefined;
       // Slow discovery must not erase a persisted choice in the initial UI state.
       const nativeLevel = agentModel ? nativeEffort(agentModel, nativeStoredLevel) : nativeStoredLevel;
+      // Like the effort, a stored fast mode shows while discovery is still pending.
+      const fastMode = agentRuntime && modelRef && (!agentModel || agentModel.fastMode)
+        ? await conversations.nativeFastMode(project, conversation, modelRef)
+        : false;
       const settings = {
         ...(Object.values(accountProfiles).some((id) => id !== "system") ? { accountProfiles } : {}),
         ...(modelRef ? { model: modelRef } : {}),
         ...(model ? { reasoningLevel: effectiveReasoningLevel(model, storedLevel, fallbackLevel) } : {}),
         ...(nativeLevel ? { nativeReasoningLevel: nativeLevel } : {}),
+        ...(fastMode ? { fastMode: true } : {}),
       };
       // Cache reads revalidate after earlier readers settle. Retry only when a
       // run or a delayed turn end changed during this read, so the response's
@@ -4879,7 +4915,7 @@ export function createApp(options: AppOptions = {}) {
           }, { conversationId: conversation.summary.id, turnId: itemId });
         }
         const effort = nativeEffort(replacement.model, await conversations.nativeReasoningLevel(project, conversation, replacement.ref));
-        return { runtime, profileId, model: replacement.ref, ...(effort ? { nativeReasoningLevel: effort } : {}) };
+        return { runtime, profileId, model: replacement.ref, ...(effort ? { nativeReasoningLevel: effort } : {}), ...await conversationFastMode(project, conversation, replacement.model) };
       } catch (cause) {
         return reply.code(409).send({ error: cause instanceof Error ? cause.message : String(cause) });
       }
@@ -4984,6 +5020,18 @@ export function createApp(options: AppOptions = {}) {
       const conversation = await conversations.get(project, request.params.conversationId);
       if (!conversation) return reply.code(404).send({ error: "Conversation not found" });
       return changeConversationReasoning(project, conversation, request.body.level).catch((cause: unknown) => reply.code((cause as { statusCode?: number }).statusCode ?? 409).send({ error: cause instanceof Error ? cause.message : String(cause) }));
+    },
+  );
+
+  app.put<{ Params: { projectId: string; conversationId: string }; Body: SetConversationFastModeRequest }>(
+    "/projects/:projectId/conversations/:conversationId/fast-mode",
+    { schema: setConversationFastModeSchema },
+    async (request, reply) => {
+      const project = projects.get(request.params.projectId);
+      if (!project) return reply.code(404).send({ error: "Project not found" });
+      const conversation = await conversations.get(project, request.params.conversationId);
+      if (!conversation) return reply.code(404).send({ error: "Conversation not found" });
+      return changeConversationFastMode(project, conversation, request.body.enabled).catch((cause: unknown) => reply.code((cause as { statusCode?: number }).statusCode ?? 409).send({ error: cause instanceof Error ? cause.message : String(cause) }));
     },
   );
 

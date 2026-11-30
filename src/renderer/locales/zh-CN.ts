@@ -1174,6 +1174,8 @@ const zhCN: typeof en = {
     allProviders: "全部",
     providers: "服务商",
     back: "返回",
+    fast: "快速",
+    fastHint: "快速：回复更快，用量更多",
     textModel: "文本模型：{{name}}",
     textModelTitle: "文本模型：{{provider}} · {{name}}",
     reasoning: "推理：{{level}}",

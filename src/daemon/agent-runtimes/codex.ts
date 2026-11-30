@@ -16,6 +16,7 @@ import type {
   NativeTurnSink,
 } from "./native-session.js";
 import {
+  CODEX_FAST_TIER,
   CodexAppServer,
   CodexRequestError,
   codexLimits,
@@ -219,6 +220,8 @@ export class CodexDriver implements NativeDriver {
             ? { effort: this.context.reasoningLevel }
             : {}),
           model: this.context.model,
+          // Only for this turn, so the thread keeps Codex's own tier setting otherwise.
+          ...(this.context.fastMode ? { serviceTierForTurn: CODEX_FAST_TIER } : {}),
           collaborationMode: {
             mode: input.readOnly ? "plan" : "default",
             settings: { model: this.context.model, reasoning_effort: this.context.reasoningLevel ?? null, developer_instructions: null },
