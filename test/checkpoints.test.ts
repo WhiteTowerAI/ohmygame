@@ -4123,6 +4123,78 @@ describe("the store projects share", () => {
     expect((await readdir(a.storagePath)).sort()).toEqual(["checkpoint-store.json", "workspace"]);
   });
 
+  describe("on another volume", () => {
+    /** A folder that stands for the root of another volume, which the store is told the workspaces are on. */
+    async function volume() {
+      const root = await mkdtemp(path.join(tmpdir(), "ohmygame-checkpoint-volume-"));
+      roots.push(root);
+      return root;
+    }
+    // A clone that works, whatever the file system of the test.
+    const cloning = async (source: string, target: string) => {
+      await copyFile(source, target);
+      return true;
+    };
+
+    it("keeps the history there when files can be cloned there, one store for the projects on it", async () => {
+      const { directory, games } = await data({ "level.txt": "one" }, { "level.txt": "two" });
+      const [a, b] = games as [(typeof games)[0], (typeof games)[0]];
+      const root = await volume();
+      const store = new CheckpointStore({ dataDirectory: directory, clone: cloning, volume: async () => root });
+      const first = await store.snapshot(a);
+      await store.snapshot(b);
+      const installation = JSON.parse(await readFile(path.join(directory, "checkpoint-store", "store.json"), "utf8")).installation;
+      const expected = path.join(root, ".ohmygame-checkpoints", installation);
+      expect((await store.location(a))!.store).toBe(expected);
+      expect((await store.location(b))!.store).toBe(expected);
+      // What checked that the volume can clone is gone.
+      expect(await readdir(path.join(root, ".ohmygame-checkpoints"))).toEqual([installation]);
+      expect(Buffer.from((await store.read(a, first, "level.txt"))!).toString()).toBe("one");
+    });
+
+    it("keeps the history in the app's data, and never in the workspace, when the volume cannot clone", async () => {
+      const { directory, games } = await data({ "level.txt": "one" });
+      const [game] = games as [(typeof games)[0]];
+      const root = await volume();
+      const store = new CheckpointStore({ dataDirectory: directory, clone: async () => false, volume: async () => root });
+      await store.snapshot(game);
+      expect((await store.location(game))!.store).toBe(path.join(directory, "checkpoint-store"));
+      // The folder it made to find that out is taken away again, and nothing is left in the workspace.
+      expect(await readdir(root)).toEqual([]);
+      expect(existsSync(path.join(game.workspacePath, ".ohmygame"))).toBe(false);
+    });
+
+    it("leaves a folder of that name that was there already as it was", async () => {
+      const { directory, games } = await data({ "level.txt": "one" });
+      const [game] = games as [(typeof games)[0]];
+      const root = await volume();
+      await mkdir(path.join(root, ".ohmygame-checkpoints"));
+      await writeFile(path.join(root, ".ohmygame-checkpoints", "other.txt"), "another installation's");
+      const store = new CheckpointStore({ dataDirectory: directory, clone: async () => false, volume: async () => root });
+      await store.snapshot(game);
+      expect((await store.location(game))!.store).toBe(path.join(directory, "checkpoint-store"));
+      expect(await readdir(path.join(root, ".ohmygame-checkpoints"))).toEqual(["other.txt"]);
+    });
+
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+      "keeps the history in the app's data when the volume's root cannot be written",
+      async () => {
+        const { directory, games } = await data({ "level.txt": "one" });
+        const [game] = games as [(typeof games)[0]];
+        const root = await volume();
+        await chmod(root, 0o555);
+        try {
+          const store = new CheckpointStore({ dataDirectory: directory, clone: cloning, volume: async () => root });
+          await store.snapshot(game);
+          expect((await store.location(game))!.store).toBe(path.join(directory, "checkpoint-store"));
+          expect(existsSync(path.join(game.workspacePath, ".ohmygame"))).toBe(false);
+        } finally {
+          await chmod(root, 0o755);
+        }
+      },
+    );
+  });
+
   it("never lets one project's restore or clear take what another one needs", async () => {
     const { directory, games } = await data({ "level.txt": "one" }, { "level.txt": "one" });
     const [a, b] = games as [(typeof games)[0], (typeof games)[0]];

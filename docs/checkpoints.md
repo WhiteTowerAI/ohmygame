@@ -121,21 +121,28 @@ workflow. File modes retain only whether a file is executable.
 
 ### Where the store is
 
-Projects on one volume share one store, so a file that several projects, or
-several snapshots, hold is kept once. The project's storage folder names its
-store and its history in `checkpoint-store.json`,
+Projects share a store, so a file that several projects, or several
+snapshots, hold is kept once. The project's storage folder names its store and
+its history in `checkpoint-store.json`,
 `{ "version": 2, "store": { "kind": ..., "root"? }, "history": <uuid> }`:
 
-- `data`: the project's storage is `<data>/projects/<id>` and its workspace is
-  on the volume of the data folder. The store is `<data>/checkpoint-store`,
-  found from the storage path so that a moved data folder still finds it.
-- `volume`: the workspace is on another volume. The store is
-  `<volume>/.ohmygame-checkpoints/<installation>`, hidden on Windows; the
-  installation id is in the data store's `store.json`, so two installations
-  never share a store.
-- `local`: that volume root cannot be written. The store is
-  `<workspace>/.ohmygame/local/checkpoint-store`.
+- `data`: the store is `<data>/checkpoint-store`, found from the project's
+  storage path, `<data>/projects/<id>`, so that a moved data folder still
+  finds it. Every project keeps its history here unless the next rule applies.
+- `volume`: the workspace is on another volume, and a file cloned there, in
+  `<volume>/.ohmygame-checkpoints/`, shows that the volume can clone. The
+  store is `<volume>/.ohmygame-checkpoints/<installation>`, hidden on
+  Windows; the installation id is in the data store's `store.json`, so two
+  installations never share a store. Being on the workspace's volume lets
+  snapshots and restores clone large files instead of copying them. A volume
+  that cannot clone, such as NTFS, exFAT or a network share, or whose root
+  cannot be written, uses the `data` store: its history would gain nothing
+  there. The folder made for the check is taken away again then, unless
+  something else was put in it.
 - `beside`: without a data folder (tests), `<storage>/checkpoint-store`.
+
+The history is never kept inside the workspace, which the user copies, shares
+and puts under version control as they see fit.
 
 ### Store layout
 

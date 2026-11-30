@@ -7,11 +7,12 @@ import {
   readFile,
   realpath,
   rm,
+  rmdir,
   stat,
+  writeFile,
 } from "node:fs/promises";
 import path from "node:path";
 import type { ProjectState } from "../shared/contracts.js";
-import { PROJECT_LOCAL_DIRECTORY } from "../shared/project-layout.js";
 import { ContentStore } from "./checkpoint-content.js";
 import { IndexVersionError } from "./checkpoint-index.js";
 import {
@@ -26,7 +27,7 @@ import {
   type ObjectType,
   type ObjectWriter,
 } from "./checkpoint-objects.js";
-import type { CloneFile } from "./file-clone.js";
+import { cloneFile, type CloneFile } from "./file-clone.js";
 
 /**
  * Where the checkpoints of each project are kept.
@@ -37,11 +38,15 @@ import type { CloneFile } from "./file-clone.js";
  * disk does not fill the one the app keeps its data on. One store serves all
  * the projects on its volume, and keeps what they have in common once:
  *
- * - On the volume of the app's data: `<data>/checkpoint-store/`.
- * - On another volume: `<volume>/.ohmygame-checkpoints/<installation>/`, one
- *   for each installation of the app whose projects are there.
- * - Where that cannot be written, inside the workspace, in the folder it
- *   keeps for this computer, which snapshots leave out.
+ * - In the app's data, `<data>/checkpoint-store/`, unless what follows applies.
+ * - On another volume that can clone files, as a clone made there shows:
+ *   `<volume>/.ohmygame-checkpoints/<installation>/`, one for each
+ *   installation of the app whose projects are there. A volume that cannot
+ *   clone, or whose root cannot be written, uses the store in the app's data:
+ *   there the history gains nothing from being beside the workspace.
+ *
+ * The history is never kept inside the workspace, which is copied, shared
+ * and put under version control as the user sees fit.
  *
  * A store keeps the history of each project in `histories/<id>/`: its newest
  * snapshot, the commits it wrote, and the records of its operations. The
@@ -53,7 +58,6 @@ const DESCRIPTOR_FILE = "checkpoint-store.json";
 const STORE_FILE = "store.json";
 const DATA_STORE = "checkpoint-store";
 const VOLUME_STORE = ".ohmygame-checkpoints";
-const LOCAL_STORE = [...PROJECT_LOCAL_DIRECTORY.split("/"), "checkpoint-store"];
 const BESIDE_STORE = "checkpoint-store";
 const HISTORIES = "histories";
 const STORE_VERSION = 2;
@@ -93,7 +97,6 @@ export const HISTORY_FILES = {
 type Placement =
   | { kind: "data" }
   | { kind: "volume"; root: string }
-  | { kind: "local" }
   | { kind: "beside" };
 
 interface Descriptor {
@@ -134,9 +137,16 @@ export class CheckpointRepositories {
   /** What each project's descriptor looked like when its history was opened. */
   readonly #descriptors = new Map<string, string>();
   #installation: Promise<string> | undefined;
+  /** The store each volume other than the app's data gets, or undefined where it uses the one in the app's data. */
+  readonly #volumes = new Map<string, Promise<string | undefined>>();
 
   constructor(
-    readonly options: { dataDirectory?: string; clone?: CloneFile } = {},
+    readonly options: {
+      dataDirectory?: string;
+      clone?: CloneFile;
+      /** The root of the volume a workspace is on, or undefined when it is the app's data's; for tests. */
+      volume?: (workspace: string, data: string) => Promise<string | undefined>;
+    } = {},
   ) {}
 
   /**
@@ -415,21 +425,53 @@ export class CheckpointRepositories {
     if (!data || !samePath(path.dirname(path.dirname(storageOf(project))), data))
       return { kind: "beside" };
     const workspace = await realpath(project.workspacePath);
-    const [own, other] = await Promise.all([stat(workspace), stat(data)]);
-    if (own.dev === other.dev) return { kind: "data" };
-    try {
-      const volume = await volumeRoot(workspace, own.dev);
-      const folder = path.join(volume, VOLUME_STORE);
-      await mkdir(folder).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "EEXIST") throw error;
-      });
-      if (process.platform === "win32") await hide(folder);
-      const root = path.join(folder, await this.#installationId());
-      await this.#store(root, true);
-      return { kind: "volume", root };
-    } catch {
-      return { kind: "local" };
+    const volume = await (this.options.volume ?? otherVolume)(workspace, data);
+    if (!volume) return { kind: "data" };
+    let found = this.#volumes.get(volume);
+    if (!found) {
+      found = this.#volumeStore(volume).catch(() => undefined);
+      this.#volumes.set(volume, found);
     }
+    const root = await found;
+    // Asked again next time: the volume may be writable then, or a store that was removed made again.
+    if (!root) this.#volumes.delete(volume);
+    else
+      try {
+        await this.#store(root, true);
+      } catch {
+        this.#volumes.delete(volume);
+        return { kind: "data" };
+      }
+    return root ? { kind: "volume", root } : { kind: "data" };
+  }
+
+  /** The store of this installation on a volume, or undefined when its files cannot be cloned there. */
+  async #volumeStore(volume: string): Promise<string | undefined> {
+    const folder = path.join(volume, VOLUME_STORE);
+    const made = await mkdir(folder).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") throw error;
+        return false;
+      },
+    );
+    // A clone made there tells, whatever the volume is: a file system, a network share or a disk image.
+    const probe = path.join(folder, `.clone-probe-${randomUUID()}`);
+    let cloned = false;
+    try {
+      await writeFile(probe, "OhMyGame checks that this volume can clone files.\n", { flag: "wx" });
+      cloned = await (this.options.clone ?? cloneFile)(probe, `${probe}-clone`).catch(() => false);
+    } finally {
+      await rm(probe, { force: true });
+      await rm(`${probe}-clone`, { force: true });
+    }
+    if (!cloned) {
+      // Only a folder this made, and that nothing else was put in meanwhile, is taken away again.
+      if (made) await rmdir(folder).catch(() => {});
+      return undefined;
+    }
+    if (process.platform === "win32") await hide(folder);
+    return path.join(folder, await this.#installationId());
   }
 
   #root(placement: Placement, project: CheckpointProject): string {
@@ -439,8 +481,6 @@ export class CheckpointRepositories {
         return path.join(path.dirname(path.dirname(storageOf(project))), DATA_STORE);
       case "volume":
         return placement.root;
-      case "local":
-        return path.join(project.workspacePath, ...LOCAL_STORE);
       case "beside":
         return path.join(storageOf(project), BESIDE_STORE);
     }
@@ -662,13 +702,18 @@ async function readDescriptor(file: string): Promise<Descriptor | undefined> {
     HISTORY_ID.test(history) &&
     !!placement &&
     (placement.kind === "data" ||
-      placement.kind === "local" ||
       placement.kind === "beside" ||
       (placement.kind === "volume" &&
         typeof placement.root === "string" &&
         path.isAbsolute(placement.root)));
   if (!valid) throw new CheckpointStoreError(`${file} cannot be read`);
   return record as Descriptor;
+}
+
+/** The root of the volume the workspace is on, or undefined when it is the volume of the app's data. */
+async function otherVolume(workspace: string, data: string): Promise<string | undefined> {
+  const [own, other] = await Promise.all([stat(workspace), stat(data)]);
+  return own.dev === other.dev ? undefined : await volumeRoot(workspace, own.dev);
 }
 
 /** The mount point of the volume a path is on: the highest folder above it on the same device. */

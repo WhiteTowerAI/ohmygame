@@ -401,7 +401,6 @@ export interface CheckpointLocation {
   migrating: boolean;
 }
 
-/** How far moving checkpoints from where earlier versions kept them has come. */
 export interface CheckpointStoreOptions {
   /**
    * The app's data folder, where projects on its volume keep their
@@ -411,6 +410,8 @@ export interface CheckpointStoreOptions {
   dataDirectory?: string;
   /** How files are cloned; for tests. */
   clone?: CloneFile;
+  /** The root of the volume a workspace is on, or undefined when it is the app's data's; for tests. */
+  volume?: (workspace: string, data: string) => Promise<string | undefined>;
 }
 
 /**
