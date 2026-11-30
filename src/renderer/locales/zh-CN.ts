@@ -994,6 +994,7 @@ const zhCN: typeof en = {
   },
   navigation: {
     backTo: "返回{{page}}",
+    backToApp: "返回应用",
   },
   conversationInstructions: {
     title: "本对话的指令",

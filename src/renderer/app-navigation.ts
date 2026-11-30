@@ -97,7 +97,26 @@ function readLocation(previous: NavigationLocation): NavigationLocation {
     };
     window.history.replaceState(state, "", window.location.href);
   }
+  // Settings remembers the page it was opened from, with that page's own
+  // history state, for its Back to app; moving between sections keeps it.
+  if (route.page === "settings" && !isReturn(state.settingsReturnTo)) {
+    const from: SettingsReturn = previous.route.page === "settings"
+      ? (isReturn(previous.state.settingsReturnTo) ? previous.state.settingsReturnTo : { hash: "#/", state: {} })
+      : { hash: previous.hash || "#/", state: previous.state };
+    state = { ...state, settingsReturnTo: from };
+    window.history.replaceState(state, "", window.location.href);
+  }
   return { hash, route, state, read: true };
+}
+
+interface SettingsReturn {
+  hash: string;
+  state: Record<string, unknown>;
+}
+
+function isReturn(value: unknown): value is SettingsReturn {
+  return !!value && typeof value === "object" && typeof (value as SettingsReturn).hash === "string"
+    && (value as SettingsReturn).hash.startsWith("#/") && !!(value as SettingsReturn).state && typeof (value as SettingsReturn).state === "object";
 }
 
 function returnPageLabel(hash: string): string {
@@ -158,9 +177,12 @@ export function useAppNavigation() {
   );
 
   const projectReturnTo = projectReturnHash(location.state);
+  const settingsReturn = isReturn(location.state.settingsReturnTo) ? location.state.settingsReturnTo : { hash: "#/", state: {} };
   return {
     route: location.route,
     navigate,
+    /** Leaves Settings for the page it was opened from. */
+    leaveSettings: () => navigate(settingsReturn.hash, { state: settingsReturn.state }),
     projectReturnTo,
     projectBackLabel: t("navigation.backTo", {
       page: returnPageLabel(projectReturnTo),

@@ -644,8 +644,33 @@
   min-height: 0;
 }
 
+/* Without the sidebar (Settings), the sheet takes the window, raised on its
+   canvas, and its side column takes the sidebar's place. */
+.page-frame.is-bare {
+  --sidebar-width: 0px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "sheet";
+  background: var(--color-canvas);
+}
+
+.page-frame.is-bare > .page-sheet {
+  margin: 6px;
+  box-shadow: var(--shadow-raised);
+}
+
+/* The page grid: at most --page-width (1056) and centred, a 256 column
+   beside an 800 one (720 of content and its margins). The aside sits still; the page
+   beside it scrolls, out to the sheet's edge. */
 .page-sheet-with-aside {
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: minmax(var(--space-4), 1fr) 256px minmax(0, 800px) minmax(0, 1fr);
+}
+
+.page-sheet-with-aside > * {
+  grid-column: 3 / -1;
+}
+
+.page-sheet-with-aside > .page-aside {
+  grid-column: 2;
 }
 
 .page-aside {
@@ -653,8 +678,13 @@
   flex-direction: column;
   gap: 1px;
   min-height: 0;
-  padding: var(--space-4) var(--space-3);
+  padding: var(--space-6) 0 var(--space-4);
   overflow: auto;
+}
+
+/* macOS: the aside starts below the window's buttons. */
+.desktop-macos .page-aside {
+  padding-top: 42px;
 }
 
 /* Installing: nothing to click while the app closes to put the update in place. */

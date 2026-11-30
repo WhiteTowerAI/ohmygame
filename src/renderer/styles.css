@@ -1316,7 +1316,7 @@ select.settings-search-input {
 }
 
 .sidebar-page-inner {
-  width: min(1100px, 100%);
+  width: min(var(--page-width), 100%);
   margin: 0 auto;
 }
 
@@ -6732,7 +6732,7 @@ button {
   gap: 4px;
   margin-top: -4px;
   opacity: 0;
-  transition: opacity 120ms ease;
+  transition: opacity var(--duration-reveal) ease;
 }
 
 .user-message:hover + .user-message-actions,
@@ -6977,7 +6977,7 @@ button {
 .assistant-response-footer button,
 .assistant-response-footer time {
   opacity: 0;
-  transition: opacity 120ms ease;
+  transition: opacity var(--duration-reveal) ease;
 }
 
 .assistant-response-latest .assistant-response-footer button,

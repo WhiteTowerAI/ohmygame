@@ -41,7 +41,7 @@ async function renderAccount(): Promise<void> {
     root.render(
       <SettingsPage
         section="account"
-        onNavigate={() => {}}
+        onLeave={() => {}}
         onSectionChange={() => {}}
       />,
     ),

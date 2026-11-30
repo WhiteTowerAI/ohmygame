@@ -719,14 +719,14 @@ Minimize, Maximize or Restore, and Close in the app's colours over the page's
 top right corner. The controls remain available when Community asks to unpublish
 a game or the application shows its error page.
 
-The panels' tab strips along the window's top are the title bar
-(`project-frame.tsx`, `panel-layout.tsx`): the leftmost strip starts with the
-rail's toggle and the project's name, the rightmost ends with the project's
-actions, and the panels' tabs sit between them. Above the rail the title bar
-holds the macOS window controls; elsewhere the rail's logo sits there. Beside the
-project's name a lone panel, usually Chat, shows no tab of its own. When the
-panels stack, or the area at the end is narrower than 560px, the title bar is
-a row of its own above the panels.
+The title bar is a 42px row of its own (`project-frame.tsx`): the rail's
+toggle and the project's name at its start, the project's actions at its end.
+Above the rail it holds the macOS window controls, centred on its middle;
+elsewhere the rail's logo sits there, and on Windows the window's buttons are
+as tall as it. Under it each area of panels is a card on the window's canvas
+(`panel-layout.tsx`), 8px apart, raised by a ring and a soft shadow, with its
+own strip of tabs; the chat's tab reads its conversation's title. With the rail
+hidden the cards keep the same gap from the window's left edge.
 The title bar holds the project's name as its menu (**Project settings**,
 **Plugins**, **Open folder** in the desktop app, **Export project**, the
 plugins' own commands, and **Remove from OhMyGame**, which asks first, then
@@ -741,8 +741,7 @@ the project's menu, and either export, saves the open design first.
 
 Actions for the whole project stay in the title bar and its menu; a panel's
 toolbar holds only what acts on that panel, and no action repeats across panels.
-A thin line separates the open panel's toolbar from the project's actions. The
-Game panel's toolbar keeps the viewport, element picking and reload in view;
+The Game panel's toolbar keeps the viewport, element picking and reload in view;
 tuning, recording, opening in the browser, restarting the preview service and
 the logs wait in its more menu.
 
@@ -862,8 +861,9 @@ tooltip on hover or focus. As everywhere in the app, the first tooltip waits a
 moment and the next ones show at once while the pointer moves along the icons.
 Its edge drags between
 200 and 360px (double-click restores 232px); both stay across pages and
-restarts. Settings is a page in this frame, with its sections beside the
-content in four groups: General, Appearance, and desktop Notifications; AI (Agents, Providers, Web
+restarts. Settings is a page of its own, without the sidebar: one sheet over
+the window, **Back to app** (to the page it was opened from) above its sections,
+and the sections beside the content in four groups: General, Appearance, and desktop Notifications; AI (Agents, Providers, Web
 Search); Connections (MCP Server, Network); and Account and About. Billing is
 hidden until it ships; `#/settings/billing` still opens it.
 `#/settings` opens General. General's choices stay on this computer
@@ -1043,7 +1043,11 @@ view. An area's **+** reopens a closed panel there; it shows only while a panel
 is closed. An area's **Maximize**, or a double click on one of its tabs, lets it
 fill the project, chat included, until **Restore** or another double click; it
 isn't saved, and dragging a tab restores the layout first. A chat wider than
-its column, maximized or in the middle area, reads in one centered column. Area edges drag to
+its column, maximized or in the middle area, reads in one centered column of
+696px, its composer 12px wider on each side. Read back far enough that the
+latest message is out of sight, **Jump to latest** shows above the composer. The
+conversation lists (the rail's and the chat's history) keep their order while
+open, so a conversation that changes doesn't move under the pointer. Area edges drag to
 resize. A moved or closed panel keeps its state, such as the open file, the
 design canvas or a running game, until the project closes: a closed panel's
 view waits hidden in the page, and views move with `moveBefore`, which keeps an

@@ -89,6 +89,8 @@
      the composer); floating is a menu or popover; overlay is a dialog. Dark
      adds a lit top edge. */
   --shadow-hairline: 0 0 0 1px var(--color-border);
+  /* a card's own edge, inside it: settings' groups */
+  --shadow-edge: inset 0 0 0 0.5px var(--color-border);
   --shadow-card: none;
   --shadow-ring: rgb(255 255 255 / 12%);
   --shadow-drop: rgb(0 0 0 / 30%);
@@ -115,6 +117,8 @@
   --text-lg: 15px;
   /* the chat's reading size, a step above the interface's */
   --text-chat: 14px;
+  /* a page's title, such as a settings section's */
+  --text-title: 17px;
   --text-xl: 20px;
   --weight-regular: 400;
   --weight-medium: 500;
@@ -137,6 +141,9 @@
   --icon-size-md: 16px;
   --icon-size-lg: 20px;
 
+  /* the widest a page's content runs (Home, Settings, Plugins), centred */
+  --page-width: 1056px;
+
   /* layers */
   --z-canvas-notice: 13;
 
@@ -144,6 +151,8 @@
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --duration-fast: 120ms;
   --duration-base: 200ms;
+  /* actions that show on hover, such as a message's copy */
+  --duration-reveal: 150ms;
 
   color-scheme: dark;
 }

@@ -61,7 +61,7 @@ it("shows recovery actions and routes retry to the failed update phase", async (
   await act(async () => root.render(
     <SettingsPage
       section="about"
-      onNavigate={() => {}}
+      onLeave={() => {}}
       onSectionChange={onSectionChange}
     />,
   ));
@@ -90,7 +90,7 @@ it("shows recovery actions and routes retry to the failed update phase", async (
 it("shows bundled notes in browser settings without an update bridge", async () => {
   Reflect.deleteProperty(window, "ohMyGameDesktop");
   await act(async () => root.render(
-    <SettingsPage section="about" onNavigate={() => {}} onSectionChange={() => {}} />,
+    <SettingsPage section="about" onLeave={() => {}} onSectionChange={() => {}} />,
   ));
   expect(container.querySelector(".settings-changelog-content")?.textContent?.trim()).toBeTruthy();
   expect(container.querySelector('.ui-collapsible-trigger[aria-expanded="true"] .ui-collapsible-title')?.textContent).toBe(`v${__APP_VERSION__}`);
@@ -126,7 +126,7 @@ it("keeps an update event that arrives before the first state query answers", as
 it("shows new notes received over the desktop update subscription while downloading", async () => {
   updates.state.mockResolvedValue({ currentVersion: "0.0.0-beta.4.6", status: { type: "idle" } });
   await act(async () => root.render(
-    <SettingsPage section="about" onNavigate={() => {}} onSectionChange={() => {}} />,
+    <SettingsPage section="about" onLeave={() => {}} onSectionChange={() => {}} />,
   ));
   await act(async () => updates.onState.mock.calls[0][0]({
     currentVersion: "0.0.0-beta.4.6",
@@ -145,7 +145,7 @@ it("shows one update action and keeps download and restart controls tied to thei
   };
   updates.state.mockResolvedValue(available);
   await act(async () => root.render(
-    <SettingsPage section="about" onNavigate={() => {}} onSectionChange={() => {}} />,
+    <SettingsPage section="about" onLeave={() => {}} onSectionChange={() => {}} />,
   ));
   const action = () => container.querySelector<HTMLButtonElement>(".settings-about-actions button");
   // The sidebar's pill sits at the account's end; its name shows on hover, its full label to assistive tech.
@@ -191,7 +191,7 @@ it("shows one update action and keeps download and restart controls tied to thei
 it("tells macOS that the app reopens by itself, and how to update one macOS runs from a read-only copy", async () => {
   Object.defineProperty(window, "ohMyGameDesktop", { configurable: true, value: { platform: "darwin", updates } });
   updates.state.mockResolvedValue({ currentVersion: "1.0.0", status: { type: "installing", version: "1.1.0" } } satisfies DesktopUpdateState);
-  await act(async () => root.render(<SettingsPage section="about" onNavigate={() => {}} onSectionChange={() => {}} />));
+  await act(async () => root.render(<SettingsPage section="about" onLeave={() => {}} onSectionChange={() => {}} />));
   await vi.waitFor(() => expect(container.textContent).toContain("OhMyGame closes and reopens by itself in about a minute"));
 
   const notify = updates.onState.mock.calls[0][0];

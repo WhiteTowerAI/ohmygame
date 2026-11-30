@@ -44,7 +44,7 @@ afterEach(async () => {
 
 async function render(permission: AgentNotificationPermission): Promise<void> {
   notifications.permission.mockResolvedValue(permission);
-  await act(async () => root.render(<SettingsPage section="notifications" onNavigate={() => {}} onSectionChange={() => {}} />));
+  await act(async () => root.render(<SettingsPage section="notifications" onLeave={() => {}} onSectionChange={() => {}} />));
 }
 
 function toggle(): HTMLButtonElement {
@@ -102,7 +102,7 @@ it("loads the desktop background choice and keeps it unchanged when saving fails
   Object.assign(window.ohMyGameDesktop!, { backgroundRunning });
   const control = () => container.querySelector('[role="switch"][aria-label="Keep running after closing the window"]') as HTMLButtonElement;
   try {
-    await act(async () => root.render(<SettingsPage section="general" onNavigate={() => {}} onSectionChange={() => {}} />));
+    await act(async () => root.render(<SettingsPage section="general" onLeave={() => {}} onSectionChange={() => {}} />));
     expect(control().disabled).toBe(true);
     await act(async () => finish(false));
     expect(control().disabled).toBe(false);
@@ -123,7 +123,7 @@ it("clears the GPU fallback before offering to restart with hardware acceleratio
   window.ohMyGameDesktop = { ...previous!, gpuFallback, restartApp };
   const button = (text: string) => [...container.querySelectorAll("button")].find((item) => item.textContent === text)!;
   try {
-    await act(async () => root.render(<SettingsPage section="general" onNavigate={() => {}} onSectionChange={() => {}} />));
+    await act(async () => root.render(<SettingsPage section="general" onLeave={() => {}} onSectionChange={() => {}} />));
     expect(gpuFallback.set).not.toHaveBeenCalled();
     await act(async () => button("Turn back on").click());
     expect(gpuFallback.set).toHaveBeenCalledWith(false);

@@ -1009,6 +1009,7 @@ const en = {
   },
   navigation: {
     backTo: "Back to {{page}}",
+    backToApp: "Back to app",
   },
   conversationInstructions: {
     title: "This conversation's instructions",
