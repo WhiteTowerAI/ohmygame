@@ -59,6 +59,8 @@ export const PLUGIN_ASSISTANT_LIMITS = {
   chars: 300_000,
   /** A tool's answer, as the model reads it and the conversation keeps it. */
   resultChars: 20_000,
+  /** A coding agent's run, one turn with every step in it. */
+  agentTurnMs: 300_000,
 } as const;
 
 /** Checks a run's request from a plugin, returning it or why it is refused. */

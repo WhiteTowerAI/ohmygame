@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AgentRuntimeService } from "../src/daemon/agent-runtimes/service.js";
 import { createApp } from "../src/daemon/app.js";
 import { OnboardingStore } from "../src/daemon/onboarding.js";
 import { MediaProviderKeyStore } from "../src/daemon/media-provider-settings.js";
@@ -204,6 +205,21 @@ describe("onboarding API", () => {
     expect((await complete(create())).statusCode).toBe(409);
     await preferences.setVisibility("test", [model.id], true);
     expect((await complete(create())).json().status).toBe("completed");
+  });
+
+  it("completes with only a coding agent's model", async () => {
+    const { create } = await fixture();
+    vi.spyOn(AgentRuntimeService.prototype, "models").mockResolvedValue({
+      models: [{ provider: "claude-code-cli", id: "sonnet", name: "Sonnet", providerName: "Claude Code", reasoningLevels: [], standalone: true }],
+      loading: [],
+    });
+    const response = await create().inject({
+      method: "PUT",
+      url: "/settings/onboarding",
+      payload: { status: "completed", step: "connect" },
+    });
+    expect(response.json().status).toBe("completed");
+    vi.restoreAllMocks();
   });
 
   it("rejects invalid state and protects reads and writes with the daemon token", async () => {

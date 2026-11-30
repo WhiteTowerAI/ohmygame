@@ -76,7 +76,8 @@ import { ConversationImageStore } from "./conversation-images.js";
 import { OwnedPlaytestDriver } from "./owned-playtest.js";
 import { createGameUseTool } from "./playtest-tools.js";
 import { ExternalMcpService } from "./external-mcp.js";
-import { textGenerationModel, generateCreativeText, generateDesignDocumentMarkdown, generateDesignTable, generateGameIdea, generateProjectName } from "./text-generation.js";
+import { generateCreativeText, generateDesignDocumentMarkdown, generateDesignTable, generateGameIdea, generateProjectName } from "./text-generation.js";
+import { TextModels } from "./text-models.js";
 import { ProjectNaming, type ProjectNameGenerator } from "./project-naming.js";
 import { resolveCanvasTextReferences } from "./canvas-text-references.js";
 import type { CanvasDocumentGenerationRequest, CanvasDocumentDetail } from "../shared/canvas-document.js";
@@ -175,7 +176,7 @@ import { PluginDevelopment } from "./plugin-development.js";
 import { exportPlugin, PluginExportError } from "./plugin-export.js";
 import { GitHubAccount, GitHubError } from "./plugin-github.js";
 import { DeclinedUnreadableError, PluginSourceError, PluginSources, type PluginSourceNetwork } from "./plugin-sources.js";
-import { capabilityGrants, installedVersionUsed, missingGrants, projectFolderKey, readProjectFile, type ProjectKind } from "./project-plugins.js";
+import { capabilityGrants, missingGrants, projectFolderKey, projectPluginSuits, readProjectFile, type ProjectKind } from "./project-plugins.js";
 import { startPluginUiServer, type PluginUiServer } from "./plugin-ui-server.js";
 import { PluginPageStorage, PluginPageStorageError } from "./plugin-page-storage.js";
 import { PluginPageFetchError, pluginPageFetch, recordProjectPluginError } from "./plugin-pages.js";
@@ -241,6 +242,8 @@ export interface AppOptions {
   imageFetch?: typeof fetch;
   model3DGenerator?: Model3DGenerator;
   model3DFetch?: typeof fetch;
+  /** How long Meshy, Tripo and Hyper3D wait between looks at a generation, in tests. */
+  model3DPollIntervalMs?: number;
   videoGenerator?: VideoGenerator;
   videoFetch?: typeof fetch;
   audioGenerator?: AudioGenerator;
@@ -265,8 +268,10 @@ export interface AppOptions {
   preinstalledPluginsDirectory?: string;
   /** Safe mode: every plugin is off, its own choices kept for when the app starts normally. */
   pluginSafeMode?: boolean;
-  /** Examples prepared by scripts/prepare-examples.ts; omitted means no examples. */
+  /** Catalog and covers bundled with the app; omitted means no examples. */
   examplesDirectory?: string;
+  /** Full example folders already prepared in a development checkout. */
+  preparedExamplesDirectory?: string;
   playtestDriver?: GameRuntimeAdapter;
   browserDriver?: BrowserDriver;
   webSearchFetch?: typeof fetch;
@@ -483,7 +488,7 @@ const reviseLastPromptSchema = {
     type: "object",
     additionalProperties: false,
     required: ["prompt"],
-    properties: { prompt: { type: "string", minLength: 1 } },
+    properties: { prompt: { type: "string", minLength: 1 }, mode: { enum: ["normal", "planning"] } },
   },
 } as const;
 
@@ -668,7 +673,7 @@ export function createApp(options: AppOptions = {}) {
       await moveLocalGameServices(project, () => localMultiplayer.gameServices(project.id));
     } catch {}
   };
-  const examples = new ExampleStore(options.examplesDirectory);
+  const examples = new ExampleStore(options.examplesDirectory, dataDirectory, options.preparedExamplesDirectory);
   const localPublisher = options.localDebug ? new LocalPublisher() : undefined;
   const cloudModels = new CloudModelsClient(options.cloudApiUrl ?? options.publishApiUrl ?? process.env.CLOUD_API_URL ?? process.env.PUBLISH_API_URL ?? "http://127.0.0.1:43130", options.cloudFetch);
   const publisher = localPublisher ?? new RemotePublisher({
@@ -757,10 +762,25 @@ export function createApp(options: AppOptions = {}) {
     const runtime = await getModelRuntime();
     return resolveModel(runtime, (await runtime.getAvailable(provider)).find((model) => model.id === id));
   };
-  const availableTextModel = (model?: AgentModelRef) => {
-    const requested = textGenerationModel(model, () => configuredDefaultModel(dataDirectory, piAgentDirectory));
-    return requested ? availableModel(requested.provider, requested.id) : undefined;
-  };
+  // What canvas text, project names, game ideas and plugins answer with: Pi's
+  // models and the coding agents' that can run sealed.
+  const textModels = new TextModels({
+    runtime: getModelRuntime,
+    piModels: async (runtime) => resolveModels(runtime, (await runtime.getAvailable()).filter((model) => providerEnabled(model.provider)))
+      .filter((model) => providerModelSettings.isVisible(model)),
+    piDefault: () => configuredDefaultModel(dataDirectory, piAgentDirectory),
+    // Either field set by the project makes the default its own; the other may come from the app's.
+    projectDefault: (workspacePath) => {
+      const own = SettingsManager.create(workspacePath, piAgentDirectory).getProjectSettings();
+      return own.defaultProvider || own.defaultModel ? configuredDefaultModel(workspacePath, piAgentDirectory) : undefined;
+    },
+    agents: {
+      models: () => agentRuntimes.models(),
+      model: (ref) => agentRuntimes.model(ref.provider as AgentRuntimeId, ref.id),
+      run: (request) => agentRuntimes.run(request),
+      defaultModel: () => agentRuntimes.settings.defaultModel(),
+    },
+  });
   const publishConversationRenamed = (conversation: StoredConversation["summary"]) => {
     events.publish(
       conversation.projectId,
@@ -773,10 +793,10 @@ export function createApp(options: AppOptions = {}) {
     events.publish(project.id, "project.renamed", { project: { ...project } });
   };
   const projectNaming = new ProjectNaming(projects, options.generateProjectName ?? (async (prompt, model, signal) => {
-    const selected = await availableTextModel(model);
+    // The conversation's model when it can answer outside it, else the default.
+    const selected = (model && await textModels.choose(model)) || await textModels.choose(undefined);
     if (!selected || signal.aborted) return undefined;
-    const runtime = await getModelRuntime();
-    return generateProjectName(runtime, selected, prompt, signal);
+    return generateProjectName(textModels, selected, prompt, signal);
   }), publishProjectRenamed);
   const openAIImages = new OpenAIImageSettingsStore(dataDirectory);
   const imageConnection = openAIImageConnection(openAIImages, getModelRuntime);
@@ -828,12 +848,12 @@ export function createApp(options: AppOptions = {}) {
   });
   const providerModels3D = new ProviderModels3D({
     runtime: getModelRuntime,
-    meshy: { generator: new MeshyProvider(() => meshySettings.key(), options.model3DFetch, undefined, () => providerEnabled("meshy")), configured: () => meshySettings.get().configured },
-    tripo: { generator: new TripoProvider(() => tripoSettings.key(), options.model3DFetch, undefined, () => providerEnabled("tripo")), configured: () => tripoSettings.get().configured },
-    hyper3d: { generator: new Hyper3DProvider(() => hyper3dSettings.key(), options.model3DFetch, undefined, () => providerEnabled("hyper3d")), configured: () => hyper3dSettings.get().configured },
+    meshy: { generator: new MeshyProvider(() => meshySettings.key(), options.model3DFetch, options.model3DPollIntervalMs, () => providerEnabled("meshy")), configured: () => meshySettings.get().configured },
+    tripo: { generator: new TripoProvider(() => tripoSettings.key(), options.model3DFetch, options.model3DPollIntervalMs, () => providerEnabled("tripo")), configured: () => tripoSettings.get().configured },
+    hyper3d: { generator: new Hyper3DProvider(() => hyper3dSettings.key(), options.model3DFetch, options.model3DPollIntervalMs, () => providerEnabled("hyper3d")), configured: () => hyper3dSettings.get().configured },
     customProviders: () => providerModelSettings.customProviderCatalog(),
     nativeModels: (id) => providerModelSettings.models3D(id), isVisible: (model) => providerModelSettings.isVisible(model),
-    isEnabled: providerEnabled, request: options.model3DFetch, defaultModel: () => providerModelSettings.defaultModel3D(), cloud: cloudModels,
+    isEnabled: providerEnabled, request: options.model3DFetch, pollIntervalMs: options.model3DPollIntervalMs, defaultModel: () => providerModelSettings.defaultModel3D(), cloud: cloudModels,
     plugins: { waitingForKey: (kind) => pluginMediaProviders.waitingForKey(kind), balance3D: (provider, signal) => pluginMediaProviders.balance3D(provider, signal), model3DProviders: () => pluginMediaProviders.model3DProviders(), animationActions: (model, options, signal) => pluginMediaProviders.animationActions(model, options, signal), animate3D: (model, input, signal) => pluginMediaProviders.animate3D(model, input, signal), generate3D: (model, input, signal, journal) => pluginMediaProviders.generate3D(model, input, signal, journal) },
   });
   const doubaoSpeechProvider = new DoubaoSpeechProvider({
@@ -937,7 +957,6 @@ export function createApp(options: AppOptions = {}) {
     const project = await projectAtFolder(folder);
     return project ? projectKindOf(project) : undefined;
   };
-  let projectsSkipped = false;
   const preinstalledPlugins = new PreinstalledPluginManager(
     options.preinstalledPluginsDirectory ?? (bundledPlugins ? undefined : path.join(repositoryRoot, ".runtime", "preinstalled-plugins")),
     dataDirectory,
@@ -949,8 +968,6 @@ export function createApp(options: AppOptions = {}) {
     bundledOff: BUNDLED_PLUGINS_OFF,
     bundledReplacements: () => preinstalledPlugins.bundledReplacements(),
     projectKind: projectKindAtFolder,
-    // Unknown while a project couldn't be loaded, since it may run an older version.
-    projectFolders: () => projectsSkipped ? undefined : projects.list().map((project) => project.workspacePath),
     // A folder that isn't one of the person's projects, such as a draft's playground, carries nothing it runs.
     projectEngaged: async (folder) => {
       const project = await projectAtFolder(folder);
@@ -1463,8 +1480,7 @@ export function createApp(options: AppOptions = {}) {
   pluginServices.onChange((folder) => {
     if (!folder) void syncPluginAgents();
   });
-  // The app records each plugin-typed project's type when it is created; the
-  // project file can later pin a version whose type previews differently.
+  // A package update can change how the plugin's project type previews.
   async function syncPluginType(project: ProjectState): Promise<void> {
     if (!project.pluginType) return;
     const recorded = await projectKindAt(project.workspacePath, pluginServices).catch(() => undefined);
@@ -1714,7 +1730,6 @@ export function createApp(options: AppOptions = {}) {
     // A damaged welcome preference must not prevent projects from opening.
     await onboarding.load().catch((err) => app.log.warn({ err }, "Could not load onboarding state"));
     await Promise.all([library.load().then(() => projects.load((projectDirectory, cause) => {
-      projectsSkipped = true;
       app.log.warn({ err: cause, projectDirectory }, "Could not load project; skipped during startup");
     })), tools.load(), pluginConfiguration.load(),
       pluginMarketSettings.load().then(() => {
@@ -1743,8 +1758,7 @@ export function createApp(options: AppOptions = {}) {
       pluginUpdates.last = undefined;
       app.log.info({ plugins: updated.map((entry) => `${entry.id}@${entry.version}`) }, "Updated plugins that ask for nothing new");
     }).catch((err: unknown) => app.log.warn({ err }, "Could not update the plugins"));
-    const examplesWarning = await examples.load();
-    if (examplesWarning) app.log.warn(examplesWarning);
+    await examples.load((message) => app.log.warn(message));
     // After the projects, so a saved message's conversation can be found. A damaged file must not stop OhMyGame opening.
     await scheduledMessages.load().catch((err) => app.log.warn({ err }, "Could not load scheduled messages"));
     pluginModelProvidersReady = syncPluginModelProviders()
@@ -2061,7 +2075,7 @@ export function createApp(options: AppOptions = {}) {
     const id = `${marketplaceId}/${name}`;
     return isPluginId(id) ? pluginServices.index.get(id) : undefined;
   };
-  /** A prompt's mentions, each once and each of a plugin that is on. The app shows a plugin's name in the person's language, so either stays. */
+  /** A prompt's mentions, each once and each of a plugin that is on. The app shows a plugin's name in the person's language, so either stays, also with the publisher or ID the picker adds when another plugin shares it. */
   const validateMentions = async (mentions: readonly PluginMention[]): Promise<PluginMention[]> => {
     await pluginServices.ready();
     const validated: PluginMention[] = [];
@@ -2071,7 +2085,8 @@ export function createApp(options: AppOptions = {}) {
       if (pluginServices.grants.plugin(entry.id)?.enabled === false) throw new Error(`Plugin ${mention.displayName} is disabled`);
       const names = (["en", "zh-CN"] as const).map((locale) => localizePluginString(entry, entry.manifest.displayName, locale));
       if (!validated.some((other) => other.name === mention.name && other.marketplaceId === mention.marketplaceId)) {
-        validated.push({ name: mention.name, marketplaceId: mention.marketplaceId, displayName: names.includes(mention.displayName) ? mention.displayName : names[0]! });
+        const labels = names.flatMap((name) => [name, `${name} (${mention.marketplaceId})`, `${name} (${entry.id})`]);
+        validated.push({ name: mention.name, marketplaceId: mention.marketplaceId, displayName: labels.includes(mention.displayName) ? mention.displayName : names[0]! });
       }
     }
     return validated;
@@ -2391,7 +2406,7 @@ export function createApp(options: AppOptions = {}) {
     for (const project of projects.list()) {
       const resolved = await pluginServices.resolve(project.workspacePath).catch(() => undefined);
       const state = resolved?.ok ? resolved.plugins.find((item) => item.id === id) : undefined;
-      const version = state && resolved?.ok ? installedVersionUsed(resolved, state) : undefined;
+      const version = state?.entry?.source === "project" ? undefined : state?.version;
       if (version) (using[version] ??= []).push(project.name);
     }
     for (const names of Object.values(using)) names.sort((a, b) => a.localeCompare(b));
@@ -2422,11 +2437,6 @@ export function createApp(options: AppOptions = {}) {
     if (!known) return reply.code(404).send({ error: `${id} is not installed` });
     pluginServices.logs.add(id, { level: "error", source: "panel", text: request.body.text });
     return reply.code(204).send();
-  });
-  // Which projects use each installed version, so older ones no project uses can go.
-  app.get<{ Params: { publisher: string; name: string } }>("/plugin-store/:publisher/:name/usage", async (request): Promise<Record<string, string[]>> => {
-    await pluginServices.ready();
-    return projectsUsingPlugin(`${request.params.publisher}/${request.params.name}`);
   });
   app.delete<{ Params: { publisher: string; name: string; version: string }; Querystring: { keepData?: string } }>("/plugin-store/:publisher/:name/:version", {
     schema: { querystring: { type: "object", additionalProperties: false, properties: { keepData: { type: "string", enum: ["true"] } } } },
@@ -2462,13 +2472,15 @@ export function createApp(options: AppOptions = {}) {
     const states = resolved?.ok ? resolved.plugins : [];
     const kind = projectKindOf(project);
     const owner = resolved?.ok && resolved.file ? projectTypePlugin(resolved.file.type) : undefined;
-    // Each plugin's newest version that suits the project is the one to turn on;
-    // one that doesn't suit it is listed only to turn off, if its file asks for it.
+    const type = resolved?.ok ? resolved.file?.type : undefined;
+    // An installed plugin is offered only if it works in this project.
     const offered = new Map<string, PluginIndexEntry>();
-    for (const entry of pluginServices.index.entries())
-      if (!offered.has(entry.id) && pluginServices.grants.plugin(entry.id)?.enabled !== false && !pluginApiIssue(entry.manifest)
-        && (appWidePluginSuits(entry.manifest.appliesTo, kind) || owner === entry.id))
-        offered.set(entry.id, entry);
+    for (const id of new Set(pluginServices.index.entries().map((entry) => entry.id))) {
+      const entry = pluginServices.index.get(id)!;
+      if (pluginServices.grants.plugin(id)?.enabled !== false && !pluginApiIssue(entry.manifest)
+        && projectPluginSuits(entry, kind, type))
+        offered.set(id, entry);
+    }
     const ids = [...new Set([...states.map((state) => state.id), ...offered.keys()])]
       .sort((a, b) => a === owner ? -1 : b === owner ? 1 : a.localeCompare(b));
     // What only joins the app itself isn't a project's to carry.
@@ -2488,7 +2500,6 @@ export function createApp(options: AppOptions = {}) {
           ...(state.status === "off" || state.status === "invalid" ? {} : { used: state.version }),
           ...(state.issues ? { issues: state.issues } : {}),
           ...(entry?.manifest.contributes?.commands?.some((command) => command.slots?.some((slot) => slot.slot === "game.start")) ? { startsGame: true as const } : {}),
-          versions: [],
           providesType: state.providesType,
           everyProject: false,
           capabilities: entry ? capabilityGrants(entry.manifest) : [],
@@ -2503,15 +2514,10 @@ export function createApp(options: AppOptions = {}) {
         id,
         displayName: entry ? localizePluginString(entry, entry.manifest.displayName, locale) : id,
         description: entry ? localizePluginString(entry, entry.manifest.description, locale) : "",
-        // The version turning it on gives, which a version the project pins differs from.
-        version: offered.get(id)?.version ?? entry?.version ?? state?.version ?? "",
+        version: entry?.version ?? state?.version ?? "",
         ...(state ? { used: state.version, status: state.status } : {}),
         ...(state?.detected ? { detected: true as const } : {}),
         ...(entry?.manifest.contributes?.commands?.some((command) => command.slots?.some((slot) => slot.slot === "game.start")) ? { startsGame: true as const } : {}),
-        // Installed versions that work here, newest first, to move the project between.
-        versions: pluginServices.index.versions(id)
-          .filter((item) => !pluginApiIssue(item.manifest) && (appWidePluginSuits(item.manifest.appliesTo, kind) || owner === id))
-          .map((item) => item.version),
         providesType: state?.providesType ?? false,
         everyProject: pluginServices.onInEveryProject(id),
         ...(copyable(id) ? { canCopy: true as const } : {}),
@@ -2522,9 +2528,9 @@ export function createApp(options: AppOptions = {}) {
     });
     return { plugins };
   });
-  // Turns a plugin on or off in a project. With a version, it moves the project there: an update or a rollback.
-  app.put<{ Params: { projectId: string; publisher: string; name: string }; Body: { on: boolean; version?: string } }>("/projects/:projectId/plugins/:publisher/:name", {
-    schema: { body: { type: "object", required: ["on"], additionalProperties: false, properties: { on: { type: "boolean" }, version: { type: "string", maxLength: 256 } } } },
+  // Turns a plugin on or off in a project.
+  app.put<{ Params: { projectId: string; publisher: string; name: string }; Body: { on: boolean } }>("/projects/:projectId/plugins/:publisher/:name", {
+    schema: { body: { type: "object", required: ["on"], additionalProperties: false, properties: { on: { type: "boolean" } } } },
   }, async (request, reply) => {
     const project = projects.get(request.params.projectId);
     if (!project) return reply.code(404).send({ error: "Project not found" });
@@ -2534,7 +2540,6 @@ export function createApp(options: AppOptions = {}) {
       // A project made before plugins could be per project gets its `ohmygame.json` now.
       const initialType = (CORE_PROJECT_TYPES as readonly string[]).includes(project.type) ? project.type : "general";
       await pluginServices.setProjectPlugin(project.workspacePath, `${request.params.publisher}/${request.params.name}`, request.body.on, {
-        ...(request.body.version ? { version: request.body.version } : {}),
         initialType,
       });
       // The change listener does this too; waiting here means the reply follows it.
@@ -2949,10 +2954,7 @@ export function createApp(options: AppOptions = {}) {
 
   // Plugins asking the person's language models (`capabilities.models`), from a page or native code.
   const pluginModels = new PluginModels({
-    runtime: getModelRuntime,
-    models: async (runtime) => resolveModels(runtime, (await runtime.getAvailable()).filter((model) => providerEnabled(model.provider)))
-      .filter((model) => providerModelSettings.isVisible(model)),
-    defaultModel: (workspacePath) => configuredDefaultModel(workspacePath ?? dataDirectory, piAgentDirectory),
+    models: textModels,
     log: (plugin, text) => pluginServices.logs.add(plugin, { level: "info", source: "host", text }),
   });
   pluginServices.native.serveModels(async (plugin, folder, request, signal) => {
@@ -3581,6 +3583,12 @@ export function createApp(options: AppOptions = {}) {
     return { type: Object.keys(kinds).find((kind) => kinds[kind] === recognized[0]!.id) ?? recognized[0]!.id };
   });
 
+  const exampleErrorReply = (request: FastifyRequest, reply: FastifyReply, cause: unknown) => {
+    if (!(cause instanceof ExampleError)) throw cause;
+    if (cause.code) request.log.warn({ err: cause }, "Could not prepare example");
+    return reply.code(cause.statusCode).send({ error: cause.message, code: cause.code });
+  };
+
   app.post<{ Body: CreateProjectRequest }>("/projects", { schema: createProjectSchema }, async (request, reply) => {
     try {
       if (request.body?.template) {
@@ -3629,7 +3637,6 @@ export function createApp(options: AppOptions = {}) {
             throw new ExampleError(cause instanceof Error ? cause.message : String(cause), 400);
           }
         }
-        // An adopted folder keeps the version it pins, so the record comes from that version.
         const { kind, pluginType } = (adopting ? await projectKindAt(request.body.workspacePath!, pluginServices) : undefined) ?? projectKind(selected);
         const project = await projects.create(request.body.name, kind, request.body.workspacePath, pluginType);
         if (!adopting) {
@@ -3651,8 +3658,7 @@ export function createApp(options: AppOptions = {}) {
       if (cause instanceof ProjectWorkspaceError) {
         return reply.code(400).send({ error: cause.message });
       }
-      if (cause instanceof ExampleError) return reply.code(cause.statusCode).send({ error: cause.message });
-      throw cause;
+      return exampleErrorReply(request, reply, cause);
     }
   });
 
@@ -3693,7 +3699,10 @@ export function createApp(options: AppOptions = {}) {
       request.raw.once("close", close);
     };
   };
-  app.addHook("preClose", async () => { for (const close of [...eventStreams]) close(); });
+  app.addHook("preClose", async () => {
+    examples.stopDownloads();
+    for (const close of [...eventStreams]) close();
+  });
 
   const watchCanvas = createCanvasWatches();
   app.get<{ Params: { projectId: string } }>("/projects/:projectId/canvas/events", async (request, reply) => {
@@ -3731,8 +3740,7 @@ export function createApp(options: AppOptions = {}) {
     try {
       return { url: await examples.playUrl(request.params.exampleId) };
     } catch (cause) {
-      if (cause instanceof ExampleError) return reply.code(cause.statusCode).send({ error: cause.message });
-      throw cause;
+      return exampleErrorReply(request, reply, cause);
     }
   });
 
@@ -3762,6 +3770,7 @@ export function createApp(options: AppOptions = {}) {
             },
           },
           reasoningLevel: { type: "string", enum: AGENT_REASONING_LEVELS },
+          nativeReasoningLevel: { type: "string", minLength: 1, maxLength: 100 },
           model: {
             type: "object",
             additionalProperties: false,
@@ -3790,30 +3799,35 @@ export function createApp(options: AppOptions = {}) {
       catch (cause) { return reply.code(cause instanceof CanvasError ? cause.statusCode : 500).send({ error: cause instanceof Error ? cause.message : String(cause) }); }
       if (table.revision !== request.body.revision) return reply.code(409).send({ error: "The table changed. Retry with the latest version." });
     }
-    const runtime = await getModelRuntime();
-    const settings = SettingsManager.create(project.workspacePath, piAgentDirectory);
-    const provider = settings.getDefaultProvider();
-    const id = settings.getDefaultModel();
-    const selected = request.body.model ?? (provider && id ? { provider, id } : undefined);
-    if (!selected) return reply.code(409).send({ error: "No language model is configured" });
-    if (!providerEnabled(selected.provider)) return reply.code(409).send({ error: "The selected provider is disabled. Enable it in Settings to continue." });
-    const model = resolveModel(runtime, runtime.getModel(selected.provider, selected.id));
-    if (!model || !runtime.hasConfiguredAuth(selected.provider)) return reply.code(409).send({ error: "The selected language model is not available" });
-    if (request.body.reasoningLevel && !supportedReasoningLevels(model).includes(request.body.reasoningLevel)) {
-      return reply.code(400).send({ error: "The selected language model does not support this reasoning level" });
+    if (request.body.model && !isAgentRuntimeId(request.body.model.provider) && !providerEnabled(request.body.model.provider))
+      return reply.code(409).send({ error: "The selected provider is disabled. Enable it in Settings to continue." });
+    const model = await textModels.choose(request.body.model, project.workspacePath);
+    if (!model) return reply.code(409).send({ error: request.body.model ? "The selected language model is not available" : "No language model is configured" });
+    const selected = model.ref;
+    let effort: { reasoningLevel?: AgentReasoningLevel; nativeReasoningLevel?: string };
+    if (model.kind === "pi") {
+      if (request.body.nativeReasoningLevel !== undefined) return reply.code(400).send({ error: "Native reasoning is only available for coding agents" });
+      if (request.body.reasoningLevel && !supportedReasoningLevels(model.model).includes(request.body.reasoningLevel)) {
+        return reply.code(400).send({ error: "The selected language model does not support this reasoning level" });
+      }
+      effort = { reasoningLevel: effectiveReasoningLevel(model.model, request.body.reasoningLevel, defaultReasoningLevel(project.workspacePath, piAgentDirectory)) };
+    } else {
+      if (request.body.reasoningLevel !== undefined) return reply.code(400).send({ error: "Use nativeReasoningLevel for a coding agent's model" });
+      const level = request.body.nativeReasoningLevel;
+      if (level && !model.model.nativeReasoningLevels?.includes(level)) return reply.code(400).send({ error: "The selected language model does not support this reasoning level" });
+      effort = level ? { nativeReasoningLevel: level } : {};
     }
-    const reasoningLevel = effectiveReasoningLevel(model, request.body.reasoningLevel, defaultReasoningLevel(project.workspacePath, piAgentDirectory));
     try {
       const references = request.body.referenceSource ? await resolveCanvasTextReferences(project.workspacePath, request.body.referenceSource, request.params.documentId) : [];
       if (document) {
-        const result = await generateDesignDocumentMarkdown(runtime, model, document.document, request.body.instruction, reasoningLevel, references);
+        const result = await generateDesignDocumentMarkdown(textModels, model, document.document, request.body.instruction, effort, references);
         return { ...result, model: selected, revision: document.revision };
       }
       if (table) {
-        const result = await generateDesignTable(runtime, model, table.table, request.body.instruction, reasoningLevel);
+        const result = await generateDesignTable(textModels, model, table.table, request.body.instruction, effort);
         return { ...result, model: selected, revision: table.revision };
       }
-      const text = await generateCreativeText(runtime, model, request.body.instruction, reasoningLevel, references);
+      const text = await generateCreativeText(textModels, model, request.body.instruction, effort, references);
       if (!text) return reply.code(502).send({ error: "The language model returned no text" });
       return { text, model: selected };
     } catch (cause) {
@@ -4294,18 +4308,23 @@ export function createApp(options: AppOptions = {}) {
       name: model.name,
       reasoningLevels: supportedReasoningLevels(model),
     });
-    // Conversations also list coding agents' models; canvas text and other one-off generation use Pi's only.
+    // Coding agents' models marked standalone also answer outside conversations.
     const agents = request.query.runtimes === "1"
       ? await agentRuntimes.models(profiles, { background: request.query.background === "1" })
       : { models: [], loading: [] };
     const nativeDefaults = request.query.runtimes === "1" ? agentRuntimes.settings.defaultModel() : undefined;
     const nativeDefault = nativeDefaults ? findAgentModel(agents.models, nativeDefaults.model) : undefined;
+    // What answers outside a conversation by default, as TextModels chooses it without a project.
+    const textDefault = request.query.runtimes === "1"
+      ? (nativeDefault?.standalone ? nativeDefault : undefined) ?? defaultModel ?? models[0] ?? agents.models.find((model) => model.standalone)
+      : undefined;
     return {
       models: [...models.map(summary), ...agents.models],
       ...(loadingProviders.length ? { loadingProviders } : {}),
       ...(agents.loading.length ? { loadingRuntimes: agents.loading } : {}),
       ...(hidden.length ? { hiddenModels: hidden.map(summary) } : {}),
       ...(nativeDefault ? { defaultModel: { provider: nativeDefault.provider, id: nativeDefault.id }, ...(nativeDefaults?.nativeReasoningLevel ? { defaultNativeReasoningLevel: nativeDefaults.nativeReasoningLevel } : {}) } : defaultModel ? { defaultModel: { provider: defaultModel.provider, id: defaultModel.id } } : {}),
+      ...(textDefault ? { textDefaultModel: { provider: textDefault.provider, id: textDefault.id } } : {}),
       defaultReasoningLevel: defaultReasoningLevel(dataDirectory, piAgentDirectory),
     };
   });
@@ -4338,12 +4357,13 @@ export function createApp(options: AppOptions = {}) {
     return reply.code(204).send();
   });
 
-  // The new game dialog's random idea: from the model the person chose, or Pi's
-  // default when that is a coding agent's; without either, the dialog uses its own.
+  // The new game dialog's random idea: from the model the person chose when it
+  // can answer outside a conversation, else the default; without any, the
+  // dialog uses its own.
   app.post<{ Body: { type: BuiltinProjectType; locale: string; model?: AgentModelRef; avoid?: string } }>("/ideas/game", { schema: gameIdeaSchema }, async (request, reply) => {
-    const model = await availableTextModel(request.body.model);
+    const model = (request.body.model && await textModels.choose(request.body.model)) || await textModels.choose(undefined);
     if (!model) return reply.code(409).send({ error: "No language model is available" });
-    const idea = await generateGameIdea(await getModelRuntime(), model, request.body, AbortSignal.timeout(30_000)).catch(() => undefined);
+    const idea = await generateGameIdea(textModels, model, request.body, AbortSignal.timeout(model.kind === "agent" ? 60_000 : 30_000)).catch(() => undefined);
     if (!idea) return reply.code(502).send({ error: "The language model returned no idea" });
     return { idea };
   });
@@ -5421,7 +5441,7 @@ export function createApp(options: AppOptions = {}) {
         const turn = await agents.reviseLast(project, conversation, request.body.prompt, async (reference) => ({
           type: reference.type,
           path: await validateWorkspaceFile(project.workspacePath, reference.path),
-        }));
+        }), request.body.mode);
         await projects.touch(project.id);
         return reply.code(202).send({ turnId: turn.turnId, queued: false });
       } catch (cause) {

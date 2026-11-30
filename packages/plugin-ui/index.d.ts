@@ -219,7 +219,7 @@ export interface PluginModelRequest {
   messages: PluginModelMessage[];
   /** Asks for JSON and reads the answer as `json`; the request fails if it isn't JSON. */
   json?: boolean;
-  /** 1 to 8,192; 2,048 when left out. */
+  /** 1 to 8,192; 2,048 when left out. A coding agent's model sets its own. */
   maxTokens?: number;
   /** One of `list()`; the default model when left out. */
   model?: { provider: string; id: string };
@@ -229,7 +229,7 @@ export interface PluginModelResult {
   text: string;
   json?: unknown;
   model: { provider: string; id: string };
-  /** Tokens read and written, which count toward the person's usage. */
+  /** Tokens read and written, which count toward the person's usage; 0 when a coding agent doesn't say. */
   usage: { input: number; output: number };
   stopReason: "stop" | "length";
 }
@@ -283,6 +283,88 @@ export interface PluginAssistant {
   history(): Promise<PluginAssistantEntry[]>;
   /** Forgets the conversation, to start over. */
   clear(): Promise<null>;
+  /**
+   * The conversation as a page draws it (API 2.38.0): call `load()`, then
+   * draw `state` on each change. `system` may be a function, called for
+   * each message, to tell the assistant what the panel shows then.
+   */
+  session(options?: { system?: string | (() => string); maxTokens?: number }): PluginAssistantSession;
+}
+
+/** A step of the assistant's turn: what it said, or a tool it used and, once `done`, its answer. */
+export type PluginAssistantItem =
+  | { kind: "text"; text: string }
+  | {
+      kind: "tool";
+      id: string;
+      name: string;
+      input: unknown;
+      result?: string;
+      error?: true;
+      done: boolean;
+      /** The run stopped before the tool answered. */
+      stopped?: true;
+    };
+
+/** One of the person's messages, or the assistant's steps after it. */
+export type PluginAssistantTurn =
+  | { role: "user"; text: string; /** How many images came with it. */ images?: number }
+  | {
+      role: "assistant";
+      items: PluginAssistantItem[];
+      /** Why it ended early: the page stopped it, it took 8 steps, or the model hit its length. */
+      stopped?: "user" | "steps" | "length";
+      /** Why the run failed. */
+      error?: string;
+    };
+
+export interface PluginAssistantSessionState {
+  /**
+   * `loading` reads the models and the conversation, or clears it;
+   * `ready` takes a message; `running` is answering one; `no-model` has no
+   * model set up, though the conversation still shows (`load()` looks
+   * again); `error` couldn't read them, says why in `error`, and `load()`
+   * tries again, or `clear()` when `canClear`.
+   */
+  status: "loading" | "ready" | "running" | "no-model" | "error";
+  /** The finished turns, oldest first. */
+  turns: PluginAssistantTurn[];
+  /** The assistant's turn while it runs. */
+  live?: Extract<PluginAssistantTurn, { role: "assistant" }>;
+  /** The models the person set up. */
+  models: PluginModel[];
+  /** The one the person chose, kept in the page's storage as `assistant.model`; the default when left out. */
+  model?: { provider: string; id: string };
+  /** The model a message goes to, named in each request: the one chosen, else the default as of the last `load()`. Images go only when its `images` is true. */
+  using?: PluginModel;
+  /** Why it can't go on, or why the last clear failed. */
+  error: string;
+  /** Whether `clear()` has something to forget: turns, or a conversation that couldn't be read. */
+  canClear: boolean;
+}
+
+export interface PluginAssistantSession {
+  readonly state: PluginAssistantSessionState;
+  /** Calls `listener` with the state on each change; returns a function that stops it. */
+  subscribe(listener: (state: PluginAssistantSessionState) => void): () => void;
+  /** Reads the models and the conversation; again later to see models set up since or try again. */
+  load(): Promise<void>;
+  /**
+   * Says `text` to the assistant when `status` is `ready`, with `images` if
+   * the model reads them; images alone make a message too. Resolves with the
+   * run's result, or undefined when it didn't run, was stopped or failed;
+   * the turn says which.
+   */
+  send(
+    text: string,
+    options?: { images?: Array<{ data: Blob | string; type?: string }> },
+  ): Promise<Awaited<ReturnType<PluginAssistant["run"]>> | undefined>;
+  /** Stops the run going on. */
+  stop(): void;
+  /** Forgets the conversation, and reads it again when it couldn't be read. */
+  clear(): Promise<void>;
+  /** Chooses one of `state.models` for the messages that follow, or the default with no model; the page's storage keeps it. */
+  setModel(model?: { provider: string; id: string }): Promise<void>;
 }
 
 /**

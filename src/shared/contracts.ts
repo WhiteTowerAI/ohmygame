@@ -33,6 +33,9 @@ export function isPreviewViewport(value: unknown): value is PreviewViewport {
 }
 export const PROJECT_FILE_OPEN_MODES = ["default", "reveal", "vscode", "zed", "text-editor"] as const;
 export type ProjectFileOpenMode = (typeof PROJECT_FILE_OPEN_MODES)[number];
+/** The code editors a project's files open in, by the names people know them by. */
+export const PROJECT_FILE_EDITORS = { vscode: "VS Code", zed: "Zed" } as const;
+export type ProjectFileEditor = keyof typeof PROJECT_FILE_EDITORS;
 
 /** One quota window of a coding agent's account, such as its 5-hour or weekly limit. */
 export interface AgentUsageLimit {
@@ -88,6 +91,12 @@ export interface AgentModel extends AgentModelRef {
   /** A coding agent model's own effort/variant values, kept separate from Pi's reasoning enum. */
   nativeReasoningLevels?: string[];
   contextWindow?: number;
+  /**
+   * A coding agent's model that can also answer outside a conversation, such
+   * as on the canvas or for a plugin, because its agent can run with none of
+   * its own tools.
+   */
+  standalone?: boolean;
 }
 
 export interface AgentModelCatalog {
@@ -98,6 +107,11 @@ export interface AgentModelCatalog {
   /** Pi catalogs refreshing in the background; existing models remain available. */
   loadingProviders?: string[];
   defaultModel?: AgentModelRef;
+  /**
+   * With coding agents listed: the model that answers outside a conversation
+   * (canvas text, ideas) without a choice, `defaultModel` when it can.
+   */
+  textDefaultModel?: AgentModelRef;
   defaultReasoningLevel: AgentReasoningLevel;
   defaultNativeReasoningLevel?: string;
 }
@@ -626,10 +640,15 @@ export interface AssetCanvasTextReference {
   nodeId: string;
 }
 
-export interface AssetCanvasTextGenerationRequest {
+/** How hard a model thinks: Pi's level for a Pi model, the agent's own for a coding agent's. */
+export interface TextEffort {
+  reasoningLevel?: AgentReasoningLevel;
+  nativeReasoningLevel?: string;
+}
+
+export interface AssetCanvasTextGenerationRequest extends TextEffort {
   instruction: string;
   model?: AgentModelRef;
-  reasoningLevel?: AgentReasoningLevel;
   referenceSource?: AssetCanvasTextGenerationSource;
 }
 
@@ -659,6 +678,8 @@ export type AssetCanvasNode = (
     instruction: string;
     model?: AgentModelRef;
     reasoningLevel?: AgentReasoningLevel;
+    /** A coding agent's own effort, for its model. */
+    nativeReasoningLevel?: string;
     references?: AssetCanvasTextReference[];
   } }
   | { id: string; type: "image"; position: AssetCanvasPosition; data: {
@@ -1150,7 +1171,7 @@ export interface PromptRequest {
   mode?: PromptMode;
 }
 
-export interface ReviseLastPromptRequest { prompt: string }
+export interface ReviseLastPromptRequest { prompt: string; mode?: PromptMode }
 export interface ScheduleMessageRequest { prompt: string; at: number }
 
 export interface PromptResponse {

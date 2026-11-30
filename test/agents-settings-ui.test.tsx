@@ -175,6 +175,8 @@ it("gives OhMyGame's own agent a page that chooses the model new conversations s
   expect([...host.querySelectorAll(".settings-row")].map(nameOf)).toEqual(["Chat model"]);
   const picker = row("Chat model")!.querySelector<HTMLButtonElement>('[role="combobox"]')!;
   expect(picker.textContent).toContain("GPT-5");
+  // The default also answers outside conversations.
+  expect(row("Chat model")!.textContent).toContain("Also writes Canvas text, ideas, project names and plugin answers.");
   await act(async () => picker.click());
   // OhMyGame's own models; a coding agent's only while it is the default.
   expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(["GPT-5OpenAI", "GPT-4.1OpenAI"]);
