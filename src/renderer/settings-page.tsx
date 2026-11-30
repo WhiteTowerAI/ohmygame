@@ -16,6 +16,7 @@ import {
   type Appearance, type ChatFont, type Palette,
 } from "./appearance.js";
 import type { PluginTheme } from "../shared/plugins.js";
+import type { ProviderCapability } from "../shared/contracts.js";
 import { ConnectionsSettings } from "./connections-settings.js";
 import { WebSearchSettingsPanel } from "./web-search-settings.js";
 import { NetworkSettingsPanel } from "./network-settings.js";
@@ -41,10 +42,12 @@ const LANGUAGE_OPTIONS: readonly { value: LanguagePreference; label: string }[] 
   { value: "zh-CN", label: "简体中文" },
 ];
 
-export function SettingsPage({ section, agent, onSectionChange, onLeave, onOpenOnboarding }: {
+export function SettingsPage({ section, agent, kind, onSectionChange, onLeave, onOpenOnboarding }: {
   section: SettingsSection;
   /** An agent's own page under Agents (`#/settings/agents/<id>`). */
   agent?: string;
+  /** Providers filtered to what makes this (`#/settings/providers?kind=<kind>`). */
+  kind?: ProviderCapability;
   onSectionChange: (section: SettingsSection, agent?: string) => void;
   /** Back to the page Settings was opened from. */
   onLeave: () => void;
@@ -102,7 +105,7 @@ export function SettingsPage({ section, agent, onSectionChange, onLeave, onOpenO
           {section === "appearance" ? <AppearanceSettings /> : null}
           {section === "account" ? <AccountSettings /> : null}
           {section === "billing" ? <BillingSettings /> : null}
-          {section === "providers" ? <ModelsSettings view={modelsView} onViewChange={setModelsView} onOpenAgents={() => chooseSection("agents")} /> : null}
+          {section === "providers" ? <ModelsSettings view={modelsView} kind={kind} onViewChange={setModelsView} onOpenAgents={() => chooseSection("agents")} /> : null}
           {section === "agents" ? <AgentsSettings agent={agent} onOpen={(id) => onSectionChange("agents", id)} onBack={() => onSectionChange("agents")} onOpenSection={chooseSection} /> : null}
           {section === "web-search" ? <WebSearchSettingsPanel /> : null}
           {section === "usage" ? <TokenUsage /> : null}

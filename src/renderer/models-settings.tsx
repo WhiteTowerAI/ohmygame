@@ -85,13 +85,14 @@ const PROVIDER_CAPABILITY_LABELS: Record<ProviderCapability, string> = {
   audio: t("capability.audio"),
 };
 
-export function ModelsSettings({ view, onViewChange, onOpenAgents }: { view: ModelsView; onViewChange: (view: ModelsView) => void; onOpenAgents: () => void }) {
+export function ModelsSettings({ view, kind, onViewChange, onOpenAgents }: { view: ModelsView; kind?: ProviderCapability; onViewChange: (view: ModelsView) => void; onOpenAgents: () => void }) {
   const openProvider = (provider: ProviderSummary): void => onViewChange({ page: "provider", provider });
-  if (view.page === "providers") return <ProviderList onProvider={openProvider} />;
+  if (view.page === "providers") return <ProviderList kind={kind} onProvider={openProvider} />;
   return <ProviderAuthView provider={view.provider} onBack={() => onViewChange({ page: "providers" })} onCompleted={() => onViewChange({ page: "providers" })} onOpenAgents={onOpenAgents} />;
 }
 
-function ProviderList({ onProvider }: { onProvider: (provider: ProviderSummary) => void }) {
+/** `kind` filters the catalogue to the providers that make it. */
+function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvider: (provider: ProviderSummary) => void }) {
   const auth = useAuth();
   const userId = auth.state.status === "signed-in" ? auth.state.user.id : undefined;
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
@@ -101,7 +102,8 @@ function ProviderList({ onProvider }: { onProvider: (provider: ProviderSummary) 
   const [moreOpen, setMoreOpen] = useState(false);
   const [adding, setAdding] = useState<"custom" | LocalModelProviderId>();
   const [pending, setPending] = useState<Set<string>>(new Set());
-  const [capability, setCapability] = useState<"all" | ProviderCapability>("all");
+  const [capability, setCapability] = useState<"all" | ProviderCapability>(kind ?? "all");
+  useEffect(() => { if (kind) setCapability(kind); }, [kind]);
   useEffect(() => {
     let active = true;
     const stop = followProviderSettings(async () => {

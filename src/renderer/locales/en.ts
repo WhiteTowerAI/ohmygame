@@ -1207,6 +1207,8 @@ const en = {
     modelUnavailable: "{{id}} · Unavailable",
     noModel: "No model available",
     connectFirst: "Connect a provider that supports it first",
+    connect: "Connect a provider",
+    connectFor: "Connect a provider for {{usage}}",
     useGlobal: "Use global · {{label}}",
     automatic: "Automatic · {{label}}",
     projectModel: "Project {{usage}} model",

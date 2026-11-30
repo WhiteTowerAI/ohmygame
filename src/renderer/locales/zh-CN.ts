@@ -1189,6 +1189,8 @@ const zhCN: typeof en = {
     modelUnavailable: "{{id}} · 不可用",
     noModel: "没有可用的模型",
     connectFirst: "先连接一个支持它的服务商",
+    connect: "连接服务商",
+    connectFor: "连接能生成{{usage}}的服务商",
     useGlobal: "使用全局设置 · {{label}}",
     automatic: "自动 · {{label}}",
     projectModel: "项目{{usage}}模型",
