@@ -148,7 +148,7 @@ it("lists OhMyGame's own agent with its default model above the coding agent CLI
   // Other agents come from plugins, which the last row leads to.
   expect(names).toEqual(["OhMyGame", "Claude Code", "Codex", "More coding agents", "Automatically use recommended answers", "Agent instructions"]);
   await act(async () => [...row("More coding agents")!.querySelectorAll("button")].find((button) => button.textContent === "Browse plugins")!.click());
-  expect(window.location.hash).toBe("#/plugins?tab=discover");
+  expect(window.location.hash).toBe("#/plugins?section=agent");
   expect(row("OhMyGame")!.textContent).toContain("now GPT-5");
   expect(row("OhMyGame")!.querySelector(".ui-badge")?.textContent).toBe("Default");
   expect(row("Claude Code")!.querySelector(".ui-badge")).toBeNull();
@@ -175,6 +175,8 @@ it("gives OhMyGame's own agent a page that chooses the model new conversations s
   expect([...host.querySelectorAll(".settings-row")].map(nameOf)).toEqual(["Chat model"]);
   const picker = row("Chat model")!.querySelector<HTMLButtonElement>('[role="combobox"]')!;
   expect(picker.textContent).toContain("GPT-5");
+  // The default also answers outside conversations.
+  expect(row("Chat model")!.textContent).toContain("Also writes Canvas text, ideas, project names and plugin answers.");
   await act(async () => picker.click());
   // OhMyGame's own models; a coding agent's only while it is the default.
   expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(["GPT-5OpenAI", "GPT-4.1OpenAI"]);

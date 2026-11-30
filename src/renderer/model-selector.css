@@ -1,5 +1,5 @@
-/* The model picker every composer opens: search, the connected providers'
-   models under their logos, and a thinking depth row that opens its levels. */
+/* The model picker every composer opens. It opens as a small card (thinking
+   and recent models) and becomes the full list when you browse or type. */
 
 /* provider logos: colour artwork as is, black artwork turned white on dark */
 .provider-mark {
@@ -51,11 +51,17 @@
   cursor: default;
 }
 
+/* The name gives way first when the composer is narrow. */
 .model-selector-trigger .model-selector-name {
+  min-width: 0;
+  overflow: hidden;
   font-weight: var(--weight-regular);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .model-selector-trigger .model-selector-reasoning-value {
+  flex: none;
   color: var(--color-text-tertiary);
 }
 
@@ -65,15 +71,16 @@
 }
 
 /* Built as the kit's menus (overlay.css): 4px inset, 30px rows at 13px,
-   its headings and full-width separators; the current model has a check. */
+   quiet headings; the current model has a check. */
 .model-picker {
   position: fixed;
   z-index: 200;
   display: flex;
   flex-direction: column;
-  width: 280px;
+  gap: 2px;
+  width: 320px;
   max-width: calc(100vw - 16px);
-  max-height: min(420px, calc(100dvh - 16px));
+  max-height: min(440px, calc(100dvh - 16px));
   padding: var(--space-1);
   overflow: hidden;
   border-radius: var(--radius-lg);
@@ -84,11 +91,24 @@
   animation: ui-pop-in var(--duration-fast) var(--ease-out);
 }
 
-.model-picker-search {
+/* The list keeps one height, so the search box and tabs stay under the pointer. */
+.model-picker.is-listing {
+  height: min(440px, calc(100dvh - 16px));
+}
+
+.model-picker-head {
   display: flex;
   flex: none;
   align-items: center;
+  gap: 2px;
+}
+
+.model-picker-search {
+  display: flex;
+  flex: 1;
+  align-items: center;
   gap: var(--space-2);
+  min-width: 0;
   height: 30px;
   padding: 0 var(--space-1) 0 var(--space-2);
   color: var(--color-text-tertiary);
@@ -108,8 +128,9 @@
   color: var(--color-text-tertiary);
 }
 
-.model-picker-manage {
+.model-picker-icon {
   display: grid;
+  flex: none;
   place-items: center;
   width: 24px;
   height: 24px;
@@ -120,17 +141,101 @@
   cursor: pointer;
 }
 
-.model-picker-manage:hover,
-.model-picker-manage:focus-visible {
+.model-picker-icon:hover,
+.model-picker-icon:focus-visible {
   outline: none;
   background: var(--color-hover);
+  color: var(--color-text);
+}
+
+/* Thinking: the kit's segmented control, stretched to the card's width. */
+.model-picker-thinking {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 2px var(--space-1) var(--space-1);
+}
+
+.model-picker-thinking-label {
+  flex: none;
+  padding-left: var(--space-1);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.model-picker-thinking .ui-segmented {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.model-picker-thinking .ui-segmented button {
+  flex: 1;
+  justify-content: center;
+}
+
+/* Without levels, fast mode alone keeps the row's right end. */
+.model-picker-thinking-gap {
+  flex: 1;
+}
+
+.model-picker-fast {
+  flex: none;
+}
+
+.model-selector-fast {
+  flex: none;
+  color: var(--color-text-tertiary);
+}
+
+.model-picker-tabs {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin-bottom: var(--space-1);
+  padding: 2px 2px 6px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--color-border);
+  scrollbar-width: none;
+}
+
+.model-picker-tabs.is-searching {
+  opacity: 0.45;
+}
+
+.model-picker-tabs button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.model-picker-tabs button:hover,
+.model-picker-tabs button:focus-visible {
+  outline: none;
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.model-picker-tabs button[aria-selected="true"] {
+  background: var(--color-selected);
   color: var(--color-text);
 }
 
 .model-picker-list {
   flex: 1;
   min-height: 0;
-  max-height: 300px;
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -143,7 +248,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
+  height: 24px;
   padding: 0 var(--space-2);
   overflow: hidden;
   color: var(--color-text-tertiary);
@@ -151,9 +256,7 @@
   white-space: nowrap;
 }
 
-.model-picker-item,
-.model-picker-depth,
-.model-picker-back {
+.model-picker-item {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -169,12 +272,9 @@
   cursor: pointer;
 }
 
+.model-picker-item.is-active,
 .model-picker-item:hover,
-.model-picker-item:focus-visible,
-.model-picker-depth:hover,
-.model-picker-depth:focus-visible,
-.model-picker-back:hover,
-.model-picker-back:focus-visible {
+.model-picker-item:focus-visible {
   outline: none;
   background: var(--color-hover);
 }
@@ -197,12 +297,23 @@
   white-space: nowrap;
 }
 
+.model-picker-item-level {
+  flex: none;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
 .model-picker-check {
   flex: none;
 }
 
-.model-picker > .ui-menu-separator {
+.model-picker-more {
+  color: var(--color-text-secondary);
+}
+
+.model-picker-more svg {
   flex: none;
+  color: var(--color-text-tertiary);
 }
 
 .model-picker-empty {
@@ -211,21 +322,4 @@
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
   text-align: center;
-}
-
-.model-picker-depth {
-  flex: none;
-  justify-content: space-between;
-}
-
-.model-picker-depth-value {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--color-text-tertiary);
-}
-
-.model-picker-back {
-  flex: none;
-  gap: 6px;
 }

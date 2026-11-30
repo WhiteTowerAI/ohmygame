@@ -1,17 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { communityProfileHash, communityHash, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginBrowseHash, pluginHash, pluginBuilderHash, pluginsTabHash, projectHash, projectsHash, settingsHash, sidebarHash } from "../src/renderer/routes.js";
+import { communityProfileHash, communityHash, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginHash, pluginBuilderHash, pluginsSectionHash, pluginsTabHash, projectHash, projectsHash, providersHash, settingsHash, sidebarHash } from "../src/renderer/routes.js";
 
 describe("renderer routes", () => {
   it("uses Home as the default route", () => {
     expect(parseAppRoute("")).toEqual({ page: "home" });
     expect(parseAppRoute("#/")).toEqual({ page: "home" });
     expect(parseAppRoute("#/unknown")).toEqual({ page: "home" });
-    for (const page of ["projects", "library"] as const) {
-      expect(parseAppRoute(`#/${page}`)).toEqual({ page });
-      expect(sidebarHash(page)).toBe(`#/${page}`);
-    }
-    // The studio pages are gone; their old links open Home.
-    for (const page of ["general", "web-game", "interactive-story", "godot", "asset-canvas"]) {
+    expect(parseAppRoute("#/projects")).toEqual({ page: "projects" });
+    expect(sidebarHash("projects")).toBe("#/projects");
+    // The studio pages and the Library are gone; their old links open Home.
+    for (const page of ["general", "web-game", "interactive-story", "godot", "asset-canvas", "library"]) {
       expect(parseAppRoute(`#/${page}`)).toEqual({ page: "home" });
     }
     expect(sidebarHash("home")).toBe("#/");
@@ -55,10 +53,13 @@ describe("renderer routes", () => {
     expect(parseAppRoute("#/plugins/personal%3Agame%20tools")).toEqual({ page: "plugins", pluginId: "personal:game tools" });
     expect(parseAppRoute("#/plugins")).toEqual({ page: "plugins" });
     expect(parseAppRoute("#/settings/plugins")).toEqual({ page: "plugins" });
-    // The marketplace can open at the plugins that add a project type.
-    expect(parseAppRoute(pluginBrowseHash("projectType"))).toEqual({ page: "plugins", adds: "projectType" });
-    expect(parseAppRoute("#/plugins?adds=unknown")).toEqual({ page: "home" });
-    expect(parseAppRoute(pluginsTabHash("mine"))).toEqual({ page: "plugins", tab: "mine" });
+    // Discover can open at one of its sections; an old link to project types opens Engines.
+    expect(parseAppRoute(pluginsSectionHash("agent"))).toEqual({ page: "plugins", section: "agent" });
+    expect(parseAppRoute("#/plugins?section=unknown")).toEqual({ page: "home" });
+    expect(parseAppRoute("#/plugins?adds=projectType")).toEqual({ page: "plugins", section: "engine" });
+    expect(parseAppRoute(pluginsTabHash("installed"))).toEqual({ page: "plugins", tab: "installed" });
+    // Mine became Installed's Made by you group, so an old link opens Installed.
+    expect(parseAppRoute("#/plugins?tab=mine")).toEqual({ page: "plugins", tab: "installed" });
     expect(parseAppRoute("#/plugins?tab=skills")).toEqual({ page: "home" });
     expect(parseAppRoute("#/settings/plugins/personal%3Agame%20tools")).toEqual({ page: "plugins", pluginId: "personal:game tools" });
     expect(parseAppRoute("#/plugins/%")).toEqual({ page: "plugins" });
@@ -94,7 +95,7 @@ describe("renderer routes", () => {
   it("parses and formats Settings routes", () => {
     expect(DEFAULT_SETTINGS_SECTION).toBe("general");
     expect(parseAppRoute("#/settings")).toEqual({ page: "settings", section: "general" });
-    for (const section of ["general", "account", "billing", "appearance", "notifications", "providers", "agents", "web-search", "network", "connections", "mcp-server", "about"] as const) {
+    for (const section of ["general", "account", "billing", "appearance", "providers", "agents", "web-search", "network", "connections", "mcp-server", "usage", "about"] as const) {
       expect(parseAppRoute(`#/settings/${section}`)).toEqual({ page: "settings", section });
       expect(settingsHash(section)).toBe(`#/settings/${section}`);
     }
@@ -102,7 +103,10 @@ describe("renderer routes", () => {
     expect(parseAppRoute("#/settings/agents/agent.acme.fake-acp.fake")).toEqual({ page: "settings", section: "agents", agent: "agent.acme.fake-acp.fake" });
     expect(settingsHash("agents", "ohmygame")).toBe("#/settings/agents/ohmygame");
     expect(settingsHash("providers", "ohmygame")).toBe("#/settings/providers");
-    expect(parseAppRoute("#/settings/usage")).toEqual({ page: "home" });
+    expect(providersHash("3d")).toBe("#/settings/providers?kind=3d");
+    expect(parseAppRoute(providersHash("audio"))).toEqual({ page: "settings", section: "providers", kind: "audio" });
+    expect(parseAppRoute("#/settings/providers?kind=music")).toEqual({ page: "home" });
+    expect(parseAppRoute("#/settings/notifications")).toEqual({ page: "home" });
     expect(parseAppRoute("#/settings/plans")).toEqual({ page: "home" });
     expect(parseAppRoute("#/settings/unknown")).toEqual({ page: "home" });
   });

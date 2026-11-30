@@ -32,7 +32,11 @@ export function pluginAgentDefinitions(
       versionArgs: ["--version"],
       ...(agent.loginCommand ? { loginCommand: agent.loginCommand } : {}),
       ...(agent.installUrl ? { installUrl: agent.installUrl } : {}),
-      acp: { plugin: entry.id, args: agent.args ?? [] },
+      acp: {
+        plugin: entry.id,
+        args: agent.args ?? [],
+        ...(agent.sealed ? { sealed: { args: agent.sealed.args ?? agent.args ?? [], env: agent.sealed.env ?? {} } } : {}),
+      },
       ...(agent.icon ? { iconRevision: entry.digest } : {}),
     })),
   );

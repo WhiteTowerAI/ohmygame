@@ -21,7 +21,6 @@ const api = {
   setStorePluginEveryProject: vi.fn(async () => {}),
   uninstallStorePlugin: vi.fn(async () => {}),
   readPluginUninstall: vi.fn(async () => uninstallPreview),
-  readPluginUsage: vi.fn(async (): Promise<Record<string, string[]>> => ({ "2.0.0": ["Castle"] })),
   readPluginLog: vi.fn(async () => ({ entries: [{ at: "2026-11-04T08:00:00.000Z", level: "error", source: "host", text: "Its extension host stopped (1) while it was running" }], quarantined: true })),
   readStorePluginConfiguration: vi.fn(async () => configuration),
   saveStorePluginConfiguration: vi.fn(async () => configuration),
@@ -143,7 +142,7 @@ it("keeps the background offer in the enabled session plugin's management sectio
   };
   try {
     await render();
-    expect(host.querySelector(".plugin-side .plugin-background-prompt")).not.toBeNull();
+    expect(host.querySelector(".plugin-enable + .plugin-background-prompt")).not.toBeNull();
     for (const overrides of [{ everyProject: false }, { grants: { enabled: false, allowed: ["sessions"] } }, { grants: { enabled: true, allowed: [] } }, { capabilities: [] }] satisfies Partial<StorePlugin>[]) {
       await render(overrides);
       expect(host.querySelector(".plugin-background-prompt")).toBeNull();
@@ -194,7 +193,7 @@ it("lists what it asks for, turns it on with its one switch and nothing to confi
   expect(onRemoved).not.toHaveBeenCalled();
 });
 
-it("updates from where it came from, removes older versions no project uses, and says a local one is added again", async () => {
+it("updates from where it came from and says a local one is added again", async () => {
   const onUpdateSource = vi.fn();
   const onAddAgain = vi.fn();
   const origin = { type: "github", repository: "acme/maker", commit: "a".repeat(40) } as const;
@@ -211,13 +210,6 @@ it("updates from where it came from, removes older versions no project uses, and
   await act(async () => root.render(<StorePluginDetail key="market" group={group!} updates={[fromMarket]} onUpdateSource={onUpdateSource} onChanged={async () => {}} onRemoved={() => {}} />));
   expect(document.body.textContent).not.toContain("Update to");
   await act(async () => root.render(<StorePluginDetail key="first" group={group!} updates={[update]} onUpdateSource={onUpdateSource} onAddAgain={onAddAgain} onChanged={async () => {}} onRemoved={() => {}} />));
-  // Castle uses the newest; the two older ones are used nowhere.
-  expect([...document.querySelectorAll(".plugin-store-versions li")].map((item) => item.textContent)).toEqual([
-    "v2.0.0Uninstall", "v1.5.0No project uses itUninstall", "v1.0.0No project uses itUninstall",
-  ]);
-  await act(async () => button("Remove 2 unused versions").click());
-  expect(api.uninstallStorePlugin).toHaveBeenNthCalledWith(1, "acme/maker", "1.5.0");
-  expect(api.uninstallStorePlugin).toHaveBeenNthCalledWith(2, "acme/maker", "1.0.0");
   expect(document.body.textContent).not.toContain("Added from this computer");
 
   await act(async () => root.render(<StorePluginDetail key="local" group={groupStorePlugins([row("1.0.0")])[0]!} onAddAgain={onAddAgain} onChanged={async () => {}} onRemoved={() => {}} />));
@@ -247,7 +239,7 @@ it("says what uninstalling the last version removes and leaves, and can keep its
   const onRemoved = vi.fn();
   const [group] = groupStorePlugins([row("1.0.0")]);
   await act(async () => root.render(<StorePluginDetail group={group!} onChanged={async () => {}} onRemoved={onRemoved} />));
-  await act(async () => document.querySelector<HTMLButtonElement>(".plugin-store-versions button")!.click());
+  await chooseFromMenu("Uninstall");
   const dialog = () => document.querySelector("[role=dialog]")!;
   expect(api.readPluginUninstall).toHaveBeenCalledWith("acme/maker", "1.0.0");
   expect(dialog().textContent).toContain("What you allowed it to do");
@@ -333,7 +325,8 @@ it("shows the plugin's description, Skills and settings under tabs, without a sw
   expect(document.querySelector("h1")!.textContent).toContain("Beta");
   expect(panel("About").hidden).toBe(false);
   expect(panel("About").textContent).toContain("All about Maker.");
-  expect(panel("About").textContent).toContain("switch it for one project");
+  // What its switch means is said beside it.
+  expect(document.querySelector(".plugin-enable")!.textContent).toContain("switch it for one project");
   expect(panel("Skills").hidden).toBe(true);
 
   await act(async () => [...document.querySelectorAll<HTMLElement>("[role=tab]")].find((item) => item.textContent?.startsWith("Skills"))!.click());
@@ -392,7 +385,7 @@ it("lists a media provider's models, loads more from the vendor, and turns one o
   expect(api.listPluginMediaModels).toHaveBeenCalledWith("plugin.acme.maker.fal", "image");
   // What was listed is off, under the hidden models, which loading opens.
   expect(section().textContent).toContain("2 models were left out");
-  expect(section().textContent).toContain("Hidden models (1)");
+  expect(section().textContent).toContain("Other models (1)");
   const pro = section().querySelector<HTMLInputElement>("input[aria-label='Enable FLUX pro']")!;
   expect(pro.checked).toBe(false);
   expect(section().textContent).toContain("flux/pro · Sharper pictures");
@@ -490,7 +483,7 @@ it("says a preinstalled plugin came with the app, where from, and that it can be
   await act(async () => root.render(<StorePluginDetail group={group!} onChanged={async () => {}} onRemoved={() => {}} />));
   expect(document.querySelector("h1")!.textContent).toContain("Included");
   expect(document.querySelector<HTMLAnchorElement>('a[href="https://github.com/example/tools"]')).not.toBeNull();
-  await act(async () => button("Uninstall").click());
+  await chooseFromMenu("Uninstall");
   expect(document.body.textContent).toContain("Version 1.0.0 and its files");
 });
 
@@ -805,3 +798,9 @@ it("offers an in-place Update button on rows with available updates and shows it
   await act(async () => host.querySelector<HTMLButtonElement>(".installed-plugin-open")!.click());
   expect(onOpen).toHaveBeenCalledOnce();
 });
+
+/** Picks an item from the plugin page's ⋯ menu. */
+async function chooseFromMenu(label: string) {
+  await act(async () => document.querySelector<HTMLButtonElement>('.plugin-head-actions button[aria-label^="More actions for"]')!.click());
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent === label)!.click());
+}

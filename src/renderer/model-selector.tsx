@@ -1,5 +1,5 @@
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Search, Settings } from "./icons.js";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Search, Settings } from "./icons.js";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AGENT_REASONING_LEVELS, type AgentModel, type AgentModelRef, type AgentReasoningLevel } from "../shared/contracts.js";
 import { clampReasoningLevel } from "../shared/reasoning.js";
@@ -11,6 +11,8 @@ import { menuPlacement } from "./popover-placement.js";
 import { settingsHash } from "./routes.js";
 import { PROVIDER_ICONS } from "./provider-icons.js";
 import { isPluginMarkId, usePluginIcon } from "./plugin-mark-icon.js";
+import { loadRecentModels, rememberModels, type RecentModel } from "./model-recents.js";
+import { IconButton, SegmentedControl } from "./ui/index.js";
 import "./model-selector.css";
 
 interface ModelSelectorProps {
@@ -22,39 +24,69 @@ interface ModelSelectorProps {
   disabled?: boolean;
   variant?: "chat" | "canvas";
   placement?: "above" | "below";
-  onChange: (model: AgentModel, reasoningLevel: AgentReasoningLevel) => void;
+  /** Fast mode for a coding agent's model that offers it; the toggle shows only with `onFastModeChange`. */
+  fastMode?: boolean;
+  /**
+   * `rememberedLevel` is the level the picker last used this model at, when the model still offers it;
+   * `rememberedFastMode` says whether fast mode was on then, when the picker remembers the model and offers fast mode for it.
+   */
+  onChange: (model: AgentModel, reasoningLevel: AgentReasoningLevel, rememberedLevel?: string, rememberedFastMode?: boolean) => void;
   onReasoningChange: (level: AgentReasoningLevel) => void;
   onNativeReasoningChange?: (level: string) => void;
+  onFastModeChange?: (enabled: boolean) => void;
 }
 
-export function ModelSelector({ models, status = "ready", value, reasoningLevel, nativeReasoningLevel, disabled, variant = "chat", placement = "above", onChange, onReasoningChange, onNativeReasoningChange }: ModelSelectorProps) {
+/** Recent models the card offers besides the current one. */
+const RECENT_ROWS = 3;
+
+export function ModelSelector({ models, status = "ready", value, reasoningLevel, nativeReasoningLevel, fastMode, disabled, variant = "chat", placement = "above", onChange, onReasoningChange, onNativeReasoningChange, onFastModeChange }: ModelSelectorProps) {
   const [open, setOpen] = useState(false);
-  // The depth opens in place of the models, so the list keeps its room and a rarely changed setting stays one row.
-  const [depthOpen, setDepthOpen] = useState(false);
-  const [position, setPosition] = useState<{ top: number; left: number }>();
+  // It opens as a card (thinking and recent models); browsing or typing shows every model in the same popup.
+  const [browsing, setBrowsing] = useState(false);
   const [query, setQuery] = useState("");
+  const [providerFilter, setProviderFilter] = useState<string>();
+  // The row the arrow keys point at while the search box keeps focus; -1 is none.
+  const [active, setActive] = useState(-1);
+  const [recents, setRecents] = useState<RecentModel[]>([]);
+  const [position, setPosition] = useState<{ top: number; left: number }>();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const popover = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const depthEntry = useRef<HTMLButtonElement>(null);
-  const returningToModels = useRef(false);
+  const list = useRef<HTMLDivElement>(null);
   const menuId = useId();
+  const canvas = variant === "canvas";
   const currentKey = value ? modelKey(value) : "";
   const current = models.find((model) => modelKey(model) === currentKey) ?? (value && "name" in value ? value : undefined);
   const currentName = current?.name ?? value?.id;
-  const visibleModels = open && status === "ready" ? filterModels(models, query) : [];
-  const providerGroups = groupModelsByProvider(visibleModels);
-  const effectiveReasoning = clampReasoningLevel(reasoningLevel ?? "medium", current?.reasoningLevels ?? []);
-  const native = isAgentRuntimeId(value?.provider) && variant !== "canvas";
-  const levels = native ? current?.nativeReasoningLevels ?? [] : current?.reasoningLevels ?? [];
-  const effectiveLevel = native ? nativeEffort(current, nativeReasoningLevel) : effectiveReasoning;
+  const usesNativeLevels = (model: AgentModelRef | undefined) => isAgentRuntimeId(model?.provider);
+  const levelsOf = (model: AgentModel | undefined) => usesNativeLevels(model) ? model?.nativeReasoningLevels ?? [] : model?.reasoningLevels ?? [];
+  const native = usesNativeLevels(value);
+  const levels = levelsOf(current);
+  const effectiveLevel = native ? nativeEffort(current, nativeReasoningLevel) : clampReasoningLevel(reasoningLevel ?? "medium", current?.reasoningLevels ?? []);
   const label = (level: string | undefined) => level && (AGENT_REASONING_LEVELS as readonly string[]).includes(level) ? reasoningLabel(level as AgentReasoningLevel) : level ?? "";
   const reasoningText = label(effectiveLevel);
   const supportsReasoning = levels.length > 1;
+  // Fast mode is the coding agent's own, so it follows the agent's levels.
+  const offersFast = (model: AgentModel | undefined) => !!onFastModeChange && usesNativeLevels(model) && model?.fastMode === true;
+  const fast = offersFast(current) && fastMode === true;
   const positioned = position !== undefined;
-  const canvas = variant === "canvas";
   const canSelect = status === "ready" && models.length > 0;
+  // One search box serves the card and the list, so typing (or an IME mid-word) never moves to a new input.
+  const listing = browsing || query !== "";
+  /** A remembered level counts only while the model still offers it. */
+  const offered = (model: AgentModel, level: string | undefined) => level !== undefined && levelsOf(model).length > 1 && levelsOf(model).includes(level) ? level : undefined;
+  const recentRows = open && canSelect && !listing ? recents.flatMap((entry) => {
+    const model = modelKey(entry) === currentKey ? undefined : models.find((item) => modelKey(item) === modelKey(entry));
+    return model ? [{ model, level: offered(model, entry.level), fast: offersFast(model) && entry.fastMode === true }] : [];
+  }).slice(0, RECENT_ROWS) : [];
+  const providerGroups = groupModelsByProvider(open && canSelect && listing
+    ? query.trim() ? filterModels(models, query) : providerFilter ? models.filter((model) => model.provider === providerFilter) : models
+    : []);
+  const listedModels = providerGroups.flatMap((group) => group.models);
+  const providers = open && listing ? groupModelsByProvider(models) : [];
+  const rowCount = listing ? listedModels.length : canSelect ? recentRows.length + 1 : 0;
+  const rowId = (index: number) => `${menuId}-row-${index}`;
 
   function close(restoreFocus = false): void {
     setOpen(false);
@@ -64,27 +96,96 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
   function toggle(): void {
     if (open) { close(); return; }
     setQuery("");
-    setDepthOpen(false);
+    setBrowsing(false);
+    setProviderFilter(undefined);
+    setActive(-1);
+    setRecents(loadRecentModels());
     setPosition(undefined);
     setOpen(true);
   }
 
-  function select(model: AgentModel): void {
-    if (modelKey(model) !== currentKey) onChange(model, clampReasoningLevel(reasoningLevel ?? "medium", model.reasoningLevels));
+  function backToCard(): void {
+    setBrowsing(false);
+    setQuery("");
+    setProviderFilter(undefined);
+    setActive(-1);
+    search.current?.focus();
+  }
+
+  /** Shows every model, or one provider's; it clears the search, so it keeps the list open itself. */
+  function browse(provider?: string): void {
+    setProviderFilter(provider);
+    setQuery("");
+    setBrowsing(true);
+    setActive(-1);
+    search.current?.focus();
+  }
+
+  function changeQuery(next: string): void {
+    setQuery(next);
+    // Enter takes the first match, as it did before the card.
+    setActive(next.trim() ? 0 : -1);
+  }
+
+  /** The model, its level and fast mode as they stand, for the recents. */
+  function currentEntry(level = effectiveLevel, fastOn = fast): RecentModel[] {
+    return value ? [{ provider: value.provider, id: value.id, ...(supportsReasoning && level ? { level } : {}), ...(fastOn ? { fastMode: true as const } : {}) }] : [];
+  }
+
+  /** A model comes back at the level and fast mode it was last used with; the one it replaces is remembered with its own. */
+  function select(model: AgentModel, last: { level?: string; fastMode?: boolean } | undefined = recents.find((entry) => modelKey(entry) === modelKey(model))): void {
+    if (modelKey(model) !== currentKey) {
+      const remembered = offered(model, last?.level);
+      const rememberedFast = offersFast(model) && last ? last.fastMode === true : undefined;
+      const piLevel = !usesNativeLevels(model) && remembered ? remembered as AgentReasoningLevel : clampReasoningLevel(reasoningLevel ?? "medium", model.reasoningLevels);
+      rememberModels([...currentEntry(), { provider: model.provider, id: model.id, ...(remembered ? { level: remembered } : {}), ...(rememberedFast ? { fastMode: true as const } : {}) }]);
+      onChange(model, piLevel, remembered, rememberedFast);
+    }
+    close(true);
+  }
+
+  function toggleFast(): void {
+    rememberModels(currentEntry(effectiveLevel, !fast));
+    onFastModeChange?.(!fast);
     close(true);
   }
 
   function selectLevel(level: string): void {
     if (level !== effectiveLevel) {
+      rememberModels(currentEntry(level));
       if (native) onNativeReasoningChange?.(level);
       else onReasoningChange(level as AgentReasoningLevel);
     }
     close(true);
   }
 
-  function backToModels(): void {
-    returningToModels.current = true;
-    setDepthOpen(false);
+  function chooseRow(index: number): void {
+    if (listing) {
+      const model = listedModels[index];
+      if (model) select(model);
+      return;
+    }
+    const recent = recentRows[index];
+    if (recent) select(recent.model, { level: recent.level, fastMode: recent.fast });
+    else if (canSelect) browse();
+  }
+
+  function onSearchKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!rowCount) return;
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setActive((index) => index < 0 ? step > 0 ? 0 : rowCount - 1 : (index + step + rowCount) % rowCount);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      // On the card, Enter with nothing highlighted opens the list.
+      if (active >= 0 || !listing) chooseRow(active >= 0 ? active : recentRows.length);
+    } else if (event.key === "Backspace" && browsing && query === "") {
+      event.preventDefault();
+      backToCard();
+    }
   }
 
   useLayoutEffect(() => {
@@ -92,19 +193,16 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
     const anchor = trigger.current?.getBoundingClientRect();
     const bounds = popover.current?.getBoundingClientRect();
     if (anchor && bounds) setPosition(menuPlacement(anchor, bounds, { width: window.innerWidth, height: window.innerHeight }, canvas ? "start" : "end", placement));
-    // The depth has its own height, so it anchors again; query changes keep the popup in place while its list shrinks.
-  }, [open, depthOpen, canvas, placement]);
+    // The card and the list have their own heights, so it anchors again; the list keeps one height while you filter it.
+  }, [open, listing, canvas, placement]);
 
   useEffect(() => {
-    if (!open || !positioned) return;
-    if (depthOpen) popover.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]')?.focus();
-    else (returningToModels.current ? depthEntry : search).current?.focus();
-    returningToModels.current = false;
-  }, [open, positioned, depthOpen]);
+    if (open && positioned) search.current?.focus();
+  }, [open, positioned]);
 
   useEffect(() => {
-    if (!supportsReasoning) setDepthOpen(false);
-  }, [supportsReasoning]);
+    if (active >= 0) list.current?.querySelector(`[data-row="${active}"]`)?.scrollIntoView?.({ block: "nearest" });
+  }, [active]);
 
   useEffect(() => {
     if (!open) return;
@@ -135,6 +233,22 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
     : status === "error" ? t("modelSelector.error")
     : t("modelSelector.none");
 
+  const row = (index: number, content: ReactNode, extra: { className?: string; title?: string; selected?: boolean } = {}) => (
+    <button
+      key={index}
+      id={rowId(index)}
+      data-row={index}
+      className={`model-picker-item${extra.className ? ` ${extra.className}` : ""}${index === active ? " is-active" : ""}`}
+      type="button"
+      role="option"
+      aria-selected={index === active}
+      aria-checked={extra.selected}
+      title={extra.title}
+      onPointerMove={() => { if (index !== active) setActive(index); }}
+      onClick={() => chooseRow(index)}
+    >{content}</button>
+  );
+
   return (
     <div className={`model-selector${canvas ? " model-selector-canvas" : ""}`} ref={root}>
       <button
@@ -142,103 +256,119 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
         className={canvas ? "canvas-chip" : "model-selector-trigger"}
         type="button"
         aria-label={canvas ? t("modelSelector.textModel", { name: currentName ?? unavailableLabel }) : t("modelSelector.model")}
-        aria-description={supportsReasoning ? t("modelSelector.reasoning", { level: reasoningText }) : undefined}
+        aria-description={[supportsReasoning ? t("modelSelector.reasoning", { level: reasoningText }) : "", fast ? t("modelSelector.fast") : ""].filter(Boolean).join(", ") || undefined}
         aria-controls={menuId}
         aria-expanded={open}
-        aria-haspopup="menu"
+        aria-haspopup="dialog"
         disabled={disabled || (!canvas && !canSelect)}
         onClick={toggle}
-        title={current ? `${t("modelSelector.textModelTitle", { provider: current.providerName, name: current.name })}${supportsReasoning ? ` · ${reasoningText}` : ""}` : currentName ?? unavailableLabel}
+        title={current ? `${t("modelSelector.textModelTitle", { provider: current.providerName, name: current.name })}${supportsReasoning ? ` · ${reasoningText}` : ""}${fast ? ` · ${t("modelSelector.fast")}` : ""}` : currentName ?? unavailableLabel}
       >
         {value ? <ProviderMark provider={value.provider} name={current?.providerName} /> : null}
         <span className="model-selector-name">{currentName ?? unavailableLabel}</span>
         {supportsReasoning ? <span className="model-selector-reasoning-value">{reasoningText}</span> : null}
-        <ChevronDown className="model-selector-caret" aria-hidden="true" size={canvas ? 12 : 14} />
+        {fast ? <BoltBold className="model-selector-fast" aria-hidden="true" size={canvas ? "xs" : "sm"} /> : null}
+        <ChevronDown className="model-selector-caret" aria-hidden="true" size={canvas ? "xs" : "sm"} />
       </button>
 
       {open ? createPortal(
-        <div className={`model-picker nodrag nowheel${canvas ? " is-canvas" : ""}`} ref={popover} id={menuId} role={depthOpen ? "menu" : undefined} aria-label={depthOpen ? t("modelSelector.depth") : undefined} data-native-preview-overlay style={position ?? { top: 0, left: 0, visibility: "hidden" }} onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-          if (event.key === "Escape" || (depthOpen && event.key === "ArrowLeft")) {
-            event.preventDefault();
-            event.stopPropagation();
-            if (depthOpen) backToModels();
-            else close(true);
-          } else moveModelFocus(event, popover.current, depthOpen ? undefined : search.current);
+        <div className={`model-picker nodrag nowheel${canvas ? " is-canvas" : ""}${listing ? " is-listing" : ""}`} ref={popover} id={menuId} role="dialog" aria-label={t("modelSelector.model")} data-native-preview-overlay style={position ?? { top: 0, left: 0, visibility: "hidden" }} onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (listing) backToCard();
+          else close(true);
         }}>
-          {depthOpen ? (<>
-            <button className="model-picker-back" type="button" role="menuitem" aria-label={t("modelSelector.backToModels")} onClick={backToModels}>
-              <ChevronLeft aria-hidden="true" size="xs" />
-              {t("modelSelector.depth")}
-            </button>
-            <div className="ui-menu-separator" role="separator" />
-            <div className="model-picker-list">
-              {levels.map((level) => {
-                const selected = level === effectiveLevel;
-                return (
-                  <button className="model-picker-item" type="button" role="menuitemradio" aria-checked={selected} key={level} onClick={() => selectLevel(level)}>
-                    <span className="model-picker-item-name">{label(level)}</span>
-                    {selected ? <Check className="model-picker-check" aria-hidden="true" size="sm" /> : null}
-                  </button>
-                );
-              })}
+          <div className="model-picker-head">
+            {listing ? <button className="model-picker-icon model-picker-back" type="button" aria-label={t("modelSelector.back")} title={t("modelSelector.back")} onClick={backToCard}><ChevronLeft aria-hidden="true" size="sm" /></button> : null}
+            <div className="model-picker-search">
+              <Search size="sm" aria-hidden="true" />
+              <input
+                ref={search}
+                value={query}
+                placeholder={t("models.search")}
+                aria-label={t("models.search")}
+                role="combobox"
+                aria-expanded={rowCount > 0}
+                aria-controls={`${menuId}-rows`}
+                aria-autocomplete="list"
+                aria-activedescendant={active >= 0 && active < rowCount ? rowId(active) : undefined}
+                onChange={(event) => changeQuery(event.target.value)}
+                onKeyDown={onSearchKeyDown}
+              />
+              <button className="model-picker-icon" type="button" aria-label={t("modelSelector.manage")} title={t("modelSelector.manage")} onClick={() => {
+                close(true);
+                window.location.hash = settingsHash(native ? "agents" : "providers");
+              }}><Settings aria-hidden="true" size="sm" /></button>
             </div>
-          </>) : (<>
-          <div className="model-picker-search">
-            <Search size="sm" aria-hidden="true" />
-            <input ref={search} value={query} placeholder={t("models.search")} aria-label={t("models.search")} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
-              if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
-              event.preventDefault();
-              event.stopPropagation();
-              const first = visibleModels[0];
-              if (first) select(first);
-            }} />
-            <button className="model-picker-manage" type="button" aria-label={t("modelSelector.manage")} title={t("modelSelector.manage")} onClick={() => {
-              close(true);
-              window.location.hash = settingsHash(native ? "agents" : "providers");
-            }}><Settings aria-hidden="true" size="sm" /></button>
           </div>
-          <div className="ui-menu-separator" role="separator" />
-          <div className="model-picker-list" role="menu" aria-label={t("models.title")}>
-            {providerGroups.map((group) => (
-              <div className="model-picker-group" role="group" aria-label={group.providerName} key={group.provider}>
-                <div className="model-picker-heading"><ProviderMark provider={group.provider} name={group.providerName} size={12} />{group.providerName}</div>
-                {group.models.map((model) => {
-                  const selected = modelKey(model) === currentKey;
-                  const { name, source } = modelRowLabel(model);
+          {listing ? (<>
+            {providers.length > 1 ? (
+              <div className={`model-picker-tabs${query.trim() ? " is-searching" : ""}`} role="tablist" aria-label={t("modelSelector.providers")}>
+                <button type="button" role="tab" aria-selected={!query.trim() && !providerFilter} onClick={() => browse()}>{t("modelSelector.allProviders")}</button>
+                {providers.map((group) => {
+                  const selected = !query.trim() && providerFilter === group.provider;
                   return (
-                    <button
-                      className="model-picker-item"
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={selected}
-                      key={modelKey(model)}
-                      onClick={() => select(model)}
-                      title={`${model.provider}/${model.id}`}
-                    >
-                      <span className="model-picker-item-name">{name}</span>
-                      {source ? <span className="model-picker-item-source">{source}</span> : null}
-                      {selected ? <Check className="model-picker-check" aria-hidden="true" size="sm" /> : null}
+                    <button key={group.provider} type="button" role="tab" aria-selected={selected} aria-label={group.providerName} title={group.providerName} onClick={() => browse(group.provider)}>
+                      <ProviderMark provider={group.provider} name={group.providerName} />
+                      {selected ? group.providerName : null}
                     </button>
                   );
                 })}
               </div>
-            ))}
-            {visibleModels.length === 0 ? <p className="model-picker-empty" role="status">{status !== "ready" || !query.trim() ? unavailableLabel : t("modelSelector.noMatch")}</p> : null}
-          </div>
-          {/* Only a model whose thinking can be set shows the depth. */}
-          {canSelect && supportsReasoning ? (<>
-            <div className="ui-menu-separator" role="separator" />
-            <button ref={depthEntry} className="model-picker-depth" type="button" role="menuitem" aria-haspopup="menu" onClick={() => setDepthOpen(true)} onKeyDown={(event) => {
-              if (event.key !== "ArrowRight") return;
-              event.preventDefault();
-              event.stopPropagation();
-              setDepthOpen(true);
-            }}>
-              <span>{t("modelSelector.depth")}</span>
-              <span className="model-picker-depth-value">{reasoningText}<ChevronRight aria-hidden="true" size="xs" /></span>
-            </button>
-          </>) : null}
+            ) : null}
+            <div className="model-picker-list" ref={list} id={`${menuId}-rows`} role="listbox" aria-label={t("models.title")}>
+              {(() => {
+                let index = -1;
+                return providerGroups.map((group) => (
+                  <div className="model-picker-group" role="group" aria-label={group.providerName} key={group.provider}>
+                    {providerFilter && !query.trim() ? null : <div className="model-picker-heading"><ProviderMark provider={group.provider} name={group.providerName} size={12} />{group.providerName}</div>}
+                    {group.models.map((model) => {
+                      index += 1;
+                      const selected = modelKey(model) === currentKey;
+                      const { name, source } = modelRowLabel(model);
+                      return row(index, <>
+                        <span className="model-picker-item-name">{name}</span>
+                        {source ? <span className="model-picker-item-source">{source}</span> : null}
+                        {selected ? <Check className="model-picker-check" aria-hidden="true" size="sm" /> : null}
+                      </>, { title: `${model.provider}/${model.id}`, selected });
+                    })}
+                  </div>
+                ));
+              })()}
+              {listedModels.length === 0 ? <p className="model-picker-empty" role="status">{status === "ready" && query.trim() ? t("modelSelector.noMatch") : unavailableLabel}</p> : null}
+            </div>
+          </>) : (<>
+            {/* Only a model whose thinking can be set shows it; a level is one click and closes the card.
+                Fast mode sits at the row's end, for models that offer it: both say how the model runs. */}
+            {supportsReasoning || offersFast(current) ? (
+              <div className="model-picker-thinking">
+                {supportsReasoning ? <>
+                  <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
+                  <SegmentedControl size="sm" label={t("modelSelector.thinking")} value={effectiveLevel ?? ""} onChange={selectLevel} options={levels.map((level) => ({ value: level, label: label(level) }))} />
+                </> : <span className="model-picker-thinking-gap" />}
+                {offersFast(current) ? (
+                  <IconButton size="sm" className="model-picker-fast" label={t("modelSelector.fastHint")} active={fast} onClick={toggleFast}>
+                    {fast ? <BoltBold size="sm" /> : <Bolt size="sm" />}
+                  </IconButton>
+                ) : null}
+              </div>
+            ) : null}
+            {canSelect ? (
+              <div className="model-picker-list" ref={list} id={`${menuId}-rows`} role="listbox" aria-label={t("models.title")}>
+                {recentRows.length ? <div className="model-picker-heading">{t("modelSelector.recent")}</div> : null}
+                {recentRows.map((recent, index) => row(index, <>
+                  <ProviderMark provider={recent.model.provider} name={recent.model.providerName} />
+                  <span className="model-picker-item-name">{modelRowLabel(recent.model).name}</span>
+                  {recent.fast ? <BoltBold className="model-selector-fast" size="xs" aria-label={t("modelSelector.fast")} /> : null}
+                  {recent.level ? <span className="model-picker-item-level">{label(recent.level)}</span> : null}
+                </>, { title: `${recent.model.provider}/${recent.model.id}` }))}
+                {row(recentRows.length, <>
+                  <span className="model-picker-item-name">{t("modelSelector.allModels")}</span>
+                  <ChevronRight aria-hidden="true" size="xs" />
+                </>, { className: "model-picker-more" })}
+              </div>
+            ) : <p className="model-picker-empty" role="status">{unavailableLabel}</p>}
           </>)}
         </div>,
         document.body,
@@ -247,7 +377,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
   );
 }
 
-export { useAgentModels, type AgentModelCatalogState, type AgentModelCatalogStatus } from "./agent-model-catalog.js";
+export { useAgentModels, useTextModels, type AgentModelCatalogState, type AgentModelCatalogStatus } from "./agent-model-catalog.js";
 
 /** A provider's logo, or its initial when it has none (custom providers). */
 /** A model's provider logo at the size canvas chips and their group headings use. */
@@ -269,23 +399,14 @@ function modelKey(model: AgentModelRef): string {
   return `${model.provider}\n${model.id}`;
 }
 
+/** Every word has to match, so "openrouter deepseek" finds that provider's DeepSeek models. */
 export function filterModels(models: AgentModel[], query: string): AgentModel[] {
-  const search = query.trim().toLowerCase();
-  return search ? models.filter((model) => `${model.name} ${model.id} ${model.provider} ${model.providerName}`.toLowerCase().includes(search)) : models;
-}
-
-function moveModelFocus(event: React.KeyboardEvent, menu: HTMLDivElement | null, search?: HTMLInputElement | null): void {
-  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-  event.preventDefault();
-  event.stopPropagation();
-  const items = [...(menu?.querySelectorAll<HTMLButtonElement>('button[role^="menuitem"]') ?? [])];
-  const index = items.indexOf(document.activeElement as HTMLButtonElement);
-  if (event.key === "ArrowUp" && index === 0 && search) {
-    search.focus();
-    return;
-  }
-  const next = index < 0 ? event.key === "ArrowDown" ? 0 : items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-  items[next]?.focus();
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return models;
+  return models.filter((model) => {
+    const text = `${model.name} ${model.id} ${model.provider} ${model.providerName}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
 }
 
 /** Keep supplied titles. Split namespaced IDs only for display. */

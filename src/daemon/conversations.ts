@@ -17,6 +17,7 @@ export interface StoredConversation {
 }
 
 export const NATIVE_REASONING_ENTRY = "ohmygame-native-reasoning";
+export const NATIVE_FAST_MODE_ENTRY = "ohmygame-native-fast-mode";
 
 export function savedConversationReasoningLevel(manager: SessionManager): AgentReasoningLevel | undefined {
   const entry = manager.getBranch().findLast((candidate) => candidate.type === "thinking_level_change");
@@ -272,15 +273,29 @@ export class ConversationManager {
     this.open(project, stored).appendThinkingLevelChange(level);
   }
 
+  /** The latest entry of this type, if it was written for this model. */
+  async #nativeEntry(project: ProjectState, stored: StoredConversation, type: string, model: AgentModelRef): Promise<Record<string, unknown> | undefined> {
+    const entry = (await this.view(project, stored)).getBranch().findLast((candidate) => candidate.type === "custom" && candidate.customType === type);
+    const data = entry?.type === "custom" ? entry.data as { version?: number; provider?: string; model?: string } | undefined : undefined;
+    return data?.version === 1 && data.provider === model.provider && data.model === model.id ? data : undefined;
+  }
+
   async nativeReasoningLevel(project: ProjectState, stored: StoredConversation, model: AgentModelRef): Promise<string | undefined> {
-    const entry = (await this.view(project, stored)).getBranch().findLast((candidate) => candidate.type === "custom" && candidate.customType === NATIVE_REASONING_ENTRY);
-    if (entry?.type !== "custom") return undefined;
-    const data = entry.data as { version?: number; provider?: string; model?: string; level?: unknown } | undefined;
-    return data?.version === 1 && data.provider === model.provider && data.model === model.id && typeof data.level === "string" ? data.level : undefined;
+    const level = (await this.#nativeEntry(project, stored, NATIVE_REASONING_ENTRY, model))?.level;
+    return typeof level === "string" ? level : undefined;
   }
 
   setNativeReasoningLevel(project: ProjectState, stored: StoredConversation, model: AgentModelRef, level: string): void {
     this.open(project, stored).appendCustomEntry(NATIVE_REASONING_ENTRY, { version: 1, provider: model.provider, model: model.id, level });
+  }
+
+  /** Fast mode was turned on for this model; like the native effort, choosing another model leaves it behind. */
+  async nativeFastMode(project: ProjectState, stored: StoredConversation, model: AgentModelRef): Promise<boolean> {
+    return (await this.#nativeEntry(project, stored, NATIVE_FAST_MODE_ENTRY, model))?.enabled === true;
+  }
+
+  setNativeFastMode(project: ProjectState, stored: StoredConversation, model: AgentModelRef, enabled: boolean): void {
+    this.open(project, stored).appendCustomEntry(NATIVE_FAST_MODE_ENTRY, { version: 1, provider: model.provider, model: model.id, enabled });
   }
 
   /**

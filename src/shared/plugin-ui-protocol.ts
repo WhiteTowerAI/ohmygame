@@ -89,6 +89,8 @@ export const PLUGIN_UI_METHODS = [
   "models.complete",
   "models.cancel",
   "panel.open",
+  "assets.add",
+  // compat: deprecated in API 2.38.0, remove in API 3.0.0. assets.add under its old name.
   "library.add",
   "assistant.run",
   "assistant.history",
@@ -148,7 +150,7 @@ export interface PluginUiCapabilities {
   "project.usage"?: boolean;
   /** Asks the person's language models with `models.list` and `models.complete`. */
   models?: boolean;
-  /** Adds files it made to the person's Library with `library.add`. */
+  /** Adds files it made to the project's media with `assets.add`. */
   library?: boolean;
   /** Makes images and audio with the person's models, with `media.models` and `media.generate`. */
   media?: boolean;
@@ -191,6 +193,7 @@ const NEEDS: Partial<Record<PluginUiMethod, "project.selection" | "composer" | "
   "models.list": "models",
   "models.complete": "models",
   "models.cancel": "models",
+  "assets.add": "library",
   "library.add": "library",
   "assistant.run": "models",
   "assistant.history": "models",
@@ -200,7 +203,7 @@ const NEEDS: Partial<Record<PluginUiMethod, "project.selection" | "composer" | "
   "media.cancel": "media",
 };
 
-/** What a file a page adds to the Library was made from; it goes in the address, so it is short. */
+/** What a file a page adds to the project was made from; it goes in the address, so it is short. */
 export const PLUGIN_UI_LIBRARY_PROMPT_MAX = 1_000;
 
 /** A `models.complete` request may carry long text; its images are best sent as Blobs, which this doesn't count. */
@@ -417,12 +420,13 @@ export function readPluginUiRequest(
         if (issue) return fail(issue);
       }
       break;
+    case "assets.add":
     case "library.add":
-      if (!(typeof Blob !== "undefined" && p.data instanceof Blob) || !p.data.size) return fail("library.add needs the file, as a Blob");
-      if (p.data.size > LIBRARY_UPLOAD_MAX_BYTES) return fail("library.add takes files of at most 200 MB");
-      if (!attachmentName(p.name)) return fail("library.add needs a file name, without slashes, of at most 200 characters, such as ricochet.png");
+      if (!(typeof Blob !== "undefined" && p.data instanceof Blob) || !p.data.size) return fail(`${method} needs the file, as a Blob`);
+      if (p.data.size > LIBRARY_UPLOAD_MAX_BYTES) return fail(`${method} takes files of at most 200 MB`);
+      if (!attachmentName(p.name)) return fail(`${method} needs a file name, without slashes, of at most 200 characters, such as ricochet.png`);
       if (p.prompt !== undefined && (typeof p.prompt !== "string" || p.prompt.length > PLUGIN_UI_LIBRARY_PROMPT_MAX))
-        return fail(`library.add's prompt is text of at most ${PLUGIN_UI_LIBRARY_PROMPT_MAX.toLocaleString("en")} characters`);
+        return fail(`${method}'s prompt is text of at most ${PLUGIN_UI_LIBRARY_PROMPT_MAX.toLocaleString("en")} characters`);
       break;
     case "context.set":
       // No label and text clears it.

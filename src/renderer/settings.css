@@ -1,8 +1,9 @@
 /*
- * Settings, inside the page frame: the section list in the sheet's side
- * column, then one scrolling column of titled groups. A group is a card of
- * rows (what it is on the left, the control on the right), as in the lab.
- * Everything reads the ui tokens.
+ * Settings, a page of its own after opencode-rune's: one sheet over the
+ * window, the way back and the section list in its side column, then one
+ * scrolling column of titled groups. A group is a card of rows (what it is
+ * on the left, the control on the right), split by hairlines. Everything
+ * reads the ui tokens.
  */
 
 /* ---------- section list ---------- */
@@ -10,25 +11,18 @@
 .settings-nav {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  /* The lab's body sets 1.5; the app's doesn't, which packed the list. */
+  gap: 2px;
   line-height: 1.5;
-}
-
-.settings-nav-title {
-  padding: 0 var(--space-2) var(--space-2);
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
 }
 
 .settings-nav-group {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
 .settings-nav-group + .settings-nav-group {
-  margin-top: var(--space-3);
+  margin-top: var(--space-4);
 }
 
 .settings-nav-heading {
@@ -38,11 +32,13 @@
   font-weight: var(--weight-medium);
 }
 
+.settings-nav-back,
 .settings-nav-item {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 6px var(--space-2);
+  height: 28px;
+  padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
   background: none;
@@ -53,11 +49,21 @@
   cursor: pointer;
 }
 
+.settings-nav-back {
+  margin-bottom: var(--space-4);
+}
+
+.settings-nav-item svg {
+  color: var(--color-text-tertiary);
+}
+
+.settings-nav-back:hover,
 .settings-nav-item:hover {
   background: var(--color-hover);
   color: var(--color-text);
 }
 
+.settings-nav-back:focus-visible,
 .settings-nav-item:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: -2px;
@@ -67,6 +73,10 @@
   background: var(--color-selected);
   color: var(--color-text);
   font-weight: var(--weight-medium);
+}
+
+.settings-nav-item.is-current svg {
+  color: var(--color-text);
 }
 
 /* ---------- the sheet ---------- */
@@ -88,13 +98,17 @@
   scrollbar-color: var(--color-border-strong) transparent;
 }
 
+/* The content column: 720 wide, 40 from the section list. */
 .settings-body {
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
-  max-width: 760px;
-  margin: 0 auto;
-  padding: var(--space-6) clamp(16px, 4vw, 40px) 80px;
+  max-width: 800px;
+  padding: var(--space-6) 40px 80px;
+}
+
+.desktop-macos .settings-body {
+  padding-top: 42px;
 }
 
 /* A provider's details, in a dialog over the list. */
@@ -108,7 +122,7 @@
 .settings-head h1,
 .settings-detail-title h1 {
   margin: 0;
-  font-size: var(--text-xl);
+  font-size: var(--text-title);
   font-weight: var(--weight-semibold);
 }
 
@@ -166,17 +180,50 @@
   font-weight: var(--weight-regular);
 }
 
+/* A card of rows: a step off the sheet with a 0.5px edge; rows inside are
+   divided by a hairline. */
 .settings-card {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   background: var(--color-surface-raised);
+  box-shadow: var(--shadow-edge);
 }
 
-/* Rows inside a card are divided by a hairline, as in Codex. */
+[data-appearance="light"] .settings-card {
+  background: var(--color-stage);
+}
+
 .settings-card > * + * {
-  box-shadow: inset 0 1px 0 var(--color-border);
+  box-shadow: inset 0 0.5px 0 var(--color-border);
+}
+
+/* Pickers in a row read as text until pointed at. */
+.settings-row-control .ui-select {
+  background: transparent;
+  box-shadow: none;
+}
+
+.settings-row-control .ui-select:hover:not(:disabled),
+.settings-row-control .ui-select[aria-expanded="true"] {
+  background: var(--color-hover);
+  box-shadow: none;
+}
+
+/* Switches in a row are the small ones. */
+.settings-row-control .ui-switch-md {
+  width: 28px;
+  height: 16px;
+}
+
+.settings-row-control .ui-switch-md .ui-switch-thumb {
+  width: 12px;
+  height: 12px;
+}
+
+.settings-row-control .ui-switch-md.is-on .ui-switch-thumb {
+  transform: translateX(12px);
 }
 
 .settings-row {
@@ -233,10 +280,6 @@
   align-items: center;
   gap: var(--space-2);
   max-width: 60%;
-}
-
-.settings-row-chevron {
-  color: var(--color-text-tertiary);
 }
 
 /* A one-line setting with a picker, such as a default model. */
@@ -358,23 +401,6 @@
 
 .settings-actions.is-start {
   justify-content: flex-start;
-}
-
-.settings-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.settings-toolbar > .ui-input {
-  flex: 1;
-  min-width: 180px;
-  max-width: 320px;
-}
-
-.settings-spacer {
-  flex: 1;
 }
 
 .settings-muted {
@@ -943,6 +969,65 @@
   font-size: var(--text-xs);
 }
 
+/* A custom provider's list grows with the page, so an open model's settings show in full. */
+.settings-body .custom-provider-model-list {
+  max-height: none;
+  overflow: hidden;
+}
+
+.settings-body .custom-provider-set-use {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-accent);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.settings-body .custom-provider-set-use:disabled {
+  color: var(--color-text-tertiary);
+  cursor: default;
+}
+
+.settings-body .custom-provider-model-edit {
+  flex: none;
+  opacity: 0;
+}
+
+.settings-body .custom-provider-model:is(:hover, :focus-within) .custom-provider-model-edit,
+.settings-body .custom-provider-model-edit[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.settings-body .custom-provider-model-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4) var(--space-4) calc(var(--space-4) + 24px);
+  background: var(--color-hover);
+}
+
+.settings-body .custom-provider-model-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.settings-body .custom-provider-model-remove {
+  margin-right: auto;
+  color: var(--color-danger);
+}
+
+.settings-body .custom-provider-add-row.is-page {
+  margin-bottom: var(--space-3);
+}
+
+.settings-body .custom-provider-add-row > .ui-input {
+  flex: 1;
+}
+
 /* Provider audio catalogs can contain many voice variants; keep the page usable
  * while making the complete, grouped list scrollable. */
 .settings-body .provider-audio-models-list {
@@ -993,6 +1078,11 @@
 
 .settings-body .cloud-quota-row {
   padding: var(--space-3) var(--space-4);
+}
+
+/* In a row, the reset time lines up with the window's name above it. */
+.settings-body .cloud-quota-row > .cloud-quota-note {
+  padding: 0;
 }
 
 .settings-body .settings-method-row {
@@ -1290,9 +1380,9 @@
   cursor: pointer;
 }
 
-/* The picker selector outranks the styles.css rule, which loads later and uses the ink accent. */
+/* The pick-row selector outranks the styles.css rule, which loads later and uses the ink accent. */
 .custom-provider-form-body input[type="checkbox"],
-.custom-provider-form-body .custom-provider-model-picker input[type="checkbox"] {
+.custom-provider-form-body .custom-provider-pick-row input[type="checkbox"] {
   width: 14px;
   height: 14px;
   flex: none;
@@ -1336,118 +1426,34 @@
   border-top-color: var(--color-border);
 }
 
-.custom-provider-form-body .custom-provider-model-picker {
+.custom-provider-form-body .custom-provider-pick-list {
+  border-color: var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.custom-provider-form-body .custom-provider-pick-row {
   gap: var(--space-3);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--color-border);
-}
-
-.custom-provider-form-body .custom-provider-model-heading h3 {
-  color: var(--color-text);
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-}
-
-.custom-provider-form-body .custom-provider-model-heading h3 > small {
-  color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-regular);
-}
-
-/* The search box is the field; its input draws nothing of its own. The picker
-   class outranks the older styles.css rule, which loads later. */
-.custom-provider-form-body .custom-provider-model-picker .custom-provider-model-search {
-  flex-direction: row;
-  align-items: center;
-  gap: var(--space-2);
-  height: 32px;
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-md);
-  background: var(--color-stage);
-  box-shadow: inset 0 0 0 1px var(--color-border);
-  color: var(--color-text-tertiary);
-}
-
-.custom-provider-form-body .custom-provider-model-search:focus-within {
-  box-shadow: inset 0 0 0 1px var(--color-text-tertiary);
-}
-
-.custom-provider-form-body .custom-provider-model-search input,
-.custom-provider-form-body .custom-provider-model-search input:focus {
-  flex: 1;
-  height: 100%;
-  padding: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.custom-provider-form-body .custom-provider-model-results {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-}
-
-.custom-provider-form-body .custom-provider-model-item + .custom-provider-model-item {
-  border-top-color: var(--color-border);
-}
-
-.custom-provider-form-body .custom-provider-model-row {
-  gap: var(--space-1);
-  padding-right: var(--space-2);
-}
-
-.custom-provider-form-body .custom-provider-model-row > button:last-child {
-  margin-right: 0;
-}
-
-.custom-provider-form-body .custom-provider-model-choice {
   padding: var(--space-2) var(--space-3);
 }
 
-.custom-provider-form-body .custom-provider-model-choice:hover {
+.custom-provider-form-body .custom-provider-pick-row + .custom-provider-pick-row {
+  border-top-color: var(--color-border);
+}
+
+.custom-provider-form-body .custom-provider-pick-row:hover {
   background: var(--color-hover);
 }
 
-.custom-provider-form-body .custom-provider-model-choice > span {
-  gap: 2px;
+.custom-provider-form-body .custom-provider-pick-row.is-muted {
+  cursor: default;
 }
 
-.custom-provider-form-body .custom-provider-model-choice strong {
-  color: var(--color-text);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
+.custom-provider-form-body .custom-provider-pick-row.is-muted:hover {
+  background: none;
 }
 
-.custom-provider-form-body .custom-provider-model-choice small {
-  color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
-}
-
-.custom-provider-form-body .custom-model-usage-badges > small {
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--color-hover);
-  color: var(--color-text-secondary);
-}
-
-.custom-provider-form-body .custom-provider-model-editor {
-  padding: 0 var(--space-3) var(--space-3);
-}
-
-.custom-provider-form-body .custom-provider-model-empty {
-  padding: var(--space-3);
-  border: 1px dashed var(--color-border);
-  border-radius: var(--radius-md);
-  color: var(--color-text-tertiary);
-  font-size: var(--text-sm);
-}
-
-
-
-.custom-provider-form-body .custom-provider-manual-fields {
-  gap: var(--space-4);
-  padding: var(--space-4);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-raised);
+.custom-provider-form-body .custom-provider-connect-error > p {
+  color: var(--color-danger);
 }
 
 .settings-body a.ui-button {

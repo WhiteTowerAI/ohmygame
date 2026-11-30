@@ -4,8 +4,9 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthState } from "../src/renderer/auth.js";
-import type { ProjectState } from "../src/shared/contracts.js";
+import type { ProjectActivitySnapshot, ProjectState } from "../src/shared/contracts.js";
 
+const duplicateProject = vi.hoisted(() => vi.fn(async () => undefined));
 const auth = vi.hoisted(() => ({
   state: { status: "signed-out" } as AuthState,
   openSignIn: vi.fn(),
@@ -55,6 +56,9 @@ vi.doMock(path.resolve("src/renderer/api.ts"), () => ({
   ],
   waitForRuntime: async () => undefined,
   getProjectCover: async () => undefined,
+  duplicateProject,
+  streamProjectActivity: async (_signal: AbortSignal, onSnapshot: (snapshot: ProjectActivitySnapshot) => void) =>
+    onSnapshot({ activity: [{ projectId: "old", status: "running" }], names: [] }),
 }));
 const { PageFrame } = await import("../src/renderer/page-frame.js");
 const { ProjectRail } = await import("../src/renderer/app-sidebar.js");
@@ -83,7 +87,7 @@ afterEach(async () => {
   window.location.hash = "";
 });
 
-async function render(active: "home" | "library" | "settings" = "home") {
+async function render(active: "home" | "community" | "settings" = "home") {
   await act(async () =>
     root.render(
       <PageFrame active={active} onNavigate={onNavigate}>
@@ -113,8 +117,6 @@ it("lists the sections without the studios and marks the current one", async () 
   const sections = () => [
     ...sidebar().querySelectorAll(":scope > .sidebar-group")[1]!.children,
   ].map((item) => item.textContent);
-  // Library is reached from a project's assets and the command menu; the
-  // sidebar lists it only while it is open.
   expect(sections()).toEqual(["Home", "Projects", "Community", "Plugins"]);
   expect(sidebar().querySelector('[aria-current="page"]')?.textContent).toBe(
     "Home",
@@ -123,8 +125,22 @@ it("lists the sections without the studios and marks the current one", async () 
   button("Projects")!.click();
   expect(onNavigate).toHaveBeenCalledWith("projects");
   expect(container.querySelector(".page-sheet")?.textContent).toBe("Page");
-  await render("library");
-  expect(sections()).toEqual(["Home", "Projects", "Library", "Community", "Plugins"]);
+});
+
+it("gives a Quick access project its card's menu on right-click, and tells the page listing projects", async () => {
+  await render();
+  await act(async () => publishSidebarProjects(projects));
+  const row = [...sidebar().querySelectorAll(".sidebar-recent .sidebar-item")].find((item) => item.textContent === "Old Garden")!;
+  await act(async () => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+  expect(menuLabels()).toEqual(["Open", "Rename", "Duplicate", "Export project", "Remove from OhMyGame"]);
+  const changed = vi.fn();
+  window.addEventListener("ohmygame:projects-changed", changed);
+  await act(async () => button("Duplicate")!.click());
+  window.removeEventListener("ohmygame:projects-changed", changed);
+  expect(duplicateProject).toHaveBeenCalledWith("old");
+  expect(changed).toHaveBeenCalledOnce();
+  // The menu's click doesn't also open the project.
+  expect(window.location.hash).toBe("");
 });
 
 const quickAccess = () =>
@@ -136,8 +152,8 @@ const numbered = (count: number) =>
     project(`p${index}`, `Project ${index}`, `2026-10-${10 + index}T00:00:00Z`));
 
 it("seeds the projects newest first, folds them, and opens one", async () => {
-  // Library has no project list of its own, so the sidebar loads one.
-  await render("library");
+  // Community has no project list of its own, so the sidebar loads one.
+  await render("community");
   expect(quickAccess()).toEqual(["New Rocket", "Old Garden"]);
 
   // A page that reloads the list hands it over, so a rename shows at once.
@@ -162,7 +178,7 @@ it("seeds the projects newest first, folds them, and opens one", async () => {
 
 describe("the project list's order and count", () => {
   beforeEach(async () => {
-    await render("library");
+    await render("community");
     await act(async () => {
       publishSidebarProjects([]);
       publishSidebarProjects(numbered(3));
@@ -287,7 +303,7 @@ it("collapses to icons and resizes from its edge, remembering both", async () =>
   // Another page's frame opens the same way.
   await act(async () =>
     root.render(
-      <PageFrame active="library" onNavigate={onNavigate}>
+      <PageFrame active="community" onNavigate={onNavigate}>
         {null}
       </PageFrame>,
     ),
@@ -391,6 +407,12 @@ describe("in a project", () => {
     expect(window.location.hash).toBe("#/projects/old");
   });
 
+  it("marks a project whose agent is running", () => {
+    expect(button("Old Garden")!.getAttribute("aria-description")).toBe("Running");
+    expect(button("Old Garden")!.querySelector(".project-attention-mark.is-running")).not.toBeNull();
+    expect(button("New Rocket")!.hasAttribute("aria-description")).toBe(false);
+  });
+
   it("lists a project's conversations on hover, newest first", async () => {
     await hover("New Rocket");
     expect(popoverItems()).toEqual(["Boss fight", "Rocket fuel", "New conversation"]);
@@ -430,6 +452,27 @@ describe("in a project", () => {
     await key("Escape");
     expect(document.querySelector(".rail-popover")).toBeNull();
     expect(document.activeElement).toBe(icon);
+  });
+
+  it("gives another project its card's menu on right-click, and the open one its title bar's", async () => {
+    const rightClick = (label: string) => act(async () => {
+      button(label)!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    await rightClick("Old Garden");
+    expect(menuLabels()).toEqual(["Open", "Rename", "Duplicate", "Export project", "Remove from OhMyGame"]);
+    expect(document.querySelector(".rail-popover")).toBeNull();
+    // Opening it leaves this project the way the icon does, saving first.
+    await act(async () => button("Open")!.click());
+    expect(onLeave).toHaveBeenCalledOnce();
+    expect(window.location.hash).toBe("#/projects/old");
+
+    const settings = vi.fn();
+    await act(async () => root.render(<ProjectRail projectId="new" onNavigate={onNavigate} onLeave={onLeave}
+      menu={[{ label: "Project settings", onSelect: settings }]} conversations={{ items: [], onOpen, onNew }} />));
+    await rightClick("New Rocket");
+    expect(menuLabels()).toEqual(["Project settings"]);
+    await act(async () => button("Project settings")!.click());
+    expect(settings).toHaveBeenCalledOnce();
   });
 
   it("doesn't pull focus into a list that loads after the keyboard left", async () => {
@@ -479,7 +522,7 @@ describe("in a project", () => {
     expect(sidebar().querySelector('[aria-current="page"]')?.getAttribute("aria-label")).toBe("Older Cave");
   });
 
-  it("puts the project's name and actions in the panels' top strips, beside the tabs", async () => {
+  it("puts the project's name and actions in a title bar above the panels' cards", async () => {
     vi.stubGlobal("ohMyGameDesktop", { platform: "darwin" });
     const panel = (id: string, title: string, home: "left" | "center") => ({ id, title, icon: <span />, home, content: <p>{title}</p> });
     const layout = {
@@ -492,30 +535,27 @@ describe("in a project", () => {
       <ProjectFrame rail={<ProjectRail projectId="p" onNavigate={onNavigate} onLeave={onLeave} conversations={{ items: [], onOpen, onNew }} />}
         top={<ProjectTop name="Storm Ruins" menu={[]}><button type="button">Publish</button></ProjectTop>}>
         {withLayout ? <PanelLayout layout={layout} onChange={vi.fn()} empty={null}
-          panels={[panel("chat", "Chat", "left"), panel("game", "Game", "center"), panel("canvas", "Canvas", "center")]} /> : null}
+          panels={[{ ...panel("chat", "Chat", "left"), heading: "Add a harbour" }, panel("game", "Game", "center"), panel("canvas", "Canvas", "center")]} /> : null}
       </ProjectFrame>);
     await act(async () => frame(true));
     // No back or forward: the rail's corner only holds the window's controls.
     expect(sidebar().querySelector(".sidebar-titlebar")?.childElementCount).toBe(0);
     expect(button("Back")).toBeUndefined();
-    // The left strip starts the title bar with the name; the chat there needs no tab of its own.
-    const left = container.querySelector(".dock-area-left .dock-tabs.is-titlebar")!;
-    expect(left.querySelector(".project-name")?.textContent).toBe("Storm Ruins");
-    expect(left.querySelector<HTMLElement>(".dock-tab-list")!.hidden).toBe(true);
-    // The middle strip keeps its tabs and ends the title bar with the actions.
-    const center = container.querySelector(".dock-area-center .dock-tabs.is-titlebar")!;
+    // The title bar holds the name and the actions; each card keeps its tabs,
+    // the chat's headed by its conversation.
+    expect(container.querySelector(".project-top .project-name")?.textContent).toBe("Storm Ruins");
+    expect(container.querySelector(".project-top .project-title-end")?.textContent).toBe("Publish");
+    expect(container.querySelector(".dock-area-left [role='tab']")?.textContent).toBe("Add a harbour");
+    expect(container.querySelector(".dock-area-left [role='tab']")?.getAttribute("aria-label")).toBe("Chat");
+    const center = container.querySelector(".dock-area-center .dock-tabs")!;
     expect([...center.querySelectorAll("[role='tab']")].map((tab) => tab.textContent)).toEqual(["Game", "Canvas"]);
-    expect(center.querySelector(".project-title-end")?.textContent).toBe("Publish");
-    expect(container.querySelector(".project-top")?.textContent).toBe("");
 
-    // Maximized, the middle fills the layout and holds the whole title bar; Restore brings the chat back.
+    // Maximized, the middle fills the layout under the same title bar; Restore brings the chat back.
     await act(async () => center.querySelector<HTMLButtonElement>("[aria-label='Maximize']")!.click());
     expect(container.querySelector(".dock-area-left")!.classList.contains("is-hidden")).toBe(true);
-    expect(center.querySelector(".project-name")?.textContent).toBe("Storm Ruins");
-    expect(center.querySelector(".project-title-end")?.textContent).toBe("Publish");
+    expect(container.querySelector(".project-top .project-name")?.textContent).toBe("Storm Ruins");
     await act(async () => center.querySelector<HTMLButtonElement>("[aria-label='Restore']")!.click());
     expect(container.querySelector(".dock-area-left")!.classList.contains("is-hidden")).toBe(false);
-    expect(left.querySelector(".project-name")?.textContent).toBe("Storm Ruins");
 
     // The toggle hides the rail, and the choice is kept.
     await act(async () => button("Hide projects")!.click());
@@ -524,10 +564,16 @@ describe("in a project", () => {
     await act(async () => button("Show projects")!.click());
     expect(container.querySelector(".project-frame")!.classList.contains("is-rail-hidden")).toBe(false);
 
-    // Without a layout the frame's own row holds them.
+    // Without a layout the title bar holds them all the same.
     await act(async () => frame(false));
     expect(container.querySelector(".project-top .project-name")?.textContent).toBe("Storm Ruins");
     expect(container.querySelector(".project-top .project-title-end")?.textContent).toBe("Publish");
     localStorage.removeItem("ohmygame-project-rail-hidden");
+
+    // Without the macOS window controls, the rail's logo takes their corner.
+    vi.stubGlobal("ohMyGameDesktop", { platform: "win32" });
+    await act(async () => frame(true));
+    expect(sidebar().querySelector(".sidebar-titlebar")).toBeNull();
+    expect(sidebar().firstElementChild?.classList.contains("sidebar-head")).toBe(true);
   });
 });
