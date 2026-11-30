@@ -1,3 +1,5 @@
+import type { BrowserDriver } from "../src/shared/browser-use.js";
+import { WEB_GAME_USE_CAPABILITIES, type GameRuntimeAdapter } from "../src/shared/playtest.js";
 import type { AudioGenerationRequest, GeneratedAudio } from "../src/shared/audio.js";
 import { mp3Fixture } from "./audio-fixtures.js";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -104,6 +106,26 @@ describe("daemon", () => {
     } finally {
       streaming.abort();
     }
+  });
+
+  it("finishes closing after steps of it fail, and reports the first failure", async () => {
+    const first = new Error("The playtest window would not close");
+    const second = new Error("The browser would not close");
+    const playtestDriver: GameRuntimeAdapter = {
+      available: false,
+      capabilities: { ...WEB_GAME_USE_CAPABILITIES, projectTypes: [] },
+      request: vi.fn<GameRuntimeAdapter["request"]>(),
+      close: () => { throw first; },
+    };
+    // The browser closes right after the playtests.
+    const browserDriver: BrowserDriver = { available: false, request: vi.fn<BrowserDriver["request"]>(), close: vi.fn(() => { throw second; }) };
+    const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-test-")), playtestDriver, browserDriver });
+    await app.ready();
+    const warned = vi.spyOn(app.log, "warn");
+    await expect(app.close()).rejects.toBe(first);
+    expect(browserDriver.close).toHaveBeenCalledOnce();
+    expect(warned).toHaveBeenCalledWith({ err: first }, "A step of closing the daemon failed");
+    expect(warned).toHaveBeenCalledWith({ err: second }, "A step of closing the daemon failed");
   });
 
   it("creates an empty isolated Web Game project", async () => {

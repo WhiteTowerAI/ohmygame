@@ -5674,39 +5674,51 @@ export function createApp(options: AppOptions = {}) {
   });
 
   app.addHook("onClose", async () => {
-    pendingWrites.stop();
-    await pluginMediaProviders.close();
-    await pluginServices.native.stopPersistent();
-    limitContinuations.close();
-    await scheduledMessages.close();
+    // One step failing must not leave agents, their CLIs or preview servers running, so the rest still run.
+    const failures: unknown[] = [];
+    const step = async (run: () => unknown) => {
+      try {
+        await run();
+      } catch (err) {
+        failures.push(err);
+        app.log.warn({ err }, "A step of closing the daemon failed");
+      }
+    };
+    await step(() => pendingWrites.stop());
+    await step(() => pluginMediaProviders.close());
+    await step(() => pluginServices.native.stopPersistent());
+    await step(() => limitContinuations.close());
+    await step(() => scheduledMessages.close());
     // Indexing writes to the plugin store and restarts sessions; it finishes before they close.
-    await pluginServicesReady;
-    catalogRefresh.close();
-    await externalMcp.close();
-    codexImages.close();
-    await projectNaming.close();
-    await pluginMcpHost.close();
-    await pluginDevelopment.close();
-    fileWatches.dispose();
-    await pluginServices.close();
-    await (await pluginUi?.catch(() => undefined))?.close();
-    await cloudModels.setSession(null);
-    await canvasStore.close();
-    modelAuth.close();
-    await agents.close();
-    await agentRuntimes.close();
-    setPluginAgentDefinitions([]);
-    await Promise.allSettled([...agentPlaytests.values()].map((driver) => driver.cleanup()));
-    await pluginGamesForPlugins.close();
-    for (const projectId of [...pluginGames.keys()]) closePluginGame(projectId);
-    options.playtestDriver?.close();
-    options.browserDriver?.close();
-    await conversationImages.flush();
-    await previews.stopAll();
-    await localMultiplayer.close();
-    await artifacts.close();
-    await examples.close();
-    await localPublisher?.close();
+    await step(() => pluginServicesReady);
+    await step(() => catalogRefresh.close());
+    await step(() => externalMcp.close());
+    await step(() => codexImages.close());
+    await step(() => projectNaming.close());
+    await step(() => pluginMcpHost.close());
+    await step(() => pluginDevelopment.close());
+    await step(() => fileWatches.dispose());
+    await step(() => pluginServices.close());
+    await step(async () => (await pluginUi?.catch(() => undefined))?.close());
+    await step(() => cloudModels.setSession(null));
+    await step(() => canvasStore.close());
+    await step(() => modelAuth.close());
+    await step(() => agents.close());
+    await step(() => agentRuntimes.close());
+    await step(() => setPluginAgentDefinitions([]));
+    await step(() => Promise.allSettled([...agentPlaytests.values()].map((driver) => driver.cleanup())));
+    await step(() => pluginGamesForPlugins.close());
+    await step(() => { for (const projectId of [...pluginGames.keys()]) closePluginGame(projectId); });
+    await step(() => options.playtestDriver?.close());
+    await step(() => options.browserDriver?.close());
+    await step(() => conversationImages.flush());
+    await step(() => previews.stopAll());
+    await step(() => localMultiplayer.close());
+    await step(() => artifacts.close());
+    await step(() => examples.close());
+    await step(() => localPublisher?.close());
+    // Whoever closed the daemon still learns that it did not close cleanly.
+    if (failures.length) throw failures[0];
   });
   return Object.assign(app, {
     prepareEditorShutdown: () => pluginServices.hosts.editors.prepareShutdown(),
