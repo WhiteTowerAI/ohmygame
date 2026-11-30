@@ -91,13 +91,19 @@ const PROVIDER_CAPABILITY_LABELS: Record<ProviderCapability, string> = {
 };
 
 export function ModelsSettings({ view, kind, onViewChange, onOpenAgents }: { view: ModelsView; kind?: ProviderCapability; onViewChange: (view: ModelsView) => void; onOpenAgents: () => void }) {
+  const [capability, setCapability] = useState<"all" | ProviderCapability>(kind ?? "all");
+  useEffect(() => { setCapability(kind ?? "all"); }, [kind]);
   const openProvider = (provider: ProviderSummary): void => onViewChange({ page: "provider", provider });
-  if (view.page === "providers") return <ProviderList kind={kind} onProvider={openProvider} />;
+  if (view.page === "providers") return <ProviderList capability={capability} onCapabilityChange={setCapability} onProvider={openProvider} />;
   return <ProviderAuthView provider={view.provider} onBack={() => onViewChange({ page: "providers" })} onCompleted={() => onViewChange({ page: "providers" })} onOpenAgents={onOpenAgents} />;
 }
 
-/** `kind` filters the catalogue to the providers that make it. */
-function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvider: (provider: ProviderSummary) => void }) {
+/** `capability` filters the catalogue to the providers that make it. */
+function ProviderList({ capability, onCapabilityChange, onProvider }: {
+  capability: "all" | ProviderCapability;
+  onCapabilityChange: (capability: "all" | ProviderCapability) => void;
+  onProvider: (provider: ProviderSummary) => void;
+}) {
   const auth = useAuth();
   const userId = auth.state.status === "signed-in" ? auth.state.user.id : undefined;
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
@@ -107,8 +113,6 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
   const [moreOpen, setMoreOpen] = useState(false);
   const [adding, setAdding] = useState<"custom" | LocalModelProviderId>();
   const [pending, setPending] = useState<Set<string>>(new Set());
-  const [capability, setCapability] = useState<"all" | ProviderCapability>(kind ?? "all");
-  useEffect(() => { if (kind) setCapability(kind); }, [kind]);
   // The market says which vendors' plugins can be installed; without it the built-in connections stay.
   const [market, setMarket] = useState<readonly MarketPlugin[]>();
   useEffect(() => {
@@ -207,7 +211,7 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
       {adding ? <CustomProviderDialog initialProvider={adding === "custom" ? undefined : LOCAL_MODEL_PROVIDERS[adding]} onClose={() => setAdding(undefined)} onSaved={(saved) => {
         setAdding(undefined);
         setQuery("");
-        setCapability("all");
+        onCapabilityChange("all");
         // The new provider's page follows, where its models are managed.
         void listProviders().then((list) => {
           setProviders(list);
@@ -234,7 +238,7 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
         </header>
         <div className="settings-catalogue-filters">
           <SearchInput value={query} onChange={setQuery} placeholder={t("providers.search")} label={t("providers.search")} />
-          <Tabs variant="pills" label={t("providers.filterLabel")} tabs={PROVIDER_CAPABILITY_FILTERS} value={capability} onChange={setCapability} />
+          <Tabs variant="pills" label={t("providers.filterLabel")} tabs={PROVIDER_CAPABILITY_FILTERS} value={capability} onChange={onCapabilityChange} />
         </div>
         {loading ? <div className="settings-loading-row"><Spinner size="md" />{t("providers.loadingProviders")}</div> : null}
         {!loading && catalogue.length === 0 ? <SettingsNote>{filtering ? t("providers.noMatch") : t("providers.allConnected")}</SettingsNote> : null}

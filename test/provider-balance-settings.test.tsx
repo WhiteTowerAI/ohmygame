@@ -14,7 +14,7 @@ vi.doMock(path.resolve("src/renderer/auth.tsx"), () => ({ useAuth: () => ({ stat
 vi.doMock(path.resolve("src/renderer/provider-models.tsx"), () => ({ ProviderModels: ({ providerId }: { providerId: string }) => <div data-model-provider={providerId}>Models</div> }));
 vi.doMock(path.resolve("src/renderer/custom-provider-model-list.tsx"), () => ({ CustomProviderModels: ({ settings }: { settings: { id: string } }) => <div data-model-provider={settings.id}>Models</div> }));
 vi.doMock(path.resolve("src/renderer/plugin-media-models.tsx"), () => ({ PluginMediaModels: () => <div>Plugin models</div> }));
-vi.doMock(path.resolve("src/renderer/media-model-defaults.tsx"), () => ({ GlobalMediaModelDefaults: () => <section aria-label="Default models" />, ChatModelDefaultRow: () => null }));
+vi.doMock(path.resolve("src/renderer/media-model-defaults.tsx"), () => ({ GlobalMediaModelDefaults: () => <section aria-label="Default models" /> }));
 const { ModelsSettings } = await import("../src/renderer/models-settings.js");
 
 let container: HTMLDivElement;
@@ -240,13 +240,19 @@ it("leads with connections, then default models, then the catalogue it filters",
   expect(catalogue.textContent).toContain("tripo");
   expect(catalogue.textContent).not.toContain("meshy");
 
-  // A link for one kind opens the catalogue filtered to it.
+  // A link for one kind opens the catalogue filtered to it, resets when `kind` clears, and keeps a manual tab across provider detail views.
   for (const [kind, shown] of [["audio", false], ["3d", true]] as const) {
     await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} kind={kind} onViewChange={() => {}} onOpenAgents={() => {}} />));
     const filtered = container.querySelector('[aria-label="Add a provider"]')!;
     expect(filtered.querySelector('[aria-selected="true"]')?.textContent).toBe(kind === "3d" ? "3D" : "Audio");
     expect(filtered.textContent?.includes("tripo")).toBe(shown);
   }
+  await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
+  expect(container.querySelector('[aria-label="Add a provider"] [aria-selected="true"]')?.textContent).toBe("All");
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === "3D")!.click());
+  await act(async () => root.render(<ModelsSettings view={{ page: "provider", provider: provider("meshy") }} onViewChange={() => {}} onOpenAgents={() => {}} />));
+  await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
+  expect(container.querySelector('[aria-label="Add a provider"] [aria-selected="true"]')?.textContent).toBe("3D");
 });
 
 it("finds more providers in Discover, at the section for the kind picked", async () => {

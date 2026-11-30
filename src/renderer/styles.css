@@ -11234,14 +11234,10 @@ summary.work-summary:hover {
 .custom-model-use-settings { display: grid; min-width: 0; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
 .custom-model-usage-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .custom-model-usage-badges > small { padding: 2px 5px; border-radius: 4px; background: var(--control-surface); color: var(--text-muted); font-size: var(--text-xs); }
-/* Default model controls reuse the provider rows and Canvas model picker. */
-.settings-generation-defaults .media-default-field { min-height: 38px; padding: 5px 10px; border-radius: var(--radius); background: color-mix(in srgb, var(--settings-row-surface) 70%, transparent); }
-.settings-generation-defaults .canvas-chip { max-width: 240px; }
 .media-default-audio-label { padding: var(--space-2) var(--space-4) var(--space-1); color: var(--color-text-tertiary); font-size: var(--text-xs); }
 .project-media-defaults .media-default-audio-label { padding-left: var(--space-2); }
 .media-default-field { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 16px; color: var(--text-secondary); font-size: var(--text-sm); }
 .media-default-field > span { flex: 0 0 auto; }
-.settings-generation-defaults > .settings-error { margin: 0; }
 /* The project's models, over its canvas: a popover in the app's design. */
 .project-media-defaults { width: min(320px, calc(100vw - 16px)); max-width: none; gap: 2px; padding: var(--space-1); overflow: visible; border-radius: var(--radius-lg); background: var(--color-surface-raised); box-shadow: var(--shadow-float); }
 .project-media-defaults > .canvas-chip-menu-heading { display: flex; align-items: center; justify-content: space-between; padding: 6px var(--space-2) 2px; color: var(--color-text-tertiary); font-size: var(--text-xs); font-weight: var(--weight-regular); }
