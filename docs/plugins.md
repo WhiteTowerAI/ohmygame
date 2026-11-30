@@ -829,6 +829,10 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   call to it is refused. When an HTTP server reports an expired session, the
   adapter reconnects and resends a call it already approved without asking
   again, so that one call can still finish after the change.
+- In `mcpScript`, choose an item from `await tools.search({ query })`. Pass
+  its `path` unchanged to `tools.describe({ path: item.path })` and
+  `tools.call(item.path, args)`. For a native Pi tool, call it directly from
+  the agent session.
 - An HTTP MCP server's `url` must be https, or http on this computer
   (`127.0.0.1`, `localhost`), carry no user name or password, and be on a
   host `capabilities.network` lists: an entry names a host with any port, or
