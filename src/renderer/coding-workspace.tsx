@@ -636,11 +636,13 @@ function PreviewControls({
             icon={<Gamepad2 size="sm" />} onClick={onToggleAgentPlaytestWatch}>{t("workspace.agentPlaytest")}</Button>
         </PanelTool>
       ) : null}
+      <PanelTool id="refresh" priority={3} menu={[{ label: t("workspace.reloadPreview"), icon: <RefreshCw size="sm" />, disabled: status !== "ready", onSelect: onRefresh }]}>
+        <IconButton size="sm" label={t("workspace.reloadPreview")} disabled={status !== "ready"} onClick={onRefresh}><RefreshCw size="sm" /></IconButton>
+      </PanelTool>
       <PanelToolsMenu placement="bottom-end" trigger={(props) => <IconButton {...props} size="sm" label={t("workspace.moreActions")}><MoreHorizontal size="sm" /></IconButton>} items={[
         ...(onToggleTuning ? [{ label: t("gameTuning.title"), icon: <SlidersHorizontal size="sm" />, checked: tuningOpen, onSelect: onToggleTuning }] : []),
         ...(recordItem ? [recordItem] : []),
         ...(onToggleTuning || recordItem ? ["separator" as const] : []),
-        { label: t("workspace.reloadPreview"), icon: <RefreshCw size="sm" />, disabled: status !== "ready", onSelect: onRefresh },
         ...(previewUrl ? [{ label: t("workspace.openInBrowser"), icon: <ExternalLink size="sm" />, onSelect: () => openPreviewInBrowser(previewUrl) }] : []),
         { label: t("projectSettings.restartPreview"), icon: <Server size="sm" />, disabled: status === "waiting" || status === "starting", onSelect: onRestart },
         { label: logsOpen ? t("workspace.closeLogs") : t("workspace.logs"), icon: <Terminal size="sm" />, onSelect: onLogs },

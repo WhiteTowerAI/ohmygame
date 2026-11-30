@@ -829,6 +829,10 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   call to it is refused. When an HTTP server reports an expired session, the
   adapter reconnects and resends a call it already approved without asking
   again, so that one call can still finish after the change.
+- In `mcpScript`, choose an item from `await tools.search({ query })`. Pass
+  its `path` unchanged to `tools.describe({ path: item.path })` and
+  `tools.call(item.path, args)`. For a native Pi tool, call it directly from
+  the agent session.
 - An HTTP MCP server's `url` must be https, or http on this computer
   (`127.0.0.1`, `localhost`), carry no user name or password, and be on a
   host `capabilities.network` lists: an entry names a host with any port, or
@@ -842,6 +846,10 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   `allowedOrigins`: every request stays on it, redirects are refused, the
   URL and headers are used as written (no `${VAR}` or `!command`), and OAuth,
   header commands and the failure probe are off.
+- A server can publish distinct tool names such as `asset.info` and
+  `asset_info`. If names would share a path, discovery lists a distinct
+  path for each and the shared path is retired. Plugin manifests continue
+  to list the server's original tool names.
 - An MCP server can say how to get it running: `setup`, plain text up to
   1,000 characters (`%key%` for a translation), and `docs`, an https page.
   Neither is part of how it starts. The plugin's Settings tab lists its

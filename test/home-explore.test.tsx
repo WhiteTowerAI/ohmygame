@@ -210,15 +210,15 @@ it("keeps the plugin type chosen on Home when starting a blank project", async (
   await act(async () => card!.click());
   const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === text)!;
   await act(async () => button("Blank project").click());
-  await act(async () => button("Create").click());
   expect(createProject).toHaveBeenCalledWith({ projectType: "acme/plain:game" });
 });
 
 it("opens the new game dialog on a type card, keeps it while switching types, and creates the project from the prompt", async () => {
   const onCreate = vi.fn();
+  const onOpen = vi.fn();
   const save = vi.fn(async () => {}).mockRejectedValueOnce(new Error("Canvas save conflict"));
   createProject.mockClear();
-  await renderHome({ onCreate, save });
+  await renderHome({ onCreate, onOpen, save });
   const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === text)!;
   const dialog = () => document.querySelector<HTMLElement>(".new-game-dialog");
 
@@ -254,13 +254,16 @@ it("opens the new game dialog on a type card, keeps it while switching types, an
   expect(onCreate).toHaveBeenCalledWith(created, "first", "Make a maze", [], [], "normal", []);
   expect(dialog()).toBeNull();
 
-  // + opens it on General Game; Blank project opens the project dialog instead.
+  // + opens it on General Game; Blank project creates one of that type and opens it, with no second dialog.
   await act(async () => container!.querySelector<HTMLButtonElement>(".home-first button[aria-label='New project']")!.click());
   expect(dialog()?.querySelector(".ui-dialog-title")?.textContent).toBe("General Game");
-  await act(async () => button("Blank project").click());
-  expect(button("Create")).toBeDefined();
   // Choose project needs the desktop folder picker.
   expect(button("Choose project")).toBeUndefined();
+  await act(async () => button("Blank project").click());
+  expect(createProject).toHaveBeenLastCalledWith({ type: "general" });
+  expect(onOpen).toHaveBeenCalledWith(created.id, undefined);
+  expect(document.querySelector(".new-project-form")).toBeNull();
+  expect(dialog()).toBeNull();
 });
 
 it("shows Continue to returning people as one row of cards under New project", async () => {

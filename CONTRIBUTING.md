@@ -54,8 +54,8 @@ and releases.
 
 ## Start local development
 
-Install Git, Bun 1.4.2 or newer, and Node.js 22.19 or newer, including npm.
-CI pins Bun 1.4.2 and Node.js 22.19.0. Use those versions when investigating a
+Install Git, Bun 1.4.5 or newer, and Node.js 22.19 or newer, including npm.
+CI pins Bun 1.4.5 and Node.js 22.19.0. Use those versions when investigating a
 difference between local checks and CI.
 
 ```bash

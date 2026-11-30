@@ -29,7 +29,7 @@ import { Badge, Button, Disclosure, Progress, SegmentedControl, Select, Spinner,
 import { SettingsGroup, SettingsNote, SettingsRow } from "./settings-parts.js";
 import { FileHistoryAutoClear } from "./project-file-history.js";
 import { ExternalLinkFallback, useExternalLink } from "./external-link.js";
-import { AccountUsage } from "./usage-stats.js";
+import { TokenUsage } from "./usage-stats.js";
 import "./settings.css";
 import { readUsageDataEnabled, setUsageDataEnabled } from "./analytics.js";
 
@@ -105,6 +105,7 @@ export function SettingsPage({ section, agent, onSectionChange, onLeave, onOpenO
           {section === "providers" ? <ModelsSettings view={modelsView} onViewChange={setModelsView} onOpenAgents={() => chooseSection("agents")} /> : null}
           {section === "agents" ? <AgentsSettings agent={agent} onOpen={(id) => onSectionChange("agents", id)} onBack={() => onSectionChange("agents")} onOpenSection={chooseSection} /> : null}
           {section === "web-search" ? <WebSearchSettingsPanel /> : null}
+          {section === "usage" ? <TokenUsage /> : null}
           {section === "network" ? <NetworkSettingsPanel /> : null}
           {section === "connections" ? <ConnectionsSettings /> : null}
           {section === "mcp-server" ? <ExternalAgentsSettings /> : null}
@@ -417,18 +418,7 @@ function AppearanceSettings() {
 
 // ---------- account and billing ----------
 
-// Who is signed in, then the agent's token use, which is this machine's and
-// shows either way.
 function AccountSettings() {
-  return (
-    <>
-      <AccountIdentity />
-      <AccountUsage />
-    </>
-  );
-}
-
-function AccountIdentity() {
   const auth = useAuth();
   const [error, setError] = useState<string>();
   if (auth.state.status !== "signed-in") {

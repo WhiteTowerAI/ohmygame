@@ -47,7 +47,7 @@ The shortcut acts on the focused page, including an embedded Browser tab or the
 game view in Preview and Play. **Ctrl+0** resets, and macOS keeps its native
 menu shortcuts.
 
-Bun 1.4.2 installs dependencies and executes builds, tests, and most preparation
+Bun 1.4.5 installs dependencies and executes builds, tests, and most preparation
 scripts. Pinned Plugin archives are prepared with Node and store their entries
 uncompressed, so their locked ZIP checksums do not depend on the zlib build;
 desktop runtime preparation uses Node and its built-in environment-file loader.
@@ -741,18 +741,18 @@ the project's menu, and either export, saves the open design first.
 
 Actions for the whole project stay in the title bar and its menu; a panel's
 toolbar holds only what acts on that panel, and no action repeats across panels.
-The Game panel's toolbar keeps the viewport, element picking and reload in view;
-tuning, recording, opening in the browser, restarting the preview service and
-the logs wait in its more menu.
+The Game panel's toolbar keeps element picking and reload in view;
+tuning, recording, opening in the browser, restarting the preview service,
+the logs and device sizes wait in its more menu.
 
 An area's tabs keep their labels and stay as wide whether open or not, so
 opening one moves none; a tab's close button shows over its end on hover. They
 take up to 60% of the strip and scroll past it, fading at the edges they scroll
 past, with ▾ listing them all; a tab dragged near an edge scrolls them. A
 panel's toolbar takes the rest and keeps to one row (`panel-tools.tsx`): its
-tools fold into its more menu one at a time, lowest priority first: Design's reference to chat
-and then its read, edit and split choices; Game's element picking, then the
-viewport, then reload; a plugin panel's buttons from the last. A segmented
+tools fold into its more menu one at a time, lowest priority first: Design's
+read, edit and split choices; Game's element picking, **AI playtest** and then
+reload; a plugin panel's buttons from the last. A segmented
 control folds as choices to pick from, and a panel without a more menu of its
 own gets one. Each tool comes back once the area has the room it lacked.
 
@@ -921,8 +921,9 @@ Settings → General → Project location. With no model connected, a row in the
 box leads to Settings → Providers and sending waits. The new-project dialog (name, type and folder) opens only when
 something needs the person: a type's plugin asking for access, a chosen type
 that is no longer available, plugins that fail to load, or creating failing or
-being cancelled. The dialog waits while it is made. **Blank project** opens
-the dialog empty with the selected type, and **Choose project** (desktop app) picks an existing folder,
+being cancelled. The dialog waits while it is made. **Blank project** creates
+an empty project of the selected type the same way, with the default name and
+folder, and opens it; the name can change later. **Choose project** (desktop app) picks an existing folder,
 opening its project if it already has one; both sit at the dialog's foot. The
 dialog offers every project type, narrowed to those the prompt's plugins
 support. The type switcher adds the enabled plugins that set up their own
@@ -942,7 +943,7 @@ links (`#/web-game`, `#/interactive-story`, `#/godot`, `#/asset-canvas`,
 Projects lists every project as covers or as a list (name, type and when it
 was edited); the layout choice stays in that browser. Search, the type filter
 and sorting sit beside the title, and **New project** opens a menu: **New
-project** (the same dialog as the new game dialog's **Blank project**), **Import folder** (desktop app) and
+project** (the new-project dialog: name, type and folder), **Import folder** (desktop app) and
 **Import project ZIP**. Cards and rows share one menu, from **…** or a
 right-click: open, rename, duplicate, open in folder (desktop app), export and
 delete, which asks first in a dialog.

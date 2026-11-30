@@ -77,8 +77,8 @@ restarts, because such a conversation isn't saved.
 [Desktop background running](runtime.md#desktop-background-running) covers the
 opt-in close behavior, Windows tray, window restoration and explicit Quit.
 
-**Settings → Account** shows agents' token use and time whether or not someone
-is signed in: totals, a year of daily activity, use by model and project, and an
+**Settings → Usage** shows agents' token use and time on this machine, whether
+or not someone is signed in: totals, a year of daily activity, use by model and project, and an
 image to share in three layouts, with the signed-in person's avatar and name
 unless they hide them. `src/daemon/usage-stats.ts` reads active and archived
 session files in chunks, decoding a line whole only when its first bytes show
