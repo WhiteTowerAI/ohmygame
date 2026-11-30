@@ -846,6 +846,10 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   `allowedOrigins`: every request stays on it, redirects are refused, the
   URL and headers are used as written (no `${VAR}` or `!command`), and OAuth,
   header commands and the failure probe are off.
+- A server can publish distinct tool names such as `asset.info` and
+  `asset_info`. If names would share a path, discovery lists a distinct
+  path for each and the shared path is retired. Plugin manifests continue
+  to list the server's original tool names.
 - An MCP server can say how to get it running: `setup`, plain text up to
   1,000 characters (`%key%` for a translation), and `docs`, an https page.
   Neither is part of how it starts. The plugin's Settings tab lists its
