@@ -47,7 +47,7 @@ The shortcut acts on the focused page, including an embedded Browser tab or the
 game view in Preview and Play. **Ctrl+0** resets, and macOS keeps its native
 menu shortcuts.
 
-Bun 1.4.2 installs dependencies and executes builds, tests, and most preparation
+Bun 1.4.5 installs dependencies and executes builds, tests, and most preparation
 scripts. Pinned Plugin archives are prepared with Node and store their entries
 uncompressed, so their locked ZIP checksums do not depend on the zlib build;
 desktop runtime preparation uses Node and its built-in environment-file loader.
@@ -56,7 +56,7 @@ explicitly; desktop development and packaged apps run the daemon with
 Electron's embedded Node.js. Desktop packages retain the checksum-pinned
 Node.js 22.19.0/npm distribution for workspace commands and MCP servers.
 New workspaces still default to npm, and existing package-manager choices remain
-authoritative. Prepared examples retain their npm lockfiles.
+authoritative. Remixed examples retain their npm lockfiles.
 
 Build and test commands select Bun explicitly. `bunfig.toml` disables automatic
 dotenv loading, automatic peer installation, and global Node-to-Bun substitution,
@@ -154,11 +154,14 @@ providers**. In Settings, a plugin's providers stay under **From plugins**,
 connected or not. Unconnected providers follow as **Free cloud**, **Popular
 providers** (OpenAI, Anthropic, OpenRouter, Google, DeepSeek, Meshy, Tripo,
 filtered by capability), **Local providers**, and the collapsed **More
-providers**.
+providers**. Right-clicking a connection offers **Manage**, **Enabled** and,
+except for OhMyGame's free models, Codex and plugins' providers, **Delete**,
+which asks what its page's delete asks and removes it from the list.
 
 Settings → Providers is ordered by what the person already has. Connected
 providers and **From plugins** come first, then **Default models**: the chat
-model (chosen in Agents; the row opens them) and one compact row per media use
+model (chosen in Agents; the row opens them), which also writes Canvas text,
+ideas, project names and plugins' answers, and one compact row per media use
 that has a model to pick. Uses with no supporting provider share one quiet line
 instead of their own rows. **Add a provider** follows with the search box and
 capability tabs that filter it, and a **Custom** button for a custom provider.
@@ -480,7 +483,7 @@ by the Electron process; browser-only daemon development does not register the
 tool.
 
 `game_use` can also [record a session](preview-runtime.md#recording-a-game) to
-the Library when the person asks for a video of the game.
+the project's media when the person asks for a video of the game.
 
 This is deliberately a game-use runtime, not unrestricted Browser Use or
 desktop Computer Use. It provides the smallest stable surface needed for
@@ -588,10 +591,11 @@ OhMyGame's own files in the workspace are in `.ohmygame/`:
 ```text
 .ohmygame/
 ├── .gitignore        leaves local/ and build/ out of the project's repository
-├── assets.json       prompts, previews, Library links and origins of assets
+├── assets.json       prompts, previews, origins and sources of assets,
+│                     and which way generated 3D models face
 ├── asset-previews/   preview images of generated assets
 ├── media/            media OhMyGame generated (generated/) or copied in from
-│                     the Library (imported/) for the game to use
+│                     elsewhere (imported/) for the game to use
 ├── cover.webp        uploaded cover, retained while automatic mode is enabled
 ├── cover-frozen.webp frozen automatic cover
 ├── cover-state.json  explicit cover mode, including when no cover exists
@@ -629,7 +633,8 @@ folder whose `ohmygame.json` names `interactive-story` loads as one: the file
 is rewritten to name `general` and `settings.json` gets `kind: "web-game"`
 (left alone when it can't be read), and `project.json` follows. An archive
 naming the type imports as a web game. Opening an old local Story copies media
-still referenced by Library ID into `assets/library/` and updates its graph.
+its graph still names by Library ID from the old `<data>/library/` into
+`assets/library/` and updates the graph.
 If a referenced asset is missing, restore it or correct the graph and reopen
 the project. A Story without its own page still needs a web entry point.
 A web story keeps its own page and
@@ -677,10 +682,12 @@ project of its own.
 
 New projects created without an explicit name can be named once from their first
 meaningful chat request, using the conversation's selected language model and
-the request's language. A conversation on a coding agent (Claude Code, Codex or
-a plugin's) names with Pi's default model instead, since a coding agent can't
-take a separate short request; with neither, the project keeps its name. A
-name the model wraps in a Markdown code fence still counts. This separate background request has a 15-second limit
+the request's language. A coding agent's model names it in a
+[sealed turn](coding-agents.md#sealed-turns); one whose agent can't run sealed
+(a plugin's without a `sealed` launch) names with the
+[default language model](custom-models.md#global-and-project-defaults)
+instead; with none, the project keeps its name. A
+name the model wraps in a Markdown code fence still counts. This separate background request has a 45-second limit
 and never blocks the agent turn. Greetings, attachment-only messages and failed
 naming requests leave the project eligible for a later message. Manual names,
 duplicates and legacy projects are preserved; a delayed AI result cannot replace
@@ -701,8 +708,10 @@ Inside a project the sidebar becomes a rail: the logo (Home), the person's
 projects as covers, the list's options, **New project** (the new game dialog), Search, the
 desktop update and the account. The open project is marked; hovering a project
 lists its conversations, newest first, and the open project's list ends with
-**New conversation**. The title bar's toggle beside the window controls, or
-⌘B / Ctrl+B outside a text field, hides the rail; the choice is kept. There are
+**New conversation**. Right-clicking another project opens its card's menu;
+right-clicking the open one opens its title bar menu. The title bar's toggle
+beside the window controls, or ⌘B / Ctrl+B outside a text field, hides the
+rail; the choice is kept. There are
 no Back and Forward buttons: ⌘[ and ⌘] (Ctrl+[ and Ctrl+] elsewhere) go back
 and forward outside a text field. On
 Windows the app draws the window's controls itself (`desktop-window-frame.tsx`):
@@ -710,18 +719,20 @@ Minimize, Maximize or Restore, and Close in the app's colours over the page's
 top right corner. The controls remain available when Community asks to unpublish
 a game or the application shows its error page.
 
-The panels' tab strips along the window's top are the title bar
-(`project-frame.tsx`, `panel-layout.tsx`): the leftmost strip starts with the
-rail's toggle and the project's name, the rightmost ends with the project's
-actions, and the panels' tabs sit between them. Beside the project's name a lone
-panel, usually Chat, shows no tab of its own. When the panels stack, or the
-area at the end is narrower than 560px, the title bar is a row of its own above
-the panels.
+The title bar is a 42px row of its own (`project-frame.tsx`): the rail's
+toggle and the project's name at its start, the project's actions at its end.
+Above the rail it holds the macOS window controls, centred on its middle;
+elsewhere the rail's logo sits there, and on Windows the window's buttons are
+as tall as it. Under it each area of panels is a card on the window's canvas
+(`panel-layout.tsx`), 8px apart, raised by a ring and a soft shadow, with its
+own strip of tabs; the chat's tab reads its conversation's title. With the rail
+hidden the cards keep the same gap from the window's left edge.
 The title bar holds the project's name as its menu (**Project settings**,
-**Plugins**, **Open in folder** in the desktop app, **Export project** and the
-plugins' own commands), a recording under way, which stops it, **Play** (an
-icon, named in its tooltip, so the row leaves room for the Windows window
-buttons) while the Game panel isn't on screen, which shows it, and the
+**Plugins**, **Open folder** in the desktop app, **Export project**, the
+plugins' own commands, and **Remove from OhMyGame**, which asks first, then
+goes Home once the daemon has removed it), a recording under way, which
+stops it, **Play** (an icon, named in its tooltip, so the row leaves room
+for the Windows window buttons) while the Game panel isn't on screen, which shows it, and the
 **Publish** menu, which an asset
 canvas does not have and Godot and plugin projects show disabled. Publish sends the game to the
 OhMyGame community or exports the web build: the publish artifact as a ZIP
@@ -730,16 +741,18 @@ the project's menu, and either export, saves the open design first.
 
 Actions for the whole project stay in the title bar and its menu; a panel's
 toolbar holds only what acts on that panel, and no action repeats across panels.
-A thin line separates the open panel's toolbar from the project's actions. The
-Game panel's toolbar keeps the viewport, element picking and reload in view;
-tuning, recording, opening in the browser, restarting the preview service and
-the logs wait in its more menu.
+The Game panel's toolbar keeps element picking and reload in view;
+tuning, recording, opening in the browser, restarting the preview service,
+the logs and device sizes wait in its more menu.
 
-A panel's toolbar keeps to one row (`panel-tools.tsx`). When its area is too
-narrow, the other tabs drop to icons first, then the toolbar's tools fold into
-its more menu one at a time, lowest priority first: Design's reference to chat
-and then its read, edit and split choices; Game's element picking, then the
-viewport, then reload; a plugin panel's buttons from the last. A segmented
+An area's tabs keep their labels and stay as wide whether open or not, so
+opening one moves none; a tab's close button shows over its end on hover. They
+take up to 60% of the strip and scroll past it, fading at the edges they scroll
+past, with ▾ listing them all; a tab dragged near an edge scrolls them. A
+panel's toolbar takes the rest and keeps to one row (`panel-tools.tsx`): its
+tools fold into its more menu one at a time, lowest priority first: Design's
+read, edit and split choices; Game's element picking, **AI playtest** and then
+reload; a plugin panel's buttons from the last. A segmented
 control folds as choices to pick from, and a panel without a more menu of its
 own gets one. Each tool comes back once the area has the room it lacked.
 
@@ -757,79 +770,65 @@ preserves its type filter, search (`q`), and name sorting (`sort=name`) when
 returning or refreshing.
 
 Pages outside a project share one sidebar: Search, Home, Projects,
-Community, Plugins, **Quick access**, and the account. Library is listed only
-while it is open; projects' assets and the command menu lead to it.
+Community, Plugins, **Quick access**, and the account. A link to the Library
+page, which was removed, opens Home.
 
-### Library
+### Assets and their sources
 
-The Library page holds the media the person put there, to reuse across
-projects:
+A project's **Assets** panel lists its media: what it generated, what was
+uploaded or recorded, and what was added from elsewhere. Each
+[asset source](plugins.md#asset-sources) a turned-on plugin offers gets a tab
+beside **This project** (`src/renderer/asset-source-browser.tsx`), searched
+with the panel's search box. Nothing from a source is downloaded until the
+person adds it; then it is copied into the project's
+`.ohmygame/media/imported/`, with a line for its author, license and link in
+the workspace's `CREDITS.md`, made when missing. Adding it to the same project
+again finds the file it added, recorded in `.ohmygame/assets.json`, while
+it is there.
+Browsing a source by kind, without search words, is kept while the app runs
+(the twenty used last, with the pages loaded and where the panel was
+scrolled), for the `cacheSeconds` its manifest gives or ten minutes, so coming
+back to its tab doesn't ask the plugin again. A search with words always asks;
+**Refresh** asks anew, and a source whose plugin goes off is forgotten. A
+picture of at most 128 × 128 pixels shows whole with each pixel kept square,
+as pixel art is meant to look.
 
-- files uploaded on the page, with **Upload** or by dropping them on it;
-- project files saved with **Save to Library** in the project's file tree;
-- game recordings, and videos trimmed on the Library page;
-- items added from a plugin's source.
+A video in the panel opens with a [trimmer](video-trimming.md); the kept part
+is saved as a new video beside it. A game recording goes to the media of the
+project it was recorded in. The canvas's **From assets** and the other media
+pickers list the project's media; their project filter reaches other
+projects', and picking one copies it in.
 
-These are its **Local** tab. Each [Library source](plugins.md#library-sources)
-a plugin offers gets a tab beside it, searched with the page's search box;
-nothing from a source is stored until the person adds it, and then it shows
-in Local with its author, license and link. Browsing a source by kind,
-without search words, is kept while the app runs (the twenty used last, with
-the pages loaded and where the page was scrolled), for the `cacheSeconds` its
-manifest gives or ten minutes, so coming back to its tab or the Library
-doesn't ask the plugin again. A search with words always asks; **Refresh**
-asks anew, and a source whose plugin goes off is forgotten. A picture of at
-most 128 × 128 pixels, in Local or a source, shows whole with each pixel kept
-square, as pixel art is meant to look.
-
-Agents read it with `library_search` (`src/daemon/library-agent-search.ts`),
+Agents read sources with `asset_search` (`src/daemon/asset-search.ts`),
 in OhMyGame's conversations, planning included, and through
-[external MCP](external-agents.md). Without `source` it searches the saved
-assets, as this page lists them, by name, prompt and author, and lists the
-turned-on sources with their collections; with `source` it runs that source's
-`search`. A source's results reach the agent without carried pictures or
-sounds, marked as third-party text to treat as data, with a reminder to check
-licenses and credit authors. An answer is reused for the source's
-`cacheSeconds` or ten minutes, and one conversation may ask a source ten times
-a minute, so an agent can't spend a site's request limit.
+[external MCP](external-agents.md), offered only while a turned-on plugin has
+a source. Without `source` it lists the sources with their collections; with
+`source` it runs that source's `search`.
+A source's results reach the agent without carried pictures or sounds, marked
+as third-party text to treat as data, with a reminder to check licenses and
+credit authors. An answer is reused for the source's `cacheSeconds` or ten
+minutes, and one conversation may ask a source ten times a minute, so an agent
+can't spend a site's request limit.
 
-`library_use` copies one into the project's `.ohmygame/media/imported/`, as the canvas does: one of the person's saved assets at once, and a source's result,
-one library_search showed in the same conversation, only after the person
-allows it there; it is then added to the Library as from its tab. An agent outside OhMyGame has
-no conversation to ask in, so it takes only saved assets. A copy whose asset
-carries an author or license gets a line in the workspace's `CREDITS.md`, made
-when missing. Game agents' instructions ask them to look here before
-generating media, and to generate what neither the Library nor a source has.
-
-Media a project generates or uploads, on the canvas or in chat, stays with
-that project and doesn't show in the Library until someone saves it. The
-project's own asset panel and its Library pickers are unchanged.
+`asset_use` adds one to the project's `.ohmygame/media/imported/`, as the
+panel does: a result asset_search showed in the same conversation, only after
+the person allows it there. An agent outside OhMyGame has no conversation to
+ask in, so it doesn't get `asset_use`. A file whose result carries an author
+or license gets its line in `CREDITS.md`. Game agents' instructions ask them to look here before
+generating media, and to generate what no source has.
 
 An image sent in a conversation, pasted or attached, is a reference, not part
 of the game: it is kept on this computer in `.ohmygame/local/references/`,
 which no build, export or repository takes. The asset panel lists it as a
 reference, and Code shows that folder, alone of `local/`, to rename or delete
 it. Sending the same image again keeps one copy. The agent copies one into the
-game's own files when asked to use it; `library_use` and the canvas take a
+game's own files when asked to use it; `asset_use` and the canvas take a
 copy of their own in the project's media. Images sent before this stay where
 they were copied.
 
-Behind the page, `<data>/library/` stores every media file projects share by
-ID: `files/<id><ext>` and `assets.json`. A record's `saved` says whether the
-Library page shows it. A file stored for a project is cloned into the project
-where the disk can (APFS), so it takes space once.
-
-**Remove from Library** never touches a project: a file a project uses stays
-stored for it and only leaves the page, and a file nothing uses is deleted.
-When a project's usage can't be read, the file is kept.
-
-`assets.json` version 1 put everything generated or uploaded in the Library.
-At startup it is upgraded to version 2 once. The Library keeps what the person
-chose: project files they saved, uploaded videos and audio (game recordings
-and trims, which version 1 can't tell from other uploads) and built-in media.
-Everything else leaves the page but stays stored, so projects and
-conversations still find it. A store from a newer version is never
-rewritten; it is reported as unreadable.
+Media live in their projects. Earlier versions also kept every file in a
+shared Library, `<data>/library/`; nothing reads it now except opening an old
+Story, above, and it is left on disk as it was.
 
 Quick access and the rail show the same list (`src/renderer/sidebar-projects.ts`,
 saved in browser storage). Its order is the person's: editing a project doesn't
@@ -837,7 +836,9 @@ move it, a new project starts at the top, and dragging a project, or Alt with
 the up and down arrows, reorders it. The list's options set how many show (5,
 8, 12 or all; 8 by default), and the list scrolls when it outgrows the column.
 A project opened from past that count shows after the others until it is
-closed, or dragged into place. Home's **Recent projects** stays sorted by last
+closed, or dragged into place. Right-clicking a project there opens its card's
+menu; Home and Projects read the list again after a change made from it
+(`PROJECTS_CHANGED_EVENT`). Home's **Recent projects** stays sorted by last
 edit.
 
 The account's menu opens Settings (also **⌘,** or **Ctrl+,**), Account and About;
@@ -860,8 +861,9 @@ tooltip on hover or focus. As everywhere in the app, the first tooltip waits a
 moment and the next ones show at once while the pointer moves along the icons.
 Its edge drags between
 200 and 360px (double-click restores 232px); both stay across pages and
-restarts. Settings is a page in this frame, with its sections beside the
-content in four groups: General, Appearance, and desktop Notifications; AI (Agents, Providers, Web
+restarts. Settings is a page of its own, without the sidebar: one sheet over
+the window, **Back to app** (to the page it was opened from) above its sections,
+and the sections beside the content in four groups: General, Appearance, and desktop Notifications; AI (Agents, Providers, Web
 Search); Connections (MCP Server, Network); and Account and About. Billing is
 hidden until it ships; `#/settings/billing` still opens it.
 `#/settings` opens General. General's choices stay on this computer
@@ -878,11 +880,10 @@ font; both are stored in the renderer and applied as `data-palette` and
 screen: the older colour variables at the top of `styles.css` point at the
 design tokens in `ui/tokens.css`.
 
-Home leads with **Recent projects** for people with projects: one row of project
-cards, latest first, on the same grid as Explore below, so a single project
-sits at the row's start; with two or more, **All projects** sits beside the
-heading. Its chevron folds it to one line that still opens the
-latest project; the choice stays in that browser. **New project** shows a card per
+Home leads with **New project**; **Recent projects** follows for people with
+projects: one row of project cards, latest first, on the same grid as Explore
+below, so a single project sits at the row's start; with two or more, **All
+projects** sits beside the heading. **New project** shows a card per
 project type, plugin types included: the type's icon, name and line on the
 left, and its picture filling the right, cut off by the card's edges and
 dissolving in from its left edge in fine grain, so the words stay on the
@@ -894,7 +895,15 @@ help mark says plugins can add more types, without leaving Home, and
 **+** (or **⌘N**) skips the choice.
 With no projects yet, Home opens on a heading over the type cards instead,
 which holds those two actions.
-Explore follows with playable examples. Asset presets are available in the canvas.
+Explore follows with playable examples. The app ships their catalog and covers.
+Play downloads a static build when the example has one. Remix downloads the
+editable project. An example that plays from its own files shares a download
+between the two actions. The daemon verifies and caches each download by
+example revision under its data directory, so downloaded examples can be played
+or remixed offline. When the bundled catalog switches revisions, the daemon
+removes older revision caches in the background at startup. Remixed projects
+keep their own workspace copies.
+Asset presets are available in the canvas.
 
 ![New project dialog showing Web Game and the available project types](assets/new-project-dialog.webp)
 
@@ -912,8 +921,9 @@ Settings → General → Project location. With no model connected, a row in the
 box leads to Settings → Providers and sending waits. The new-project dialog (name, type and folder) opens only when
 something needs the person: a type's plugin asking for access, a chosen type
 that is no longer available, plugins that fail to load, or creating failing or
-being cancelled. The dialog waits while it is made. **Blank project** opens
-the dialog empty with the selected type, and **Choose project** (desktop app) picks an existing folder,
+being cancelled. The dialog waits while it is made. **Blank project** creates
+an empty project of the selected type the same way, with the default name and
+folder, and opens it; the name can change later. **Choose project** (desktop app) picks an existing folder,
 opening its project if it already has one; both sit at the dialog's foot. The
 dialog offers every project type, narrowed to those the prompt's plugins
 support. The type switcher adds the enabled plugins that set up their own
@@ -923,8 +933,8 @@ start with, from the enabled plugins that start projects (Web Game Studio,
 Game Studio, Godot and the engine and mini-game plugins); their
 mentions lead the first message in the order chosen. Beside the box's **+**,
 **Random idea** fills it with one short idea for the type, which can be edited
-before sending: the daemon's `POST /ideas/game` asks the chosen model, or Pi's
-default model when the chosen one is a coding agent's, in the app's language
+before sending: the daemon's `POST /ideas/game` asks the chosen model, or the
+default language model when it can't answer outside a conversation, in the app's language
 and away from the idea showing; with no such model, or when the call fails, it
 picks one of the type's own ideas. The former studio pages are gone; their
 links (`#/web-game`, `#/interactive-story`, `#/godot`, `#/asset-canvas`,
@@ -933,12 +943,12 @@ links (`#/web-game`, `#/interactive-story`, `#/godot`, `#/asset-canvas`,
 Projects lists every project as covers or as a list (name, type and when it
 was edited); the layout choice stays in that browser. Search, the type filter
 and sorting sit beside the title, and **New project** opens a menu: **New
-project** (the same dialog as the new game dialog's **Blank project**), **Import folder** (desktop app) and
+project** (the new-project dialog: name, type and folder), **Import folder** (desktop app) and
 **Import project ZIP**. Cards and rows share one menu, from **…** or a
 right-click: open, rename, duplicate, open in folder (desktop app), export and
 delete, which asks first in a dialog.
 
-In the desktop app, the project card menu's **Open in folder** action opens the
+In the desktop app, the project card menu's **Open folder** action opens the
 project's workspace in the system file manager, including projects using an
 existing folder. It is available in recent projects and the Projects list.
 See the [project menu example](assets/project-card-menu.png).
@@ -1027,14 +1037,18 @@ A project is a set of panels in four areas: left, middle, right and bottom,
 divided by hairlines. Each panel is a tab; its controls sit beside the tabs. A tab
 drags to another area or to an empty edge, and its right-click menu moves it,
 maximizes its area, restores the default layout, or closes it or the area's
-other tabs. As in a browser, the selected tab has a close button, a middle click
-closes any tab, the arrow keys, Home and End move between an area's tabs, and a
+other tabs. A tab shows its close button on hover, a middle click closes any
+tab, the arrow keys, Home and End move between an area's tabs, and a
 crowded strip scrolls sideways with the wheel and keeps the selected tab in
 view. An area's **+** reopens a closed panel there; it shows only while a panel
 is closed. An area's **Maximize**, or a double click on one of its tabs, lets it
 fill the project, chat included, until **Restore** or another double click; it
 isn't saved, and dragging a tab restores the layout first. A chat wider than
-its column, maximized or in the middle area, reads in one centered column. Area edges drag to
+its column, maximized or in the middle area, reads in one centered column of
+696px, its composer 12px wider on each side. Read back far enough that the
+latest message is out of sight, **Jump to latest** shows above the composer. The
+conversation lists (the rail's and the chat's history) keep their order while
+open, so a conversation that changes doesn't move under the pointer. Area edges drag to
 resize. A moved or closed panel keeps its state, such as the open file, the
 design canvas or a running game, until the project closes: a closed panel's
 view waits hidden in the page, and views move with `moveBefore`, which keeps an
@@ -1042,13 +1056,13 @@ iframe from reloading. When the window is too narrow for the side areas beside
 the middle one, the areas stack in one scrolling column. Every tab is named for
 screen readers, also when a narrow area shows only its icon.
 
-Every project shares one layout. Its type only names the panels it offers, in
+Each project keeps its own layout. Its type only names the panels it offers, in
 the order they open (`src/renderer/workspace-layout.ts`):
 
 | Project types | Panels |
 |---|---|
 | Web games, General projects, Godot | Chat, Game, Design, Canvas, Code, Assets |
-| Asset canvas | Chat, Canvas |
+| Asset canvas | Chat, Canvas, Code, Assets |
 
 The default puts Chat on the left and the rest in the middle, the first in
 front. A project without a preview, such as Godot without a web build, has no
@@ -1080,7 +1094,7 @@ are not repeated under the response; open a finished turn's work to see them.
 The files remain in the project's media (`.ohmygame/media/generated/`), and
 the conversation keeps their references.
 
-In chat, project assets and the local Library, a model tile shows a small cube
+In chat and project assets, a model tile shows a small cube
 until its rendered frame is ready. You can open the model at any time. On
 first view, up to two tiles at a time load their models and capture a frame.
 Later visits use the saved image. The app keeps up to 256 frames of up to
@@ -1120,15 +1134,16 @@ other and saves once. Neither loads the documents, which creates the project's
 `canvas/` folder, until one of them has opened.
 
 The command menu applies the presets: Default, and Art and Code, which bring
-Canvas or Code forward where a project has them. The arrangement is kept once in local storage
-(`ohmygame-workspace-layout`) and fitted to each project's panels, so moving
-the chat to the right holds in every project. A change keeps other types'
-panels where they were; a panel the layout never knew opens where the default
-puts it, and closed ones stay closed. The chat side used to be a setting; a
+Canvas or Code forward where a project has them. Each project's arrangement is
+kept in local storage (`ohmygame-workspace-layout:<project id>`), and the
+latest one any project kept is also kept as `ohmygame-workspace-layout`, which
+every project once shared. A project without its own starts from that latest
+one, fitted to its panels, with its own default tab in front, so a new project
+opens the way the person last arranged things. A panel the layout never knew
+opens where the default puts it, and closed ones stay closed. The chat side used to be a setting; a
 saved **Right** still decides where the chat first opens. The route's
 `design` view brings the Canvas panel forward and follows it, and a file link
-in the chat opens the file in Code, reopening its panel if it was closed; an
-asset canvas, which has no Code panel, shows it in its Canvas panel. Code loads
+in the chat opens the file in Code, reopening its panel if it was closed. Code loads
 its file list again when a turn ends. That refresh runs out of sight: the tree
 keeps its open folders and scroll position, and the open file stays on screen,
 also when the refresh fails. Only choosing or opening a file, or coming back from
@@ -1170,7 +1185,8 @@ has finished, in any project, including while the main window is closed.
 
 Recent Projects, the Projects grid and list, and the sidebar show when a
 project has a new result or needs input. The editor's project rail shows which
-conversation needs attention. Opening the corresponding conversation at the
+conversation needs attention and, when none does, a spinner on each project
+with a running agent. Opening the corresponding conversation at the
 end of its timeline in a focused window clears a new result. An approval or
 question stays marked until it is resolved. These indicators work
 independently of desktop notification preferences. Unread results are kept
@@ -1206,10 +1222,11 @@ service restart.
 - On Windows, closing the main window quits the app unless desktop background
   running is enabled. With it enabled, notifications also arrive while hidden
   in the system tray.
-- **Settings → Notifications** has one switch that turns notifications off.
-  It preserves the earlier General → Notifications choice when upgrading.
-  Desktop completion notices use this main-process path; browser notifications
-  and the optional General completion sound keep their existing behavior.
+- **Settings → General → Notifications** has the switch that turns them off,
+  beside the completion sound. In the desktop app it replaces the browser's
+  run-finished switch, and it starts from that switch's earlier choice when
+  upgrading. Desktop completion notices use this main-process path; browser
+  notifications and the optional completion sound keep their existing behavior.
   Sound follows the system's notification settings. The renderer stores the
   choice and sends it to the main process with the notification wording in
   the UI language.
@@ -1347,7 +1364,7 @@ It reads files without building: a game with a build script shows its last
 `dist`, `build` or `out`, or nothing until it has one. Sizes are before packing
 and optimization, so the ZIP is usually smaller.
 
-Publishing optimizes temporary copies of media; workspace and Library
+Publishing optimizes temporary copies of media; workspace
 originals and project exports are unchanged. For every game, PNG scanlines are
 recompressed losslessly, preserving transparency and metadata, and JPEGs lose
 their Exif, XMP and IPTC blocks (where a camera records place, device and

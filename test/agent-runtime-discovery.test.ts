@@ -102,7 +102,7 @@ it.skipIf(process.platform === "win32")("loads every page of the native Codex mo
 require("node:readline").createInterface({input:process.stdin}).on("line", line => {
   const m = JSON.parse(line);
   if (m.id === undefined) return;
-  const result = m.method === "thread/start" ? {thread:{id:"probe"},activePermissionProfile:{id:m.params.permissions}} : m.method === "model/list" ? (m.params.cursor ? {data:[{id:"second",supportedReasoningEfforts:[{reasoningEffort:"high"}]}]} : {data:[{id:"first"}],nextCursor:"page-2"}) : {};
+  const result = m.method === "thread/start" ? {thread:{id:"probe"},activePermissionProfile:{id:m.params.permissions}} : m.method === "model/list" ? (m.params.cursor ? {data:[{id:"second",supportedReasoningEfforts:[{reasoningEffort:"high"}],serviceTiers:[{id:"priority",name:"Fast",description:"2x speed"}]}]} : {data:[{id:"first",serviceTiers:[{id:"flex",name:"Flex",description:""}]}],nextCursor:"page-2"}) : {};
   console.log(JSON.stringify({id:m.id,result}));
 });
 `,
@@ -115,6 +115,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line 
     root,
   );
   expect(result.models.map((model) => model.id)).toEqual(["first", "second"]);
+  // Only the "priority" tier is fast mode.
+  expect(result.models.map((model) => model.fastMode)).toEqual([undefined, true]);
 });
 
 it("waits for Claude Code to close before returning its models", async () => {
@@ -135,7 +137,7 @@ it("waits for Claude Code to close before returning its models", async () => {
       response: {
         subtype: "success",
         request_id,
-        response: { models: [{ value: "sonnet", displayName: "Sonnet" }] },
+        response: { models: [{ value: "sonnet", displayName: "Sonnet" }, { value: "opus", displayName: "Opus", supportsFastMode: true }] },
       },
     };
     stdout.write(`${JSON.stringify(message)}\n`);
@@ -151,7 +153,8 @@ it("waits for Claude Code to close before returning its models", async () => {
     stdout.end();
     child.emit("close", 0, null);
   }
-  await expect(result).resolves.toMatchObject({ models: [{ id: "sonnet" }] });
+  const models = (await result).models;
+  expect(models.map((model) => [model.id, model.fastMode])).toEqual([["sonnet", undefined], ["opus", true]]);
 });
 
 it("keeps the last reported usage limits across a restart", async () => {

@@ -255,17 +255,32 @@ export class ClaudeCodeDriver implements NativeDriver {
       }),
       "--model",
       context.model,
-      "--append-system-prompt",
-      context.instructions,
+      ...(context.sealed
+        ? [
+            // Only the bridge's tools: none of Claude Code's own, and none of
+            // the person's MCP servers, settings, hooks, memory or commands.
+            "--system-prompt",
+            context.instructions,
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--disable-slash-commands",
+            ...(context.sealed.ephemeral ? ["--no-session-persistence"] : []),
+          ]
+        : ["--append-system-prompt", context.instructions]),
     ];
     if (context.reasoningLevel) args.push("--effort", context.reasoningLevel);
+    // Headless Claude Code leaves fast mode off unless a client opts in.
+    if (context.fastMode) args.push("--settings", JSON.stringify({ fastMode: true }));
     // Planning leaves bypassPermissions for plan mode, and Claude Code
     // returns to it afterwards only when the session may use it.
     if (this.#mode(false) === "bypassPermissions")
       args.push("--allow-dangerously-skip-permissions");
     // Avoid recursively reconnecting to OhMyGame through the person's own MCP config.
     args.push("--disallowedTools", `mcp__${EXTERNAL_MCP_SERVER_NAME}`);
-    if (context.skillDirectories.length) {
+    if (!context.sealed && context.skillDirectories.length) {
       // Skills reach Claude Code as a plugin of this session's own.
       const skills = stagedSkillsRoot(
         "claude-code-cli",
@@ -307,6 +322,8 @@ export class ClaudeCodeDriver implements NativeDriver {
    * refused without asking.
    */
   #mode(readOnly: boolean): ClaudePermissionMode {
+    // A sealed turn has only OhMyGame's tools, which need no permission.
+    if (this.context.sealed) return "default";
     if (readOnly) return "plan";
     const chosen = this.context.permissionMode;
     return isAgentPermissionMode("claude-code-cli", chosen)
@@ -629,8 +646,8 @@ export class ClaudeCodeDriver implements NativeDriver {
     try {
       response = await this.#control_response(request, requestId);
     } catch (cause) {
-      if (child?.running && this.#process === child)
-        child.write({
+      if (this.#process === child)
+        child?.answer({
           type: "control_response",
           response: {
             subtype: "error",
@@ -640,8 +657,8 @@ export class ClaudeCodeDriver implements NativeDriver {
         });
       return;
     }
-    if (child?.running && this.#process === child)
-      child.write({
+    if (this.#process === child)
+      child?.answer({
         type: "control_response",
         response: { subtype: "success", request_id: requestId, response },
       });
@@ -664,7 +681,9 @@ export class ClaudeCodeDriver implements NativeDriver {
       const refusal =
         !turn || turn.signal.aborted
           ? "No turn is running"
-          : refusedTool(tool, record(input.tool_input), turn.readOnly, this.context.workspacePath);
+          : this.context.sealed && !tool.startsWith(`mcp__${BRIDGE_SERVER_NAME}__`)
+            ? SEALED_DENIAL
+            : refusedTool(tool, record(input.tool_input), turn.readOnly, this.context.workspacePath);
       if (refusal)
         return {
           hookSpecificOutput: {
@@ -701,6 +720,7 @@ export class ClaudeCodeDriver implements NativeDriver {
       // OhMyGame's own tools need no permission; the daemon runs them.
       if (mcp?.name === BRIDGE_SERVER_NAME)
         return { behavior: "allow", updatedInput: input };
+      if (this.context.sealed) return { behavior: "deny", message: SEALED_DENIAL };
       const toolName = String(request.tool_name ?? "tool");
       const refusal = refusedTool(toolName, input, turn.readOnly, this.context.workspacePath);
       if (refusal) return { behavior: "deny", message: refusal };
@@ -795,6 +815,8 @@ export class ClaudeCodeDriver implements NativeDriver {
 const HIDDEN_TOOLS = new Set(["ToolSearch"]);
 
 const PRE_TOOL_HOOK = "ohmygame-pre-tool";
+/** What a sealed turn answers a tool of Claude Code's own, should one still be offered. */
+const SEALED_DENIAL = "Only the tools OhMyGame provides are available here.";
 
 /** A mode the person may choose, or plan mode, which planning turns use. */
 type ClaudePermissionMode =
@@ -877,6 +899,8 @@ function userMessage(input: NativeTurnInput, staged: ReadonlySet<string>): Recor
   ].join("\n");
   const text = command ? input.text.slice(0, command.start).trimEnd() : input.text;
   const leading = asked && text ? `${asked}\n\n${text}` : asked || text;
+  // A mention may end at punctuation, but the native command needs a space before its arguments.
+  const args = command ? input.text.slice(command.end).replace(/^[.,!?;:)\]}]+/, "").trim() : "";
   return {
     type: "user",
     message: {
@@ -891,7 +915,7 @@ function userMessage(input: NativeTurnInput, staged: ReadonlySet<string>): Recor
             data: image.data,
           },
         })),
-        ...(command ? [{ type: "text", text: `/${command.name}${input.text.slice(command.end)}`.trimEnd() }] : []),
+        ...(command ? [{ type: "text", text: `/${command.name}${args ? ` ${args}` : ""}` }] : []),
       ],
     },
     parent_tool_use_id: null,

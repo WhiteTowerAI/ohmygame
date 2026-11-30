@@ -901,7 +901,7 @@ describe("coding agent sessions", () => {
       text: "Done",
       status: "completed",
     });
-    // What the turn spent is kept apart from the messages, for Settings → Account.
+    // What the turn spent is kept apart from the messages, for Settings → Usage.
     expect(
       sessionManager
         .getEntries()

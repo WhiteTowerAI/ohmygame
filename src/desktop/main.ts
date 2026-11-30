@@ -24,6 +24,7 @@ import { ignoreBrokenStdio } from "./stdio.js";
 import { RotatingLogFile } from "./log-file.js";
 import { createLogRedactor } from "../shared/log-redaction.js";
 import { desktopDiagnosticsArchive } from "./diagnostics-export.js";
+import { saveServiceDownload, serviceDownloadPath } from "./service-download.js";
 import { recordConsole, recordUncaughtErrors, rendererConsoleLines, runtimeStateLine, updateFailureLine } from "./console-log.js";
 import { createDesktopWindow, isValidPlaytestViewport, waitForRenderer } from "./window.js";
 import { applicationMenuTemplate, isApplicationMenuLabels, windowContextMenuTemplate } from "./application-menu.js";
@@ -43,7 +44,7 @@ import { AgentNotifications, trayBadgeBitmap, waitingDotBitmap } from "./agent-n
 import { NotificationPermission } from "./notification-permission.js";
 import type { AgentNoticesResponse } from "../shared/agent-notices.js";
 import { parseAgentNotificationPreferences, parseAgentNotificationTarget, parseAgentResultRead, type AgentNotificationTarget } from "../shared/agent-notifications.js";
-import { PROJECT_FILE_OPEN_MODES, type ProjectFileOpenMode } from "../shared/contracts.js";
+import { PROJECT_FILE_EDITORS, PROJECT_FILE_OPEN_MODES, type ProjectFileEditor, type ProjectFileOpenMode } from "../shared/contracts.js";
 import { isAccountRuntimeId } from "../shared/agent-runtimes.js";
 import type { PlaytestWatchState } from "../shared/playtest.js";
 import type { WebGamePlayerRequest, WebGamePreviewLayout } from "../shared/web-game-player.js";
@@ -480,6 +481,13 @@ handle("ohmygame:browse-account-directory", async (event, runtime: unknown, prof
   const error = await shell.openPath(result.path);
   if (error) throw new Error(error);
 });
+// The code editors that can open a project's files here: the ones that took
+// their link scheme, which is how they install on every platform.
+handle("ohmygame:installed-editors", (event) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid editor source");
+  return (Object.keys(PROJECT_FILE_EDITORS) as ProjectFileEditor[])
+    .filter((editor) => app.getApplicationNameForProtocol(`${editor}://`) !== "");
+});
 handle("ohmygame:open-project-file", async (event, projectId: unknown, filePath: unknown, mode: unknown = "default") => {
   if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid file open source");
   if (!validRouteId(projectId) || typeof filePath !== "string" || !filePath || filePath.length > 1_000 ||
@@ -551,6 +559,23 @@ handle("ohmygame:open-logs-directory", async (event) => {
 handle("ohmygame:export-diagnostics", async (event) => {
   if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid diagnostics source");
   return desktopDiagnosticsArchive({ logDirectory, logs: [mainLog, daemonLog], service: () => daemon?.state(), redact: redactLog });
+});
+// A project file or web build goes from the service straight to disk; the window never holds it.
+handle("ohmygame:save-service-download", async (event, route: unknown, version: unknown, fileName: unknown) => {
+  const window = mainWindow;
+  const servicePath = serviceDownloadPath(route);
+  if (!window || event.sender !== window.webContents || !servicePath || typeof fileName !== "string" ||
+      (version !== undefined && typeof version !== "string")) throw new Error("Invalid download request");
+  return saveServiceDownload({
+    runtime: daemon?.state().runtime,
+    path: servicePath,
+    version,
+    fileName,
+    chooseFile: async (name) => {
+      const result = await dialog.showSaveDialog(window, { defaultPath: path.join(app.getPath("downloads"), name) });
+      return result.canceled ? undefined : result.filePath;
+    },
+  });
 });
 handle("ohmygame:select-plugin-directory", async (event) => {
   if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid directory selection source");
@@ -706,7 +731,7 @@ async function startGameRecording(projectId: string): Promise<void> {
     const { contents, title } = await webGamePlayers.recordingTarget(projectId);
     // The filter is off before the first frame is captured.
     await webGamePlayers.setRecording(projectId, true);
-    ({ outcome } = await gameRecorder.start(projectId, contents, { title, maxSeconds: GAME_RECORDING_MAX_SECONDS }));
+    ({ outcome } = await gameRecorder.start(projectId, contents, { title, maxSeconds: GAME_RECORDING_MAX_SECONDS, projectId }));
   } catch (cause) {
     void webGamePlayers.setRecording(projectId, false);
     if (gameRecordings.has(projectId)) publishGameRecording({ projectId, status: "idle" });
@@ -729,21 +754,20 @@ function publishGameRecording(state: GameRecordingState): void {
   mainWindow?.webContents.send("ohmygame:game-recording-state", state);
 }
 
-/** Recordings go to the Library, where the trimmer can cut them down. */
-async function saveGameRecording(file: GameRecordingFile): Promise<GameRecordingSaved> {
+/** A recording goes to the media of the project it was recorded in, where the trimmer can cut it down. */
+async function saveGameRecording(file: GameRecordingFile, projectId: string): Promise<GameRecordingSaved> {
   if (!daemon) throw new Error("The game service is unavailable.");
   const name = gameRecordingFileName(file.title, new Date(), file.extension);
-  const query = new URLSearchParams({ name, mediaType: file.mediaType, duration: file.duration.toFixed(3), saved: "true" });
-  const response = await fetch(`${daemon.runtime.url}/library/assets/upload?${query}`, {
+  const query = new URLSearchParams({ name, mediaType: file.mediaType });
+  const response = await fetch(`${daemon.runtime.url}/projects/${encodeURIComponent(projectId)}/media?${query}`, {
     method: "POST",
     headers: { authorization: `Bearer ${daemon.runtime.token}`, "content-type": "application/octet-stream" },
     body: Readable.toWeb(createReadStream(file.path)) as ReadableStream,
     duplex: "half",
   } as RequestInit);
-  const asset = await response.json().catch(() => undefined) as { id?: string; error?: string; message?: string } | undefined;
-  if (!response.ok || !asset?.id) throw new Error(asset?.message ?? asset?.error ?? "The recording could not be saved to the Library.");
-  mainWindow?.webContents.send("ohmygame:game-recording-saved");
-  return { assetId: asset.id, name, duration: file.duration, bytes: file.bytes };
+  const saved = await response.json().catch(() => undefined) as { path?: string; error?: string; message?: string } | undefined;
+  if (!response.ok || !saved?.path) throw new Error(saved?.message ?? saved?.error ?? "The recording could not be saved to the project.");
+  return { path: saved.path, name: saved.path.split("/").at(-1) ?? name, duration: file.duration, bytes: file.bytes };
 }
 
 function requirePlayerSource(sender: Electron.WebContents, projectId: unknown): asserts projectId is string {
@@ -993,7 +1017,7 @@ try {
       : path.join(repositoryRoot, ".runtime", "preinstalled-plugins"),
     examplesDirectory: app.isPackaged
       ? path.join(process.resourcesPath, "examples")
-      : path.join(repositoryRoot, ".runtime", "examples"),
+      : path.join(repositoryRoot, "resources", "examples"),
     ...(externalMcpLauncher ? { externalMcpLauncher } : {}),
     externalSkillDirectory: app.isPackaged
       ? path.join(process.resourcesPath, "integrations", "skills", "ohmygame-studio")

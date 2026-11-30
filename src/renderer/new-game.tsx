@@ -90,6 +90,8 @@ interface CreateRequest {
   clearDraft?: () => void;
   workspacePath?: string;
   type?: string;
+  /** Create without asking: the dialog it came from already has what's needed. */
+  direct?: boolean;
 }
 
 export function NewGameHost({
@@ -162,22 +164,24 @@ export function NewGameHost({
         <NewGameDialog
           type={open.type}
           from={open.from}
-          sending={!!creating?.firstMessage}
+          sending={!!creating?.direct}
           error={error}
           onType={chooseType}
           onClose={() => setOpen(undefined)}
           onSubmit={(firstMessage, clearDraft) =>
-            setCreating({ firstMessage, clearDraft })
+            setCreating({ firstMessage, clearDraft, direct: true })
           }
-          onBlank={(type) => setCreating({ type })}
+          // The type is chosen here, so a blank project needs nothing more: it
+          // takes the default name and location, which can change later.
+          onBlank={(type) => setCreating({ type, direct: true })}
           onImport={() => void importFolder()}
         />
       ) : null}
-      {/* The project dialog shows only for what needs the person when a prompt starts it. */}
+      {/* Started from the dialog (a prompt or Blank project), the project dialog shows only for what needs the person. */}
       {creating ? (
         <ProjectCreateDialog
           firstMessage={creating.firstMessage}
-          direct={!!creating.firstMessage}
+          direct={!!creating.direct}
           initialType={creating.type}
           initialWorkspacePath={creating.workspacePath}
           onClose={() => setCreating(undefined)}

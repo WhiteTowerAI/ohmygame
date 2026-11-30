@@ -1,15 +1,13 @@
-import type { ProjectType } from "../shared/contracts.js";
-import { PLUGIN_CONTRIBUTIONS, type PluginContribution } from "../shared/plugins.js";
+import type { ProjectType, ProviderCapability } from "../shared/contracts.js";
 import { isProjectType } from "../shared/project-runtime.js";
 
 export type SidebarPage =
   | "home"
   | "projects"
-  | "library"
   | "plugins"
   | "community";
 
-export type SettingsSection = "general" | "account" | "billing" | "appearance" | "notifications" | "providers" | "agents" | "web-search" | "network" | "connections" | "mcp-server" | "about";
+export type SettingsSection = "general" | "account" | "billing" | "appearance" | "providers" | "agents" | "web-search" | "network" | "connections" | "mcp-server" | "usage" | "about";
 export type AppNavigationTarget = SidebarPage | "settings";
 export type ProjectSort = "updated" | "name";
 export interface ProjectListFilters {
@@ -21,18 +19,17 @@ type SidebarRoutePage = Exclude<SidebarPage, "community" | "projects" | "plugins
 
 export const DEFAULT_SETTINGS_SECTION: SettingsSection = "general";
 
-const SIDEBAR_PAGES = new Set<SidebarRoutePage>([
-  "home", "library",
-]);
+const SIDEBAR_PAGES = new Set<SidebarRoutePage>(["home"]);
 
 export type AppRoute =
   | { page: SidebarRoutePage }
   | ({ page: "projects" } & ProjectListFilters)
   | { page: "community" }
   | { page: "community-profile"; authorId: string }
-  /** `adds` opens the marketplace filtered to plugins that add that. */
-  | { page: "plugins"; pluginId?: string; adds?: PluginContribution; tab?: PluginsTab }
-  | { page: "settings"; section: SettingsSection; agent?: string }
+  /** `section` opens Discover at that section, as a link from where such plugins are used does. */
+  | { page: "plugins"; pluginId?: string; section?: PluginsSection; tab?: PluginsTab }
+  /** `kind` opens Providers filtered to providers that make it. */
+  | { page: "settings"; section: SettingsSection; agent?: string; kind?: ProviderCapability }
   | { page: "plugin-builder"; sessionId: string; conversationId?: string }
   | { page: "game"; gameId: string }
   | { page: "project"; projectId: string; conversationId?: string; view?: "design" };
@@ -41,12 +38,15 @@ export function parseAppRoute(hash: string): AppRoute {
   if (hash === "#/" || hash === "") return { page: "home" };
   const builderMatch = /^#\/plugins\/builder\/([0-9a-f-]{36})(?:\/conversations\/([^/]+))?$/.exec(hash);
   if (builderMatch?.[1]) return { page: "plugin-builder", sessionId: builderMatch[1], ...(builderMatch[2] ? { conversationId: decodeURIComponent(builderMatch[2]) } : {}) };
-  const browseMatch = /^#\/plugins\?adds=([a-zA-Z]+)$/.exec(hash);
-  if (browseMatch?.[1] && (PLUGIN_CONTRIBUTIONS as readonly string[]).includes(browseMatch[1])) {
-    return { page: "plugins", adds: browseMatch[1] as PluginContribution };
+  const sectionMatch = /^#\/plugins\?section=([a-z0-9]+)$/.exec(hash);
+  if (sectionMatch?.[1] && (PLUGINS_SECTIONS as readonly string[]).includes(sectionMatch[1])) {
+    return { page: "plugins", section: sectionMatch[1] as PluginsSection };
   }
+  // compat: since beta.5.12, remove from beta.7 and 2027-01-28. `adds=projectType` was Discover filtered to project types.
+  if (/^#\/plugins\?adds=projectType$/.test(hash)) return { page: "plugins", section: "engine" };
   const tabMatch = /^#\/plugins\?tab=(installed|discover|mine)$/.exec(hash);
-  if (tabMatch?.[1]) return { page: "plugins", tab: tabMatch[1] as PluginsTab };
+  // compat: since beta.5.12, remove from beta.7 and 2027-01-28. Mine became Installed's Made by you group.
+  if (tabMatch?.[1]) return { page: "plugins", tab: tabMatch[1] === "mine" ? "installed" : tabMatch[1] as PluginsTab };
   const pluginMatch = /^#\/(?:settings\/)?plugins(?:\/([^/?]+)(\?tab=installed)?)?$/.exec(hash);
   if (pluginMatch) {
     try {
@@ -56,8 +56,10 @@ export function parseAppRoute(hash: string): AppRoute {
       return { page: "plugins" };
     }
   }
-  const settingsMatch = /^#\/settings(?:\/(general|account|billing|appearance|notifications|providers|agents|web-search|network|connections|mcp-server|about))?$/.exec(hash);
+  const settingsMatch = /^#\/settings(?:\/(general|account|billing|appearance|providers|agents|web-search|network|connections|mcp-server|usage|about))?$/.exec(hash);
   if (settingsMatch) return { page: "settings", section: (settingsMatch[1] as SettingsSection | undefined) ?? DEFAULT_SETTINGS_SECTION };
+  const providersMatch = /^#\/settings\/providers\?kind=(language|image|video|3d|audio)$/.exec(hash);
+  if (providersMatch?.[1]) return { page: "settings", section: "providers", kind: providersMatch[1] as ProviderCapability };
   // Every agent, OhMyGame's own included, has its own settings page.
   const agentMatch = /^#\/settings\/agents\/([a-z0-9.-]+)$/.exec(hash);
   if (agentMatch?.[1]) return { page: "settings", section: "agents", agent: agentMatch[1] };
@@ -120,6 +122,11 @@ export function settingsHash(section: SettingsSection, agent?: string): string {
   return agent && section === "agents" ? `#/settings/agents/${agent}` : `#/settings/${section}`;
 }
 
+/** Providers, filtered to the providers that make `kind`. */
+export function providersHash(kind?: ProviderCapability): string {
+  return `#/settings/providers${kind ? `?kind=${kind}` : ""}`;
+}
+
 export function projectsHash({ projectType, query, sort }: ProjectListFilters = {}): string {
   const params = new URLSearchParams();
   if (projectType) params.set("type", projectType);
@@ -132,16 +139,20 @@ export function pluginHash(pluginId?: string, tab?: "installed"): string {
   return `#/plugins${pluginId ? `/${encodeURIComponent(pluginId)}` : ""}${tab ? `?tab=${tab}` : ""}`;
 }
 
-/** The Plugins page's tabs: what others made, what there is to get, and what is the person's own. */
-export type PluginsTab = "installed" | "discover" | "mine";
+/** The Plugins page's tabs: what there is to get, and what is installed, the person's own included. */
+export type PluginsTab = "installed" | "discover";
 
 export function pluginsTabHash(tab: PluginsTab): string {
   return `#/plugins?tab=${tab}`;
 }
 
-/** The marketplace, showing the plugins that add `adds`. */
-export function pluginBrowseHash(adds: PluginContribution): string {
-  return `#/plugins?adds=${adds}`;
+/** Discover's sections (`plugin-discover.tsx`), in the order a game is made. */
+export const PLUGINS_SECTIONS = ["featured", "engine", "agent", "image", "audio", "3d", "video", "design", "ship", "connect", "other"] as const;
+export type PluginsSection = (typeof PLUGINS_SECTIONS)[number];
+
+/** Discover, scrolled to one of its sections. */
+export function pluginsSectionHash(section: PluginsSection): string {
+  return `#/plugins?section=${section}`;
 }
 
 export function pluginBuilderHash(sessionId: string, conversationId?: string): string {

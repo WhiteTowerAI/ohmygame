@@ -440,13 +440,20 @@ it("lists the project's own Skills from the folders each agent reads", async () 
   await skill(".claude/skills/helper", "name: helper\ndescription: Only for the agent\nuser-invocable: false");
   await skill(".claude/skills/broken", "name: [unclosed");
   await skill(".agents/skills/shared", "name: shared\ndescription: Shared");
+  await writeFile(path.join(root, ".agents/skills/flat.md"), "---\nname: Flat skill\n---\nSteps");
+  await skill(".agents/skills/group/nested", "name: Friendly label\ndescription: Nested skill");
+  await skill(".agents/skills/group/nested/child", "description: A parent skill stops discovery");
+  await skill(".agents/skills/.hidden/skipped", "description: Hidden");
+  await skill(".agents/skills/venv/skipped", "description: Ignored directory");
+  await writeFile(path.join(root, ".agents/skills/shared.md"), "Shadows only when no directory skill exists");
+  await writeFile(path.join(root, ".agents/skills/group/ignored.md"), "Nested flat files are ignored");
   await skill(".codex/skills/codex-only", "name: codex-only\ndescription: Codex");
   await skill(".opencode/skills/start", "name: start\ndescription: OpenCode's own start");
   await skill(".pi/skills/pi-only", "name: pi-only\ndescription: Pi");
   await mkdir(path.join(root, ".claude/commands"), { recursive: true });
   await writeFile(path.join(root, ".claude/commands/review.md"), "Review the last change.\n");
   const names = async (runtime: Parameters<typeof loadProjectSkills>[0]) =>
-    (await loadProjectSkills(runtime, root)).map(({ name, description, userOnly }) => ({ name, description, userOnly }));
+    (await loadProjectSkills(runtime, root)).map(({ file: _file, ...skill }) => skill);
   expect(await names("claude-code-cli")).toEqual([
     { name: "start", description: "Begin here", userOnly: true },
     { name: "review", description: "Review the last change.", userOnly: false },
@@ -458,6 +465,8 @@ it("lists the project's own Skills from the folders each agent reads", async () 
   // OpenCode's own folder comes first, so its start is the one listed.
   expect(await names("opencode-cli")).toEqual([
     { name: "start", description: "OpenCode's own start", userOnly: false },
+    { name: "flat", displayName: "Flat skill", description: "", userOnly: false },
+    { name: "nested", displayName: "Friendly label", description: "Nested skill", userOnly: false },
     { name: "shared", description: "Shared", userOnly: false },
   ]);
   expect((await loadProjectSkills("claude-code-cli", root))[0]!.file).toBe(path.join(root, ".claude/skills/start/SKILL.md"));

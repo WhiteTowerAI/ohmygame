@@ -33,6 +33,9 @@ export function isPreviewViewport(value: unknown): value is PreviewViewport {
 }
 export const PROJECT_FILE_OPEN_MODES = ["default", "reveal", "vscode", "zed", "text-editor"] as const;
 export type ProjectFileOpenMode = (typeof PROJECT_FILE_OPEN_MODES)[number];
+/** The code editors a project's files open in, by the names people know them by. */
+export const PROJECT_FILE_EDITORS = { vscode: "VS Code", zed: "Zed" } as const;
+export type ProjectFileEditor = keyof typeof PROJECT_FILE_EDITORS;
 
 /** One quota window of a coding agent's account, such as its 5-hour or weekly limit. */
 export interface AgentUsageLimit {
@@ -87,7 +90,15 @@ export interface AgentModel extends AgentModelRef {
   reasoningLevels: AgentReasoningLevel[];
   /** A coding agent model's own effort/variant values, kept separate from Pi's reasoning enum. */
   nativeReasoningLevels?: string[];
+  /** The coding agent can run this model in fast mode: quicker replies that use more of the plan's usage. */
+  fastMode?: boolean;
   contextWindow?: number;
+  /**
+   * A coding agent's model that can also answer outside a conversation, such
+   * as on the canvas or for a plugin, because its agent can run with none of
+   * its own tools.
+   */
+  standalone?: boolean;
 }
 
 export interface AgentModelCatalog {
@@ -98,6 +109,11 @@ export interface AgentModelCatalog {
   /** Pi catalogs refreshing in the background; existing models remain available. */
   loadingProviders?: string[];
   defaultModel?: AgentModelRef;
+  /**
+   * With coding agents listed: the model that answers outside a conversation
+   * (canvas text, ideas) without a choice, `defaultModel` when it can.
+   */
+  textDefaultModel?: AgentModelRef;
   defaultReasoningLevel: AgentReasoningLevel;
   defaultNativeReasoningLevel?: string;
 }
@@ -626,10 +642,15 @@ export interface AssetCanvasTextReference {
   nodeId: string;
 }
 
-export interface AssetCanvasTextGenerationRequest {
+/** How hard a model thinks: Pi's level for a Pi model, the agent's own for a coding agent's. */
+export interface TextEffort {
+  reasoningLevel?: AgentReasoningLevel;
+  nativeReasoningLevel?: string;
+}
+
+export interface AssetCanvasTextGenerationRequest extends TextEffort {
   instruction: string;
   model?: AgentModelRef;
-  reasoningLevel?: AgentReasoningLevel;
   referenceSource?: AssetCanvasTextGenerationSource;
 }
 
@@ -659,6 +680,8 @@ export type AssetCanvasNode = (
     instruction: string;
     model?: AgentModelRef;
     reasoningLevel?: AgentReasoningLevel;
+    /** A coding agent's own effort, for its model. */
+    nativeReasoningLevel?: string;
     references?: AssetCanvasTextReference[];
   } }
   | { id: string; type: "image"; position: AssetCanvasPosition; data: {
@@ -733,10 +756,10 @@ export type AssetCanvasNode = (
   | { id: string; type: "animate-3d"; position: AssetCanvasPosition; data: {
     model?: Model3DModelRef;
     options?: Model3DOptions;
-    /** The source GLB: a 3D output node, a model Asset node, or a Library model. */
+    /** The source GLB: a 3D output node, or a model Asset node. */
     source?: AssetCanvasReference;
     heightMeters: number;
-    /** Library actions in clip order. */
+    /** Actions from the connection's action library, in clip order. */
     actionIds: Model3DActionId[];
     assetId?: string;
   } }
@@ -1109,8 +1132,6 @@ export interface CreateProjectRequest {
   type?: ProjectType;
   /** Starts the workspace as a copy of a packaged example (see GET /examples). */
   exampleId?: string;
-  /** Starts the workspace as a copy of a plugin's template, `publisher/name:template` (see GET /project-templates). */
-  template?: string;
   viewport?: Viewport;
   /** Absolute path returned by the desktop directory picker. */
   workspacePath?: string;
@@ -1132,6 +1153,7 @@ export interface UpdateAgentDefaultsRequest {
 }
 export interface RenameConversationRequest { title: string }
 export type SetConversationModelRequest = AgentModelRef;
+export interface SetConversationFastModeRequest { enabled: boolean }
 /** Validated against the selected model: Pi enum or native effort/variant. */
 export interface SetConversationReasoningRequest { level: string }
 export interface ConversationAgentSettings {
@@ -1139,6 +1161,8 @@ export interface ConversationAgentSettings {
   model?: AgentModelRef;
   reasoningLevel?: AgentReasoningLevel;
   nativeReasoningLevel?: string;
+  /** Fast mode for the conversation's coding agent model; only set while that model offers it. */
+  fastMode?: boolean;
 }
 export interface PromptRequest {
   prompt: string;
@@ -1150,7 +1174,7 @@ export interface PromptRequest {
   mode?: PromptMode;
 }
 
-export interface ReviseLastPromptRequest { prompt: string }
+export interface ReviseLastPromptRequest { prompt: string; mode?: PromptMode }
 export interface ScheduleMessageRequest { prompt: string; at: number }
 
 export interface PromptResponse {
@@ -1181,6 +1205,8 @@ export interface ConversationCapabilities {
     description: string;
     pluginDisplayName?: string;
     marketplaceDisplayName?: string;
+    /** Optional project Skill label when its display name differs from its invocation name. */
+    displayName?: string;
     /** From the project's own folders, which the conversation's coding agent reads. */
     fromProject?: true;
   }>;
@@ -1195,7 +1221,6 @@ export interface WorkspaceFile {
   modifiedAt?: string;
   prompt?: string;
   previewPath?: string;
-  libraryAssetId?: string;
   origin?: LibraryAssetOrigin;
   purpose?: LibraryAssetPurpose;
 }
@@ -1203,7 +1228,8 @@ export interface WorkspaceFile {
 export type LibraryAssetOrigin = "generated" | "uploaded" | "workspace" | "builtin" | "unknown";
 export type LibraryAssetPurpose = "asset" | "reference";
 
-export interface LibraryAsset {
+/** A media file in a project, with what is known of it. */
+export interface MediaAsset {
   audio?: import("./audio.js").AudioAssetData;
   model3d?: Model3DMetadata;
   id: string;
@@ -1217,20 +1243,10 @@ export interface LibraryAsset {
   width?: number;
   height?: number;
   prompt?: string;
-  /** The prompt as it was asked for, when plugins changed it before the image was generated. */
-  requestedPrompt?: string;
-  /** Plugins that changed the request before the image was generated, in order. */
-  pluginChanges?: import("./plugin-hooks.js").ImageHookRecord[];
   origin?: LibraryAssetOrigin;
   purpose?: LibraryAssetPurpose;
-  /** Project copies remain available by ID without appearing in the saved collection. */
-  saved?: boolean;
-  /** The Library video this one was cut from, and the part of it kept, in seconds. */
-  derivedFrom?: LibraryAssetDerivation;
   /** The plugin source it was added from, and what that source said about it. */
   sourcedFrom?: LibraryAssetSourcing;
-  /** The plugin whose page added it (`library.add`, API 2.35.0), as `publisher/name`. */
-  addedBy?: string;
 }
 
 export interface LibraryAssetSourcing {
@@ -1244,7 +1260,7 @@ export interface LibraryAssetSourcing {
   url?: string;
 }
 
-/** A place the Library browses beside Local, contributed by a plugin. */
+/** A place a project's assets are searched and added from, contributed by a plugin. */
 export interface LibrarySource {
   /** `publisher/name:source`. */
   id: string;
@@ -1252,7 +1268,7 @@ export interface LibrarySource {
   pluginName: string;
   title: string;
   description?: string;
-  media: LibraryAsset["mediaType"][];
+  media: MediaAsset["mediaType"][];
   /** How long a browse of it (no search words) is shown again without asking it; ten minutes when absent. */
   cacheSeconds?: number;
   /** Its own ways to browse it, in place of the media kinds; the first is chosen at first. */
@@ -1264,7 +1280,7 @@ export interface LibrarySource {
 export interface LibrarySourceSearchRequest {
   source: string;
   query: string;
-  media?: LibraryAsset["mediaType"];
+  media?: MediaAsset["mediaType"];
   /** The `next` of the page before. */
   cursor?: string;
   /** One of the source's `collections`. */
@@ -1275,7 +1291,7 @@ export interface LibrarySourceSearchRequest {
 export interface LibrarySourceItem {
   id: string;
   name: string;
-  mediaType: LibraryAsset["mediaType"];
+  mediaType: MediaAsset["mediaType"];
   /** An `https:` or `data:image/…` picture of it. */
   thumbnail?: string;
   /** For audio, an `https:` or `data:audio/…` URL to listen to before adding it (API 2.35.0). */
@@ -1299,29 +1315,7 @@ export interface LibrarySourceResults {
   next?: string;
 }
 
-export interface LibraryAssetDerivation {
-  assetId: string;
-  trim: { start: number; end: number };
-}
-
-export interface LibraryAssetProject {
-  id: string;
-  name: string;
-  type: ProjectType;
-}
-
-export interface LibraryAssetSummary extends LibraryAsset {
-  projects: LibraryAssetProject[];
-  referenceOnly: boolean;
-}
-
 export type LibraryUploadMediaType = MediaContentType;
-
-export interface CreateLibraryImageRequest {
-  name: string;
-  purpose?: LibraryAssetPurpose;
-  image: PromptImage & { mediaType: "image/png" | "image/jpeg" | "image/webp" };
-}
 
 export interface LineChanges {
   added: number;
@@ -1493,7 +1487,8 @@ export type RunImageToolRequest = RunSizedImageToolRequest | RunConfiguredImageT
 export interface Run3DToolRequest {
   operation?: Exclude<Model3DOperation, "animate">;
   prompt?: string;
-  sourceAssetId?: string;
+  /** The project's GLB to retexture or remesh. */
+  sourcePath?: string;
   options?: Model3DOptions;
   images: PromptImage[];
   model?: Model3DModelRef;
@@ -1514,14 +1509,16 @@ export interface RunVideoToolRequest {
 
 export interface VideoGenerationReference {
   type: "image" | "video" | "audio";
-  assetId: string;
+  /** A media file in the project. */
+  path: string;
 }
 
-/** Rigs a Library model and bakes the selected provider's preset actions into it. */
+/** Rigs one of the project's models and bakes the selected provider's preset actions into it. */
 export interface RunAnimate3DToolRequest {
   model?: Model3DModelRef;
   options?: Model3DOptions;
-  assetId: string;
+  /** The project's GLB. */
+  path: string;
   actionIds: Model3DActionId[];
   heightMeters?: number;
 }
@@ -1538,6 +1535,11 @@ export interface ToolRunFile {
   role?: "audio" | "subtitles" | "metadata";
   name: string;
   mediaType: string;
+  /** What the file is called once saved in a project: the start of its prompt, such as `red-dragon-sprite.png`. */
+  title?: string;
+  model3d?: Model3DMetadata;
+  audio?: import("./audio.js").AudioAssetData;
+  /** The canvas asset it became, once a canvas saved it. */
   assetId?: string;
 }
 

@@ -660,60 +660,6 @@
           "minItems": 1,
           "maxItems": 50
         },
-        "templates": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "id",
-              "title",
-              "projectType",
-              "folder"
-            ],
-            "properties": {
-              "id": {
-                "type": "string",
-                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
-                "maxLength": 64
-              },
-              "title": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
-              },
-              "description": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 500
-              },
-              "projectType": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "const": "general"
-                  },
-                  {
-                    "type": "string",
-                    "const": "web-game"
-                  },
-                  {
-                    "type": "string",
-                    "const": "interactive-story"
-                  }
-                ]
-              },
-              "folder": {
-                "type": "string",
-                "pattern": "^\\./(?!\\.\\.(?:/|$))(?!.*/\\.\\.(?:/|$))[^\\\\]+/?$",
-                "minLength": 3,
-                "maxLength": 500
-              }
-            },
-            "additionalProperties": false
-          },
-          "minItems": 1,
-          "maxItems": 10
-        },
         "skills": {
           "type": "string",
           "pattern": "^\\./(?!\\.\\.(?:/|$))(?!.*/\\.\\.(?:/|$))[^\\\\]+/?$",
@@ -2655,6 +2601,32 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 300
+              },
+              "sealed": {
+                "type": "object",
+                "properties": {
+                  "args": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2000
+                    },
+                    "maxItems": 20
+                  },
+                  "env": {
+                    "type": "object",
+                    "patternProperties": {
+                      "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                        "type": "string",
+                        "maxLength": 4000
+                      }
+                    },
+                    "additionalProperties": false,
+                    "maxProperties": 20
+                  }
+                },
+                "additionalProperties": false
               }
             },
             "additionalProperties": false

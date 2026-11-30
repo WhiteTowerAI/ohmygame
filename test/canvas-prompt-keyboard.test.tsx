@@ -61,7 +61,7 @@ function Composer({
       instruction="Write a scene"
       onInstruction={() => {}}
       onModel={() => {}}
-      onReasoningChange={() => {}}
+      onEffort={() => {}}
       onGenerate={onGenerate}
       {...options}
     />
@@ -75,7 +75,7 @@ it("uses the same generation action for Enter and the button, leaving Shift+Ente
   expect((await enter()).defaultPrevented).toBe(true);
   expect(generate).toHaveBeenCalledWith(
     { provider: "test", id: "test" },
-    "medium",
+    { reasoningLevel: "medium" },
   );
   expect((await enter({ repeat: true })).defaultPrevented).toBe(true);
   expect(generate).toHaveBeenCalledTimes(1);
@@ -179,7 +179,7 @@ it("keeps the prompt and settings when expanded, traps focus and restores the ex
   function Editable() {
     const [instruction, setInstruction] = useState("Long prompt draft");
     return <CanvasTextComposer models={[model]} modelStatus="ready" defaultModel={model} instruction={instruction}
-      onInstruction={setInstruction} onModel={() => {}} onReasoningChange={() => {}} onGenerate={generate} />;
+      onInstruction={setInstruction} onModel={() => {}} onEffort={() => {}} onGenerate={generate} />;
   }
   await render(<Editable />);
   const expand = host.querySelector<HTMLButtonElement>('[aria-label="Expand prompt editor"]')!;

@@ -24,7 +24,7 @@ import { hasPluginMentionToken, parsePluginMentions, serializePluginMentions } f
 import type { RuntimeEventBus } from "../shared/events.js";
 import { terminalAgentItemId } from "../shared/turns.js";
 import type { AgentRuntimeId, ApprovalDecision, ApprovalRequestDetails } from "../shared/agent-runtimes.js";
-import { NATIVE_REASONING_ENTRY, savedConversationReasoningLevel, type StoredConversation } from "./conversations.js";
+import { NATIVE_FAST_MODE_ENTRY, NATIVE_REASONING_ENTRY, savedConversationReasoningLevel, type StoredConversation } from "./conversations.js";
 import { replayNativeMessages } from "./agent-runtimes/replay.js";
 import { PROPOSED_PLAN_TOOL } from "./agent-runtimes/driver-context.js";
 import { invokedSkills } from "./agent-runtimes/skills.js";
@@ -911,6 +911,8 @@ export class AgentManager {
     conversation: StoredConversation,
     prompt: string,
     validateReference: (reference: PromptReference) => Promise<PromptReference>,
+    // The mode the input box is in, so an edit or a retry runs the way the plan switch shows.
+    mode: PromptMode = "normal",
   ): Promise<{ turnId: string; result: Promise<AgentRunResult> }> {
     if (!prompt.trim()) throw new Error("Prompt must not be empty");
     const key = conversationKey(project.id, conversation.summary.id);
@@ -949,7 +951,7 @@ export class AgentManager {
           previous.images,
           turnId,
           "last-turn",
-          "normal",
+          mode,
           previous.mentions.filter((mention) => hasPluginMentionToken(prompt, mention)),
           previous.attachmentContext,
           previous.attachments,
@@ -2458,7 +2460,7 @@ export class AgentManager {
  * that told the model of the undo is left behind either way.
  */
 /**
- * The model and reasoning level belong to the conversation and not its
+ * The model, reasoning level and fast mode belong to the conversation and not its
  * history, and a session keeps running on them, so moving back past where they
  * were chosen brings them along.
  */
@@ -2472,8 +2474,10 @@ export function carrySettings(sessionManager: NonNullable<CodingSession["session
   }
   const thinking = gone.findLast((entry) => entry.type === "thinking_level_change");
   if (thinking?.type === "thinking_level_change") sessionManager.appendThinkingLevelChange(thinking.thinkingLevel);
-  const native = gone.findLast((entry) => entry.type === "custom" && entry.customType === NATIVE_REASONING_ENTRY);
-  if (native?.type === "custom") sessionManager.appendCustomEntry(NATIVE_REASONING_ENTRY, native.data);
+  for (const type of [NATIVE_REASONING_ENTRY, NATIVE_FAST_MODE_ENTRY]) {
+    const native = gone.findLast((entry) => entry.type === "custom" && entry.customType === type);
+    if (native?.type === "custom") sessionManager.appendCustomEntry(type, native.data);
+  }
 }
 
 function carryTurnEnds(sessionManager: NonNullable<CodingSession["sessionManager"]>, left: readonly SessionEntry[], undone = false): void {

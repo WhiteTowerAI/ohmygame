@@ -65,7 +65,7 @@ export function composerContextItems({ capabilities, query, planning, canToggleP
     ...actions.filter((item) => item.command!.startsWith(search) || (item.command === "compact" && search.startsWith("compact ")) || (item.command === "later" && search.startsWith("later "))),
     // The project's own Skills come first: the ones it was set up with.
     ...[...mentions.filter(fromProject), ...mentions.filter((mention) => !fromProject(mention))].map((mention): ContextMenuItem => {
-      const skillName = mention.type === "skill" ? skillDisplayName(mention.value.name) : undefined;
+      const skillName = mention.type === "skill" ? mention.value.displayName ?? skillDisplayName(mention.value.name) : undefined;
       return {
         id: mention.type === "plugin" ? `plugin:${mention.value.id}` : `skill:${mention.value.name}`,
         section: mention.type === "plugin" ? "Plugins" : fromProject(mention) ? "Project" : "Skills",
@@ -216,9 +216,10 @@ export function useComposerContextMenu({ prompt, cursor, input, disabled, capabi
   const addItems: MenuEntry[] = [
     { label: t("contextMenu.attachFiles"), icon: <Paperclip size="sm" />, onSelect: () => filesInput.current?.click() },
     ...(onDesignReference ? [{ label: t("contextMenu.design"), icon: <FileText size="sm" />, onSelect: onDesignReference }] : []),
-    ...(canTogglePlanning ? ["separator" as const, { label: t("planMode.mode"), icon: <ClipboardList size="sm" />, checked: planning, onSelect: onTogglePlanning }] : []),
-    "separator",
     ...(onPluginCommand && pluginCommands?.add.length ? pluginCommands.add.map((command): MenuEntry => ({ label: command.title, icon: <Plug size="sm" />, onSelect: () => onPluginCommand(command) })) : []),
+    // One line: what to add above it, plan mode and commands below.
+    "separator",
+    ...(canTogglePlanning ? [{ label: t("planMode.mode"), icon: <ClipboardList size="sm" />, checked: planning, onSelect: onTogglePlanning }] : []),
     { label: t("contextMenu.commandsAndSkills"), icon: <Sparkles size="sm" />, shortcut: "/", onSelect: () => openList("/") },
     ...(capabilities.plugins.length ? [{ label: t("contextMenu.mentionPlugin"), icon: <Plug size="sm" />, shortcut: "@", onSelect: () => openList("@") }] : []),
   ];

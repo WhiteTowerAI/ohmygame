@@ -54,8 +54,8 @@ and releases.
 
 ## Start local development
 
-Install Git, Bun 1.4.2 or newer, and Node.js 22.19 or newer, including npm.
-CI pins Bun 1.4.2 and Node.js 22.19.0. Use those versions when investigating a
+Install Git, Bun 1.4.5 or newer, and Node.js 22.19 or newer, including npm.
+CI pins Bun 1.4.5 and Node.js 22.19.0. Use those versions when investigating a
 difference between local checks and CI.
 
 ```bash
@@ -91,17 +91,19 @@ choices. See [runtime.md](docs/runtime.md) for these boundaries.
 
 ### First-start preparation and common problems
 
-- The development commands prepare pinned plugins and examples under `.runtime/`.
-  First startup needs network access to GitHub and package registries; prepared
-  resources are reused on later starts.
+- The development commands prepare pinned plugins under `.runtime/`.
+  First plugin preparation needs network access; prepared archives are reused
+  on later starts.
 - Plugin preparation is required, including before running tests. It also extracts
   the locked npm packages to `.runtime/preinstalled-plugin-sources/` for integration
   tests; edit plugins in `ohmygame-plugins`, not in this generated directory.
   If its download or checksum check fails,
   check the connection and run `bun run prepare:preinstalled-plugins` again.
-- Example preparation clones and builds a separate repository using npm. A
-  failed preparation reports unavailable examples; retry with
-  `bun run prepare:examples` when the connection or npm setup is fixed.
+- Explore has its catalog and covers in `resources/examples/`. The first
+  Play or Remix downloads the files it needs. To preview a new example pin
+  before the downloads have been published, run `bun run prepare:examples`
+  to build the pinned example repository locally. Both dev modes can use
+  those prepared files.
 - Browser development uses fixed ports. Stop another local instance if either
   port is occupied. Desktop development chooses a free daemon port.
 - Browser development does not provide Electron's `game_use` playtest tool.
@@ -172,10 +174,11 @@ build and startup.
 this sequence covers the full application build without building them twice.
 These checks run on Ubuntu. Plugin preparation, types, tests and the Node
 startup check also run on macOS and Windows, the platforms the app ships for.
-On all three platforms, two test shards run alongside the build checks. Windows
-distributes test files by descending size, alternating between the two shards.
-Run `bun run test -- --shard=1/2 --config=vitest.windows.config.ts` locally
-to use the same sharding strategy (use `2/2` for the second shard).
+Test shards run alongside the build checks: two on Ubuntu and macOS, and three
+on Windows, where the same tests take about twice as long.
+[vitest.config.ts](vitest.config.ts) distributes test files by descending size,
+dealing them to the shards in turn. Run `bun run test -- --shard=1/2` locally
+to run the files of one shard (`1/3` for a Windows shard).
 On macOS and Windows, the Node startup and Electron recording checks share
 one host build, and the build job also loads the plugins' panels in Electron.
 Windows jobs reuse `node_modules` for an exact match on the runner architecture,

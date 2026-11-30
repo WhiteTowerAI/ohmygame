@@ -104,7 +104,7 @@ async function openProject(
     ComponentProps<
       typeof import("../src/renderer/project-shell.js").ProjectShell
     >,
-    "initialPrompt" | "onInitialPromptHandled" | "onOpenConversation" | "view"
+    "initialPrompt" | "onInitialPromptHandled" | "onOpenConversation" | "onNavigate" | "view"
   >> & { wrap?: (shell: ReactNode) => ReactNode } = {},
 ) {
   const { wrap = (shell: ReactNode) => shell, ...props } = shellProps;
@@ -474,6 +474,27 @@ describe("project shell layout", () => {
     expect(tabs("center")).toEqual(["Code", "Design", "Canvas", "Assets", "*Game"]);
     expect(container.querySelector(".project-top-play")).toBeNull();
   });
+
+  it("removes the project from its own menu and then goes home, staying when the daemon refuses", async () => {
+    const onNavigate = vi.fn();
+    let refuse = true;
+    const daemon = await openProject((route, init) => init.method === "DELETE" && route === "/projects/project"
+      ? refuse ? Response.json({ error: "Wait for the agent to finish before deleting this project" }, { status: 409 }) : new Response(null, { status: 204 })
+      : undefined, undefined, { onNavigate });
+    const remove = async () => {
+      await act(async () => container.querySelector<HTMLButtonElement>(".project-name")!.click());
+      await act(async () => [...document.querySelectorAll<HTMLButtonElement>(".ui-menu-item")].find((item) => item.textContent?.trim() === "Remove from OhMyGame")!.click());
+      await act(async () => [...document.querySelectorAll<HTMLButtonElement>(".ui-dialog button")].find((item) => item.textContent === "Delete")!.click());
+      await settle();
+    };
+    await remove();
+    expect(daemon.requests.filter((request) => request.method === "DELETE")).toHaveLength(1);
+    expect(container.textContent).toContain("Wait for the agent to finish before deleting this project");
+    expect(onNavigate).not.toHaveBeenCalled();
+    refuse = false;
+    await remove();
+    expect(onNavigate).toHaveBeenCalledWith("home");
+  });
 });
 
 describe("plugins in the project shell", () => {
@@ -530,7 +551,7 @@ describe("plugins in the project shell", () => {
 
   it("shows a Plugin Builder draft's panel page under a Preview tab, as an installed plugin's", async () => {
     vi.doMock(CODING_WORKSPACE, () => ({ CodingWorkspace: () => null }));
-    await openProject(
+    const daemon = await openProject(
       (route) => {
         if (route.startsWith("/projects/project/plugin-panels")) return Response.json([
           { id: "main", plugin: "acme/board", version: "1.0.0", title: "Board", area: "right", capabilities: {}, commands: [], url: "http://plugins.test/acme/board/1.0.0/panel/index.html" },
@@ -550,6 +571,12 @@ describe("plugins in the project shell", () => {
       "http://plugins.test/acme/board/1.0.0/panel/index.html",
       "http://plugins.test/_draft/2b2c8e0a-0000-4000-8000-000000000000/panel/index.html?revision=abc",
     ]));
+    // A restore, such as a plugin's change outside a turn, remounts the workspace but not the pages, which hear it as files.
+    const before = [...document.querySelectorAll("iframe.plugin-frame")];
+    await act(async () => daemon.send(1, "workspace.restored", { version: "restored", changed: ["fx/spark.js"] }));
+    await settle();
+    expect([...document.querySelectorAll("iframe.plugin-frame")]).toEqual(before);
+    expect(before.every((frame) => frame.isConnected)).toBe(true);
   });
 
   it("captures a plugin panel for an agent's panel_screenshot, only in the desktop app", async () => {

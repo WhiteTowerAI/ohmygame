@@ -22,7 +22,7 @@ import {
 import { getUsageStats } from "./api.js";
 import { language, t } from "./i18n.js";
 import { Copy, Download, Share2 } from "./icons.js";
-import { downloadAssetBlob } from "./library-assets.js";
+import { downloadAssetBlob } from "./media-assets.js";
 import { ProviderMark } from "./model-selector.js";
 import { SettingsGroup } from "./settings-parts.js";
 import { useAuth } from "./auth.js";
@@ -54,8 +54,8 @@ import {
 const RANGES: readonly UsageRange[] = ["7d", "30d", "all"];
 const whole = new Intl.NumberFormat(language);
 
-/** Token use under Settings → Account, shown whether or not someone is signed in. */
-export function AccountUsage() {
+/** Agents' token use on this machine, Settings → Usage, signed in or not. */
+export function TokenUsage() {
   const [stats, setStats] = useState<UsageStats>();
   const [error, setError] = useState<string>();
   const [range, setRange] = useState<UsageRange>("30d");
