@@ -170,7 +170,7 @@ it("pictures every type: the app's own, a plugin type's cover, and the plugin pi
 
 it.each(["acme/tiles:map", "web-game", "interactive-story"])("recovers failed plugin choices with %s selected", async (remembered) => {
   const plugin = { id: "acme/tiles:map", title: "Tile Map", plugin: { id: "acme/tiles", version: "1.0.0" } };
-  projectTypes = [plugin, { id: "ohmygame/godot:godot-game", title: "Duplicate Godot", plugin: { id: "ohmygame/godot", version: "1.0.0" } }];
+  projectTypes = [plugin, { id: "ohmygame/godot:godot-game", title: "Godot game", plugin: { id: "ohmygame/godot", version: "1.0.0" } }];
   localStorage.setItem("ohmygame.home.projectType", remembered);
   await renderHome();
   listTypes.mockRejectedValueOnce(new Error("offline"));
@@ -182,7 +182,7 @@ it.each(["acme/tiles:map", "web-game", "interactive-story"])("recovers failed pl
   await act(async () => button("Retry").click());
   expect(dialog().querySelector('[role="alert"]')).toBeNull();
   expect(button("Send prompt").disabled).toBe(false);
-  expect([...dialog().querySelectorAll('[role="radio"]')].map((item) => item.textContent)).toEqual(["Web Game", "Godot", "General Game", "Asset Canvas", "Tile Map"]);
+  expect([...dialog().querySelectorAll('[role="radio"]')].map((item) => item.textContent)).toEqual(["Web Game", "General Game", "Asset Canvas", "Tile Map", "Godot game"]);
   expect(dialog().querySelector('[aria-checked="true"]')?.textContent).toBe(remembered === plugin.id ? "Tile Map" : "Web Game");
   await act(async () => button("Asset Canvas").click());
   await act(async () => dialog().querySelector<HTMLButtonElement>(".ui-dialog-close")!.click());
@@ -190,13 +190,16 @@ it.each(["acme/tiles:map", "web-game", "interactive-story"])("recovers failed pl
   expect(dialog().querySelector('[aria-checked="true"]')?.textContent).toBe("Asset Canvas");
 });
 
-it("lets the user replace an unavailable type before creating a project", async () => {
+it("hides a missing Godot plugin and lets the user replace the remembered Godot type", async () => {
+  localStorage.setItem("ohmygame.home.projectType", "godot-game");
   await renderHome();
-  await act(async () => openNewGame({ type: "acme/removed:game" }));
+  expect([...container!.querySelectorAll(".new-game-card-name")].map((item) => item.textContent)).toEqual(["Web Game", "General Game", "Asset Canvas"]);
+  await act(async () => openNewGame());
   const dialog = document.querySelector<HTMLElement>(".new-game-dialog")!;
   expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("Choose another type");
   const blank = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === "Blank project")!;
   expect(blank.disabled).toBe(true);
+  expect(dialog.querySelector(".prompt-stand-in")?.getAttribute("data-type")).toBe("ohmygame/godot:godot-game");
   await act(async () => dialog.querySelector<HTMLButtonElement>('[role="radio"]')!.click());
   expect(blank.disabled).toBe(false);
   expect(dialog.querySelector('[role="alert"]')).toBeNull();
@@ -213,6 +216,7 @@ it("keeps the plugin type chosen on Home when starting a blank project", async (
 });
 
 it("opens the new game dialog on a type card, keeps it while switching types, and creates the project from the prompt", async () => {
+  projectTypes = [{ id: "ohmygame/godot:godot-game", title: "Godot game", plugin: { id: "ohmygame/godot", version: "1.0.0" } }];
   const onCreate = vi.fn();
   const onOpen = vi.fn();
   const save = vi.fn(async () => {}).mockRejectedValueOnce(new Error("Canvas save conflict"));
@@ -232,11 +236,11 @@ it("opens the new game dialog on a type card, keeps it while switching types, an
   expect(container!.querySelector(".home-first button[aria-label='New project']")).not.toBeNull();
   // The grid holds only real types.
   const cards = [...container!.querySelectorAll<HTMLButtonElement>(".new-game-card")];
-  expect(cards.map((card) => card.querySelector(".new-game-card-name")?.textContent)).toEqual(["Web Game", "Godot", "General Game", "Asset Canvas"]);
+  expect(cards.map((card) => card.querySelector(".new-game-card-name")?.textContent)).toEqual(["Web Game", "General Game", "Asset Canvas", "Godot game"]);
 
-  await act(async () => cards[1]!.click());
-  expect(dialog()?.querySelector(".ui-dialog-title")?.textContent).toBe("Godot");
-  expect(dialog()?.querySelector(".prompt-stand-in")?.getAttribute("data-type")).toBe("godot-game");
+  await act(async () => cards[3]!.click());
+  expect(dialog()?.querySelector(".ui-dialog-title")?.textContent).toBe("Godot game");
+  expect(dialog()?.querySelector(".prompt-stand-in")?.getAttribute("data-type")).toBe("ohmygame/godot:godot-game");
   // The type switcher changes the type in place.
   await act(async () => dialog()!.querySelector<HTMLButtonElement>(".new-game-type")!.click());
   expect(dialog()?.querySelector(".ui-dialog-title")?.textContent).toBe("Web Game");

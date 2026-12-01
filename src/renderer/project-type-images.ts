@@ -6,14 +6,12 @@
  * gets PLUGIN_TYPE_IMAGE.
  */
 import webGame from "./assets/project-types/web-game.webp";
-import godotGame from "./assets/project-types/godot-game.webp";
 import general from "./assets/project-types/general.webp";
 import assetCanvas from "./assets/project-types/asset-canvas.webp";
 import plugin from "./assets/project-types/plugin.webp";
 
 export const TYPE_IMAGES: Readonly<Record<string, string>> = {
   "web-game": webGame,
-  "godot-game": godotGame,
   general,
   "asset-canvas": assetCanvas,
 };

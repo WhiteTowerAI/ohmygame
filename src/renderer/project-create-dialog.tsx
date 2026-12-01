@@ -5,18 +5,17 @@ import { uploadAttachments, type ComposerAttachment } from "./composer-attachmen
 import { activePluginMentions } from "./composer-mentions.js";
 import { Folder, Spinner } from "./icons.js";
 import { saveHomePrompt } from "./prompt-history.js";
-import { defaultProjectName, isAppProjectType, PROJECT_TYPES } from "./project-types.js";
-import { newProjectKind, projectTypeOptions, usePluginProjectTypes } from "./project-type-choices.js";
+import { defaultProjectName, isAppProjectType } from "./project-types.js";
+import { CORE_CREATION_TYPES, newProjectKind, projectTypeOptions, usePluginProjectTypes } from "./project-type-choices.js";
 import { Button, Dialog, Field, Input, Select, Textarea } from "./ui/index.js";
 import type {
   ConversationCapabilities,
   PluginMention,
   ProjectState,
-  ProjectType,
   PromptAttachment,
   PromptMode,
 } from "../shared/contracts.js";
-import { appWidePluginSuits, PLUGIN_PROJECT_KINDS } from "../shared/project-runtime.js";
+import { appWidePluginSuits, projectTypeForCreation } from "../shared/project-runtime.js";
 import { t } from "./i18n.js";
 import "./project-create-dialog.css";
 
@@ -95,29 +94,28 @@ export function ProjectCreateDialog({
   );
   // Types every mentioned plugin works in, by the kind of project each makes; one with no `appliesTo` fits all.
   const fits = (value: string) => referenced.every((plugin) => appWidePluginSuits(plugin.appliesTo, newProjectKind(value)));
-  const types = PROJECT_TYPES.filter(({ value }) => fits(value));
+  const types = CORE_CREATION_TYPES.filter(fits);
   const installedPluginTypes = usePluginProjectTypes();
-  // A plugin's type is a General project of that type, so a plugin for General projects fits it too.
+  // If type loading fails, surface it when the mentioned plugins could use a plugin type.
   const offersPluginTypes = referenced.every((plugin) => !plugin.appliesTo || plugin.appliesTo.some((name) => name === "general" || name.includes(":")));
   const pluginTypes = (installedPluginTypes.types ?? []).filter((option) => fits(option.id));
   const offered = (value: string | undefined): value is string =>
-    Boolean(value) && (types.some((option) => option.value === value) || pluginTypes.some((option) => option.id === value));
+    Boolean(value) && (types.some((option) => option === value) || pluginTypes.some((option) => option.id === value));
   const [chosenType, setChosenType] = useState<string>();
-  const preferred = firstMessage?.type ?? initialType;
-  // Else the type a mentioned plugin adds, then the first that fits.
-  const kinds: Record<string, string> = PLUGIN_PROJECT_KINDS;
-  const addedType = types.find(({ value }) => referenced.some((plugin) => kinds[value]?.startsWith(`${plugin.id}:`)))?.value
-    ?? pluginTypes.find((option) => referenced.some((plugin) => option.plugin?.id === plugin.id))?.id;
-  const type: string = offered(chosenType) ? chosenType
-    : offered(preferred) ? preferred
-    : addedType ?? types[0]?.value ?? pluginTypes[0]?.id ?? initialType;
-  // The type asked for: the person's choice here, else Home's. Only a plugin's waits for plugins' types.
+  const preferred = projectTypeForCreation(firstMessage?.type ?? initialType);
   const wanted = chosenType ?? preferred;
-  // A plugin's type is recorded as a general project that its plugin runs.
-  const kind: ProjectType = isAppProjectType(type) ? type : "general";
+  const unavailable = !isAppProjectType(wanted) && installedPluginTypes.types !== undefined
+    && !installedPluginTypes.types.some((option) => option.id === wanted);
+  // Else the type a mentioned plugin adds, then the first that fits.
+  const addedType = pluginTypes.find((option) => referenced.some((plugin) => option.plugin?.id === plugin.id))?.id;
+  const type: string = unavailable ? wanted : offered(chosenType) ? chosenType
+    : offered(preferred) ? preferred
+    : addedType ?? types[0] ?? pluginTypes[0]?.id ?? preferred;
+  const kind = newProjectKind(type).type;
   // The mentioned plugins that are off and work in the type: creating the project turns them on.
   // What the prompt and type are now decides, not what Home sent.
-  const turnOn = referenced.filter((plugin) => plugin.off && appWidePluginSuits(plugin.appliesTo, newProjectKind(type)));
+  const owner = pluginTypes.find((option) => option.id === type)?.plugin?.id;
+  const turnOn = referenced.filter((plugin) => plugin.id !== owner && plugin.off && appWidePluginSuits(plugin.appliesTo, newProjectKind(type)));
   // Home's plugin type loads apart from the plugins.
   const ready = pluginsPhase === "ready"
     && (isAppProjectType(wanted) || installedPluginTypes.types !== undefined);
@@ -134,7 +132,7 @@ export function ProjectCreateDialog({
     if (!workspacePath) return;
     let active = true;
     void getProjectFolderType(workspacePath).then(({ type: named }) => {
-      if (active && named) setChosenType(named);
+      if (active && named) setChosenType(projectTypeForCreation(named));
     }).catch(() => undefined);
     return () => { active = false; };
   }, [workspacePath]);
@@ -173,17 +171,17 @@ export function ProjectCreateDialog({
   useEffect(() => {
     if (shown) return;
     // The type Home asked for may be gone; the person picks another rather than get the first.
-    if (loadFailed || (ready && type !== preferred)) setShown(true);
+    if (loadFailed || unavailable || (ready && type !== preferred)) setShown(true);
     else if (ready && !started.current) {
       started.current = true;
       void submit();
     }
-  }, [shown, ready, loadFailed, type]);
+  }, [shown, ready, loadFailed, type, unavailable]);
 
   // State updates too late to stop a second click in the same tick.
   const submitting = useRef(false);
   async function submit(): Promise<void> {
-    if (submitting.current || creating || !ready) return;
+    if (submitting.current || creating || !ready || unavailable) return;
     submitting.current = true;
     try { await create(); }
     finally { submitting.current = false; }
@@ -249,7 +247,7 @@ export function ProjectCreateDialog({
     <Dialog open onClose={close} title={t("createDialog.newProject")} size="md"
       footer={<>
         <Button disabled={creating} onClick={close}>{t("common.cancel")}</Button>
-        <Button variant="primary" disabled={creating || !ready} icon={creating || (!ready && pluginsPhase !== "error") ? <Spinner size="sm" /> : undefined} onClick={() => void submit()}>
+        <Button variant="primary" disabled={creating || !ready || unavailable} icon={creating || (!ready && pluginsPhase !== "error") ? <Spinner size="sm" /> : undefined} onClick={() => void submit()}>
           {firstMessage ? t("createDialog.createAndStart") : t("common.create")}
         </Button>
       </>}>
@@ -268,8 +266,9 @@ export function ProjectCreateDialog({
         <Field label={t("createDialog.type")}>
           {(props) => <Select<string> id={props.id} label={t("createDialog.type")} value={type}
             onChange={setChosenType}
-            options={projectTypeOptions(types.map((option) => option.value), pluginTypes)} />}
+            options={projectTypeOptions(types, pluginTypes)} />}
         </Field>
+        {unavailable ? <p className="home-notice" role="alert">{t("newGame.unavailableType")}</p> : null}
         {/* Only a folder shown by its path needs saying how it is used. */}
         <Field label={t("creator.workspace")} hint={workspacePath ? t("createDialog.usesFolder") : locationPath ? t("createDialog.newFolder") : undefined}>
           {(props) => (

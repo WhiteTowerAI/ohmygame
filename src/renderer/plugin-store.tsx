@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { parsePluginJson, PLUGIN_JSON_MAX_BYTES } from "../shared/plugin-json.js";
-import { PROJECT_TYPE_IDS, type ProjectType } from "../shared/contracts.js";
+import { PROJECT_TYPE_IDS } from "../shared/contracts.js";
 import { isNewerPluginVersion, isOfficialRepository, OHMYGAME_GITHUB_OWNER, releaseJoins, type MarketBlock, type MarketPlugin, type PluginMarketListing, type PluginSourceUpdate, type PluginUninstallPreview, type StorePlugin, type StorePluginConfiguration } from "../shared/plugins.js";
-import { appWidePluginSuits, PLUGIN_PROJECT_KINDS, pluginAppliesTo } from "../shared/project-runtime.js";
+import { appWidePluginSuits, pluginAppliesTo, projectTypeForCreation } from "../shared/project-runtime.js";
 import { PERSONAL_PUBLISHER } from "../shared/plugin-manifest.js";
 import { openPluginBuilder } from "./plugin-builder-navigation.js";
 import { exportStorePlugin, readPluginScreenshotImage, readPluginUninstall, readStorePluginConfiguration, restartStorePlugin, saveStorePluginConfiguration, setStorePluginEveryProject, uninstallStorePlugin } from "./api.js";
@@ -94,35 +94,28 @@ export function storePluginSearchText(plugin: StorePlugin): string {
     ...plugin.adds.modelProviders, ...plugin.adds.agents, ...plugin.skills.map(({ name }) => name)].join(" ").toLowerCase();
 }
 
-/** The app's project types a plugin's `appliesTo` names. */
-function suitedProjectTypes(plugin: StorePlugin): ProjectType[] {
-  return plugin.appliesTo ? PROJECT_TYPE_IDS.filter((type) => pluginAppliesTo(plugin.appliesTo, type)) : [];
-}
-
 /**
  * Trying an installed plugin: a project it suits, or a new one, where it is
  * turned on and a conversation starts with a prompt that mentions it.
  */
 export function useStorePluginTry(plugin: StorePlugin, onTry: TryPlugin | undefined) {
+  const providesType = plugin.adds.projectTypes.length > 0;
+  const builtIn = plugin.appliesTo ? PROJECT_TYPE_IDS.find((type) =>
+    projectTypeForCreation(type) === type && pluginAppliesTo(plugin.appliesTo, type)) : "web-game";
   return usePluginTry({
     displayName: plugin.displayName,
     suits: (project) => appWidePluginSuits(plugin.appliesTo, project) || project.pluginType?.plugin === plugin.id,
     emptyLabel: t("plugins.noCompatibleProjects"),
+    findProjectType: providesType || !builtIn ? (types) => types.find((type) => type.plugin && (providesType
+      ? type.plugin.id === plugin.id : pluginAppliesTo(plugin.appliesTo, type.id))) : undefined,
     target: {
       // It is turned on in the project, if it isn't yet, and the prompt mentions it.
       turnOn: plugin.id,
       mention: { name: plugin.id.slice(plugin.id.indexOf("/") + 1), marketplaceId: plugin.id.slice(0, plugin.id.indexOf("/")), displayName: plugin.displayName },
-      newProjectType: newProjectType(plugin),
+      newProjectType: builtIn,
     },
     onTry: onTry ?? (async () => {}),
   });
-}
-
-/** The app's project type a new project to try it in gets: the plugin's own if it has one, else the first that suits it. */
-function newProjectType(plugin: StorePlugin): ProjectType | undefined {
-  const kinds: Record<string, string> = PLUGIN_PROJECT_KINDS;
-  return PROJECT_TYPE_IDS.find((type) => kinds[type]?.startsWith(`${plugin.id}:`))
-    ?? (plugin.appliesTo ? suitedProjectTypes(plugin)[0] : "web-game");
 }
 
 /**

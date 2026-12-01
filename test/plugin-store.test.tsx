@@ -42,6 +42,10 @@ const api = {
     { id: "story", name: "Story", type: "interactive-story", updatedAt: "2026-01-03T00:00:00.000Z" },
     { id: "godot", name: "Godot game", type: "godot-game", pluginType: { id: "ohmygame/godot:godot-game", plugin: "ohmygame/godot", preview: "web-build" }, updatedAt: "2026-01-01T00:00:00.000Z" },
   ]),
+  listProjectTypes: vi.fn(async () => [
+    { id: "ohmygame/godot:godot-game", title: "Godot game", plugin: { id: "ohmygame/godot", version: "1.0.0" } },
+    { id: "acme/maker:game", title: "Maker game", plugin: { id: "acme/maker", version: "1.0.0" } },
+  ]),
 };
 vi.doMock(path.resolve("src/renderer/api.ts"), async () => ({
   ...(await vi.importActual(path.resolve("src/renderer/api.ts"))),
@@ -409,7 +413,7 @@ it("tries an example in a project it suits, turning it on there, or in a new one
   // The app leaves for the conversation; opening the picker again starts over.
   await act(async () => button("Build a level").click());
   await act(async () => document.querySelector<HTMLButtonElement>(".project-switcher-footer button")!.click());
-  expect(onTry).toHaveBeenLastCalledWith(target, "Build a level", undefined);
+  expect(onTry).toHaveBeenLastCalledWith({ ...target, newProjectType: "acme/maker:game" }, "Build a level", undefined);
 });
 
 it("offers Try without allowing first, holds it back in safe mode, and offers no new project of a type only a plugin adds", async () => {
@@ -429,13 +433,14 @@ it("offers Try without allowing first, holds it back in safe mode, and offers no
   expect(document.querySelector(".project-switcher-footer")).toBeNull();
 });
 
-it("offers a new project of the app's type a plugin's own type goes with", async () => {
+it("offers a compatible available plugin type for a plugin that contributes no type", async () => {
   const onTry = vi.fn(async () => {});
-  const [group] = groupStorePlugins([row("1.0.0", { examples: ["Build a level"], appliesTo: ["ohmygame/godot:godot-game"], grants: { enabled: true, allowed: ["native", "network:api.example.com"] } })]);
+  const plugin = row("1.0.0", { examples: ["Build a level"], appliesTo: ["ohmygame/godot:godot-game"], grants: { enabled: true, allowed: ["native", "network:api.example.com"] } });
+  const [group] = groupStorePlugins([{ ...plugin, adds: { ...plugin.adds, projectTypes: [] } }]);
   await act(async () => root.render(<StorePluginDetail group={group!} onChanged={async () => {}} onRemoved={() => {}} onTry={onTry} />));
   await act(async () => button("Build a level").click());
   await act(async () => document.querySelector<HTMLButtonElement>(".project-switcher-footer button")!.click());
-  expect(onTry).toHaveBeenCalledWith({ turnOn: "acme/maker", mention: { name: "maker", marketplaceId: "acme", displayName: "Maker" }, newProjectType: "godot-game" }, "Build a level", undefined);
+  expect(onTry).toHaveBeenCalledWith({ turnOn: "acme/maker", mention: { name: "maker", marketplaceId: "acme", displayName: "Maker" }, newProjectType: "ohmygame/godot:godot-game" }, "Build a level", undefined);
 });
 
 it("keeps a Skill's content below empty metadata", async () => {
@@ -455,7 +460,7 @@ it("offers a new project of the plugin's own type over a general one", async () 
   await act(async () => root.render(<StorePluginDetail group={group!} onChanged={async () => {}} onRemoved={() => {}} onTry={onTry} />));
   await act(async () => button("Build a level").click());
   await act(async () => document.querySelector<HTMLButtonElement>(".project-switcher-footer button")!.click());
-  expect(onTry).toHaveBeenCalledWith({ turnOn: "ohmygame/godot", mention: { name: "godot", marketplaceId: "ohmygame", displayName: "Maker" }, newProjectType: "godot-game" }, "Build a level", undefined);
+  expect(onTry).toHaveBeenCalledWith({ turnOn: "ohmygame/godot", mention: { name: "godot", marketplaceId: "ohmygame", displayName: "Maker" }, newProjectType: "ohmygame/godot:godot-game" }, "Build a level", undefined);
 });
 
 it("tries a plugin on in every project by mentioning it, in projects of a kind it names", async () => {

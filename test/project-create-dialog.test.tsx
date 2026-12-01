@@ -20,7 +20,6 @@ let capabilities: ConversationCapabilities = { plugins: [], skills: [] };
 const createProject = vi.fn(async () => created);
 const createConversation = vi.fn(async () => ({ id: "first" }));
 const getHomeComposerCapabilities = vi.fn(async () => capabilities);
-// Godot's type is the app's own, so only the other plugin type is added to the menu.
 const listProjectTypes = vi.fn(async () => [
   { id: "general", title: "General" },
   { id: "ohmygame/godot:godot-game", title: "Godot game", plugin: { id: "ohmygame/godot", version: "1.0.0" } },
@@ -104,9 +103,9 @@ describe("new project dialog", () => {
     expect(typeSelect().textContent).toBe("Web Game");
     expect(await typeOptions()).toEqual([
       "Web Game",
-      "Asset Canvas",
-      "Godot",
       "General Game",
+      "Asset Canvas",
+      "Godot game",
       "Tile Map",
     ]);
     const dialog = document.querySelector('[role="dialog"]')!.textContent;
@@ -143,12 +142,12 @@ describe("new project dialog", () => {
       document.querySelector<HTMLInputElement>('[role="dialog"] input')!
         .placeholder,
     ).toBe("Named from the first message");
-    expect(typeSelect().textContent).toBe("Godot");
+    expect(typeSelect().textContent).toBe("Godot game");
     // Only the types it works in; a plugin's type is a General project, so it works there too.
-    expect(await typeOptions()).toEqual(["Godot", "General Game", "Tile Map"]);
+    expect(await typeOptions()).toEqual(["General Game", "Godot game", "Tile Map"]);
 
     await act(async () => button("Create and start").click());
-    expect(createProject).toHaveBeenCalledWith({ type: "godot-game" });
+    expect(createProject).toHaveBeenCalledWith({ projectType: "ohmygame/godot:godot-game" });
     expect(createConversation).toHaveBeenCalledWith("maze");
     expect(onCreated).toHaveBeenCalledWith(created, {
       conversationId: "first",
@@ -263,7 +262,8 @@ describe("new project dialog", () => {
     root = createRoot(container);
     listProjectTypes.mockResolvedValueOnce([]);
     await act(async () => root.render(<ProjectCreateDialog direct firstMessage={message} onClose={() => {}} onCreated={() => {}} />));
-    expect(typeSelect().textContent).toBe("Web Game");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Choose another type");
+    expect(button("Create and start").disabled).toBe(true);
     expect(createProject).not.toHaveBeenCalled();
 
     // Leaving while it is created does not pull the person back to it.
@@ -320,15 +320,15 @@ describe("new project dialog", () => {
     expect(createProject).toHaveBeenCalledWith({ type: "web-game" });
   });
 
-  it("turns on the Godot plugin chosen on Home in the app's Godot type, which does not turn it on", async () => {
+  it("uses the plugin's type for a legacy Godot choice and lets creation turn on the owner", async () => {
     capabilities = { plugins: [{ ...godotPlugin, projectTypes: [...godotPlugin.projectTypes], off: true }], skills: [] };
     await act(async () => root.render(
       <ProjectCreateDialog firstMessage={{ prompt: "@Godot Make a maze", mentions: [godot], attachments: [], mode: "normal", type: "godot-game" }}
         onClose={() => {}} onCreated={() => {}} />,
     ));
     await act(async () => button("Create and start").click());
-    expect(createProject).toHaveBeenCalledWith({ type: "godot-game" });
-    expect(setProjectPlugin).toHaveBeenCalledWith("maze", "ohmygame/godot", true);
+    expect(createProject).toHaveBeenCalledWith({ projectType: "ohmygame/godot:godot-game" });
+    expect(setProjectPlugin).not.toHaveBeenCalled();
   });
 
   it("waits for the plugins before creating, so the type follows the starting plugin", async () => {
@@ -348,7 +348,7 @@ describe("new project dialog", () => {
       button("Create and start").click();
     });
     expect(createProject).toHaveBeenCalledTimes(1);
-    expect(createProject).toHaveBeenCalledWith({ type: "godot-game" });
+    expect(createProject).toHaveBeenCalledWith({ projectType: "ohmygame/godot:godot-game" });
   });
 
   it("offers a retry when the plugins fail to load", async () => {
@@ -361,7 +361,7 @@ describe("new project dialog", () => {
     capabilities = { plugins: [{ ...godotPlugin, projectTypes: [...godotPlugin.projectTypes] }], skills: [] };
     await act(async () => button("Retry").click());
     expect(document.querySelector('[role="dialog"] [role="alert"]')).toBeNull();
-    expect(typeSelect().textContent).toBe("Godot");
+    expect(typeSelect().textContent).toBe("Godot game");
     expect(button("Create and start").disabled).toBe(false);
   });
 
