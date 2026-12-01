@@ -13,6 +13,7 @@ import { PROJECT_ARCHIVE_CONTENT_TYPE } from "../shared/project-archive.js";
 import type { CommunityCommentPage, CommunityGameStats, CommunityGamesQuery, CommunityProfile, CreateCommunityCommentResult, GameNameAvailability, PublishContents } from "../shared/publish-v1.js";
 import { runtimeConnection, subscribeRuntimeConnection } from "./runtime-connection.js";
 import { assertWorkspaceVersion, observeWorkspaceVersion, workspaceVersion, type WorkspaceRequestInit } from "./workspace-version.js";
+import { saveNewGameLayout } from "./workspace-layout.js";
 import { forgetLastProject } from "./general-preferences.js";
 import { syncPluginTheme } from "./appearance.js";
 import type { DesktopRuntimeService, ServiceDownloadResult } from "../shared/desktop-runtime.js";
@@ -249,7 +250,9 @@ declare global {
 }
 
 export async function createProject(input: CreateProjectRequest = {}): Promise<ProjectState> {
-  return request("/projects", { method: "POST", body: JSON.stringify(input) });
+  const project = await request<ProjectState>("/projects", { method: "POST", body: JSON.stringify(input) });
+  saveNewGameLayout(project);
+  return project;
 }
 
 /** The type a folder chosen to open names, as the new-project dialog lists types; none when it doesn't say. */
