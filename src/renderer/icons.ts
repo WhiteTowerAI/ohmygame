@@ -85,7 +85,6 @@ import {
   MagicWandIcon,
   MagnifierIcon,
   MaximizeIcon,
-  MenuDotsIcon,
   MinimizeIcon,
   MinusIcon,
   MonitorIcon,
@@ -150,6 +149,7 @@ import {
   BoltIcon as BoltBoldIcon,
   FolderWithFilesIcon as FolderWithFilesBoldIcon,
   HomeIcon as HomeBoldIcon,
+  MenuDotsIcon as MenuDotsBoldIcon,
   PlugCircleIcon as PlugCircleBoldIcon,
   UsersGroupRoundedIcon as UsersGroupRoundedBoldIcon,
 } from "@solar-icons/react/bold";
@@ -349,7 +349,7 @@ export const Minimize = icon(MinimizeIcon);
 export const Minus = icon(MinusIcon);
 export const Monitor = icon(MonitorIcon);
 export const Moon = icon(MoonIcon);
-export const MoreHorizontal = icon(MenuDotsIcon);
+export const MoreHorizontal = icon(MenuDotsBoldIcon);
 export const MousePointer2 = icon(CursorIcon);
 export const Music2 = icon(MusicNoteIcon);
 export const Package = icon(BoxMinimalisticIcon);
