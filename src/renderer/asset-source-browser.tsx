@@ -38,6 +38,7 @@ export function AssetSourceBrowser({ source, query, search, projectId, added, on
     return collections?.some((candidate) => candidate.id === chosen) ? chosen : collections?.[0]?.id;
   });
   const request = {
+    projectId,
     source: source.id,
     query: query.trim(),
     ...(collection ? { collection } : media === "all" ? {} : { media }),
@@ -124,7 +125,8 @@ export function AssetSourceBrowser({ source, query, search, projectId, added, on
     setMore(true);
     setError(undefined);
     try {
-      const results = await searchLibrarySource({ ...asked, cursor: next });
+      const { projectId: project, ...rest } = asked;
+      const results = await searchLibrarySource(project, { ...rest, cursor: next });
       if (JSON.stringify(asked) !== JSON.stringify(current.current)) return;
       setItems((shownItems) => {
         const added = results.items.filter((item) => !shownItems.some((existing) => existing.id === item.id));

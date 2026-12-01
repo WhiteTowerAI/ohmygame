@@ -789,7 +789,7 @@ page, which was removed, opens Home.
 
 A project's **Assets** panel lists its media: what it generated, what was
 uploaded or recorded, and what was added from elsewhere. Each
-[asset source](plugins.md#asset-sources) a turned-on plugin offers gets a tab
+[asset source](plugins.md#asset-sources) of a plugin on in the project gets a tab
 beside **This project** (`src/renderer/asset-source-browser.tsx`), searched
 with the panel's search box. Nothing from a source is downloaded until the
 person adds it; then it is copied into the project's

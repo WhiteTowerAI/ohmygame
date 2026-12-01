@@ -170,7 +170,9 @@ describe("workspace Markdown preview", () => {
     expect(tab("This project").getAttribute("aria-selected")).toBe("true");
     await act(async () => tab("Shapes").click());
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); });
-    expect(search).toHaveBeenCalledWith({ source: source.id, query: "", media: "image" });
+    // The project's own sources, searched in that project.
+    expect(api.listLibrarySources).toHaveBeenCalledWith("project");
+    expect(search).toHaveBeenCalledWith("project", { source: source.id, query: "", media: "image" });
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label^="circle.png"], .library-tiles button')!.click());
     const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((candidate) => candidate.textContent === label);
     await act(async () => button("Add to project")!.click());

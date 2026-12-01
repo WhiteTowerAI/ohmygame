@@ -1275,7 +1275,10 @@ Assets panel next to **This project**, for media a plugin can find: a stock or
 CC0 library, a team's asset server, sounds made on request. The person
 searches it there and adds what they pick to the project; nothing else is
 downloaded. `src/daemon/library-sources.ts` checks what the plugin returns,
-and `src/renderer/asset-source-browser.tsx` shows it.
+and `src/renderer/asset-source-browser.tsx` shows it. A project lists the
+sources of the plugins on in it, and each call runs in that project, at the
+plugin version it uses, so `context.project` is set; `context.dataFolder` is
+the same for every project.
 
 ```json
 "entrypoints": { "native": "./dist/index.mjs" },
@@ -1322,7 +1325,7 @@ and `src/renderer/asset-source-browser.tsx` shows it.
   thumbnail (`SourceEmbed` in `asset-source-browser.tsx`). It is kept only
   when it is https, carries no user name, password or port, and its host is
   one the plugin's `capabilities.network` lists (as `host` or `host:443`),
-  which the person saw when allowing the plugin; `GET /asset-sources` gives
+  which the person saw when allowing the plugin; `GET /projects/:projectId/asset-sources` gives
   them as the source's `embedHosts` (`src/shared/library-embeds.ts`). Any
   other `embed` is dropped and the item still shows. Nothing reaches the site
   until the person chooses **Load interactive preview**, which says the host.

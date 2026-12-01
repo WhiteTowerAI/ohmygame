@@ -20,7 +20,9 @@ export interface SourceBrowse {
   scrollTop?: number;
 }
 
-type Request = Omit<LibrarySourceSearchRequest, "cursor">;
+/** A search of a source, in the project whose Assets shows it. */
+export type SourceSearch = Omit<LibrarySourceSearchRequest, "cursor"> & { projectId: string };
+type Request = SourceSearch;
 
 // For this session of the page, a source's browse (no search words, by kind)
 // comes back when its tab does, or the Library page, instead of asking the
@@ -30,8 +32,9 @@ type Request = Omit<LibrarySourceSearchRequest, "cursor">;
 const browses = new Map<string, SourceBrowse>();
 const searching = new Map<string, Promise<LibrarySourceResults>>();
 
-const browseKey = ({ source, media, collection }: Request) =>
-  JSON.stringify([source, media ?? null, collection ?? null]);
+// The project comes last, so a key's first item is its source.
+const browseKey = ({ source, media, collection, projectId }: Request) =>
+  JSON.stringify([source, media ?? null, collection ?? null, projectId]);
 const isBrowse = (request: Request) => request.query === "";
 
 /** A browse shown before and not yet stale; never a search with words. */
@@ -63,10 +66,12 @@ export function runSourceSearch(
     request.media ?? null,
     request.collection ?? null,
     request.query,
+    request.projectId,
   ]);
   const running = searching.get(key);
   if (running) return running;
-  const search = searchLibrarySource(request)
+  const { projectId, ...asked } = request;
+  const search = searchLibrarySource(projectId, asked)
     .then((results) => {
       if (isBrowse(request) && cacheSeconds > 0)
         keep(browseKey(request), {

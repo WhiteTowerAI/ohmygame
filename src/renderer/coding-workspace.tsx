@@ -1757,15 +1757,16 @@ export function AssetsView(props: {
   const [shown, setShown] = useState<{ path: string }>();
   // A source that fails to list is left out; the project's own tab still works.
   useEffect(() => {
+    if (!props.projectId) { setSources([]); return; }
     let current = true;
-    listLibrarySources().then((next) => {
+    listLibrarySources(props.projectId).then((next) => {
       if (!current) return;
       setSources(next);
       // A source whose plugin went off, or away, searches afresh when it comes back.
       forgetSourceSearches((id) => next.some((candidate) => candidate.id === id));
     }, () => { if (current) setSources([]); });
     return () => { current = false; };
-  }, [generation]);
+  }, [generation, props.projectId]);
   // A source whose plugin is turned off or removed takes the panel back to the project.
   const source = props.projectId ? sources.find((candidate) => candidate.id === tab) : undefined;
   const tabs = sources.length && props.projectId ? <Tabs label={t("assetSources.tabs")} value={source ? source.id : PROJECT_ASSETS} onChange={setTab} tabs={[
