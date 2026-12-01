@@ -165,7 +165,8 @@ lower counts in. Last, `bun run lint:icons` does the same for icons given a
 numeric `size` instead of `size="xs" | "sm" | "md" | "lg"` from
 [src/renderer/icons.ts](src/renderer/icons.ts), against
 [its baseline](scripts/icon-sizes-baseline.json). Import icons from that file;
-lint rejects `@solar-icons` imports anywhere else.
+lint rejects `@solar-icons` imports anywhere else. `bun run lint:format` checks
+[formatting](#formatting).
 The [CI workflow](.github/workflows/ci.yml) runs on PRs and pushes to `dev` and
 `main`, including documentation PRs. It checks the changelog, plugin
 preparation, types, lint, tests, the renderer build, and the Node daemon/player
@@ -216,18 +217,20 @@ and the [maintainer guide](docs/maintaining.md#review-and-merge).
 
 ## Formatting
 
-Match the surrounding style when editing an existing file and keep formatting
-changes limited to the parts you touch. The repository has not been fully
-formatted with Prettier; whole-file checks are not required for existing files.
-
-Use the repository's Prettier configuration for new supported files:
+`bun run lint:format`, part of `bun run lint`, fails when Prettier would change
+a file that [the baseline](scripts/format-baseline.json) does not list. The
+baseline holds the files written before the check, so new files must be
+formatted and formatted files stay that way:
 
 ```bash
-bunx --bun --no-install prettier --check <new files>
+bunx --bun --no-install prettier --write <files>
 ```
 
-Keep broad formatting cleanup in a separate PR. CI does not enforce
-repository-wide formatting.
+When editing a file in the baseline, match the surrounding style and keep
+formatting changes limited to the parts you touch. Format baseline files in a
+separate PR, then run `bun run lint:format --update` to take them off the
+list; the baseline only shrinks. Files that must keep their exact bytes go in
+[.prettierignore](.prettierignore) with a comment saying why.
 
 ## Open a pull request
 
