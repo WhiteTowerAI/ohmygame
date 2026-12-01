@@ -152,6 +152,7 @@ declare global {
         onChange: (listener: (gameId: string, open: boolean) => void) => () => void;
       };
       setAppearance: (appearance: "system" | "light" | "dark") => Promise<void>;
+      zoom?: { get: () => number; set: (factor: number) => void };
       readUsageData?: () => Promise<boolean>;
       onUsageDataChanged?: (listener: (enabled: boolean) => void) => void;
       updateUsageData?: (enabled: boolean, initialize: boolean) => Promise<boolean>;

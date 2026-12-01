@@ -890,7 +890,9 @@ also sets the grey palette (Neutral, Warm, High contrast) and a serif chat
 font; both are stored in the renderer and applied as `data-palette` and
 `data-chat-font` on the root before the first render. The palette reaches every
 screen: the older colour variables at the top of `styles.css` point at the
-design tokens in `ui/tokens.css`.
+design tokens in `ui/tokens.css`. In the desktop app, Appearance also sets the
+window's zoom. It is the same zoom as View › Zoom In and Zoom Out,
+so a zoom set either way is kept and set again at launch.
 
 Home leads with **New project**; **Recent projects** follows for people with
 projects: one row of project cards, latest first, on the same grid as
