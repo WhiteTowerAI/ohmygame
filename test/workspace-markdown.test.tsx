@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../src/renderer/api.js";
 import { AssetsView, WorkspaceCodeView, WorkspaceFileBrowser } from "../src/renderer/coding-workspace.js";
+import { announceProjectPluginsChanged } from "../src/renderer/project-plugin-contributions.js";
 
 let root: ReturnType<typeof createRoot>;
 let container: HTMLDivElement;
@@ -190,6 +191,11 @@ describe("workspace Markdown preview", () => {
     await act(async () => button("Show in project")!.click());
     expect(button("Show in project")).toBeUndefined();
     expect(button("Add to project")).toBeDefined();
+
+    // Turned off in the project, its plugin's tab goes.
+    vi.mocked(api.listLibrarySources).mockResolvedValue([]);
+    await act(async () => announceProjectPluginsChanged());
+    expect(container.querySelector("[role=tab]")).toBeNull();
   });
 
   it("refreshes Assets thumbnails by their own file metadata", async () => {

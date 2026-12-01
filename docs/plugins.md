@@ -1348,11 +1348,12 @@ the same for every project.
   search showed it, so a source may name them in its results alone.
 - Adding the same item again, to this project or another, uses the file
   already downloaded.
-- These calls run outside any project, in an app-wide extension host, so a
-  project's own plugin choices don't apply. A source is offered only while
-  its plugin is installed, runs in this app, is on (its switch on the Plugins
-  page) and has been allowed everything it asks for; the host stops when that
-  ends.
+- These calls run in the project's extension host, so the plugin registers
+  its `search` and `fetch` commands when it activates in a project. A source
+  is offered in a project only while its plugin is on there (on in every
+  project, or turned on in that project) and has been allowed everything it
+  asks for; a project's Assets lists its sources again when its plugins
+  change.
 - Agents search a source too, with
   [`asset_search`](runtime.md#assets-and-their-sources): the same `search` call, whose words
   an agent writes, so a source's description should say when its queries
