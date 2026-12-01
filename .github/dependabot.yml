@@ -1,11 +1,13 @@
 # GitHub reads this file from the default branch only. Pull requests target `dev`.
+# Both run on the 1st and 15th: Dependabot has no two-week interval.
 version: 2
 updates:
   - package-ecosystem: bun
     directory: /
     target-branch: dev
     schedule:
-      interval: weekly
+      interval: cron
+      cronjob: "0 6 1,15 * *"
     # Wait a week after a release, so a bad release is withdrawn before it gets here.
     cooldown:
       default-days: 7
@@ -43,7 +45,8 @@ updates:
       - /.github/actions/*
     target-branch: dev
     schedule:
-      interval: weekly
+      interval: cron
+      cronjob: "0 6 1,15 * *"
     cooldown:
       default-days: 7
     commit-message:

@@ -88,11 +88,11 @@ remaining work and an actionable next step before closing it.
 
 ## Dependency updates
 
-Dependabot opens pull requests into `dev` once a week from
-`.github/dependabot.yml`: one for minor and patch updates of npm packages, one
-for each major update or set of packages released together, and one for GitHub
-Actions. GitHub reads that file from the default branch, so a change to it
-takes effect after the next release reaches `main`.
+Dependabot opens pull requests into `dev` on the 1st and 15th of each month
+from `.github/dependabot.yml`: one for minor and patch updates of npm packages,
+one for each major update or set of packages released together, and one for
+GitHub Actions. GitHub reads that file from the default branch, so a change to
+it takes effect after the next release reaches `main`.
 
 Dependabot does not open security updates for Bun. Run `bun audit` and raise
 the package by hand.
