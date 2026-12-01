@@ -182,6 +182,52 @@ function workingMode(mode: Choice | undefined): string | undefined {
   return mode?.values.find((value) => value.value !== plan)?.value;
 }
 
+/**
+ * A session's choices after an update. A full list of config options replaces
+ * the ones it lists before: a model without thinking levels drops the old
+ * model's `thought_level`, which the agent would refuse.
+ */
+function updateChoices(
+  previous: AcpChoices,
+  update: Record<string, unknown>,
+): AcpChoices {
+  const next = acpChoices(update);
+  if (!Array.isArray(update.configOptions)) return { ...previous, ...next };
+  const kept = Object.entries(previous).filter(([, choice]) => !choice.configId);
+  return { ...Object.fromEntries(kept), ...next };
+}
+
+/**
+ * The thinking levels each model offers. The config option lists only the
+ * current model's; an agent that also names every model and level pair in
+ * `models` (Antigravity's `gemini-4-carbon-high`) says which each model has.
+ */
+function levelsByModel(
+  models: Choice["values"],
+  levels: string[],
+  session: Record<string, unknown>,
+): Map<string, string[]> {
+  const listed = record(session.models)?.availableModels;
+  const variants = new Set(
+    (Array.isArray(listed) ? listed : []).flatMap((raw) => {
+      const id = record(raw)?.modelId;
+      return typeof id === "string" ? [id] : [];
+    }),
+  );
+  const offered = new Map(
+    models.map((model) => [
+      model.value,
+      levels.filter((level) => variants.has(`${model.value}-${level}`)),
+    ]),
+  );
+  // Without any pair listed, every model offers the current one's levels.
+  if (![...offered.values()].some((found) => found.length))
+    return new Map(models.map((model) => [model.value, levels]));
+  for (const [model, found] of offered)
+    if (!found.length && !variants.has(model)) offered.set(model, levels);
+  return offered;
+}
+
 /** The models an agent offers, from a session started only to read them. */
 export async function probeAcpModels(
   binaryPath: string,
@@ -210,11 +256,15 @@ export async function probeAcpModels(
     }
     const choices = acpChoices(session);
     const levels = choices.thought?.values.map((value) => value.value) ?? [];
-    const models = choices.model?.values.length
-      ? choices.model.values.map((value) => ({
+    const values = choices.model?.values ?? [];
+    const byModel = choices.model?.configId
+      ? levelsByModel(values, levels, session)
+      : undefined;
+    const models = values.length
+      ? values.map((value) => ({
           id: value.value,
           name: value.name,
-          levels,
+          levels: byModel?.get(value.value) ?? levels,
         }))
       : [{ id: ACP_DEFAULT_MODEL, name: agent.name, levels }];
     return { models };
@@ -225,6 +275,7 @@ export async function probeAcpModels(
 
 interface AcpCall {
   id: string;
+  name?: string;
   title: string;
   kind?: string;
   status?: string;
@@ -243,6 +294,8 @@ interface AcpTurn {
   signal: AbortSignal;
   readOnly: boolean;
   calls: Map<string, AcpCall>;
+  /** Cards of OhMyGame's tools still running, shown from when they start. */
+  bridgeCards: Set<string>;
   /** Text and reasoning blocks restart after each tool call. */
   segment: number;
   open: Set<string>;
@@ -303,6 +356,7 @@ export class AcpDriver implements NativeDriver {
       signal,
       readOnly: input.readOnly,
       calls: new Map(),
+      bridgeCards: new Set(),
       segment: 0,
       open: new Set(),
     };
@@ -427,6 +481,7 @@ export class AcpDriver implements NativeDriver {
           active: () => !!this.#turn && !this.#turn.signal.aborted,
           // A tool stops with the turn that called it, not with the process.
           callSignal: () => this.#turn?.signal,
+          onStart: (call) => this.#bridgeStarted(call),
           observe: (call, outcome) => this.#bridged(call, outcome),
         });
         mcpServers.push({
@@ -534,7 +589,7 @@ export class AcpDriver implements NativeDriver {
         { sessionId: state.sessionId, configId: choice.configId, value },
       );
       if (Array.isArray(answer.configOptions))
-        state.choices = { ...state.choices, ...acpChoices(answer) };
+        state.choices = updateChoices(state.choices, answer);
     } else if (method && field)
       await state.connection.request(method, {
         sessionId: state.sessionId,
@@ -611,7 +666,7 @@ export class AcpDriver implements NativeDriver {
     const update = record(params.update);
     if (!update) return;
     if (update.sessionUpdate === "config_option_update" && state) {
-      state.choices = { ...state.choices, ...acpChoices(update) };
+      state.choices = updateChoices(state.choices, update);
       return;
     }
     if (update.sessionUpdate === "current_mode_update" && state?.choices.mode) {
@@ -674,6 +729,8 @@ export class AcpDriver implements NativeDriver {
       turn.calls.set(id, call);
     }
     if (typeof update.title === "string") call.title = update.title;
+    // Not in ACP, but Antigravity names the tool here too.
+    if (typeof update.name === "string") call.name = update.name;
     if (typeof update.kind === "string") call.kind = update.kind;
     if (typeof update.status === "string") call.status = update.status;
     if (update.rawInput !== undefined) call.rawInput = update.rawInput;
@@ -684,7 +741,12 @@ export class AcpDriver implements NativeDriver {
         return typeof location?.path === "string" ? [{ path: location.path }] : [];
       });
     if (Array.isArray(update.content)) call.content = update.content;
-    if (!call.bridged && bridgedToolName(call.title, this.context.bridge.names))
+    const names = this.context.bridge.names;
+    if (
+      !call.bridged &&
+      (bridgedToolName(call.title, names) ||
+        (call.name && bridgedToolName(call.name, names)))
+    )
       call.bridged = true;
     return call;
   }
@@ -714,11 +776,8 @@ export class AcpDriver implements NativeDriver {
       turn.sink.toolUpdate(call.id, toolResult(call));
   }
 
-  /** One of OhMyGame's tools ran: its card shows what the tool returned. */
-  #bridged(
-    call: { name: string; args: unknown; callId: string },
-    outcome: { result: NativeToolResult; isError: boolean },
-  ): void {
+  /** One of OhMyGame's tools started: its card shows while it runs, since media can take minutes. */
+  #bridgeStarted(call: { name: string; args: unknown; callId: string }): void {
     const turn = this.#turn;
     if (!turn || turn.signal.aborted) return;
     const args = record(call.args) ?? {};
@@ -729,10 +788,23 @@ export class AcpDriver implements NativeDriver {
         break;
       }
     const id = `${BRIDGE_SERVER_NAME}:${call.callId}`;
+    turn.bridgeCards.add(id);
     this.#closeText(turn);
     turn.segment++;
     turn.sink.toolCall(id, call.name, args);
     turn.sink.toolStarted(id);
+  }
+
+  /** One of OhMyGame's tools ran: its card shows what the tool returned. */
+  #bridged(
+    call: { name: string; args: unknown; callId: string },
+    outcome: { result: NativeToolResult; isError: boolean },
+  ): void {
+    const turn = this.#turn;
+    if (!turn || turn.signal.aborted) return;
+    const id = `${BRIDGE_SERVER_NAME}:${call.callId}`;
+    if (!turn.bridgeCards.has(id)) this.#bridgeStarted(call);
+    turn.bridgeCards.delete(id);
     turn.sink.toolResult(id, outcome.result, outcome.isError);
   }
 
@@ -803,19 +875,26 @@ export class AcpDriver implements NativeDriver {
   }
 }
 
-/** OhMyGame's tool an agent names in a tool call's title, as agents prefix MCP tools. */
+/**
+ * OhMyGame's tool an agent names in a tool call's title, as agents prefix MCP
+ * tools. A verb may come first, as in Antigravity's `Run mcp_ohmygame_canvas_check`.
+ */
 export function bridgedToolName(
   title: string,
   names: readonly string[],
 ): string | undefined {
   const text = title.trim();
+  const texts = [text, text.replace(/^\p{L}+\s+/u, "")];
   const server = BRIDGE_SERVER_NAME;
   return names.find((name) =>
-    [`mcp__${server}__${name}`, `${server}__${name}`, `${server}_${name}`, `${server}.${name}`, `${server}/${name}`, `${server}:${name}`].some(
+    [`mcp__${server}__${name}`, `mcp_${server}_${name}`, `${server}__${name}`, `${server}_${name}`, `${server}.${name}`, `${server}/${name}`, `${server}:${name}`].some(
       (prefixed) =>
-        text === prefixed ||
-        text.startsWith(`${prefixed} `) ||
-        text.startsWith(`${prefixed}(`),
+        texts.some(
+          (candidate) =>
+            candidate === prefixed ||
+            candidate.startsWith(`${prefixed} `) ||
+            candidate.startsWith(`${prefixed}(`),
+        ),
     ) || text.startsWith(`${name} (${server}`),
   );
 }
