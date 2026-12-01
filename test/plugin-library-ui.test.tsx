@@ -113,7 +113,7 @@ describe("Plugin library", () => {
     plugins[0]!.beta = true;
     await act(async () => root.render(<PluginsSettings tab="installed" pluginId={plugins[0]!.id} onPluginChange={() => {}} onTryPlugin={async () => {}} />));
     expect(container.querySelector(".installed-plugin-editor h1 .ui-badge")?.textContent).toBe("Beta");
-    expect(container.querySelector(".installed-plugin-list .ui-badge")).toBeNull();
+    expect([...container.querySelectorAll(".installed-plugin-list .ui-badge")].map((badge) => badge.textContent)).not.toContain("Beta");
   });
 
   it("lists every plugin, the person's own among them", async () => {

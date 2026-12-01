@@ -63,9 +63,12 @@ person's own.
   `#/plugins/_draft%2F<workspace id>?tab=installed`,
   the id it runs as: what it adds so far, **Keep making**, which opens its
   workspace, and ⋯ or right-click to delete it after asking. A package added
-  from a folder or file is someone's release, so it's in Discover's groups. Each row
-  shows the installed version and publisher underneath, and **On everywhere**
-  for one on in every project.
+  from a folder or file is someone's release, so it's in Discover's groups. A row is
+  marked as Discover's are: its name with **On everywhere** when it is on in
+  every project and its state (**Disabled**, stopped, blocked), then
+  **Community** and the publisher for one not OhMyGame's or the person's own,
+  else its description. The Official seal, Beta, Built-in and the version are
+  on its page.
   Right-clicking a row offers its update, **On in every project**, the log,
   **Edit with AI** for your own plugins, its folder, and **Uninstall** when it
   has one version to remove; the uninstall dialog is the one its page uses.

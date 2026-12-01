@@ -673,21 +673,7 @@
   line-height: 1.5;
 }
 
-.installed-plugin-version {
-  flex-shrink: 0;
-  max-width: 50%;
-  font-variant-numeric: tabular-nums;
-}
-
-.installed-plugin-scope {
-  flex-shrink: 0;
-  margin-inline-start: var(--space-1);
-  white-space: nowrap;
-}
-
-.installed-plugin-name,
-.installed-plugin-version,
-.installed-plugin-publisher {
+.installed-plugin-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

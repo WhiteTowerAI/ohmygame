@@ -3096,7 +3096,7 @@ const zhCN: typeof en = {
     allContributions: "全部内容",
     contributions: { projectType: "项目类型", skills: "技能", mcp: "MCP", service: "服务连接" },
     scopeEveryProject: "所有项目开启",
-    scopeEveryProjectShort: "所有项目开启",
+    scopeEveryProjectShort: "全局开启",
     scopeSomeProjects: "按项目开启",
     everyProject: "所有项目",
     everyProjectSwitch: "在所有项目中开启 {{name}}",
