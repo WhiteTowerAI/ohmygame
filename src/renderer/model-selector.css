@@ -221,6 +221,14 @@
   cursor: pointer;
 }
 
+/* A selected provider can include a long plugin-qualified name. Keep it from
+   taking the whole tab row while preserving the row's horizontal scrolling. */
+.model-picker-tabs button[aria-selected="true"] {
+  max-width: min(220px, 50%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .model-picker-tabs button:hover,
 .model-picker-tabs button:focus-visible {
   outline: none;
