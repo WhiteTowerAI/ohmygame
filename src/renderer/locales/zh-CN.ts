@@ -2467,7 +2467,6 @@ const zhCN: typeof en = {
     noMatch: "没有匹配的项",
     commandsAndSkills: "命令和技能",
     mentionPlugin: "提及插件",
-    turnsPluginOn: "将在此项目开启 · {{description}}",
     list: {
       commands: "命令和技能",
       mentions: "插件和技能",

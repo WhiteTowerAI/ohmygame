@@ -2140,6 +2140,8 @@ export function createApp(options: AppOptions = {}) {
       if (kind ? !state?.providesType && !appWidePluginSuits(entry.manifest.appliesTo, kind) : entry.manifest.contributes?.projectTypes?.length) return [];
       const missing = missingGrants(capabilityGrants(entry.manifest), grant?.allowed ?? []);
       const on = project ? state?.status === "active" : pluginServices.onInEveryProject(id) && !missing.length;
+      // A project offers what's on in it; Home also offers what a new project would turn on.
+      if (project && !on) return [];
       const text = (value: string) => localizePluginString(entry, value, locale === "zh-CN" ? "zh-CN" : "en");
       const [publisher, name] = id.split("/") as [string, string];
       const { appliesTo, icon, categories, contributes } = entry.manifest;

@@ -1002,19 +1002,20 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   an engine's project doesn't report a missing dev script. Any other folder
   starts with it on. Setting its startup directory turns the web preview on,
   as for a dev server in a subfolder such as `apps/game`.
-- Mentions: `@` offers the plugins that suit the project, marking those off
-  there (`off`) with what they ask for that isn't allowed yet (`asks`).
-  Engines and platforms come first, then tools; a plugin that only adds model
-  providers or agents isn't offered, as the model menu picks those (`roles`,
-  from `pluginRoles` in `src/shared/plugin-roles.ts`).
-  Picking one that is off turns it on in the project first; a prompt that
-  mentions a plugin not on in its project gets a 409.
+- Mentions: in a project, `@` offers the plugins on in it; the project's
+  Plugins sheet turns others on. Engines and platforms come first, then
+  tools; a plugin that only adds model providers or agents isn't offered, as
+  the model menu picks those (`roles`, from `pluginRoles` in
+  `src/shared/plugin-roles.ts`). A prompt that mentions a plugin not on in
+  its project gets a 409.
 - Home: the composer's type menu lists the app's types, then plugins' types
   from `GET /project-types` (with what each type's plugin `asks` for); a
   mark beside it says plugins can add more types, without leaving Home. There
   is no plugin menu: the type's plugin and those on in every project are on
   in the new project. `@` offers the plugins that suit the chosen type,
-  except those that add types, which are picked as the type. The new-project
+  except those that add types, which are picked as the type, marking those
+  not on in every project (`off`) with what they ask for that isn't allowed
+  yet (`asks`). The new-project
   dialog turns on the mentioned plugins that are off and work in the type it
   creates, going by the prompt and type it ends with. It shows itself only
   when the types failed to load or the type it would create isn't Home's.

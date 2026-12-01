@@ -71,7 +71,7 @@ export function composerContextItems({ capabilities, query, planning, canToggleP
         section: mention.type === "plugin" ? isEngineMention(mention.value) ? "Engines" : "Tools" : fromProject(mention) ? "Project" : "Skills",
         label: mention.type === "plugin" ? mention.value.displayName : mention.value.pluginDisplayName ? `${mention.value.pluginDisplayName}: ${skillName}` : skillName!,
         // One that is off here is turned on when picked.
-        description: mention.type === "plugin" && mention.value.off ? t("contextMenu.turnsPluginOn", { description: mention.value.description }) : mention.value.description,
+        description: mention.value.description,
         source: mention.value.marketplaceDisplayName,
         mention,
       };

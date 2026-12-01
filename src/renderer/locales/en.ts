@@ -2500,7 +2500,6 @@ const en = {
     noMatch: "No matching items",
     commandsAndSkills: "Commands and skills",
     mentionPlugin: "Mention a plugin",
-    turnsPluginOn: "Turns on in this project · {{description}}",
     list: {
       commands: "Commands and skills",
       mentions: "Plugins and skills",
