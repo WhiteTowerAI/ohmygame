@@ -60,8 +60,9 @@ describe("renderer routes", () => {
     expect(parseAppRoute("#/plugins?section=unknown")).toEqual({ page: "home" });
     expect(parseAppRoute("#/plugins?adds=projectType")).toEqual({ page: "plugins", section: "engine" });
     expect(parseAppRoute(pluginsTabHash("installed"))).toEqual({ page: "plugins", tab: "installed" });
-    // Mine became Installed's Made by you group, so an old link opens Installed.
-    expect(parseAppRoute("#/plugins?tab=mine")).toEqual({ page: "plugins", tab: "installed" });
+    // Mine holds the person's own plugins and drafts.
+    expect(parseAppRoute("#/plugins?tab=mine")).toEqual({ page: "plugins", tab: "mine" });
+    expect(parseAppRoute(pluginHash("personal:notes", "mine"))).toEqual({ page: "plugins", pluginId: "personal:notes", tab: "mine" });
     expect(parseAppRoute("#/plugins?tab=skills")).toEqual({ page: "home" });
     expect(parseAppRoute("#/settings/plugins/personal%3Agame%20tools")).toEqual({ page: "plugins", pluginId: "personal:game tools" });
     expect(parseAppRoute("#/plugins/%")).toEqual({ page: "plugins" });

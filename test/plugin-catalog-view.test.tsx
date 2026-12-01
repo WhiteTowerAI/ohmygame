@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MarketPlugin, PluginMarketListing, PluginMarketSettings, StorePlugin } from "../src/shared/plugins.js";
 import { PluginsSettings } from "../src/renderer/plugins.js";
+import type { PluginsTab } from "../src/renderer/routes.js";
 
 function storePlugin(name: string, displayName: string, overrides: Partial<StorePlugin> = {}): StorePlugin {
   return {
@@ -102,8 +103,8 @@ afterEach(async () => {
 });
 
 /** The page as the app routes it: opening a plugin or a tab changes what it's given. */
-function Routed({ pluginId, tab, section }: { pluginId?: string; tab?: "installed" | "discover"; section?: "create-art" }) {
-  const [route, setRoute] = useState<{ pluginId?: string; tab?: "installed" | "discover" }>({ pluginId, tab });
+function Routed({ pluginId, tab, section }: { pluginId?: string; tab?: PluginsTab; section?: "create-art" }) {
+  const [route, setRoute] = useState<{ pluginId?: string; tab?: PluginsTab }>({ pluginId, tab });
   return <PluginsSettings {...(route.pluginId ? { pluginId: route.pluginId } : {})} {...(route.tab ? { tab: route.tab } : {})} {...(section ? { section } : {})}
     onPluginChange={(id, next) => setRoute({ ...(id ? { pluginId: id } : {}), ...(next ? { tab: next } : {}) })}
     onTabChange={(next) => setRoute({ tab: next })} onTryPlugin={async () => {}} />;
@@ -152,23 +153,22 @@ async function search(value: string, label = "Search plugins") {
 }
 
 describe("plugin catalog browsing", () => {
-  it("lists every installed plugin once, including those a project turns on and the person's own", async () => {
+  it("lists every installed plugin once, including those a project turns on, and the person's own in Mine", async () => {
     await renderCatalog();
-    // What the person made comes first, under its own heading; the rest are in Discover's groups, each by name.
+    // The rest are in Discover's groups, each by name; what the person made is in Mine.
     const own = ["Alpha", "Zebra"];
-    expect(cards().slice(0, 2)).toEqual(own);
-    expect([...cards()].sort()).toEqual(store.map((plugin) => plugin.displayName).sort());
+    expect([...cards()].sort()).toEqual(store.map((plugin) => plugin.displayName).filter((name) => !own.includes(name)).sort());
     expect([...container.querySelectorAll(".installed-plugin-group h2")].map((item) => item.textContent)).toEqual([
-      "Made by you", "Engines & platforms", "Creation", "Testing & publishing", "Workflow & integrations", "Other",
+      "Engines & platforms", "Creation", "Testing & publishing", "Workflow & integrations", "Other",
     ].filter((title) => container.querySelector(`section[aria-label="${title}"]`)));
     // An engine's agent and services are part of it.
     const engines = container.querySelector('.installed-plugin-inventory:not([hidden]) section[aria-label="Engines & platforms"]')!;
     expect([...engines.querySelectorAll(".installed-plugin-name")].map((name) => name.textContent)).toEqual(["Cocos Creator", "Unity", "Unreal Engine"]);
-    const mine = container.querySelector('section[aria-label="Made by you"]')!;
-    expect([...mine.querySelectorAll(".installed-plugin-name")].map((name) => name.textContent)).toEqual(own);
     const unreal = [...container.querySelectorAll(".installed-plugin-row")].find((item) => item.textContent?.includes("Unreal Engine"))!;
     expect(unreal.textContent).toContain("Disabled");
     expect(unreal.querySelector('[role="switch"]')).toBeNull();
+    await click("Mine");
+    expect(cards()).toEqual(own);
     await renderCatalog("ohmygame/unity");
     expect(container.querySelector('[aria-label="Turn Unity on in every project"]')?.getAttribute("aria-checked")).toBe("false");
   });
@@ -186,19 +186,32 @@ describe("plugin catalog browsing", () => {
     expect(blender()?.getAttribute("aria-checked")).toBe("true");
   });
 
+  it("offers Create with AI in Mine when the person has made nothing", async () => {
+    store = store.filter((plugin) => !plugin.id.startsWith("personal/"));
+    await renderCatalog();
+    await click("Mine");
+    expect(container.querySelector(".installed-plugins")?.hasAttribute("hidden")).toBe(true);
+    expect(container.textContent).toContain("You haven't made a plugin yet");
+    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toContain("Create with AI");
+  });
+
   it("searches installed plugins by description, name, keywords, agents, and skills", async () => {
     await renderCatalog();
     await search("Mini Games");
     expect(cards()).toEqual(["Douyin Mini Games", "WeChat Mini Games"]);
     await search("a");
-    expect(cards()).toContain("Alpha");
+    expect(cards()).toContain("Blender");
     // Keywords and what a plugin adds by name are searched too.
     await search("sculpt");
     expect(cards()).toEqual(["Blender"]);
     await search("unreal agent");
     expect(cards()).toEqual(["Unreal Engine"]);
+    // Each tab searches its own list: the person's own plugin is in Mine.
     await search("publish-wechat");
+    expect(cards()).toEqual([]);
+    await click("Mine");
     expect(cards()).toEqual(["Alpha"]);
+    await click("Installed");
     await search("missing tool");
     expect(cards()).toEqual([]);
     expect(container.textContent).toContain("No matching plugins");
@@ -604,7 +617,7 @@ describe("plugin catalog browsing", () => {
     const tabs = [
       ...container.querySelectorAll<HTMLButtonElement>('[role="tablist"][aria-label="Plugins"] [role="tab"]'),
     ];
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Discover", "Installed"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Discover", "Installed", "Mine"]);
     expect(tabs[1].getAttribute("aria-selected")).toBe("true");
     expect(container.querySelector('[role="tablist"] .plugins-count')).toBeNull();
     tabs[1].focus();

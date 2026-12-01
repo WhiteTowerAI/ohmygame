@@ -173,12 +173,11 @@ describe("project return navigation", () => {
   });
 
   it("keeps the Plugins tab in the address and as the project entry", async () => {
-    // Mine became Installed's Made by you group.
     await mount("#/plugins?tab=mine");
-    expect(window.location.hash).toBe("#/plugins?tab=installed");
-    expect(navigation.route).toEqual({ page: "plugins", tab: "installed" });
+    expect(window.location.hash).toBe("#/plugins?tab=mine");
+    expect(navigation.route).toEqual({ page: "plugins", tab: "mine" });
     await navigate(conversationHash("project", "chat", "design"));
-    expect(navigation.projectReturnTo).toBe("#/plugins?tab=installed");
+    expect(navigation.projectReturnTo).toBe("#/plugins?tab=mine");
   });
 
   it("opens Discover at a link's section once, though the browser reports the change twice", async () => {

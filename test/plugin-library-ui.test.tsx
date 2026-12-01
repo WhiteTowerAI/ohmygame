@@ -116,7 +116,7 @@ describe("Plugin library", () => {
     expect([...container.querySelectorAll(".installed-plugin-list .ui-badge")].map((badge) => badge.textContent)).not.toContain("Beta");
   });
 
-  it("lists every plugin, the person's own among them", async () => {
+  it("lists the person's own plugins in Mine, apart from the rest", async () => {
     await act(async () =>
       root.render(
         <PluginsSettings
@@ -128,8 +128,8 @@ describe("Plugin library", () => {
     );
     expect(container.querySelector(".installed-plugin-inventory")!.textContent).toContain("Studio");
     expect(container.querySelector(".installed-plugin-inventory")!.textContent).toContain("Community Review");
-    // Their own is switched on and off with the rest.
-    expect(container.querySelector(".installed-plugin-inventory")!.textContent).toContain("My Notes");
+    // Their own are in Mine.
+    expect(container.querySelector(".installed-plugin-inventory")!.textContent).not.toContain("My Notes");
     const toggle = () => container.querySelector<HTMLButtonElement>('[aria-label="Turn Studio on in every project"]')!;
     await act(async () => toggle().click());
     expect(saved).toEqual({ on: false });
@@ -139,28 +139,28 @@ describe("Plugin library", () => {
     expect([...container.querySelectorAll(".plugins-toolbar button")].map(button => button.textContent)).toContain("Add");
   });
 
-  it("lists what the person makes first, a draft opening its page beside the list", async () => {
-    const opened: string[] = [];
-    await act(async () => root.render(<PluginsSettings tab="installed" onPluginChange={id => opened.push(id!)} onTryPlugin={async () => {}} />));
-    // Their own and one developed from a folder, then a draft not installed yet; not a package added from a folder.
-    expect(groups()).toEqual([
-      ["Made by you", ["Level Tools", "My Notes", "Tile painter"]],
-      ["Other", ["Community Review", "Imported Pack", "Studio"]],
-    ]);
+  it("lists what the person makes in Mine, a draft opening its page beside the list", async () => {
+    const opened: Array<[string | undefined, string | undefined]> = [];
+    await act(async () => root.render(<PluginsSettings tab="installed" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
+    // A package added from a folder is someone's release, so it's in Installed.
+    expect(groups()).toEqual([[undefined, ["Community Review", "Imported Pack", "Studio"]]]);
+    await act(async () => root.render(<PluginsSettings tab="mine" onPluginChange={(id, tab) => opened.push([id, tab])} onTryPlugin={async () => {}} />));
+    // Their own and one developed from a folder, then a draft not installed yet.
+    expect(groups()).toEqual([[undefined, ["Level Tools", "My Notes", "Tile painter"]]]);
     expect(row("Tile painter").textContent).toContain("Draft, not installed");
     expect(row("My Notes").textContent).not.toContain("@personal");
     // An installed one and the draft both open their page beside the list.
     await act(async () => row("My Notes").querySelector<HTMLButtonElement>(".installed-plugin-open")!.click());
     await act(async () => row("Tile painter").querySelector<HTMLButtonElement>(".installed-plugin-open")!.click());
-    expect(opened).toEqual([made.id, `_draft/${DRAFT}`]);
+    expect(opened).toEqual([[made.id, "mine"], [`_draft/${DRAFT}`, "mine"]]);
     await act(async () => root.render(<PluginsSettings tab="installed" pluginId={`_draft/${DRAFT}`} onPluginChange={() => {}} onTryPlugin={async () => {}} />));
     await vi.waitFor(() => expect(container.querySelector(".installed-plugin-editor")!.textContent).toContain("Paint tiles"));
     expect(row("Tile painter").querySelector("[aria-current]")).not.toBeNull();
     // Pages opened before stay mounted but hidden; the draft's comes last.
     expect([...container.querySelectorAll(".installed-plugin-editor h1")].at(-1)?.textContent).toBe("Tile painter");
-    // Away and back to Installed with nothing picked, the draft is still the open one.
+    // Away and back to Mine with nothing picked, the draft is still the open one.
     await act(async () => root.render(<PluginsSettings tab="discover" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
-    await act(async () => root.render(<PluginsSettings tab="installed" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
+    await act(async () => root.render(<PluginsSettings tab="mine" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
     expect(row("Tile painter").querySelector("[aria-current]")).not.toBeNull();
     // Its next step is back into the Builder.
     await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".installed-plugin-editor button")].find(button => button.textContent === "Keep making")!.click());
@@ -168,7 +168,7 @@ describe("Plugin library", () => {
   });
 
   it("finds drafts by name, and lists the plugins when workspaces can't be read", async () => {
-    await act(async () => root.render(<PluginsSettings tab="installed" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
+    await act(async () => root.render(<PluginsSettings tab="mine" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
     const search = container.querySelector<HTMLInputElement>('input[aria-label="Search plugins"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "tile");
@@ -180,13 +180,13 @@ describe("Plugin library", () => {
     await act(async () => root.unmount());
     root = createRoot(container);
     sessionsFail = true;
-    await act(async () => root.render(<PluginsSettings tab="installed" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
+    await act(async () => root.render(<PluginsSettings tab="mine" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
     await vi.waitFor(() => expect(container.textContent).toContain("Disk unreadable"));
-    expect(groups()[0]).toEqual(["Made by you", ["Level Tools", "My Notes"]]);
+    expect(groups()[0]).toEqual([undefined, ["Level Tools", "My Notes"]]);
   });
 
   it("asks before deleting a draft's workspace", async () => {
-    await act(async () => root.render(<PluginsSettings tab="installed" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
+    await act(async () => root.render(<PluginsSettings tab="mine" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
     const chooseDelete = async () => {
       await act(async () => row("Tile painter").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
       const items = [...document.querySelectorAll<HTMLButtonElement>(".ui-popover-menu [role^='menuitem']")];
@@ -205,6 +205,6 @@ describe("Plugin library", () => {
       [...dialog()!.querySelectorAll<HTMLButtonElement>("button")].find((element) => element.textContent === "Delete")!.click(),
     );
     expect(removed).toEqual([`/plugins/setup-sessions/${DRAFT}`]);
-    await vi.waitFor(() => expect(groups()[0]).toEqual(["Made by you", ["Level Tools", "My Notes"]]));
+    await vi.waitFor(() => expect(groups()[0]).toEqual([undefined, ["Level Tools", "My Notes"]]));
   });
 });

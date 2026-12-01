@@ -46,13 +46,12 @@ export function parseAppRoute(hash: string): AppRoute {
   // compat: since beta.5.12, remove from beta.7 and 2027-01-28. `adds=projectType` was Discover filtered to project types.
   if (/^#\/plugins\?adds=projectType$/.test(hash)) return { page: "plugins", section: "engine" };
   const tabMatch = /^#\/plugins\?tab=(installed|discover|mine)$/.exec(hash);
-  // compat: since beta.5.12, remove from beta.7 and 2027-01-28. Mine became Installed's Made by you group.
-  if (tabMatch?.[1]) return { page: "plugins", tab: tabMatch[1] === "mine" ? "installed" : tabMatch[1] as PluginsTab };
-  const pluginMatch = /^#\/(?:settings\/)?plugins(?:\/([^/?]+)(\?tab=installed)?)?$/.exec(hash);
+  if (tabMatch?.[1]) return { page: "plugins", tab: tabMatch[1] as PluginsTab };
+  const pluginMatch = /^#\/(?:settings\/)?plugins(?:\/([^/?]+)(?:\?tab=(installed|mine))?)?$/.exec(hash);
   if (pluginMatch) {
     try {
       return { page: "plugins", ...(pluginMatch[1] ? { pluginId: decodeURIComponent(pluginMatch[1]) } : {}),
-        ...(pluginMatch[2] ? { tab: "installed" as const } : {}) };
+        ...(pluginMatch[2] ? { tab: pluginMatch[2] as "installed" | "mine" } : {}) };
     } catch {
       return { page: "plugins" };
     }
@@ -136,12 +135,14 @@ export function projectsHash({ projectType, query, sort }: ProjectListFilters = 
   return `#/projects${params.size ? `?${params}` : ""}`;
 }
 
-export function pluginHash(pluginId?: string, tab?: "installed"): string {
+export function pluginHash(pluginId?: string, tab?: PluginListTab): string {
   return `#/plugins${pluginId ? `/${encodeURIComponent(pluginId)}` : ""}${tab ? `?tab=${tab}` : ""}`;
 }
 
-/** The Plugins page's tabs: what there is to get, and what is installed, the person's own included. */
-export type PluginsTab = "installed" | "discover";
+/** The Plugins page's tabs: what there is to get, what is installed, and the person's own plugins and drafts. */
+export type PluginsTab = "installed" | "discover" | "mine";
+/** The tabs that list plugins beside a page. */
+export type PluginListTab = Exclude<PluginsTab, "discover">;
 
 export function pluginsTabHash(tab: PluginsTab): string {
   return `#/plugins?tab=${tab}`;

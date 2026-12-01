@@ -529,6 +529,10 @@
   --installed-pane-height: max(280px, calc(100dvh - 218px));
 }
 
+.installed-plugins[hidden] {
+  display: none;
+}
+
 .installed-plugins[data-compact] {
   grid-template-columns: minmax(0, 1fr);
 }

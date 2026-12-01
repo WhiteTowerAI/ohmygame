@@ -13,7 +13,7 @@ import { MarketPluginPage } from "./plugin-catalog.js";
 import type { PluginRoleFacts } from "../shared/plugin-roles.js";
 import { DISCOVER_GROUPS, discoverGroupOf, DiscoverList, DiscoverView, type DiscoverShelf } from "./plugin-discover.js";
 import { SidebarPageHeader } from "./sidebar-page.js";
-import { settingsHash, type PluginsSection, type PluginsTab } from "./routes.js";
+import { settingsHash, type PluginListTab, type PluginsSection, type PluginsTab } from "./routes.js";
 import { t } from "./i18n.js";
 import type { TryPlugin } from "./plugin-try.js";
 import { marketPluginSource, PluginAddDialog } from "./plugin-add-dialog.js";
@@ -33,7 +33,7 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
   section?: PluginsSection;
   /** The tab the route names; a plugin's page and back keep the one last shown. */
   tab?: PluginsTab;
-  onPluginChange: (pluginId?: string, tab?: "installed") => void;
+  onPluginChange: (pluginId?: string, tab?: PluginListTab) => void;
   onTabChange?: (tab: PluginsTab) => void;
   onTryPlugin: TryPlugin;
 }) {
@@ -50,7 +50,7 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
   const runtimeService = typeof window === "undefined" ? undefined : window.ohMyGameDesktop?.runtimeService;
   const restart = (mode: boolean) => void runtimeService?.restart({ safeMode: mode }).catch((cause: unknown) => setError(errorMessage(cause)));
   // Discover comes first, as in a store: what's installed is mostly switched on and off from projects.
-  const [tab, showTab] = useState<PluginsTab>(routeTab ?? "discover");
+  const [shownTab, showTab] = useState<PluginsTab>(routeTab ?? "discover");
   const [query, setQuery] = useState("");
   // Discover's section, or All; a link into one opens it. Kept while a plugin is open and across tabs.
   const [shelf, setShelf] = useState<DiscoverShelf>(section ?? "all");
@@ -147,7 +147,7 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
     } else {
       setOperation(undefined);
       setJustAdded(id);
-      void refreshInstalled().then(() => onPluginChange(id, tab === "installed" ? tab : undefined));
+      void refreshInstalled().then(() => onPluginChange(id, tab === "discover" ? undefined : tab));
     }
   }
 
@@ -184,15 +184,22 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
     return target ? [{ plugin, target }] : [];
   });
   const updateIds = new Set(toUpdate.map(({ plugin }) => plugin.id));
-  // Installed in groups: what has an update, what the person makes, then the rest by Discover's groups, each by name.
   const workspaces = usePluginWorkspaces();
   const drafts = pluginDrafts(workspaces.sessions ?? [], new Set(groups.map(({ plugin }) => plugin.id)), normalizedQuery);
-  const installedGroups = [
-    { id: "updates", title: t("plugins.groupUpdates"), plugins: matching.filter(({ plugin }) => updateIds.has(plugin.id)) },
-    { id: "mine", title: t("plugins.groupMine"), plugins: matching.filter(({ plugin }) => isMine(plugin) && !updateIds.has(plugin.id)) },
-    ...DISCOVER_GROUPS.map((id) => ({ id, title: t(`pluginCatalog.sections.${id}`), plugins: matching.filter(({ plugin }) =>
-      !isMine(plugin) && !updateIds.has(plugin.id) && discoverGroupOf(installedRoleFacts(plugin)) === id) })),
-  ].filter((group) => group.plugins.length || (group.id === "mine" && drafts.length));
+  const detail = pluginId ? groups.find(group => group.plugin.id === pluginId) : undefined;
+  // The person's own plugins and drafts are in Mine, wherever a link to one says it is.
+  const tab: PluginsTab = shownTab === "installed" && pluginId && (detail ? isMine(detail.plugin) : Boolean(draftSetupId(pluginId))) ? "mine" : shownTab;
+  // Installed in groups: what has an update, then the rest by Discover's groups. Mine: the person's own, then their drafts. Each by name.
+  const others = matching.filter(({ plugin }) => !isMine(plugin));
+  const anyOthers = groups.some(({ plugin }) => !isMine(plugin));
+  const installedGroups = tab === "mine"
+    ? [{ id: "mine", title: t("plugins.mineTab"), plugins: matching.filter(({ plugin }) => isMine(plugin)) }].filter((group) => group.plugins.length || drafts.length)
+    : [
+      { id: "updates", title: t("plugins.groupUpdates"), plugins: others.filter(({ plugin }) => updateIds.has(plugin.id)) },
+      ...DISCOVER_GROUPS.map((id) => ({ id, title: t(`pluginCatalog.sections.${id}`), plugins: others.filter(({ plugin }) =>
+        !updateIds.has(plugin.id) && discoverGroupOf(installedRoleFacts(plugin)) === id) })),
+    ].filter((group) => group.plugins.length);
+  const listTab: PluginListTab = tab === "mine" ? "mine" : "installed";
   const shownInstalled = installedGroups.flatMap((group) => group.plugins);
   // One group needs no heading.
   const groupHeadings = installedGroups.length > 1;
@@ -250,7 +257,6 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
   // Discover: the market in sections. A card opens the plugin's page, the same page an installed one has.
   const installedIds = new Set(groups.map(group => group.plugin.id));
   const marketPlugins = market?.plugins ?? [];
-  const detail = pluginId ? groups.find(group => group.plugin.id === pluginId) : undefined;
   // A plugin that isn't installed has the same page, from what the market says about it.
   const linked = pluginId && !detail ? marketPlugins.find(plugin => plugin.id === pluginId) : undefined;
   const page = pluginId;
@@ -260,7 +266,7 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
   const rememberedDraft = !pluginId && lastInstalledId ? draftSetupId(lastInstalledId) : undefined;
   const draftId = pluginId && !detail ? draftSetupId(pluginId)
     : rememberedDraft && workspaces.sessions?.some((session) => session.id === rememberedDraft) ? rememberedDraft : undefined;
-  const inInstalled = tab === "installed" && (!pluginId || Boolean(detail) || Boolean(draftId));
+  const inInstalled = tab !== "discover" && (!pluginId || Boolean(detail) || Boolean(draftId));
   // Opened from Discover, a plugin's page sits beside the list.
   // A narrow window hides the list rather than leaving it, so the page keeps what's typed in it across a resize.
   const split = Boolean(page) && !inInstalled && tab === "discover";
@@ -372,8 +378,16 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
       action={<Button variant="ghost" size="sm" onClick={() => setUpdatedAll(undefined)}>{t("common.close")}</Button>}>
       {updatedAll.failed.length ? updatedAll.failed.join("; ") : null}
     </Alert> : null}
-    <div className="installed-plugins" data-compact={compact || undefined}>
-      <aside ref={inventoryRef} className="installed-plugin-inventory" aria-label={t("plugins.installedTab")} hidden={compact && showInstalledDetail}>
+    {/* Nothing to list: the panel says so across its width, with the next step. */}
+    {workspaces.error && !installedGroups.length && !showInstalledDetail ? <Alert tone="danger" title={t("pluginBuilder.loadFailed", { error: workspaces.error })} /> : null}
+    {!installedGroups.length && !showInstalledDetail ? tab === "mine"
+      ? <Empty fill title={normalizedQuery ? t("plugins.noMatch") : t("plugins.noneMine")} description={normalizedQuery ? undefined : t("plugins.noneMineHint")}
+        action={normalizedQuery ? undefined : <Button icon={<Sparkles size="sm" />} onClick={createWithAi}>{t("plugins.createWithAi")}</Button>} />
+      : <Empty fill title={anyOthers ? t("plugins.noMatch") : t("plugins.noneInstalled")} action={!anyOthers
+        ? <Button icon={<Package size="sm" />} onClick={() => setTab("discover")}>{t("plugins.discoverTab")}</Button> : undefined} />
+    : null}
+    <div className="installed-plugins" data-compact={compact || undefined} hidden={!installedGroups.length && !showInstalledDetail}>
+      <aside ref={inventoryRef} className="installed-plugin-inventory" aria-label={t(`plugins.${listTab}Tab`)} hidden={compact && showInstalledDetail}>
         {workspaces.error ? <Alert tone="danger" title={t("pluginBuilder.loadFailed", { error: workspaces.error })} /> : null}
         {installedGroups.length ? installedGroups.map((group) => <section key={group.id} className="installed-plugin-group" aria-label={group.title}>
           {groupHeadings || group.id === "updates" ? <div className="installed-plugin-group-head">
@@ -391,23 +405,22 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
               menu={pluginMenu.menuFor(plugin)}
               onUpdate={() => void updatePlugin(plugin.plugin)} onOpen={() => {
                 if (compact) pendingFocus.current = "detail";
-                onPluginChange(plugin.plugin.id, "installed");
+                onPluginChange(plugin.plugin.id, listTab);
               }} />)}
             {group.id === "mine" ? drafts.map((session) => <PluginDraftRow key={session.id} session={session}
               selected={session.id === selectedDraft?.id} onOpen={() => {
                 if (compact) pendingFocus.current = "detail";
-                onPluginChange(draftPlugin(session.id), "installed");
+                onPluginChange(draftPlugin(session.id), "mine");
               }} onDeleted={() => draftDeleted(session.id)} onError={(cause) => setError(errorMessage(cause))} />) : null}
           </ul>
         </section>)
-          : <Empty title={groups.length || workspaces.sessions?.length ? t("plugins.noMatch") : t("plugins.noneInstalled")} action={!groups.length
-            ? <Button icon={<Package size="sm" />} onClick={() => setTab("discover")}>{t("plugins.discoverTab")}</Button> : undefined} />}
+          : null}
       </aside>
       <section className="installed-plugin-editor" aria-label={t("plugins.detailPane")} hidden={!showInstalledDetail}>
         {compact && showInstalledDetail ? <Button ref={detailBack} size="sm" variant="ghost" icon={<ChevronLeft size="sm" />} onClick={() => {
           pendingFocus.current = "row";
           showCatalog();
-        }}>{t("plugins.installedTab")}</Button> : null}
+        }}>{t(`plugins.${listTab}Tab`)}</Button> : null}
         {groups.filter(({ plugin }) => opened.has(plugin.id) || (showInstalledDetail && plugin.id === selectedId)).map((group) => <Activity
           key={group.plugin.id} mode={showInstalledDetail && group.plugin.id === selectedId ? "visible" : "hidden"}>
           <div className="installed-plugin-document">{editor(group, true)}</div>
@@ -433,14 +446,15 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
     </> : <>
       <SidebarPageHeader title={t("plugins.title")} actions={<div className="plugins-toolbar">
         {/* One search for whichever tab is open. */}
-        <SearchInput value={query} onChange={search} placeholder={t(tab === "installed" ? "plugins.searchInstalled" : "plugins.search")} label={t("plugins.searchLabel")} />
+        <SearchInput value={query} onChange={search} placeholder={t(tab === "installed" ? "plugins.searchInstalled" : tab === "mine" ? "plugins.searchMine" : "plugins.search")} label={t("plugins.searchLabel")} />
         <DropdownMenu placement="bottom-end" items={addItems} trigger={(props) => (
           <Button {...props} variant="primary" icon={<CirclePlus size="sm" />}>{t("plugins.add")}</Button>
         )} />
       </div>} />
       <Tabs<PluginsTab> variant="pills" label={t("plugins.title")} value={tab} onChange={setTab} tabs={[
         { value: "discover", label: t("plugins.discoverTab") },
-        { value: "installed", label: t("plugins.installedTab"), attention: toUpdate.length ? t("plugins.updatesAvailable") : undefined },
+        { value: "installed", label: t("plugins.installedTab"), attention: toUpdate.some(({ plugin }) => !isMine(plugin)) ? t("plugins.updatesAvailable") : undefined },
+        { value: "mine", label: t("plugins.mineTab"), attention: toUpdate.some(({ plugin }) => isMine(plugin)) ? t("plugins.updatesAvailable") : undefined },
       ]} />
       <div className="plugins-panel" role="tabpanel" aria-label={t(`plugins.${tab}Tab`)}>
         {/* An open plugin's page says itself when it's loading, and keeps what's typed in it while the service reconnects. */}

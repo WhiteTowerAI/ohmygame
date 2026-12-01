@@ -13,15 +13,16 @@ from the [plugin market](#the-plugin-market).
 
 ## Browse plugins
 
-The Plugins page reads `GET /plugin-store/plugins` and has two tabs, kept in
-the route as `#/plugins?tab=discover|installed`, **Discover** first and by
-default. An old `tab=mine` link opens Installed. `#/plugins?section=<id>`
+The Plugins page reads `GET /plugin-store/plugins` and has three tabs, kept in
+the route as `#/plugins?tab=discover|installed|mine`: **Discover**, first and
+by default, **Installed**, and **Mine**, the person's own plugins and drafts.
+`#/plugins?section=<id>`
 (`pluginsSectionHash`) opens Discover at one of its sections, as **Browse
 plugins** does from **More coding agents** (Agents) and from
 Providers settings (the model services that make the kind picked there); the address then
 drops it, and the page keeps the section across tabs. An old
 `adds=projectType` link opens **Engines & platforms**. Tabs show no counts;
-**Installed** has a dot when an installed plugin has an update. The header has
+**Installed** and **Mine** have a dot when one of their plugins has an update. The header has
 one search for whichever tab is open and an **Add** menu: **Create with AI**,
 which opens the [Plugin Builder](#making-a-plugin), **From GitHub or this
 computer**, **Add MCP service** and, below a line, **Plugin sources**. `src/renderer/plugin-discover.tsx` is
@@ -47,23 +48,25 @@ that failed). Discover and Installed display each publisher as `@publisher`;
 an installed row leaves it out when the seal already says OhMyGame, and for the
 person's own.
 
-- **Installed** opens a plugin list alongside its details. Select a plugin to
+- **Installed** and **Mine** open a plugin list alongside its details. Select a plugin to
   see its overview, skills, settings, and management actions. In a narrow
-  window, open the details from the list and use **Installed** to go back.
+  window, open the details from the list and use the tab's name to go back.
   Switching plugins keeps the last detail tab and any unsaved settings for
-  each plugin while the page is open. The list is in groups, each by name:
-  **Updates**, then **Made by you**, then the rest under Discover's groups
-  (**Engines & platforms**, **Agents**, **AI models**, **Creation** and so on),
-  each plugin under the first group Discover lists it in (`discoverGroupOf`);
-  with only one group it has no heading. **Made by you** holds the person's own plugins
-  (`personal/<name>`, made with AI) and those developed from a folder, then the
-  Plugin Builder's drafts not installed yet: each plugin's newest workspace
-  whose plugin isn't installed (`GET /plugins/setup-sessions`). A draft opens its
+  each plugin while the page is open. Each tab searches its own list.
+  Installed's list is in groups, each by name: **Updates**, then Discover's
+  groups (**Engines & platforms**, **Agents**, **AI models**, **Creation** and
+  so on), each plugin under the first group Discover lists it in
+  (`discoverGroupOf`); with only one group it has no heading. **Mine** holds
+  the person's own plugins (`personal/<name>`, made with AI) and those
+  developed from a folder, by name, then the Plugin Builder's drafts not
+  installed yet: each plugin's newest workspace whose plugin isn't installed
+  (`GET /plugins/setup-sessions`). With none, it offers **Create with AI**. A
+  link to one of them with `tab=installed` opens it in Mine. A draft opens its
   page beside the list like any other row, at
-  `#/plugins/_draft%2F<workspace id>?tab=installed`,
+  `#/plugins/_draft%2F<workspace id>?tab=mine`,
   the id it runs as: what it adds so far, **Keep making**, which opens its
   workspace, and ⋯ or right-click to delete it after asking. A package added
-  from a folder or file is someone's release, so it's in Discover's groups. A row is
+  from a folder or file is someone's release, so it's in Installed. A row is
   marked as Discover's are: its name with **On everywhere** when it is on in
   every project and its state (**Disabled**, stopped, blocked), then
   **Community** and the publisher for one not OhMyGame's or the person's own,
