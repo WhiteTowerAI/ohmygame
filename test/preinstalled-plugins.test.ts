@@ -13,6 +13,7 @@ import { updatesWithoutAsking } from "../src/daemon/project-plugins.js";
 import type { MarketRelease } from "../src/daemon/plugin-market.js";
 import { PluginSources } from "../src/daemon/plugin-sources.js";
 import { prepareNpmPlugin, isLockedNpmPlugin } from "../scripts/preinstalled-npm.js";
+import { downloadWithRetry } from "../scripts/runtime-directory.js";
 import { create as createTar } from "tar";
 import { unpackPlugin } from "../src/daemon/plugin-pack.js";
 import { PluginServices } from "../src/daemon/plugin-services.js";
@@ -912,5 +913,36 @@ describe("shipped npm preinstalls", () => {
     expect(final.find((entry) => entry.id === "ohmygame/game-studio")?.everyProject).toBe(false);
     expect((await restarted.inject({ url: configuration })).json()).toEqual(settings);
     expect(await readFile(projectFile, "utf8")).toBe(projectBefore);
+  });
+});
+
+describe("prepare script downloads", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("tries a refused download again, without the partial file", async () => {
+    const file = path.join(await temporary("download-retry-"), "release.zip");
+    const seen: boolean[] = [];
+    const download = vi.fn(async (_url: string, target: string) => {
+      seen.push(await readFile(target).then(() => true, () => false));
+      const refused = download.mock.calls.length < 3;
+      await writeFile(target, refused ? "partial" : "whole");
+      if (refused) throw new Error("The download failed (618)");
+    });
+    const pause = vi.fn(async () => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await downloadWithRetry("https://example.test/release.zip", file, 10, undefined, { download, pause });
+    expect(seen).toEqual([false, false, false]);
+    expect(await readFile(file, "utf8")).toBe("whole");
+    expect(pause.mock.calls).toEqual([[2_000], [4_000]]);
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives up after four attempts with the last error", async () => {
+    const file = path.join(await temporary("download-retry-"), "release.zip");
+    const download = vi.fn(async () => { throw new Error(`refused ${download.mock.calls.length}`); });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(downloadWithRetry("https://example.test/release.zip", file, 10, undefined, { download, pause: async () => {} }))
+      .rejects.toThrow("refused 4");
+    expect(download).toHaveBeenCalledTimes(4);
   });
 });
