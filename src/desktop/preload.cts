@@ -1,14 +1,13 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webFrame } from "electron";
 import type { DesktopUpdateState } from "../shared/desktop-update.js";
-import type { ProjectFileOpenMode } from "../shared/contracts.js";
+import type { ProjectFileEditor, ProjectFileOpenMode } from "../shared/contracts.js";
 import type { PlaytestWatchState } from "../shared/playtest.js";
 import type { DesktopClipboardFile } from "../shared/file-transfer.js";
 import type { GameRecordingState } from "../shared/game-recording.js";
 import type { WebGamePlayerRequest, WebGamePlayerState, WebGamePreviewLayout } from "../shared/web-game-player.js";
 import type { PreviewColorFilter } from "../shared/preview-filter.js";
 import type { BrowserCommand, BrowserMenuLabels, BrowserState, ProjectBrowser } from "../shared/browser.js";
-import type { DaemonRuntime, DesktopRuntimeState } from "../shared/desktop-runtime.js";
-import type { NodeThumbnailResult, PlayableThumbnailSnapshot } from "../shared/playable-player-protocol.js";
+import type { DaemonRuntime, DesktopRuntimeState, ServiceDownloadResult } from "../shared/desktop-runtime.js";
 import type { AgentNotificationPermission, AgentNotificationPreferences, AgentNotificationTarget, AgentResultRead } from "../shared/agent-notifications.js";
 
 function desktopRuntime(): { daemonUrl: string; token: string } {
@@ -34,6 +33,13 @@ if (process.isMainFrame) {
     }),
     setAppearance: (appearance: "system" | "light" | "dark") =>
       ipcRenderer.invoke("ohmygame:set-appearance", appearance) as Promise<void>,
+    // The window's zoom, shared with View › Zoom In and Zoom Out.
+    zoom: Object.freeze({
+      get: () => webFrame.getZoomFactor(),
+      set: (factor: number) => {
+        if (Number.isFinite(factor) && factor >= 0.5 && factor <= 3) webFrame.setZoomFactor(factor);
+      },
+    }),
     readUsageData: () => ipcRenderer.invoke("ohmygame:read-usage-data") as Promise<boolean>,
     onUsageDataChanged: (listener: (enabled: boolean) => void) => {
       ipcRenderer.on("ohmygame:usage-data-changed", (_event, enabled: boolean) => listener(enabled));
@@ -61,8 +67,8 @@ if (process.isMainFrame) {
       ipcRenderer.on("ohmygame:prepare-close", callback);
       return () => ipcRenderer.removeListener("ohmygame:prepare-close", callback);
     },
-    onCancelClose: (listener: (error: string) => void) => {
-      const callback = (_event: Electron.IpcRendererEvent, _id: number, error: string) => listener(error);
+    onCancelClose: (listener: (error?: string) => void) => {
+      const callback = (_event: Electron.IpcRendererEvent, _id: number | undefined, error?: string) => listener(error);
       ipcRenderer.on("ohmygame:cancel-close", callback);
       return () => ipcRenderer.removeListener("ohmygame:cancel-close", callback);
     },
@@ -87,6 +93,7 @@ if (process.isMainFrame) {
     allowLibraryEmbed: (url: string) => ipcRenderer.invoke("ohmygame:library-embed", url) as Promise<void>,
     openProjectFile: (projectId: string, filePath: string, mode: ProjectFileOpenMode = "default") =>
       ipcRenderer.invoke("ohmygame:open-project-file", projectId, filePath, mode) as Promise<void>,
+    installedEditors: () => ipcRenderer.invoke("ohmygame:installed-editors") as Promise<ProjectFileEditor[]>,
     browsePluginDirectory: (pluginId: string) => ipcRenderer.invoke("ohmygame:browse-plugin-directory", pluginId) as Promise<void>,
     browseAccountDirectory: (runtime: string, profileId: string) => ipcRenderer.invoke("ohmygame:browse-account-directory", runtime, profileId) as Promise<void>,
     revealPluginSkill: (pluginId: string, skillId: string) => ipcRenderer.invoke("ohmygame:reveal-plugin-skill", pluginId, skillId) as Promise<void>,
@@ -95,22 +102,25 @@ if (process.isMainFrame) {
     removeProject: (projectId: string) => ipcRenderer.invoke("ohmygame:remove-project", projectId) as Promise<void>,
     openLogsDirectory: () => ipcRenderer.invoke("ohmygame:open-logs-directory") as Promise<void>,
     exportDiagnostics: () => ipcRenderer.invoke("ohmygame:export-diagnostics") as Promise<Uint8Array<ArrayBuffer>>,
+    saveServiceDownload: (route: string, version: string | undefined, fileName: string) =>
+      ipcRenderer.invoke("ohmygame:save-service-download", route, version, fileName) as Promise<ServiceDownloadResult>,
     clipboard: Object.freeze({
       files: () => ipcRenderer.invoke("ohmygame:clipboard-files") as Promise<DesktopClipboardFile[]>,
       paste: () => ipcRenderer.invoke("ohmygame:paste-native") as Promise<void>,
     }),
     capturePage: (bounds: { x: number; y: number; width: number; height: number }) =>
       ipcRenderer.invoke("ohmygame:capture-page", bounds) as Promise<Uint8Array>,
-    captureNodeThumbnail: (projectId: string, nodeId: string, viewport: { width: number; height: number }, batchId: string) =>
-      ipcRenderer.invoke("ohmygame:capture-node-thumbnail", projectId, nodeId, viewport, batchId) as Promise<NodeThumbnailResult>,
-    prepareNodeThumbnails: (projectId: string, batchId: string, snapshot: PlayableThumbnailSnapshot) =>
-      ipcRenderer.invoke("ohmygame:prepare-node-thumbnails", projectId, batchId, snapshot) as Promise<void>,
-    nodeThumbnailSnapshot: () => ipcRenderer.invoke("ohmygame:node-thumbnail-snapshot") as Promise<PlayableThumbnailSnapshot | undefined>,
-    cancelNodeThumbnails: (batchId: string) =>
-      ipcRenderer.invoke("ohmygame:cancel-node-thumbnails", batchId) as Promise<void>,
-    finishNodeThumbnail: (captured: boolean, error?: string) => ipcRenderer.invoke("ohmygame:finish-node-thumbnail", captured, error) as Promise<void>,
-    openPlaytest: (projectId: string, viewport: { width: number; height: number }) =>
-      ipcRenderer.invoke("ohmygame:open-playtest", projectId, viewport) as Promise<void>,
+    communityGameWindow: Object.freeze({
+      open: (gameId: string, playUrl: string, title: string) =>
+        ipcRenderer.invoke("ohmygame:community-game-window", "open", gameId, playUrl, title) as Promise<boolean>,
+      isOpen: (gameId: string) => ipcRenderer.invoke("ohmygame:community-game-window", "isOpen", gameId) as Promise<boolean>,
+      close: (gameId: string) => ipcRenderer.invoke("ohmygame:community-game-window", "close", gameId) as Promise<boolean>,
+      onChange: (listener: (gameId: string, open: boolean) => void) => {
+        const callback = (_event: Electron.IpcRendererEvent, gameId: string, open: boolean) => listener(gameId, open);
+        ipcRenderer.on("ohmygame:community-game-window-changed", callback);
+        return () => ipcRenderer.removeListener("ohmygame:community-game-window-changed", callback);
+      },
+    }),
     webGamePlayer: Object.freeze({
       preview: Object.freeze({
         attach: (projectId: string, attachment: string, url: string, layout: WebGamePreviewLayout) =>
@@ -129,11 +139,6 @@ if (process.isMainFrame) {
           const callback = (_event: Electron.IpcRendererEvent, state: GameRecordingState) => listener(state);
           ipcRenderer.on("ohmygame:game-recording-state", callback);
           return () => ipcRenderer.removeListener("ohmygame:game-recording-state", callback);
-        },
-        onSaved: (listener: () => void) => {
-          const callback = () => listener();
-          ipcRenderer.on("ohmygame:game-recording-saved", callback);
-          return () => ipcRenderer.removeListener("ohmygame:game-recording-saved", callback);
         },
       }),
       open: (projectId: string, request: WebGamePlayerRequest) => ipcRenderer.invoke("ohmygame:open-web-game-player", projectId, request) as Promise<void>,
@@ -174,20 +179,6 @@ if (process.isMainFrame) {
         return () => ipcRenderer.removeListener("ohmygame:browser-command", callback);
       },
     }),
-    openPlayableNode: (projectId: string, nodeId: string) =>
-      ipcRenderer.invoke("ohmygame:open-playable-node", projectId, nodeId) as Promise<void>,
-    onOpenPlayableNode: (listener: (projectId: string, nodeId: string) => void) => {
-      const callback = (_event: Electron.IpcRendererEvent, projectId: string, nodeId: string) => listener(projectId, nodeId);
-      ipcRenderer.on("ohmygame:open-playable-node", callback);
-      return () => ipcRenderer.removeListener("ohmygame:open-playable-node", callback);
-    },
-    showPlaytestEditor: (projectId: string) =>
-      ipcRenderer.invoke("ohmygame:show-playtest-editor", projectId) as Promise<void>,
-    onShowPlaytestEditor: (listener: (projectId: string) => void) => {
-      const callback = (_event: Electron.IpcRendererEvent, projectId: string) => listener(projectId);
-      ipcRenderer.on("ohmygame:show-playtest-editor", callback);
-      return () => ipcRenderer.removeListener("ohmygame:show-playtest-editor", callback);
-    },
     agentPlaytests: Object.freeze({
       state: () => ipcRenderer.invoke("ohmygame:agent-playtest-state") as Promise<PlaytestWatchState>,
       setVisible: (visible: boolean) => ipcRenderer.invoke("ohmygame:set-agent-playtest-visible", visible) as Promise<PlaytestWatchState>,

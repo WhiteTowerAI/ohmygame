@@ -3,14 +3,13 @@ import { isAccountRuntimeId, type AccountRuntimeId, type AccountProfileIds } fro
 import path from "node:path";
 import { mkdir, readdir, rename, rm } from "node:fs/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import type { AgentModelRef, AgentReasoningLevel, AgentResponseStats, ConversationSummary, PlanSessionState, ProjectState } from "../shared/contracts.js";
+import type { AgentModelRef, AgentReasoningLevel, AgentResponseStats, ConversationSummary, ProjectState } from "../shared/contracts.js";
 import { parseReasoningLevel } from "../shared/reasoning.js";
 import { ConversationCache, type ConversationInfo } from "./conversation-cache.js";
 import type { ConversationImageStore } from "./conversation-images.js";
 
 const UNTITLED_CONVERSATION = "New conversation";
 const TITLE_MAX_LENGTH = 80;
-const PLAN_STATE_ENTRY = "ohmygame-plan";
 
 export interface StoredConversation {
   summary: ConversationSummary;
@@ -18,6 +17,12 @@ export interface StoredConversation {
 }
 
 export const NATIVE_REASONING_ENTRY = "ohmygame-native-reasoning";
+export const NATIVE_FAST_MODE_ENTRY = "ohmygame-native-fast-mode";
+
+export function savedConversationReasoningLevel(manager: SessionManager): AgentReasoningLevel | undefined {
+  const entry = manager.getBranch().findLast((candidate) => candidate.type === "thinking_level_change");
+  return parseReasoningLevel(entry?.thinkingLevel);
+}
 
 export class ConversationManager {
   readonly #pending = new Map<string, { stored: StoredConversation; manager: SessionManager; titled: boolean }>();
@@ -82,8 +87,6 @@ export class ConversationManager {
     }
     const sessionPath = source.createBranchedSession(entry.id);
     if (!sessionPath) throw new Error("Could not create a persistent conversation branch");
-    // The selected assistant message ends this path, so earlier native ready markers are already stale.
-    source.appendCustomEntry(PLAN_STATE_ENTRY, { mode: "normal" });
     const suffix = " (branch)";
     source.appendSessionInfo(normalizeTitle(`${stored.summary.title.slice(0, TITLE_MAX_LENGTH - suffix.length)}${suffix}`));
     return (await this.get(project, source.getSessionId()))!;
@@ -263,23 +266,36 @@ export class ConversationManager {
   }
 
   async reasoningLevel(project: ProjectState, stored: StoredConversation): Promise<AgentReasoningLevel | undefined> {
-    const entry = (await this.view(project, stored)).getBranch().findLast((candidate) => candidate.type === "thinking_level_change");
-    return entry?.type === "thinking_level_change" ? parseReasoningLevel(entry.thinkingLevel) : undefined;
+    return savedConversationReasoningLevel(await this.view(project, stored));
   }
 
   setReasoningLevel(project: ProjectState, stored: StoredConversation, level: AgentReasoningLevel): void {
     this.open(project, stored).appendThinkingLevelChange(level);
   }
 
+  /** The latest entry of this type, if it was written for this model. */
+  async #nativeEntry(project: ProjectState, stored: StoredConversation, type: string, model: AgentModelRef): Promise<Record<string, unknown> | undefined> {
+    const entry = (await this.view(project, stored)).getBranch().findLast((candidate) => candidate.type === "custom" && candidate.customType === type);
+    const data = entry?.type === "custom" ? entry.data as { version?: number; provider?: string; model?: string } | undefined : undefined;
+    return data?.version === 1 && data.provider === model.provider && data.model === model.id ? data : undefined;
+  }
+
   async nativeReasoningLevel(project: ProjectState, stored: StoredConversation, model: AgentModelRef): Promise<string | undefined> {
-    const entry = (await this.view(project, stored)).getBranch().findLast((candidate) => candidate.type === "custom" && candidate.customType === NATIVE_REASONING_ENTRY);
-    if (entry?.type !== "custom") return undefined;
-    const data = entry.data as { version?: number; provider?: string; model?: string; level?: unknown } | undefined;
-    return data?.version === 1 && data.provider === model.provider && data.model === model.id && typeof data.level === "string" ? data.level : undefined;
+    const level = (await this.#nativeEntry(project, stored, NATIVE_REASONING_ENTRY, model))?.level;
+    return typeof level === "string" ? level : undefined;
   }
 
   setNativeReasoningLevel(project: ProjectState, stored: StoredConversation, model: AgentModelRef, level: string): void {
     this.open(project, stored).appendCustomEntry(NATIVE_REASONING_ENTRY, { version: 1, provider: model.provider, model: model.id, level });
+  }
+
+  /** Fast mode was turned on for this model; like the native effort, choosing another model leaves it behind. */
+  async nativeFastMode(project: ProjectState, stored: StoredConversation, model: AgentModelRef): Promise<boolean> {
+    return (await this.#nativeEntry(project, stored, NATIVE_FAST_MODE_ENTRY, model))?.enabled === true;
+  }
+
+  setNativeFastMode(project: ProjectState, stored: StoredConversation, model: AgentModelRef, enabled: boolean): void {
+    this.open(project, stored).appendCustomEntry(NATIVE_FAST_MODE_ENTRY, { version: 1, provider: model.provider, model: model.id, enabled });
   }
 
   /**
@@ -306,19 +322,6 @@ export class ConversationManager {
 
   setAccountProfile(project: ProjectState, stored: StoredConversation, runtime: AccountRuntimeId, profileId: string): void {
     this.open(project, stored).appendCustomEntry("ohmygame-account-profile", { version: 1, runtime, profileId });
-  }
-
-  async planState(project: ProjectState, stored: StoredConversation): Promise<PlanSessionState> {
-    const entry = (await this.view(project, stored)).getBranch().findLast((candidate) => candidate.type === "custom" && candidate.customType === PLAN_STATE_ENTRY);
-    if (entry?.type !== "custom" || !entry.data || typeof entry.data !== "object") return { mode: "normal" };
-    const state = entry.data as Partial<PlanSessionState>;
-    if (state.mode !== "normal" && state.mode !== "planning" && state.mode !== "awaiting_approval" && state.mode !== "executing") {
-      return { mode: "normal" };
-    }
-    if (state.mode === "planning" || state.mode === "executing") {
-      return state.plan ? { mode: "awaiting_approval", plan: state.plan } : { mode: "normal" };
-    }
-    return { mode: state.mode, ...(state.plan ? { plan: state.plan } : {}) };
   }
 
   async #sessionFiles(directory: string): Promise<string[]> {

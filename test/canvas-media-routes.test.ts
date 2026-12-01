@@ -4,10 +4,9 @@ import path from "node:path";
 import Fastify from "fastify";
 import sharp from "sharp";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AssetLibrary } from "../src/daemon/asset-library.js";
 import { ProjectManager } from "../src/daemon/projects.js";
 import { ToolRunner } from "../src/daemon/tools.js";
-import { ensureCanvasAssets, readCanvasAssets } from "../src/daemon/canvas-assets.js";
+import { projectToolMedia, readCanvasAssets } from "../src/daemon/canvas-assets.js";
 import { MAX_ASSET_CANVAS_NODES } from "../src/shared/asset-canvas-schema.js";
 import { canvasImagePresetPrompt } from "../src/shared/canvas-image-presets.js";
 import { createAssetCanvasDocument } from "../src/shared/asset-canvas.js";
@@ -24,15 +23,13 @@ const { registerCanvasRoutes } = await import("../src/daemon/canvas-routes.js");
 let directory: string;
 let app: ReturnType<typeof Fastify>;
 let store: ReturnType<typeof registerCanvasRoutes>;
-let library: AssetLibrary;
 let projects: ProjectManager;
 let project: Awaited<ReturnType<ProjectManager["create"]>>;
 let assetId: string;
 beforeEach(async () => {
   directory = await mkdtemp(path.join(tmpdir(), "ohmygame-canvas-media-"));
-  library = new AssetLibrary(directory);
-  projects = new ProjectManager(directory, library);
-  await Promise.all([library.load(), projects.load()]);
+  projects = new ProjectManager(directory);
+  await projects.load();
   project = await projects.create("Media tools", "asset-canvas");
   const tools = new ToolRunner(
     directory,
@@ -43,18 +40,20 @@ beforeEach(async () => {
     },
     undefined,
     undefined,
-    library,
+    projectToolMedia(projects),
   );
   app = Fastify();
-  store = registerCanvasRoutes(app, { projects, library, tools });
+  store = registerCanvasRoutes(app, { projects, tools });
   await store.workspace(project.id);
   const bytes = await sharp({
     create: { width: 8, height: 4, channels: 4, background: "red" },
   })
     .png()
     .toBuffer();
-  assetId = (await library.add("source.png", bytes)).id;
+  assetId = (await addAsset("source.png", bytes)).id;
 });
+/** Puts a file on the project's canvas, as an upload does. */
+const addAsset = (name: string, bytes: Uint8Array) => store.addAsset(project.id, name, { bytes });
 afterEach(async () => {
   vi.restoreAllMocks();
   await app.close();
@@ -62,10 +61,10 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-it("saves and reopens a new pixel material workflow with its density group", async () => {
+it("keeps a density group from an earlier template across saving and reopening", async () => {
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
   const current = await store.board(project.id, boardId);
-  const workflow = createPixelAssetWorkflowNodes("tileset", "classic", [], "tileset-workflow");
+  const workflow = createPixelAssetWorkflowNodes("tileset", [], "tileset-workflow");
   const document = createAssetCanvasDocument();
   document.nodes = [
     { id: "pixel-classic", type: "group", position: { x: 0, y: 0 }, width: 600, height: 720, data: { name: "Classic", pixelStyle: "classic" } },
@@ -117,11 +116,14 @@ it.each(["building", "terrain", "tileset"].flatMap((presetId) =>
   }
 });
 
-it.each(["coarse", "classic", "detailed"] as const)("preserves %s density across saving, reopening, and generation", async (level) => {
+it.each(["coarse", "classic", "detailed"] as const)("generates an image that saved the %s density with the one pixel style", async (level) => {
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
   const current = await store.board(project.id, boardId);
-  const workflow = createPixelAssetWorkflowNodes("tileset", level, [], "nested");
+  const workflow = createPixelAssetWorkflowNodes("tileset", [], "nested");
   const output = workflow.nodes[0]!;
+  if (output.type !== "image") throw new Error("Expected an image node");
+  // Earlier versions saved a density on the image and on the group around it.
+  output.data = { ...output.data, prompt: "Snow tiles", promptExpanded: false, pixelStyle: level } as typeof output.data;
   const nodes = [
     { id: "density", type: "group" as const, position: { x: 0, y: 0 }, width: 600, height: 720, data: { name: "Density", pixelStyle: level } },
     { id: "nested", type: "group" as const, parentId: "density", position: { x: 0, y: 0 }, width: 540, height: 650, data: { name: "Nested workflow" } },
@@ -129,25 +131,9 @@ it.each(["coarse", "classic", "detailed"] as const)("preserves %s density across
   ];
   const board = { ...current.board, nodes, editorLayout: { ...current.board.editorLayout, nodes: Object.fromEntries(nodes.map((node) => [node.id, { ...node.position, ...(node.width ? { width: node.width } : {}), ...(node.height ? { height: node.height } : {}) }])) } };
   await store.saveBoard(project.id, board, current.revision);
-  const reopened = await store.board(project.id, boardId);
-  expect(reopened.board.nodes.find((node) => node.id === output.id)).toMatchObject({ data: { pixelStyle: level, promptExpanded: true } });
   const start = vi.spyOn(store, "start").mockResolvedValue({ id: "density-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Tiles" });
   await store.generateNode(project.id, boardId, output.id);
-  expect(start.mock.calls.at(-1)![4]).toMatchObject({ prompt: output.type === "image" ? output.data.prompt : "" });
-
-  // An unexpanded older node inherits through nested groups. An explicit node
-  // density takes priority over the surrounding group.
-  if (output.type !== "image") throw new Error("Expected an image node");
-  output.data = { ...output.data, prompt: "Snow tiles", promptExpanded: false };
-  delete output.data.pixelStyle;
-  const inherited = await store.saveBoard(project.id, board, reopened.revision);
-  await store.generateNode(project.id, boardId, output.id);
-  expect(start.mock.calls.at(-1)![4]).toMatchObject({ prompt: canvasImagePresetPrompt("tileset", "Snow tiles", undefined, 0, level) });
-  const override = level === "detailed" ? "coarse" : "detailed";
-  output.data.pixelStyle = override;
-  await store.saveBoard(project.id, board, inherited.revision);
-  await store.generateNode(project.id, boardId, output.id);
-  expect(start.mock.calls.at(-1)![4]).toMatchObject({ prompt: canvasImagePresetPrompt("tileset", "Snow tiles", undefined, 0, override) });
+  expect(start.mock.calls.at(-1)![4]).toMatchObject({ prompt: canvasImagePresetPrompt("tileset", "Snow tiles", undefined, 0) });
 });
 
 it.each(["character-sheet", "consistent-sequence"] as const)("sends an expanded %s prompt exactly as it appears in the image node", async (presetId) => {
@@ -173,8 +159,51 @@ it.each(["character-sheet", "consistent-sequence"] as const)("sends an expanded 
   expect(input.prompt).toBe(prompt);
 });
 
+it("generates an effect from its saved base prompt without a supplementary prompt", async () => {
+  const boardId = (await store.workspace(project.id)).boards[0]!.id;
+  const current = await store.board(project.id, boardId);
+  const node = {
+    id: "effect",
+    type: "image" as const,
+    position: { x: 0, y: 0 },
+    data: { prompt: "", effectBasePrompt: "Create a lightning burst.", effectColor: "ice-blue" as const, effectRhythm: "quick" as const, resolution: "1K" as const, aspectRatio: "1:1" as const, images: [] },
+  };
+  await store.saveBoard(project.id, { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { effect: node.position } } }, current.revision);
+  const start = vi.spyOn(store, "start").mockResolvedValue({ id: "effect-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Effects" });
+  await store.generateNode(project.id, boardId, node.id);
+  const input = start.mock.calls[0]![4];
+  expect(input).toMatchObject({ transparentBackground: true });
+  if (!("prompt" in input)) throw new Error("Expected an image generation prompt");
+  expect(input.prompt).toContain("Create a lightning burst.");
+  expect(input.prompt).toContain("icy cyan");
+  expect(input.prompt).toContain("immediate peak impact");
+  expect(input.prompt).toContain("transparent alpha channel");
+});
+
+it("saves an image model's settings on its node and sends them with the request", async () => {
+  const boardId = (await store.workspace(project.id)).boards[0]!.id;
+  const current = await store.board(project.id, boardId);
+  const node = {
+    id: "model-settings",
+    type: "image" as const,
+    position: { x: 0, y: 0 },
+    data: { prompt: "a knight", model: { provider: "plugin.acme.flow.flow", id: "sprite" }, modelParams: { view: "side", directions: 8, outline: false }, resolution: "1K" as const, aspectRatio: "1:1" as const, images: [] },
+  };
+  const board = { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { [node.id]: node.position } } };
+  const saved = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board, revision: current.revision } });
+  expect(saved.statusCode, saved.body).toBe(200);
+  expect((await store.board(project.id, boardId)).board.nodes[0]!.data).toMatchObject({ modelParams: { view: "side", directions: 8, outline: false } });
+  // Settings are plain values by key; a nested value isn't one.
+  const nested = { ...board, nodes: [{ ...node, data: { ...node.data, modelParams: { view: { side: true } } } }] };
+  const refused = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board: nested, revision: (await store.board(project.id, boardId)).revision } });
+  expect(refused.statusCode).toBe(400);
+
+  const start = vi.spyOn(store, "start").mockResolvedValue({ id: "model-settings-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Knight" });
+  await store.generateNode(project.id, boardId, node.id);
+  expect(start.mock.calls[0]![4]).toMatchObject({ prompt: "a knight", imageModel: node.data.model, params: { view: "side", directions: 8, outline: false } });
+});
+
 it("passes an empty image prompt when a reference provides the subject", async () => {
-  await ensureCanvasAssets(project, projects, library, [assetId]);
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
   const current = await store.board(project.id, boardId);
   const node = {
@@ -204,7 +233,7 @@ it("passes an empty image prompt when a reference provides the subject", async (
 it.each(["prompt", "legacy field"])("requires a custom action entered through %s before generation", async (mode) => {
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
   const current = await store.board(project.id, boardId);
-  const workflow = createPixelAssetWorkflowNodes("continuous-sequence", "classic", [], "animation-workflow");
+  const workflow = createPixelAssetWorkflowNodes("continuous-sequence", [], "animation-workflow");
   const node = workflow.nodes.find((candidate) => candidate.id === workflow.outputNodeId);
   if (node?.type !== "image") throw new Error("Missing continuous action node");
   const document = createAssetCanvasDocument();
@@ -226,7 +255,6 @@ it.each(["prompt", "legacy field"])("requires a custom action entered through %s
   const action = "raise a shield, brace, then lower it $& $'";
   if (mode === "legacy field") node.data.actionDescription = action;
   else node.data.prompt = node.data.prompt.replace("{USER_ACTION}", () => action);
-  await ensureCanvasAssets(project, projects, library, [assetId]);
   node.data.images = [{ type: "library", assetId }];
   await store.saveBoard(project.id, board, saved.revision);
   await store.generateNode(project.id, boardId, node.id);
@@ -243,7 +271,6 @@ it("requires one source image for quick reskin and sends it with the appearance 
   expect(saved.statusCode, saved.body).toBe(200);
   await expect(store.generateNode(project.id, boardId, "reskin")).rejects.toThrow("Quick reskin requires one source image");
 
-  await ensureCanvasAssets(project, projects, library, [assetId]);
   const next = await store.board(project.id, boardId);
   node.data.images = [{ type: "library", assetId }];
   const referenced = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board, revision: next.revision } });
@@ -261,8 +288,7 @@ it("requires person and clothing references for the new quick reskin mode", asyn
   const clothingBytes = await sharp({
     create: { width: 8, height: 4, channels: 4, background: "blue" },
   }).png().toBuffer();
-  const clothingAssetId = (await library.add("clothing.png", clothingBytes)).id;
-  await ensureCanvasAssets(project, projects, library, [assetId, clothingAssetId]);
+  const clothingAssetId = (await addAsset("clothing.png", clothingBytes)).id;
 
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
   const current = await store.board(project.id, boardId);
@@ -361,12 +387,12 @@ it("processes crop-image before the input node has been saved and registers a us
   });
   expect(response.statusCode, response.body).toBe(200);
   const result = response.json();
-  expect(result).toMatchObject({ kind: "asset", mediaType: "image" });
-  expect(result.assetId).not.toBe(assetId);
+  expect(result).toMatchObject({ kind: "asset", asset: { mediaType: "image" } });
+  expect(result.asset.id).not.toBe(assetId);
   const manifest = await readCanvasAssets(project.workspacePath);
-  expect(manifest.assets[result.assetId]).toBeDefined();
+  expect(manifest.assets[result.asset.id]).toBeDefined();
   const metadata = await sharp(
-    path.join(project.workspacePath, manifest.assets[result.assetId]!.path),
+    path.join(project.workspacePath, manifest.assets[result.asset.id]!.path),
   ).metadata();
   expect(metadata).toMatchObject({ width: 4, height: 3 });
 });
@@ -382,7 +408,7 @@ it("reconstructs a native-resolution pixel-art asset without changing its source
   });
   for (let y = 0; y < width; y++) for (let x = 0; x < width; x++)
     pixels.set(colours[Math.floor(y / 8) * 16 + Math.floor(x / 8)]!, (y * width + x) * 4);
-  const sourceId = (await library.add("scaled-pixel-art.png", await sharp(pixels, {
+  const sourceId = (await addAsset("scaled-pixel-art.png", await sharp(pixels, {
     raw: { width, height: width, channels: 4 },
   }).png().toBuffer())).id;
   const response = await app.inject({
@@ -392,9 +418,9 @@ it("reconstructs a native-resolution pixel-art asset without changing its source
   });
   expect(response.statusCode, response.body).toBe(200);
   const result = response.json();
-  expect(result).toMatchObject({ kind: "asset", name: "pixel-art-fixed.png", mediaType: "image" });
-  expect(result.assetId).not.toBe(sourceId);
-  const fixedPath = (await readCanvasAssets(project.workspacePath)).assets[result.assetId]!.path;
+  expect(result).toMatchObject({ kind: "asset", asset: { name: "pixel-art-fixed.png", mediaType: "image" } });
+  expect(result.asset.id).not.toBe(sourceId);
+  const fixedPath = (await readCanvasAssets(project.workspacePath)).assets[result.asset.id]!.path;
   expect(await sharp(path.join(project.workspacePath, fixedPath)).metadata()).toMatchObject({ width: 128, height: 128 });
 });
 
@@ -442,7 +468,7 @@ it("returns every split frame as a registered canvas asset in frame order", asyn
   const manifest = await readCanvasAssets(project.workspacePath);
   for (const asset of result.assets) {
     const metadata = await sharp(
-      path.join(project.workspacePath, manifest.assets[asset.assetId]!.path),
+      path.join(project.workspacePath, manifest.assets[asset.id]!.path),
     ).metadata();
     expect(metadata).toMatchObject({ width: 4, height: 2 });
   }
@@ -462,7 +488,7 @@ it("creates only the selected cells as canvas nodes", async () => {
 
 it("composes selected image assets into one layered PNG", async () => {
   const blue = await sharp({ create: { width: 2, height: 2, channels: 4, background: "blue" } }).png().toBuffer();
-  const blueId = (await library.add("blue.png", blue)).id;
+  const blueId = (await addAsset("blue.png", blue)).id;
   const response = await app.inject({ method: "POST", url: `/projects/${project.id}/canvas/media`, payload: {
     operation: "compose-image-layers", assetIds: [assetId, blueId], options: { width: 8, height: 4, layers: [
       { x: 0, y: 0, scale: 1, opacity: 1, visible: true },
@@ -471,9 +497,9 @@ it("composes selected image assets into one layered PNG", async () => {
   } });
   expect(response.statusCode, response.body).toBe(200);
   const result = response.json();
-  expect(result).toMatchObject({ kind: "asset", mediaType: "image" });
+  expect(result).toMatchObject({ kind: "asset", asset: { mediaType: "image" } });
   const manifest = await readCanvasAssets(project.workspacePath);
-  const { data, info } = await sharp(path.join(project.workspacePath, manifest.assets[result.assetId]!.path)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const { data, info } = await sharp(path.join(project.workspacePath, manifest.assets[result.asset.id]!.path)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   expect(info).toMatchObject({ width: 8, height: 4 });
   expect([...data.subarray((1 * 8 + 1) * 4, (1 * 8 + 1) * 4 + 4)]).toEqual([0, 0, 255, 255]);
 });
@@ -483,7 +509,7 @@ it.each([
   ["compose-gif", "image"],
 ] as const)("encodes %s through the canvas route", async (operation, mediaType) => {
   const second = await sharp({ create: { width: 6, height: 6, channels: 4, background: "blue" } }).png().toBuffer();
-  const secondId = (await library.add("second.png", second)).id;
+  const secondId = (await addAsset("second.png", second)).id;
   const response = await app.inject({
     method: "POST",
     url: `/projects/${project.id}/canvas/media`,
@@ -491,9 +517,9 @@ it.each([
   });
   expect(response.statusCode, response.body).toBe(200);
   const result = response.json();
-  expect(result).toMatchObject({ kind: "asset", mediaType });
+  expect(result).toMatchObject({ kind: "asset", asset: { mediaType } });
   const manifest = await readCanvasAssets(project.workspacePath);
-  const saved = path.join(project.workspacePath, manifest.assets[result.assetId]!.path);
+  const saved = path.join(project.workspacePath, manifest.assets[result.asset.id]!.path);
   if (operation === "compose-gif") expect((await sharp(saved, { animated: true }).metadata()).pages).toBe(2);
   else expect((await readFile(saved)).toString("ascii", 4, 8)).toBe("ftyp");
 });
@@ -526,7 +552,7 @@ it("rejects GIF extraction from a regular image", async () => {
 
 it("extracts a GIF asset into image nodes", async () => {
   const gif = await sharp({ create: { width: 8, height: 4, channels: 4, background: "blue" } }).gif().toBuffer();
-  const gifId = (await library.add("animation.gif", gif)).id;
+  const gifId = (await addAsset("animation.gif", gif)).id;
   const response = await app.inject({ method: "POST", url: `/projects/${project.id}/canvas/media`, payload: { operation: "extract-gif-frames", assetIds: [gifId] } });
   expect(response.statusCode, response.body).toBe(200);
   expect(response.json()).toMatchObject({ kind: "assets", assets: [{ mediaType: "image" }] });
@@ -534,23 +560,23 @@ it("extracts a GIF asset into image nodes", async () => {
 
 it("does not register extracted frames when their actual count exceeds board capacity", async () => {
   const gif = await sharp(Buffer.from([255, 0, 0, 255, 0, 0, 255, 255]), { raw: { width: 1, height: 2, channels: 4, pageHeight: 1 } }).gif({ delay: [100, 100] }).toBuffer();
-  const gifId = (await library.add("animation.gif", gif)).id;
+  const gifId = (await addAsset("animation.gif", gif)).id;
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
   const current = await store.board(project.id, boardId);
   vi.spyOn(store, "board").mockResolvedValue({ ...current, board: { ...current.board, nodes: Array(MAX_ASSET_CANVAS_NODES - 1).fill(current.board.nodes[0]) } });
-  const before = library.list().length;
+  const before = Object.keys((await readCanvasAssets(project.workspacePath)).assets).length;
   const response = await app.inject({ method: "POST", url: `/projects/${project.id}/canvas/media`, payload: { boardId, operation: "extract-gif-frames", assetIds: [gifId] } });
   expect(response.statusCode).toBe(409);
   expect(response.json().error).toBe("Canvas is full");
-  expect(library.list()).toHaveLength(before);
+  expect(Object.keys((await readCanvasAssets(project.workspacePath)).assets)).toHaveLength(before);
 });
 
 it("transcribes an audio asset to text without registering media", async () => {
   const transcribe = vi.fn().mockResolvedValue({ text: "Hello there", model: { provider: "elevenlabs", id: "scribe_v2" } });
   const audioApp = Fastify();
-  const audioStore = registerCanvasRoutes(audioApp, { projects, library, tools: new ToolRunner(directory, { generate: async () => { throw new Error("Unexpected generation"); } }, undefined, undefined, library), audio: { catalog: vi.fn(), generate: vi.fn(), transcribe } as never });
+  const audioStore = registerCanvasRoutes(audioApp, { projects, tools: new ToolRunner(directory, { generate: async () => { throw new Error("Unexpected generation"); } }, undefined, undefined, projectToolMedia(projects)), audio: { catalog: vi.fn(), generate: vi.fn(), transcribe } as never });
   try {
-    const audioId = (await library.add("line.mp3", mp3Fixture(48000))).id;
+    const audioId = (await addAsset("line.mp3", mp3Fixture(48000))).id;
     const response = await audioApp.inject({ method: "POST", url: `/projects/${project.id}/canvas/media`, payload: { operation: "transcribe-audio", assetIds: [audioId], options: { language: "en" } } });
     expect(response.statusCode, response.body).toBe(200);
     expect(response.json()).toEqual({ kind: "text", text: "Hello there" });
@@ -567,7 +593,7 @@ it("transcribes an audio asset to text without registering media", async () => {
 });
 
 it("reports transcription as unavailable without an audio provider", async () => {
-  const audioId = (await library.add("line.mp3", mp3Fixture(48000))).id;
+  const audioId = (await addAsset("line.mp3", mp3Fixture(48000))).id;
   const response = await app.inject({ method: "POST", url: `/projects/${project.id}/canvas/media`, payload: { operation: "transcribe-audio", assetIds: [audioId] } });
   expect(response.statusCode).toBe(503);
 });

@@ -12,7 +12,7 @@
     },
     "type": {
       "type": "string",
-      "pattern": "^(?:general|interactive-story|[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*:[a-z0-9]+(?:-[a-z0-9]+)*)$",
+      "pattern": "^(?:general|[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*:[a-z0-9]+(?:-[a-z0-9]+)*)$",
       "description": "A core type, or publisher/name:type from a plugin"
     },
     "plugins": {
@@ -22,6 +22,7 @@
           "anyOf": [
             {
               "type": "string",
+              "description": "An exact version, read as enabled. Written for the plugin that provides the type, which older OhMyGame releases require.",
               "minLength": 5,
               "maxLength": 256
             },
@@ -31,6 +32,7 @@
           ]
         }
       },
+      "description": "Per-project plugin switches. An enabled plugin uses the current installation.",
       "additionalProperties": false
     }
   },

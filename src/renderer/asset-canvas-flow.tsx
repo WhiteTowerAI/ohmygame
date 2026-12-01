@@ -3,13 +3,13 @@ import type { CanvasNodeResizeRuntime } from "./canvas-node-resizer.js";
 import type { CanvasNodeDetails } from "./canvas-node-label.js";
 import type { TableNodeRuntime } from "./canvas-table-node.js";
 import type { DocumentNodeRuntime } from "./canvas-document-node.js";
-import type { AssetCanvasTextReference, AgentModelRef, AgentReasoningLevel, ImageModelRef, ModelRef, ImageResolution, ImageAspectRatio, VideoModelRef, VideoResolution, VideoAspectRatio, AssetCanvasReference, Model3DGenerationConfig, Model3DActionId, Model3DOperation, Model3DOptions, AssetCanvasNodeType, AgentModel, ImageModel, BackgroundRemovalModel, MediaProviderStatus, VideoModel, Model3DModel, VideoGenerationReference } from "../shared/contracts.js";
+import type { AssetCanvasTextReference, AgentModelRef, AgentReasoningLevel, TextEffort, ImageModelRef, ImageModelParams, ModelRef, ImageResolution, ImageAspectRatio, VideoModelRef, VideoResolution, VideoAspectRatio, AssetCanvasReference, Model3DGenerationConfig, Model3DActionId, Model3DOperation, Model3DOptions, AssetCanvasNodeType, ImageModel, BackgroundRemovalModel, MediaProviderStatus, VideoModel, Model3DModel, VideoGenerationReference } from "../shared/contracts.js";
+import type { CanvasTextModels } from "./canvas-text-composer.js";
 import type { Node } from "@xyflow/react";
 import type { CanvasImagePreset, CanvasMaterialStyle } from "../shared/canvas-image-presets.js";
 import type { PixelArtLevel } from "../shared/canvas-pixel-style.js";
 import type { CanvasNodeReferencesRuntime } from "./canvas-node-references.js";
-import type { AgentModelCatalogStatus } from "./model-selector.js";
-import type { LibraryAsset } from "./library-assets.js";
+import type { ProjectMedia } from "./media-picker.js";
 import type { AudioKind, AudioSettings, AudioModel, AudioProviderCatalogStatus } from "../shared/audio.js";
 import type { ProjectCanvasNode } from "../shared/plugins.js";
 import { t } from "./i18n.js";
@@ -56,7 +56,11 @@ export type AssetCanvasFlowData = AudioSettings & Record<string, unknown> & {
   instruction?: string;
   textModel?: AgentModelRef;
   reasoningLevel?: AgentReasoningLevel;
+  /** A coding agent's own effort, for its text model. */
+  nativeReasoningLevel?: string;
   model?: ImageModelRef;
+  /** An image model's own settings changed from their defaults. */
+  modelParams?: ImageModelParams;
   audioModel?: ModelRef;
   audioKind?: AudioKind;
   voiceId?: string;
@@ -99,7 +103,6 @@ export type AssetCanvasFlowData = AudioSettings & Record<string, unknown> & {
   /** Bytes, from the Library or the project's assets. */
   assetSize?: number;
   name?: string;
-  assetOrigin?: "Project" | "Library";
   assetError?: string;
   imageRuntime?: ImageNodeRuntime;
   videoRuntime?: VideoNodeRuntime;
@@ -126,16 +129,12 @@ export interface MediaNodeRuntime {
   onDisconnectPrompt?: () => void;
 }
 
-export interface TextNodeRuntime extends CanvasNodeReferencesRuntime {
-  models: AgentModel[];
-  modelStatus: AgentModelCatalogStatus;
-  defaultModel?: AgentModelRef;
-  defaultReasoningLevel?: AgentReasoningLevel;
+export interface TextNodeRuntime extends CanvasNodeReferencesRuntime, CanvasTextModels {
   generating: boolean;
   busy: boolean;
   error?: string;
   onChange: (data: AssetCanvasFlowData) => void;
-  onGenerate: (model: AgentModelRef, reasoningLevel: AgentReasoningLevel) => void;
+  onGenerate: (model: AgentModelRef, effort: TextEffort) => void;
 }
 
 export interface ReferenceMediaNodeRuntime extends MediaNodeRuntime {
@@ -150,9 +149,9 @@ export interface ReferenceMediaNodeRuntime extends MediaNodeRuntime {
   onRemoveReference: (index: number) => void;
   /** Absent when references can only be connected, not uploaded. */
   onUploadReferences?: (files: File[]) => void;
-  /** The Library images the + button offers next to Upload. */
-  libraryImages?: LibraryAsset[];
-  onAddLibraryReference?: (asset: LibraryAsset) => void;
+  /** The project whose images the + button offers next to Upload. */
+  pickImagesFrom?: string;
+  onAddPickedReference?: (file: ProjectMedia) => void;
 }
 
 export type ReferenceStripRuntime = Omit<ReferenceMediaNodeRuntime, "generating" | "error" | "onChange" | "onGenerate" | "onCancel">;
@@ -162,7 +161,7 @@ export interface ImageNodeRuntime extends ReferenceMediaNodeRuntime {
   models: ImageModel[];
   providers: MediaProviderStatus[];
   onUploadSourceImage: (file: File) => void;
-  onSetSourceAsset: (asset: LibraryAsset) => void;
+  onSetSourceFile: (file: ProjectMedia) => void;
 }
 export interface VideoNodeRuntime extends ReferenceMediaNodeRuntime {
   models: VideoModel[];
@@ -215,8 +214,8 @@ export interface MediaReferenceView {
 /** The workspace opens the viewer from onNodeClick, which already knows the node. */
 export function MediaViewButton() {
   return (
-    <button className="story-media-view-button nodrag" type="button" title={t("assetCanvas.viewAction")} aria-label={t("assetCanvas.viewAction")} onDoubleClick={(event) => event.stopPropagation()}>
-      <Maximize size={14} />
+    <button className="canvas-media-view-button nodrag" type="button" title={t("assetCanvas.viewAction")} aria-label={t("assetCanvas.viewAction")} onDoubleClick={(event) => event.stopPropagation()}>
+      <Maximize size="sm" />
     </button>
   );
 }
@@ -253,7 +252,7 @@ export function nodeModel3DConfig(node: Pick<AssetCanvasFlowNode, "type" | "data
 }
 
 export function effectivePrompt(data: AssetCanvasFlowData, runtime?: MediaNodeRuntime): string {
-  return combineAssetCanvasPrompt(runtime?.linkedPrompt, effectLibraryPrompt(data.effectBasePrompt, data.effectColor, data.effectRhythm, data.prompt ?? "", data.pixelStyle));
+  return combineAssetCanvasPrompt(runtime?.linkedPrompt, effectLibraryPrompt(data.effectBasePrompt, data.effectColor, data.effectRhythm, data.prompt ?? ""));
 }
 
 export function titleCase(value: string): string {

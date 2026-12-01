@@ -22,7 +22,7 @@ import {
 import { getUsageStats } from "./api.js";
 import { language, t } from "./i18n.js";
 import { Copy, Download, Share2 } from "./icons.js";
-import { downloadAssetBlob } from "./library-assets.js";
+import { downloadAssetBlob } from "./media-assets.js";
 import { ProviderMark } from "./model-selector.js";
 import { SettingsGroup } from "./settings-parts.js";
 import { useAuth } from "./auth.js";
@@ -54,8 +54,8 @@ import {
 const RANGES: readonly UsageRange[] = ["7d", "30d", "all"];
 const whole = new Intl.NumberFormat(language);
 
-/** Token use under Settings → Account, shown whether or not someone is signed in. */
-export function AccountUsage() {
+/** Agents' token use on this machine, Settings → Usage, signed in or not. */
+export function TokenUsage() {
   const [stats, setStats] = useState<UsageStats>();
   const [error, setError] = useState<string>();
   const [range, setRange] = useState<UsageRange>("30d");
@@ -100,7 +100,6 @@ export function AccountUsage() {
     >
       <SettingsGroup
         title={t("usage.title")}
-        description={t("usage.description")}
         actions={
           <>
             <SegmentedControl
@@ -115,7 +114,7 @@ export function AccountUsage() {
             />
             <Button
               size="sm"
-              icon={<Share2 size={14} />}
+              icon={<Share2 size="sm" />}
               disabled={!hasAnyUsage}
               onClick={() => setSharing(true)}
             >
@@ -421,7 +420,7 @@ function UsageShareDialog({
           ) : null}
           <span className="usage-share-spacer" />
           <Button
-            icon={<Copy size={14} />}
+            icon={<Copy size="sm" />}
             disabled={busy}
             onClick={() => void copyImage()}
           >
@@ -429,7 +428,7 @@ function UsageShareDialog({
           </Button>
           <Button
             variant="primary"
-            icon={<Download size={14} />}
+            icon={<Download size="sm" />}
             disabled={busy}
             onClick={() =>
               void withImage((image) =>

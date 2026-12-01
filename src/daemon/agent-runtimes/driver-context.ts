@@ -3,10 +3,16 @@ import type { NativeToolResult } from "./native-session.js";
 import type { ToolBridge } from "./tool-bridge.js";
 
 /** Why a planning turn refused a request, so the agent can adjust instead of stopping. */
+/**
+ * How a native agent's proposed plan is kept in the conversation: as a call of
+ * this name, whose `plan` argument holds the plan's Markdown.
+ */
+export const PROPOSED_PLAN_TOOL = "proposed_plan";
+
 export const PLANNING_DENIAL =
   "This is a planning turn: do not change anything. Read files and run only commands that need no approval.";
 
-/** Imports a native image through the project's existing generated-asset and Library pipeline. */
+/** Imports a native image through the project's existing generated-asset pipeline. */
 export type SaveGeneratedImage = (
   fileName: string,
   bytes: Uint8Array,
@@ -39,11 +45,24 @@ export interface DriverContext {
   ) => Promise<{ url: string; token: string; revoke: () => void }>;
   model: string;
   reasoningLevel?: string;
+  /** Run the model in the agent's fast mode; set only for a model that offers it. */
+  fastMode?: boolean;
   contextWindow?: number;
   /** The native session to continue, if the conversation has one. */
   resume?: string;
-  /** The pooled Codex app server this conversation shares with others of the same configuration. */
-  codexServer?: { key: string; directory: string };
+  /**
+   * The pooled Codex app server this conversation shares with others of the
+   * same configuration; `idleMs` keeps it that long after the last one.
+   */
+  codexServer?: { key: string; directory: string; idleMs?: number };
+  /**
+   * A turn outside a conversation, such as a canvas answer or a panel's
+   * assistant: the CLI runs with none of its own tools, MCP servers, hooks,
+   * Skills, commands or configured instructions, only `bridge`'s tools, and
+   * `instructions` replace its system prompt. `ephemeral` keeps no session
+   * to resume.
+   */
+  sealed?: { ephemeral?: boolean };
 }
 
 export interface HttpBridgeHandlers {
@@ -53,6 +72,8 @@ export interface HttpBridgeHandlers {
   /** The signal a tool call runs under, when it is shorter than `signal`, such as the current turn's. */
   callSignal?(): AbortSignal | undefined;
   active(): boolean;
+  /** A tool call began; `observe` follows when it ends. */
+  onStart?(call: { name: string; args: unknown; callId: string }): void;
   observe(
     call: { name: string; args: unknown; callId: string },
     outcome: { result: NativeToolResult; isError: boolean },

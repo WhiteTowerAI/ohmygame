@@ -57,6 +57,8 @@ type FrameElements = Pick<PlaytestSnapshot, "elements"> & { text: string };
 
 const MAX_LOGS = 100;
 const MAX_FAILED_REQUESTS = 100;
+/** How Chromium reports a request its page dropped by leaving. */
+const LEFT_PAGE_ERRORS = new Set(["net::ERR_FAILED", "net::ERR_ABORTED"]);
 const MAX_SESSIONS = 4;
 /** Sessions the agent leaves open are closed after this long without a request. */
 const IDLE_TIMEOUT_MS = 10 * 60_000;
@@ -107,7 +109,7 @@ export class ElectronPlaytestDriver implements GameRuntimeAdapter {
       case "actTogether": return { operation: "actTogether", ...await this.#actTogether(request.players, request.samples ?? [], signal) };
       case "capture": return { operation: "capture", capture: await this.#capture(this.#activeSession(request.sessionId), signal) };
       case "captureFrame": throw new Error("The web game runtime captures the current frame; use capture");
-      case "recordStart": return await this.#recordStart(this.#activeSession(request.sessionId), request.title);
+      case "recordStart": return await this.#recordStart(this.#activeSession(request.sessionId), request.projectId, request.title);
       case "recordStop": return await this.#recordStop(this.#activeSession(request.sessionId));
       case "close":
         this.#close(request.sessionId);
@@ -200,8 +202,24 @@ export class ElectronPlaytestDriver implements GameRuntimeAdapter {
         details.isMainFrame && sameOrigin(details.requestingUrl, state.origin));
     });
     webContents.session.on("will-download", (event) => event.preventDefault());
+    // A page that leaves, for the local sign-in page or a reload, drops what it was still loading, such as
+    // the bridge's event stream or a sound. Chromium reports those as ERR_FAILED or ERR_ABORTED, which the game
+    // didn't cause, so a request that started before the page last began to leave doesn't fail that way.
+    let pageLoad = 0;
+    const startedOnPage = new Map<number, number>();
+    webContents.on("did-start-navigation", (event) => {
+      if (event.isMainFrame && !event.isSameDocument) pageLoad += 1;
+    });
+    webContents.session.webRequest.onBeforeRequest((details, callback) => {
+      if (details.webContentsId === undefined || details.webContentsId === webContentsId) startedOnPage.set(details.id, pageLoad);
+      callback({});
+    });
+    webContents.session.webRequest.onCompleted((details) => startedOnPage.delete(details.id));
     webContents.session.webRequest.onErrorOccurred((details) => {
       if (details.webContentsId !== undefined && details.webContentsId !== webContentsId) return;
+      const startedOn = startedOnPage.get(details.id);
+      startedOnPage.delete(details.id);
+      if (startedOn !== undefined && startedOn < pageLoad && LEFT_PAGE_ERRORS.has(details.error)) return;
       state.failedRequests.push({
         url: details.url,
         error: details.error,
@@ -271,7 +289,7 @@ export class ElectronPlaytestDriver implements GameRuntimeAdapter {
     signal?.throwIfAborted();
     this.#assertLive(state);
     const page = await state.window.webContents.executeJavaScript(PAGE_INSPECTION_SCRIPT, true) as Omit<PlaytestSnapshot, "sessionId" | "logs" | "failedRequests">;
-    // Content in child frames, such as the sandbox that runs Playable Nodes,
+    // Content in child frames, such as a game in an iframe,
     // is listed in window coordinates after the page's own.
     const elements = [...page.elements];
     const text = page.text ? [page.text] : [];
@@ -533,7 +551,7 @@ export class ElectronPlaytestDriver implements GameRuntimeAdapter {
     state.proxy?.close();
     this.#sessions.delete(id);
     this.#publishWatchState();
-    // Whatever was being recorded still goes to the Library.
+    // Whatever was being recorded is still saved.
     this.recorder?.stop(recordingId(id));
     if (!state.window.isDestroyed()) {
       if (state.window.webContents.debugger.isAttached()) state.window.webContents.debugger.detach();
@@ -542,10 +560,10 @@ export class ElectronPlaytestDriver implements GameRuntimeAdapter {
     }
   }
 
-  async #recordStart(state: PlaytestSession, title = "Agent playtest"): Promise<PlaytestResult> {
+  async #recordStart(state: PlaytestSession, projectId: string, title = "Agent playtest"): Promise<PlaytestResult> {
     if (!this.recorder) throw new Error("Recording is not available in this environment");
     if (state.recording) throw new Error("This game session has already recorded; stop it first with recordStop");
-    const { outcome } = await this.recorder.start(recordingId(state.id), state.window.webContents, { title: title.slice(0, 120), maxSeconds: AGENT_RECORDING_MAX_SECONDS });
+    const { outcome } = await this.recorder.start(recordingId(state.id), state.window.webContents, { title: title.slice(0, 120), maxSeconds: AGENT_RECORDING_MAX_SECONDS, projectId });
     state.recording = outcome;
     // Asked for or not, a failure must not end the process; recordStop reports it.
     outcome.catch(() => undefined);

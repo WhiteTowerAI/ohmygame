@@ -71,7 +71,10 @@ export function useAnchoredPosition(
     if (placement.startsWith("top") && top < 8) top = a.bottom + offset;
     left = Math.min(Math.max(8, left), innerWidth - width - 8);
     top = Math.min(Math.max(8, top), innerHeight - height - 8);
-    setStyle({ top, left });
+    // It grows out of its trigger: from the trigger's middle, as near as the panel reaches.
+    const originX = Math.min(Math.max(0, a.left + a.width / 2 - left), width);
+    const originY = Math.min(Math.max(0, a.top + a.height / 2 - top), height);
+    setStyle({ top, left, transformOrigin: `${Math.round(originX)}px ${Math.round(originY)}px` });
   }, [anchor, floating, placement, offset]);
   useLayoutEffect(() => {
     if (!open) {
@@ -205,9 +208,13 @@ export function Tooltip({
         onPointerLeave: hide,
         onFocus: show,
         onBlur: hide,
+        // A click that does something hides the tip; on a mark that only
+        // explains, such as a help icon, it shows it.
         onClick: (event: React.MouseEvent) => {
+          const onClick = children.props.onClick as ((event: React.MouseEvent) => void) | undefined;
+          if (!onClick && !children.props.href) return show();
           hide();
-          (children.props.onClick as ((event: React.MouseEvent) => void) | undefined)?.(event);
+          onClick?.(event);
         },
         "aria-describedby": open ? id : undefined,
       })}
@@ -241,6 +248,8 @@ export interface MenuItem {
   disabled?: boolean;
   /** Makes it a checkbox item; a check shows while it is on. */
   checked?: boolean;
+  /** With `checked`, one choice of several, like a segmented control's. */
+  radio?: boolean;
   onSelect?: () => void;
 }
 export type MenuEntry = MenuItem | "separator" | { heading: string };
@@ -287,7 +296,7 @@ function MenuList({
           <button
             key={index}
             type="button"
-            role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+            role={item.checked === undefined ? "menuitem" : item.radio ? "menuitemradio" : "menuitemcheckbox"}
             aria-checked={item.checked}
             disabled={item.disabled}
             className={`ui-menu-item${item.danger ? " is-danger" : ""}${item.description ? " has-description" : ""}`}
@@ -313,7 +322,7 @@ function MenuList({
               <kbd className="ui-menu-shortcut">{item.shortcut}</kbd>
             ) : null}
             {item.checked ? (
-              <Check size={14} className="ui-menu-check" aria-hidden="true" />
+              <Check size="sm" className="ui-menu-check" aria-hidden="true" />
             ) : null}
           </button>
         ),
@@ -367,6 +376,61 @@ export function DropdownMenu({
   );
 }
 
+/**
+ * A right-click menu for an element of the caller's own: spread
+ * `onContextMenu` on it and render `menu` beside it.
+ */
+export function useContextMenu(items: readonly MenuEntry[], { disabled = false, contained = false, menuClassName = "" }: {
+  /** Right-click does nothing, and the browser's own menu stays away. */
+  disabled?: boolean;
+  /** Keeps the right-click from an enclosing area's menu. */
+  contained?: boolean;
+  /** Added to the menu's popover, so a menu opened over a high overlay can stack above it. */
+  menuClassName?: string;
+} = {}): { onContextMenu: (event: React.MouseEvent) => void; menu: ReactNode } {
+  const [point, setPoint] = useState<{ x: number; y: number }>();
+  const close = useCallback(() => setPoint(undefined), []);
+  return {
+    onContextMenu: (event) => {
+      event.preventDefault();
+      if (contained && !disabled) event.stopPropagation();
+      if (!disabled) setPoint({ x: event.clientX, y: event.clientY });
+    },
+    menu: <MenuAtPoint point={point} items={items} onClose={close} className={menuClassName} />,
+  };
+}
+
+/** `items` as a menu at `point`, for an area that tracks what was right-clicked itself. */
+export function MenuAtPoint({ point, items, onClose, className = "" }: {
+  point?: { x: number; y: number };
+  items: readonly MenuEntry[];
+  onClose: () => void;
+  className?: string;
+}) {
+  const anchor = useRef<HTMLSpanElement>(null);
+  return <>
+    {point
+      ? createPortal(
+          <span
+            ref={anchor}
+            className="ui-context-anchor"
+            style={{ left: point.x, top: point.y }}
+          />,
+          document.body,
+        )
+      : null}
+    <Popover
+      open={!!point}
+      onClose={onClose}
+      anchor={anchor}
+      placement="bottom-start"
+      className={`ui-popover-menu ${className}`}
+    >
+      <MenuList items={items} onClose={onClose} />
+    </Popover>
+  </>;
+}
+
 /** Opens `items` at the pointer on right-click inside `children`. */
 export function ContextMenu({
   items,
@@ -384,40 +448,13 @@ export function ContextMenu({
   menuClassName?: string;
   children: ReactNode;
 }) {
-  const [point, setPoint] = useState<{ x: number; y: number }>();
-  const anchor = useRef<HTMLSpanElement>(null);
-  const close = useCallback(() => setPoint(undefined), []);
+  // An inline target sits inside a larger area that may have a menu of its own.
+  const { onContextMenu, menu } = useContextMenu(items, { disabled, contained: inline, menuClassName });
   const Wrapper = inline ? "span" : "div";
   return (
-    <Wrapper
-      className="ui-context-area"
-      onContextMenu={(event) => {
-        event.preventDefault();
-        // An inline target sits inside a larger area that may have a menu of its own.
-        if (inline && !disabled) event.stopPropagation();
-        if (!disabled) setPoint({ x: event.clientX, y: event.clientY });
-      }}
-    >
+    <Wrapper className="ui-context-area" onContextMenu={onContextMenu}>
       {children}
-      {point
-        ? createPortal(
-            <span
-              ref={anchor}
-              className="ui-context-anchor"
-              style={{ left: point.x, top: point.y }}
-            />,
-            document.body,
-          )
-        : null}
-      <Popover
-        open={!!point}
-        onClose={close}
-        anchor={anchor}
-        placement="bottom-start"
-        className={`ui-popover-menu ${menuClassName}`}
-      >
-        <MenuList items={items} onClose={close} />
-      </Popover>
+      {menu}
     </Wrapper>
   );
 }
@@ -446,12 +483,11 @@ export function useModal(open: boolean, onClose: () => void) {
     openModals.push(panel);
     const previous = document.activeElement as HTMLElement | null;
     // Content that focused its own field on mount keeps it.
-    if (!panel.current?.contains(document.activeElement))
-      panel.current
-        ?.querySelector<HTMLElement>(
-          "[autofocus], input, textarea, select, button:not(.ui-dialog-close)",
-        )
-        ?.focus();
+    if (!panel.current?.contains(document.activeElement)) {
+      const target = panel.current?.querySelector<HTMLElement>("[data-modal-initial-focus]")
+        ?? panel.current?.querySelector<HTMLElement>("[autofocus], input, textarea, select, button:not(.ui-dialog-close)");
+      (target ?? panel.current)?.focus();
+    }
     const onKey = (event: KeyboardEvent) => {
       if (modalFor(event.target) !== panel) return;
       if (event.key === "Escape" && !event.isComposing) {
@@ -503,6 +539,8 @@ export function Dialog({
   description,
   footer,
   size = "md",
+  media,
+  className,
   children,
 }: {
   open: boolean;
@@ -511,6 +549,9 @@ export function Dialog({
   description?: ReactNode;
   footer?: ReactNode;
   size?: "sm" | "md" | "lg";
+  /** Art across the top, above the title, such as a new game type's picture. */
+  media?: ReactNode;
+  className?: string;
   children?: ReactNode;
 }) {
   const panel = useModal(open, onClose);
@@ -525,11 +566,12 @@ export function Dialog({
     >
       <div
         ref={panel}
-        className={`ui-dialog ui-dialog-${size}`}
+        className={`ui-dialog ui-dialog-${size}${className ? ` ${className}` : ""}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={id}
       >
+        {media ? <div className="ui-dialog-media" aria-hidden="true">{media}</div> : null}
         <div className="ui-dialog-head">
           <div>
             <h2 id={id} className="ui-dialog-title">
@@ -545,7 +587,7 @@ export function Dialog({
             className="ui-dialog-close"
             onClick={onClose}
           >
-            <X size={16} />
+            <X size="md" />
           </IconButton>
         </div>
         {children ? <div className="ui-dialog-body">{children}</div> : null}
@@ -622,7 +664,7 @@ export function CommandMenu({
     >
       <div ref={panel} className="ui-command" role="dialog" aria-modal="true" aria-label={t("commandMenu.label")}>
         <div className="ui-command-input">
-          <Search size={16} aria-hidden="true" />
+          <Search size="md" aria-hidden="true" />
           <input
             value={query}
             placeholder={placeholder ?? t("commandMenu.placeholder")}
@@ -721,7 +763,7 @@ export function Sheet({
             className="ui-dialog-close"
             onClick={onClose}
           >
-            <X size={16} />
+            <X size="md" />
           </IconButton>
         </div>
         <div className="ui-sheet-body">{children}</div>

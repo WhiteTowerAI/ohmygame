@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ProjectState } from "../shared/contracts.js";
 import { deleteProject, projectRemovalKeepsFiles } from "./api.js";
-import { Download, LoaderCircle, Trash2, X } from "./icons.js";
+import { Download, Spinner, Trash2, X } from "./icons.js";
 import { downloadProjectArchive, type ProjectSelection } from "./project-card.js";
 import { Button, Dialog, IconButton, useToast } from "./ui/index.js";
 import { t } from "./i18n.js";
@@ -46,9 +46,10 @@ export function useProjectsSelection(visible: ProjectState[], reload: () => Prom
   }
 
   function toggle(id: string, range: boolean): void {
+    const start = anchor.current;
     setSelected((current) => {
       const next = new Set(current);
-      const from = anchor.current ? visible.findIndex((project) => project.id === anchor.current) : -1;
+      const from = start ? visible.findIndex((project) => project.id === start) : -1;
       const to = visible.findIndex((project) => project.id === id);
       if (range && from >= 0 && to >= 0) {
         for (const project of visible.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(project.id);
@@ -81,17 +82,17 @@ export function useProjectsSelection(visible: ProjectState[], reload: () => Prom
   async function exportChosen(): Promise<void> {
     const projects = chosen;
     const failed: string[] = [];
+    let exported = 0;
     setWork({ kind: "export", done: 0, total: projects.length });
     for (const [index, project] of projects.entries()) {
       try {
-        await downloadProjectArchive(project);
+        if (await downloadProjectArchive(project)) exported += 1;
       } catch {
         failed.push(project.name);
       }
       setWork({ kind: "export", done: index + 1, total: projects.length });
     }
     setWork(undefined);
-    const exported = projects.length - failed.length;
     if (exported) toast({ title: t("projects.exportedMany", { count: exported }), tone: "success" });
     if (failed.length) toast({ title: t("projects.exportFailed", { names: failed.join(", ") }), tone: "danger" });
   }
@@ -141,11 +142,11 @@ export function useProjectsSelection(visible: ProjectState[], reload: () => Prom
         {t("projects.selectAll", { count: visible.length })}
       </Button>}
       <span className="projects-selection-divider" aria-hidden="true" />
-      <Button size="sm" icon={work?.kind === "export" ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}
+      <Button size="sm" icon={work?.kind === "export" ? <Spinner size="sm" /> : <Download size="sm" />}
         disabled={!!work} onClick={() => void exportChosen()}>{t("projects.exportSelected")}</Button>
-      <Button size="sm" className="projects-selection-remove" icon={work?.kind === "remove" ? <LoaderCircle className="spin" size={14} /> : <Trash2 size={14} />}
+      <Button size="sm" className="projects-selection-remove" icon={work?.kind === "remove" ? <Spinner size="sm" /> : <Trash2 size="sm" />}
         disabled={!!work} onClick={() => setConfirmRemove(true)}>{t("projects.removeSelected")}</Button>
-      <IconButton size="sm" label={t("projects.clearSelection")} disabled={!!work} onClick={exit}><X size={16} /></IconButton>
+      <IconButton size="sm" label={t("projects.clearSelection")} disabled={!!work} onClick={exit}><X size="md" /></IconButton>
     </div>
   ) : null;
 
@@ -155,7 +156,7 @@ export function useProjectsSelection(visible: ProjectState[], reload: () => Prom
       title={removal?.title ?? ""}
       footer={<>
         <Button onClick={() => setConfirmRemove(false)}>{t("common.cancel")}</Button>
-        <Button variant="primary" onClick={() => void removeChosen()}>{removal?.deletes ? t("common.delete") : t("projectCard.removeConfirm")}</Button>
+        <Button variant={removal?.deletes ? "danger" : "primary"} onClick={() => void removeChosen()}>{removal?.deletes ? t("common.delete") : t("projectCard.removeConfirm")}</Button>
       </>}>
       {removal ? <ul className="projects-remove-outcomes">{removal.outcomes.map((line) => <li key={line}>{line}</li>)}</ul> : null}
     </Dialog>

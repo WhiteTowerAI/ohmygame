@@ -25,6 +25,8 @@ export { MediaTile } from "./media.js";
 export {
   CommandMenu,
   ContextMenu,
+  useContextMenu,
+  MenuAtPoint,
   Dialog,
   DropdownMenu,
   Popover,
@@ -47,7 +49,9 @@ export {
   Collapsible,
   Disclosure,
   Empty,
+  ErrorDetails,
   Item,
+  Loading,
   Kbd,
   Progress,
   Separator,

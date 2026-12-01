@@ -9,6 +9,7 @@ vi.doMock(path.resolve("src/renderer/auth.tsx"), () => ({
   useAuth: () => ({ state: { status: "signed-out" }, openSignIn: vi.fn() }),
 }));
 const { SettingsPage } = await import("../src/renderer/settings-page.js");
+const { AppSidebar } = await import("../src/renderer/app-sidebar.js");
 const { useDesktopUpdate } = await import("../src/renderer/use-desktop-update.js");
 
 const failedUpdate: DesktopUpdateState = {
@@ -59,11 +60,15 @@ afterEach(async () => {
 it("shows recovery actions and routes retry to the failed update phase", async () => {
   const onSectionChange = vi.fn();
   await act(async () => root.render(
-    <SettingsPage
+    <>
+      {/* Settings has no sidebar of its own; the pages' sidebar shows the same update. */}
+      <AppSidebar active="home" onNavigate={() => {}} />
+      <SettingsPage
       section="about"
-      onNavigate={() => {}}
+      onLeave={() => {}}
       onSectionChange={onSectionChange}
-    />,
+    />
+    </>,
   ));
   await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent)
     .toContain("Your projects and conversations were not deleted."));
@@ -90,7 +95,7 @@ it("shows recovery actions and routes retry to the failed update phase", async (
 it("shows bundled notes in browser settings without an update bridge", async () => {
   Reflect.deleteProperty(window, "ohMyGameDesktop");
   await act(async () => root.render(
-    <SettingsPage section="about" onNavigate={() => {}} onSectionChange={() => {}} />,
+    <SettingsPage section="about" onLeave={() => {}} onSectionChange={() => {}} />,
   ));
   expect(container.querySelector(".settings-changelog-content")?.textContent?.trim()).toBeTruthy();
   expect(container.querySelector('.ui-collapsible-trigger[aria-expanded="true"] .ui-collapsible-title')?.textContent).toBe(`v${__APP_VERSION__}`);
@@ -102,6 +107,10 @@ it("shows bundled notes in browser settings without an update bridge", async () 
     "https://github.com/WhiteTowerAI/ohmygame/issues",
   ]);
   expect([...links].every((link) => link.target === "_blank" && link.rel.includes("noreferrer"))).toBe(true);
+  // Solar's CC BY 4.0 licence requires a visible credit.
+  expect(container.textContent).toContain("Solar Icons by 480 Design");
+  expect(container.textContent).toContain("CC BY 4.0");
+  expect(container.querySelector<HTMLAnchorElement>('a[aria-label="Open Solar Icons by 480 Design"]')?.href).toBe("https://github.com/480-Design/Solar-Icon-Set");
 });
 
 it("keeps an update event that arrives before the first state query answers", async () => {
@@ -122,7 +131,7 @@ it("keeps an update event that arrives before the first state query answers", as
 it("shows new notes received over the desktop update subscription while downloading", async () => {
   updates.state.mockResolvedValue({ currentVersion: "0.0.0-beta.4.6", status: { type: "idle" } });
   await act(async () => root.render(
-    <SettingsPage section="about" onNavigate={() => {}} onSectionChange={() => {}} />,
+    <SettingsPage section="about" onLeave={() => {}} onSectionChange={() => {}} />,
   ));
   await act(async () => updates.onState.mock.calls[0][0]({
     currentVersion: "0.0.0-beta.4.6",
@@ -141,7 +150,11 @@ it("shows one update action and keeps download and restart controls tied to thei
   };
   updates.state.mockResolvedValue(available);
   await act(async () => root.render(
-    <SettingsPage section="about" onNavigate={() => {}} onSectionChange={() => {}} />,
+    <>
+      {/* Settings has no sidebar of its own; the pages' sidebar shows the same update. */}
+      <AppSidebar active="home" onNavigate={() => {}} />
+      <SettingsPage section="about" onLeave={() => {}} onSectionChange={() => {}} />
+    </>,
   ));
   const action = () => container.querySelector<HTMLButtonElement>(".settings-about-actions button");
   // The sidebar's pill sits at the account's end; its name shows on hover, its full label to assistive tech.
@@ -187,7 +200,7 @@ it("shows one update action and keeps download and restart controls tied to thei
 it("tells macOS that the app reopens by itself, and how to update one macOS runs from a read-only copy", async () => {
   Object.defineProperty(window, "ohMyGameDesktop", { configurable: true, value: { platform: "darwin", updates } });
   updates.state.mockResolvedValue({ currentVersion: "1.0.0", status: { type: "installing", version: "1.1.0" } } satisfies DesktopUpdateState);
-  await act(async () => root.render(<SettingsPage section="about" onNavigate={() => {}} onSectionChange={() => {}} />));
+  await act(async () => root.render(<SettingsPage section="about" onLeave={() => {}} onSectionChange={() => {}} />));
   await vi.waitFor(() => expect(container.textContent).toContain("OhMyGame closes and reopens by itself in about a minute"));
 
   const notify = updates.onState.mock.calls[0][0];

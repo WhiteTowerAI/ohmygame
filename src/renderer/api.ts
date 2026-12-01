@@ -1,4 +1,7 @@
+import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 import { mediaMigrationError } from "./media-migration-errors.js";
+import { modelFailureText } from "./agent-error-presentation.js";
+import { NO_TEXT_MODEL } from "../shared/contracts.js";
 import type { AgentInstructionsView, ConversationInstructions } from "../shared/agent-instructions.js";
 import type { BrowserSettings, DesktopBrowserBridge, PluginBrowserShortcut, ProjectBrowser, SavedBrowserTab } from "../shared/browser.js";
 import { notifyAgentModelsChanged } from "./model-settings-events.js";
@@ -6,14 +9,14 @@ import type { PluginMediaKind, PluginMediaModelList, PluginSave3DModel } from ".
 export { MODELS_CHANGED_EVENT, notifyAgentModelsChanged } from "./model-settings-events.js";
 import type { GameTuningScalar, GameTuningState } from "../shared/game-tuning.js";
 import { diagnosticsFileName } from "../shared/diagnostics.js";
-import type { StoryLibraryMediaResult, StoryUpgradeResult, StoryUpgradeStatus } from "../shared/story-web.js";
 import { PROJECT_ARCHIVE_CONTENT_TYPE } from "../shared/project-archive.js";
 import type { CommunityCommentPage, CommunityGameStats, CommunityGamesQuery, CommunityProfile, CreateCommunityCommentResult, GameNameAvailability, PublishContents } from "../shared/publish-v1.js";
 import { runtimeConnection, subscribeRuntimeConnection } from "./runtime-connection.js";
 import { assertWorkspaceVersion, observeWorkspaceVersion, workspaceVersion, type WorkspaceRequestInit } from "./workspace-version.js";
+import { saveNewGameLayout } from "./workspace-layout.js";
 import { forgetLastProject } from "./general-preferences.js";
 import { syncPluginTheme } from "./appearance.js";
-import type { DesktopRuntimeService } from "../shared/desktop-runtime.js";
+import type { DesktopRuntimeService, ServiceDownloadResult } from "../shared/desktop-runtime.js";
 import type { UsageStats } from "../shared/usage-stats.js";
 import type { AgentNotificationPermission, AgentNotificationPreferences, AgentNotificationTarget, AgentResultRead } from "../shared/agent-notifications.js";
 import {
@@ -25,15 +28,11 @@ import {
   type AgentReasoningLevel,
   type CheckpointChangeItem,
   type CheckpointFileView,
+  type CheckpointHistory,
   type CheckpointUndoRequest,
   type CheckpointUndoResponse,
   type ConversationAgentSettings,
   type ConversationCapabilities,
-  type CreateLibraryImageRequest,
-  type LibraryAsset,
-  type LibraryAssetDerivation,
-  type LibraryAssetPurpose,
-  type LibraryAssetSummary,
   type LibraryUploadMediaType,
   type LibrarySource,
   type LibrarySourceItem,
@@ -41,7 +40,6 @@ import {
   type LibrarySourceSearchRequest,
   type MediaModelDefaults,
   type MediaModelUsage,
-  type ImageModel,
   type ImageModelCatalog,
   type ModelAuthEvent,
   type ModelAuthMethod,
@@ -65,6 +63,7 @@ import {
   type ConversationDetail,
   type ConversationSummary,
   type ProjectRunSettings,
+  type ProjectFileEditor,
   type ProjectFileOpenMode,
   type ProjectActivitySnapshot,
   type ProjectAppearance,
@@ -75,10 +74,6 @@ import {
   type PublishProjectRequest,
   type PublishResult,
   type RuntimeEvent,
-  type RunToolRequest,
-  type ToolId,
-  type ToolJob,
-  type ToolJobContext,
   type VideoModel,
   type PromptImage,
   type PromptAttachment,
@@ -98,11 +93,8 @@ import type { AccountRuntimeId, AccountProfileIds, AgentAccountProfile, AgentAcc
 import type { AudioModelCatalog, AudioVoicePage } from "../shared/audio.js";
 import type { DesktopUpdateState } from "../shared/desktop-update.js";
 import type { WorkspaceGitChanges, WorkspaceGitFileView } from "../shared/workspace-git.js";
-import type { ExampleSummary, ProjectTemplateSummary } from "../shared/examples.js";
+import type { ExampleSummary } from "../shared/examples.js";
 import type { PlaytestWatchState } from "../shared/playtest.js";
-import type { NodeRuntimeResponse, NodeThumbnailResult, PlayableThumbnailSnapshot } from "../shared/playable-player-protocol.js";
-import type { NodeCodebaseDetail, NodeCodebaseUpdate } from "../shared/playable-codebase.js";
-import type { PlayableAddedNode, PlayablePresetSummary, PlayableProjectValidationResult as PlayableProjectValidation, PlayableThumbnailManifest } from "../shared/playable-editor.js";
 import type { PluginLogView, PluginSkillContent, PluginSourceUpdate, PluginUninstallPreview } from "../shared/plugins.js";
 import type { UpdateWebSearchSettings, WebSearchSettings } from "../shared/web-search.js";
 import type { ExternalAgentSettings, UpdateExternalAgentSettings } from "../shared/external-mcp.js";
@@ -151,9 +143,17 @@ declare global {
       runtime: DesktopRuntime;
       runtimeService?: DesktopRuntimeService;
       openExternal: (url: string) => Promise<void>;
-      /** Names an https page the Library is about to embed, which then stays on its own site. */
+      /** Names an https page an asset source is about to embed, which then stays on its own site. */
       allowLibraryEmbed?: (url: string) => Promise<void>;
+      /** A community game in a window of its own, one per game. */
+      communityGameWindow?: {
+        open: (gameId: string, playUrl: string, title: string) => Promise<boolean>;
+        isOpen: (gameId: string) => Promise<boolean>;
+        close: (gameId: string) => Promise<boolean>;
+        onChange: (listener: (gameId: string, open: boolean) => void) => () => void;
+      };
       setAppearance: (appearance: "system" | "light" | "dark") => Promise<void>;
+      zoom?: { get: () => number; set: (factor: number) => void };
       readUsageData?: () => Promise<boolean>;
       onUsageDataChanged?: (listener: (enabled: boolean) => void) => void;
       updateUsageData?: (enabled: boolean, initialize: boolean) => Promise<boolean>;
@@ -173,7 +173,7 @@ declare global {
       /** Brings the main window forward, for a notification the person clicked. */
       focusWindow?: () => Promise<void>;
       onPrepareClose?: (listener: () => Promise<void>) => () => void;
-      onCancelClose?: (listener: (error: string) => void) => () => void;
+      onCancelClose?: (listener: (error?: string) => void) => () => void;
       windowMenu?: {
         /** Names the application menu's items, in the app's language. */
         setLabels: (labels: Record<string, string>) => Promise<void>;
@@ -187,6 +187,8 @@ declare global {
         onState: (listener: (state: { maximized: boolean }) => void) => () => void;
       };
       openProjectFile: (projectId: string, filePath: string, mode?: ProjectFileOpenMode) => Promise<void>;
+      /** The code editors installed here, of those `openProjectFile` can open. */
+      installedEditors?: () => Promise<ProjectFileEditor[]>;
       browsePluginDirectory: (pluginId: string) => Promise<void>;
       browseAccountDirectory?: (runtime: AccountRuntimeId, profileId: string) => Promise<void>;
       revealPluginSkill: (pluginId: string, skillId: string) => Promise<void>;
@@ -197,33 +199,16 @@ declare global {
       removeProject?: (projectId: string) => Promise<void>;
       /** Builds the diagnostics ZIP without the background service, for when it is not running. */
       exportDiagnostics?: () => Promise<Uint8Array<ArrayBuffer>>;
+      /** Saves a project's archive or web build from the service straight to disk; older builds lack it. */
+      saveServiceDownload?: (route: string, version: string | undefined, fileName: string) => Promise<ServiceDownloadResult>;
       clipboard: {
         files: () => Promise<DesktopClipboardFile[]>;
         paste: () => Promise<void>;
       };
       capturePage: (bounds: { x: number; y: number; width: number; height: number }) => Promise<Uint8Array>;
-      /** Captures a Node's thumbnail in a hidden window, or says why it could not. */
-      captureNodeThumbnail?: (projectId: string, nodeId: string, viewport: { width: number; height: number }, batchId: string) => Promise<NodeThumbnailResult>;
-      /** Shares the editor build once, instead of compiling again for each capture. */
-      prepareNodeThumbnails?: (projectId: string, batchId: string, snapshot: PlayableThumbnailSnapshot) => Promise<void>;
-      /** Only a hidden thumbnail window can read its assigned snapshot. */
-      nodeThumbnailSnapshot?: () => Promise<PlayableThumbnailSnapshot | undefined>;
-      /** Cancels active and queued captures in a batch. */
-      cancelNodeThumbnails?: (batchId: string) => Promise<void>;
-      /** Called by the hidden thumbnail window once its capture is stored or failed. */
-      finishNodeThumbnail?: (captured: boolean, error?: string) => Promise<void>;
-      openPlaytest: (projectId: string, viewport: { width: number; height: number }) => Promise<void>;
       webGamePlayer?: WebGamePlayerBridge;
       /** The Browser panel's pages; absent outside the desktop app. */
       browser?: DesktopBrowserBridge;
-      /** Called from a Playtest window: shows the Node in the main window's editor. */
-      openPlayableNode?: (projectId: string, nodeId: string) => Promise<void>;
-      /** Called in the main window when a Playtest asks to open a Node. */
-      onOpenPlayableNode?: (listener: (projectId: string, nodeId: string) => void) => () => void;
-      /** Called from a Playtest window that cannot play: brings the project's editor forward. */
-      showPlaytestEditor?: (projectId: string) => Promise<void>;
-      /** Called in the main window when a Playtest asks for its project's editor. */
-      onShowPlaytestEditor?: (listener: (projectId: string) => void) => () => void;
       agentPlaytests?: {
         state: () => Promise<PlaytestWatchState>;
         setVisible: (visible: boolean) => Promise<PlaytestWatchState>;
@@ -266,7 +251,9 @@ declare global {
 }
 
 export async function createProject(input: CreateProjectRequest = {}): Promise<ProjectState> {
-  return request("/projects", { method: "POST", body: JSON.stringify(input) });
+  const project = await request<ProjectState>("/projects", { method: "POST", body: JSON.stringify(input) });
+  saveNewGameLayout(project);
+  return project;
 }
 
 /** The type a folder chosen to open names, as the new-project dialog lists types; none when it doesn't say. */
@@ -313,11 +300,6 @@ export async function listExamples(): Promise<ExampleSummary[]> {
   return request("/examples");
 }
 
-/** Installed plugins' project templates, named in the app's language. */
-export async function listProjectTemplates(): Promise<ProjectTemplateSummary[]> {
-  return request(`/project-templates?locale=${encodeURIComponent(language)}`);
-}
-
 export async function playExample(exampleId: string): Promise<{ url: string }> {
   return request(`/examples/${encodeURIComponent(exampleId)}/play`, { method: "POST" });
 }
@@ -331,13 +313,6 @@ export async function getExampleCover(exampleId: string): Promise<Blob | undefin
 
 export async function renameProject(projectId: string, name: string): Promise<ProjectState> {
   return request(`/projects/${projectId}`, { method: "PATCH", body: JSON.stringify({ name }) });
-}
-
-export async function updateProjectStartupDirectory(projectId: string, startupDirectory: string): Promise<ProjectState> {
-  return request(`/projects/${projectId}/settings/startup-directory`, {
-    method: "PUT",
-    body: JSON.stringify({ startupDirectory }),
-  });
 }
 
 export async function updateProjectRunSettings(projectId: string, input: ProjectRunSettings): Promise<ProjectState> {
@@ -368,7 +343,7 @@ export async function exportProject(projectId: string, version?: string): Promis
 export function archiveProjectName(fileName: string): string {
   let name = fileName.replace(/\.zip$/i, "");
   for (const lng of ["en", "zh-CN"]) {
-    const suffix = ` (${t("storySettings.projectFileSuffix", { lng })})`;
+    const suffix = ` (${t("canvasSettings.projectFileSuffix", { lng })})`;
     if (name.endsWith(suffix)) {
       name = name.slice(0, -suffix.length);
       break;
@@ -472,7 +447,7 @@ export function deleteAccountProfile(runtime: AccountRuntimeId, profileId: strin
 }
 
 /** A model comes back when the chosen account does not offer the chat's model and the chat moved to one it does. */
-export function setConversationAccountProfile(projectId: string, conversationId: string, runtime: AccountRuntimeId, profileId: string): Promise<{ profileId: string; model?: AgentModelRef; nativeReasoningLevel?: string }> {
+export function setConversationAccountProfile(projectId: string, conversationId: string, runtime: AccountRuntimeId, profileId: string): Promise<{ profileId: string; model?: AgentModelRef; nativeReasoningLevel?: string; fastMode?: boolean }> {
   return request(`/projects/${projectId}/conversations/${conversationId}/account-profile`, { method: "PUT", body: JSON.stringify({ runtime, profileId }) });
 }
 
@@ -734,17 +709,9 @@ export function subscribeToModelAuth(
   return () => controller.abort();
 }
 
-export async function listImageModels(): Promise<ImageModel[]> {
-  return request("/image-models");
-}
-
-export async function listVideoModels(): Promise<VideoModel[]> {
-  return request("/video-models");
-}
-
 /** Image models grouped by connected provider, with the reason a provider has none. */
 export async function listImageModelCatalog(): Promise<ImageModelCatalog> {
-  return request("/image-models/catalog");
+  return request(`/image-models/catalog?locale=${encodeURIComponent(language)}`);
 }
 
 export async function setDefaultMediaModel(usage: MediaModelUsage, model?: AgentModelRef): Promise<void> {
@@ -938,7 +905,10 @@ export interface AvailableProjectType {
   id: string;
   title: string;
   description?: string;
-  plugin?: { id: string; version: string };
+  /** The type's plugin: its icon's path when it has one, and its package digest. */
+  plugin?: { id: string; version: string; icon?: string; revision?: string };
+  /** The plugin gives the type a picture for its card. */
+  cover?: boolean;
   /** What the type's plugin asks for that the person hasn't allowed yet. */
   asks?: string[];
 }
@@ -947,9 +917,17 @@ export async function listProjectTypes(): Promise<AvailableProjectType[]> {
   return request(`/project-types?locale=${encodeURIComponent(language)}`);
 }
 
-/** Turns a plugin on in a project, at a version or its newest, or off. `id` is `publisher/name`. */
-export async function setProjectPlugin(projectId: string, id: string, on: boolean, version?: string): Promise<void> {
-  await request(`/projects/${encodeURIComponent(projectId)}/plugins/${pluginPath(id)}`, { method: "PUT", body: JSON.stringify(version ? { on, version } : { on }) });
+/** A plugin project type's picture, for its card and the new project dialog. `type` is `publisher/name:type`. */
+export async function readProjectTypeCover(type: string, signal?: AbortSignal): Promise<Blob> {
+  const at = type.lastIndexOf(":");
+  const response = await fetch(apiUrl(`/plugins/${encodeURIComponent(type.slice(0, at))}/project-types/${encodeURIComponent(type.slice(at + 1))}/cover`), { headers: runtimeHeaders(), signal });
+  if (!response.ok) throw await responseError(response);
+  return response.blob();
+}
+
+/** Turns a plugin on or off in a project. `id` is `publisher/name`. */
+export async function setProjectPlugin(projectId: string, id: string, on: boolean): Promise<void> {
+  await request(`/projects/${encodeURIComponent(projectId)}/plugins/${pluginPath(id)}`, { method: "PUT", body: JSON.stringify({ on }) });
 }
 
 /** Copies an installed plugin into a project, replacing a copy already there; Undo in Plugin changes takes it back. */
@@ -972,7 +950,7 @@ export async function turnOnProjectPlugin(projectId: string, id: string): Promis
   if (!item) return "not-offered";
   if (item.status === "active") return undefined;
   if (item.status === "invalid") return item.status;
-  if (item.used) return item.status;
+  if (item.used !== undefined) return item.status;
   await setProjectPlugin(projectId, id, true);
   return undefined;
 }
@@ -1049,9 +1027,6 @@ export function readPluginUpdates(): Promise<PluginSourceUpdate[]> {
 }
 
 /** The projects using each installed version of a plugin. */
-export function readPluginUsage(id: string): Promise<Record<string, string[]>> {
-  return request(`/plugin-store/${pluginPath(id)}/usage`);
-}
 
 export function readPluginUninstall(id: string, version: string): Promise<PluginUninstallPreview> {
   return request(`/plugin-store/${pluginPath(id)}/${encodeURIComponent(version)}/uninstall`);
@@ -1086,6 +1061,15 @@ export async function saveStorePluginConfiguration(id: string, changes: Record<s
 
 function pluginPath(id: string): string {
   return id.split("/").map(encodeURIComponent).join("/");
+}
+
+/** One random idea for a new project of the type, in the app's language; fails with no language model. */
+export async function generateGameIdea(input: { type: string; model?: { provider: string; id: string }; avoid?: string }): Promise<string> {
+  const result = await request<{ idea: string }>("/ideas/game", {
+    method: "POST",
+    body: JSON.stringify({ type: input.type, locale: language, ...(input.model ? { model: { provider: input.model.provider, id: input.model.id } } : {}), ...(input.avoid ? { avoid: input.avoid.slice(0, 2_000) } : {}) }),
+  });
+  return result.idea;
 }
 
 export async function getHomeComposerCapabilities(): Promise<ConversationCapabilities> {
@@ -1131,22 +1115,6 @@ export async function readPluginSkill(pluginId: string, skillId: string): Promis
 }
 
 
-export async function startToolJob(toolId: ToolId, input: RunToolRequest, title?: string, context?: ToolJobContext): Promise<ToolJob> {
-  return request(`/tools/${toolId}/jobs`, { method: "POST", body: JSON.stringify({ ...input, ...(title ? { title } : {}), ...(context ? { projectId: context.projectId, nodeId: context.nodeId } : {}) }) });
-}
-
-export async function listToolJobs(): Promise<ToolJob[]> {
-  return request("/tool-jobs");
-}
-
-export async function cancelToolJob(jobId: string): Promise<ToolJob> {
-  return request(`/tool-jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
-}
-
-export async function retryToolJob(jobId: string): Promise<ToolJob> {
-  return request(`/tool-jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" });
-}
-
 export async function publishProject(projectId: string, accessToken: string, metadata: Omit<PublishProjectRequest, "accessToken">): Promise<PublishResult> {
   const body: PublishProjectRequest = { accessToken, ...metadata };
   return request(`/projects/${projectId}/publish`, { method: "POST", body: JSON.stringify(body) });
@@ -1178,6 +1146,32 @@ export async function exportDiagnostics(): Promise<{ blob: Blob; fileName: strin
   } finally {
     window.clearTimeout(timeout);
   }
+}
+
+/**
+ * Saves a project's archive, or its web build, as `fileName`. The desktop app
+ * writes it to disk as it arrives, so a large project saves as well as a small
+ * one; a browser downloads it whole first. Resolves to false if the person
+ * cancels the save.
+ */
+export async function saveProjectDownload(kind: "project" | "web", projectId: string, fileName: string, version?: string): Promise<boolean> {
+  const save = window.ohMyGameDesktop?.saveServiceDownload;
+  if (save) {
+    const route = `/projects/${encodeURIComponent(projectId)}/${kind === "web" ? "build" : "export"}`;
+    const current = version ?? workspaceVersion(projectId);
+    assertWorkspaceVersion(projectId, current);
+    const result = await save(route, current, fileName);
+    if (result.status === "refused") throw bodyError(result.code, result.body);
+    return result.status === "saved";
+  }
+  const file = kind === "web" ? await buildWebGame(projectId, version) : await exportProject(projectId, version);
+  const url = URL.createObjectURL(file);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  return true;
 }
 
 /** Downloads the game as it publishes, to host on another site. */
@@ -1214,84 +1208,6 @@ export async function getProject(projectId: string): Promise<ProjectState> {
  */
 export async function ensureProjectPreview(projectId: string, { background = false }: { background?: boolean } = {}): Promise<{ url: string; title: string }> {
   return request(`/projects/${encodeURIComponent(projectId)}/preview?reuse=1${background ? "&background=1" : ""}`, { method: "POST" });
-}
-
-/** Whether an Interactive Story plays as its own page, or must be upgraded first. */
-export async function getStoryUpgrade(projectId: string): Promise<StoryUpgradeStatus> {
-  return request(`/projects/${projectId}/interactive-story/upgrade`);
-}
-
-export async function upgradeStory(projectId: string): Promise<StoryUpgradeResult> {
-  return request(`/projects/${projectId}/interactive-story/upgrade`, { method: "POST" });
-}
-
-export async function copyStoryLibraryMedia(projectId: string): Promise<StoryLibraryMediaResult> {
-  return request(`/projects/${projectId}/interactive-story/library-media`, { method: "POST" });
-}
-
-export async function getNodeRuntime(projectId: string): Promise<NodeRuntimeResponse> {
-  return request(`/projects/${projectId}/playable`);
-}
-
-export async function getNodeCodebase(projectId: string): Promise<NodeCodebaseDetail> {
-  return request(`/projects/${projectId}/playable/codebase`);
-}
-
-export async function getPlayableValidation(
-  projectId: string,
-  mode: "draft" | "publish" = "draft",
-): Promise<PlayableProjectValidation> {
-  return request(`/projects/${projectId}/playable/validation?mode=${mode}`);
-}
-
-export async function listPlayablePresets(): Promise<{ presets: PlayablePresetSummary[] }> {
-  return request("/playable/presets");
-}
-
-export async function addPlayableNode(
-  projectId: string,
-  body: { preset: string; id: string; title?: string; position?: { x: number; y: number } },
-  version?: string,
-): Promise<PlayableAddedNode> {
-  return request(`/projects/${projectId}/playable/nodes`, {
-    method: "POST",
-    body: JSON.stringify(body),
-    workspaceVersion: version,
-  });
-}
-
-export async function listPlayableThumbnails(projectId: string): Promise<PlayableThumbnailManifest> {
-  const { thumbnails } = await request<{ thumbnails: PlayableThumbnailManifest }>(`/projects/${projectId}/playable/thumbnails`);
-  return thumbnails;
-}
-
-export async function getPlayableThumbnail(projectId: string, nodeId: string): Promise<Blob | undefined> {
-  const response = await fetch(apiUrl(`/projects/${projectId}/playable/thumbnails/${encodeURIComponent(nodeId)}`), { headers: runtimeHeaders() });
-  if (response.status === 404) return undefined;
-  if (!response.ok) throw await responseError(response);
-  return response.blob();
-}
-
-export async function setPlayableThumbnail(projectId: string, nodeId: string, hash: string, image: Blob, version?: string): Promise<void> {
-  const response = await fetch(apiUrl(`/projects/${projectId}/playable/thumbnails/${encodeURIComponent(nodeId)}?hash=${encodeURIComponent(hash)}`), {
-    method: "PUT",
-    headers: { "content-type": "image/webp", ...projectRuntimeHeaders(projectId, version) },
-    body: image,
-  });
-  if (!response.ok) throw await responseError(response);
-}
-
-/** Rejects with status 409 when the project changed since `codebase.revision` was read. */
-export async function updateNodeCodebase(
-  projectId: string,
-  codebase: NodeCodebaseUpdate & { revision: string },
-  version?: string,
-): Promise<{ revision: string }> {
-  return request(`/projects/${projectId}/playable/codebase`, {
-    method: "PUT",
-    workspaceVersion: version,
-    body: JSON.stringify(codebase),
-  });
 }
 
 export async function getProjectCover(projectId: string): Promise<Blob | undefined> {
@@ -1366,42 +1282,33 @@ export async function deleteWorkspaceEntry(projectId: string, filePath: string):
   await request(`/projects/${encodeURIComponent(projectId)}/files?path=${encodeURIComponent(filePath)}`, { method: "DELETE" });
 }
 
-export async function saveProjectAssetToLibrary(projectId: string, filePath: string): Promise<LibraryAsset> {
-  return request(`/projects/${encodeURIComponent(projectId)}/assets/library?path=${encodeURIComponent(filePath)}`, { method: "POST" });
-}
 
-export async function listLibraryAssets(): Promise<LibraryAssetSummary[]> {
-  return request("/library/assets");
-}
-
-export async function createLibraryImage(input: CreateLibraryImageRequest): Promise<LibraryAsset> {
-  return request("/library/assets", { method: "POST", body: JSON.stringify(input) });
-}
-
-export interface LibraryUploadOptions {
-  duration?: number;
-  purpose?: LibraryAssetPurpose;
-  /** The Library video or audio an upload was cut from. */
-  derivedFrom?: LibraryAssetDerivation;
-  /** Show it on the Library page. Without it, the upload is only stored for the project that uses it. */
-  saved?: boolean;
-}
-
-export async function uploadLibraryAsset(file: File, mediaType: LibraryUploadMediaType, { duration, purpose, derivedFrom, saved }: LibraryUploadOptions = {}): Promise<LibraryAsset> {
-  const query = new URLSearchParams({ name: file.name, mediaType });
-  if (duration !== undefined) query.set("duration", String(duration));
-  if (purpose !== undefined) query.set("purpose", purpose);
-  if (saved) query.set("saved", "true");
-  if (derivedFrom) {
-    query.set("trimSource", derivedFrom.assetId);
-    query.set("trimStart", String(derivedFrom.trim.start));
-    query.set("trimEnd", String(derivedFrom.trim.end));
-  }
-  return request(`/library/assets/upload?${query}`, {
+/** Adds a media file from this computer to the project's media, returning its path there. */
+export async function uploadProjectMedia(projectId: string, file: File, mediaType: LibraryUploadMediaType): Promise<{ path: string }> {
+  return request(`/projects/${encodeURIComponent(projectId)}/media?${new URLSearchParams({ name: file.name, mediaType })}`, {
     method: "POST",
     headers: { "content-type": "application/octet-stream" },
     body: file,
   });
+}
+
+/** Copies a media file from a project, this one or another, into the project's media. */
+export async function copyProjectMedia(projectId: string, from: { projectId: string; path: string }): Promise<{ path: string }> {
+  return request(`/projects/${encodeURIComponent(projectId)}/media/copy`, { method: "POST", body: JSON.stringify(from) });
+}
+
+/** Adds a media file from this computer to the project and its canvas. */
+export async function addCanvasMedia(projectId: string, file: File, mediaType: LibraryUploadMediaType): Promise<CanvasAssetCatalogEntry> {
+  return request(`/projects/${encodeURIComponent(projectId)}/canvas/assets?${new URLSearchParams({ name: file.name, mediaType })}`, {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream" },
+    body: file,
+  });
+}
+
+/** Puts a project's media file on the canvas: one of this project's as it is, another project's as a copy. */
+export async function addCanvasMediaFromProject(projectId: string, from: { projectId: string; path: string }): Promise<CanvasAssetCatalogEntry> {
+  return request(`/projects/${encodeURIComponent(projectId)}/canvas/assets/media`, { method: "POST", body: JSON.stringify(from) });
 }
 
 /** Copies a file that is not a document, table or media asset into the project, beside its media (`.ohmygame/media/files/`). */
@@ -1418,41 +1325,44 @@ export async function createCanvasImportFolder(projectId: string, name: string):
   return request(`/projects/${encodeURIComponent(projectId)}/canvas/folders`, { method: "POST", body: JSON.stringify({ name }) });
 }
 
-export async function getLibraryAsset(assetId: string): Promise<Blob> {
-  const response = await fetch(apiUrl(`/library/assets/${encodeURIComponent(assetId)}/content`), { headers: runtimeHeaders() });
+export function modelThumbnailQuery(projectId: string, path: string, large: boolean): string {
+  const query = new URLSearchParams({ project: projectId, path });
+  query.set("size", large ? "large" : "small");
+  return query.toString();
+}
+
+export async function getModelThumbnail(query: string, signal: AbortSignal): Promise<{ version?: string; image?: Blob }> {
+  const response = await fetch(apiUrl("/model-thumbnails?" + query), { headers: runtimeHeaders(), signal });
   if (!response.ok) throw await responseError(response);
-  return response.blob();
+  if (!response.headers.get("content-type")?.startsWith("image/png")) return response.json();
+  return { image: await response.blob(), version: response.headers.get("etag")?.replaceAll('"', "") };
 }
 
-/** Copies a Library asset into the project's media (`.ohmygame/media/imported/`); sending the same asset again returns the existing file. */
-export async function addLibraryAssetToProject(projectId: string, assetId: string): Promise<{ path: string; assetId: string }> {
-  return request(`/projects/${encodeURIComponent(projectId)}/library-assets/${encodeURIComponent(assetId)}`, { method: "POST" });
+export async function saveModelThumbnail(query: string, version: string, image: Blob): Promise<void> {
+  const response = await fetch(apiUrl("/model-thumbnails?" + query + "&version=" + encodeURIComponent(version)), {
+    method: "PUT", headers: { ...runtimeHeaders(), "content-type": "application/octet-stream" }, body: image,
+  });
+  if (!response.ok) throw await responseError(response);
 }
 
-export async function renameLibraryAsset(assetId: string, name: string): Promise<LibraryAsset> {
-  return request(`/library/assets/${encodeURIComponent(assetId)}`, { method: "PATCH", body: JSON.stringify({ name }) });
-}
-
-/** The Library's sources from plugins, shown as tabs beside Local. */
+/** Plugins' asset sources, shown as tabs in a project's Assets. */
 export async function listLibrarySources(): Promise<LibrarySource[]> {
-  return request(`/library/sources?locale=${encodeURIComponent(language)}`);
+  return request(`/asset-sources?locale=${encodeURIComponent(language)}`);
 }
 
 export async function searchLibrarySource(search: LibrarySourceSearchRequest, signal?: AbortSignal): Promise<LibrarySourceResults> {
-  return request("/library/sources/search", { method: "POST", body: JSON.stringify(search), ...(signal ? { signal } : {}) });
+  return request("/asset-sources/search", { method: "POST", body: JSON.stringify(search), ...(signal ? { signal } : {}) });
 }
 
-/** Fetches a source's result and puts it in the Library; adding it again returns the same asset. */
-/** Adds a source's result to the Library, with the credit it showed for a source whose download gives none. */
-export async function addLibrarySourceItem(source: string, item: Pick<LibrarySourceItem, "id" | "mediaType" | "author" | "license" | "url">): Promise<LibraryAsset> {
+/**
+ * Downloads a source's result into the project's media, with its credit in
+ * CREDITS.md, keeping the credit it showed for a source whose download gives none.
+ */
+export async function addSourceItemToProject(projectId: string, source: string, item: Pick<LibrarySourceItem, "id" | "mediaType" | "author" | "license" | "url">): Promise<{ path: string; name: string }> {
   const { id, mediaType, author, license, url } = item;
-  return request("/library/sources/add", { method: "POST", body: JSON.stringify({ source, id, mediaType, ...(author ? { author } : {}), ...(license ? { license } : {}), ...(url ? { url } : {}) }) });
+  return request(`/projects/${encodeURIComponent(projectId)}/assets/source`, { method: "POST", body: JSON.stringify({ source, id, mediaType, ...(author ? { author } : {}), ...(license ? { license } : {}), ...(url ? { url } : {}) }) });
 }
 
-/** Takes an asset out of the Library; projects that use it keep it, and its file goes only when none does. */
-export async function removeLibraryAsset(assetId: string): Promise<void> {
-  await request(`/library/assets/${encodeURIComponent(assetId)}`, { method: "DELETE" });
-}
 
 export async function getWorkspaceFile(projectId: string, filePath: string): Promise<WorkspaceFileContent> {
   return request(`/projects/${projectId}/files/content?path=${encodeURIComponent(filePath)}`);
@@ -1467,9 +1377,10 @@ export async function getConversationImage(url: string, signal?: AbortSignal): P
   return response.blob();
 }
 
-export async function getWorkspaceAsset(projectId: string, filePath: string): Promise<Blob> {
+export async function getWorkspaceAsset(projectId: string, filePath: string, signal?: AbortSignal): Promise<Blob> {
   const response = await fetch(apiUrl(`/projects/${projectId}/files/raw?path=${encodeURIComponent(filePath)}`), {
     headers: runtimeHeaders(),
+    ...(signal ? { signal } : {}),
   });
   if (!response.ok) throw await responseError(response);
   return response.blob();
@@ -1534,6 +1445,10 @@ export async function setConversationModel(
     method: "PUT",
     body: JSON.stringify(modelRef(model)),
   });
+}
+
+export function setConversationFastMode(projectId: string, conversationId: string, enabled: boolean): Promise<ConversationAgentSettings> {
+  return request(`/projects/${projectId}/conversations/${conversationId}/fast-mode`, { method: "PUT", body: JSON.stringify({ enabled }) });
 }
 
 export function setConversationReasoning(projectId: string, conversationId: string, level: AgentReasoningLevel): Promise<AgentReasoningLevel>;
@@ -1602,18 +1517,6 @@ export async function getConversationCapabilities(projectId: string, conversatio
   return request(`/projects/${projectId}/conversations/${conversationId}/capabilities?locale=${encodeURIComponent(language)}`);
 }
 
-export async function approvePlan(projectId: string, conversationId: string): Promise<PromptResponse> {
-  return request(`/projects/${projectId}/conversations/${conversationId}/plan/approve`, { method: "POST" });
-}
-
-export async function cancelPlan(projectId: string, conversationId: string): Promise<void> {
-  await request(`/projects/${projectId}/conversations/${conversationId}/plan`, { method: "DELETE" });
-}
-
-export async function refinePlan(projectId: string, conversationId: string): Promise<void> {
-  await request(`/projects/${projectId}/conversations/${conversationId}/plan/refine`, { method: "POST" });
-}
-
 export async function answerQuestionnaire(
   projectId: string,
   conversationId: string,
@@ -1629,10 +1532,11 @@ export async function reviseLastPrompt(
   projectId: string,
   conversationId: string,
   prompt: string,
+  mode: PromptMode = "normal",
 ): Promise<PromptResponse> {
   return request(`/projects/${projectId}/conversations/${conversationId}/revise-last`, {
     method: "POST",
-    body: JSON.stringify({ prompt }),
+    body: JSON.stringify({ prompt, ...(mode === "planning" ? { mode } : {}) }),
   });
 }
 
@@ -1691,6 +1595,24 @@ export async function restoreUnfinished(projectId: string): Promise<void> {
   return request(`/projects/${projectId}/checkpoints/unfinished/restore`, { method: "POST" });
 }
 
+/** What the project's file history takes on disk. With a time, also what clearing the history before it frees, and how many turns can no longer be undone. */
+export async function getCheckpointHistory(projectId: string, before?: number): Promise<CheckpointHistory> {
+  return request(`/projects/${projectId}/checkpoints/history${before === undefined ? "" : `?before=${before}`}`);
+}
+
+/** After how many days every project's file history is cleared automatically; 0 keeps it. */
+export function getFileHistorySettings(): Promise<{ autoClearDays: number; problem?: string }> {
+  return request("/settings/file-history");
+}
+export function setFileHistorySettings(autoClearDays: number): Promise<{ autoClearDays: number }> {
+  return request("/settings/file-history", { method: "PUT", body: JSON.stringify({ autoClearDays }) });
+}
+
+/** Removes the project's file history from before a time. The turns of that time can no longer be undone. */
+export async function clearCheckpointHistory(projectId: string, before: number): Promise<void> {
+  await request(`/projects/${projectId}/checkpoints/history/clear`, { method: "POST", body: JSON.stringify({ before }) });
+}
+
 export async function removePendingPrompt(projectId: string, conversationId: string, turnId: string): Promise<void> {
   await request(`/projects/${projectId}/conversations/${conversationId}/queue/${turnId}`, { method: "DELETE" });
 }
@@ -1738,6 +1660,16 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The request got no answer. Not an ApiError: the service may still have
+ * acted on it, so callers that tell a refusal from a lost request still can.
+ */
+export class ServiceUnreachableError extends Error {
+  constructor() {
+    super(t("api.serviceUnavailable"));
+  }
+}
+
 export async function request<T>(path: string, init: WorkspaceRequestInit = {}): Promise<T> {
   const projectId = /^\/projects\/([^/?]+)/.exec(path)?.[1];
   const observedVersion = projectId ? workspaceVersion(projectId) : undefined;
@@ -1750,6 +1682,10 @@ export async function request<T>(path: string, init: WorkspaceRequestInit = {}):
       ...(projectId ? { "x-workspace-version": init.workspaceVersion ?? observedVersion! } : {}),
       ...init.headers,
     },
+  }).catch((error: unknown) => {
+    // The browser's "Failed to fetch" means the service didn't answer; say so in the person's language.
+    if (error instanceof TypeError) throw new ServiceUnreachableError();
+    throw error;
   });
   const version = response.headers.get("x-workspace-version");
   if (projectId && version && (!init.method || init.method === "GET") && workspaceVersion(projectId) === observedVersion) observeWorkspaceVersion(projectId, version);
@@ -1759,9 +1695,15 @@ export async function request<T>(path: string, init: WorkspaceRequestInit = {}):
 }
 
 async function responseError(response: Response): Promise<ApiError> {
-  const body = await response.json().catch(() => ({})) as { error?: string; message?: string; code?: string; conflicts?: unknown; blocked?: unknown; panel?: unknown };
+  return bodyError(response.status, await response.json().catch(() => ({})));
+}
+
+/** The error a service response carries, from its status and parsed body. */
+function bodyError(status: number, parsed: unknown): ApiError {
+  const body = (parsed && typeof parsed === "object" ? parsed : {}) as { error?: string; message?: string; code?: string; errorCode?: unknown; conflicts?: unknown; blocked?: unknown; panel?: unknown };
   const conflicts = Array.isArray(body.conflicts) && body.conflicts.every((path) => typeof path === "string") ? body.conflicts as string[] : undefined;
-  return new ApiError(mediaMigrationError(body.message ?? body.error ?? t("api.requestFailed", { status: response.status })), response.status, body.code, conflicts, body.blocked === true || undefined, typeof body.panel === "string" ? body.panel : undefined);
+  const message = body.code === NO_TEXT_MODEL ? t("api.noTextModel") : modelFailureText(body.errorCode) ?? mediaMigrationError(body.message ?? body.error ?? t("api.requestFailed", { status }));
+  return new ApiError(message, status, body.code, conflicts, body.blocked === true || undefined, typeof body.panel === "string" ? body.panel : undefined);
 }
 
 async function streamProjectEvents(
@@ -2167,6 +2109,14 @@ export async function getProjectPluginCanvas(projectId: string): Promise<import(
   return request(`/projects/${encodeURIComponent(projectId)}/plugin-canvas?locale=${encodeURIComponent(language)}`);
 }
 
+/** A plugin preset's preview picture; `id` is `publisher/name:preset`. */
+export async function readProjectPluginCanvasPresetPreview(projectId: string, id: string, signal?: AbortSignal): Promise<Blob> {
+  const [plugin = "", preset = ""] = id.split(":");
+  const response = await fetch(apiUrl(`/projects/${encodeURIComponent(projectId)}/plugin-canvas/presets/${plugin.split("/").map(encodeURIComponent).join("/")}/${encodeURIComponent(preset)}/preview`), { headers: projectRuntimeHeaders(projectId), signal });
+  if (!response.ok) throw await responseError(response);
+  return response.blob();
+}
+
 /** A plugin preset's nodes and edges; `id` is `publisher/name:preset`. */
 export async function getProjectPluginCanvasPreset(projectId: string, id: string): Promise<import("../shared/canvas-plugin-nodes.js").CanvasPresetBoard> {
   const [plugin = "", preset = ""] = id.split(":");
@@ -2197,6 +2147,22 @@ export async function getPluginUsage(projectId: string, plugin: string): Promise
 /** The person's language models a page with `models` may ask. */
 export async function listPluginModels(projectId: string, plugin: string): Promise<unknown> {
   return (await request<{ models: unknown[] }>(`/projects/${encodeURIComponent(projectId)}/plugin-models/${plugin}`)).models;
+}
+
+/** The person's image or audio models a page with `media` may use. */
+export async function listPluginGenerationModels(projectId: string, plugin: string, media: "image" | "audio", kind?: string): Promise<unknown> {
+  const query = new URLSearchParams({ media, ...(kind ? { kind } : {}) });
+  return request(`/projects/${encodeURIComponent(projectId)}/plugin-media/${plugin}?${query}`);
+}
+
+/** Makes an image or audio for a page with `media`; the daemon checks the request. */
+export async function generatePluginMedia(projectId: string, plugin: string, body: unknown, signal: AbortSignal): Promise<{ files: Array<{ data: string; type: string }> }> {
+  return request(`/projects/${encodeURIComponent(projectId)}/plugin-media/${plugin}/generate`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
 }
 
 /** Asks one of the person's language models for a page with `models`; the daemon checks the request. */
@@ -2249,15 +2215,16 @@ export async function clearPluginAssistant(projectId: string, plugin: string, pa
   await request(`/projects/${encodeURIComponent(projectId)}/plugin-assistant/${plugin}?panel=${encodeURIComponent(panel)}`, { method: "DELETE" });
 }
 
-/** Adds a file a plugin's page made to the Library, under the plugin's name. */
-export async function addPluginLibraryAsset(projectId: string, plugin: string, name: string, contents: Blob, prompt?: string): Promise<{ id: string; name: string; mediaType: string }> {
+/** Adds a file a plugin's page made to the project's media. */
+export async function addPluginAsset(projectId: string, plugin: string, name: string, contents: Blob, prompt?: string): Promise<{ id: string; path: string; name: string; mediaType: string }> {
   const query = new URLSearchParams({ name, ...(prompt ? { prompt } : {}) });
-  const asset = await request<{ id: string; name: string; mediaType: string }>(`/projects/${encodeURIComponent(projectId)}/plugin-library/${plugin}?${query}`, {
+  const asset = await request<{ path: string; name: string; mediaType: string }>(`/projects/${encodeURIComponent(projectId)}/plugin-library/${plugin}?${query}`, {
     method: "POST",
     headers: { "content-type": "application/octet-stream" },
     body: contents,
   });
-  return { id: asset.id, name: asset.name, mediaType: asset.mediaType };
+  // `library.add` resolved with a Library id; the file's path stands in for it.
+  return { id: asset.path, path: asset.path, name: asset.name, mediaType: asset.mediaType };
 }
 
 /** Names the panel so its file operations can join the tool running there. */

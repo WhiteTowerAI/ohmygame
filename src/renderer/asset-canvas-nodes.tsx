@@ -1,19 +1,22 @@
 import { audioModelsForKind, defaultAudioModelForKind } from "./canvas-audio-selection.js";
-import type { AssetCanvasDocument, ImageResolution, VideoAspectRatio, VideoResolution, VideoModel, Model3DOperation, Model3DGenerationConfig, Model3DOptions, Model3DModel, Model3DActionId, Model3DAnimationAction, ImageAspectRatio, MediaProviderStatus } from "../shared/contracts.js";
+import type { AssetCanvasDocument, ImageModel, ImageModelParams, ImageResolution, VideoAspectRatio, VideoResolution, VideoModel, Model3DOperation, Model3DGenerationConfig, Model3DOptions, Model3DModel, Model3DActionId, Model3DAnimationAction, ImageAspectRatio, MediaProviderStatus, ProviderCapability } from "../shared/contracts.js";
 import { IMAGE_MAX_REFERENCE_IMAGES } from "../shared/contracts.js";
 import type { NodeProps } from "@xyflow/react";
 import { type AssetCanvasFlowNode, OUTPUT_HANDLE, sameImageModel, effectivePrompt, modelRefKey, sameModel, errorMessage, modelKey, type AssetCanvasFlowData, nodeModel3DConfig, nodeModel3D, modelRef, titleCase, MediaViewButton, type MediaNodeRuntime, type ReferenceStripRuntime, MEDIA_NODE_MAX_HEIGHT, MEDIA_NODE_MAX_WIDTH, MEDIA_NODE_MIN_WIDTH, MEDIA_NODE_MIN_HEIGHT } from "./asset-canvas-flow.js";
-import { CanvasNodeResizer, CanvasNodeSizeActions } from "./canvas-node-resizer.js";
+import { CanvasNodeResizer } from "./canvas-node-resizer.js";
 import { CanvasNodeLabel, type CanvasNodeDetails } from "./canvas-node-label.js";
-import { FileText, Film, Music2, Box, Image as ImageIcon, Folder, Package, WandSparkles, X, Search, LoaderCircle, Check, Plus, Pause, Play, VolumeX, Volume2, Square, ArrowUp, Upload, SlidersHorizontal, ChevronDown } from "./icons.js";
+import { Type, Maximize, Film, Music2, Box, Image as ImageIcon, Folder, Package, Running, X, Search, Spinner, Check, Plus, Pause, Play, VolumeX, Volume2, Stop, ArrowUp, Upload, SlidersHorizontal, ChevronDown } from "./icons.js";
 import { t, tNodes } from "./i18n.js";
 import { localizedTemplateText } from "./template-text.js";
 import { TemplateExampleImage } from "./template-example-cache.js";
-import { CanvasTextarea, CanvasTextComposer } from "./canvas-text-composer.js";
+import { CanvasTextarea, CanvasTextComposer, textEffortData } from "./canvas-text-composer.js";
 import { CanvasComposer, CanvasPort } from "./canvas-node-interactions.js";
 import { CanvasNodeReferenceStrip, CanvasReferenceThumbnail } from "./canvas-node-references.js";
-import { preferredImageOption, combineAssetCanvasPrompt, EFFECT_LIBRARY_DEFAULT_PROMPT_TEMPLATE } from "../shared/asset-canvas.js";
+import { preferredImageOption, combineAssetCanvasPrompt } from "../shared/asset-canvas.js";
 import { CanvasChipSelect, type CanvasChipNote } from "./canvas-chip-select.js";
+import { chipMark } from "./model-selector.js";
+import { canvasNodeParamValue, pluginParamIssue } from "../shared/canvas-plugin-nodes.js";
+import type { PluginParamView } from "../shared/plugins.js";
 import { videoReferenceMode, videoReferenceAliases, sameVideoReference, resolveVideoMentions, videoReferenceLimit, videoReferenceAspectRatios } from "../shared/video-references.js";
 import { useEffect, type CSSProperties, useState, useRef, useMemo, type SyntheticEvent } from "react";
 import { VideoReferencePrompt } from "./video-reference-prompt.js";
@@ -31,9 +34,10 @@ import type { DroppedFolder } from "./canvas-file-import.js";
 import { formatBytes } from "./format-bytes.js";
 import { listModel3DAnimations } from "./api.js";
 import { createPortal } from "react-dom";
-import { LibraryAssetPicker } from "./node-workbench.js";
-import type { LibraryAsset } from "./library-assets.js";
-import { settingsHash } from "./routes.js";
+import { Button, Dialog } from "./ui/index.js";
+import { MediaPicker } from "./media-picker.js";
+import type { CanvasMedia } from "./media-assets.js";
+import { providersHash } from "./routes.js";
 import { PixelAssetTemplateGuide } from "./asset-canvas-template-guide.js";
 import { PIXEL_ASSET_TEMPLATE_NOTE, pixelAssetTemplateGuideCategory } from "./asset-canvas-pixel-workflows.js";
 import { pixelExampleImageUrl } from "./asset-canvas-pixel-examples.js";
@@ -46,24 +50,28 @@ export function canvasHistoryKey(canvas: AssetCanvasDocument): string {
 
 export function TextNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
   const runtime = data.textRuntime;
+  // compat: since beta.5.12, remove from beta.7 and 2027-01-24. Guides and
+  // step notes that earlier presets and Home templates saved show read-only in
+  // the current language; presets now add ordinary text nodes.
   const category = pixelAssetTemplateGuideCategory(data.instruction);
-  if (category) return <div className="story-node story-text-node asset-template-guide-node">
-    <div data-alignment-frame className="story-text-output">
-      <CanvasNodeLabel icon={FileText} label={t("assetCanvas.pixelPresets.introductionTitle", { category: t(`assetCanvas.pixelPresets.categories.${category}`) })} details={data.nodeDetails} />
+  if (category) return <div className="canvas-node canvas-text-node asset-template-guide-node">
+    <div data-alignment-frame className="canvas-text-output">
+      <CanvasNodeLabel icon={Type} label={t("assetCanvas.pixelPresets.introductionTitle", { category: t(`assetCanvas.pixelPresets.categories.${category}`) })} details={data.nodeDetails} />
       <PixelAssetTemplateGuide category={category} />
     </div>
   </div>;
-  if (data.instruction === PIXEL_ASSET_TEMPLATE_NOTE) return <div className="story-node story-text-node asset-template-guide-node">
-    <div data-alignment-frame className="story-text-output">
-      <CanvasNodeLabel icon={FileText} label={t("assetCanvas.node.text")} details={data.nodeDetails} />
+  if (data.instruction === PIXEL_ASSET_TEMPLATE_NOTE) return <div className="canvas-node canvas-text-node asset-template-guide-node">
+    <div data-alignment-frame className="canvas-text-output">
+      <CanvasNodeLabel icon={Type} label={t("assetCanvas.node.text")} details={data.nodeDetails} />
       <div className="asset-template-guide-content nodrag nowheel"><p className="asset-template-guide-instruction">{localizedTemplateText(data.text)}</p></div>
     </div>
   </div>;
   return (
-    <div className={`story-node story-text-node${selected ? " is-selected" : ""}`}>
+    <div className={`canvas-node canvas-text-node${selected ? " is-selected" : ""}`}>
       <CanvasNodeResizer selected={selected} runtime={data.resizeRuntime} />
-      <div data-alignment-frame className="story-text-output">
-        <CanvasNodeLabel icon={FileText} label={t("assetCanvas.node.text")} details={data.nodeDetails} className="is-text" />
+      <div data-alignment-frame className="canvas-text-output">
+        {/* The larger editor opens from the header, shown on hover like the details button, so the text keeps the whole body. */}
+        <CanvasNodeLabel icon={Type} label={t("assetCanvas.node.text")} details={data.nodeDetails} className="is-text" trailing={data.resizeRuntime?.open ? <button className="canvas-node-details canvas-node-expand nodrag" type="button" title={t("canvasNode.expandText")} aria-label={t("canvasNode.expandText")} onClick={data.resizeRuntime.open}><Maximize size="xs" /></button> : undefined} />
         <CanvasTextarea
           className={selected ? "nodrag nowheel" : "nodrag"}
           aria-label={t("assetCanvas.textOutput")}
@@ -75,21 +83,20 @@ export function TextNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>
           placeholder={t("assetCanvas.textPlaceholder")}
           onChange={(text) => runtime?.onChange({ ...data, textRuntime: undefined, text })}
         />
-        <footer className={`design-document-node-footer nodrag nowheel${selected ? "" : " is-hidden"}`}><span /><div className="design-document-node-actions"><CanvasNodeSizeActions runtime={data.resizeRuntime} /></div></footer>
       </div>
       {data.panelOpen ? (
         <div className="canvas-node-auxiliary">
-        <CanvasTextComposer models={runtime?.models ?? []} modelStatus={runtime?.modelStatus ?? "loading"} defaultModel={runtime?.defaultModel} defaultReasoningLevel={runtime?.defaultReasoningLevel}
+        <CanvasTextComposer models={runtime?.models ?? []} modelStatus={runtime?.modelStatus ?? "loading"} defaultModel={runtime?.defaultModel} defaultReasoningLevel={runtime?.defaultReasoningLevel} defaultNativeReasoningLevel={runtime?.defaultNativeReasoningLevel}
           references={runtime ? <CanvasNodeReferenceStrip {...runtime} /> : null}
-          model={data.textModel} reasoningLevel={data.reasoningLevel} instruction={data.instruction ?? ""} generating={runtime?.generating} busy={runtime?.busy} error={runtime?.error}
+          model={data.textModel} effort={{ reasoningLevel: data.reasoningLevel, nativeReasoningLevel: data.nativeReasoningLevel }} instruction={data.instruction ?? ""} generating={runtime?.generating} busy={runtime?.busy} error={runtime?.error}
           onInstruction={(instruction) => runtime?.onChange({ ...data, textRuntime: undefined, instruction })}
-          onModel={(textModel, reasoningLevel) => runtime?.onChange({ ...data, textRuntime: undefined, textModel, reasoningLevel })}
-          onReasoningChange={(reasoningLevel) => runtime?.onChange({ ...data, textRuntime: undefined, textModel: data.textModel ?? runtime.defaultModel, reasoningLevel })}
-          onGenerate={(model, reasoningLevel) => runtime?.onGenerate(model, reasoningLevel)} />
+          onModel={(textModel, effort) => runtime?.onChange({ ...data, textRuntime: undefined, textModel, ...textEffortData(effort) })}
+          onEffort={(effort) => runtime?.onChange({ ...data, textRuntime: undefined, textModel: data.textModel ?? runtime.defaultModel, ...textEffortData(effort) })}
+          onGenerate={(model, effort) => runtime?.onGenerate(model, effort)} />
         </div>
       ) : null}
-      <CanvasPort className="story-text-output-handle" id="references" type="target" />
-      <CanvasPort className="story-text-output-handle" id={OUTPUT_HANDLE} type="source" />
+      <CanvasPort className="canvas-text-output-handle" id="references" type="target" />
+      <CanvasPort className="canvas-text-output-handle" id={OUTPUT_HANDLE} type="source" />
     </div>
   );
 }
@@ -105,11 +112,11 @@ function BackgroundRemovalNode({ data, selected }: Pick<NodeProps<AssetCanvasFlo
   return <MediaNodeShell kind="image" label={t("assetCanvas.mediaTools.remove-image-background")} expandable={false} emptyHint={t("assetCanvas.backgroundRemovalHint")} selected={selected} panelOpen={data.panelOpen} assetId={data.assetId} assetAspectRatio={data.assetAspectRatio} runtime={runtime} details={data.nodeDetails}>
     <MediaReferenceStrip runtime={runtime} />
     {runtime?.error ? <p role="alert">{runtime.error}</p> : null}
-    <div className="story-media-controls">
+    <div className="canvas-media-controls">
       <CanvasChipSelect label={t("assetCanvas.imageModel")} wide value={selectedModel ? modelRefKey(selectedModel) : undefined}
         placeholder={data.model ? t("assetCanvas.unavailableModel") : models.length ? t("assetCanvas.selectModel") : t("assetCanvas.noBackgroundRemovalModel")}
-        options={models.map((model) => ({ value: modelRefKey(model), label: model.name, group: model.providerName }))}
-        notes={providerNotes(runtime?.providers)} action={MANAGE_PROVIDERS} disabled={runtime?.busy}
+        options={models.map((model) => ({ value: modelRefKey(model), label: model.name, group: model.providerName, mark: chipMark(model) }))}
+        notes={providerNotes(runtime?.providers)} action={manageProviders("image")} disabled={runtime?.busy}
         onChange={(key) => { const model = models.find((candidate) => modelRefKey(candidate) === key); if (model && runtime) runtime.onChange({ ...data, imageRuntime: undefined, model: modelRef(model) }); }} />
       <GenerateMediaButton kind="image" assetId={data.assetId} runtime={runtime} disabled={!canGenerate} />
     </div>
@@ -134,6 +141,13 @@ function GenerativeImageNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowN
     .filter((option) => selectedModel?.supportsResolution === false || option.resolution === data.resolution)
     .map((option) => option.aspectRatio))];
 
+  const modelParams = selectedModel?.params ?? [];
+  const paramValues = data.modelParams ?? {};
+  const paramValue = (param: PluginParamView) => canvasNodeParamValue(param, Object.hasOwn(paramValues, param.key) ? paramValues[param.key] : undefined);
+  // Choices sit with the model as chips; text and numbers get a field each.
+  const chipParams = modelParams.filter((param) => param.type === "select" || param.type === "boolean");
+  const fieldParams = modelParams.filter((param) => param.type === "text" || param.type === "number");
+
   const referencesNeeded = Math.max(0, (selectedModel?.minReferenceImages ?? 0) - (data.images?.length ?? 0));
   const promptOrReference = effectivePrompt(data, runtime).trim() || (selectedModel?.promptOptionalWithReference && data.images?.length);
   const canGenerate = !runtime?.busy && !runtime?.generating && Boolean(promptOrReference && selectedModel && !referenceUnavailable && !referencesNeeded && (data.quickReskinMode === "person-clothing" ? data.images?.length === 2 : data.presetId !== "quick-reskin" || data.images?.length === 1));
@@ -145,7 +159,17 @@ function GenerativeImageNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowN
       : model?.generationOptions.find((candidate) => candidate.resolution === data.resolution && candidate.aspectRatio === data.aspectRatio)
         ?? preferredImageOption(model, data.aspectRatio);
     if (!model || !runtime) return;
-    runtime.onChange({ ...data, imageRuntime: undefined, model: { provider: model.provider, id: model.id }, ...(option ? { resolution: option.resolution, aspectRatio: option.aspectRatio } : {}) });
+    const modelParams = imageModelParamsFor(model, data.modelParams);
+    runtime.onChange({ ...data, imageRuntime: undefined, model: { provider: model.provider, id: model.id }, modelParams, ...(option ? { resolution: option.resolution, aspectRatio: option.aspectRatio } : {}) });
+  }
+
+  function setModelParam(param: PluginParamView, value: string | number | boolean): void {
+    if (!runtime || !selectedModel) return;
+    const next: ImageModelParams = { ...imageModelParamsFor(selectedModel, data.modelParams) };
+    // Only changes from the default are saved, so a later default from the plugin still applies.
+    if (value === canvasNodeParamValue(param, undefined)) delete next[param.key];
+    else next[param.key] = value;
+    runtime.onChange({ ...data, imageRuntime: undefined, modelParams: Object.keys(next).length ? next : undefined });
   }
 
   function selectResolution(resolution: ImageResolution): void {
@@ -162,17 +186,17 @@ function GenerativeImageNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowN
         event.target.value = "";
         if (file) runtime?.onUploadSourceImage(file);
       }} />
-      <button type="button" disabled={runtime?.uploading} onClick={() => sourceInput.current?.click()}><Upload size={14} />{t("assetCanvasTemplates.uploadReference")}</button>
-      <button type="button" disabled={runtime?.uploading} onClick={() => setLibraryOpen(true)}><Folder size={14} />{t("assetCanvasTemplates.libraryReference")}</button>
+      <button type="button" disabled={runtime?.uploading} onClick={() => sourceInput.current?.click()}><Upload size="sm" />{t("assetCanvasTemplates.uploadReference")}</button>
+      <button type="button" disabled={runtime?.uploading} onClick={() => setLibraryOpen(true)}><Folder size="sm" />{t("assetCanvasTemplates.libraryReference")}</button>
     </div>
     {runtime?.error ? <p role="alert">{runtime.error}</p> : null}
-    {libraryOpen ? <LibraryAssetPicker title={t("assetCanvasTemplates.libraryReference")} assets={runtime?.libraryImages ?? []} onClose={() => setLibraryOpen(false)} onSelect={(asset) => { runtime?.onSetSourceAsset(asset); setLibraryOpen(false); }} /> : null}
+    {libraryOpen && runtime?.pickImagesFrom ? <MediaPicker title={t("assetCanvasTemplates.libraryReference")} projectId={runtime.pickImagesFrom} accept={isImage} onClose={() => setLibraryOpen(false)} onSelect={(file) => { runtime.onSetSourceFile(file); setLibraryOpen(false); }} /> : null}
   </MediaNodeShell>;
 
   return (
     <MediaNodeShell kind="image" selected={selected} panelOpen={data.panelOpen} assetId={data.assetId} assetAspectRatio={data.assetAspectRatio} aspectRatio={data.aspectRatio} runtime={runtime} details={data.nodeDetails} previewUrl={pixelExampleImageUrl(data.exampleImage)}>
-      <MediaReferenceStrip runtime={runtime} />
-      {data.effectBasePrompt ? <EffectPromptEditor data={data} disabled={runtime?.busy} onSubmit={canGenerate ? runtime?.onGenerate : undefined} onChange={(prompt) => runtime?.onChange({
+      <MediaReferenceStrip runtime={runtime && selectedModel?.referenceImageLabels ? { ...runtime, slotLabels: selectedModel.referenceImageLabels } : runtime} />
+      {data.effectBasePrompt !== undefined ? <EffectPromptEditor data={data} disabled={runtime?.busy} onSubmit={canGenerate ? runtime?.onGenerate : undefined} onChange={(prompt) => runtime?.onChange({
         ...data,
         imageRuntime: undefined,
         ...(data.prompt ? { prompt } : { effectBasePrompt: prompt }),
@@ -187,15 +211,26 @@ function GenerativeImageNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowN
       />}
       {runtime?.error ? <p role="alert">{runtime.error}</p> : null}
       {referencesNeeded ? <p role="status">{t("assetCanvas.imageReferencesRequired", { count: selectedModel!.minReferenceImages! })}</p> : null}
-      <div className="story-media-controls">
+      {fieldParams.length ? <div className="canvas-plugin-params nodrag" role="group" aria-label={t("assetCanvas.modelSettings")}>
+        {fieldParams.map((param) => {
+          const value = paramValue(param);
+          return <label key={param.key} className={`canvas-plugin-param is-${param.type}`} title={param.description}>
+            <span>{param.title}</span>
+            {param.type === "number"
+              ? <input className="nokey" type="number" value={String(value)} min={param.minimum} max={param.maximum} disabled={runtime?.busy} onChange={(event) => { if (event.target.value !== "") setModelParam(param, Number(event.target.value)); }} />
+              : <input className="nokey" type="text" maxLength={4000} value={String(value)} disabled={runtime?.busy} onChange={(event) => setModelParam(param, event.target.value)} />}
+          </label>;
+        })}
+      </div> : null}
+      <div className={`canvas-media-controls${chipParams.length ? " is-wrapping" : ""}`}>
         <CanvasChipSelect
           label={t("assetCanvas.imageModel")}
           wide
           value={selectedModel ? modelRefKey(selectedModel) : undefined}
           placeholder={data.model ? t("assetCanvas.unavailableModel") : runtime?.models.length ? t("assetCanvas.selectModel") : t("assetCanvas.noImageModel")}
-          options={(runtime?.models ?? []).map((model) => ({ value: modelRefKey(model), label: mediaModelName(model), group: model.providerName }))}
+          options={(runtime?.models ?? []).map((model) => ({ value: modelRefKey(model), label: mediaModelName(model), group: model.providerName, mark: chipMark(model) }))}
           notes={providerNotes(runtime?.providers)}
-          action={MANAGE_PROVIDERS}
+          action={manageProviders("image")}
           disabled={runtime?.busy}
           onChange={selectModel}
         />
@@ -213,6 +248,20 @@ function GenerativeImageNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowN
           disabled={!selectedModel || runtime?.busy}
           onChange={selectResolution}
         /> : null}
+        {chipParams.map((param) => {
+          const value = String(paramValue(param));
+          const options = param.type === "boolean"
+            ? [{ value: "true", label: t("assetCanvas.settingOn"), shortLabel: `${param.title} · ${t("assetCanvas.settingOn")}` }, { value: "false", label: t("assetCanvas.settingOff"), shortLabel: `${param.title} · ${t("assetCanvas.settingOff")}` }]
+            : (param.options ?? []).map((option) => ({ value: option.value, label: option.title }));
+          return <CanvasChipSelect
+            key={param.key}
+            label={param.title}
+            value={value}
+            options={options}
+            disabled={runtime?.busy}
+            onChange={(next) => setModelParam(param, param.type === "boolean" ? next === "true" : next)}
+          />;
+        })}
         <GenerateMediaButton kind="image" assetId={data.assetId} runtime={runtime} disabled={!canGenerate} />
       </div>
     </MediaNodeShell>
@@ -220,7 +269,7 @@ function GenerativeImageNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowN
 }
 
 function EffectPromptEditor({ data, disabled, onChange, onSubmit }: { data: Pick<AssetCanvasFlowData, "prompt" | "effectBasePrompt">; disabled?: boolean; onChange: (prompt: string) => void; onSubmit?: () => void }) {
-  return <div className="effect-prompt-editor nodrag"><CanvasTextarea aria-label="Effect prompt" rows={8} value={data.prompt || data.effectBasePrompt || EFFECT_LIBRARY_DEFAULT_PROMPT_TEMPLATE} disabled={disabled} onChange={onChange} onSubmit={onSubmit} /></div>;
+  return <div className="effect-prompt-editor nodrag"><CanvasTextarea aria-label={t("effectLibrary.effectPrompt")} rows={8} value={data.prompt || data.effectBasePrompt || ""} disabled={disabled} onChange={onChange} onSubmit={onSubmit} /></div>;
 }
 export function VideoNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
   const runtime = data.videoRuntime;
@@ -277,15 +326,15 @@ export function VideoNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode
       />
       {referenceError ? <p role="alert">{referenceError}</p> : null}
       {runtime?.error ? <p role="alert">{runtime.error}</p> : null}
-      <div className="story-media-controls">
+      <div className="canvas-media-controls">
         <CanvasChipSelect
           label={t("assetCanvas.videoModel")}
           wide
           value={selectedModel ? modelKey(selectedModel) : undefined}
           placeholder={runtime?.models.length ? t("assetCanvas.selectModel") : t("assetCanvas.noVideoModel")}
-          options={(runtime?.models ?? []).map((model) => ({ value: modelKey(model), label: mediaModelName(model), group: model.providerName }))}
+          options={(runtime?.models ?? []).map((model) => ({ value: modelKey(model), label: mediaModelName(model), group: model.providerName, mark: chipMark(model) }))}
           notes={providerNotes(runtime?.providers)}
-          action={MANAGE_PROVIDERS}
+          action={manageProviders("video")}
           disabled={runtime?.busy}
           onChange={selectModel}
         />
@@ -404,8 +453,8 @@ export function AudioNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode
       />
       {issue ? <p role="alert">{issue}</p> : null}
       {runtime?.error ? <p role="alert">{runtime.error}</p> : null}
-      <div className="story-media-controls story-audio-controls">
-        <div className="story-audio-model-controls">
+      <div className="canvas-media-controls canvas-audio-controls">
+        <div className="canvas-audio-model-controls">
         <CanvasChipSelect label={t("assetCanvas.audioPurpose")} value={data.audioKind ?? ""}
           options={[{ value: "", label: t("assetCanvas.audioAnyPurpose") }, ...AUDIO_KINDS.map((kind) => ({ value: kind, label: t(`mediaDefaults.usage.${kind}`) }))]}
           disabled={runtime?.busy} onChange={selectKind} />
@@ -414,15 +463,15 @@ export function AudioNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode
           wide
           value={selectedModel ? modelRefKey(selectedModel) : undefined}
           placeholder={data.audioModel ? t("assetCanvas.unavailableModel") : models.length ? t("assetCanvas.selectModel") : t("assetCanvas.noCompatibleAudioModel")}
-          options={models.map((model) => ({ value: modelRefKey(model), label: mediaModelName(model), description: audioModelDescription(model), group: model.providerName }))}
+          options={models.map((model) => ({ value: modelRefKey(model), label: mediaModelName(model), description: audioModelDescription(model), group: model.providerName, mark: chipMark(model) }))}
           notes={audioProviderNotes(runtime?.providers)}
-          action={MANAGE_PROVIDERS}
+          action={manageProviders("audio")}
           disabled={runtime?.busy}
           onChange={selectModel}
         />
         </div>
         {selectedModel ? <CanvasAudioQuickControls value={data} model={selectedModel} listsVoices={providerStatus?.listsVoices} disabled={runtime?.busy} onChange={change} /> : null}
-        {maximumDuration !== undefined ? <label className="canvas-chip audio-target-duration nodrag nokey" title={t("audioStudio.targetDuration")}><select aria-label={t("audioStudio.targetDuration")} value={data.durationSeconds ?? ""} disabled={runtime?.busy} onChange={(event) => change({ durationSeconds: event.target.value ? Number(event.target.value) : undefined })}><option value="">{t("assetCanvas.automatic")}</option>{durationOptions.map((duration) => <option key={duration} value={duration}>{duration}s</option>)}</select><ChevronDown size={12} aria-hidden="true" /></label> : null}
+        {maximumDuration !== undefined ? <label className="canvas-chip audio-target-duration nodrag nokey" title={t("audioStudio.targetDuration")}><select aria-label={t("audioStudio.targetDuration")} value={data.durationSeconds ?? ""} disabled={runtime?.busy} onChange={(event) => change({ durationSeconds: event.target.value ? Number(event.target.value) : undefined })}><option value="">{t("assetCanvas.automatic")}</option>{durationOptions.map((duration) => <option key={duration} value={duration}>{duration}s</option>)}</select><ChevronDown size="xs" aria-hidden="true" /></label> : null}
         {caps?.supportsInstrumental ? <CanvasChipToggle
           label={t("assetCanvas.instrumental")}
           pressed={data.instrumental === true}
@@ -436,7 +485,7 @@ export function AudioNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode
           onChange={(loop) => change({ loop })}
         /> : null}
         {selectedModel ? <div className="audio-advanced-menu">
-          <button className="canvas-chip audio-advanced-trigger" type="button" title={t("audioStudio.options")} aria-label={t("audioStudio.options")} aria-expanded={advancedOpen} disabled={runtime?.busy} onClick={() => setAdvancedOpen((open) => !open)}><SlidersHorizontal size={14} /></button>
+          <button className="canvas-chip audio-advanced-trigger" type="button" title={t("audioStudio.options")} aria-label={t("audioStudio.options")} aria-expanded={advancedOpen} disabled={runtime?.busy} onClick={() => setAdvancedOpen((open) => !open)}><SlidersHorizontal size="sm" /></button>
         </div> : null}
         <GenerateMediaButton kind="audio" assetId={data.assetId} runtime={runtime} disabled={!canGenerate} />
       </div>
@@ -480,7 +529,7 @@ export function Model3DNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNo
       {operation !== "remesh" ? <MediaReferenceStrip runtime={runtime} large /> : null}
       {operation === "text" || operation === "retexture" ? <MediaPrompt kind="model" value={data.prompt ?? ""} runtime={runtime} onSubmit={canGenerate ? runtime?.onGenerate : undefined} onChange={(prompt) => runtime?.onChange({ ...data, prompt })} /> : null}
       {runtime?.error ? <p role="alert">{runtime.error}</p> : null}
-      <div className="story-media-controls is-3d">
+      <div className="canvas-media-controls is-wrapping">
         <CanvasChipSelect label={t("assetCanvas.operation")} value={operation} options={[
           { value: "image", label: t("assetCanvas.op.image") }, { value: "text", label: t("assetCanvas.op.text") }, { value: "retexture", label: t("assetCanvas.op.retexture") }, { value: "remesh", label: t("assetCanvas.op.remesh") },
         ]} disabled={runtime?.busy} onChange={(value) => changeOperation(value as Exclude<Model3DOperation, "animate">)} />
@@ -489,9 +538,9 @@ export function Model3DNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNo
           wide
           value={selectedModel ? modelRefKey(selectedModel) : undefined}
           placeholder={processing ? t("assetCanvas.selectConnection") : runtime?.models.length ? t("assetCanvas.selectModel") : t("assetCanvas.no3dModel")}
-          options={(runtime?.models ?? []).map((model) => ({ value: modelRefKey(model), label: model.name, group: model.id === MODEL3D_CONNECTION_ID ? undefined : model.providerName }))}
+          options={(runtime?.models ?? []).map((model) => ({ value: modelRefKey(model), label: model.name, ...(model.id === MODEL3D_CONNECTION_ID ? {} : { group: model.providerName, mark: chipMark(model) }) }))}
           notes={providerNotes(runtime?.providers)}
-          action={MANAGE_PROVIDERS}
+          action={manageProviders("3d")}
           disabled={runtime?.busy}
           onChange={(key) => {
             const model = runtime?.models.find((candidate) => modelRefKey(candidate) === key);
@@ -524,24 +573,24 @@ export function AssetNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode
   const { preview, stageRef, largeModel } = useCanvasMedia(data.assetId, kind === "model", data.assetSize);
   const Icon = kind === "video" ? Film : kind === "audio" ? Music2 : kind === "model" ? Box : ImageIcon;
   const mediaLayout = useMediaNodeLayout(kind === "audio" || kind === "model" ? undefined : preview.url, data.assetAspectRatio);
-  const style = kind === "audio" ? { "--story-media-width": "300px", "--story-media-height": "132px" } as CSSProperties : mediaLayout.style;
+  const style = kind === "audio" ? { "--canvas-media-width": "300px", "--canvas-media-height": "132px" } as CSSProperties : mediaLayout.style;
   return (
-    <div className={`story-node story-media-node story-library-asset-node story-library-${kind}-node${selected ? " is-selected" : ""}`} style={style}>
-      <CanvasNodeLabel icon={Icon} label={data.name || titleCase(kind)} details={data.nodeDetails} className={`is-${kind}`} trailing={<>{data.assetWidth && data.assetHeight ? <small title={`${data.assetWidth} x ${data.assetHeight}`}>{data.assetWidth} x {data.assetHeight}</small> : null}<small>{data.assetOrigin === "Project" ? t("assetCanvas.project") : t("assetCanvas.library")}</small></>} />
-      <div ref={stageRef} data-alignment-frame className="story-media-stage">
+    <div className={`canvas-node canvas-media-node canvas-library-asset-node canvas-library-${kind}-node${selected ? " is-selected" : ""}`} style={style}>
+      <CanvasNodeLabel icon={Icon} label={data.name || titleCase(kind)} details={data.nodeDetails} className={`is-${kind}`} trailing={<>{data.assetWidth && data.assetHeight ? <small title={`${data.assetWidth} x ${data.assetHeight}`}>{data.assetWidth} x {data.assetHeight}</small> : null}</>} />
+      <div ref={stageRef} data-alignment-frame className="canvas-media-stage">
         {preview.url && kind !== "audio" ? <MediaViewButton /> : null}
         {preview.url && kind === "image" ? <img src={preview.url} alt={data.name || t("assetCanvas.libraryImage")} onLoad={mediaLayout.onImageLoad} /> : null}
         {preview.url && kind === "video" ? <CanvasVideo src={preview.url} onLoadedMetadata={mediaLayout.onVideoMetadata} /> : null}
         {preview.url && kind === "model" ? <ModelPreview source={preview.url} label={data.name || "3D model"} minHeight={220} interactive={false} /> : null}
         {preview.url && kind === "audio" ? <CanvasAudio src={preview.url} /> : null}
         {largeModel ? <LargeModelPlaceholder {...largeModel} /> : null}
-        {!preview.url && !largeModel ? <div className="story-media-empty"><Icon size={34} /><strong>{data.assetError || preview.error ? t("assetCanvas.assetUnavailable") : t("assetCanvas.loadingAsset")}</strong>{data.assetError ? <span>{data.assetError}</span> : <CanvasAssetRecovery preview={preview} />}</div> : null}
+        {!preview.url && !largeModel ? <div className="canvas-media-empty"><Icon size={34} /><strong>{data.assetError || preview.error ? t("assetCanvas.assetUnavailable") : t("assetCanvas.loadingAsset")}</strong>{data.assetError ? <span>{data.assetError}</span> : <CanvasAssetRecovery preview={preview} />}</div> : null}
       </div>
       {selected && data.examplePrompt ? <div className="asset-example-prompt nodrag nowheel">
         <label htmlFor={`asset-example-prompt-${data.assetId ?? "example"}`}>{t("effectLibrary.examplePrompt")}</label>
         <CanvasTextarea id={`asset-example-prompt-${data.assetId ?? "example"}`} value={data.examplePrompt} readOnly rows={8} aria-label={t("effectLibrary.examplePrompt")} onChange={() => undefined} />
       </div> : null}
-      <CanvasPort className="story-media-output-handle" id={OUTPUT_HANDLE} type="source" />
+      <CanvasPort className="canvas-media-output-handle" id={OUTPUT_HANDLE} type="source" />
     </div>
   );
 }
@@ -551,10 +600,10 @@ export function FileNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>
   const extension = data.directory ? "" : fileExtension(name).slice(1).toUpperCase();
   const Icon = data.directory ? Folder : Package;
   return (
-    <div className={`story-node story-media-node story-file-node${selected ? " is-selected" : ""}`} style={{ "--story-media-width": "300px", "--story-media-height": "150px" } as CSSProperties}>
+    <div className={`canvas-node canvas-media-node canvas-file-node${selected ? " is-selected" : ""}`} style={{ "--canvas-media-width": "300px", "--canvas-media-height": "150px" } as CSSProperties}>
       <CanvasNodeLabel icon={Icon} label={name} details={data.nodeDetails} className="is-code" trailing={data.directory ? <small>{t("assetCanvas.folder")}</small> : extension ? <small>{extension}</small> : undefined} />
-      <div data-alignment-frame className="story-media-stage">
-        <div className="story-media-empty">
+      <div data-alignment-frame className="canvas-media-stage">
+        <div className="canvas-media-empty">
           <Icon size={30} />
           <span title={filePath}>{filePath}</span>
           {data.fileRuntime?.onReveal ? <button className="canvas-asset-retry nodrag" type="button" onClick={data.fileRuntime.onReveal}>{t("assetCanvas.showInFolder")}</button> : null}
@@ -568,20 +617,17 @@ export function FolderImportDialog({ folders, onAnswer }: { folders: DroppedFold
   const files = folders.reduce((count, folder) => count + folder.files.length, 0);
   const size = formatBytes(folders.reduce((bytes, folder) => bytes + folder.bytes, 0));
   return (
-    <div className="design-modal-backdrop nokey" onPointerDown={(event) => { if (event.target === event.currentTarget) onAnswer(undefined); }}>
-      <section className="design-modal" role="alertdialog" aria-modal="true" aria-labelledby="canvas-folder-import-title" onKeyDown={(event) => { if (event.key === "Escape") onAnswer(undefined); }}>
-        <header><h2 id="canvas-folder-import-title">{t("assetCanvas.folderImportTitle", { count: folders.length })}</h2></header>
-        <p>{folders.length === 1
-          ? tNodes(files === 1 ? "assetCanvas.folderImportOneFile" : "assetCanvas.folderImportFiles", { name: <strong>{folders[0]!.name}</strong>, count: files, size })
-          : t("assetCanvas.folderImportMany", { folders: folders.length, count: files, size })}</p>
-        <p>{t("assetCanvas.folderImportHint")}</p>
-        <footer>
-          <button type="button" onClick={() => onAnswer(undefined)}>{t("common.cancel")}</button>
-          <button type="button" onClick={() => onAnswer("files")}>{t("assetCanvas.importFilesSeparately")}</button>
-          <button type="button" autoFocus onClick={() => onAnswer("folder")}>{t("assetCanvas.importFolder", { count: folders.length })}</button>
-        </footer>
-      </section>
-    </div>
+    <Dialog open size="sm" className="nokey" title={t("assetCanvas.folderImportTitle", { count: folders.length })} onClose={() => onAnswer(undefined)}
+      description={folders.length === 1
+        ? tNodes(files === 1 ? "assetCanvas.folderImportOneFile" : "assetCanvas.folderImportFiles", { name: <strong>{folders[0]!.name}</strong>, count: files, size })
+        : t("assetCanvas.folderImportMany", { folders: folders.length, count: files, size })}
+      footer={<>
+        <Button onClick={() => onAnswer(undefined)}>{t("common.cancel")}</Button>
+        <Button onClick={() => onAnswer("files")}>{t("assetCanvas.importFilesSeparately")}</Button>
+        <Button variant="primary" data-modal-initial-focus onClick={() => onAnswer("folder")}>{t("assetCanvas.importFolder", { count: folders.length })}</Button>
+      </>}>
+      <p className="canvas-dialog-note">{t("assetCanvas.folderImportHint")}</p>
+    </Dialog>
   );
 }
 
@@ -599,8 +645,8 @@ export function Animate3DNode({ data, selected }: Pick<NodeProps<AssetCanvasFlow
     <MediaNodeShell kind="animation" selected={selected} panelOpen={data.panelOpen} assetId={data.assetId} runtime={runtime} details={data.nodeDetails} emptyHint={t("assetCanvas.hint.animate")}>
       <MediaReferenceStrip runtime={runtime} large />
       {runtime?.error ? <p role="alert">{runtime.error}</p> : null}
-      <div className="story-media-controls is-3d">
-        <CanvasChipSelect label={t("assetCanvas.animationProvider")} value={selectedModel ? modelRefKey(selectedModel) : undefined} placeholder={t("assetCanvas.selectAnimationProvider")} options={(runtime?.models ?? []).map((model) => ({ value: modelRefKey(model), label: model.name, group: model.id === MODEL3D_CONNECTION_ID ? undefined : model.providerName }))} disabled={runtime?.busy} action={MANAGE_PROVIDERS} onChange={(value) => {
+      <div className="canvas-media-controls is-wrapping">
+        <CanvasChipSelect label={t("assetCanvas.animationProvider")} value={selectedModel ? modelRefKey(selectedModel) : undefined} placeholder={t("assetCanvas.selectAnimationProvider")} options={(runtime?.models ?? []).map((model) => ({ value: modelRefKey(model), label: model.name, ...(model.id === MODEL3D_CONNECTION_ID ? {} : { group: model.providerName, mark: chipMark(model) }) }))} disabled={runtime?.busy} action={manageProviders("3d")} onChange={(value) => {
           const model = runtime?.models.find((model) => modelRefKey(model) === value);
           if (model) update({ animationModel: modelRef(model), actionIds: [], model3DOptions: undefined });
         }} />
@@ -610,7 +656,7 @@ export function Animate3DNode({ data, selected }: Pick<NodeProps<AssetCanvasFlow
           <CanvasChipToggle label={t("assetCanvas.inPlace")} pressed={data.model3DOptions?.animateInPlace ?? false} disabled={runtime?.busy} onChange={(animateInPlace) => update({ model3DOptions: { ...data.model3DOptions, animateInPlace } })} />
         </> : null}
         <button className="canvas-chip" type="button" disabled={runtime?.busy} onClick={() => setPickerOpen(true)}>
-          <WandSparkles size={12} /><span>{t("assetCanvas.moveCount", { count: actionIds.length })}</span>
+          <Running size="xs" /><span>{t("assetCanvas.moveCount", { count: actionIds.length })}</span>
         </button>
         {selectedModel?.protocol !== "tripo" ? <CanvasChipSelect
           label={t("assetCanvas.characterHeight")}
@@ -688,48 +734,48 @@ function AnimationActionPicker({ model, options, selectedIds, onChange, onClose 
 
   return createPortal(
     // Keys typed here (search, Backspace) must not reach React Flow's delete shortcut.
-    <div className="story-video-picker-backdrop nokey" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="story-video-picker story-animation-picker" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="story-animation-picker-title" tabIndex={-1}>
-        <header><h2 id="story-animation-picker-title">{t("assetCanvas.chooseMoves")}</h2><button type="button" aria-label={t("assetCanvas.closePicker")} onClick={onClose}><X size={16} /></button></header>
-        <label><Search size={14} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("assetCanvas.searchMoves")} /></label>
-        <div className="story-animation-picker-filters">
-          {status === "ready" && actions.length > 0 && !hasPreviews ? <p className="story-animation-picker-note">{t("assetCanvas.noPreviews", { provider: model?.providerName ?? t("assetCanvas.thisProvider") })}</p> : null}
-          {categories.length > 1 || category ? <div className="story-animation-picker-categories" role="group" aria-label={t("assetCanvas.moveCategories")}>
+    <div className="canvas-video-picker-backdrop nokey" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="canvas-video-picker canvas-animation-picker" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="canvas-animation-picker-title" tabIndex={-1}>
+        <header><h2 id="canvas-animation-picker-title">{t("assetCanvas.chooseMoves")}</h2><button type="button" aria-label={t("assetCanvas.closePicker")} onClick={onClose}><X size="md" /></button></header>
+        <label><Search size="sm" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("assetCanvas.searchMoves")} /></label>
+        <div className="canvas-animation-picker-filters">
+          {status === "ready" && actions.length > 0 && !hasPreviews ? <p className="canvas-animation-picker-note">{t("assetCanvas.noPreviews", { provider: model?.providerName ?? t("assetCanvas.thisProvider") })}</p> : null}
+          {categories.length > 1 || category ? <div className="canvas-animation-picker-categories" role="group" aria-label={t("assetCanvas.moveCategories")}>
             <button className="canvas-chip is-toggle" type="button" aria-pressed={!category} onClick={() => setCategory(undefined)}>{t("common.all")}</button>
             {categories.map((name) => (
               <button className="canvas-chip is-toggle" type="button" key={name} aria-pressed={category === name} onClick={() => setCategory(name)}>{splitCamelCase(name)}</button>
             ))}
           </div> : null}
         </div>
-        <div className={`story-animation-picker-grid${!hasPreviews ? " is-list" : ""}`}>
-          {!model ? <p>{tNodes("assetCanvas.setupProvider", { link: <button type="button" onClick={MANAGE_PROVIDERS.onSelect}>{t("modelSelector.manage")}</button> })}</p>
-            : status === "loading" ? <p><LoaderCircle className="spin" size={16} /> {t("assetCanvas.loadingMoves")}</p>
+        <div className={`canvas-animation-picker-grid${!hasPreviews ? " is-list" : ""}`}>
+          {!model ? <p>{tNodes("assetCanvas.setupProvider", { link: <button type="button" onClick={manageProviders("3d").onSelect}>{t("modelSelector.manage")}</button> })}</p>
+            : status === "loading" ? <p><Spinner size="md" /> {t("assetCanvas.loadingMoves")}</p>
             : status === "error" ? <p>{t("assetCanvas.movesFailed")} <button type="button" onClick={() => setReload((value) => value + 1)}>{t("common.tryAgain")}</button></p>
             : visible.length === 0 ? <p>{t("assetCanvas.noMovesMatch")}</p>
             : visible.map((action) => {
               const chosen = selectedIds.includes(action.id);
               return (
-                <button type="button" key={action.id} className={!action.previewUrl ? "story-animation-picker-text-move" : undefined} aria-pressed={chosen} disabled={!chosen && full} onClick={() => toggle(action.id)} title={`${action.name} · ${splitCamelCase(action.subCategory)}`}>
-                  {action.previewUrl ? <span className="story-animation-picker-preview">
+                <button type="button" key={action.id} className={!action.previewUrl ? "canvas-animation-picker-text-move" : undefined} aria-pressed={chosen} disabled={!chosen && full} onClick={() => toggle(action.id)} title={`${action.name} · ${splitCamelCase(action.subCategory)}`}>
+                  {action.previewUrl ? <span className="canvas-animation-picker-preview">
                     <img src={action.previewUrl} alt="" loading="lazy" />
-                    {chosen ? <span className="story-animation-picker-check"><Check size={12} /></span> : null}
+                    {chosen ? <span className="canvas-animation-picker-check"><Check size="xs" /></span> : null}
                   </span> : null}
                   <strong>{action.name}</strong>
-                  {!action.previewUrl ? <span className="story-animation-picker-selection" aria-hidden="true">{chosen ? <Check size={12} /> : null}</span> : null}
+                  {!action.previewUrl ? <span className="canvas-animation-picker-selection" aria-hidden="true">{chosen ? <Check size="xs" /> : null}</span> : null}
                 </button>
               );
             })}
         </div>
         <footer>
           <span>{t("assetCanvas.animationSelection", { count: selectedIds.length, max: MAX_ANIMATION_ACTIONS })}</span>
-          <div className="story-animation-picker-selected" aria-label={t("assetCanvas.selectedMoves")}>
+          <div className="canvas-animation-picker-selected" aria-label={t("assetCanvas.selectedMoves")}>
             {selectedIds.length === 0 ? <span>{t("assetCanvas.noMovesSelected")}</span> : selectedIds.map((id) => (
               <button className="canvas-chip" type="button" key={id} title={t("assetCanvas.removeMove")} onClick={() => toggle(id)}>
-                <span>{byId.get(id)?.name ?? t("assetCanvas.moveId", { id })}</span><X size={11} />
+                <span>{byId.get(id)?.name ?? t("assetCanvas.moveId", { id })}</span><X size="xs" />
               </button>
             ))}
           </div>
-          <button className="story-animation-picker-done" type="button" onClick={onClose}>{t("common.done")}</button>
+          <button className="canvas-animation-picker-done" type="button" onClick={onClose}>{t("common.done")}</button>
         </footer>
       </section>
     </div>,
@@ -773,7 +819,7 @@ function MediaReferenceStrip({ runtime, large = false }: { runtime?: ReferenceSt
   const [nextSlot, ...laterSlots] = runtime.slotLabels?.slice(references.length) ?? [];
   const addLabel = nextSlot ? t("assetCanvas.addSlot", { slot: nextSlot }) : runtime.addLabel;
   return (
-    <div className={`story-media-references${large ? " is-large" : ""}`} aria-label={t("assetCanvas.references")}>
+    <div className={`canvas-media-references${large ? " is-large" : ""}`} aria-label={t("assetCanvas.references")}>
       {runtime?.linkedPrompt !== undefined ? <TextReferenceThumbnail runtime={runtime} /> : null}
       {references.map((reference, index) => (
         <CanvasReferenceThumbnail
@@ -785,19 +831,19 @@ function MediaReferenceStrip({ runtime, large = false }: { runtime?: ReferenceSt
         />
       ))}
       {references.length < (runtime?.maxReferences ?? 0) && !runtime.onUploadReferences ? (
-        <div className="story-media-reference-slot" title={runtime.addLabel}><span>{nextSlot ?? runtime.addLabel}</span></div>
+        <div className="canvas-media-reference-slot" title={runtime.addLabel}><span>{nextSlot ?? runtime.addLabel}</span></div>
       ) : null}
       {references.length < (runtime?.maxReferences ?? 0) && runtime.onUploadReferences ? (
         <>
           <button
-            className="story-media-reference-add"
+            className="canvas-media-reference-add"
             type="button"
             title={addLabel}
             aria-label={addLabel}
             disabled={runtime?.busy}
-            onClick={() => runtime.onAddLibraryReference ? setLibraryOpen(true) : input.current?.click()}
+            onClick={() => runtime.onAddPickedReference ? setLibraryOpen(true) : input.current?.click()}
           >
-            {runtime?.uploading ? <LoaderCircle className="spin" size={large ? 20 : 16} /> : <Plus size={large ? 24 : 18} />}
+            {runtime?.uploading ? <Spinner size={large ? 20 : 16} /> : <Plus size={large ? 24 : 18} />}
             {nextSlot ? <span>{nextSlot}</span> : null}
           </button>
           <input
@@ -813,18 +859,19 @@ function MediaReferenceStrip({ runtime, large = false }: { runtime?: ReferenceSt
               runtime.onUploadReferences?.(files);
             }}
           />
-          {libraryOpen && runtime.onAddLibraryReference ? <LibraryAssetPicker
+          {libraryOpen && runtime.onAddPickedReference && runtime.pickImagesFrom ? <MediaPicker
             title={addLabel}
             includeReferences
-            assets={runtime.libraryImages ?? []}
+            projectId={runtime.pickImagesFrom}
+            accept={isImage}
             uploading={runtime.uploading}
             onUpload={() => input.current?.click()}
             onClose={() => setLibraryOpen(false)}
-            onSelect={(asset) => { setLibraryOpen(false); runtime.onAddLibraryReference?.(asset); }}
+            onSelect={(file) => { setLibraryOpen(false); runtime.onAddPickedReference?.(file); }}
           /> : null}
         </>
       ) : null}
-      {runtime.showEmptySlots !== false ? laterSlots.map((label) => <div className="story-media-reference-slot" key={label} aria-hidden="true"><span>{label}</span></div>) : null}
+      {runtime.showEmptySlots !== false ? laterSlots.map((label) => <div className="canvas-media-reference-slot" key={label} aria-hidden="true"><span>{label}</span></div>) : null}
     </div>
   );
 }
@@ -832,9 +879,9 @@ function MediaReferenceStrip({ runtime, large = false }: { runtime?: ReferenceSt
 function TextReferenceThumbnail({ runtime }: { runtime: Pick<MediaNodeRuntime, "busy" | "linkedPrompt" | "onDisconnectPrompt"> }) {
   const text = runtime.linkedPrompt?.trim() ?? "";
   return (
-    <div className="story-media-reference story-text-reference" title={text || t("assetCanvas.emptyText")}>
-      <FileText size={19} />
-      <button type="button" title={t("assetCanvas.disconnectText")} aria-label={t("assetCanvas.disconnectText")} disabled={runtime.busy} onClick={() => runtime.onDisconnectPrompt?.()}><X size={11} /></button>
+    <div className="canvas-media-reference canvas-text-reference" title={text || t("assetCanvas.emptyText")}>
+      <Type size="lg" />
+      <button type="button" title={t("assetCanvas.disconnectText")} aria-label={t("assetCanvas.disconnectText")} disabled={runtime.busy} onClick={() => runtime.onDisconnectPrompt?.()}><X size="xs" /></button>
     </div>
   );
 }
@@ -856,7 +903,7 @@ function MediaNodeShell({ kind, label: labelOverride, selected, panelOpen, asset
 }) {
   const threeD = kind === "model" || kind === "animation";
   const { preview, stageRef, largeModel } = useCanvasMedia(assetId, threeD);
-  const Icon = kind === "image" ? ImageIcon : kind === "video" ? Film : kind === "audio" ? Music2 : kind === "animation" ? WandSparkles : Box;
+  const Icon = kind === "image" ? ImageIcon : kind === "video" ? Film : kind === "audio" ? Music2 : kind === "animation" ? Running : Box;
   const label = labelOverride ?? t(`assetCanvas.media.${kind}.label`);
   const audio = kind === "audio";
   const exampleUrl = !assetId && kind === "image" ? previewUrl : undefined;
@@ -864,36 +911,36 @@ function MediaNodeShell({ kind, label: labelOverride, selected, panelOpen, asset
   const mediaLayout = useMediaNodeLayout(threeD || audio ? undefined : preview.url ?? exampleUrl, audio ? 16 / 9 : assetAspectRatio ?? parseAspectRatio(aspectRatio));
   const mediaStyle = mediaLayout.style;
   return (
-    <div className={`story-node story-media-node story-generation-media-node${selected ? " is-selected" : ""}`} style={mediaStyle}>
+    <div className={`canvas-node canvas-media-node canvas-generation-media-node${selected ? " is-selected" : ""}`} style={mediaStyle}>
       <CanvasNodeLabel icon={Icon} label={label} details={details} className={`is-${kind === "animation" ? "model" : kind}`} />
-      <div ref={stageRef} data-alignment-frame className={`story-media-stage${runtime?.generating ? " is-generating" : ""}`}>
+      <div ref={stageRef} data-alignment-frame className={`canvas-media-stage${runtime?.generating ? " is-generating" : ""}`}>
         {preview.url ? kind === "audio" ? null : <MediaViewButton /> : null}
         {preview.url && kind === "image" ? <img src={preview.url} alt={t("timeline.generatedImage")} onLoad={mediaLayout.onImageLoad} /> : null}
         {preview.url && kind === "video" ? <CanvasVideo src={preview.url} onLoadedMetadata={mediaLayout.onVideoMetadata} /> : null}
         {preview.url && audio ? <CanvasAudio src={preview.url} /> : null}
         {preview.url && threeD ? <ModelPreview source={preview.url} label={kind === "animation" ? t("assetCanvas.animated3d") : t("timeline.generated3d")} minHeight={220} interactive={false} /> : null}
         {exampleUrl && !runtime?.generating ? (
-          <TemplateExampleImage src={exampleUrl} alt="" className="story-media-preview-example" onLoad={mediaLayout.onImageLoad} />
+          <TemplateExampleImage src={exampleUrl} alt="" className="canvas-media-preview-example" onLoad={mediaLayout.onImageLoad} />
         ) : null}
         {largeModel && !runtime?.generating ? <LargeModelPlaceholder {...largeModel} /> : null}
         {!preview.url && !exampleUrl && !runtime?.generating && !largeModel ? (
-          <div className="story-media-empty">
+          <div className="canvas-media-empty">
             <Icon size={34} />
             <strong>{assetId ? preview.error ? t("assetCanvas.assetUnavailable") : t("assetCanvas.loadingAsset") : t(`assetCanvas.media.${kind}.none`)}</strong>
             {assetId ? <CanvasAssetRecovery preview={preview} /> : !audio ? <span>{emptyHint ?? (kind === "animation" ? t("assetCanvas.hint.humanoid") : t(`assetCanvas.media.${kind}.describe`))}</span> : null}
           </div>
         ) : null}
         {runtime?.generating ? (
-          <div className="story-media-empty story-media-generation" role="status">
-            <LoaderCircle className="spin" size={20} />
+          <div className="canvas-media-empty canvas-media-generation" role="status">
+            <Spinner size="lg" />
             <strong>{kind === "animation" ? t("assetCanvas.rigging") : t(`assetCanvas.media.${kind}.generating`)}</strong>
             {!audio ? <span>{kind === "animation" ? t("assetCanvas.takesMinutes") : t("assetCanvas.takesMoment")}</span> : null}
           </div>
         ) : null}
       </div>
-      <CanvasPort className="story-media-input-handle" type="target" />
-      <CanvasPort className="story-media-output-handle" id={OUTPUT_HANDLE} type="source" />
-      {panelOpen ? <div className="canvas-node-auxiliary"><CanvasComposer expandable={expandable} className="story-media-composer nodrag nowheel">{children}</CanvasComposer></div> : null}
+      <CanvasPort className="canvas-media-input-handle" type="target" />
+      <CanvasPort className="canvas-media-output-handle" id={OUTPUT_HANDLE} type="source" />
+      {panelOpen ? <div className="canvas-node-auxiliary"><CanvasComposer expandable={expandable} className="canvas-media-composer nodrag nowheel">{children}</CanvasComposer></div> : null}
     </div>
   );
 }
@@ -916,7 +963,7 @@ export function useCanvasMedia(assetId: string | undefined, threeD: boolean, kno
 }
 
 export function LargeModelPlaceholder({ size, onLoad }: { size?: number; onLoad: () => void }) {
-  return <div className="story-media-empty">
+  return <div className="canvas-media-empty">
     <Box size={34} />
     <strong>{size === undefined ? t("assetCanvas.modelSizeUnknown") : t("assetCanvas.largeModel", { size: formatBytes(size) })}</strong>
     <button className="canvas-asset-retry nodrag" type="button" onClick={onLoad}>{t("assetCanvas.loadModel")}</button>
@@ -958,7 +1005,7 @@ function CanvasVideo({ src, onLoadedMetadata }: {
     <>
       <video
         ref={video}
-        className="story-canvas-video"
+        className="canvas-video"
         src={src}
         draggable={false}
         muted={muted}
@@ -1014,7 +1061,7 @@ function CanvasAudio({ src }: { src: string }) {
   }
 
   return (
-    <div className="story-media-audio">
+    <div className="canvas-media-audio">
       <AudioWaveform />
       <audio
         ref={audio}
@@ -1053,7 +1100,7 @@ function CanvasAudio({ src }: { src: string }) {
 /** A quiet visual identity for generated audio; transport controls remain the source of playback state. */
 function AudioWaveform() {
   const bars = [8, 13, 21, 34, 17, 11, 25, 42, 56, 31, 18, 12, 28, 38, 22, 14, 9];
-  return <div className="story-audio-waveform" aria-hidden="true">
+  return <div className="canvas-audio-waveform" aria-hidden="true">
     {bars.map((height, index) => <i key={index} style={{ height }} />)}
   </div>;
 }
@@ -1073,15 +1120,15 @@ function InlineVideoControls({ label, playing, currentMs, totalMs, muted, disabl
   const duration = Math.max(0, totalMs);
   const current = Math.max(0, Math.min(currentMs, duration));
   const progress = duration ? current / duration * 100 : 0;
-  return <div className="story-inline-video-controls nodrag nowheel" onPointerDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-    <button type="button" title={playing ? t("assetCanvas.pause", { label }) : t("assetCanvas.play", { label })} aria-label={playing ? t("assetCanvas.pause", { label }) : t("assetCanvas.play", { label })} disabled={disabled} onClick={onToggle}>{playing ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}</button>
+  return <div className="canvas-inline-video-controls nodrag nowheel" onPointerDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
+    <button type="button" title={playing ? t("assetCanvas.pause", { label }) : t("assetCanvas.play", { label })} aria-label={playing ? t("assetCanvas.pause", { label }) : t("assetCanvas.play", { label })} disabled={disabled} onClick={onToggle}>{playing ? <Pause size="sm" fill="currentColor" /> : <Play size="sm" fill="currentColor" />}</button>
     <time>{formatPreviewTime(current)}</time>
-    <div className="story-inline-video-scrubber">
-      {markers.length ? <div className="story-inline-video-markers" aria-hidden="true">{markers.map((marker) => <i key={marker.id} className={marker.blocking ? "is-blocking" : ""} style={{ left: `${duration ? Math.max(0, Math.min(100, marker.timeMs / duration * 100)) : 0}%` }} />)}</div> : null}
+    <div className="canvas-inline-video-scrubber">
+      {markers.length ? <div className="canvas-inline-video-markers" aria-hidden="true">{markers.map((marker) => <i key={marker.id} className={marker.blocking ? "is-blocking" : ""} style={{ left: `${duration ? Math.max(0, Math.min(100, marker.timeMs / duration * 100)) : 0}%` }} />)}</div> : null}
       <input aria-label={`${label} position`} type="range" min={0} max={duration} step={40} value={current} disabled={disabled} style={{ "--video-progress": `${progress}%` } as CSSProperties} onChange={(event) => onSeek(Number(event.target.value))} />
     </div>
     <time>{formatPreviewTime(duration)}</time>
-    <button type="button" title={muted ? t("assetCanvas.unmute", { label }) : t("assetCanvas.mute", { label })} aria-label={muted ? t("assetCanvas.unmute", { label }) : t("assetCanvas.mute", { label })} disabled={disabled} onClick={onToggleMuted}>{muted ? <VolumeX size={15} /> : <Volume2 size={15} />}</button>
+    <button type="button" title={muted ? t("assetCanvas.unmute", { label }) : t("assetCanvas.mute", { label })} aria-label={muted ? t("assetCanvas.unmute", { label }) : t("assetCanvas.mute", { label })} disabled={disabled} onClick={onToggleMuted}>{muted ? <VolumeX size="sm" /> : <Volume2 size="sm" />}</button>
   </div>;
 }
 
@@ -1100,15 +1147,17 @@ function useMediaNodeLayout(source?: string, knownAspectRatio?: number): {
 
   return {
     style: {
-      "--story-media-width": `${size.width}px`,
-      "--story-media-height": `${size.height}px`,
+      "--canvas-media-width": `${size.width}px`,
+      "--canvas-media-height": `${size.height}px`,
     } as CSSProperties,
     onImageLoad: (event) => remember(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight),
     onVideoMetadata: (event) => remember(event.currentTarget.videoWidth, event.currentTarget.videoHeight),
   };
 }
 
-export function mediaAspectRatio(asset?: Pick<LibraryAsset, "width" | "height">): number | undefined {
+const isImage = (file: { mediaType: string }) => file.mediaType === "image";
+
+export function mediaAspectRatio(asset?: Pick<CanvasMedia, "width" | "height">): number | undefined {
   return asset?.width && asset.height ? asset.width / asset.height : undefined;
 }
 
@@ -1125,7 +1174,8 @@ function fitMediaNode(aspectRatio = 16 / 10): { width: number; height: number } 
   return { width: Math.round(width), height: Math.round(height) };
 }
 
-const MANAGE_PROVIDERS = { label: t("modelSelector.manage"), onSelect: () => { window.location.hash = settingsHash("providers"); } };
+/** The chip menus' way to Providers, filtered to the providers that make the node's kind. */
+const manageProviders = (kind: ProviderCapability) => ({ label: t("modelSelector.manage"), onSelect: () => { window.location.hash = providersHash(kind); } });
 
 /** OpenRouter names start with the vendor ("ByteDance: Seedance 2.5"); the provider heading already says where it runs. */
 function mediaModelName(model: { provider: string; name: string }): string {
@@ -1133,7 +1183,8 @@ function mediaModelName(model: { provider: string; name: string }): string {
 }
 
 function providerNotes(providers: readonly MediaProviderStatus[] | undefined): CanvasChipNote[] {
-  return (providers ?? []).flatMap((provider) => provider.state === "ready" || !provider.message ? [] : [{ group: provider.providerName, message: provider.message }]);
+  return (providers ?? []).flatMap((provider) => provider.state === "ready" || !provider.message ? []
+    : [{ group: provider.providerName, message: provider.setup === "api-key" ? t("assetCanvas.providerNeedsKey") : provider.message }]);
 }
 
 function polycountOptions(presets: readonly number[], current: number): Array<{ value: string; label: string }> {
@@ -1144,7 +1195,7 @@ function polycountOptions(presets: readonly number[], current: number): Array<{ 
 function CanvasChipToggle({ label, pressed, disabled, onChange }: { label: string; pressed: boolean; disabled?: boolean; onChange: (pressed: boolean) => void }) {
   return (
     <button className="canvas-chip is-toggle" type="button" aria-pressed={pressed} disabled={disabled} onClick={() => onChange(!pressed)}>
-      {pressed ? <Check size={12} /> : null}<span>{label}</span>
+      {pressed ? <Check size="xs" /> : null}<span>{label}</span>
     </button>
   );
 }
@@ -1158,15 +1209,26 @@ function GenerateMediaButton({ kind, assetId, runtime, disabled, onGenerate }: {
 }) {
   const label = assetId ? t(`assetCanvas.media.${kind}.again`) : t(`assetCanvas.media.${kind}.generate`);
   if (runtime?.onCancel && runtime.generating) {
-    return <button type="button" title={t("assetCanvas.cancelGeneration")} aria-label={t("assetCanvas.cancelGeneration")} onClick={runtime.onCancel}><Square size={13} /></button>;
+    return <button type="button" title={t("assetCanvas.cancelGeneration")} aria-label={t("assetCanvas.cancelGeneration")} onClick={runtime.onCancel}><Stop size="sm" /></button>;
   }
   return (
     <button type="button" title={label} aria-label={label} disabled={disabled || runtime?.busy} onClick={() => onGenerate ? onGenerate() : runtime?.onGenerate()}>
-      {runtime?.generating ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}
+      {runtime?.generating ? <Spinner size="md" /> : <ArrowUp size="md" />}
     </button>
   );
 }
 function formatPreviewTime(timeMs: number): string {
   const totalSeconds = Math.max(0, Math.floor(timeMs / 1_000));
   return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`;
+}
+
+/** The settings worth keeping for `model`: those it declares, with a value that still fits. */
+function imageModelParamsFor(model: ImageModel, values: ImageModelParams | undefined): ImageModelParams | undefined {
+  const kept: ImageModelParams = {};
+  for (const param of model.params ?? []) {
+    if (!values || !Object.hasOwn(values, param.key)) continue;
+    const value = values[param.key]!;
+    if (!pluginParamIssue(param, value)) kept[param.key] = value;
+  }
+  return Object.keys(kept).length ? kept : undefined;
 }

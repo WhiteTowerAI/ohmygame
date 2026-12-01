@@ -21,15 +21,13 @@ export interface ImageGenerationInput {
   images?: PromptImage[];
   /** Request and validate a real alpha background for sprite/effect assets. */
   transparentBackground?: boolean;
+  /** Values for a plugin model's own settings. */
+  params?: import("../shared/contracts.js").ImageModelParams;
 }
 
 export interface ImageGenerationRecovery {
   journal: MediaTaskJournal;
-  /** A retry must have an existing receipt, including after a plugin upgrade. */
-  resuming?: boolean;
   outputs?: number;
-  /** Host inspection prevents a saved task from falling back to a non-recoverable adapter. */
-  receiptRecorded?: boolean;
 }
 
 export interface ImageGenerator {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createProviderFailureDiagnostic } from "@earendil-works/pi-ai/utils/provider-failure";
-import { assistantMessageError, normalizeAgentError, thrownAgentError } from "../src/daemon/agent-errors.js";
-import { agentErrorDiagnosticText, agentErrorPresentation } from "../src/renderer/agent-error-presentation.js";
+import { assistantMessageError, fixableModelError, normalizeAgentError, thrownAgentError } from "../src/daemon/agent-errors.js";
+import { agentErrorDiagnosticText, agentErrorPresentation, modelFailureText } from "../src/renderer/agent-error-presentation.js";
 import type { ThreadItemErrorCode } from "../src/shared/contracts.js";
 import { AgentRuntimeCompatibilityError, AgentRuntimeProbeError } from "../src/daemon/agent-runtimes/compatibility.js";
 
@@ -78,9 +78,19 @@ describe("agent error diagnostics", () => {
     expect(normalizeAgentError("OpenAI API error (429): quota exceeded").code).toBe("quota_exceeded");
     expect(normalizeAgentError("You've hit your session limit · resets 8pm (Asia/Shanghai)").code).toBe("quota_exceeded");
     expect(normalizeAgentError("You've hit your 5-hour limit · resets 2:30am (Asia/Shanghai)").code).toBe("quota_exceeded");
+    // A coding agent's signed-out account, in its own words.
+    expect(normalizeAgentError("Not logged in · Please run /login").code).toBe("authentication_failed");
+    expect(normalizeAgentError("Gemini: Authentication required").code).toBe("authentication_failed");
     const error = normalizeAgentError("Something unexpected happened");
     expect(error.code).toBeUndefined();
     expect(agentErrorPresentation(error).title).toBe("Model request failed");
+    // Outside chat, only what the person fixes is worded as chat words it.
+    expect(fixableModelError(normalizeAgentError("You've hit your session limit · resets 8pm"))).toBe("quota_exceeded");
+    expect(fixableModelError(normalizeAgentError("connection timed out"))).toBeUndefined();
+    // A proxy's sign-in is the network's, not the model account's.
+    expect(normalizeAgentError("Proxy Authentication Required (407)").code).not.toBe("authentication_failed");
+    expect(modelFailureText("quota_exceeded")).toBe("Provider quota exhausted. Check your balance or usage limits with the provider, or choose another model.");
+    expect(modelFailureText("made_up")).toBeUndefined();
   });
 
   it.each([

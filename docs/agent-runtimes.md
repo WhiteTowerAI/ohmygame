@@ -16,7 +16,7 @@ of truth for individual protocol fields.
 - `AgentManager` remains the sole conversation/turn orchestrator. A
   `NativeCodingSession` implements the existing `CodingSession` boundary;
   protocol drivers implement transport and translate events.
-- Conversation files, checkpoints, plan state, queues, errors, and public
+- Conversation files, checkpoints, queues, errors, and public
   events retain their existing owners. Do not add a second conversation
   database, run/event store, or execution supervisor.
 - The CLI process layer owns spawn, pipes, cancellation, process groups,
@@ -70,6 +70,18 @@ routes that take a default or a new conversation's level accept
 is coerced into the other. Preserve stored native effort while discovery is pending,
 including when a conversation is reopened after daemon restart.
 
+Fast mode is a native setting too. Discovery marks `AgentModel.fastMode` for a
+Codex model that lists the `priority` service tier and a Claude Code model that
+reports `supportsFastMode`. `PUT /projects/:id/conversations/:id/fast-mode`
+with `{ enabled }` stores it for the conversation's current model (custom entry
+`ohmygame-native-fast-mode`, like the native effort entry), replaces the
+session and returns the conversation's settings. `ConversationAgentSettings.fastMode` is set while that model still
+offers it. Codex then sends `serviceTierForTurn: "priority"` with each turn;
+Claude Code starts with `--settings '{"fastMode":true}'`. Off sends nothing, so
+the CLI's own setting (such as Codex's `service_tier`) still applies. Another
+model starts without fast mode; the picker sets it back on or off as that model
+was last used.
+
 The selected conversation model wins. New conversations reuse the project's
 recent model selection, then configured defaults/available models. Global
 native defaults retain model and effort together. An explicitly different
@@ -122,7 +134,7 @@ refreshes them after settings changes or a daemon restart.
 
 Every production native session uses a persistent Pi `SessionManager` at the
 existing conversation session path. Conversation listing, branch navigation,
-Undo, plan state, prompt details, errors, and restart recovery depend on it.
+Undo, prompt details, errors, and restart recovery depend on it.
 An optional interface property for Pi test doubles does not make production
 native persistence optional.
 
@@ -229,8 +241,8 @@ the next one. Manual compaction identifies its turn from `turn/started`.
 
 When context is absent or invalid, start fresh with a deterministic, bounded
 handoff: recent visible turns, how a cut-off last turn ended, the tool failures
-it ended on, files whose change succeeded apart from the others, the structured
-plan, and restore notices. Tool text is labeled as data, and stored text cannot
+it ended on, files whose change succeeded apart from the others, proposed
+plans, and restore notices. Tool text is labeled as data, and stored text cannot
 close the handoff block. Leave out failures the earlier agent went on from and
 game state the next agent can look at again; replaying local conversations
 showed 98% of recent failures were already behind the agent and half of the
@@ -249,8 +261,7 @@ foreign tools and cut the replayed history by about a third.
 
 Chat branching copies the active session path through a completed assistant
 message into an independent file using `SessionManager.createBranchedSession`.
-It preserves inline images, compaction and settings metadata and resets active
-plan state. The final assistant message makes copied native markers stale; the
+It preserves inline images, compaction and settings metadata. The final assistant message makes copied native markers stale; the
 new header records the source session, so no additional invalidation or
 provenance entries are needed. Both chats use the project's current files.
 
@@ -353,7 +364,7 @@ Claude Code mode the person chose; `bypassPermissions` is launched with
 return. Auto mode depends on the model: Claude Code starts in default mode, or
 refuses to switch (`auto_mode_model`), for a model without it, and the session
 continues in default mode. The `PreToolUse` hook only marks a call as running and refuses
-`ExitPlanMode` and, while planning, file-changing tools; otherwise it gives no
+`ExitPlanMode` and, while planning, file-changing tools in the project; otherwise it gives no
 decision, except `AskUserQuestion`, for which it requests host input even in bypass
 mode. Its `can_use_tool` callback goes to the shared questionnaire lifecycle and
 returns selections in `updatedInput.answers`, keyed by the original question
@@ -361,9 +372,10 @@ text; multi-select answers remain arrays. Skip and cancellation return a denial
 without granting permission. Other
 `can_use_tool` requests become approval cards carrying Claude's
 `permission_suggestions`, which go back as `updatedPermissions` when the person
-always allows. Planning runs in Claude's default permission mode, not its plan
-mode, so Claude records the plan with `update_plan` rather than its own plan
-file; what Claude would ask about while planning is refused without asking.
+always allows. Planning runs in Claude's plan mode: Claude writes its own plan
+file and proposes the plan with `ExitPlanMode`, whose `plan` the conversation
+shows before the call is declined; what Claude would ask about while planning
+is refused without asking.
 The staged Skills plugin is also a working directory (`--add-dir`), so reading
 its files is not a request outside the project. Background tasks and scheduled
 prompts are disabled, because their reports would arrive after the turn ends.
@@ -371,8 +383,8 @@ Bridge tools are marked always loaded so tool search does not hide them.
 Claude Code runs an MCP tool beside others only when it carries
 `readOnlyHint`, and otherwise one call at a time, so the media generation
 tools are listed with that hint for Claude Code alone. They are not read-only;
-the hint is the only switch. Claude's own plan mode also lets a read-only tool
-through, which is one more reason planning must not use it. Discover
+the hint is the only switch. Claude's plan mode then lets them through too, so
+a planning turn's tool bridge refuses them itself. Discover
 models from `initialize` or `list_models` as supported; expose failed/empty
 catalogs as diagnostics. A sole callback path is not a sufficient assumption.
 
@@ -424,15 +436,31 @@ Each agent reads its staged roots without asking: Claude Code through
 read them. Running staged scripts follows the agent's own rules.
 Remove staged files only after the CLI stops.
 
+A conversation with a built-in coding agent lists OhMyGame's Skills, which are
+staged, and then the project's own Skills that this agent reads by itself
+(`project-skills.ts`): Claude Code `.claude/skills` and `.claude/commands`,
+Codex `.agents/skills` and `.codex/skills`, and OpenCode `.opencode/skills`,
+`.opencode/skill`, `.claude/skills` and `.agents/skills`. OpenCode accepts
+flat Markdown files at the root of these folders and nested `SKILL.md` files.
+The picker can show the frontmatter name and inserts the file or directory ID
+that OpenCode uses to load the Skill. A folder another agent reads is not
+listed, and a name OhMyGame's Skills already use is not either. An agent from
+a plugin lists what Pi finds. The list is read when the session starts, and
+read again when the conversation moves to another agent. The composer lists the
+project's own first, under "This project".
+
 A message names Skills as `$name`, anywhere and any number; only names the
 agent has count. The message stays as written, and each agent gets the named
 Skills its own way: Pi a `<skill>` block per Skill before the message (the
 block Pi writes for `/skill:`, which takes only one), Codex a `skill` input
-item with the staged `SKILL.md`, and Claude Code (`ohmygame:<name>`, the
-session plugin's names) and OpenCode a first line asking them to load the
-Skills with their own tool. A Skill that was not staged for the session, such
-as one of the project's own, is asked for in words by its own name. A restored
-Pi message drops its blocks and shows the `$name` again.
+item with the staged or project `SKILL.md`, and Claude Code (`ohmygame:<name>`,
+the session plugin's names) and OpenCode a first line asking them to load the
+Skills with their own tool. Claude Code starts a project Skill itself only
+from a `/name` that opens the message's last block, and only one, so the last
+project Skill named goes there with the text after it; this also starts one
+only the person may start (`disable-model-invocation`). Any other is asked for
+by its file. A restored Pi message drops its blocks and shows the `$name`
+again.
 
 New plugin capabilities must be expressible as Skills or MCP. Pi extensions are
 not portable. Native canvas file edits still need `canvas_check`; media jobs,
@@ -444,14 +472,14 @@ Codex also has a separate `codex-cli` image provider with the logical model
 conversation enablement, without a separate image-capability probe. Image access
 and compatibility errors are reported when generating.
 `ProviderImages` dispatches it without an HTTP API source; canvas jobs, image
-defaults, Library registration and cancellation use the ordinary media flow.
+defaults, saving and cancellation use the ordinary media flow.
 Each job runs a private ephemeral thread and reads completed images through
 the same bounded decoder as native imports. No dynamic media tools are
 registered in the image thread, preventing recursive `generate_image` calls.
 
 Codex can also return images from its own built-in image generation. The
 adapter imports completed `imageGeneration` items through the same project
-generated-asset and Library pipeline as `generate_image`, and records a file
+generated-asset pipeline as `generate_image`, and records a file
 artifact in the conversation. Chat displays that artifact outside the tool
 details, including after reopening the conversation; the game Preview still
 shows only the running game. Imports finish before turn-end checkpoints are
@@ -523,6 +551,19 @@ notification hooks remain enabled. See
 [configuration behavior](coding-agents.md#environment-and-isolation) for the
 runtime details.
 
+A turn outside a conversation is sealed (`DriverContext.sealed`,
+`AgentRuntimeService.run`): the CLI's own tools, MCP servers, hooks, Skills,
+commands and configured instructions are left out, OhMyGame's instructions
+replace its system prompt, only the given bridge tools remain, and every
+permission request is refused without asking. It runs in an empty private
+folder, and keeps no native session unless asked to. A plugin ACP agent is
+sealed only by its manifest's `sealed` launch; one without it is not offered
+outside conversations. Each CLI's flags are in
+[sealed turns](coding-agents.md#sealed-turns). `TextModels`
+(`src/daemon/text-models.ts`) puts these agents' models beside Pi's for every
+answer outside a conversation, Canvas text, ideas, project names and plugins'
+models, and answers with Pi or a sealed turn by the model's kind.
+
 OpenCode v2 adds instructions and staged Skills in memory/private files. Its v2
 MCP registration disables code mode to preserve tool names and results, and
 explicitly connects and verifies the bridge before sending a prompt.
@@ -531,7 +572,10 @@ OpenCode supports 2.1.0 or newer in the 2.x API generation. Startup uses the
 JSON address announcement and the same v2 server checks as model discovery;
 configuration transforms may finish after the server begins listening, so the
 check for its `build` and `plan` agents waits briefly before declaring
-incompatibility. Each turn applies the session rules its mode needs before the
+incompatibility. Its `/model` catalog also loads after it listens, at first
+without providers such as `opencode-go`, so discovery re-reads `/provider` and
+`/model` until every model's provider is listed and the catalog has stopped
+changing (at least 1.5 s, at most 5 s). Each turn applies the session rules its mode needs before the
 prompt, replacing the ask-everything rule sessions made before carry. Saved
 OpenCode permissions are the person's own and apply. User plugins are trusted
 CLI code.
@@ -542,7 +586,7 @@ expired-session handoff instead of being resumed across protocol generations.
 
 Map native events into the existing `AgentSessionEvent`, `SessionEntry`,
 `ThreadItem`, and `RuntimeEvent` path. Shared contracts are authoritative;
-examples include `agent.*`, `item.*`, `plan.mode.changed`, and `prompt.*`.
+examples include `agent.*`, `item.*`, and `prompt.*`.
 Do not introduce a parallel native SSE/event family or untyped metadata bags.
 Unknown tool output or measurements remain unknown rather than invented.
 

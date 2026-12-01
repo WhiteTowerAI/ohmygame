@@ -165,6 +165,8 @@ export const PLUGIN_MANIFEST_PATH = ".ohmygame-plugin/plugin.json";
 export const PLUGIN_ARCHIVE_MAX_ENTRIES = 5_000;
 export const PLUGIN_ARCHIVE_MAX_BYTES = 50 * 1024 * 1024;
 export const PLUGIN_SKILL_CONTENT_MAX_BYTES = 512 * 1024;
+// A mention ends at whitespace or closing punctuation, ASCII or full-width.
+const MENTION_END = "(?=$|[\\s.,!?;:)}\\]，。！？；：、）】》」』”’…])";
 const PLUGIN_MENTION_PATTERN = /\[(@[^\]]+)\]\(plugin:\/\/([^@\s)]+)@([^\s)]+)\)/g;
 
 export function pluginMentionToken(mention: Pick<PluginMention, "displayName">): string {
@@ -210,7 +212,7 @@ function pluginMentionTokens(mentions: readonly PluginMention[]): { pattern: Reg
     .sort((left, right) => pluginMentionToken(right).length - pluginMentionToken(left).length);
   if (ordered.length === 0) return undefined;
   const byToken = new Map(ordered.map((mention) => [pluginMentionToken(mention), mention]));
-  return { pattern: new RegExp(`(?:${[...byToken.keys()].map(escapeRegExp).join("|")})(?=$|[\\s.,!?;:)}\\]])`, "g"), byToken };
+  return { pattern: new RegExp(`(?:${[...byToken.keys()].map(escapeRegExp).join("|")})${MENTION_END}`, "g"), byToken };
 }
 
 export function hasPluginMentionToken(prompt: string, mention: Pick<PluginMention, "displayName">): boolean {
@@ -237,7 +239,7 @@ function uniquePluginMentions(mentions: readonly PluginMention[]): PluginMention
 }
 
 function pluginTokenPattern(token: string): RegExp {
-  return new RegExp(`${escapeRegExp(token)}(?=$|[\\s.,!?;:)}\\]])`, "g");
+  return new RegExp(`${escapeRegExp(token)}${MENTION_END}`, "g");
 }
 
 function escapeRegExp(value: string): string {
@@ -246,7 +248,6 @@ function escapeRegExp(value: string): string {
 
 /** What a plugin adds, for its card's tags and the browse page's category filter. */
 export type PluginContribution = "projectType" | "skills" | "mcp" | "service";
-export const PLUGIN_CONTRIBUTIONS: readonly PluginContribution[] = ["projectType", "skills", "mcp", "service"];
 
 export interface PluginSkillContent {
   id: string;
@@ -404,7 +405,7 @@ export interface StorePlugin {
   /** It adds only model providers and agents, which join the app itself whatever projects turn on. */
   appOnly?: true;
   /** What it adds, by title; tools and skills are counted. */
-  adds: { projectTypes: string[]; templates?: string[]; panels: string[]; commands: string[]; mcpServers: string[]; modelProviders: string[]; agents: string[]; tools: number; skills: number; hooks?: string[]; instructions?: string };
+  adds: { projectTypes: string[]; panels: string[]; commands: string[]; mcpServers: string[]; modelProviders: string[]; agents: string[]; tools: number; skills: number; hooks?: string[]; instructions?: string };
 }
 
 /** What a plugin's settings page shows; secrets only say whether they are set. */
@@ -452,17 +453,21 @@ export interface ProjectCanvasNode {
   title: string;
   description?: string;
   inputs: Array<{ id: string; title: string; accepts: CanvasNodeMedia; multiple?: boolean; optional?: boolean }>;
-  params: Array<{
-    key: string;
-    type: "text" | "number" | "boolean" | "select";
-    title: string;
-    description?: string;
-    default?: string | number | boolean;
-    options?: string[];
-    minimum?: number;
-    maximum?: number;
-  }>;
+  params: PluginParamView[];
   output: CanvasNodeMedia;
+}
+
+/** A setting of a plugin's canvas node or media model, in the asked language. */
+export interface PluginParamView {
+  key: string;
+  type: "text" | "number" | "boolean" | "select";
+  title: string;
+  description?: string;
+  default?: string | number | boolean;
+  /** A select's choices: the value sent, and the title shown. */
+  options?: Array<{ value: string; title: string }>;
+  minimum?: number;
+  maximum?: number;
 }
 export type CanvasNodeMedia = "image" | "text" | "audio" | "video" | "model";
 
@@ -480,6 +485,8 @@ export interface ProjectCanvasPreset {
   pluginName: string;
   title: string;
   description?: string;
+  /** The plugin gives a picture of what it makes (GET …/plugin-canvas/presets/:publisher/:name/:preset/preview). */
+  preview?: true;
 }
 
 /** A preview device a project's plugin adds (GET /projects/:id/plugin-preview). */
@@ -532,6 +539,8 @@ export interface ProjectPluginChange {
   late?: boolean;
   /** Ran, but not recorded yet, so it can't be undone yet. */
   unrecorded?: boolean;
+  /** Made before the time the user cleared the project's file history from, so it can no longer be undone. */
+  cleared?: boolean;
 }
 
 /** A newer package where an installed plugin came from: the market's newest version, or a new commit on its GitHub branch or tag. */
@@ -580,12 +589,10 @@ export interface ProjectPluginItem {
   id: string;
   displayName: string;
   description: string;
-  /** The newest installed version that works in the project, which turning it on gives. */
+  /** The installed version, if available. */
   version: string;
   /** The version this project uses; absent while it is off here. */
   used?: string;
-  /** Installed versions that work in the project, newest first, to update or go back to. */
-  versions: string[];
   /** Provides the project's type, so it stays on. */
   providesType: boolean;
   /** On in every project it suits, as set on the Plugins page. */
@@ -601,7 +608,7 @@ export interface ProjectPluginItem {
   /** An installed version can be copied into the project, or over its copy. */
   canCopy?: true;
   /** Why a plugin on here is not running. `invalid` is a copy the app can't use; see `issues`. */
-  status?: "active" | "not-installed" | "version-not-installed" | "incompatible" | "disabled" | "not-applicable" | "needs-consent" | "invalid";
+  status?: "active" | "not-installed" | "incompatible" | "disabled" | "not-applicable" | "needs-consent" | "invalid";
   /** What is wrong with an `invalid` copy. */
   issues?: string[];
   /** What it asks to be allowed, such as `network:api.example.com`. */

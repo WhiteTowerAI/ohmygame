@@ -23,6 +23,8 @@ loadEnvironmentFiles(repositoryRoot, mode);
 const accessToken = await takeAccessToken(process.env, process.stdin);
 const host = process.env.DAEMON_HOST ?? "127.0.0.1";
 const dataDirectory = process.env.OHMYGAME_DATA_DIR ?? path.join(repositoryRoot, ".data");
+const localExamplesDirectory = path.join(repositoryRoot, "resources", "examples");
+const examplesDirectory = process.env.OHMYGAME_EXAMPLES_DIR ?? localExamplesDirectory;
 const piAgentDirectory = process.env.PI_CODING_AGENT_DIR ?? path.join(dataDirectory, "pi-agent");
 process.env.PI_CODING_AGENT_DIR = piAgentDirectory;
 let app: ReturnType<typeof createApp> | undefined;
@@ -44,7 +46,12 @@ const shutdown = async () => {
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
 process.on("message", (value: unknown) => {
-  if ((value as { channel?: string } | null)?.channel === "ohmygame:shutdown")
+  const { channel, id } = (value ?? {}) as { channel?: string; id?: number };
+  if (channel === "ohmygame:prepare-editor-shutdown") {
+    process.send?.({ channel: "ohmygame:editor-shutdown-result", id, editor: app?.prepareEditorShutdown() });
+  }
+  if (channel === "ohmygame:cancel-editor-shutdown") app?.cancelEditorShutdown();
+  if (channel === "ohmygame:shutdown")
     void shutdown();
 });
 
@@ -54,16 +61,12 @@ try {
   const releaseProfile = acquireProfileOwnership([dataDirectory, piAgentDirectory]);
   process.once("exit", releaseProfile);
   // Before createApp's eager plugin indexing or any settings caches exist.
-  const { minimax: minimaxMigration, seedance: seedanceMigration } = await migrateMediaSettingsAtStartup(dataDirectory, process.env.OHMYGAME_SAFE_MODE === "1");
-  if (minimaxMigration.status === "deferred")
-    console.warn("MiniMax settings migration deferred:", minimaxMigration.reasons.join(", "));
-  else if (minimaxMigration.status === "migrated")
-    console.info("MiniMax settings migrated to the verified Beta plugin");
-  if (seedanceMigration.status === "deferred")
-    console.warn("Seedance settings migration deferred:", seedanceMigration.reasons.join(", "));
-  else if (seedanceMigration.status === "migrated")
-    console.info("Seedance settings migrated to the verified Beta plugin");
-  const minimaxSettingsMigrated = minimaxMigration.status === "migrated" || minimaxMigration.status === "committed";
+  const migrations = await migrateMediaSettingsAtStartup(dataDirectory, process.env.OHMYGAME_SAFE_MODE === "1");
+  for (const [name, result] of Object.entries(migrations)) {
+    if (result.status === "deferred") console.warn(`${name} settings migration deferred:`, result.reasons.join(", "));
+    else if (result.status === "migrated") console.info(`${name} settings migrated to the verified Beta plugin`);
+  }
+  const committed = (result: typeof migrations.minimax) => result.status === "migrated" || result.status === "committed";
   const networkSettings = new NetworkSettingsService(dataDirectory, {
     environment: process.env,
     initialSystemProxy: process.env.OHMYGAME_SYSTEM_PROXY,
@@ -78,8 +81,11 @@ try {
   }
   app = createApp({
     dataDirectory,
-    minimaxSettingsMigrated,
-    seedanceSettingsMigrated: seedanceMigration.status === "migrated" || seedanceMigration.status === "committed",
+    minimaxSettingsMigrated: committed(migrations.minimax),
+    seedanceSettingsMigrated: committed(migrations.seedance),
+    elevenlabsSettingsMigrated: committed(migrations.elevenlabs),
+    doubaoSettingsMigrated: committed(migrations.doubao),
+    model3DMigrations: [migrations.meshy, migrations.tripo, migrations.hyper3d].flatMap(result => "migration" in result ? [result.migration] : []),
     networkSettings,
     piAgentDirectory,
     bundledPluginsDirectory: process.env.OHMYGAME_BUNDLED_PLUGINS_DIR,
@@ -89,7 +95,10 @@ try {
     ...(process.env.OHMYGAME_PLUGIN_UI_PORT ? { pluginUiPort: Number(process.env.OHMYGAME_PLUGIN_UI_PORT) } : {}),
     preinstalledPluginsDirectory: process.env.OHMYGAME_PREINSTALLED_PLUGINS_DIR
       ?? path.join(repositoryRoot, ".runtime", "preinstalled-plugins"),
-    examplesDirectory: process.env.OHMYGAME_EXAMPLES_DIR ?? path.join(repositoryRoot, ".runtime", "examples"),
+    examplesDirectory,
+    ...(examplesDirectory === localExamplesDirectory
+      ? { preparedExamplesDirectory: path.join(repositoryRoot, ".runtime", "examples") }
+      : {}),
     accessToken,
     allowedOrigins: (process.env.OHMYGAME_ALLOWED_ORIGINS ?? "")
       .split(",")

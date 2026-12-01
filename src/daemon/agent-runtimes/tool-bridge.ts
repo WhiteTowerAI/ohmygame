@@ -39,12 +39,19 @@ export class ToolBridge {
   #tools: Map<string, ToolDefinition>;
   #active?: Set<string>;
 
-  constructor(tools: readonly ToolDefinition[], private readonly hooks?: HostedToolHooks, private readonly source: "agent" | "external" = "agent") {
+  readonly #onCall?: (name: string) => void;
+
+  /**
+   * `sealed`: the tools are all a sealed turn has, its caller's own, so none
+   * is left out for its name; `onCall` hears each call, refused ones too.
+   */
+  constructor(tools: readonly ToolDefinition[], private readonly hooks?: HostedToolHooks, private readonly source: "agent" | "external" = "agent", sealed?: { onCall?: (name: string) => void }) {
     this.#tools = new Map(
       tools
-        .filter((tool) => !AGENT_OWN_TOOLS.has(tool.name))
+        .filter((tool) => sealed || !AGENT_OWN_TOOLS.has(tool.name))
         .map((tool) => [tool.name, tool]),
     );
+    this.#onCall = sealed?.onCall;
   }
 
   get names(): string[] {
@@ -86,6 +93,7 @@ export class ToolBridge {
     callId: string,
     signal?: AbortSignal,
   ): Promise<{ result: NativeToolResult; isError: boolean }> {
+    this.#onCall?.(name);
     if (signal?.aborted) return failure("The turn was cancelled");
     const tool = this.#tools.get(name);
     if (!tool || (this.#active && !this.#active.has(name)))
@@ -135,7 +143,8 @@ export class ToolBridge {
   /**
    * Answers one MCP JSON-RPC message. A notification gets no answer. Each
    * tool call reports through `observe`, which records it in the conversation
-   * with the result the tool returned rather than the text MCP carries back.
+   * with the result the tool returned rather than the text MCP carries back;
+   * `onStart` hears of it as it begins.
    */
   async handle(
     message: unknown,
@@ -145,6 +154,7 @@ export class ToolBridge {
     ) => void,
     signal?: AbortSignal,
     scope: "active" | "all" = "active",
+    onStart?: (call: { name: string; args: unknown; callId: string }) => void,
   ): Promise<Record<string, unknown> | undefined> {
     const request =
       message && typeof message === "object"
@@ -186,6 +196,7 @@ export class ToolBridge {
           typeof meta["claudecode/toolUseId"] === "string"
             ? meta["claudecode/toolUseId"]
             : `${name}:${String(id)}`;
+        onStart?.({ name, args: params.arguments, callId });
         const outcome = await this.call(name, params.arguments, callId, signal);
         observe?.({ name, args: params.arguments, callId }, outcome);
         return {

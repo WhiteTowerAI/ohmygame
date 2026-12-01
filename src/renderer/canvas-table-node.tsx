@@ -30,9 +30,10 @@ import {
 import {
   CanvasTextInput,
   CanvasTextComposer,
+  textEffortData,
   type CanvasTextModels,
 } from "./canvas-text-composer.js";
-import { useAgentModels } from "./model-selector.js";
+import { useTextModels } from "./model-selector.js";
 import {
   Columns2,
   Check,
@@ -78,17 +79,17 @@ export function CanvasTableNode({
   const table = runtime?.table;
   return (
     <div
-      className={`story-node story-text-node design-document-node canvas-table-node${selected ? " is-selected" : ""}`}
+      className={`canvas-node canvas-text-node design-document-node canvas-table-node${selected ? " is-selected" : ""}`}
     >
       <CanvasNodeResizer selected={selected} runtime={data.resizeRuntime} />
-      <div className="story-text-output">
-        <div data-alignment-frame className="design-document-node-content">
-          <CanvasNodeLabel
-            icon={Columns2}
-            label={runtime?.table?.title || t("tableNode.table")}
-            details={data.nodeDetails}
-            className="design-document-node-header is-data"
-          />
+      <CanvasNodeLabel
+        icon={Columns2}
+        label={runtime?.table?.title || t("tableNode.table")}
+        details={data.nodeDetails}
+        className="design-document-node-header is-data"
+      />
+      <div data-alignment-frame className="canvas-text-output">
+        <div className="design-document-node-content">
           {runtime?.issue ? (
             <p className="design-document-issue" role="status">
               {runtime.issue}
@@ -119,7 +120,7 @@ export function CanvasTableNode({
               disabled={!table}
               onClick={() => table && runtime?.tables.open(table.id, "edit")}
             >
-              <Pencil size={14} />
+              <Pencil size="sm" />
             </button>
           </div>
           <div className="design-document-node-actions">
@@ -131,7 +132,7 @@ export function CanvasTableNode({
               disabled={!table}
               onClick={() => table && runtime?.tables.open(table.id, "preview")}
             >
-              <Maximize size={14} />
+              <Maximize size="sm" />
             </button>
           </div>
         </footer>
@@ -159,12 +160,12 @@ export function ExpandedCanvasTable({
   initialMode?: "edit" | "preview";
 }) {
   const [mode, setMode] = useState(initialMode);
-  const catalog = useAgentModels();
+  const catalog = useTextModels();
   const session = tables.storage.sessions.get(table.id);
   return (
     <>
       <header className="design-expanded-toolbar">
-        <Columns2 size={16} />
+        <Columns2 size="md" />
         <CanvasTextInput
           aria-label={t("tableNode.title")}
           maxLength={200}
@@ -183,7 +184,7 @@ export function ExpandedCanvasTable({
             aria-pressed={mode === "edit"}
             onClick={() => setMode("edit")}
           >
-            <Pencil size={15} />
+            <Pencil size="sm" />
           </button>
           <button
             type="button"
@@ -192,19 +193,14 @@ export function ExpandedCanvasTable({
             aria-pressed={mode === "preview"}
             onClick={() => setMode("preview")}
           >
-            <Eye size={15} />
+            <Eye size="sm" />
           </button>
         </div>
       </header>
-      {session?.conflict ? (
-        <CanvasTableConflictNotice
-          conflict={session.conflict}
-          storage={tables.storage}
-        />
-      ) : null}
-      {!session?.conflict && (session?.issue || tables.storage.error) ? (
+      {/* Conflicts and save failures show in the canvas notice stack above this view. */}
+      {!session?.conflict && session?.issue ? (
         <p className="canvas-table-notice" role="alert">
-          {session?.issue ?? tables.storage.error}
+          {session.issue}
         </p>
       ) : null}
       {mode === "edit" ? (
@@ -219,8 +215,9 @@ export function ExpandedCanvasTable({
           textModels={{
             models: catalog.models,
             modelStatus: catalog.status,
-            defaultModel: catalog.defaultModel ?? catalog.models[0],
+            defaultModel: catalog.defaultModel,
             defaultReasoningLevel: catalog.defaultReasoningLevel,
+            defaultNativeReasoningLevel: catalog.defaultNativeReasoningLevel,
           }}
         />
       </div>
@@ -377,7 +374,10 @@ export function CanvasTableAI({
         {...textModels}
         instruction={state?.instruction ?? ""}
         model={state?.model}
-        reasoningLevel={state?.reasoningLevel}
+        effort={{
+          reasoningLevel: state?.reasoningLevel,
+          nativeReasoningLevel: state?.nativeReasoningLevel,
+        }}
         generating={state?.generating}
         busy={busy}
         error={state?.error}
@@ -391,22 +391,22 @@ export function CanvasTableAI({
         onInstruction={(instruction) =>
           storage.changeGeneration(table.id, { instruction, error: undefined })
         }
-        onModel={(model, reasoningLevel) =>
+        onModel={(model, effort) =>
           storage.changeGeneration(table.id, {
             model,
-            reasoningLevel,
+            ...textEffortData(effort),
             error: undefined,
           })
         }
-        onReasoningChange={(reasoningLevel) =>
+        onEffort={(effort) =>
           storage.changeGeneration(table.id, {
             model: state?.model ?? textModels.defaultModel,
-            reasoningLevel,
+            ...textEffortData(effort),
             error: undefined,
           })
         }
-        onGenerate={(model, reasoningLevel) => {
-          void storage.generate(table.id, model, reasoningLevel);
+        onGenerate={(model, effort) => {
+          void storage.generate(table.id, model, effort);
         }}
       />
       {state?.proposal ? (
@@ -433,7 +433,7 @@ export function CanvasTableAI({
                   .catch(() => setCopyNotice(t("tableNode.copyDraftFailed")));
               }}
             >
-              <Copy size={14} />
+              <Copy size="sm" />
               <span>{t("common.copy")}</span>
             </button>
             <button
@@ -448,7 +448,7 @@ export function CanvasTableAI({
                 })
               }
             >
-              <X size={14} />
+              <X size="sm" />
               <span>{t("common.discard")}</span>
             </button>
             <button
@@ -460,7 +460,7 @@ export function CanvasTableAI({
                 void storage.applyGeneration(table.id);
               }}
             >
-              <Check size={14} />
+              <Check size="sm" />
               <span>{state.applying ? t("common.saving") : t("canvasDoc.useDraft")}</span>
             </button>
           </footer>
@@ -478,7 +478,7 @@ export function CanvasTableConflictNotice({
   storage: CanvasTableStorage;
 }) {
   return (
-    <CanvasNotice className="design-notice" tone="warning" message={t("tableNode.conflict", { title: conflict.local.title })}>
+    <CanvasNotice tone="warning" dismissible={false} message={t("tableNode.conflict", { title: conflict.local.title })}>
       <button
         type="button"
         onClick={() => storage.resolve(conflict.local.id, "remote")}
@@ -594,7 +594,7 @@ function CanvasTableEditor({
             )
           }
         >
-          <Plus size={13} />
+          <Plus size="sm" />
           {t("tableNode.row")}
         </button>
         <button
@@ -617,7 +617,7 @@ function CanvasTableEditor({
             )
           }
         >
-          <Plus size={13} />
+          <Plus size="sm" />
           {t("tableNode.column")}
         </button>
         <button
@@ -627,7 +627,7 @@ function CanvasTableEditor({
           disabled={!session?.undo.length}
           onClick={() => tables.storage.history(table.id, "undo")}
         >
-          <Undo2 size={13} />
+          <Undo2 size="sm" />
         </button>
         <button
           type="button"
@@ -636,7 +636,7 @@ function CanvasTableEditor({
           disabled={!session?.redo.length}
           onClick={() => tables.storage.history(table.id, "redo")}
         >
-          <Redo2 size={13} />
+          <Redo2 size="sm" />
         </button>
         <button
           type="button"
@@ -652,7 +652,7 @@ function CanvasTableEditor({
               .catch(() => setError(t("tableNode.copyFailed")));
           }}
         >
-          <Copy size={13} />
+          <Copy size="sm" />
         </button>
         <button
           type="button"
@@ -671,7 +671,7 @@ function CanvasTableEditor({
             window.setTimeout(() => URL.revokeObjectURL(url), 1000);
           }}
         >
-          <Download size={13} />
+          <Download size="sm" />
         </button>
         <button
           type="button"
@@ -679,7 +679,7 @@ function CanvasTableEditor({
           aria-label={t("tableNode.importCsv")}
           onClick={() => upload.current?.click()}
         >
-          <Upload size={13} />
+          <Upload size="sm" />
         </button>
         <input
           ref={upload}
@@ -782,7 +782,7 @@ function CanvasTableEditor({
                         )
                       }
                     >
-                      <Trash2 size={11} />
+                      <Trash2 size="xs" />
                     </button>
                   </div>
                   <span
@@ -859,7 +859,7 @@ function CanvasTableEditor({
                       )
                     }
                   >
-                    <Trash2 size={11} />
+                    <Trash2 size="xs" />
                   </button>
                 </th>
                 {table.columns.map((column, c) => (

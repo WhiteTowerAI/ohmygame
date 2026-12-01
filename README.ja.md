@@ -66,7 +66,7 @@ OhMyGame にはモデルが同梱されていません。初回起動時に、�
   </tr>
 </table>
 
-**Web ゲーム**（Phaser、Three.js、React Three Fiber）は最初の一歩に最適です。**インタラクティブストーリー**はビジュアルノベル、インタラクティブ映画、ストーリーゲームに向いています。**汎用ゲーム**はどんなエンジンや技術スタックでも使えます。Web ゲームは**マルチプレイヤー**にもでき、ボードゲームやカードゲームからリアルタイム対戦まで、自前のサーバーなしで友だちとオンラインで遊べます。詳しくは[マルチプレイヤー](docs/multiplayer.md)を参照してください。[ほかの人が作ったゲームを遊ぶ](https://ohmygame.ai/community/)。
+**Web ゲーム**（Phaser、Three.js、React Three Fiber）は最初の一歩に最適です。**汎用ゲーム**はどんなエンジンや技術スタックでも使えます。Web ゲームは**マルチプレイヤー**にもでき、ボードゲームやカードゲームからリアルタイム対戦まで、自前のサーバーなしで友だちとオンラインで遊べます。詳しくは[マルチプレイヤー](docs/multiplayer.md)を参照してください。[ほかの人が作ったゲームを遊ぶ](https://ohmygame.ai/community/)。
 
 ## ドキュメント
 
@@ -76,7 +76,7 @@ OhMyGame の使い方ガイドは **[ohmygame.ai/docs](https://ohmygame.ai/docs/
 
 ## ソースからビルド
 
-[Bun](https://bun.sh) 1.4.2 以上と Node.js 22.19 以上が必要です。
+[Bun](https://bun.sh) 1.4.5 以上と Node.js 22.19 以上が必要です。
 
 ```bash
 git clone https://github.com/WhiteTowerAI/ohmygame.git

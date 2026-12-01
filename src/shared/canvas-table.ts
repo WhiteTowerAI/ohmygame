@@ -1,5 +1,5 @@
 import { Equal as equal } from "typebox/value";
-import type { AgentModelRef, AgentReasoningLevel } from "./contracts.js";
+import type { AgentModelRef, TextEffort, ThreadItemErrorCode } from "./contracts.js";
 import { MAX_TABLE_COLUMNS, MAX_TABLE_ROWS } from "./canvas-table-schema.js";
 import { tableValidator } from "./canvas-validators.js";
 
@@ -32,15 +32,14 @@ export interface CanvasTableDetail {
   table: CanvasTable;
   revision: string;
 }
-export interface CanvasTableGenerationRequest {
+export interface CanvasTableGenerationRequest extends TextEffort {
   instruction: string;
   model?: AgentModelRef;
-  reasoningLevel?: AgentReasoningLevel;
   revision: string;
 }
 export type CanvasTableGenerationResult =
   | { status: "complete"; table: CanvasTable }
-  | { status: "incomplete" | "empty" | "invalid"; error: string };
+  | { status: "incomplete" | "empty" | "invalid"; error: string; errorCode?: ThreadItemErrorCode };
 export type CanvasTableGenerationResponse = CanvasTableGenerationResult & {
   model: AgentModelRef;
   revision: string;

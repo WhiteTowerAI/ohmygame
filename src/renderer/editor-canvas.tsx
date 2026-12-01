@@ -24,7 +24,8 @@ import {
   type CanvasAlignmentGuides,
   type CanvasAlignmentNode,
 } from "./canvas-alignment.js";
-import { Hand, Maximize, Minus, MousePointer2, Plus } from "./icons.js";
+import { ChevronDown, Hand, Maximize, Minus, MousePointer2, Plus } from "./icons.js";
+import { DropdownMenu } from "./ui/index.js";
 // React Flow's own layout rules, loaded with the one canvas both editors use,
 // since either editor may be the first to load.
 import "@xyflow/react/dist/style.css";
@@ -41,7 +42,7 @@ export interface CanvasContextMenuState {
   flowPosition: CanvasPosition;
 }
 
-const EDGE_COLOR = "var(--story-edge-color)";
+const EDGE_COLOR = "var(--canvas-edge-color)";
 const EDGE_OPTIONS = {
   style: { stroke: EDGE_COLOR, strokeWidth: 1.5 },
   markerEnd: { type: MarkerType.ArrowClosed, width: 12, height: 12, color: EDGE_COLOR },
@@ -63,6 +64,8 @@ type EditorCanvasProps<N extends Node> = Omit<ReactFlowProps<N, Edge>, "onPaneCo
   /** Open the menu as "add" on a double-click on empty canvas in pointer mode. */
   addOnDoubleClick?: boolean;
   pickingReferences?: boolean;
+  /** What an empty canvas says in its middle, such as how to add the first node. */
+  emptyHint?: { title: string; description: string };
   fitViewOnLoad?: boolean;
   onInitialFit?: (viewport: { x: number; y: number; zoom: number }) => void;
 };
@@ -88,6 +91,7 @@ export function EditorCanvas<N extends Node>({
   onNodeDoubleClick,
   fitViewOnLoad = false,
   pickingReferences = false,
+  emptyHint,
   onInitialFit,
   style,
   children,
@@ -121,7 +125,7 @@ export function EditorCanvas<N extends Node>({
   return (
     <ReactFlow<N, Edge>
       ref={wrapper}
-      className={`story-canvas story-canvas-${panning ? "pan" : "pointer"}`}
+      className={`canvas-flow canvas-flow-${panning ? "pan" : "pointer"}`}
       nodes={nodes}
       edges={edges?.map((edge) => edge.selected ? { ...edge, ...SELECTED_EDGE_OPTIONS } : edge)}
       defaultEdgeOptions={EDGE_OPTIONS}
@@ -184,21 +188,26 @@ export function EditorCanvas<N extends Node>({
       }}
       onNodeContextMenu={(event, node) => { onNodeContextMenu?.(event, node); openMenu(event, "node", node.id); }}
     >
-      <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--interactive-story-grid)" />
+      <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--canvas-grid)" />
+      {emptyHint && !nodes.some((node) => !node.hidden) ? <div className="canvas-flow-empty" role="note">
+        <strong>{emptyHint.title}</strong><span>{emptyHint.description}</span>
+      </div> : null}
+      <CanvasZoomVariable />
       <AlignmentGuides guides={guides} />
-      <ZoomControls />
       <PinchZoomOverScrollingContent />
       {needsInitialFit ? <InitialCanvasView onReady={onInitialFit} onVisible={setViewportReady} /> : null}
-      <Panel className="story-canvas-toolbar" position="bottom-center">
+      <Panel className="canvas-toolbar" position="bottom-center">
         {addControl}
         {selectionAction}
-        <button className={mode === "pointer" ? "is-active" : undefined} type="button" data-tooltip={t("editorCanvas.selectHint")} aria-label={t("editorCanvas.select")} aria-pressed={mode === "pointer"} onClick={() => setMode("pointer")}>
-          <MousePointer2 size={18} />
+        <span className="canvas-toolbar-separator" aria-hidden="true" />
+        <button className={mode === "pointer" ? "is-active" : undefined} type="button" data-tooltip={t("editorCanvas.select")} aria-label={t("editorCanvas.select")} aria-pressed={mode === "pointer"} onClick={() => setMode("pointer")}>
+          <MousePointer2 size="md" />
         </button>
         <button className={mode === "pan" ? "is-active" : undefined} type="button" data-tooltip={t("editorCanvas.pan")} aria-label={t("editorCanvas.pan")} aria-pressed={mode === "pan"} onClick={() => setMode("pan")}>
-          <Hand size={18} />
+          <Hand size="md" />
         </button>
-        <FitViewButton />
+        <span className="canvas-toolbar-separator" aria-hidden="true" />
+        <ZoomMenu />
       </Panel>
       <DeleteKeys keys={deleteKeyCode} canvas={wrapper} />
       {children}
@@ -328,7 +337,7 @@ export function CanvasContextMenu({ screenPosition, label, onClose, children }: 
   return createPortal(
     <div
       ref={root}
-      className={`story-canvas-context-menu${opensLeft ? " opens-left" : ""}${opensUp ? " opens-up" : ""}`}
+      className={`canvas-context-menu${opensLeft ? " opens-left" : ""}${opensUp ? " opens-up" : ""}`}
       role="menu"
       aria-label={label}
       tabIndex={-1}
@@ -360,7 +369,7 @@ if (typeof document !== "undefined") {
   const track = (event: Event) => {
     if (!(event.target instanceof Element)) return;
     // Within a canvas, or within the area both editors put around it, which the asset canvas focuses.
-    const canvas = event.target.closest(".react-flow") ?? event.target.closest(".interactive-story-canvas")?.querySelector(".react-flow");
+    const canvas = event.target.closest(".react-flow") ?? event.target.closest(".canvas-surface")?.querySelector(".react-flow");
     if (canvas) lastCanvas = canvas;
   };
   document.addEventListener("pointerdown", track, true);
@@ -387,7 +396,7 @@ function useSpacePan(canvas: RefObject<HTMLDivElement | null>): boolean {
       const within = canvas.current;
       if (!ownsCanvasKeys(within) || !(target instanceof Element) || (target === document.body && !lastCanvas)) return;
       if (target.closest(SPACE_CONTROL_SELECTOR)) return;
-      if (target !== document.body && !within?.contains(target) && target !== within?.closest(".interactive-story-canvas")) return;
+      if (target !== document.body && !within?.contains(target) && target !== within?.closest(".canvas-surface")) return;
       if ([...document.querySelectorAll('[aria-modal="true"]')].some((modal) => inSight(modal) && !within?.contains(modal))) return;
       // Capture before React Flow's Space-to-select and the editor's node activation.
       event.preventDefault();
@@ -400,7 +409,7 @@ function useSpacePan(canvas: RefObject<HTMLDivElement | null>): boolean {
     const focus = () => {
       const target = document.activeElement;
       if (target?.closest(SPACE_CONTROL_SELECTOR)
-        || (!canvas.current?.contains(target) && target !== canvas.current?.closest(".interactive-story-canvas"))) reset();
+        || (!canvas.current?.contains(target) && target !== canvas.current?.closest(".canvas-surface"))) reset();
     };
     window.addEventListener("keydown", keydown, true);
     window.addEventListener("keyup", keyup, true);
@@ -450,18 +459,6 @@ export function isTextEntry(target: EventTarget | null): boolean {
     && (target.isContentEditable || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || (target instanceof HTMLInputElement && target.type !== "checkbox" && target.type !== "radio"));
 }
 
-function FitViewButton() {
-  const { fitView, getNodes, setViewport } = useReactFlow();
-  async function fitCanvas(): Promise<void> {
-    if (getNodes().length === 0) {
-      await setViewport({ x: 0, y: 0, zoom: 1 }, { duration: 200 });
-      return;
-    }
-    await fitView({ padding: 0.2, duration: 200 });
-  }
-  return <button type="button" data-tooltip={t("editorCanvas.fit")} aria-label={t("editorCanvas.fit")} onClick={() => void fitCanvas()}><Maximize size={18} /></button>;
-}
-
 function AlignmentGuides({ guides }: { guides?: CanvasAlignmentGuides }) {
   const { zoom } = useViewport();
   if (!guides) return null;
@@ -469,13 +466,13 @@ function AlignmentGuides({ guides }: { guides?: CanvasAlignmentGuides }) {
   return <ViewportPortal>
     {guides.vertical.map((guide) => <div
       key={`vertical:${guide.x}`}
-      className="story-canvas-alignment-guide is-vertical"
+      className="canvas-alignment-guide is-vertical"
       data-axis="vertical"
       style={{ left: guide.x - lineWidth / 2, top: guide.from, width: lineWidth, height: guide.to - guide.from }}
     />)}
     {guides.horizontal.map((guide) => <div
       key={`horizontal:${guide.y}`}
-      className="story-canvas-alignment-guide is-horizontal"
+      className="canvas-alignment-guide is-horizontal"
       data-axis="horizontal"
       style={{ left: guide.from, top: guide.y - lineWidth / 2, width: guide.to - guide.from, height: lineWidth }}
     />)}
@@ -509,14 +506,51 @@ function canvasViewportZoom(canvas: HTMLElement | null): number {
   }
 }
 
-function ZoomControls() {
-  const { zoomIn, zoomOut, zoomTo } = useReactFlow();
+/** The zoom, which opens zooming in and out, back to 100% and fitting the nodes in view. */
+function ZoomMenu() {
+  const { zoomIn, zoomOut, zoomTo, fitView, getNodes, setViewport } = useReactFlow();
   const { zoom } = useViewport();
+  async function fitCanvas(): Promise<void> {
+    if (getNodes().length === 0) {
+      await setViewport({ x: 0, y: 0, zoom: 1 }, { duration: 200 });
+      return;
+    }
+    await fitView({ padding: 0.2, duration: 200 });
+  }
   return (
-    <div className="react-flow__panel bottom left story-canvas-zoom">
-      <button type="button" title={t("editorCanvas.zoomOut")} aria-label={t("editorCanvas.zoomOut")} onClick={() => void zoomOut()}><Minus size={14} /></button>
-      <button className="story-canvas-zoom-value" type="button" title={t("editorCanvas.resetZoom")} onClick={() => void zoomTo(1)}>{Math.round(zoom * 100)}%</button>
-      <button type="button" title={t("editorCanvas.zoomIn")} aria-label={t("editorCanvas.zoomIn")} onClick={() => void zoomIn()}><Plus size={14} /></button>
-    </div>
+    <DropdownMenu
+      placement="top"
+      items={[
+        { label: t("editorCanvas.zoomIn"), icon: <Plus size="sm" />, onSelect: () => void zoomIn() },
+        { label: t("editorCanvas.zoomOut"), icon: <Minus size="sm" />, onSelect: () => void zoomOut() },
+        "separator",
+        { label: t("editorCanvas.resetZoom"), onSelect: () => void zoomTo(1) },
+        { label: t("editorCanvas.fit"), icon: <Maximize size="sm" />, onSelect: () => void fitCanvas() },
+      ]}
+      trigger={(props) => (
+        <button {...props} className="canvas-zoom-value" type="button" aria-label={t("editorCanvas.zoom")}>
+          {Math.round(zoom * 100)}%<ChevronDown size="sm" />
+        </button>
+      )}
+    />
   );
+}
+
+/** Below this zoom, node labels would crowd and cover each other, so only the selected ones show. */
+const ZOOMED_OUT = 0.3;
+
+/**
+ * Node labels, frame lines, corners, selection and handles stay the same size
+ * on screen at every zoom; only what a node shows scales. The canvas tells its
+ * CSS the zoom once, as `--canvas-zoom`, so nodes don't render for it.
+ */
+function CanvasZoomVariable() {
+  const domNode = useStore((state) => state.domNode);
+  const zoom = useStore((state) => state.transform[2]);
+  useLayoutEffect(() => {
+    domNode?.style.setProperty("--canvas-zoom", String(zoom));
+    // A data attribute, as React owns the class names and rewrites them when panning starts.
+    domNode?.toggleAttribute("data-zoomed-out", zoom < ZOOMED_OUT);
+  }, [domNode, zoom]);
+  return null;
 }

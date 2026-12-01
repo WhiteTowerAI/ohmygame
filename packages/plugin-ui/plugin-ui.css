@@ -12,8 +12,8 @@
   --gray-4: #2a2a2a;
   --gray-5: #303030;
   --gray-6: #3b3b3b;
-  --gray-8: #737373;
-  --gray-9: #a3a3a3;
+  --gray-8: #808080;
+  --gray-9: #aeaeae;
   --gray-12: #ececec;
   --color-accent: #2563eb;
   --color-on-accent: #ffffff;
@@ -51,7 +51,7 @@
   --color-danger: var(--hue-danger);
   --color-warning: var(--hue-warning);
   --shadow-hairline: 0 0 0 1px var(--color-border);
-  --shadow-float: 0 12px 32px rgb(0 0 0 / 40%), 0 0 0 1px rgb(255 255 255 / 6%);
+  --shadow-float: 0 -0.5px 0 rgb(255 255 255 / 6%), 0 0 0 0.5px rgb(255 255 255 / 12%), 0 2px 4px -2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 30%);
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --text-xs: 11px;
@@ -82,16 +82,16 @@
   background: transparent;
 }
 :root[data-appearance="light"] {
-  --gray-0: #f3f3f3;
-  --gray-1: #f8f8f8;
+  --gray-0: #f2f2f2;
+  --gray-1: #fafafa;
   --gray-2: #ffffff;
-  --gray-3: #f6f6f6;
-  --gray-4: #efefef;
+  --gray-3: #f2f2f2;
+  --gray-4: #ebebeb;
   --gray-5: #e5e5e5;
   --gray-6: #d4d4d4;
-  --gray-8: #8c8c8c;
+  --gray-8: #808080;
   --gray-9: #5c5c5c;
-  --gray-12: #1a1a1a;
+  --gray-12: #161616;
   --color-grid-dot: #dedede;
   --hue-audio: #3f8e68;
   --hue-code: #3f879f;
@@ -105,7 +105,11 @@
   --hue-warning: #a8771f;
   --color-focus: color-mix(in srgb, var(--gray-12) 70%, transparent);
   --color-control-thumb: #ffffff;
-  --shadow-float: 0 8px 28px rgb(0 0 0 / 9%), 0 0 0 1px rgb(0 0 0 / 7%);
+  --shadow-float: 0 0 0 0.5px rgb(0 0 0 / 12%), 0 2px 4px -2px rgb(0 0 0 / 6%), 0 8px 24px rgb(0 0 0 / 6%);
+  --color-hover: rgb(0 0 0 / 4%);
+  --color-selected: rgb(0 0 0 / 6%);
+  --color-border: rgb(0 0 0 / 10%);
+  --color-border-strong: rgb(0 0 0 / 16%);
   color-scheme: light;
 }
 /* Keep page width stable when tabs or disclosures change its scroll height. */

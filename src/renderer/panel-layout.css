@@ -1,10 +1,15 @@
-/* panel layout: four areas of tabbed panels */
+/* panel layout: four areas of tabbed panels, each a raised card on the
+   window's canvas, the gap between them the divider. The gap is GAP in
+   panel-layout.tsx. */
 .dock {
+  --dock-gap: 8px;
+  --dock-radius: 10px;
   position: relative;
   display: grid;
-  gap: 6px;
+  gap: var(--dock-gap);
   height: 100%;
   min-height: 0;
+  padding: 0 var(--dock-gap) var(--dock-gap) 0;
 }
 
 /* Closed panels' views, kept rendered off screen (see parkingLot). */
@@ -24,15 +29,19 @@
   overflow-y: auto;
 }
 
+.dock-area.is-hidden {
+  display: none;
+}
+
 .dock-area {
   position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  border-radius: var(--radius-lg);
+  border-radius: var(--dock-radius);
   background: var(--color-surface);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-raised);
   /* panels lay out their toolbars by the area's width, not the window's */
   container: dock-area / inline-size;
 }
@@ -53,51 +62,80 @@
   display: flex;
   flex: none;
   align-items: center;
-  height: 36px;
-  padding: 0 var(--space-1);
+  height: 44px;
+  padding: 0 var(--space-2);
   /* Clipping, not scrolling: the toolbar's menus still open below the strip. */
   overflow-x: clip;
 }
 
-/* The toolbar beside the tabs starts at no width and takes what they leave, so
-   it gives way first; the tabs shrink and scroll only once it has none left. */
+/* The tabs take what they need up to 60% of the strip, and scroll past it;
+   the toolbar takes the rest. Neither depends on which tab is open, so opening
+   one moves nothing. A crowded strip fades its tabs at the edges they scroll
+   past, and ▾ lists them all. */
 .dock-tab-list {
   display: flex;
   flex: 0 1 auto;
   align-items: center;
   gap: 2px;
   min-width: 0;
+  max-width: 60%;
   height: 100%;
   overflow-x: auto;
   scrollbar-width: none;
+}
+
+.dock-tabs.is-scrolled-start .dock-tab-list {
+  mask-image: linear-gradient(to right, transparent, black 24px);
+}
+
+.dock-tabs.is-scrolled-end .dock-tab-list {
+  mask-image: linear-gradient(to left, transparent, black 24px);
+}
+
+.dock-tabs.is-scrolled-start.is-scrolled-end .dock-tab-list {
+  mask-image: linear-gradient(to right, transparent, black 24px, black calc(100% - 24px), transparent);
+}
+
+.dock-tabs:not(.is-crowded) .dock-all {
+  display: none;
 }
 
 .dock-tab-list > .ui-context-area {
   display: contents;
 }
 
-/* Crowded strips shrink the other tabs' labels; the active one stays whole. */
+/* Every strip's tabs look alike: as tall and round as the bar's buttons, the
+   open one filled, each as wide as its label whether open or not. */
 .dock-tab {
   position: relative;
   display: flex;
-  flex: 0 1 auto;
+  flex: none;
   align-items: center;
-  min-width: 52px;
-  height: 26px;
-  border-radius: var(--radius-sm);
-  color: var(--color-text-tertiary);
+  height: 28px;
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  transition: background-color var(--duration-fast), color var(--duration-fast);
 }
 
 .dock-tab:hover {
-  background: color-mix(in srgb, var(--color-hover) 60%, transparent);
-  color: var(--color-text-secondary);
-}
-
-/* The open tab is marked lightly; its text, not a heavy fill, says it is open. */
-.dock-tab.is-active {
-  flex-shrink: 0;
   background: var(--color-hover);
   color: var(--color-text);
+}
+
+.dock-tab.is-active {
+  background: var(--color-selected);
+  color: var(--color-text);
+}
+
+/* Keyboard focus rings the whole tab, inside it, since the strip clips. */
+.dock-tab-button:focus-visible {
+  outline: 0;
+}
+
+.dock-tab:has(.dock-tab-button:focus-visible),
+.dock-tab-close:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
 }
 
 /* the tab being dragged stays in place, faded, until it lands */
@@ -121,22 +159,17 @@
   display: inline-flex;
   flex: 1;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
   height: 100%;
-  padding: 0 2px 0 var(--space-2);
+  padding: 0 var(--space-3);
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   white-space: nowrap;
   cursor: pointer;
-}
-
-/* In a locked layout no close button holds the tab's end. */
-.dock-tab-button:last-child {
-  padding-right: var(--space-2);
 }
 
 .dock-tab[draggable="true"] {
@@ -149,8 +182,10 @@
   place-items: center;
 }
 
+/* A long title stops short, so one tab can't take the strip. */
 .dock-tab-label {
   min-width: 0;
+  max-width: 12em;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -172,89 +207,53 @@
   text-align: center;
 }
 
-/* The close button always takes its space, so showing it moves nothing. */
+/* A tab's close button shows only while the pointer or keyboard focus is on
+   the tab, over the end of its label, which fades under it: it takes no room,
+   so opening a tab moves nothing. */
 .dock-tab-close {
-  display: grid;
-  flex: none;
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  display: none;
   place-items: center;
   width: 18px;
   height: 18px;
-  margin: 0 4px 0 2px;
   padding: 0;
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: inherit;
-  opacity: 0;
+  color: var(--color-text-tertiary);
   cursor: pointer;
+  translate: 0 -50%;
+  transition: background-color var(--duration-fast), color var(--duration-fast);
 }
 
-.dock-tab:hover .dock-tab-close,
-.dock-tab.is-active .dock-tab-close,
-.dock-tab-close:focus-visible {
-  opacity: 1;
+.dock-tab:is(:hover, :has(:focus-visible)) .dock-tab-close {
+  display: grid;
 }
 
+.dock-tab:is(:hover, :has(:focus-visible)):has(.dock-tab-close) .dock-tab-button {
+  mask-image: linear-gradient(to left, transparent 24px, black 34px);
+}
+
+/* Darker than the tab under it, whichever fill that has. */
 .dock-tab-close:hover {
-  background: var(--color-hover);
+  background: color-mix(in srgb, var(--color-text) 10%, transparent);
   color: var(--color-text);
 }
 
+.dock-all,
 .dock-add {
   flex: none;
 }
 
-/* A strip whose labels don't fit keeps only icons for the tabs you aren't on. */
-.dock-tabs.is-compact .dock-tab:not(.is-active) {
-  min-width: 0;
-}
-
-.dock-tabs.is-compact .dock-tab:not(.is-active) :is(.dock-tab-label, .dock-tab-close) {
-  display: none;
-}
-
-.dock-tabs.is-compact .dock-tab:not(.is-active) .dock-tab-button {
-  padding: 0 var(--space-2);
-}
-
-/* A lone tab is the area's title: no selected fill, and its close button
-   shows only while the pointer or focus is on it. */
+/* A lone tab is the area's title: no selected fill. */
 .dock-tabs.is-single .dock-tab.is-active {
   background: transparent;
 }
 
 .dock-tabs.is-single .dock-tab.is-active:hover {
   background: var(--color-hover);
-}
-
-.dock-tabs.is-single .dock-tab.is-active .dock-tab-close {
-  opacity: 0;
-}
-
-.dock-tabs.is-single .dock-tab.is-active:is(:hover, :focus-within) .dock-tab-close {
-  opacity: 1;
-}
-
-/* A narrow area keeps only icons for the tabs you aren't on, and toolbar
-   buttons marked collapsible drop their text. */
-@container dock-area (max-width: 520px) {
-  .dock-tab:not(.is-active) {
-    min-width: 0;
-  }
-
-  .dock-tab:not(.is-active) .dock-tab-label,
-  .dock-tab:not(.is-active) .dock-tab-close,
-  .dock-collapsible-label {
-    display: none;
-  }
-
-  .dock-tab:not(.is-active) .dock-tab-button {
-    padding: 0 var(--space-2);
-  }
-
-  .dock-collapsible {
-    padding-inline: 6px;
-  }
 }
 
 /* the active panel's own controls, after the tabs */
@@ -269,25 +268,34 @@
   padding-left: var(--space-2);
 }
 
-/* Titles in a toolbar shorten before the tabs give up their labels. */
-.dock-toolbar > *,
-.dock-toolbar .pane-header-actions > * {
+/* Let the project name shorten before the chat actions overlap. */
+.dock-toolbar:has(.chat-header-actions) {
+  min-width: max-content;
+}
+
+.chat-header-actions .agent-account-trigger-name {
+  max-width: max(0px, calc(100cqi - 360px));
+}
+
+@container dock-area (max-width: 320px) {
+  .chat-header-actions .agent-account-trigger :is(.agent-account-trigger-name, .agent-account-trigger-usage, svg:last-child) {
+    display: none;
+  }
+}
+
+/* A toolbar's controls keep their size; what doesn't fit folds into ···. */
+.dock-toolbar > * {
   flex: none;
-}
-
-.dock-toolbar .design-doc-picker {
-  flex: 0 1 auto;
-  min-width: 88px;
-}
-
-.dock-toolbar .design-doc-spacer,
-.dock-toolbar .chat-header-spacer {
-  flex: 1 1 0;
-  min-width: 0;
 }
 
 .dock-toolbar[hidden] {
   display: none;
+}
+
+/* The ··· a panel's folded tools go to when it has no menu of its own. */
+.dock-tools-more {
+  flex: none;
+  margin-left: var(--space-1);
 }
 
 .dock-body {
@@ -297,7 +305,7 @@
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  border-radius: 0 0 var(--dock-radius) var(--dock-radius);
 }
 
 .dock-body > .ui-empty {
@@ -328,7 +336,7 @@
   justify-content: center;
 }
 
-/* resize handles sit in the gap beside their area */
+/* resize handles sit in the middle of the gap beside their area */
 .dock-resizer {
   position: absolute;
   z-index: 5;
@@ -344,46 +352,61 @@
 }
 
 .dock-resizer-left {
-  right: calc(var(--space-2) * -1);
+  right: calc((var(--dock-gap) + var(--space-2)) / -2);
 }
 
 .dock-resizer-right {
-  left: calc(var(--space-2) * -1);
+  left: calc((var(--dock-gap) + var(--space-2)) / -2);
 }
 
 .dock-resizer-bottom {
-  top: calc(var(--space-2) * -1);
+  top: calc((var(--dock-gap) + var(--space-2)) / -2);
   right: 0;
   left: 0;
   height: var(--space-2);
   cursor: row-resize;
 }
 
-/* The same light line as the home sidebar's resizer. */
+/* The same hairline as the home sidebar's resizer: it shows once the pointer
+   rests in the gap and thickens a little while dragging. */
 .dock-resizer::after {
   content: "";
   position: absolute;
   inset: var(--space-2) 0;
   margin: auto;
-  border-radius: 2px;
+  border-radius: 1px;
   background: transparent;
-  transition: background var(--duration-fast);
+  transition: background var(--duration-base) var(--ease-out);
 }
 
 .dock-resizer-left::after,
 .dock-resizer-right::after {
-  width: 3px;
+  width: 1px;
 }
 
 .dock-resizer-bottom::after {
   inset: 0 var(--space-2);
-  height: 3px;
+  height: 1px;
 }
 
 .dock-resizer:hover::after,
-.dock-resizer:focus-visible::after,
+.dock-resizer:focus-visible::after {
+  background: var(--color-border-strong);
+  transition-delay: 150ms;
+}
+
 .dock-resizer:active::after {
   background: var(--color-border-strong);
+  transition-delay: 0s;
+}
+
+.dock-resizer-left:active::after,
+.dock-resizer-right:active::after {
+  width: 2px;
+}
+
+.dock-resizer-bottom:active::after {
+  height: 2px;
 }
 
 /* drop zones for the sides that have no panels yet */

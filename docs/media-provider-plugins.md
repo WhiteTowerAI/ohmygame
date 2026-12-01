@@ -5,8 +5,8 @@ Plugin API 2.5 introduced this contract; API 2.9 adds durable paid steps and
 2.12 adds animation and its action library. Built: the sandbox, `host.fetch`, images, videos, audio
 and 3D models (`src/daemon/plugin-media-sandbox.ts`,
 `src/daemon/plugin-media-providers.ts`, wired into `ProviderImages`,
-`ProviderVideos`, `ProviderAudio` and `ProviderModels3D`), video and 3D tasks
-a retry resumes after a restart (`src/daemon/media-task-journal.ts`), and the
+`ProviderVideos`, `ProviderAudio` and `ProviderModels3D`), receipts for video and
+3D tasks that survive a restart (`src/daemon/media-task-journal.ts`), and the
 market's kinds. What is left is in [Order of work](#order-of-work).
 
 A plugin's model provider can make images, videos, audio and 3D models, not
@@ -44,11 +44,11 @@ Canvas **Image tools → Remove background** creates an image node with
 `backgroundRemoval: true`, an empty prompt and one reference. Choose its processing
 model and generate explicitly. It uses the existing shared canvas history and
 recovery ID; `remove_image_background` offers the same processing for direct agent
-calls. Canvas jobs snapshot source bytes and keep them for retry. Small task
-receipts remain under `tools/media-tasks` after output storage, until profile
-removal, because later canvas import or job persistence can fail. Retrying the
-same job resumes that receipt; a new direct agent call is a new task and must
-not replace an uncertain submission. No generation defaults are changed.
+calls. Canvas history keeps no job input: generating again reads the node's
+current settings and starts a new task. Small task receipts remain under
+`tools/media-tasks` after output storage, until profile removal, because later
+canvas import or job persistence can fail. A new direct agent call is a new task
+and must not replace an uncertain submission. No generation defaults are changed.
 
 Existing image nodes retain their behavior; existing AI image cutout remains a
 prompted redraw. Older canvas readers reject the new field instead of silently
@@ -72,19 +72,10 @@ step. The host retains receipts through output storage and later canvas import
 failures, until profile removal. Local stop, timeout and app shutdown preserve
 remote ownership; the host does not call the adapter's `cancel` for this operation.
 
-Canvas and tool-job retries carry their original recovery ID and an internal
-`resuming: true` flag, hidden from public job views. A retry may only use an
-existing receipt. An old non-recoverable task, a missing receipt, or an attempt
-that failed before recording a task cannot be silently reinterpreted as new paid
-work after a plugin upgrade. Check the provider and explicitly start a new
-generation if no receipt exists. Changed input/account or an unconfirmed response
-also refuses a replacement submission. If a saved receipt exists and the provider
-loses recovery support or is replaced by a native adapter, retry refuses to fall
-back to a new generation; restore the original provider. Legacy image jobs with
-no receipt retain their existing behavior when the provider has not opted in.
-Stored inputs and source references remain unchanged on retry. A new direct agent call, or generating a failed canvas node
-again, starts new work; use the original saved job’s Retry action for recovery.
-Loading an unsupported retry flag refuses the file rather than rewriting it; missing flags need no migration because the Retry action sets it.
+An image provider that supports recovery can resume a recorded task when the
+host supplies the same recovery ID. See [Tasks: polling and events](#tasks-polling-and-events)
+for journal checks and the behavior of a new generation. The old
+`tools/jobs.json` history file stays on disk as-is.
 
 ### Saved image workflows
 
@@ -337,6 +328,23 @@ plugin API. Every kind's input also has `modelData` when the model has
   downloaded image, and composes the frames into a GIF under the media-task
   queue. Models without this flag retain normal single-image behavior even if
   an adapter returns multiple outputs.
+  API 2.38 adds two image model fields. `params` declares up to 16 settings of
+  the model's own, such as a camera view or a direction count, in the same
+  form as a [canvas node's settings](plugins.md#canvas-nodes): `text`,
+  `number` (with `minimum`/`maximum`), `boolean` or `select`, each with an
+  optional `default`. A select's option is its value, or `{ value, title }` to
+  show a title, such as `{ "value": "low top-down", "title": "%view.low%" }`.
+  The Image node shows choices next to the model and text or numbers as fields,
+  and saves only what the person changed (`data.modelParams`); the agent
+  passes `params` to `generate_image`, and `inspect_media_models` lists them.
+  The adapter gets `params` with every setting the model declares, defaults
+  filled in. The app refuses a request with a setting the model doesn't
+  declare or a value that doesn't fit, before the adapter runs; a model
+  without `params` gets none. `referenceImageLabels` (1–16 titles, at most
+  `maxReferenceImages`) says what each reference picture is for, in order,
+  such as `["%start%", "%end%"]`; the node shows them on its reference slots.
+  Titles take `%key%` locale strings, and the catalog lists them in the app's
+  language.
 - **Video:** `model`, `prompt`, `duration` (seconds), `resolution` and
   `aspectRatio` (one of the model's each), `references` (`[{ mediaType,
   base64 }]`, pictures only), and `referenceMode` when there are references:
@@ -584,8 +592,12 @@ field, or top-level `message` when omitted. Plugins using these additions must
 require API 2.26; existing top-level Base64 options and confirmed receipts keep
 their meaning. No stored-data migration or native provider cutover is needed.
 
-The host decodes the audio field outside the sandbox, validates every
-object's integer status and saves a single owned audio file before confirming the
+For a single JSON object whose top-level status field appears only on errors,
+API 2.38 accepts `statusOnlyOnError: true`. An absent status still requires valid
+audio. An explicit status must be an integer in `successCodes`. JSONL streams
+and adapters without this option require an integer status in every object.
+
+The host decodes audio outside the sandbox and saves a single owned file before confirming the
 paid receipt. JSON lines may cross network chunks; a final line needs no newline.
 Audio is capped at 64 MiB, encoded input at its Base64 size (or twice the decoded size for hex) plus 8 MiB of framing,
 and non-audio metadata at 8 KiB. Empty/invalid/truncated responses, rejected status,
@@ -657,7 +669,7 @@ shared rigging are described in the following sections.
 
 A 3D output may include `forwardAxis: "+X" | "+Z"` and `requestId` (a nonempty
 string up to 512 characters). They survive task recovery; the axis is stored in
-Library model metadata so later processing knows the result's orientation.
+the model's metadata so later processing knows the result's orientation.
 
 ### Low-poly model ranges (API 2.15)
 
@@ -676,7 +688,7 @@ With `engines.ohmygame-api: "^2.12.0"`, a processing connection can include
 calls, with `operation: "animate"`, `source` (a GLB file handle), `actionIds`
 (1–30 distinct numeric or string IDs), optional `heightMeters`, `options`,
 `forwardAxis` and `modelData`. Use `host.submit` for every paid rig/batch;
-the ToolRunner retains the journal through download or Library-storage failure
+the ToolRunner retains the journal through download or storage failure
 and clears it only once the final asset is stored. Native historical tasks keep
 their existing journal and provider ownership.
 
@@ -940,36 +952,27 @@ better, and the adapter decides the pace:
   Streaming answers (`text/event-stream`) can be added to `host.fetch` when a
   vendor needs them.
 
-A video's, a 3D model's or an audio file's task survives a restart, as a
-built-in 3D job's does (`model3d-journal.ts`).
-The app keeps the task value under the generation's recovery id
-(`media-tasks/<id>.json` in the app's data), writing it before `start` and
-whenever `check` changes it. A generation the restart cut off shows as
-interrupted; **Retry** checks the same task again instead of starting a new
-one:
+For recoverable operations, the app journals paid submissions and their
+receipts under the generation's recovery ID (`media-tasks/<id>.json` in the
+app's data). The journal survives a restart. The host records the task after
+`start` returns it and whenever `check` changes it.
 
-- While the app shuts down, it doesn't call `cancel`, so the vendor goes on.
-- Repeated check failures retain the submitted task without calling `cancel`.
-  Retry checks that task again; it never pays for a replacement submission.
-- When the person stops or time runs out, the app attempts optional `cancel`
-  and retains the task. Local cancellation is not proof of a remote terminal
-  state. The journal stays leased until the bounded cancellation attempt ends,
-  so a retry cannot race it. The next retry queries the original task; an
-  explicit terminal error then clears the journal. A new generation is a
-  separate intentional action.
-- Stopping or failing a result download retains the paid result for retry.
-- A paid `start` is never repeated for the same request. If a `start` request
-  was sent but no answer came back, the retry is refused with a message to
-  check the vendor's site. So is a retry whose provider or request changed.
-  An adapter keeps this guard by throwing, not returning `{ error }`, when
-  the vendor may have taken the request (a 5xx, or a success it can't read).
-- The task stays until the result is stored in the project, so a download or
-  a write that failed is retried by checking the task again (for a fresh
-  address), not by paying for a new one. For a vendor that answered at once,
-  with no task, the app keeps the result's address instead.
+On restart, the app marks interrupted canvas jobs as cancelled. Generating
+again on the canvas or in the agent starts a new job with a new recovery ID
+and may incur another charge. Check the vendor's task and billing before
+starting a new generation after an interrupted or unconfirmed submission.
 
-Agent tool calls that a restart cut off aren't retried, since the agent's turn
-ended with them. Images, which rarely take a task, start again.
+- Shutdown leaves the vendor task running. Repeated check failures retain the
+  submitted task without calling `cancel`. Local stop or timeout may attempt
+  optional cancellation, depending on the operation. The journal stays leased
+  until that attempt ends.
+- A call with the original recovery ID checks a recorded task again, including
+  after a failed result download. If the vendor completed synchronously, the
+  journal can hold the result directly. The journal rejects a changed request
+  or account, or a submission with an unconfirmed response.
+- An adapter keeps this guard by throwing when the vendor may have accepted a
+  request (a 5xx or an unreadable success response). Returning `{ error }`
+  reports a definite failure.
 
 ## In the app
 
@@ -979,7 +982,7 @@ ended with them. Images, which rarely take a task, start again.
   (`plugin.<publisher>.<name>.<id>`), only while the key is set and the
   provider is on. An audio provider's voices are listed as an account's are.
 - Requests for those models go to the adapter through the sandbox.
-  Everything after the result (checking it, saving it, the Library, undo) is
+  Everything after the result (checking it, saving it, undo) is
   shared with built-in providers.
 - Settings → Providers shows what a provider makes from what it declares, and
   on its page, its models of each kind, each with a switch, and **Load models**
@@ -998,8 +1001,8 @@ can't promise what the plugin doesn't do.
 
 1. The sandbox, `host.fetch`, and image `start`. This includes the official
    SiliconFlow plugin's images, end to end. *Done.*
-2. Video, with tasks, `check`, `cancel`, `retryAfter`, and resuming after a
-   restart. *Done.*
+2. Video, with tasks, `check`, `cancel`, `retryAfter`, and durable task receipts.
+   *Done.*
 3. The market's kinds: the index field, the chips under Model providers, and
    the tags on cards. *Done.*
 4. Audio (speech, sound effects, music) and 3D from a prompt or pictures.
@@ -1009,7 +1012,9 @@ can't promise what the plugin doesn't do.
 6. Vendor migration starts with an optional MiniMax video adapter and the
    reference-ratio contract above. Existing builtin keys and model references
    remain until a separate migration is verified against a published package.
-   Follow [#809](https://github.com/WhiteTowerAI/ohmygame/issues/809).
+   Follow [#809](https://github.com/WhiteTowerAI/ohmygame/issues/809). The app
+   now ships the vendors' plugins and moves set-up connections to them; see
+   [Moving built-in vendors to their plugins](#moving-built-in-vendors-to-their-plugins).
 7. 3D retexture and remesh are available in API 2.11; animation and its
    action library in API 2.12, shared rigging in API 2.13, balances in API 2.14,
    low-poly ranges in API 2.15, and editable model definitions/defaults in
@@ -1019,6 +1024,34 @@ can't promise what the plugin doesn't do.
    host API support; see the migration sections below for saved settings,
    references and unfinished task ownership.
 
+
+## Moving built-in vendors to their plugins
+
+The app ships the reviewed release of each vendor's official plugin in
+`config/preinstalled-plugins.json`: Meshy 0.1.2, Tripo 0.1.1, MiniMax 0.2.0,
+Seedance 0.1.0, Doubao voice 0.1.1 and ElevenLabs 0.1.0, each the market's
+signed release, whose files match the digest the migration pins. Hyper3D stays
+built in, since its entry also holds OhMyGame's free daily allowance. Like any
+preinstalled plugin, each installs off and can be removed; a removed one doesn't
+come back.
+
+- **A vendor nobody set up:** its plugin stays off. Settings → Providers offers
+  the plugin instead of the built-in connection, and its **Connect** turns the
+  plugin on and opens its page for the key (see [runtime](runtime.md)).
+- **A vendor in use through its built-in connection:** after seeding, startup
+  (`moveVendorsToPlugins` in `src/daemon/app.ts`) turns the plugin on for every
+  project and allows what it asks for (only the vendor's own hosts), as adding
+  it from the market would. It leaves a plugin alone that the person already
+  turned on or off, a version the migration hasn't reviewed, and safe mode.
+  Settings migration runs before the app is built, so the next launch moves the
+  key and defaults, as the sections below describe. Until then the plugin's
+  provider, without a key, stays out of Settings and the model menus, so the
+  vendor shows once.
+
+Updating one of these plugins to a release the migration hasn't reviewed defers
+the move for a profile that hasn't moved yet; add each new release to its
+`*-migration-package.ts` pins once reviewed. The built-in connections remain for
+profiles whose migration hasn't committed, until the compatibility window ends.
 
 ## Stored settings before vendor migration
 
@@ -1049,11 +1082,10 @@ the local verification here validates the registry signature, not SLSA provenanc
 `ELEVENLABS_MIGRATION_PACKAGES` locks those actual published bytes. Preparation
 extracts them as disposable integration fixtures; they do not enter the
 preinstalled plugin index. The read-only package gate requires one matching
-managed npm installation, current verified index metadata and all existing
-app-wide permission grants. Changed files, unreviewed versions, disabled or
+managed installation from npm or an official market release, matching index
+metadata and all existing app-wide permission grants. Changed files, unreviewed versions, disabled or
 project-only installations and missing grants hold migration. The gate never
-installs/enables a plugin or changes settings. Native cutover still requires
-real-account acceptance and the remaining startup migration work.
+installs/enables a plugin or changes settings. Startup uses this gate before committing an ElevenLabs profile migration.
 
 ### Combined migration preflight
 
@@ -1067,7 +1099,7 @@ bun run inspect:media-migrations --data-dir /absolute/path/to/copied-app-data \
 ```
 
 This offline command combines the existing MiniMax, Seedance, ElevenLabs,
-Doubao, Meshy and Tripo settings rehearsals. It makes no vendor requests,
+Doubao, Meshy, Tripo and own-key Hyper3D settings rehearsals. It makes no vendor requests,
 installs nothing, and does not activate migrations or release anything.
 Rehearsals write only disposable settings copies and check reload, idempotency,
 rollback and cleanup. Source settings and migration-record bytes are compared
@@ -1077,7 +1109,7 @@ can detect changes but does not lock out a running app.
 A validated committed receipt reports `committed` without proposing to copy the
 old key/defaults again. This verifies historical ownership, not current plugin
 installation or account health. An interrupted transaction or invalid committed
-receipt, including a Hyper3D preparation record, blocks all settings rehearsals
+receipt blocks all settings rehearsals
 because providers share configuration files. The command never repairs or deletes
 these records; resolve recovery through the owning app before taking another copy.
 Other provider-specific failures do not hide independent results. Missing or
@@ -1102,8 +1134,8 @@ for the real generation and restart checks that this report cannot replace.
 
 The optional ElevenLabs Beta adapter requires API 2.21 and includes speech,
 sound effects, music, account voices and Scribe transcription. Publishing it
-and activating legacy-settings migration are separate steps. The native service
-is still available; this inspector does not switch it.
+and activating legacy-settings migration are separate steps. Profiles with a deferred migration retain the native service. The inspector
+only reports whether settings can move.
 
 ```sh
 bun run inspect:elevenlabs-migration --data-dir /path/to/copied-app-data
@@ -1142,11 +1174,7 @@ Reports contain counts and fixed failure codes, never settings values.
 The underlying transaction has ElevenLabs-specific receipts, uses the native
 credential file as a read-only guard, and recovers interrupted writes before a
 new attempt. This command never installs/enables the plugin or commits changes
-to the supplied directory. Startup activation, package-integrity gating, canvas
-references and old-task retirement are still held for separate implementation
-and real-account acceptance. Remove this compatibility path only after that
-migration's retained profiles/tasks are handled, no earlier than beta.7 and
-2026-12-15.
+to the supplied directory. The [startup transaction](#elevenlabs-startup-transaction) owns activation and retirement.
 
 ### Seedream / Seedance beta and settings inspection
 
@@ -1252,8 +1280,8 @@ All four published artifacts passed npm signature and integrity checks and the
 app's plugin validator; their packaged files match the tested source. They declare
 `beta: true`; `0.1.0`/`0.1.1` remain compatible with API `^2.7.0`. Each provides
 regional `cn`/`global` video providers using `cnApiKey`/`globalApiKey`, with
-`MiniMax-H3` and `MiniMax-H3-Max` models. They remain optional and outside the
-preinstalled lock.
+`MiniMax-H3` and `MiniMax-H3-Max` models. The app ships `0.2.0`; see
+[Moving built-in vendors to their plugins](#moving-built-in-vendors-to-their-plugins).
 
 Live generation, downloading and quit/reopen recovery acceptance has passed for
 video adapter shared by these releases. The new speech capability requires its
@@ -1598,14 +1626,11 @@ request to the old provider is rejected instead of falling back or silently
 starting a request with a different owner. Profiles whose migration is deferred
 continue using the built-in provider until the verified plugin is ready.
 
-Old built-in MiniMax jobs retain their input and recovery identity. Retrying a
-failed or cancelled job is refused before replacing its record or contacting a
-vendor. Job lists explain this in the selected UI language while retaining the
-original error in stored history. Check that task in MiniMax before intentionally starting a new generation
-with the plugin; the old integration did not retain a vendor task ID, so it cannot
-safely resume it. The migration never automatically resubmits a task. Plugin jobs
-continue to use their own persisted recovery journal. Disabling or uninstalling
-the plugin does not reactivate the retired built-in provider.
+Failed or cancelled built-in MiniMax jobs show a localized notice while stored
+history retains the original error. Check the task in MiniMax before starting
+a new generation with the plugin. The built-in integration did not retain a
+vendor task ID. Plugin jobs use their own recovery journal. Disabling or
+uninstalling the plugin does not reactivate the retired built-in provider.
 
 
 ### Seedance committed-profile cutover
@@ -1617,13 +1642,11 @@ refused. Retained source credentials never become a fallback when the plugin is
 disabled, removed or unavailable. Unmigrated profiles retain their existing paths.
 Custom providers using the same protocols keep their separate identities.
 
-Historical built-in image and video jobs keep their original inputs, outputs,
-errors and recovery IDs. Old video requests have no durable vendor task ID;
-old image requests cannot retrieve a lost synchronous result. Neither can be
-safely replayed as plugin work. Failed or cancelled jobs show a localized notice
-and reject direct retry before starting a request. Check results and billing in
-Ark or BytePlus before deliberately starting a new generation. Plugin-owned
-video tasks retain their own journals and recovery behavior.
+Historical built-in image and video jobs keep their outputs, errors and
+recovery IDs. Old video requests have no durable vendor task ID, and old image
+requests cannot retrieve a lost synchronous result. Failed or cancelled jobs
+show a localized notice to check results and billing in Ark or BytePlus before
+starting a new generation. Plugin-owned video tasks use their own journals.
 
 The user has verified Ark and BytePlus generation and restart recovery. Automated
 cutover checks use simulated providers and published packages without vendor
@@ -1632,17 +1655,19 @@ compatibility window for profiles whose migration has not committed.
 
 ### 3D Beta package preparation
 
-Meshy `@ohmygame/meshy@0.1.1` and Tripo `@ohmygame/tripo@0.1.0` are
-optional Beta packages requiring API 2.16. Their exact npm SHA-512 values and
-indexed package digests are pinned in `src/daemon/model3d-migration-package.ts`.
-Preparation verifies the archives into `.runtime/meshy-migration-packages/` and
-`.runtime/tripo-migration-packages/` for integration tests. These fixtures are
-not shipped or added to the preinstalled index.
+The reviewed optional Beta packages are Meshy 0.1.2, Tripo 0.1.1 and Hyper3D 0.1.0.
+They require API 2.16. The archive checksums and indexed package digests are pinned in `src/daemon/model3d-migration-package.ts`.
+Preparation verifies the archives into provider-specific directories under `.runtime/` for integration tests. These fixtures are
+not shipped; the app ships Meshy and Tripo through the preinstalled lock instead (see
+[Moving built-in vendors to their plugins](#moving-built-in-vendors-to-their-plugins)).
 
-The read-only package preflight requires one reviewed, managed npm package,
+The read-only package preflight requires one reviewed, managed package from npm or an official market release,
 matching actual bytes and index metadata, complete permissions, and explicit
 every-project enablement. It never installs, enables or changes settings.
-Hyper3D has no reviewed migration package yet.
+Meshy 0.1.2 requires the additional `cdn.meshy.ai` grant for animation previews.
+Meshy 0.1.1 installations defer migration until the user updates and approves the new host.
+If projects retain two installed versions, migration defers until a single version is in use.
+Hyper3D requires grants for `api.hyper3d.com` and `file.hyper3d.com`.
 
 Startup rolls back any interrupted Meshy, Tripo or Hyper3D settings transaction
 before MiniMax or Seedance can write the shared plugin configuration or model
@@ -1651,9 +1676,18 @@ installed or approved. Corrupt/conflicting recovery records stop startup before
 new migration writes; committed backups remain untouched. This recovery step
 does not activate a 3D migration.
 
-Native 3D services remain active. The prepared settings, canvas/project reference
-and historical task recovery paths must activate together; each vendor needs
-real generation and restart acceptance before cutover.
+The 3D settings migration and historical record readers shipped in beta.5.8 on
+2026-11-18. Under the [compatibility policy](compatibility.md#when-it-goes),
+their earliest removal is beta.7 and 2026-12-18 together. Retire each provider
+only after the support window for its first startup cutover release has also
+passed, remaining native settings have an upgrade path, and outstanding paid
+tasks are accounted for.
+
+Startup migrates Meshy, Tripo and own-key Hyper3D independently after the audio providers. Tripo
+0.1.0 defers until the user updates to 0.1.1 and grants the result host
+`openapi-dl.data.tripo3d.com`. A committed
+transaction moves future selections and enables native recovery for existing tasks.
+Deferred profiles continue to use their native connections.
 Existing native task journals must retain their original provider and paid
 stage IDs, even after new requests move to a plugin. Free-cloud Hyper3D is
 independent from the own-key connection.
@@ -1676,6 +1710,7 @@ directory to a private folder. Rehearse one provider at a time:
 ```bash
 bun run rehearse:3d-migration --provider meshy --data-dir /absolute/path/to/copied-app-data
 bun run rehearse:3d-migration --provider tripo --data-dir /absolute/path/to/copied-app-data
+bun run rehearse:3d-migration --provider hyper3d --data-dir /absolute/path/to/copied-app-data
 ```
 
 The command uses the reviewed package fixture and changes only a temporary
@@ -1708,8 +1743,8 @@ The prepared transaction API reads reference state only from the checksummed,
 committed backup, never from the editable sidecar or today's model catalog.
 Deleting models, clearing a key or uninstalling a plugin cannot undo that recorded
 migration; invalid backups are refused instead of interpreted as native ownership.
-Historical package identity does not grant execution permission: future startup
-activation must still check the installed package and current plugin enablement,
+Historical package identity does not grant execution permission: startup
+activation checks the installed package and current plugin enablement,
 and native task recovery must use current credentials. These startup and retry
 paths are not activated by the rehearsal.
 
@@ -1717,8 +1752,7 @@ paths are not activated by the rehearsal.
 
 The shared migration state accepts reviewed per-provider model IDs, generation
 operations and processing connections after a settings transaction commits.
-Startup does not supply this 3D state yet; activation remains held for real vendor
-acceptance and the production startup wiring.
+Startup passes only committed 3D migration records to the application.
 
 With that committed state, project 3D defaults and future canvas selections move
 to the matching plugin. Known custom versions retain their IDs. Generation nodes
@@ -1731,20 +1765,19 @@ a Tripo-only migration does not change that default.
 Canvas loads reuse the existing validation, lock, size limit and conflict checks;
 saves normalize old client references too. Options, prompts, action order, sources,
 outputs and layout remain intact. Project metadata keeps unrelated fields, while
-unsupported board data is refused unchanged. Job inputs, recovery IDs and native
-paid-stage journals are never mapped by this step, and their retry routing remains
-a separate cutover requirement.
+unsupported board data is refused unchanged. Recovery IDs and native paid-stage
+journals are outside this reference migration.
 
 #### Native task recovery preparation
 
-`NativeModel3DRecovery` can route saved tool and canvas jobs through the original
-native adapter, independently of the current public model catalog. It loads the
-effective generation and processing settings sealed by the migration, including
-custom versions. It never rebases those settings onto newer presets or uses later
-model edits. Older identity-only preparation records remain readable for reference
-mapping, but recovery refuses them rather than inventing the missing settings.
+`NativeModel3DRecovery` requires the original model selection and recovery ID
+to route a task through the native adapter, independently of the current public
+model catalog. Generating again on the canvas or in the agent creates a new ID.
+The adapter loads the generation and processing settings sealed by the migration,
+including custom versions. Older identity-only preparation records remain readable
+for reference mapping, but recovery requires the saved settings.
 
-The prepared application context checks the current reviewed npm package,
+The application checks the currently installed reviewed package,
 every-project enablement, capability grants, provider switch and plugin secret.
 Each native HTTP request checks authorization again and refuses a changed key.
 Requests and downloads must use HTTPS on the plugin's approved hosts, without
@@ -1754,18 +1787,15 @@ it does not fall back to the retained native key. A key or original input that
 already changed before migration still fails the saved request fingerprint.
 
 The recovery adapter owns a journal in `tools/model3d-tasks` with the existing-stage
-gate. Standalone retries and canvas retries retain their saved inputs and recovery
-IDs even after future canvas selections move to a plugin. Implicit historical
-Meshy animation keeps its original owner; later stages can continue only after
-the first saved stage is confirmed. New plugin submissions never consume these
-native receipts. A host refusal before dispatch removes only that unsubmitted
-stage's marker, so restoring authorization can continue. Once dispatch starts,
-transport failures remain ambiguous and never automatically resubmit a paid task.
+gate. Implicit historical Meshy animation keeps its original owner. Later stages
+can continue only after the first saved stage is confirmed. New plugin
+submissions leave these native receipts alone. A host refusal before dispatch
+removes only that unsubmitted stage's marker. Once dispatch starts, transport
+failures remain ambiguous and never automatically resubmit a paid task.
 No recovery adapter is exposed as a selectable model.
 
-The prepared application context below consumes these recovery records together
-with native retirement and future-reference mapping. Production startup activation
-and vendor acceptance remain held. Recovery tests use simulated vendor responses.
+Startup supplies these recovery records together with native retirement and
+future-reference mapping. Recovery tests use simulated vendor responses.
 
 #### Settings activation preparation
 
@@ -1783,10 +1813,9 @@ keys, unreadable settings and safe mode defer new activation. An existing sealed
 commit remains authoritative after key resets, uninstall or safe-mode restart;
 those actions cannot silently revive the native provider.
 
-Production startup does not call this entry point yet. Its caller must own the
-profile, recover all other provider transactions first, and construct model,
-reference and task-recovery consumers from the committed result. Real vendor
-acceptance and production startup wiring are still required before cutover.
+The daemon startup owner recovers all providers first and runs their migrations
+sequentially against the shared settings files. The committed results supply
+model selection, reference mapping and task recovery.
 
 #### Prepared application ownership
 
@@ -1805,29 +1834,22 @@ they are never rewritten as new plugin submissions. The standalone HTTP job
 schema preserves 3D operation, source asset and advanced options, with their
 strict operation-specific validation still owned by ToolRunner.
 
-Production startup still supplies no 3D migration contexts. This is tested
-application preparation; vendor acceptance and startup activation remain held.
+### ElevenLabs model references
 
-### Prepared ElevenLabs model references
-
-A dormant `elevenlabs` migration flag maps the six reviewed generation model
+The `elevenlabs` migration flag maps the six reviewed generation model
 identities only after a settings commit. It covers project speech, sound-effect
 and music defaults, audio canvas selections and fresh tool inputs before model
 resolution. Voice, speed, language, assets and unknown reference metadata stay
 unchanged. Scribe, unknown models and mismatched audio kinds are not remapped.
 
-Historical native audio jobs retain their original input and output ownership.
-After activation, retrying an unfinished native job is refused with a translated
-notice to check ElevenLabs results and billing first: the native synchronous
-request has no durable receipt that could safely resume through the plugin.
-The notice does not overwrite stored history. Startup does not enable this flag
-until the published package, settings transaction and local acceptance are ready.
-Compatibility removal: no earlier than beta.7 and 2026-12-15, after retained
-native job obligations are resolved.
+Historical native audio jobs retain their output ownership. After activation,
+failed or cancelled jobs show a localized notice to check ElevenLabs results
+and billing before starting a new generation. The native synchronous request
+has no durable receipt. Stored history retains the original error.
 
-### Prepared ElevenLabs startup transaction
+### ElevenLabs startup transaction
 
-The dormant `migrateElevenLabsSettings` entry point composes the reviewed-package
+The `migrateElevenLabsSettings` entry point composes the reviewed-package
 gate, read-only inspector and guarded settings transaction. It requires exclusive
 profile ownership before any settings consumers are constructed. A first commit
 copies compatible settings once; later calls honor the committed receipt rather
@@ -1836,12 +1858,14 @@ unknown data, missing grants and modified packages defer without settings writes
 
 Startup recovers any interrupted ElevenLabs transaction before MiniMax or
 Seedance can write shared configuration/preferences, including in safe mode.
-It does not start a new ElevenLabs migration. Production activation, native
-catalog retirement and reference remapping remain held for local acceptance.
-Native files and paid task ownership remain unchanged. Remove this compatibility
-path no earlier than beta.7 and 2026-12-15 after retained obligations are resolved.
+After recovery, startup runs the MiniMax, Seedance and ElevenLabs migrations
+sequentially. Only a new or previously validated ElevenLabs commit activates the
+plugin as owner for that profile. The preparation shipped in beta.5.8. Keep the
+migration through the [compatibility window](compatibility.md#when-it-goes)
+of the release that first enables it, and until retained profiles and historical
+paid tasks are accounted for. The beta.5.8 minimum is beta.7 and 2026-12-18.
 
-### Prepared ElevenLabs application context
+### ElevenLabs application context
 
 The internal `elevenlabsSettingsMigrated` option is supplied only after a validated
 settings commit. It retires the native catalog and credential/settings routes,
@@ -1852,32 +1876,22 @@ Native credential files remain untouched and are no longer loaded after commit.
 
 The actual installed Beta adapter supplies account voices and transcription as
 well as generation. Disabling or removing it cannot re-enable native fallback.
-Production startup still leaves this context unset pending local acceptance;
-this is application preparation, not an automatic provider switch.
 
 ### Doubao Beta package verification
 
-`@ohmygame/doubao-voice@0.1.0` was published from
-[official plugins #26](https://github.com/WhiteTowerAI/ohmygame-plugins/pull/26).
-The npm registry signature (with a key valid at verification), tarball SHA-512,
-all nine packaged files against reviewed source, and the host package digest
-were verified. The package requires API 2.25 and declares `beta: true`. Its market
-record, index checksum and served logo match the actual release. The workflow
-published provenance; local verification checks the registry signature, not the
-SLSA bundle itself.
-
-`DOUBAO_MIGRATION_PACKAGES` pins those published bytes for disposable integration
-fixtures. It does not add a preinstalled plugin. The read-only package gate
-requires a matching managed npm installation, current verified index metadata
+The official Doubao Voice 0.1.1 release requires API 2.38 and handles both
+streaming speech and successful Seed Audio responses with no status field.
+The migration fixture pins its release ZIP and indexed package digest.
+Version 0.1.0 keeps native ownership until the user updates. The read-only package gate
+requires a matching managed installation from npm or an official market release, current verified index metadata
 and existing app-wide permission grants. Changed files, unreviewed versions,
 disabled/project-only installs and missing grants hold migration; the gate does
-not install, enable, grant or write settings. The two native audio services remain
-available pending real-account acceptance and the remaining migration work.
+not install, enable, grant or write settings. Profiles with a deferred migration retain the native audio services.
 
 ### Doubao / Volcengine settings inspection
 
 The optional `ohmygame/doubao-voice` Beta combines speech synthesis and Seed Audio
-under one API key and requires host API 2.25. Native services remain available.
+under one API key and requires host API 2.38. Unmigrated profiles retain native services.
 
 ```sh
 bun run inspect:doubao-migration --data-dir /path/to/copied-app-data
@@ -1931,13 +1945,11 @@ journal that changes any of them. Original bytes stay in a committed backup;
 uncommitted recovery rolls back target configuration/preferences before a
 future settings consumer may load them. The shared transaction engine now takes
 an explicit list of immutable sources; existing provider receipt formats and
-recovery paths are unchanged. Production startup does not activate this Doubao
-transaction yet. Real-account acceptance, installed-package gating, reference
-mapping and native paid-request ownership remain separate cutover requirements.
+recovery paths are unchanged. Startup checks the installed package and existing grants before attempting this transaction.
 
-### Prepared Doubao model references
+### Doubao model references
 
-A dormant `doubao` migration flag maps both current audio models under
+The committed `doubao` migration flag maps both current audio models under
 `volcengine-tts`, plus the historical `volcengine-seed-audio` Seed Audio reference,
 to `plugin.ohmygame.doubao-voice.doubao-voice`. Mapping checks the model and audio
 kind, retains voice/output options and reference metadata, and changes only
@@ -1951,16 +1963,16 @@ an old music node still requests instrumental music. Raw nodes and output
 provenance remain otherwise unchanged; repeated loads are idempotent. Unknown
 board data is refused without overwriting it.
 
-Historical native paid jobs retain their owner and original stored request/error.
-After activation, failed/cancelled jobs show a translated notice to check the
-Volcengine result and billing; retry is refused before generation. Native audio
-has no durable vendor receipt that a plugin can safely resume. Production
-startup does not set this flag yet. Remove compatibility no earlier than beta.7
-and 2026-12-15, after retained native-task obligations are resolved.
+Historical native paid jobs retain their owner and original error.
+After activation, failed or cancelled jobs show a localized notice to check the
+Volcengine result and billing before starting a new generation. Native audio
+has no durable vendor receipt. Keep the upgrade
+path through the support window of the first release enabling this cutover, and until outstanding native tasks are accounted for. The beta.5.8
+preparation window ends no earlier than beta.7 and 2026-12-18.
 
-### Prepared Doubao activation and startup recovery
+### Doubao activation and startup recovery
 
-The dormant `migrateDoubaoSettings` coordinator requires the exact reviewed
+The `migrateDoubaoSettings` coordinator requires the exact reviewed
 Beta package, its existing enabled grants, and a conflict-free proposal. It
 supports the current shared settings and profiles containing only the two old
 service files. It copies credentials, the default voice and compatible model
@@ -1970,12 +1982,12 @@ credentials the user removed from the plugin.
 
 Startup recovers an interrupted Doubao transaction before any new shared settings
 migration, including in safe mode. An invalid receipt stops startup before those
-writes. Production does not begin a new Doubao migration yet: real-account
-acceptance and application ownership remain separate cutover requirements.
+writes. Startup honors existing commits and runs the Doubao migration after ElevenLabs
+when the reviewed 0.1.1 package and existing grants match.
 
-### Prepared Doubao application ownership
+### Doubao application ownership
 
-After a validated commit, the dormant `doubaoSettingsMigrated` application option
+After a validated commit, the `doubaoSettingsMigrated` application option
 coordinates catalogs, provider summaries, saved references, fresh requests and
 native settings routes. Both old provider IDs are retired, including the speech
 preview and default-voice update endpoints. The retained native settings are not
@@ -1985,5 +1997,4 @@ unavailable instead of reviving the native connection.
 
 The installed Beta owns new TTS and Seed Audio work, with its migrated default
 voice, output settings and durable request receipts. Native historical paid work
-is never resubmitted automatically. Production startup still leaves the option
-unset pending real-account acceptance; this is preparation, not cutover.
+is never resubmitted automatically. Only a verified commit enables the application option.

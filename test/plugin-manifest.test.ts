@@ -28,12 +28,9 @@ import {
   PluginIndex,
   indexPluginPackage,
   localizePluginString,
-  pluginAdds,
-  pluginAppOnly,
 } from "../src/daemon/plugin-index.js";
 import {
   PLUGIN_HOST_API_VERSION,
-  isAppWidePlugin,
   pluginApiIssue,
   pluginUiIssue,
   satisfiesVersionRange,
@@ -335,6 +332,15 @@ describe("plugin manifest", () => {
     expect(messages(referenceModel({ promptOptionalWithReference: true }))).toContain("/contributes/providers/0/media/image/models/0/promptOptionalWithReference requires maxReferenceImages greater than zero");
     for (const fields of [{ minReferenceImages: 17, maxReferenceImages: 16 }, { maxReferenceImages: 1, maxReferenceImageDimension: 15 }, { maxReferenceImages: 1, maxReferenceImageDimension: 4097 }])
       expect(messages(referenceModel(fields)).length).toBeGreaterThan(0);
+    // API 2.38: a model's own settings and what each reference picture is for.
+    const view = { type: "select", title: "View", default: "side", options: [{ value: "side", title: "Side" }, "low top-down"] };
+    expect(messages(referenceModel({ params: { view, outline: { type: "boolean", title: "Outline" }, frames: { type: "number", title: "Frames", minimum: 4, maximum: 16, default: 8 } } }))).toEqual([]);
+    expect(messages(referenceModel({ maxReferenceImages: 3, referenceImageLabels: ["Lower", "Upper", "Transition"] }))).toEqual([]);
+    expect(messages(referenceModel({ params: { view: { ...view, default: "top" } } }))).toContain("/contributes/providers/0/media/image/models/0/params/view/default must be one of the options");
+    expect(messages(referenceModel({ params: { view: { ...view, options: ["side", { value: "side", title: "Side" }] } } }))).toContain("/contributes/providers/0/media/image/models/0/params/view/options has an option twice");
+    expect(messages(referenceModel({ params: { view: { type: "select", title: "View" } } }))).toContain("/contributes/providers/0/media/image/models/0/params/view/options a select needs options");
+    expect(messages(referenceModel({ maxReferenceImages: 1, referenceImageLabels: ["Lower", "Upper"] }))).toContain("/contributes/providers/0/media/image/models/0/referenceImageLabels must not name more pictures than maxReferenceImages");
+    expect(messages(referenceModel({ params: Object.fromEntries(Array.from({ length: 17 }, (_, index) => [`p${index}`, { type: "text", title: "P" }])) }))).toContain("/contributes/providers/0/media/image/models/0/params at most 16 settings");
     // Audio and 3D: what each model makes and takes.
     const audio = { models: [{ id: "voice", kinds: ["speech"], readsText: true, voices: [{ id: "amy", name: "Amy" }], formats: ["mp3", "wav"] }, { id: "sfx", kinds: ["sound-effect"], minDurationSeconds: 1, maxDurationSeconds: 20 }] };
     for (const channels of [[1], [2], [1, 2], [], [0], [3], [1, 1], ["1"]]) {
@@ -441,6 +447,9 @@ describe("plugin manifest", () => {
     expect(messages({ ...minimal, ...runs, contributes: { agents: [agent] } })).toEqual([]);
     expect(messages({ ...minimal, ...runs, contributes: { agents: [{ ...agent, icon: "./assets/gemini.svg" }] } })).toEqual([]);
     expect(messages({ ...minimal, ...runs, contributes: { agents: [{ ...agent, icon: "./assets/gemini.gif" }] } })).toHaveLength(1);
+    // How it starts with none of its own tools, for answers outside a conversation.
+    expect(messages({ ...minimal, ...runs, contributes: { agents: [{ ...agent, sealed: { args: ["--acp", "--no-tools"], env: { GEMINI_TOOLS: "none" } } }] } })).toEqual([]);
+    expect(messages({ ...minimal, ...runs, contributes: { agents: [{ ...agent, sealed: { env: { "BAD-NAME": "x" } } }] } })).toHaveLength(1);
     expect(messages({ ...minimal, ...runs, contributes: { agents: [agent, agent] } })).toEqual([
       "/contributes/agents/1/id duplicate id gemini",
     ]);
@@ -850,37 +859,11 @@ describe("plugin index", () => {
     expect(localizePluginString(result.entry, "Plain", "zh-CN")).toBe("Plain");
   });
 
-  it("indexes project templates, whose folders must be in the package", async () => {
-    const dir = await gameStudio();
-    const template = { id: "studio", title: "Studio", projectType: "general", folder: "./studio/" };
-    await editManifest(dir, (manifest) => {
-      manifest.engines["ohmygame-api"] = "^2.36.0";
-      manifest.contributes.templates = [template, { ...template, projectType: "godot-game" }];
-    });
-    const refused = await indexPluginPackage(dir);
-    // Only an app type: a project template doesn't make one of a plugin's.
-    expect(refused.ok ? [] : [...new Set(refused.issues.map((issue) => issue.path))]).toEqual(["/contributes/templates/1/projectType"]);
-
-    const messages = async () => {
-      const checked = await indexPluginPackage(dir);
-      return checked.ok ? [] : checked.issues.map((issue) => `${issue.path} ${issue.message}`);
-    };
-    await editManifest(dir, (manifest) => { manifest.contributes.templates = [template, template]; });
-    expect(await messages()).toEqual(["/contributes/templates/1/id duplicate id studio"]);
-    await editManifest(dir, (manifest) => {
-      manifest.contributes = { skills: manifest.contributes.skills, templates: [template] };
-    });
-    expect(await messages()).toEqual(["/contributes/templates/0/folder ./studio/ is not a folder in the package"]);
-
-    await mkdir(path.join(dir, "studio"));
-    await writeFile(path.join(dir, "studio", "README.md"), "");
-    const result = await indexPluginPackage(dir);
-    expect(result.ok ? [] : result.issues).toEqual([]);
-    if (!result.ok) return;
-    // Templates run nothing, so Skills and templates still apply by themselves.
-    expect(isAppWidePlugin(result.entry.manifest)).toBe(true);
-    expect(pluginAdds(result.entry, (value) => value).templates).toEqual(["Studio"]);
-    expect(pluginAppOnly({ contributes: { templates: [template as never] } })).toBe(true);
+  it("leaves out project templates, which plugins no longer give", () => {
+    const templates = [{ id: "studio", title: "Studio", projectType: "general", folder: "./studio/" }];
+    const result = validatePluginManifest({ ...minimal, contributes: { templates } });
+    expect(result.ok && result.manifest).toEqual({ ...minimal, contributes: {} });
+    expect(ignored({ ...minimal, contributes: { templates } })).toEqual(["/contributes/templates"]);
   });
 
   it("indexes a bundled skills plugin", async () => {
@@ -1359,7 +1342,7 @@ describe("plugin releases", () => {
     return { dir, release, sign, services, install, downloads, close: () => services.close() };
   }
 
-  it("installs a signed release side by side and finds newer ones", async () => {
+  it("installs a signed release and finds newer ones", async () => {
     const { release, sign, services, install, close } = await setup();
     try {
       const entry = await install(sign(release));
@@ -1593,7 +1576,7 @@ describe("plugin releases", () => {
     expect(index.get("ohmygame/blender", "2.0.0")).toBeUndefined();
   });
 
-  it("keeps an older version a project names when it asks for more than the newest", async () => {
+  it("reads old project pins as enabled at the current version", async () => {
     const dir = await temporary();
     const folder = path.join(dir, "project");
     const services = new PluginServices({ directory: path.join(dir, "store") });
@@ -1615,12 +1598,12 @@ describe("plugin releases", () => {
       expect((await services.index.add(newer)).ok).toBe(true);
       await mkdir(folder);
       await writeFile(path.join(folder, "ohmygame.json"), JSON.stringify({ type: "general", plugins: { "ohmygame/blender": "1.0.0" } }));
-      // The project runs the version it names, so the newest doesn't apply beside it.
       const resolved = await services.resolve(folder);
-      expect(resolved.ok && resolved.plugins.map((plugin) => [plugin.version, plugin.status])).toEqual([["1.0.0", "needs-consent"]]);
-      expect(await services.skills(folder)).toEqual([]);
+      expect(resolved.ok && resolved.plugins.map((plugin) => [plugin.version, plugin.status])).toEqual([["2.0.0", "active"]]);
+      expect(await services.skills(folder)).not.toEqual([]);
       expect((await services.everyProject({ type: "general" })).map((entry) => entry.version)).toEqual(["2.0.0"]);
-      // Turning it on at its newest follows every project again.
+      // Reading a file does not dirty its workspace. An explicit change can save the current format.
+      expect(JSON.parse(await readFile(path.join(folder, "ohmygame.json"), "utf8")).plugins).toEqual({ "ohmygame/blender": "1.0.0" });
       await services.setProjectPlugin(folder, "ohmygame/blender", true);
       expect(JSON.parse(await readFile(path.join(folder, "ohmygame.json"), "utf8")).plugins).toBeUndefined();
       expect((await services.skills(folder)).length).toBeGreaterThan(0);
@@ -1655,6 +1638,42 @@ describe("plugin releases", () => {
       expect(await readFile(path.join(installed, ".ohmygame-plugin", "plugin.json"), "utf8")).toBe(before);
       await expect(readFile(path.join(installed, "added.txt"))).rejects.toThrow();
       expect((await readdir(services.packagesDirectory)).filter((name) => name.startsWith("."))).toEqual([]);
+
+      // If the installation directory disappears before rollback can restore it,
+      // the backup is still available for recovery.
+      const interrupted = vi.spyOn(services.index, "add").mockImplementationOnce(async (target) => {
+        await rm(path.dirname(target), { recursive: true });
+        throw new Error("index write failed");
+      });
+      await expect(services.installManaged(source)).rejects.toMatchObject({ code: "ENOENT" });
+      interrupted.mockRestore();
+      const backups = (await readdir(services.packagesDirectory)).filter((name) => name.startsWith(".replaced-"));
+      expect(backups).toHaveLength(1);
+      expect(await readFile(path.join(services.packagesDirectory, backups[0]!, ".ohmygame-plugin", "plugin.json"), "utf8")).toBe(before);
+    } finally {
+      await services.close();
+    }
+  });
+
+  it("consolidates a store from before installs replaced older versions", async () => {
+    const dir = await temporary();
+    const services = new PluginServices({ directory: dir });
+    const id = "ohmygame/blender";
+    const packageRoot = (version: string) => path.join(services.packagesDirectory, id, version);
+    try {
+      for (const version of ["1.0.0", "1.1.0", "1.2.0"]) {
+        const root = packageRoot(version);
+        await cp(path.join(BUNDLED, "blender"), root, { recursive: true });
+        await editManifest(root, (manifest) => { manifest.version = version; });
+        expect((await services.index.add(root)).ok).toBe(true);
+      }
+      await rm(packageRoot("1.2.0"), { recursive: true });
+      await services.ready();
+      expect(services.index.versions(id).map((entry) => entry.version)).toEqual(["1.1.0"]);
+      expect(await readdir(path.dirname(packageRoot("1.1.0")))).toEqual(["1.1.0"]);
+      const reloaded = new PluginIndex(path.join(dir, "index.json"));
+      await reloaded.load();
+      expect(reloaded.versions(id).map((entry) => entry.version)).toEqual(["1.1.0"]);
     } finally {
       await services.close();
     }

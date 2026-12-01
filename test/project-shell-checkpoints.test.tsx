@@ -64,7 +64,6 @@ function detail(turnId: string, changes?: TurnChanges): ConversationDetail {
     cursor: 0,
     agent: { status: "idle" },
     settings: {},
-    plan: { mode: "normal" },
     pendingPrompts: [], scheduledMessages: [],
     turns: [
       {
@@ -105,7 +104,7 @@ async function openProject(
     ComponentProps<
       typeof import("../src/renderer/project-shell.js").ProjectShell
     >,
-    "initialPrompt" | "onInitialPromptHandled" | "onOpenConversation" | "view"
+    "initialPrompt" | "onInitialPromptHandled" | "onOpenConversation" | "onNavigate" | "view"
   >> & { wrap?: (shell: ReactNode) => ReactNode } = {},
 ) {
   const { wrap = (shell: ReactNode) => shell, ...props } = shellProps;
@@ -158,7 +157,8 @@ async function openProject(
         return new Response(
           new ReadableStream<Uint8Array>({
             start(controller) {
-              daemon.events = controller;
+              // `send` speaks for the project's stream, not the canvas's or the activity's.
+              if (pathname === "/projects/project/events") daemon.events = controller;
               init.signal!.addEventListener(
                 "abort",
                 () =>
@@ -259,6 +259,13 @@ async function click(name: string) {
   await act(async () => button(name)!.click());
   await settle();
 }
+/** Opens a panel that waits in the + menu, such as a game's Code. */
+async function openPanel(name: string) {
+  await act(async () => container.querySelector<HTMLButtonElement>(".dock-area-center .dock-add")!.click());
+  const item = [...document.querySelectorAll<HTMLButtonElement>(".ui-menu-item")].find((candidate) => candidate.textContent?.trim() === name)!;
+  await act(async () => item.click());
+  await settle();
+}
 
 describe("project shell layout", () => {
   it("follows the model a conversation with none starts on when it sends", async () => {
@@ -273,11 +280,15 @@ describe("project shell layout", () => {
       return undefined;
     });
     const profiles = () => daemon.requests.filter((request) => request.route === "/agent-runtimes/codex-cli/profiles");
+    const capabilities = () => daemon.requests.filter((request) => request.route.includes("/capabilities"));
     expect(profiles()).toHaveLength(0);
+    expect(capabilities()).toHaveLength(1);
     await typePrompt("Make a game", container);
     await click("Send prompt");
-    // Its Codex account controls load once the conversation's own model is known.
+    // Its Codex account controls load once the conversation's own model is known,
+    // and its Skills again, as each coding agent reads the project's own from its own folders.
     await vi.waitFor(() => expect(profiles()).toHaveLength(1));
+    await vi.waitFor(() => expect(capabilities()).toHaveLength(2));
   });
 
   it("does not reformat historical responses while the current response streams, and keeps branching available", async () => {
@@ -347,6 +358,20 @@ describe("project shell layout", () => {
     ).toContain("history-entry");
   });
 
+  it("asks what to make in a conversation with nothing in it yet, and not once it has turns", async () => {
+    vi.doMock(CODING_WORKSPACE, () => ({ CodingWorkspace: () => null }));
+    await openProject(() => undefined, { ...detail("history"), turns: [] });
+    await settle();
+    expect(container.querySelector(".chat-start .ui-empty-title")?.textContent).toBe("What should we make?");
+    // The line says what happens for the project's type, here a General project.
+    expect(container.querySelector(".chat-start .ui-empty-description")?.textContent).toBe("Say what game you want; the agent suggests what to build it with.");
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await openProject(() => undefined, detail("history"));
+    await settle();
+    expect(container.querySelector(".chat-start")).toBeNull();
+  });
+
   it("applies streamed text together on a frame, at most every 50 ms, before any later event", async () => {
     vi.doMock(CODING_WORKSPACE, () => ({ CodingWorkspace: () => null }));
     const daemon = await openProject(() => undefined, detail("history"));
@@ -404,7 +429,7 @@ describe("project shell layout", () => {
     // A General project without a preview offers no game panel. The design
     // route brings its canvas forward, beside the design document.
     expect(tabs("left")).toEqual(["*Chat"]);
-    expect(tabs("center")).toEqual(["Code", "Design", "*Canvas", "Assets"]);
+    expect(tabs("center")).toEqual(["*Canvas"]);
     const composer = document.querySelector(".composer");
     expect(composer).not.toBeNull();
     await click("Close Chat");
@@ -454,8 +479,29 @@ describe("project shell layout", () => {
     await act(async () => container.querySelector<HTMLButtonElement>(".dock-area-center .dock-add")!.click());
     await act(async () => menuItem("Game").click());
     await settle();
-    expect(tabs("center")).toEqual(["Code", "Design", "Canvas", "Assets", "*Game"]);
+    expect(tabs("center")).toEqual(["Canvas", "*Game"]);
     expect(container.querySelector(".project-top-play")).toBeNull();
+  });
+
+  it("removes the project from its own menu and then goes home, staying when the daemon refuses", async () => {
+    const onNavigate = vi.fn();
+    let refuse = true;
+    const daemon = await openProject((route, init) => init.method === "DELETE" && route === "/projects/project"
+      ? refuse ? Response.json({ error: "Wait for the agent to finish before deleting this project" }, { status: 409 }) : new Response(null, { status: 204 })
+      : undefined, undefined, { onNavigate });
+    const remove = async () => {
+      await act(async () => container.querySelector<HTMLButtonElement>(".project-name")!.click());
+      await act(async () => [...document.querySelectorAll<HTMLButtonElement>(".ui-menu-item")].find((item) => item.textContent?.trim() === "Remove from OhMyGame")!.click());
+      await act(async () => [...document.querySelectorAll<HTMLButtonElement>(".ui-dialog button")].find((item) => item.textContent === "Delete")!.click());
+      await settle();
+    };
+    await remove();
+    expect(daemon.requests.filter((request) => request.method === "DELETE")).toHaveLength(1);
+    expect(container.textContent).toContain("Wait for the agent to finish before deleting this project");
+    expect(onNavigate).not.toHaveBeenCalled();
+    refuse = false;
+    await remove();
+    expect(onNavigate).toHaveBeenCalledWith("home");
   });
 });
 
@@ -513,7 +559,7 @@ describe("plugins in the project shell", () => {
 
   it("shows a Plugin Builder draft's panel page under a Preview tab, as an installed plugin's", async () => {
     vi.doMock(CODING_WORKSPACE, () => ({ CodingWorkspace: () => null }));
-    await openProject(
+    const daemon = await openProject(
       (route) => {
         if (route.startsWith("/projects/project/plugin-panels")) return Response.json([
           { id: "main", plugin: "acme/board", version: "1.0.0", title: "Board", area: "right", capabilities: {}, commands: [], url: "http://plugins.test/acme/board/1.0.0/panel/index.html" },
@@ -533,6 +579,12 @@ describe("plugins in the project shell", () => {
       "http://plugins.test/acme/board/1.0.0/panel/index.html",
       "http://plugins.test/_draft/2b2c8e0a-0000-4000-8000-000000000000/panel/index.html?revision=abc",
     ]));
+    // A restore, such as a plugin's change outside a turn, remounts the workspace but not the pages, which hear it as files.
+    const before = [...document.querySelectorAll("iframe.plugin-frame")];
+    await act(async () => daemon.send(1, "workspace.restored", { version: "restored", changed: ["fx/spark.js"] }));
+    await settle();
+    expect([...document.querySelectorAll("iframe.plugin-frame")]).toEqual(before);
+    expect(before.every((frame) => frame.isConnected)).toBe(true);
   });
 
   it("captures a plugin panel for an agent's panel_screenshot, only in the desktop app", async () => {
@@ -592,9 +644,23 @@ describe("plugins in the project shell", () => {
     );
     await settle();
     expect(handled).toHaveBeenCalledOnce();
-    expect(container.querySelector(".composer-error")?.textContent).toContain("Failed to fetch");
+    // Said in the person's words, not the browser's "Failed to fetch".
+    expect(container.querySelector(".composer-error")?.textContent).toContain("Background service unavailable");
     expect(container.querySelector(".composer-info")).toBeNull();
     expect(promptText(container)).toBe("");
+  });
+
+  it("keeps Plan on in the conversation after a first message sent in plan mode", async () => {
+    vi.doMock(CODING_WORKSPACE, () => ({ CodingWorkspace: () => null }));
+    const handled = vi.fn();
+    await openProject(
+      () => undefined,
+      detail("live-turn"),
+      { initialPrompt: { generation: 1, prompt: "Plan my game", mentions: [], images: [], mode: "planning" }, onInitialPromptHandled: handled },
+    );
+    await settle();
+    expect(handled).toHaveBeenCalledOnce();
+    expect(container.querySelector(".composer-plan-mode")).not.toBeNull();
   });
 
   it("shows a plugin's frame once its page has the app's theme", async () => {
@@ -1450,6 +1516,8 @@ describe("checkpoints in the project shell", () => {
           )
         : Response.json({ changed: ["b.js"], conflicts: ["a.js"] });
     });
+    // The open file list is what the restore reads again.
+    await openPanel("Code");
     const asked = (route: string) =>
       daemon.requests.filter((request) => request.route.startsWith(route))
         .length;
@@ -1552,6 +1620,8 @@ describe("checkpoints in the project shell", () => {
         });
       return undefined;
     });
+    // The open file list is what the restore reads again.
+    await openPanel("Code");
     await click("2 files changed");
     await click("Undo");
     expect(button("Reapply")).toBeDefined();
@@ -1933,30 +2003,6 @@ describe("checkpoints in the project shell", () => {
     expect(save).toHaveBeenCalledTimes(2);
     expect(exported()).toBe(1);
     expect(document.body.textContent).toContain("Disk full");
-  });
-
-  it("reopens a story's closed Code panel to show a file the chat links to", async () => {
-    const PLAYABLE = path.resolve("src/renderer/playable-editor-workspace.tsx");
-    vi.doMock(PLAYABLE, () => ({ PlayableEditorWorkspace: () => <p>Story editor</p> }));
-    const linked = detail("live-turn");
-    linked.turns[0]!.items[1] = { ...linked.turns[0]!.items[1]!, text: "Edited [the story](story/scenes.json)." } as never;
-    try {
-      await openProject((route) => route === "/projects/project" ? Response.json({
-        id: "project", name: "Test", type: "interactive-story", workspacePath: "/tmp/project",
-        updatedAt: new Date(0).toISOString(), preview: { status: "stopped" },
-      }) : undefined, linked);
-      // A story offers a canvas too, but its panels belong to the story editor.
-      expect(container.textContent).toContain("Story editor");
-      const codeTab = () => [...container.querySelectorAll('[role="tab"]')].find((tab) => tab.getAttribute("aria-label") === "Code");
-      expect(codeTab()).toBeDefined();
-      await click("Close Code");
-      expect(codeTab()).toBeUndefined();
-      await act(async () => container.querySelector<HTMLAnchorElement>(".workspace-file-link")!.click());
-      await settle();
-      expect(codeTab()?.getAttribute("aria-selected")).toBe("true");
-    } finally {
-      vi.doUnmock(PLAYABLE);
-    }
   });
 
   it("publishes from the top bar's Publish menu, or exports the web build there after saving", async () => {

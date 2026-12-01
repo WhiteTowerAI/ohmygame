@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { LibraryAsset } from "../shared/contracts.js";
-import { uploadLibraryAsset } from "./api.js";
-import { LoaderCircle, Scissors } from "./icons.js";
+import { Spinner, Scissors } from "./icons.js";
 import { t } from "./i18n.js";
 import { Button } from "./ui/index.js";
 import { trimVideo, trimmedVideoType, type VideoTrim } from "./video-trim.js";
@@ -72,7 +70,7 @@ export function VideoTrimmer({
               ) : null}
               <Button
                 variant="primary"
-                icon={<Scissors size={14} />}
+                icon={<Scissors size="sm" />}
                 disabled={!changed}
                 title={t("videoTrim.saveTitle")}
                 onClick={() => selected && void save(selected, pause)}
@@ -178,41 +176,16 @@ export function TrimProgress({ progress }: { progress: number }) {
       aria-valuemax={100}
       aria-valuenow={Math.round(progress * 100)}
     >
-      <LoaderCircle className="spin" size={14} />
+      <Spinner size="sm" />
       {t("videoTrim.savingPercent", { percent: Math.round(progress * 100) })}
     </span>
   );
 }
 
-/**
- * Uploads a trimmed video under the original's name with a trimmed suffix,
- * recording where it was cut from when the original is a Library asset.
- * `saved` puts it on the Library page, as for a cut made there.
- */
-export async function saveTrimmedVideo(
-  video: Blob,
-  trim: VideoTrim,
-  original: { name: string; libraryAssetId?: string },
-  { saved = false }: { saved?: boolean } = {},
-): Promise<LibraryAsset> {
+/** A trimmed video, named after the original with a trimmed suffix, for the caller to keep. */
+export function trimmedVideoFile(video: Blob, originalName: string): { file: File; mediaType: ReturnType<typeof trimmedVideoType>["mediaType"] } {
   const type = trimmedVideoType(video.type);
-  const stem = original.name.replace(/\.[^./]+$/, "") || "video";
+  const stem = originalName.replace(/\.[^./]+$/, "") || "video";
   const name = `${t("videoTrim.fileName", { name: stem }).slice(0, 190)}.${type.extension}`;
-  const kept = {
-    start: roundMilliseconds(trim.start),
-    end: roundMilliseconds(trim.end),
-  };
-  return uploadLibraryAsset(
-    new File([video], name, { type: type.mediaType }),
-    type.mediaType,
-    {
-      duration: roundMilliseconds(kept.end - kept.start),
-      ...(original.libraryAssetId ? { derivedFrom: { assetId: original.libraryAssetId, trim: kept } } : {}),
-      saved,
-    },
-  );
-}
-
-function roundMilliseconds(seconds: number): number {
-  return Math.round(seconds * 1000) / 1000;
+  return { file: new File([video], name, { type: type.mediaType }), mediaType: type.mediaType };
 }

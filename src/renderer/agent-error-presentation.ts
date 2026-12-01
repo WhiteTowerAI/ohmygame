@@ -8,6 +8,13 @@ export function agentErrorPresentation(error: ThreadItemError): { title: string;
   return { title: t(`agentError.${code}.title`), message: t(`agentError.${code}.message`) };
 }
 
+/** A model failure outside chat, as chat words it, from the code the service sent; undefined for any other. */
+export function modelFailureText(code: unknown): string | undefined {
+  if (typeof code !== "string" || !KNOWN_CODES.has(code as ThreadItemErrorCode)) return undefined;
+  const { title, message } = agentErrorPresentation({ message: "", code: code as ThreadItemErrorCode });
+  return t("agentError.inline", { title, message });
+}
+
 /** The same public fields are displayed and copied, with no request payload. */
 export function agentErrorDiagnosticRows(error: ThreadItemError): Array<[string, string]> {
   const details = error.diagnostics;

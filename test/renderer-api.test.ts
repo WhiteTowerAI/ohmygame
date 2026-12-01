@@ -1,12 +1,13 @@
 import i18next from "i18next";
 import { MINIMAX_RETIRED_RETRY, SEEDANCE_RETIRED_RETRY, SEEDANCE_RETIRED_PROVIDER } from "../src/shared/media-migration-errors.js";
 import { observeWorkspaceVersion, workspaceVersion } from "../src/renderer/workspace-version.js";
-import { request } from "../src/renderer/api.js";
+import { ApiError, request, ServiceUnreachableError } from "../src/renderer/api.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addPlugin, inspectAddedPlugin, approvePlan, cancelPlan, compactConversation, createConversation, createLibraryImage, createProject, deleteWorkspaceEntry, deleteProject, duplicateProject, getConversation, getConversationCapabilities, getConversationContextUsage, getExploreGameCover, getHomeComposerCapabilities, getLibraryAsset, addLibrarySourceItem, listLibrarySources, searchLibrarySource, getOpenAIEndpointSettings, getNodeCodebase, getProjectCover, getWorkspaceAsset, getWorkspaceFile, listLibraryAssets, listModels, listProjects, listWorkspaceFiles, publishProject, readPluginSkill, refinePlan, removeLibraryAsset, removePendingPrompt, renameWorkspaceEntry, renameConversation, renameLibraryAsset, renameProject, reviseLastPrompt, sendPrompt, setConversationModel, setConversationReasoning, setProjectCover, steerPendingPrompt, subscribeToProject, updateAgentDefaults, updateOpenAIEndpointSettings, updateNodeCodebase, updateProjectRunSettings, updateProjectStartupDirectory, uploadLibraryAsset, getCheckpointChanges, getCheckpointFile, getUnfinishedChanges, getUnfinishedRestore, restoreUnfinished, undoCheckpoint, reapplyCheckpoint } from "../src/renderer/api.js";
-import { readPluginIconImage, updatePluginDraftIcon, cancelToolJob, getProjectCoverState, listToolJobs, setProjectCoverMode, retryToolJob, startToolJob } from "../src/renderer/api.js";
-import { exportProject, streamProjectActivity, turnOnProjectPlugin } from "../src/renderer/api.js";
+import { addCanvasMedia, addCanvasMediaFromProject, addPlugin, addSourceItemToProject, compactConversation, copyProjectMedia, createConversation, createProject, deleteProject, deleteWorkspaceEntry, duplicateProject, getCheckpointChanges, getCheckpointFile, getConversation, getConversationCapabilities, getConversationContextUsage, getExploreGameCover, getHomeComposerCapabilities, getOpenAIEndpointSettings, getProjectCover, getUnfinishedChanges, getUnfinishedRestore, getWorkspaceAsset, getWorkspaceFile, inspectAddedPlugin, listLibrarySources, listModels, listProjects, listWorkspaceFiles, publishProject, readPluginSkill, reapplyCheckpoint, removePendingPrompt, renameConversation, renameProject, renameWorkspaceEntry, restoreUnfinished, reviseLastPrompt, searchLibrarySource, sendPrompt, setConversationModel, setConversationReasoning, setProjectCover, steerPendingPrompt, subscribeToProject, undoCheckpoint, updateAgentDefaults, updateOpenAIEndpointSettings, updateProjectRunSettings, uploadProjectMedia } from "../src/renderer/api.js";
+import { readPluginIconImage, updatePluginDraftIcon, getProjectCoverState, setProjectCoverMode } from "../src/renderer/api.js";
+import { exportProject, saveProjectDownload, streamProjectActivity, turnOnProjectPlugin } from "../src/renderer/api.js";
 import type { RuntimeEvent } from "../src/shared/contracts.js";
+import type { ServiceDownloadResult } from "../src/shared/desktop-runtime.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -19,19 +20,49 @@ describe("renderer event stream", () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: message }, { status: 409 })));
     try {
       await i18next.changeLanguage("zh-CN");
-      await expect(retryToolJob("old-seedance")).rejects.toMatchObject({ status: 409, message: message === SEEDANCE_RETIRED_RETRY
+      await expect(getProjectCoverState("project-1")).rejects.toMatchObject({ status: 409, message: message === SEEDANCE_RETIRED_RETRY
         ? "无法恢复这项旧内置 Seedream 或 Seedance 任务。请先在火山方舟或 BytePlus 确认结果和计费，再决定是否使用插件重新生成。"
         : "Seedream 和 Seedance 已迁移到插件。请选择插件模型，旧内置服务已停用。" });
     } finally { await i18next.changeLanguage(previousLanguage); }
   });
 
-  it("explains retired MiniMax retries in the selected UI language", async () => {
+  it("words a missing language model, and a model failure the person fixes, in the UI language", async () => {
+    installWindow();
+    const previousLanguage = i18next.language;
+    try {
+      await i18next.changeLanguage("zh-CN");
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "No language model is set up.", code: "no_text_model" }, { status: 409 })));
+      await expect(getProjectCoverState("project-1")).rejects.toMatchObject({ status: 409, code: "no_text_model", message: "还没有语言模型。请在「设置 → 服务商」连接一个服务商，或在「设置 → Agent」开启一个 Agent。" });
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "Not logged in · Please run /login", errorCode: "authentication_failed" }, { status: 502 })));
+      await expect(getProjectCoverState("project-1")).rejects.toMatchObject({ status: 502, message: "认证失败。服务商拒绝了你的凭据。请在设置中检查 API 密钥或重新登录。" });
+    } finally {
+      await i18next.changeLanguage(previousLanguage);
+    }
+  });
+
+  it("explains retired MiniMax tasks in the selected UI language", async () => {
     installWindow();
     const previousLanguage = i18next.language;
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: MINIMAX_RETIRED_RETRY }, { status: 409 })));
     try {
       await i18next.changeLanguage("zh-CN");
-      await expect(retryToolJob("legacy-minimax")).rejects.toMatchObject({ status: 409, message: "无法恢复这项旧内置 MiniMax 任务。请先在 MiniMax 确认任务状态，再决定是否使用 MiniMax 插件重新生成。" });
+      await expect(getProjectCoverState("project-1")).rejects.toMatchObject({ status: 409, message: "无法恢复这项旧内置 MiniMax 任务。请先在 MiniMax 确认任务状态，再决定是否使用 MiniMax 插件重新生成。" });
+    } finally {
+      await i18next.changeLanguage(previousLanguage);
+    }
+  });
+
+  it("says a request that got no answer in the UI language, apart from a refusal", async () => {
+    installWindow();
+    const previousLanguage = i18next.language;
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
+    try {
+      await i18next.changeLanguage("zh-CN");
+      const failure = await request("/health").catch((cause: unknown) => cause);
+      expect(failure).toBeInstanceOf(ServiceUnreachableError);
+      // Not a refusal: the service may still have acted on it.
+      expect(failure).not.toBeInstanceOf(ApiError);
+      expect((failure as Error).message).toBe("后台服务不可用");
     } finally {
       await i18next.changeLanguage(previousLanguage);
     }
@@ -53,17 +84,29 @@ describe("renderer event stream", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("saves the configured project startup directory", async () => {
-    installWindow();
-    const project = { id: "project-1", name: "Game", type: "web-game", updatedAt: new Date(0).toISOString(), workspacePath: "/tmp/project-1", startupDirectory: "apps/game", preview: { status: "stopped" } };
-    const fetchMock = vi.fn(async () => Response.json(project));
+  it("has the desktop app save a project file or web build to disk, never holding it in the window", async () => {
+    const save = vi.fn(async (): Promise<ServiceDownloadResult> => ({ status: "saved" }));
+    vi.stubGlobal("window", { ohMyGameDesktop: { saveServiceDownload: save }, setTimeout, clearTimeout });
+    const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
+    const id = "archive-saved-project";
+    observeWorkspaceVersion(id, "current-version");
 
-    await expect(updateProjectStartupDirectory(project.id, project.startupDirectory)).resolves.toEqual(project);
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/projects/project-1/settings/startup-directory",
-      expect.objectContaining({ method: "PUT", body: JSON.stringify({ startupDirectory: "apps/game" }) }),
-    );
+    await expect(saveProjectDownload("project", id, "Moon Garden.zip")).resolves.toBe(true);
+    expect(save).toHaveBeenLastCalledWith(`/projects/${id}/export`, "current-version", "Moon Garden.zip");
+    await expect(saveProjectDownload("web", id, "Moon Garden (web).zip", "current-version")).resolves.toBe(true);
+    expect(save).toHaveBeenLastCalledWith(`/projects/${id}/build`, "current-version", "Moon Garden (web).zip");
+    await expect(saveProjectDownload("web", id, "old.zip", "old-editor-version")).rejects.toMatchObject({ code: "workspace_stale" });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    save.mockResolvedValueOnce({ status: "canceled" });
+    await expect(saveProjectDownload("project", id, "Moon Garden.zip")).resolves.toBe(false);
+    save.mockResolvedValueOnce({ status: "refused", code: 409, body: { error: "Wait for the agent to finish before exporting" } });
+    await expect(saveProjectDownload("project", id, "Moon Garden.zip")).rejects.toMatchObject({
+      status: 409,
+      message: "Wait for the agent to finish before exporting",
+    });
   });
 
   it("saves a project's run and playtest settings together", async () => {
@@ -94,70 +137,34 @@ describe("renderer event stream", () => {
 
   it("sends an example only when one is chosen", async () => {
     installWindow();
-    const project = { id: "project", name: "Story", type: "interactive-story", updatedAt: new Date(0).toISOString(), workspacePath: "/tmp/project", preview: { status: "waiting" } };
+    const project = { id: "project", name: "Story", type: "web-game", updatedAt: new Date(0).toISOString(), workspacePath: "/tmp/project", preview: { status: "waiting" } };
     const fetchMock = vi.fn(async () => Response.json(project, { status: 201 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await createProject({ type: "interactive-story" });
-    await createProject({ type: "interactive-story", exampleId: "story-example" });
-    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/projects", expect.objectContaining({ method: "POST", body: JSON.stringify({ type: "interactive-story" }) }));
-    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/projects", expect.objectContaining({ method: "POST", body: JSON.stringify({ type: "interactive-story", exampleId: "story-example" }) }));
+    await createProject({ type: "web-game" });
+    await createProject({ type: "web-game", exampleId: "story-example" });
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/projects", expect.objectContaining({ method: "POST", body: JSON.stringify({ type: "web-game" }) }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/projects", expect.objectContaining({ method: "POST", body: JSON.stringify({ type: "web-game", exampleId: "story-example" }) }));
   });
 
-  it("loads and updates the Playable codebase contract", async () => {
-    installWindow();
-    const codebase = {
-      graph: { version: 1, title: "Story" },
-      editorLayout: { version: 1, nodes: {} },
-      revision: "revision-1",
-    } as Awaited<ReturnType<typeof getNodeCodebase>>;
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(Response.json(codebase))
-      .mockResolvedValueOnce(Response.json({ revision: "revision-2" }))
-      .mockResolvedValueOnce(Response.json({ error: "The project changed. Reload the latest version before saving." }, { status: 409 }));
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(getNodeCodebase("project-1")).resolves.toEqual(codebase);
-    const update = { ...codebase, sources: { "nodes/start/node.js": "export function mount() {}\n" } };
-    await expect(updateNodeCodebase("project-1", update)).resolves.toEqual({ revision: "revision-2" });
-    await expect(updateNodeCodebase("project-1", update)).rejects.toMatchObject({ status: 409 });
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      "/api/projects/project-1/playable/codebase",
-      expect.objectContaining({ headers: { "x-workspace-version": "0" } }),
-    );
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      "/api/projects/project-1/playable/codebase",
-      expect.objectContaining({ method: "PUT", body: JSON.stringify(update) }),
-    );
-  });
-
-  it("uploads a Library asset as binary data", async () => {
+  it("adds media to a project and its canvas as binary data, or from another project", async () => {
     installWindow();
     const file = new File(["video"], "opening.mp4", { type: "video/mp4" });
-    const asset = { id: "asset-1", name: file.name, mediaType: "video" };
-    const fetchMock = vi.fn(async () => Response.json(asset, { status: 201 }));
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ path: "opening.mp4" }, { status: 201 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(uploadLibraryAsset(file, "video/mp4", { duration: 6.5 })).resolves.toEqual(asset);
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/library/assets/upload?name=opening.mp4&mediaType=video%2Fmp4&duration=6.5",
-      expect.objectContaining({ method: "POST", body: file, headers: expect.objectContaining({ "content-type": "application/octet-stream" }) }),
-    );
-  });
-
-  it("sends the Library video a trimmed upload was cut from", async () => {
-    installWindow();
-    const file = new File(["video"], "opening (trimmed).mp4", { type: "video/mp4" });
-    const fetchMock = vi.fn(async () => Response.json({ id: "asset-2" }, { status: 201 }));
-    vi.stubGlobal("fetch", fetchMock);
-
-    await uploadLibraryAsset(file, "video/mp4", { duration: 3.2, derivedFrom: { assetId: "asset-1", trim: { start: 2.2, end: 5.4 } }, saved: true });
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/library/assets/upload?name=opening+%28trimmed%29.mp4&mediaType=video%2Fmp4&duration=3.2&saved=true&trimSource=asset-1&trimStart=2.2&trimEnd=5.4",
-      expect.objectContaining({ method: "POST", body: file }),
-    );
+    await expect(uploadProjectMedia("p 1", file, "video/mp4")).resolves.toEqual({ path: "opening.mp4" });
+    await addCanvasMedia("p 1", file, "video/mp4");
+    await copyProjectMedia("p 1", { projectId: "p 2", path: "hero.png" });
+    await addCanvasMediaFromProject("p 1", { projectId: "p 2", path: "hero.png" });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/projects/p%201/media?name=opening.mp4&mediaType=video%2Fmp4",
+      "/api/projects/p%201/canvas/assets?name=opening.mp4&mediaType=video%2Fmp4",
+      "/api/projects/p%201/media/copy",
+      "/api/projects/p%201/canvas/assets/media",
+    ]);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, expect.any(String), expect.objectContaining({ method: "POST", body: file, headers: expect.objectContaining({ "content-type": "application/octet-stream" }) }));
+    expect(fetchMock).toHaveBeenNthCalledWith(4, expect.any(String), expect.objectContaining({ method: "POST", body: JSON.stringify({ projectId: "p 2", path: "hero.png" }) }));
   });
 
   it("handles chunked UTF-8 and ignores malformed events", async () => {
@@ -315,8 +322,8 @@ describe("renderer project API", () => {
       if (_init?.method === "PUT") return new Response(null, { status: 204 });
       return view([
         { id: "acme/off", version: "2.0.0" },
-        { id: "acme/on", version: "2.0.0", used: "1.0.0", status: "active" },
-        { id: "acme/gone", version: "2.0.0", used: "1.0.0", status: "version-not-installed" },
+        { id: "acme/on", version: "2.0.0", used: "2.0.0", status: "active" },
+        { id: "acme/gone", version: "", used: "", status: "not-installed" },
       ]);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -324,8 +331,8 @@ describe("renderer project API", () => {
 
     expect(await turnOnProjectPlugin("p", "acme/missing")).toBe("not-offered");
     expect(await turnOnProjectPlugin("p", "acme/on")).toBeUndefined();
-    // A version it asks for that can't run says so, and keeps the project's choice.
-    expect(await turnOnProjectPlugin("p", "acme/gone")).toBe("version-not-installed");
+    // A missing plugin keeps the project's choice and reports that it can't run.
+    expect(await turnOnProjectPlugin("p", "acme/gone")).toBe("not-installed");
     expect(puts()).toEqual([]);
     expect(await turnOnProjectPlugin("p", "acme/off")).toBeUndefined();
     expect(puts()).toEqual([
@@ -527,24 +534,16 @@ describe("renderer project API", () => {
     expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/projects/project-1/conversations/conversation-1/context-usage", expect.any(Object));
   });
 
-  it("sends planning prompts and plan decisions", async () => {
+  it("sends planning prompts", async () => {
     installWindow();
-    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => init?.method === "DELETE"
-      ? new Response(null, { status: 204 })
-      : Response.json({ queued: false, turnId: "turn-plan" }, { status: 202 }));
+    const fetchMock = vi.fn(async () => Response.json({ queued: false, turnId: "turn-plan" }, { status: 202 }));
     vi.stubGlobal("fetch", fetchMock);
 
     await sendPrompt("project-1", "conversation-1", "Plan this", [], [], "planning");
-    await approvePlan("project-1", "conversation-1");
-    await refinePlan("project-1", "conversation-1");
-    await cancelPlan("project-1", "conversation-1");
 
-    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/projects/project-1/conversations/conversation-1/turns?locale=en", expect.objectContaining({
+    expect(fetchMock).toHaveBeenCalledWith("/api/projects/project-1/conversations/conversation-1/turns?locale=en", expect.objectContaining({
       body: JSON.stringify({ prompt: "Plan this", mode: "planning" }),
     }));
-    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/projects/project-1/conversations/conversation-1/plan/approve", expect.objectContaining({ method: "POST" }));
-    expect(fetchMock).toHaveBeenNthCalledWith(3, "/api/projects/project-1/conversations/conversation-1/plan/refine", expect.objectContaining({ method: "POST" }));
-    expect(fetchMock).toHaveBeenNthCalledWith(4, "/api/projects/project-1/conversations/conversation-1/plan", expect.objectContaining({ method: "DELETE" }));
   });
 
   it("revises the latest user message", async () => {
@@ -557,6 +556,12 @@ describe("renderer project API", () => {
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/projects/project-1/conversations/conversation-1/revise-last",
       expect.objectContaining({ method: "POST", body: JSON.stringify({ prompt: "Build a platformer" }) }),
+    );
+
+    await reviseLastPrompt("project-1", "conversation-1", "Plan a platformer", "planning");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/projects/project-1/conversations/conversation-1/revise-last",
+      expect.objectContaining({ body: JSON.stringify({ prompt: "Plan a platformer", mode: "planning" }) }),
     );
   });
 
@@ -774,44 +779,24 @@ describe("renderer project API", () => {
     expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/projects/project-1/files?path=assets%2Fnew%20name.glb", expect.objectContaining({ method: "DELETE" }));
   });
 
-  it("uses global Library asset endpoints", async () => {
+  it("uses the asset source endpoints", async () => {
     installWindow();
-    const asset = { id: "video", name: "opening.mp4" };
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(Response.json([asset]))
-      .mockResolvedValueOnce(Response.json(asset, { status: 201 }))
-      .mockResolvedValueOnce(new Response(new Blob(["video"])))
-      .mockResolvedValueOnce(Response.json(asset))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(Response.json([]))
       .mockResolvedValueOnce(Response.json({ items: [] }))
-      .mockResolvedValueOnce(Response.json(asset, { status: 201 }));
+      .mockResolvedValueOnce(Response.json({ path: ".ohmygame/media/imported/star.png", name: "star.png" }, { status: 201 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(listLibraryAssets()).resolves.toEqual([asset]);
-    await expect(createLibraryImage({ name: "reference.png", image: { mediaType: "image/png", data: "aW1hZ2U=" } })).resolves.toEqual(asset);
-    await expect(getLibraryAsset("video")).resolves.toBeInstanceOf(Blob);
-    await expect(renameLibraryAsset("video", "Opening")).resolves.toEqual(asset);
-    await expect(removeLibraryAsset("video")).resolves.toBeUndefined();
     await expect(listLibrarySources()).resolves.toEqual([]);
     await expect(searchLibrarySource({ source: "acme/shapes:shapes", query: "star", cursor: "2" })).resolves.toEqual({ items: [] });
-    await expect(addLibrarySourceItem("acme/shapes:shapes", { id: "star", mediaType: "image" })).resolves.toEqual(asset);
+    await expect(addSourceItemToProject("p 1", "acme/shapes:shapes", { id: "star", mediaType: "image" })).resolves.toEqual({ path: ".ohmygame/media/imported/star.png", name: "star.png" });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      "/api/library/assets",
-      "/api/library/assets",
-      "/api/library/assets/video/content",
-      "/api/library/assets/video",
-      "/api/library/assets/video",
-      "/api/library/sources?locale=en",
-      "/api/library/sources/search",
-      "/api/library/sources/add",
+      "/api/asset-sources?locale=en",
+      "/api/asset-sources/search",
+      "/api/projects/p%201/assets/source",
     ]);
-    expect(fetchMock).toHaveBeenNthCalledWith(7, "/api/library/sources/search", expect.objectContaining({ method: "POST", body: JSON.stringify({ source: "acme/shapes:shapes", query: "star", cursor: "2" }) }));
-    expect(fetchMock).toHaveBeenNthCalledWith(8, "/api/library/sources/add", expect.objectContaining({ method: "POST", body: JSON.stringify({ source: "acme/shapes:shapes", id: "star", mediaType: "image" }) }));
-    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/library/assets", expect.objectContaining({
-      method: "POST",
-      body: JSON.stringify({ name: "reference.png", image: { mediaType: "image/png", data: "aW1hZ2U=" } }),
-    }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/asset-sources/search", expect.objectContaining({ method: "POST", body: JSON.stringify({ source: "acme/shapes:shapes", query: "star", cursor: "2" }) }));
+    expect(fetchMock).toHaveBeenNthCalledWith(3, "/api/projects/p%201/assets/source", expect.objectContaining({ method: "POST", body: JSON.stringify({ source: "acme/shapes:shapes", id: "star", mediaType: "image" }) }));
   });
 
   it("downloads workspace assets with desktop authorization", async () => {
@@ -910,31 +895,6 @@ describe("renderer project API", () => {
       { headers: { authorization: "Bearer secret" } },
     );
   });
-});
-
-describe("renderer tools API", () => {
-  it("creates, lists, cancels, and retries background tool jobs", async () => {
-    installWindow();
-    const job = { id: "job-1", toolId: "generate-image", status: "running" };
-    const retry = { ...job, id: "job-2" };
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(Response.json(job, { status: 202 }))
-      .mockResolvedValueOnce(Response.json([job]))
-      .mockResolvedValueOnce(Response.json({ ...job, status: "cancelled" }))
-      .mockResolvedValueOnce(Response.json(retry, { status: 202 }));
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(startToolJob("generate-image", { prompt: "A forest", size: "1024x1024" }, undefined, { projectId: "project-1", nodeId: "node-1" })).resolves.toEqual(job);
-    await expect(listToolJobs()).resolves.toEqual([job]);
-    await expect(cancelToolJob("job-1")).resolves.toMatchObject({ status: "cancelled" });
-    await expect(retryToolJob("job-1")).resolves.toEqual(retry);
-    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/tools/generate-image/jobs", expect.objectContaining({ method: "POST" }));
-    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({ projectId: "project-1", nodeId: "node-1" });
-    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/tool-jobs", expect.objectContaining({ headers: {} }));
-    expect(fetchMock).toHaveBeenNthCalledWith(3, "/api/tool-jobs/job-1/cancel", expect.objectContaining({ method: "POST" }));
-    expect(fetchMock).toHaveBeenNthCalledWith(4, "/api/tool-jobs/job-1/retry", expect.objectContaining({ method: "POST" }));
-  });
-
 });
 
 function installWindow(): void {

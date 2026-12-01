@@ -95,12 +95,6 @@ type GameUseToolInput = typeof fullParameters;
 
 const parameters = gameUseParameters(actionSchema, WEB_OPERATIONS, { path: true });
 
-/**
- * The Playable Nodes player's bridge only resets, so its agent is not offered
- * setSeed or step; a web game may implement all of them.
- */
-const resetOnlyParameters = gameUseParameters(Type.Union([...inputActions, resetBridgeAction]), WEB_OPERATIONS, { path: true });
-
 /** What an outside agent's catalog lists: every operation any runtime has, checked again when called. */
 const catalogParameters = gameUseParameters(actionSchema, GAME_USE_OPERATIONS, { path: true, frame: MAX_CAPTURE_FRAME });
 
@@ -154,15 +148,16 @@ export function createGameUseTool(
   driver: GameRuntimeAdapter,
   resolveOpenTarget: (signal?: AbortSignal) => Promise<GameUseOpenTarget>,
   {
-    bridge = "full",
     catalog = false,
     maxFrame,
+    projectId,
   }: {
-    bridge?: "full" | "reset";
     /** List every operation any runtime has, as an outside agent's catalog does. */
     catalog?: boolean;
     /** The highest frame a plugin's captureFrame takes. */
     maxFrame?: number;
+    /** The project whose media keeps a recording. */
+    projectId?: string;
   } = {},
 ): ToolDefinition<GameUseToolInput> {
   const plugin = driver.capabilities.runtime === "plugin";
@@ -187,9 +182,9 @@ export function createGameUseTool(
           "Batch adjacent input and wait steps into one act call; open and act already return fresh state, so inspect only when a separate refresh is needed",
           "For a multiplayer game, open one session per player: each is a separate browser and so a separate guest. Use actTogether to give several players input at the same time, such as moving toward each other, and samples to compare every player's game state while they move; act moves one player while the others wait",
           "Capture screenshots for Canvas or WebGL verification and close playtest sessions when finished",
-          "Record video only when the person asks for a clip or a video of the game: recordStart, then act, then recordStop. A recording lasts at most 60 seconds, goes to the Library, and is not something you can watch, so use screenshots for your own verification",
+          "Record video only when the person asks for a clip or a video of the game: recordStart, then act, then recordStop. A recording lasts at most 60 seconds, goes to the project's media, and is not something you can watch, so use screenshots for your own verification",
         ],
-    parameters: catalog ? catalogParameters : plugin ? pluginParameters(driver, maxFrame) : bridge === "reset" ? resetOnlyParameters : parameters,
+    parameters: catalog ? catalogParameters : plugin ? pluginParameters(driver, maxFrame) : parameters,
     executionMode: "sequential",
     execute: async (_toolCallId, input, signal) => {
       if (!driver.available) throw new Error("Game use is not available in this environment");
@@ -231,7 +226,8 @@ export function createGameUseTool(
       }
       if (input.operation === "recordStart") {
         requireCapability(driver, "video", "observation");
-        const result = await driver.request({ operation: "recordStart", sessionId: requiredSessionId(input.operation, input.sessionId) }, signal);
+        if (!projectId) throw new Error("Recording needs a project to keep it");
+        const result = await driver.request({ operation: "recordStart", sessionId: requiredSessionId(input.operation, input.sessionId), projectId }, signal);
         if (result.operation !== "recordStart") throw new Error("Unexpected game use response");
         return { content: [{ type: "text", text: JSON.stringify(result) }], details: undefined };
       }
@@ -239,7 +235,7 @@ export function createGameUseTool(
         requireCapability(driver, "video", "observation");
         const result = await driver.request({ operation: "recordStop", sessionId: requiredSessionId(input.operation, input.sessionId) }, signal);
         if (result.operation !== "recordStop") throw new Error("Unexpected game use response");
-        return { content: [{ type: "text", text: `Saved the recording to the Library: ${JSON.stringify(result.recording)}` }], details: undefined };
+        return { content: [{ type: "text", text: `Saved the recording to the project: ${JSON.stringify(result.recording)}` }], details: undefined };
       }
       if (input.operation === "close") {
         const sessionId = requiredSessionId(input.operation, input.sessionId);

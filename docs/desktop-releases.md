@@ -51,6 +51,40 @@ token, including local builds and fork PRs, generate no source maps.
 The R2 credentials belong only in GitHub Secrets. Do not include GitHub, R2,
 or code-signing credentials in the application or the public update bucket.
 
+### Explore examples
+
+The installer includes only `resources/examples/catalog.json` and its covers.
+When changing the pin, update `source` in that catalog, run
+`bun run prepare:examples`, and sync the example records and covers
+from `.runtime/examples/` into `resources/examples/`. Keep the bundled catalog
+at version 2. `bun run build:example-downloads` checks that the catalog and
+covers agree with the prepared examples and builds the separate ZIP downloads.
+
+The release workflow uploads the ZIPs under `desktop/examples-v1/<commit>/`
+on the official update feed before publishing the installers. Each ZIP is
+named by its SHA-256. The workflow publishes the manifest last, after checking
+that the ZIPs are available. Keep older pins online for installed versions.
+Run **Release desktop** with **Publish the pinned example downloads only** to
+make a new pin available to development checkouts before tagging a release.
+
+### Mirror for mainland China
+
+Downloads from R2 are slow in mainland China, so the workflow also uploads the
+Windows installer and macOS DMG to the release of the same tag in a public
+[CNB](https://cnb.cool) repository, and removes all but the newest three releases there. The
+website's `/download/*` links send visitors from China there once the installer
+is present, and to R2 otherwise. Updates still come from R2. The repository
+needs a commit for new release tags to point at; a README is enough.
+
+| Name                 | Kind     | Example                  | Purpose                                                         |
+| -------------------- | -------- | ------------------------ | --------------------------------------------------------------- |
+| `CNB_RELEASE_REPO`   | Variable | `whitetower.ai/ohmygame` | CNB repository that receives the installers; unset, no mirror   |
+| `CNB_RELEASE_BRANCH` | Variable | `main`                   | Branch new release tags point at; `main` when unset             |
+| `CNB_RELEASE_TOKEN`  | Secret   | —                        | CNB access token with only `repo-release:rw` on that repository |
+
+A failed upload leaves the release published; the website then sends everyone
+to R2 for that version.
+
 ## When the app checks
 
 A packaged build checks once after its main window opens, then every four hours,
@@ -172,6 +206,8 @@ Pushing the tag starts `.github/workflows/release-desktop.yml`, which:
 4. Publishes the platform manifests and verifies them through the public URL.
 5. Creates a GitHub pre-release with the Windows installer and macOS DMG/ZIP,
    extracting the matching changelog section from the same tag as its description.
+6. Uploads the Windows installer and macOS DMG to the
+   [mirror for mainland China](#mirror-for-mainland-china), when it is configured.
 
 When it succeeds, `.github/workflows/release-plugin-packages.yml` publishes the
 plugin author packages if the release raised the plugin API; see
@@ -243,15 +279,6 @@ from the build machine's `node_modules`. Both the daemon and the external MCP
 launcher load their modules from that isolated copy. Dependencies imported by
 the daemon, including Mediabunny for audio validation, belong in `dependencies`
 even when the renderer also bundles them.
-
-`build:host` also generates `dist/story-web/resources.json`: the readable story
-runtime modules, with comments retained, and the bundled editor bridge. The
-desktop package includes this resource file. The built daemon reads it directly
-instead of asking esbuild to read modules inside `app.asar`; source development
-still generates the resources on demand. Stories keep their own editable runtime
-under `story/` and their existing manifest-based updates. The package hook checks
-the resource file against the build and, on native builds, exercises story
-creation, upgrading a legacy story, and serving the preview and editor bridge.
 
 ### Release notes
 

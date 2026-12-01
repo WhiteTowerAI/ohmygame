@@ -81,8 +81,7 @@ binary for the platform, the daemon falls back to `ffmpeg` on `PATH`. The
 binary is a GPL build (MP4 output uses libx264), distributed as a separate
 program with its license file beside it (`ffmpeg.LICENSE`, or
 `ffmpeg.exe.LICENSE` on Windows); the packaging check
-fails if either is missing. Interactive Story publishing does not use it and
-still looks for FFmpeg on `PATH`. Batch operations are
+fails if either is missing. Batch operations are
 limited to 100 frames, a 64 million pixel processing budget for image inputs
 and extracted frames, and 128 MiB of encoded output. FFmpeg temporary files are checked during processing against a 128 MiB
 budget; extracted videos are limited to 300 seconds.
@@ -151,7 +150,7 @@ Image generation nodes offer a **Character asset** mode in the prompt input.
 When the user generates, `characterAssetPrompt` from
 `src/shared/canvas-character-tools.ts` expands the description into a complete
 image prompt. The existing image model, reference images, generation history,
-and Library output remain in use. The prompt requests a 16:9 character reference
+and output remain in use. The prompt requests a 16:9 character reference
 sheet with one dominant upper-body illustration on the left and smaller front/side/back full-body views on the right,
 plus three distinct expressions and useful costume or equipment details. Each
 supporting image has a separate purpose, avoiding redundant portraits. Entering

@@ -44,6 +44,12 @@ function describeModel(model: Models[MediaKind], audioCatalog?: AudioModelCatalo
     ...identity, ...imageOptions(model),
     supportsReferenceImage: model.supportsReferenceImage,
     ...(model.minReferenceImages ? { minReferenceImages: model.minReferenceImages } : {}),
+    ...(model.referenceImageLabels ? { referenceImageLabels: model.referenceImageLabels } : {}),
+    // Settings of its own, passed as params by key; a select's value is what it sends.
+    ...(model.params?.length ? { params: model.params.map(({ key, type, title, description, default: fallback, options, minimum, maximum }) => ({
+      key, type, title, ...(description ? { description } : {}), ...(fallback !== undefined ? { default: fallback } : {}),
+      ...(options ? { options: options.map((option) => option.value) } : {}), ...(minimum !== undefined ? { minimum } : {}), ...(maximum !== undefined ? { maximum } : {}),
+    })) } : {}),
   };
   if ("durations" in model) return {
     ...identity,
@@ -106,6 +112,15 @@ export class AgentMediaModels {
         models: matches.slice(offset, offset + PAGE_SIZE).map((candidate) => describeModel(candidate, audioCatalog)),
         ...(matches.length > offset + PAGE_SIZE ? { nextOffset: offset + PAGE_SIZE } : {}),
       } : {}),
+    };
+  }
+
+  /** Every connected model of a kind, described as `inspect` does, and the one a request without a model uses. */
+  async list(media: "image" | "audio", kind?: AudioKind, signal?: AbortSignal) {
+    const { models, effective, audioCatalog } = await this.#selection(media, kind, signal);
+    return {
+      ...(effective ? { default: mediaModelRef(effective) } : {}),
+      models: models.map((model) => describeModel(model, audioCatalog)),
     };
   }
 

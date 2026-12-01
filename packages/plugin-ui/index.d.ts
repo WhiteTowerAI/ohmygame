@@ -23,10 +23,14 @@ export type PluginUiMethod =
   | "models.complete"
   | "models.cancel"
   | "panel.open"
+  | "assets.add"
   | "library.add"
   | "assistant.run"
   | "assistant.history"
-  | "assistant.clear";
+  | "assistant.clear"
+  | "media.models"
+  | "media.generate"
+  | "media.cancel";
 
 /**
  * An HTTPS request made by the app, to a host the plugin's manifest lists in
@@ -216,7 +220,7 @@ export interface PluginModelRequest {
   messages: PluginModelMessage[];
   /** Asks for JSON and reads the answer as `json`; the request fails if it isn't JSON. */
   json?: boolean;
-  /** 1 to 8,192; 2,048 when left out. */
+  /** 1 to 8,192; 2,048 when left out. A coding agent's model sets its own. */
   maxTokens?: number;
   /** One of `list()`; the default model when left out. */
   model?: { provider: string; id: string };
@@ -226,7 +230,7 @@ export interface PluginModelResult {
   text: string;
   json?: unknown;
   model: { provider: string; id: string };
-  /** Tokens read and written, which count toward the person's usage. */
+  /** Tokens read and written, which count toward the person's usage; 0 when a coding agent doesn't say. */
   usage: { input: number; output: number };
   stopReason: "stop" | "length";
 }
@@ -280,6 +284,146 @@ export interface PluginAssistant {
   history(): Promise<PluginAssistantEntry[]>;
   /** Forgets the conversation, to start over. */
   clear(): Promise<null>;
+  /**
+   * The conversation as a page draws it (API 2.38.0): call `load()`, then
+   * draw `state` on each change. `system` may be a function, called for
+   * each message, to tell the assistant what the panel shows then.
+   */
+  session(options?: { system?: string | (() => string); maxTokens?: number }): PluginAssistantSession;
+}
+
+/** A step of the assistant's turn: what it said, or a tool it used and, once `done`, its answer. */
+export type PluginAssistantItem =
+  | { kind: "text"; text: string }
+  | {
+      kind: "tool";
+      id: string;
+      name: string;
+      input: unknown;
+      result?: string;
+      error?: true;
+      done: boolean;
+      /** The run stopped before the tool answered. */
+      stopped?: true;
+    };
+
+/** One of the person's messages, or the assistant's steps after it. */
+export type PluginAssistantTurn =
+  | { role: "user"; text: string; /** How many images came with it. */ images?: number }
+  | {
+      role: "assistant";
+      items: PluginAssistantItem[];
+      /** Why it ended early: the page stopped it, it took 8 steps, or the model hit its length. */
+      stopped?: "user" | "steps" | "length";
+      /** Why the run failed. */
+      error?: string;
+    };
+
+export interface PluginAssistantSessionState {
+  /**
+   * `loading` reads the models and the conversation, or clears it;
+   * `ready` takes a message; `running` is answering one; `no-model` has no
+   * model set up, though the conversation still shows (`load()` looks
+   * again); `error` couldn't read them, says why in `error`, and `load()`
+   * tries again, or `clear()` when `canClear`.
+   */
+  status: "loading" | "ready" | "running" | "no-model" | "error";
+  /** The finished turns, oldest first. */
+  turns: PluginAssistantTurn[];
+  /** The assistant's turn while it runs. */
+  live?: Extract<PluginAssistantTurn, { role: "assistant" }>;
+  /** The models the person set up. */
+  models: PluginModel[];
+  /** The one the person chose, kept in the page's storage as `assistant.model`; the default when left out. */
+  model?: { provider: string; id: string };
+  /** The model a message goes to, named in each request: the one chosen, else the default as of the last `load()`. Images go only when its `images` is true. */
+  using?: PluginModel;
+  /** Why it can't go on, or why the last clear failed. */
+  error: string;
+  /** Whether `clear()` has something to forget: turns, or a conversation that couldn't be read. */
+  canClear: boolean;
+}
+
+export interface PluginAssistantSession {
+  readonly state: PluginAssistantSessionState;
+  /** Calls `listener` with the state on each change; returns a function that stops it. */
+  subscribe(listener: (state: PluginAssistantSessionState) => void): () => void;
+  /** Reads the models and the conversation; again later to see models set up since or try again. */
+  load(): Promise<void>;
+  /**
+   * Says `text` to the assistant when `status` is `ready`, with `images` if
+   * the model reads them; images alone make a message too. Resolves with the
+   * run's result, or undefined when it didn't run, was stopped or failed;
+   * the turn says which.
+   */
+  send(
+    text: string,
+    options?: { images?: Array<{ data: Blob | string; type?: string }> },
+  ): Promise<Awaited<ReturnType<PluginAssistant["run"]>> | undefined>;
+  /** Stops the run going on. */
+  stop(): void;
+  /** Forgets the conversation, and reads it again when it couldn't be read. */
+  clear(): Promise<void>;
+  /** Chooses one of `state.models` for the messages that follow, or the default with no model; the page's storage keeps it. */
+  setModel(model?: { provider: string; id: string }): Promise<void>;
+}
+
+/**
+ * An image or audio model the person set up, from `host.media.models()`,
+ * with what it takes: an image model's `aspectRatiosByResolution` (or
+ * `resolutions`, `aspectRatios`) and `supportsReferenceImage`; an audio
+ * model's `produces`, `readsText`, `maxDurationSeconds` and the like.
+ */
+export interface PluginMediaModel {
+  provider: string;
+  id: string;
+  name: string;
+  [option: string]: unknown;
+}
+
+export type PluginMediaRequest =
+  | {
+    media: "image";
+    prompt: string;
+    /** One of `media.models("image")`; the default model when left out. */
+    model?: { provider: string; id: string };
+    /** Either alone is enough: the other is the model's nearest. */
+    resolution?: "512" | "1K" | "2K" | "4K";
+    aspectRatio?: "1:1" | "2:3" | "3:2" | "3:4" | "4:3" | "4:5" | "5:4" | "9:16" | "16:9" | "21:9";
+    /** How many images, 1 to 4; with `outputs` or `images`, give a resolution or an aspect ratio. */
+    outputs?: 1 | 2 | 3 | 4;
+    transparentBackground?: boolean;
+    /** Up to 16 PNG, JPEG or WebP images to work from, each a Blob of at most 5 MB, for a model that takes them. */
+    images?: Blob[];
+    /** Settings of the model's own, as its `params` in `media.models("image")` list them; left out, each takes its default. */
+    params?: Record<string, string | number | boolean>;
+  }
+  | {
+    media: "audio";
+    /** The words a speech model says, or a description of the sound or music. */
+    prompt: string;
+    /** One of `media.models("audio")`; when left out, the default for `kind`. */
+    model?: { provider: string; id: string };
+    kind?: "speech" | "sound-effect" | "music";
+    durationSeconds?: number;
+    loop?: boolean;
+    instrumental?: boolean;
+    voiceId?: string;
+  };
+
+export interface PluginMedia {
+  /** The person's connected image or audio models, and the one a request without `model` uses. */
+  models(media: "image" | "audio", options?: { kind?: "speech" | "sound-effect" | "music" }): Promise<{ default?: { provider: string; id: string }; models: PluginMediaModel[] }>;
+  /**
+   * Makes images or audio, which may cost the person; the files aren't kept,
+   * so `assets.add` one to keep it. Only while the page shows,
+   * and not in a Plugin Builder preview; a plugin sends at most 2 requests at
+   * once and 10 a minute.
+   */
+  generate(request: PluginMediaRequest, options?: { signal?: AbortSignal }): Promise<{
+    model?: { provider: string; id: string };
+    files: Array<{ name: string; type: string; data: Blob }>;
+  }>;
 }
 
 export interface PluginUiHost {
@@ -297,6 +441,11 @@ export interface PluginUiHost {
    * plugin's model limits. Only an installed plugin's panel has one.
    */
   assistant: PluginAssistant;
+  /**
+   * The person's image and audio models, with `capabilities.media`
+   * (API 2.38.0), made the way the app's own generation makes them.
+   */
+  media: PluginMedia;
   /**
    * Imports a `.js` or `.mjs` module of the project, such as
    * `pixelfx/effects/ricochet.js`, from a folder the manifest's
@@ -321,17 +470,29 @@ export interface PluginUiHost {
     open(panel: string, options?: { state?: unknown }): Promise<null>;
   };
   /**
-   * The person's Library, with `capabilities.library` (API 2.35.0), where a
-   * page puts what it makes instead of a download. Each file is listed as
-   * added by the plugin, and the person sees a toast as it comes.
+   * The project's assets, with `capabilities.library` (API 2.38.0), where a
+   * page puts what it makes instead of a download. Each file goes in the
+   * project's media as generated, and the person sees a toast as it comes.
    */
-  library: {
+  assets: {
     /**
      * Adds a PNG, JPEG or WebP image, sound, video or 3D model of at most
      * 200 MB, named with its type, such as `ricochet.png`: a File keeps its
      * own name unless given one. `prompt`, at most 1,000 characters, says
      * what it was made from. Only while the page shows; a plugin adds at
-     * most 2 at once and 20 a minute.
+     * most 2 at once and 20 a minute. Resolves with the file's path in the
+     * project.
+     */
+    add(file: Blob | File, options?: { name?: string; prompt?: string }): Promise<{ path: string; name: string; mediaType: "image" | "video" | "audio" | "model" }>;
+  };
+  /**
+   * @deprecated Since API 2.38.0, when the Library became the project's
+   * assets: use `assets`. Removed in API 3.0.0. `library.add` adds to the
+   * project's assets the same way and resolves with an `id`.
+   */
+  library: {
+    /**
+     * @deprecated Use `assets.add`.
      */
     add(file: Blob | File, options?: { name?: string; prompt?: string }): Promise<{ id: string; name: string; mediaType: "image" | "video" | "audio" | "model" }>;
   };

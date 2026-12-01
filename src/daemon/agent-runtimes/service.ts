@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, writeFile, stat, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type {
@@ -53,7 +53,7 @@ import {
   recoverAgentProcesses,
   recoverAgentDirectories,
 } from "./process-recovery.js";
-import { NativeCodingSession, type NativeDriver, type NativeTurnSink } from "./native-session.js";
+import { bounded, NativeCodingSession, type NativeDriver, type NativeTurnSink, type NativeUsage, type PromptImage } from "./native-session.js";
 import type { HostedToolHooks } from "../tool-hooks.js";
 import { ToolBridge } from "./tool-bridge.js";
 import type { DriverContext, HttpBridgeHandlers, SaveGeneratedImage } from "./driver-context.js";
@@ -63,6 +63,7 @@ import { CodexAppServer } from "./codex-app-server.js";
 import { CodexDriver } from "./codex.js";
 import { codexServerIdentity } from "./codex-server-pool.js";
 import { OpenCodeDriver } from "./opencode.js";
+import type { ProjectSkill } from "./project-skills.js";
 
 /**
  * The client name Claude Code reports for OhMyGame's conversations. Run with
@@ -82,17 +83,26 @@ const CLAUDE_CLIENT_ENV = {
 const STATUS_TTL_MS = 60_000;
 
 /**
- * Coding agents see OhMyGame's tools under their CLI's MCP names and follow
- * their own planning habits, such as plan files; Pi needs neither line.
+ * Coding agents see OhMyGame's tools under their CLI's MCP names; Pi needs
+ * no such line. They plan in their own plan modes.
  */
 const NATIVE_INSTRUCTIONS =
-  "OhMyGame's own tools (canvas checks, image, video, 3D and audio generation, game playtesting, questionnaire, update_plan and plugin services) come from its ohmygame tool server; your CLI may name them with a prefix such as mcp__ohmygame__ or ohmygame_. For clarifying choices use questionnaire in any turn; mark a recommended option only when you have a clear preference. Never use questionnaire for action permissions. In a planning turn, record the plan with update_plan before you finish, rather than writing a plan file or only describing it. The Skills your CLI lists are readable where it lists them, even outside the workspace: read a Skill's files directly when a request calls for it.";
+  "OhMyGame's own tools (canvas checks, image, video, 3D and audio generation, game playtesting, questionnaire, update_plan and plugin services) come from its ohmygame tool server; your CLI may name them with a prefix such as mcp__ohmygame__ or ohmygame_. Use questionnaire for choices or confirmations in any turn. The Skills your CLI lists are readable where it lists them, even outside the workspace: read a Skill's files directly when a request calls for it.";
 /** What a coding agent hears from OhMyGame: a project's instructions, then how to use OhMyGame's tools. */
 export function nativeAgentInstructions(projectInstructions: string): string {
   return `${projectInstructions}\n\n${NATIVE_INSTRUCTIONS}`;
 }
 const MODELS_TTL_MS = 10 * 60_000;
 const MODELS_WAIT_MS = 6_000;
+/** How long a stopped sealed turn may take to settle, once asked and once more before its process is stopped. */
+const RUN_STOP_MS = 1_500;
+/**
+ * How long an agent started ahead for the next sealed answer waits before it
+ * stops, and how long Codex's app server waits for another sealed turn.
+ */
+const WARM_IDLE_MS = 2 * 60_000;
+/** How many settings of sealed answers keep an agent started ahead at once. */
+const WARM_LIMIT = 3;
 
 /** A catalog load's result, or undefined when it is still loading after MODELS_WAIT_MS. */
 async function withinModelsWait<T>(load: Promise<T>): Promise<T | undefined> {
@@ -121,6 +131,7 @@ export interface NativeSessionRequest {
   runtime: AgentRuntimeId;
   model: string;
   reasoningLevel?: string;
+  fastMode?: boolean;
   contextWindow?: number;
   workspacePath: string;
   sessionManager: SessionManager;
@@ -145,6 +156,110 @@ export interface NativeSessionRequest {
     signal?: AbortSignal,
   ): Promise<ApprovalDecision>;
   skills?: () => SkillCatalogItem[];
+  /** The project's own Skills in `skills`, which the agent loads itself. */
+  projectSkills?: readonly ProjectSkill[];
+}
+
+/** One sealed turn outside a conversation: an answer, or work done only with `tools`. */
+export interface AgentRunRequest {
+  runtime: AgentRuntimeId;
+  profileId?: string;
+  model: string;
+  reasoningLevel?: string;
+  /** Replaces the CLI's own system prompt. */
+  instructions: string;
+  prompt: string;
+  images?: PromptImage[];
+  /** The only tools the agent may call, under their own names; none for a plain answer. */
+  tools?: ToolDefinition[];
+  /** Hears each call the agent makes to `tools`, including one refused for its arguments. */
+  onToolCall?(name: string): void;
+  /** A native session an earlier run kept, to continue it, with the same `instructions`. */
+  resume?: string;
+  /** Keeps the native session, returned as `nativeSession`, for a later run to continue. */
+  keepSession?: boolean;
+  signal?: AbortSignal;
+  /** The answer so far, each time it grows; a later text block replaces an earlier one. */
+  onText?(text: string): void;
+}
+
+export interface AgentRunResult {
+  /** The turn's last text block: remarks made before calling a tool are left out. */
+  text: string;
+  /** Tokens the turn spent, when the agent reported them. */
+  usage?: NativeUsage;
+  stopReason: "stop" | "aborted";
+  nativeSession?: string;
+}
+
+/** What a sealed turn's agent starts with. */
+interface SealedSetup {
+  runtime: AgentRuntimeId;
+  binaryPath: string;
+  env: Record<string, string>;
+  instructions: string;
+  model: string;
+  reasoningLevel?: string;
+  resume?: string;
+  keepSession: boolean;
+  tools: ToolDefinition[];
+  onToolCall?(name: string): void;
+}
+
+interface SealedDriver {
+  driver: NativeDriver;
+  /** Stops the agent and removes its private folder; once, however often it is called. */
+  dispose(): Promise<void>;
+}
+
+/** An agent started ahead for the next sealed answer. */
+interface WarmAgent {
+  runtime: AgentRuntimeId;
+  /** The agent, before it has started; undefined when its folder couldn't be made. */
+  made: Promise<SealedDriver | undefined>;
+  /** Whether it started; one that didn't is already stopped. */
+  ready: Promise<boolean>;
+  dropped: boolean;
+  timer: NodeJS.Timeout;
+}
+
+/** What `work` settles with, or undefined as soon as `signal` aborts. */
+function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    const stop = () => resolve(undefined);
+    signal.addEventListener("abort", stop, { once: true });
+    void work.then((value) => {
+      signal.removeEventListener("abort", stop);
+      resolve(value);
+    });
+  });
+}
+
+/** Whether an agent can run sealed: the built-in CLIs can, plugin agents when they declare how. */
+export function standaloneRuntime(runtime: AgentRuntimeId): boolean {
+  if (isBuiltInAgentRuntimeId(runtime)) return true;
+  return Boolean(agentRuntimeDefinition(runtime).acp?.sealed);
+}
+
+/** The protocol adapter for an agent. A sealed turn starts a plugin agent with its declared launch. */
+function driverFor(runtime: AgentRuntimeId, context: DriverContext): NativeDriver {
+  if (runtime === "claude-code-cli") return new ClaudeCodeDriver(context);
+  if (runtime === "codex-cli") return new CodexDriver(context);
+  if (runtime === "opencode-cli") return new OpenCodeDriver(context);
+  const definition = agentRuntimeDefinition(runtime);
+  if (!definition.acp) throw new Error(`${definition.name} has no protocol adapter`);
+  const sealed = context.sealed ? definition.acp.sealed : undefined;
+  if (context.sealed && !sealed)
+    throw new Error(`${definition.name} cannot run without its own tools`);
+  return new AcpDriver(
+    sealed ? { ...context, env: { ...context.env, ...sealed.env } } : context,
+    {
+      name: definition.name,
+      args: sealed?.args ?? definition.acp.args,
+      ...(definition.loginCommand ? { loginCommand: definition.loginCommand } : {}),
+    },
+  );
 }
 
 /**
@@ -167,6 +282,9 @@ export class AgentRuntimeService {
     string,
     { bridge: ToolBridge; handlers: HttpBridgeHandlers }
   >();
+  /** Agents started ahead for sealed answers, by the settings they started with. */
+  #warm = new Map<string, WarmAgent>();
+  #closed = false;
   #modelErrors = new Map<
     string,
     {
@@ -258,6 +376,7 @@ export class AgentRuntimeService {
   /** Forgets what was checked about an agent, as when its plugin changes how it starts. */
   forget(id: AgentRuntimeId): void {
     this.#invalidate(id);
+    this.#dropWarmOf(id);
   }
 
   /** Whether the agent is built in, or added by a plugin that is installed and on. */
@@ -372,6 +491,7 @@ export class AgentRuntimeService {
       !path.isAbsolute(request.binaryPath)
     )
       throw new Error("The executable path must be absolute");
+    this.#dropWarmOf(id);
     // Supported npm shims are resolved to their launch target.
     if (
       request.binaryPath &&
@@ -645,30 +765,18 @@ export class AgentRuntimeService {
         ? { contextWindow: request.contextWindow }
         : {}),
       ...(reasoningLevel ? { reasoningLevel } : {}),
+      ...(request.fastMode ? { fastMode: true } : {}),
       ...(resume ? { resume } : {}),
     });
     const createDriver = (
       resume: string | undefined,
       current: { model: string; reasoningLevel?: string },
     ): NativeDriver => {
-      const driverContext = context(
+      return driverFor(request.runtime, context(
         resume,
         current.model,
         current.reasoningLevel,
-      );
-      if (request.runtime === "claude-code-cli")
-        return new ClaudeCodeDriver(driverContext);
-      if (request.runtime === "codex-cli")
-        return new CodexDriver(driverContext);
-      if (definition.acp)
-        return new AcpDriver(driverContext, {
-          name: definition.name,
-          args: definition.acp.args,
-          ...(definition.loginCommand
-            ? { loginCommand: definition.loginCommand }
-            : {}),
-        });
-      return new OpenCodeDriver(driverContext);
+      ));
     };
     return new NativeCodingSession({
       runtime: request.runtime,
@@ -690,12 +798,254 @@ export class AgentRuntimeService {
       onLimits: (limits) => this.#recordLimits(cacheKey, limits),
       accountLimits: () => this.#limits.get(cacheKey),
       ...(request.skills ? { skills: request.skills } : {}),
+      ...(request.projectSkills?.length ? { projectSkills: request.projectSkills } : {}),
       dispose: async () => {
         for (const stop of revoke) stop();
         await pluginTool?.close().catch(() => {});
         await folder.remove();
       },
     });
+  }
+
+  /**
+   * Runs one sealed turn: the agent sees only `instructions`, `prompt` and
+   * `tools`, works in an empty folder, and cannot use its own tools, MCP
+   * servers, hooks, Skills or configured instructions. Approvals are refused
+   * and questions cancelled, since nobody is watching. Failures throw.
+   */
+  async run(request: AgentRunRequest): Promise<AgentRunResult> {
+    const runtime = request.runtime;
+    if (!isBuiltInAgentRuntimeId(runtime)) await this.#pluginAgents;
+    const profileId = isAccountRuntimeId(runtime) ? this.#profileId(runtime, request.profileId) : undefined;
+    const settings = this.settings.get(runtime);
+    const definition = agentRuntimeDefinition(runtime);
+    if (!settings.enabled)
+      throw new Error(`${definition.name} is turned off. Turn it on in Settings → Agents to continue.`);
+    if (!standaloneRuntime(runtime))
+      throw new Error(`${definition.name} can only be used in conversations`);
+    const binary = await resolveBinary(runtime, settings.binaryPath);
+    if (!binary)
+      throw new Error(`${definition.name} is not installed. Install it, then check again in Settings → Agents.`);
+    const probe = await this.#probe(runtime, binary, false, profileId);
+    if (probe?.requirementError) throw probe.requirementError;
+    const controller = new AbortController();
+    let sealed: SealedDriver | undefined;
+    let driver: NativeDriver | undefined;
+    let settled = false;
+    let turn: Promise<unknown> | undefined;
+    // Stop as a conversation does: ask the agent, then stop its process.
+    const abort = () => {
+      controller.abort();
+      const running = driver;
+      if (!running || !turn) return;
+      void (async () => {
+        await bounded(running.interrupt().catch(() => {}), RUN_STOP_MS);
+        if (!settled && !(await bounded(turn, RUN_STOP_MS)))
+          await Promise.resolve(running.dispose()).catch(() => {});
+      })();
+    };
+    request.signal?.addEventListener("abort", abort, { once: true });
+    let answered = false;
+    try {
+      request.signal?.throwIfAborted();
+      const env = await this.#environment(runtime, binary.path, profileId);
+      if (runtime === "claude-code-cli" && settings.identifyAsOhMyGame)
+        Object.assign(env, CLAUDE_CLIENT_ENV);
+      const setup: SealedSetup = {
+        runtime,
+        binaryPath: binary.path,
+        env,
+        instructions: request.instructions,
+        model: request.model,
+        ...(request.reasoningLevel ? { reasoningLevel: request.reasoningLevel } : {}),
+        ...(request.resume ? { resume: request.resume } : {}),
+        keepSession: Boolean(request.keepSession),
+        tools: request.tools ?? [],
+        ...(request.onToolCall ? { onToolCall: request.onToolCall } : {}),
+      };
+      // A plain answer starts on an agent started ahead with the same settings, when there is one, and starts the next.
+      const warm = !setup.tools.length && !setup.resume && runtime !== "codex-cli"
+        ? createHash("sha256").update(JSON.stringify([definition, profileId, binary.path, env, request.model, request.reasoningLevel, request.instructions, setup.keepSession])).digest("hex")
+        : undefined;
+      const taken = warm ? this.#takeWarm(warm) : undefined;
+      if (warm) this.#startWarm(warm, setup);
+      if (taken) {
+        // Stopping doesn't wait for it to finish starting: stopping the agent ends its start.
+        sealed = await taken.made;
+        if (sealed && (await unlessAborted(taken.ready, controller.signal)) === false) sealed = undefined;
+      }
+      request.signal?.throwIfAborted();
+      sealed ??= await this.#sealedDriver(setup);
+      request.signal?.throwIfAborted();
+      driver = sealed.driver;
+      const blocks = new Map<string, string>();
+      let last: string | undefined;
+      let usage: NativeUsage | undefined;
+      let nativeSession: string | undefined;
+      const cacheKey = this.#key(runtime, profileId);
+      const update = (key: string, text: string) => {
+        blocks.set(key, text);
+        if (!text) return;
+        last = key;
+        request.onText?.(text);
+      };
+      const sink: NativeTurnSink = {
+        limits: (limits) => this.#recordLimits(cacheKey, limits),
+        text: (key, delta) => update(key, (blocks.get(key) ?? "") + delta),
+        textDone: (key, text) => {
+          if (text !== undefined && text !== blocks.get(key)) update(key, text);
+        },
+        thinking: () => {},
+        thinkingDone: () => {},
+        toolCall: () => {},
+        toolStarted: () => {},
+        toolUpdate: () => {},
+        toolResult: () => {},
+        proposedPlan: () => {},
+        usage: () => {},
+        spent: (spent) => {
+          usage = {
+            input: (usage?.input ?? 0) + spent.input,
+            output: (usage?.output ?? 0) + spent.output,
+            cacheRead: (usage?.cacheRead ?? 0) + spent.cacheRead,
+            cacheWrite: (usage?.cacheWrite ?? 0) + spent.cacheWrite,
+          };
+        },
+        compaction: () => {},
+        nativeSession: (sessionId) => {
+          nativeSession = sessionId;
+        },
+        requestUserInput: async () => ({ answers: [], cancelled: true }),
+        requestApproval: async () => "deny",
+      };
+      const running = driver.runTurn(
+        { text: request.prompt, images: request.images ?? [], readOnly: false },
+        sink,
+        controller.signal,
+      );
+      turn = running.catch(() => {});
+      const outcome = await running;
+      settled = true;
+      if (outcome.status === "failed") throw new Error(outcome.error);
+      answered = outcome.status === "completed";
+      return {
+        text: last === undefined ? "" : blocks.get(last)!,
+        ...(usage ? { usage } : {}),
+        stopReason: outcome.status === "aborted" ? "aborted" : "stop",
+        ...(request.keepSession && nativeSession ? { nativeSession } : {}),
+      };
+    } finally {
+      settled = true;
+      request.signal?.removeEventListener("abort", abort);
+      // An answer doesn't wait for the agent to stop; a kept session, a stop or a failure does, so the next turn finds it settled.
+      const closing = sealed?.dispose().catch(() => {});
+      if (!answered || request.keepSession) await closing;
+    }
+  }
+
+  /** An agent for one sealed turn, in the agent's empty folder, with only `tools`. */
+  async #sealedDriver(setup: SealedSetup): Promise<SealedDriver> {
+    const { runtime } = setup;
+    // One empty folder per agent, so a kept session resumes where it was made.
+    const workspace = path.join(this.#root, "sealed", runtime);
+    await mkdir(workspace, { recursive: true, mode: 0o700 });
+    await mkdir(path.join(this.#root, "sessions"), { recursive: true, mode: 0o700 });
+    const folder = await privateFolder(path.join(this.#root, "sessions"), runtime);
+    const revoke = new Set<() => void>();
+    try {
+      const bridge = new ToolBridge(setup.tools, undefined, "agent", { ...(setup.onToolCall ? { onCall: setup.onToolCall } : {}) });
+      const codexServer = runtime === "codex-cli"
+        ? { ...(await codexServerIdentity(this.#root, setup.binaryPath, setup.env, [])), idleMs: WARM_IDLE_MS }
+        : undefined;
+      const driver = driverFor(runtime, {
+        binaryPath: setup.binaryPath,
+        workspacePath: workspace,
+        env: setup.env,
+        privateDirectory: folder.path,
+        processDirectory: path.join(this.#root, "processes"),
+        instructions: setup.instructions,
+        bridge,
+        permissionMode: "default",
+        skillDirectories: [],
+        ...(codexServer ? { codexServer } : {}),
+        httpBridge: async (handlers) => {
+          const registered = this.#registerBridge(bridge, handlers);
+          revoke.add(registered.revoke);
+          return registered;
+        },
+        model: setup.model,
+        ...(setup.reasoningLevel ? { reasoningLevel: setup.reasoningLevel } : {}),
+        ...(setup.resume ? { resume: setup.resume } : {}),
+        sealed: { ephemeral: !setup.keepSession },
+      });
+      let closed: Promise<void> | undefined;
+      return {
+        driver,
+        dispose: () => (closed ??= (async () => {
+          for (const stop of revoke) stop();
+          await Promise.resolve(driver.dispose()).catch(() => {});
+          await folder.remove();
+        })()),
+      };
+    } catch (cause) {
+      for (const stop of revoke) stop();
+      await folder.remove();
+      throw cause;
+    }
+  }
+
+  /** Takes the agent started ahead for these settings. */
+  #takeWarm(key: string): WarmAgent | undefined {
+    const entry = this.#warm.get(key);
+    if (!entry) return undefined;
+    this.#warm.delete(key);
+    clearTimeout(entry.timer);
+    return entry;
+  }
+
+  /** Starts an agent ahead for the next sealed answer with these settings, which stops after a while unused. */
+  #startWarm(key: string, setup: SealedSetup): void {
+    if (this.#closed || this.#warm.has(key)) return;
+    for (const [oldest, entry] of this.#warm) {
+      if (this.#warm.size < WARM_LIMIT) break;
+      void this.#dropWarm(oldest, entry);
+    }
+    const made = this.#sealedDriver(setup).catch(() => undefined);
+    const entry: WarmAgent = {
+      runtime: setup.runtime,
+      made,
+      // One dropped before its folder is made never starts.
+      ready: made.then(async (agent) => {
+        if (!agent) return false;
+        try {
+          if (entry.dropped) throw new Error("dropped");
+          await agent.driver.warm?.();
+          return true;
+        } catch {
+          await agent.dispose();
+          return false;
+        }
+      }),
+      dropped: false,
+      timer: setTimeout(() => {
+        if (this.#warm.get(key) === entry) void this.#dropWarm(key, entry);
+      }, WARM_IDLE_MS),
+    };
+    entry.timer.unref?.();
+    this.#warm.set(key, entry);
+  }
+
+  /** Stops an agent started ahead, even one still starting. */
+  #dropWarm(key: string, entry: WarmAgent): Promise<void> {
+    if (this.#warm.get(key) === entry) this.#warm.delete(key);
+    clearTimeout(entry.timer);
+    entry.dropped = true;
+    return entry.made.then((agent) => agent?.dispose());
+  }
+
+  /** An agent started ahead with old settings isn't used again. */
+  #dropWarmOf(runtime: AgentRuntimeId): void {
+    for (const [key, entry] of this.#warm) if (entry.runtime === runtime) void this.#dropWarm(key, entry);
   }
 
   /**
@@ -744,6 +1094,10 @@ export class AgentRuntimeService {
         },
         entry.handlers.callSignal?.() ?? entry.handlers.signal,
         entry.handlers.listAll ? "all" : "active",
+        (call) => {
+          if (!entry.handlers.signal.aborted && entry.handlers.active())
+            entry.handlers.onStart?.(call);
+        },
       );
       if (answer) answers.push(answer);
     }
@@ -753,6 +1107,8 @@ export class AgentRuntimeService {
 
   /** Stops every CLI still running: sessions let go of theirs without waiting, sign-ins may still be open. */
   async close(): Promise<void> {
+    this.#closed = true;
+    await Promise.all([...this.#warm].map(([key, entry]) => this.#dropWarm(key, entry)));
     this.#bridges.clear();
     await stopAgentProcesses();
   }
@@ -1107,12 +1463,11 @@ export class AgentRuntimeService {
       const env = await this.#environment(id, binary.path, profileId);
       const folder = await privateFolder(path.join(this.#root, "probes"), id);
       try {
-        const { models, account, limits, signedOut } = await probeModels(
-          binary.path,
-          id,
-          env,
-          folder.path,
-        );
+        const probed = await probeModels(binary.path, id, env, folder.path);
+        const { account, limits, signedOut } = probed;
+        const models = standaloneRuntime(id)
+          ? probed.models.map((model) => ({ ...model, standalone: true }))
+          : probed.models;
         if (this.#revisions.get(cacheKey) !== revision) return [];
         this.#models.set(cacheKey, {
           signature: binary.signature,

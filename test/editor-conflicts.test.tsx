@@ -14,12 +14,7 @@ import { createCanvasTable, type CanvasTableDetail } from "../src/shared/canvas-
 import { desktopSave } from "../src/renderer/desktop-save.js";
 import { MODEL_3D_MODELS } from "../src/shared/generation-config.js";
 import { MODEL3D_CONNECTION_ID, tripoActions } from "../src/shared/model3d-operations.js";
-import type {
-  NodeCodebaseDetail,
-  NodeCodebaseUpdate,
-} from "../src/shared/playable-codebase.js";
 import type { CanvasDocuments } from "../src/renderer/canvas-document-node.js";
-import { createStarterCodebaseWithScene } from "./playable-fixture.js";
 
 type FlowNode = Node & { title?: string };
 type CanvasProps = Parameters<typeof EditorCanvas<FlowNode>>[0];
@@ -28,7 +23,7 @@ let canvasFlush: (() => Promise<void>) | undefined;
 let canvasSync: (() => Promise<void>) | undefined;
 let canvasChanged: (scopes: CanvasSyncScope[]) => void;
 const changed = (scope: CanvasSyncScope) => act(async () => canvasChanged([scope]));
-const canvasStatus = vi.fn();
+const syncFailed = vi.fn();
 const api = {
   model3DCatalog: vi.fn(),
   model3DOperations: vi.fn(),
@@ -44,14 +39,6 @@ const api = {
         projectId: string,
         detail: CanvasBoardDetail,
       ) => Promise<CanvasBoardDetail>
-    >(),
-  getCodebase: vi.fn<() => Promise<NodeCodebaseDetail>>(),
-  saveCodebase:
-    vi.fn<
-      (
-        projectId: string,
-        update: NodeCodebaseUpdate,
-      ) => Promise<{ revision: string }>
     >(),
 };
 vi.doMock(path.resolve("src/renderer/editor-canvas.tsx"), async (original) => ({
@@ -88,8 +75,6 @@ vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
     content: `Source of ${file}`,
     truncated: false,
   }),
-  getNodeCodebase: api.getCodebase,
-  updateNodeCodebase: api.saveCodebase,
 }));
 vi.doMock(path.resolve("src/renderer/canvas-api.ts"), async (original) => ({
   ...(await original<typeof import("../src/renderer/canvas-api.js")>()),
@@ -99,10 +84,6 @@ vi.doMock(path.resolve("src/renderer/canvas-api.ts"), async (original) => ({
   saveCanvasDocument: api.saveDocument,
   saveCanvasBoard: api.saveBoard,
   listCanvasJobs: async () => [],
-}));
-vi.doMock(path.resolve("src/renderer/library-assets.ts"), async (original) => ({
-  ...(await original<typeof import("../src/renderer/library-assets.js")>()),
-  loadLibraryAssets: async () => [],
 }));
 
 const { createCanvasBoardStorage } =
@@ -118,13 +99,10 @@ function DocumentHarness() { currentDocs = useCanvasDocuments("p"); return null;
 const { useCanvasTables } = await import("../src/renderer/use-canvas-tables.js");
 let currentTables: ReturnType<typeof useCanvasTables>;
 function TableHarness() { const docs = useCanvasDocuments("p"); currentTables = useCanvasTables("p", docs.workspace); return null; }
-const { PlayableEditorWorkspace } =
-  await import("../src/renderer/playable-editor-workspace.js");
 const { ApiError } = await import("../src/renderer/api.js");
 
 let boardDisk: CanvasBoardDetail;
 let workspaceDisk: CanvasWorkspaceDetail;
-let storyDisk: NodeCodebaseDetail;
 let root: ReturnType<typeof createRoot>;
 let container: HTMLDivElement;
 beforeEach(() => {
@@ -151,10 +129,6 @@ beforeEach(() => {
   canvas.editorLayout.nodes.n = { x: 0, y: 0 };
   boardDisk = { board: { ...canvas, id: "b" }, revision: "initial" };
   workspaceDisk = { version: 1, boards: [{ id: "b", name: "Board" }], documents: [{ id: "rules", title: "Rules", markdown: "Original", revision: "initial", source: "canvas/documents/rules.md", main: false }], assets: [] };
-  storyDisk = {
-    ...createStarterCodebaseWithScene("Story", { width: 1280, height: 720 }),
-    revision: "initial",
-  };
   api.getBoard.mockImplementation(async () => structuredClone(boardDisk));
   api.getWorkspace.mockImplementation(async () => structuredClone(workspaceDisk));
   api.saveDocument.mockImplementation(async (_id, detail) => ({ ...detail, revision: "saved-document" }));
@@ -166,17 +140,6 @@ beforeEach(() => {
       revision: `save-${api.saveBoard.mock.calls.length}`,
     };
     return structuredClone(boardDisk);
-  });
-  api.getCodebase.mockImplementation(async () => structuredClone(storyDisk));
-  api.saveCodebase.mockImplementation(async (_projectId, update) => {
-    if (update.revision !== storyDisk.revision)
-      throw new ApiError("The project changed", 409);
-    storyDisk = {
-      graph: structuredClone(update.graph),
-      editorLayout: structuredClone(update.editorLayout),
-      revision: `save-${api.saveCodebase.mock.calls.length}`,
-    };
-    return { revision: storyDisk.revision };
   });
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -356,34 +319,34 @@ it("does not claim a successful flush when a document draft has lost its workspa
   expect(localStorage.getItem("canvas-documents:p")).toContain("Unsaved rules");
 });
 
-it("shows failed sync retries once and lets Dismiss remove them", async () => {
+it("keeps a paused sync in the notice stack until a retry reconnects", async () => {
   await act(async () => root.render(<CanvasWorkspace project={{ id: "p", type: "asset-canvas" } as ProjectState} />));
   await advance(400);
   api.getBoard.mockRejectedValue(new TypeError("Failed to fetch"));
   await changed("board");
-  expect(container.textContent).toContain("Sync paused");
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Retry canvas sync"]')!.click());
-  expect(container.querySelectorAll(".design-notice")).toHaveLength(1);
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Dismiss notice"]')!.click());
-  await advance(3000);
-  expect(container.querySelectorAll(".design-notice")).toHaveLength(0);
-  expect(container.textContent).toContain("Sync paused");
+  const stack = container.querySelector(".canvas-notices")!;
+  expect(stack.textContent).toContain("Could not read the latest changes on disk.");
+  expect(stack.querySelector('[aria-label="Dismiss notice"]')).toBeNull();
+  const retry = () => [...stack.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Retry sync")!;
+  await act(async () => retry().click());
+  expect(stack.textContent).toContain("Retry failed");
+  api.getBoard.mockImplementation(async () => structuredClone(boardDisk));
+  await act(async () => retry().click());
+  expect(stack.textContent).not.toContain("Could not read the latest changes on disk.");
 });
 
-it("lets the header restore a dismissed conflict so the user can choose a version", async () => {
+it("keeps a conflict in the notice stack until the user chooses a version", async () => {
   await act(async () => root.render(<CanvasWorkspace project={{ id: "p", type: "asset-canvas" } as ProjectState} />));
   boardDisk.board.nodes[0]!.title = "Agent title"; boardDisk.revision = "agent-edit";
   await act(async () => captured.props!.onNodesChange!([{ id: "n", type: "replace", item: { ...captured.props!.nodes[0]!, title: "My title" } }]));
   await advance(400);
-  expect(container.textContent).toContain("choose a version");
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Dismiss notice"]')!.click());
-  expect(container.querySelector(".design-notice")).toBeNull();
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Review canvas conflicts"]')!.click());
-  expect(container.textContent).toContain("Keep my version");
-  const keep = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Keep my version")!;
+  const stack = container.querySelector(".canvas-notices")!;
+  expect(stack.textContent).toContain("choose a version");
+  expect(stack.querySelector('[aria-label="Dismiss notice"]')).toBeNull();
+  const keep = [...stack.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Keep my version")!;
   await act(async () => keep.click());
   expect(boardDisk.board.nodes[0]!.title).toBe("My title");
-  expect(container.querySelector(".design-notice")).toBeNull();
+  expect(stack.querySelector(".canvas-notice")).toBeNull();
 });
 
 it("still saves document drafts when the board cannot save during desktop close", async () => {
@@ -439,11 +402,11 @@ it.each(["v2.5-20260210", "v3.0-20260909"] as const)("shows Tripo %s preset name
   const dialog = document.querySelector('[role="dialog"]')!;
   expect(api.animationActions).toHaveBeenCalledWith({ provider: "tripo", id: MODEL3D_CONNECTION_ID }, options);
   expect(dialog.textContent).toContain("without visual previews");
-  expect(dialog.querySelectorAll(".story-animation-picker-preview")).toHaveLength(0);
-  const move = (name: string) => [...dialog.querySelectorAll<HTMLButtonElement>(".story-animation-picker-grid > button")].find((button) => button.textContent === name)!;
+  expect(dialog.querySelectorAll(".canvas-animation-picker-preview")).toHaveLength(0);
+  const move = (name: string) => [...dialog.querySelectorAll<HTMLButtonElement>(".canvas-animation-picker-grid > button")].find((button) => button.textContent === name)!;
   await act(async () => move("Walk").click());
   await act(async () => move("Idle").click());
-  expect([...dialog.querySelectorAll(".story-animation-picker-selected button")].map((button) => button.textContent)).toEqual(["Walk", "Idle"]);
+  expect([...dialog.querySelectorAll(".canvas-animation-picker-selected button")].map((button) => button.textContent)).toEqual(["Walk", "Idle"]);
   expect(captured.props!.nodes[0]!.data.actionIds).toEqual(["preset:walk", "preset:idle"]);
   expect(api.balance).not.toHaveBeenCalled();
   if (rigModel === "v2.5-20260210") {
@@ -466,10 +429,10 @@ it("keeps Meshy's previews and selection stable across catalog polling and ident
   await act(async () => captured.props!.onNodesChange!([{ id: "meshy", type: "select", selected: true }]));
   await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent === "0 moves")!.click());
   const dialog = document.querySelector('[role="dialog"]')!;
-  expect(dialog.querySelector(".story-animation-picker-preview img")?.getAttribute("src")).toBe("https://cdn.test/idle.gif");
+  expect(dialog.querySelector(".canvas-animation-picker-preview img")?.getAttribute("src")).toBe("https://cdn.test/idle.gif");
   expect(dialog.textContent).not.toContain("without visual previews");
-  const preview = dialog.querySelector(".story-animation-picker-preview img");
-  await act(async () => (dialog.querySelector(".story-animation-picker-grid > button") as HTMLButtonElement).click());
+  const preview = dialog.querySelector(".canvas-animation-picker-preview img");
+  await act(async () => (dialog.querySelector(".canvas-animation-picker-grid > button") as HTMLButtonElement).click());
   expect(captured.props!.nodes[0]!.data.actionIds).toEqual([0]);
   await advance(30_000);
   expect(api.model3DCatalog).toHaveBeenCalledTimes(2);
@@ -478,7 +441,7 @@ it("keeps Meshy's previews and selection stable across catalog polling and ident
   await act(async () => window.dispatchEvent(new Event("ohmygame-models-changed")));
   expect(api.model3DOperations).toHaveBeenCalledTimes(2);
   expect(api.animationActions).toHaveBeenCalledTimes(1);
-  expect(dialog.querySelector(".story-animation-picker-preview img")).toBe(preview);
+  expect(dialog.querySelector(".canvas-animation-picker-preview img")).toBe(preview);
   expect(captured.props!.nodes[0]!.data.actionIds).toEqual([0]);
 });
 
@@ -567,25 +530,11 @@ async function openCanvas(type: "web-game" | "asset-canvas") {
         assets={[]}
         onSaveReady={(save) => { canvasFlush = save; }}
         onSyncReady={(sync) => { canvasSync = sync; }}
-        onStatusChange={canvasStatus}
+        onSyncFailedChange={syncFailed}
       />,
     ),
   );
   expect(captured.props?.nodes[0]?.title).toBe("Original");
-}
-async function openStory(workspaceRevision = 0) {
-  await act(async () =>
-    root.render(
-      <PlayableEditorWorkspace
-        project={{ id: "p", type: "interactive-story" } as ProjectState}
-        publishing={false}
-        workspaceRevision={workspaceRevision}
-        onPublish={async () => false}
-        onClosePublish={() => {}}
-      />,
-    ),
-  );
-  expect(captured.props).toBeDefined();
 }
 async function move(id: string) {
   await act(async () =>
@@ -596,7 +545,7 @@ async function move(id: string) {
 }
 async function undo(redo = false) {
   await act(async () =>
-    container.querySelector(".interactive-story-canvas")!.dispatchEvent(
+    container.querySelector(".canvas-surface")!.dispatchEvent(
       new KeyboardEvent("keydown", {
         key: "z",
         metaKey: true,
@@ -658,12 +607,12 @@ it("can flush an already saved canvas after a failed background sync without sho
   const writes = api.saveBoard.mock.calls.length;
   api.getBoard.mockRejectedValueOnce(new TypeError("Failed to fetch"));
   await changed("board");
-  expect(canvasStatus).toHaveBeenLastCalledWith("sync-error");
-  expect(container.querySelector(".story-save-notice")).toBeNull();
+  expect(syncFailed).toHaveBeenLastCalledWith(true);
+  expect(container.querySelector(".canvas-notice")).toBeNull();
   await act(async () => canvasFlush!());
   expect(api.saveBoard).toHaveBeenCalledTimes(writes);
   await act(async () => canvasSync!());
-  expect(canvasStatus).toHaveBeenLastCalledWith("saved");
+  expect(syncFailed).toHaveBeenLastCalledWith(false);
 });
 
 it("flushes an edit immediately before the autosave debounce", async () => {
@@ -673,101 +622,21 @@ it("flushes an edit immediately before the autosave debounce", async () => {
   expect(boardDisk.board.nodes[0]!.position).toEqual({ x: 400, y: 400 });
 });
 
-it("retries a failed save and keeps the save status after dismissing its notice", async () => {
+it("keeps the failed-save notice through a sync and clears it after a successful retry", async () => {
   await openCanvas("asset-canvas");
   api.saveBoard.mockRejectedValueOnce(new Error("Disk unavailable"));
   await move("n"); await advance(400);
-  expect(canvasStatus).toHaveBeenLastCalledWith("error");
-  expect(container.textContent).toContain("Could not save canvas");
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Dismiss notice"]')!.click());
+  const saveNotice = () => container.querySelector<HTMLElement>(".canvas-notice.is-error")!;
+  expect(saveNotice().textContent).toContain("Could not save canvas");
+  expect(saveNotice().querySelector('[aria-label="Dismiss notice"]')).toBeNull();
   await changed("board");
-  expect(container.querySelector(".story-save-notice")).toBeNull();
-  expect(canvasStatus).toHaveBeenLastCalledWith("error");
-  await act(async () => canvasFlush!());
-  expect(canvasStatus).toHaveBeenLastCalledWith("saved");
+  const retry = [...saveNotice().querySelectorAll("button")].find((button) => button.textContent === "Retry save")!;
+  api.saveBoard.mockRejectedValueOnce(new Error("Still unavailable"));
+  await act(async () => retry.click());
+  expect(saveNotice().textContent).toContain("Still unavailable");
+  await act(async () => retry.click());
+  expect(saveNotice()).toBeNull();
   expect(boardDisk.board.nodes[0]!.position).toEqual({ x: 400, y: 400 });
-});
-
-it("keeps the Agent graph and an independent move when a Story save conflicts", async () => {
-  await openStory();
-  storyDisk.graph.nodes[0]!.title = "Agent title";
-  storyDisk.revision = "agent-edit";
-  await move("start");
-  await advance(400);
-  expect(api.saveCodebase).toHaveBeenCalledTimes(2);
-  expect(storyDisk.graph.nodes[0]!.title).toBe("Agent title");
-  expect(storyDisk.editorLayout.nodes.start).toEqual({ x: 400, y: 400 });
-  await undo();
-  await advance(400);
-  expect(storyDisk.graph.nodes[0]!.title).toBe("Agent title");
-});
-
-it("keeps a remote viewport when a Story save only moves a Scene", async () => {
-  await openStory();
-  storyDisk.editorLayout.viewport = { x: -100, y: 20, zoom: 0.5 };
-  storyDisk.revision = "agent-layout";
-  await move("start");
-  await advance(400);
-  expect(storyDisk.editorLayout.viewport).toEqual({
-    x: -100,
-    y: 20,
-    zoom: 0.5,
-  });
-  expect(storyDisk.editorLayout.nodes.start).toEqual({ x: 400, y: 400 });
-});
-
-it("rejects concurrent graph edits and clears stale Story undo snapshots", async () => {
-  await openStory();
-  storyDisk.graph.nodes[0]!.title = "Agent title";
-  storyDisk.revision = "agent-edit";
-  await act(async () =>
-    captured.props!.onNodesDelete!([captured.props!.nodes[0]!]),
-  );
-  await advance(400);
-  expect(api.saveCodebase).toHaveBeenCalledTimes(1);
-  expect(storyDisk.graph.nodes[0]!.title).toBe("Agent title");
-  expect(container.textContent).toContain("Make your last change again");
-  await undo();
-  await advance(400);
-  expect(storyDisk.graph.nodes).toHaveLength(1);
-  expect(storyDisk.graph.nodes[0]!.title).toBe("Agent title");
-});
-
-it("preserves local undo history after a formatting-only Story conflict", async () => {
-  await openStory();
-  storyDisk.revision = "reformatted";
-  await move("start");
-  await advance(500);
-  await undo();
-  await advance(400);
-  expect(storyDisk.editorLayout.nodes.start).toEqual({ x: 120, y: 180 });
-});
-
-it("keeps a duplicated Scene and its sources when only the disk layout changed", async () => {
-  await openStory();
-  storyDisk.editorLayout.viewport = { x: -100, y: 20, zoom: 0.5 };
-  storyDisk.revision = "agent-layout";
-  await act(async () =>
-    captured.props!.onOpenMenu({
-      kind: "node",
-      nodeId: "start",
-      screenPosition: { x: 0, y: 0 },
-      flowPosition: { x: 0, y: 0 },
-    }),
-  );
-  const duplicate = [
-    ...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-  ].find((button) => button.textContent === "Duplicate")!;
-  await act(async () => duplicate.click());
-  expect(api.saveCodebase).toHaveBeenCalledTimes(2);
-  const retried = api.saveCodebase.mock.calls[1]![1];
-  expect(retried.graph.nodes).toHaveLength(2);
-  expect(Object.keys(retried.sources!)).toHaveLength(3);
-  expect(storyDisk.editorLayout.viewport).toEqual({
-    x: -100,
-    y: 20,
-    zoom: 0.5,
-  });
 });
 
 it("keeps the Agent version when the canvas changes the same field during a save retry", async () => {

@@ -53,8 +53,9 @@ describe("provider deletion", () => {
         expect(result.statusCode, result.body).toBe(409);
       }
       expect((await app.inject({ method: "DELETE", url: `/settings/models/providers/${provider}` })).statusCode).toBe(409);
-      for (const route of ["/image-models", "/video-models", "/settings/providers"]) {
-        const list = (await app.inject(route)).json();
+      for (const route of ["/image-models/catalog", "/video-models/catalog", "/settings/providers"]) {
+        const response = (await app.inject(route)).json();
+        const list = Array.isArray(response) ? response : response.models;
         expect(list.some((item: { id: string; provider: string }) => item.id === provider || item.provider === provider)).toBe(false);
       }
     }
@@ -71,7 +72,7 @@ describe("provider deletion", () => {
     const removed = await app.inject({ method: "DELETE", url: "/settings/models/providers/minimax-video-global" });
     expect(removed.statusCode, removed.body).toBe(409);
     expect(await readFile(path.join(directory, "minimax.json"), "utf8")).toBe(before);
-    expect((await app.inject({ method: "GET", url: "/video-models" })).json()).not.toEqual(expect.arrayContaining([expect.objectContaining({ provider: "minimax-video-global" })]));
+    expect((await app.inject({ method: "GET", url: "/video-models/catalog" })).json().models).not.toEqual(expect.arrayContaining([expect.objectContaining({ provider: "minimax-video-global" })]));
   });
 
   it("removes MiniMax preferences and credentials through the shared settings owner", async () => {

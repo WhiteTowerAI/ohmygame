@@ -10,6 +10,7 @@ import {
   AGENT_REASONING_LEVELS,
   type AgentModelRef,
   type AgentReasoningLevel,
+  type TextEffort,
 } from "../shared/contracts.js";
 import {
   createCanvasTable,
@@ -19,6 +20,7 @@ import {
 } from "./canvas-api.js";
 import { Equal as equal } from "typebox/value";
 import { t } from "./i18n.js";
+import { modelFailureText } from "./agent-error-presentation.js";
 
 export interface CanvasTableConflict {
   local: CanvasTable;
@@ -28,6 +30,7 @@ export interface TableGenerationState {
   instruction: string;
   model?: AgentModelRef;
   reasoningLevel?: AgentReasoningLevel;
+  nativeReasoningLevel?: string;
   generating?: boolean;
   applying?: boolean;
   proposal?: CanvasTable;
@@ -159,7 +162,7 @@ export class CanvasTableStorage {
   async generate(
     id: string,
     model: AgentModelRef,
-    reasoningLevel?: AgentReasoningLevel,
+    effort: TextEffort,
   ) {
     const state = this.generation(id),
       instruction = state?.instruction.trim();
@@ -168,7 +171,8 @@ export class CanvasTableStorage {
     this.changeGeneration(id, {
       generating: true,
       model,
-      reasoningLevel,
+      reasoningLevel: effort.reasoningLevel,
+      nativeReasoningLevel: effort.nativeReasoningLevel,
       error: undefined,
     });
     try {
@@ -178,11 +182,11 @@ export class CanvasTableStorage {
       const result = await this.api.generate(this.projectId, id, {
         instruction,
         model,
-        reasoningLevel,
+        ...effort,
         revision: base.revision,
       }, this.#version);
       if (result.status !== "complete") {
-        this.changeGeneration(id, { error: result.error });
+        this.changeGeneration(id, { error: modelFailureText(result.errorCode) ?? result.error });
         return;
       }
       if (!isCanvasTable(result.table) || result.table.id !== id)
@@ -456,6 +460,11 @@ export function readTableGenerations(
               )
                 ? state.reasoningLevel
                 : undefined,
+              nativeReasoningLevel:
+                typeof state.nativeReasoningLevel === "string" &&
+                state.nativeReasoningLevel
+                  ? state.nativeReasoningLevel.slice(0, 100)
+                  : undefined,
               proposal:
                 isCanvasTable(state.proposal) && state.proposal.id === id
                   ? state.proposal

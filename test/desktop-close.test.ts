@@ -11,6 +11,8 @@ const host = vi.hoisted(() => ({
   sender: { id: 1, mainFrame: {}, send: vi.fn(), on: vi.fn() },
   updateUsageData: vi.fn((enabled: boolean) => enabled),
   thumbnails: [] as Array<{ webContents: { id: number }; destroy: ReturnType<typeof vi.fn> }>,
+  prepareEditorShutdown: vi.fn<() => Promise<string | undefined>>(async () => undefined),
+  showMessageBox: vi.fn(async () => ({ response: 0 })),
   stopped: vi.fn(async () => {}),
   quit: vi.fn(), relaunch: vi.fn(), close: vi.fn(), hide: vi.fn(), show: vi.fn(), focus: vi.fn(),
   visible: true,
@@ -50,7 +52,7 @@ vi.mock("electron", () => ({
     on: (name: string, fn: (...args: any[]) => void) => host.ipcEvents.set(name, fn),
   },
   nativeImage: { createFromBitmap: () => ({}) }, nativeTheme: {}, session: { fromPartition: () => ({ setProxy: async () => {} }), defaultSession: { setProxy: async () => {} } },
-  BrowserWindow: { getAllWindows: () => [] }, clipboard: {}, dialog: { showErrorBox: host.showErrorBox }, shell: {},
+  BrowserWindow: { getAllWindows: () => [] }, clipboard: {}, dialog: { showErrorBox: host.showErrorBox, showMessageBox: host.showMessageBox }, shell: {},
   Menu: {
     buildFromTemplate: (template: Array<{ role?: string; label?: string }>) => ({ template }),
     setApplicationMenu: (menu: typeof host.applicationMenu) => { host.applicationMenu = menu; },
@@ -69,7 +71,7 @@ vi.doMock(path.resolve("src/desktop/daemon-process.ts"), () => ({
   startDaemon: async (options: Record<string, unknown>) => {
     host.daemonOptions = options;
     await host.daemonGate;
-    return { runtime: { url: "http://127.0.0.1:12345", token: "test" }, stop: host.stopped };
+    return { runtime: { url: "http://127.0.0.1:12345", token: "test" }, stop: host.stopped, prepareEditorShutdown: host.prepareEditorShutdown };
   },
 }));
 vi.doMock(path.resolve("src/desktop/log-file.ts"), () => ({
@@ -172,7 +174,7 @@ it("lets only the main window relabel the application menu", async () => {
   const setLabels = host.handlers.get("ohmygame:set-application-menu-labels")!;
   expect(fileMenuLabel()).toBeUndefined();
 
-  // A hidden thumbnail window runs Scene code.
+  // Another window, such as a plugin page, can't name the menus.
   await expect((async () => setLabels({ sender: { id: 99 } }, { file: "Scene" }))()).rejects.toThrow("Invalid application menu labels");
   await expect((async () => setLabels({ sender: host.sender }, { file: 1 }))()).rejects.toThrow("Invalid application menu labels");
   expect(fileMenuLabel()).toBeUndefined();
@@ -223,6 +225,22 @@ it("closes a saved macOS window while keeping the daemon alive", async () => {
   expect(host.close).toHaveBeenCalledOnce();
   expect(host.stopped).not.toHaveBeenCalled();
 });
+it("keeps the workspace editable until the native editor closes and Quit is retried", async () => {
+  host.prepareEditorShutdown.mockResolvedValueOnce("Godot");
+  quit(); acknowledge(); await settle();
+  expect(host.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({ detail: "Godot" }));
+  expect(host.stopped).not.toHaveBeenCalled();
+  expect(host.sender.send).toHaveBeenLastCalledWith("ohmygame:cancel-close", undefined);
+  quit(); acknowledge(); await settle();
+  expect(host.stopped).toHaveBeenCalledOnce();
+});
+it("returns the running service state after explaining why restart was cancelled", async () => {
+  host.prepareEditorShutdown.mockResolvedValueOnce("Godot");
+  const restart = host.handlers.get("ohmygame:restart-runtime")!;
+  await expect(restart({ sender: host.sender }, {})).resolves.toMatchObject({ status: "ready" });
+  expect(host.showMessageBox).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: "Godot" }));
+  expect(host.stopped).not.toHaveBeenCalled();
+});
 it("cancels a failed Quit and permits a later retry", async () => {
   quit(); acknowledge("Resolve the board conflict before saving."); await settle();
   expect(host.stopped).not.toHaveBeenCalled();
@@ -264,33 +282,6 @@ it("blocks an update when background services cannot stop safely", async () => {
   await expect(installing).rejects.toThrow();
   expect(host.quit).not.toHaveBeenCalled();
 });
-
-it("cancels active and queued thumbnail captures and frees slots for the next batch", async () => {
-  const capture = (id: string, batch: string) => host.handlers.get("ohmygame:capture-node-thumbnail")!(
-    { sender: host.sender }, "p", id, { width: 1280, height: 720 }, batch,
-  ) as Promise<unknown>;
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    const previous = [capture("a", "old"), capture("b", "old"), capture("c", "old")];
-    expect(host.thumbnails).toHaveLength(2);
-    host.handlers.get("ohmygame:cancel-node-thumbnails")!({ sender: host.sender }, "old");
-    await expect(Promise.all(previous)).resolves.toEqual(Array(3).fill({ captured: false, error: "The capture was cancelled." }));
-    expect(host.thumbnails.every(window => window.destroy.mock.calls.length === 1)).toBe(true);
-    expect(warn).not.toHaveBeenCalled();
-    const next = capture("next", "new");
-    expect(host.thumbnails).toHaveLength(3);
-    host.handlers.get("ohmygame:finish-node-thumbnail")!({ sender: host.thumbnails[2]!.webContents }, true);
-    await expect(next).resolves.toEqual({ captured: true });
-    // A failure carries the hidden window's reason to the editor and the log.
-    const failing = capture("broken", "new");
-    host.handlers.get("ohmygame:finish-node-thumbnail")!({ sender: host.thumbnails[3]!.webContents }, false, "The preview could not start.");
-    await expect(failing).resolves.toEqual({ captured: false, error: "The preview could not start." });
-    expect(warn).toHaveBeenCalledExactlyOnceWith('Node thumbnail "broken" was not captured: The preview could not start.');
-  } finally {
-    warn.mockRestore();
-  }
-});
-
 
 const background = (value?: unknown, event = { sender: host.sender, senderFrame: host.sender.mainFrame }) =>
   host.handlers.get("ohmygame:background-running")!(event, value) as Promise<boolean>;

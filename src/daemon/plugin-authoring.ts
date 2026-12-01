@@ -83,18 +83,139 @@ A panel is a page of the package that the app shows in a project's workspace, in
 - Organize around the person's task: one clear primary action, related fields together, compact widths for short values. Use sections by default and cards where a separate surface helps; avoid redundant headings, hints and decoration.
 - Let spacing show relationships: keep labels and tightly related content 4–8px apart, separate complete fields by 16px and task sections by 24px. Section, Grid and column Stack default to 16px; row Stack stays at 8px. Use \`gap="2"\` for compact column groups and preserve explicit gaps. Use the shared page padding (16px narrow, 24px wide); do not enlarge controls or add nested margins to create hierarchy.
 - Keep host typography, spacing, surfaces and control interactions. Express the plugin's identity through its icon, content and \`ui.accent\` (one color or \`{light, dark}\`). Custom layouts and domain visuals such as a timeline or canvas are welcome when the task needs them; use host tokens around them rather than restyling every control.
+- A page's forms never submit (its CSP has \`form-action 'none'\`): give buttons click handlers, and read Enter in a field's \`keydown\`.
 - Keep business state and command handlers independent of panel visibility. Tools and panel actions should use the same domain operations; keep accessible names, keyboard focus and clear loading, empty, error and success feedback.
 - Let the agent use what the panel does through tools the panel answers, rather than a second copy in native code: a tool in \`contributes.tools\` with \`"panel": "<panel id>"\` needs no native entry, and the page answers it with \`host.tools.handle(name, async (input, { signal, progress }) => result)\`, calling the same functions its buttons do. The app shows the panel while it answers; the result is JSON. Keep work that needs no page, such as batch exports, in native tools, which run with no panel open.
 - With the \`composer\` capability, \`host.context.set({ label, text })\` says what the person is looking at (the open item, its settings), in a few lines the agent can act on; the composer shows it and messages carry it while the panel shows. Update it as the selection changes and \`host.context.clear()\` when nothing is open.
-- With the \`models\` capability, \`host.models.complete({ system, messages: [{ role, text, images }], json, maxTokens, model }, { signal })\` asks the language models the person set up, and \`host.models.list()\` says which; keep the conversation in the page and send it each time. It counts toward the person's usage, so ask only when they ask, while the panel shows. [plugins.md](plugins.md#ai-models) has the limits.
-- For a chat in the panel, \`host.assistant.run({ text, system }, { signal, onEvent })\` runs the person's model with the plugin's own tools under their manifest names and keeps the conversation for the panel (\`history()\`, \`clear()\`); draw its \`text\`, \`tool\` and \`tool.result\` events. Each tool call is a change the person can undo. [plugins.md](plugins.md#panel-assistant) has the limits.
+- With the \`models\` capability, \`host.models.complete({ system, messages: [{ role, text, images }], json, maxTokens, model }, { signal })\` asks the language models the person set up, their coding agents' included, and \`host.models.list()\` says which; keep the conversation in the page and send it each time. It counts toward the person's usage, so ask only when they ask, while the panel shows. [plugins.md](plugins.md#ai-models) has the limits.
+- For a chat in the panel, \`host.assistant.run({ text, system }, { signal, onEvent })\` runs the person's model with the plugin's own tools under their manifest names and keeps the conversation for the panel (\`history()\`, \`clear()\`); draw its \`text\`, \`tool\` and \`tool.result\` events, or draw \`host.assistant.session()\`'s \`state\`, which keeps them as turns with the models to choose from. Each tool call is a change the person can undo. [assistant.md](assistant.md) is a working one, and [plugins.md](plugins.md#panel-assistant) has the limits.
 - With \`project.files\`, \`"ui": { "projectModules": ["./my-plugin/"] }\` lets the page \`await host.modules.import("my-plugin/effects/burst.js")\`: code the person or the agent keeps in the project, such as effects or presets written as modules. Only \`.js\` and \`.mjs\` files in those folders, never hidden ones; the next import after one changes loads them as they are now. The person is asked to let it run code from each folder.
-- With \`capabilities.library\`, \`await host.library.add(blob, { name: "burst.png", prompt })\` puts what the page made in the person's Library instead of a download: images, sound, video and 3D models, named with their type.
+- With \`capabilities.media\`, \`await host.media.generate({ media: "image", prompt, aspectRatio }, { signal })\` or \`{ media: "audio", prompt, kind: "sound-effect" }\` makes images or audio with the person's models and returns its \`files\` as Blobs, not kept unless the page adds one with \`host.assets.add\`; \`host.media.models("image")\` says which models there are and what each takes. It may cost them, so make only what they ask for, while the panel shows. [plugins.md](plugins.md#images-and-audio) has the limits.
+- With \`capabilities.library\`, \`await host.assets.add(blob, { name: "burst.png", prompt })\` puts what the page made in the project's assets instead of a download, and resolves with its \`path\`: images, sound, video and 3D models, named with their type.
 - Before handover, check the rendered panel in light and dark themes, at a narrow width (about 400px) and its intended workspace size, with its primary flow, failure recovery and keyboard dismissal/focus return. Package checks do not prove visual quality; report any visual or interaction checks you could not perform.
 
 ## Preview in the Plugin Builder
 
 After \`plugin_manage prepare\`, the draft's panels show beside the chat as a live preview while it passes its checks, and reload as it changes. Their project is the workspace's \`playground/\` folder, not the draft: put sample files there for a panel that reads or writes project files. Errors a page doesn't catch go to \`plugin_manage logs\`; read them after the person tries the preview. \`plugin_manage preview\` with \`{"panel": "<id>"}\` shows you a screenshot of a panel as the open workspace shows it, in the app's current theme and the panel's current size, when the workspace is open in the desktop app; look at it after each visible change. Its page can run the draft's own commands, its native code included once the person allows that code under Try its code in the Overview; until then such a call is refused, so say so when a panel needs it. Ask the person to look at the preview for what you can't check yourself, such as the other theme or another width.
+`;
+
+const ASSISTANT = `# A panel assistant
+
+The app runs the person's model with the plugin's own tools and keeps the conversation; the page draws \`host.assistant.session()\`'s \`state\`. This page uses only the shared components, so it looks like the app; a plugin with a style of its own draws the same state its own way.
+
+- Put \`"models": true\` in \`capabilities\`, and the panel in \`contributes.panels\` as in [panels.md](panels.md). Give the work to tools the panel answers (\`"panel": "<panel id>"\`): the assistant calls the same tools the agent does.
+- \`system\` may be a function, called for each message, to say what the panel shows now.
+- To let a model that reads images see the work, pass \`images: [{ data: blob }]\` to \`send\`; they go only when \`state.using.images\` is true.
+- The Builder's preview has no assistant: install the plugin and open its panel in a project to try it.
+- Draw every \`status\`: \`loading\`, \`no-model\` (say to connect a provider or turn on an agent in Settings, and \`load()\` again when the panel gets focus), \`error\` (\`state.error\`, with New chat when \`canClear\`), and \`running\`, when Send stops the run.
+
+### ui/index.html
+
+\`\`\`\`html
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <link rel="stylesheet" href="/_ohmygame/plugin-ui.css">
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="/_ohmygame/ui/1/index.js"></script>
+    <script type="module" src="./main.js"></script>
+  </head>
+  <body>
+    <omg-page heading="Assistant" wide>
+      <omg-button slot="actions" id="clear" variant="ghost">New chat</omg-button>
+      <omg-stack>
+        <div id="turns" role="log" aria-live="polite"></div>
+        <omg-status id="status" hidden></omg-status>
+        <omg-textarea id="text" rows="3" placeholder="Ask for a change…"></omg-textarea>
+        <omg-stack direction="row" align="center">
+          <omg-select id="model" aria-label="Model"></omg-select>
+          <omg-button id="send" variant="primary">Send</omg-button>
+        </omg-stack>
+      </omg-stack>
+    </omg-page>
+  </body>
+</html>
+\`\`\`\`
+
+### ui/style.css
+
+\`\`\`\`css
+#turns { display: flex; flex-direction: column; gap: var(--space-3); }
+.user { align-self: flex-end; max-width: 80%; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-raised); white-space: pre-wrap; }
+.assistant { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); white-space: pre-wrap; }
+#model { flex: 1; }
+\`\`\`\`
+
+### ui/main.js
+
+\`\`\`\`js
+import { connect } from "/_ohmygame/plugin-ui.js";
+
+const host = await connect();
+// The app runs the model with this plugin's tools and keeps the conversation; the page draws it.
+const chat = host.assistant.session({ system: "You help with this plugin's work. Use its tools, and keep answers short." });
+const $ = (id) => document.getElementById(id);
+const key = (model) => (model ? JSON.stringify([model.provider, model.id]) : "");
+
+function turn({ role, text, items, stopped, error }) {
+  const node = document.createElement("div");
+  node.className = role;
+  if (role === "user") node.textContent = text;
+  else {
+    for (const item of items) {
+      if (item.kind === "text") node.append(item.text);
+      else {
+        const step = document.createElement("omg-badge");
+        step.setAttribute("tone", !item.done ? "info" : item.error ? "bad" : "good");
+        step.textContent = item.name;
+        node.append(step);
+      }
+    }
+    if (stopped || error) node.append(error ?? (stopped === "user" ? "Stopped." : "Stopped early."));
+  }
+  return node;
+}
+
+function draw(state) {
+  $("turns").replaceChildren(...[...state.turns, ...(state.live ? [state.live] : [])].map(turn));
+  const notice = { loading: ["busy", "Loading…"], "no-model": ["warning", "Connect a provider or turn on an agent in Settings."], error: ["bad", state.error] }[state.status]
+    ?? (state.error ? ["bad", state.error] : undefined);
+  $("status").hidden = !notice;
+  if (notice) {
+    $("status").setAttribute("tone", notice[0]);
+    $("status").textContent = notice[1];
+  }
+  const fallback = state.models.find((model) => model.default) ?? state.models[0];
+  $("model").replaceChildren(new Option(fallback ? \`Default (\${fallback.name})\` : "Default", ""), ...state.models.map((model) => new Option(model.name, key(model))));
+  $("model").value = key(state.model);
+  $("model").toggleAttribute("disabled", !state.models.length || state.status === "running");
+  $("send").textContent = state.status === "running" ? "Stop" : "Send";
+  $("send").toggleAttribute("disabled", state.status !== "ready" && state.status !== "running");
+  $("clear").toggleAttribute("disabled", !state.canClear);
+}
+
+chat.subscribe(draw);
+draw(chat.state);
+void chat.load();
+// A model set up in Settings, or a load that failed, is picked up when the person comes back.
+window.addEventListener("focus", () => {
+  if (chat.state.status === "no-model" || chat.state.status === "error") void chat.load();
+});
+
+$("send").addEventListener("click", () => {
+  if (chat.state.status === "running") return chat.stop();
+  const text = $("text").value;
+  $("text").value = "";
+  void chat.send(text);
+});
+$("model").addEventListener("change", () => {
+  const value = $("model").value;
+  const [provider, id] = value ? JSON.parse(value) : [];
+  void chat.setModel(value ? { provider, id } : undefined);
+});
+$("clear").addEventListener("click", () => void chat.clear());
+\`\`\`\`
 `;
 
 const NATIVE = `# Native code
@@ -110,8 +231,8 @@ const NATIVE = `# Native code
 - API 2.5: \`contributes.instructions\` is static plain text (1–8,000 characters), shown in full in review and plugin details, added for active project plugins before the user's own instructions. No file references, interpolation or localized keys.
 - API 2.5: native messaging plugins ask for \`capabilities.sessions\` and run in the app host when enabled globally and explicitly granted. Guard \`if (!context.sessions) return\` for project activations. The app host has no \`context.project\`; \`context.configuration\` is its activation snapshot. Return promptly from activate and close connections with onDispose. Configuration changes restart activation; app host crashes reconnect with bounded retries/quarantine.
 - \`context.sessions.request({ operation, ... }, { signal? })\`: projects → { projects, truncated }; conversations(projectId) → { conversations, truncated }; create(projectId) → { id }; read(projectId, conversationId) → { messages, truncated, status, needsApproval, cursor }; send(projectId, conversationId, text) → accepted { turnId }; stop(projectId, conversationId) → { stopped }; events(projectId, after?, waitMs?) → { cursor, reset, events }. Text is limited to 32,000 characters, reads to 200 messages/256,000 characters, lists to 500, event waits to 25 seconds. Assistant messages include status and bounded failure details even when text is empty. On reset, re-read and resume from its cursor. No approval API: notify the person to decide in OhMyGame. Sends reject busy/planned conversations and carry plugin attribution. Cancellation does not stop accepted turns; lost acknowledgements are ambiguous, never blindly retry sends/creates. Persist external message deduplication in the plugin's data folder.
-- API 2.35: with \`capabilities.models\`, \`context.models.complete(request, { signal })\` and \`context.models.list()\` ask the person's language models as a page's \`host.models\` does, sharing its limits.
-- An asset source (\`contributes.assetSources\`) is a tab beside Local in the Library, outside any project, so \`context.project\` is unset. Its \`search\` command gets \`{ query, media, cursor }\` and returns \`{ items: [{ id, name, mediaType, thumbnail, author, license, url }], next }\`, with \`thumbnail\` an \`https:\` or \`data:image/…\` URL. Its \`fetch\` command gets \`{ id, mediaType }\`, saves the file in \`context.dataFolder\` and returns \`{ file, name, author, license, url }\` with \`file\` relative to that folder; the Library takes the file from there.
+- API 2.35: with \`capabilities.models\`, \`context.models.complete(request, { signal })\` and \`context.models.list()\` ask the person's language models, their coding agents' included, as a page's \`host.models\` does, sharing its limits.
+- An asset source (\`contributes.assetSources\`) is a tab in each project's Assets, but runs outside any project, so \`context.project\` is unset. Its \`search\` command gets \`{ query, media, cursor }\` and returns \`{ items: [{ id, name, mediaType, thumbnail, author, license, url }], next }\`, with \`thumbnail\` an \`https:\` or \`data:image/…\` URL. Its \`fetch\` command gets \`{ id, mediaType }\`, saves the file in \`context.dataFolder\` and returns \`{ file, name, author, license, url }\` with \`file\` relative to that folder; the app copies the file into the project from there.
 - List the hosts the code reaches in \`capabilities.network\` and the programs it runs in \`capabilities.processes\`.
 
 ## Try it in the Plugin Builder
@@ -134,12 +255,15 @@ const PROJECT_TYPES = `# Project types
 
 \`contributes.projectTypes\` adds a kind of project to the new-project dialog. Its \`template\` folder is copied into each new project; npm leaves \`.gitignore\` out of packages, so name it \`gitignore\` and the app renames it. \`preview\` is \`web\` for a game the app's preview runs, \`web-build\` for one native code builds for the web, or \`native\` for one that runs outside the app.
 
+\`cover\` is the type's picture on its card, shown 2:1 with the name over its left side. To match the app's own types, make it a soft-lit clay diorama of what the type makes: rounded matte shapes, a muted palette with one accent colour, a plain mid-tone background, the subject in the right 60% and no text or logos.
+
 A type without a template, or one that builds or runs its game, needs native code (see [native.md](native.md)): \`context.registerProjectType(id, { createProject, buildWeb, gameUse })\`. \`recognize\`, \`ready\`, \`panels\` and \`gameUse\` are in [manifest.md](manifest.md).
 `;
 
 const REFERENCES: Record<string, { notes: string; example?: PluginTemplatePart }> = {
   "skills.md": { notes: SKILLS, example: "skills" },
   "panels.md": { notes: PANELS, example: "panel" },
+  "assistant.md": { notes: ASSISTANT },
   "native.md": { notes: NATIVE, example: "native" },
   "mcp.md": { notes: MCP, example: "mcp" },
   "project-types.md": { notes: PROJECT_TYPES, example: "projectType" },

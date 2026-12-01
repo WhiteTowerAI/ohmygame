@@ -587,7 +587,7 @@ describe("first-run screens", () => {
         <Onboarding step="start" onStepChange={vi.fn()} onFinish={finish} />,
       ),
     );
-    await act(async () => button("Describe a gameTell the AI what to make on Home.").click());
+    await act(async () => button("Describe a gamePick a type and tell the AI what to make.").click());
     expect(finish).toHaveBeenCalledWith("completed", "prompt");
   });
 
@@ -782,6 +782,7 @@ describe("first-run screens", () => {
     });
     api.updateAgentDefaults.mockReturnValue(saveDefault.promise);
 
+    await act(async () => button("Connect").click());
     await act(async () => button("Add provider").click());
     await act(async () => window.dispatchEvent(new Event("focus")));
     expect(api.saveCustomProvider).toHaveBeenCalledOnce();
@@ -947,7 +948,7 @@ describe("first-run screens", () => {
       container.querySelector('section[aria-label="Custom provider"]'),
     ).not.toBeNull();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(document.querySelector(".project-settings-backdrop")).toBeNull();
+    expect(document.querySelector(".ui-backdrop")).toBeNull();
     expect(document.activeElement).toBe(
       container.querySelector('input[placeholder="My provider"]'),
     );
@@ -964,10 +965,11 @@ describe("first-run screens", () => {
     );
     await openCustomProvider();
     await fillCustomProvider();
-    await act(async () => button("Fetch").click());
+    await act(async () => button("Connect").click());
+    expect(container.textContent).toContain("The service lists 1 model. Choose the ones to use.");
     await act(async () =>
       container
-        .querySelector<HTMLInputElement>('[aria-label="Enable Test model"]')!
+        .querySelector<HTMLInputElement>(".custom-provider-pick-row input")!
         .click(),
     );
     api.listModels.mockResolvedValue({
@@ -981,13 +983,15 @@ describe("first-run screens", () => {
         },
       ],
     });
-    await act(async () => button("Add provider").click());
+    await act(async () => button("Add 1 model").click());
     expect(api.saveCustomProvider).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "Test provider",
         baseUrl: customProvider.baseUrl,
         authentication: "none",
-        models: customProvider.models,
+        models: customProvider.models.map((model) => ({
+          ...model, automaticFields: ["contextWindow", "maxTokens", "reasoning", "supportsImages"],
+        })),
         hiddenModelIds: [],
       }),
       undefined,
@@ -999,7 +1003,7 @@ describe("first-run screens", () => {
         <Onboarding step="start" onStepChange={vi.fn()} onFinish={finish} />,
       ),
     );
-    await act(async () => button("Describe a gameTell the AI what to make on Home.").click());
+    await act(async () => button("Describe a gamePick a type and tell the AI what to make.").click());
     expect(finish).toHaveBeenCalledWith("completed", "prompt");
   });
 
@@ -1011,11 +1015,12 @@ describe("first-run screens", () => {
     );
     await openCustomProvider();
     await fillCustomProvider();
+    await act(async () => button("Connect").click());
     await act(async () => button("Add provider").click());
     expect(stepButton("welcome").disabled).toBe(true);
     expect(stepButton("connect").disabled).toBe(true);
     await act(async () => stepButton("welcome").click());
-    expect(button("Cancel").disabled).toBe(true);
+    expect(button("Back").disabled).toBe(true);
     await act(async () =>
       window.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -1032,11 +1037,7 @@ describe("first-run screens", () => {
     expect(container.textContent).toContain("Could not save provider");
     expect(stepButton("welcome").disabled).toBe(false);
     expect(stepButton("connect").disabled).toBe(false);
-    expect(
-      container.querySelector<HTMLInputElement>(
-        'input[placeholder="My provider"]',
-      )?.value,
-    ).toBe("Test provider");
+    expect(container.textContent).toContain("The service lists 1 model.");
     api.saveCustomProvider.mockResolvedValueOnce(customProvider);
     await act(async () => button("Add provider").click());
     expect(api.saveCustomProvider).toHaveBeenCalledTimes(2);
@@ -1051,7 +1052,7 @@ describe("first-run screens", () => {
     );
     await openCustomProvider();
     await fillCustomProvider();
-    await act(async () => button("Fetch").click());
+    await act(async () => button("Connect").click());
     const signal = api.discoverCustomProviderModels.mock
       .calls[0]![1] as AbortSignal;
     expect(signal.aborted).toBe(false);
@@ -1060,6 +1061,57 @@ describe("first-run screens", () => {
     await act(async () => discovery.resolve({ models: customProvider.models }));
     expect(container.querySelector("h1")?.textContent).toBe("Choose your AI.");
     expect(api.saveCustomProvider).not.toHaveBeenCalled();
+  });
+
+  it("counts a typed model ID without its own Add, after choosing from the list", async () => {
+    await showConnection(
+      <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
+    );
+    await openCustomProvider();
+    await fillCustomProvider();
+    await act(async () => button("Connect").click());
+    await act(async () =>
+      container
+        .querySelector<HTMLInputElement>(".custom-provider-pick-row input")!
+        .click(),
+    );
+    await fillInput("Not listed? Enter a model ID", "typed-model");
+    await act(async () => button("Add 2 models").click());
+    expect(api.saveCustomProvider).toHaveBeenCalledWith(
+      expect.objectContaining({
+        models: [
+          expect.objectContaining({ id: "typed-model", name: "typed-model", usages: { language: true } }),
+          expect.objectContaining({ id: "test-model" }),
+        ],
+        hiddenModelIds: [],
+      }),
+      undefined,
+    );
+  });
+
+  it("lets models be typed when the service's list can't be read", async () => {
+    api.discoverCustomProviderModels.mockRejectedValueOnce(new Error("The service refused the key."));
+    await showConnection(
+      <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
+    );
+    await openCustomProvider();
+    await fillCustomProvider();
+    await act(async () => button("Connect").click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("The service refused the key.");
+    expect(api.saveCustomProvider).not.toHaveBeenCalled();
+    await act(async () => button("Enter models yourself").click());
+    expect(container.textContent).toContain("The service didn't list any models.");
+    await fillInput("Model ID from your provider", "my-model");
+    await act(async () => {
+      container.querySelector<HTMLInputElement>('input[aria-label="Model ID"]')!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(container.querySelector(".custom-provider-pick-row")?.textContent).toContain("my-model");
+    await act(async () => button("Add 1 model").click());
+    expect(api.saveCustomProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ models: [expect.objectContaining({ id: "my-model", usages: { language: true } })], hiddenModelIds: [] }),
+      undefined,
+    );
   });
 
   it("retains the modal presentation for provider settings", async () => {
