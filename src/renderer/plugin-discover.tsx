@@ -1,34 +1,54 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { PluginCategory } from "../shared/plugin-manifest.js";
 import type { ProviderCapability } from "../shared/contracts.js";
 import { PROVIDER_KINDS, type MarketPlugin } from "../shared/plugins.js";
 import { language, t } from "./i18n.js";
+import { isGatewayPlugin, pluginRoles, type PluginRole } from "../shared/plugin-roles.js";
 import type { PluginsSection } from "./routes.js";
 import { isOfficialPlugin, MarketPluginCard, marketSearchText, MarketTile, pluginPublisherName } from "./plugin-catalog.js";
 import { PluginMarks } from "./plugin-marks.js";
 import { Button, Empty } from "./ui/index.js";
 
-// Discover: every plugin on the market, in sections by what someone wants to
-// do with it rather than by the categories authors pick. A plugin can be in
-// several sections, as a provider that makes images and sound is in both; All
-// shows it once.
+// Discover: every plugin on the market, in sections by what it is and then
+// what someone wants to do with it, rather than by the categories authors
+// pick. Model services, agents, engines and tools never share a section
+// (`plugin-roles.ts`), so a plugin that only adds an image model isn't listed
+// among art tools. A model service can be in several sections, as one that
+// makes images and sound is in both; All shows it once.
 
-/**
- * The sections, in the order a game is made. A plugin is in a section when it
- * names one of its categories or makes one of its kinds. Search also reads each
- * section's words, in both languages, so "配音" finds the plugins that say "speech".
- */
-const SECTIONS = [
-  { id: "engine", categories: ["engine"], kinds: [], words: ["引擎", "平台", "小游戏", "engine", "platform", "minigame"] },
-  { id: "agent", categories: ["agent"], kinds: ["language"], words: ["智能体", "大模型", "编程", "对话", "agent", "llm", "coding", "chat"] },
-  { id: "image", categories: ["art"], kinds: ["image"], words: ["图片", "图像", "像素", "美术", "绘画", "贴图", "精灵", "立绘", "image", "pixel", "art", "sprite", "texture", "drawing"] },
-  { id: "audio", categories: ["audio"], kinds: ["audio"], words: ["声音", "音频", "配音", "语音", "音效", "音乐", "tts", "voice", "speech", "sound", "audio", "music", "sfx"] },
-  { id: "3d", categories: ["3d"], kinds: ["3d"], words: ["3d", "建模", "网格", "mesh", "glb"] },
-  { id: "video", categories: ["video"], kinds: ["video"], words: ["视频", "过场", "video", "cutscene", "clip"] },
-  { id: "design", categories: ["design", "story", "workflow", "templates"], kinds: [], words: ["关卡", "玩法", "地图", "剧情", "策划", "模板", "level", "map", "tilemap", "gameplay", "story", "template", "workflow"] },
-  { id: "ship", categories: ["testing", "publishing", "online"], kinds: [], words: ["测试", "发布", "上架", "联机", "test", "publish", "release", "multiplayer", "online"] },
-  { id: "connect", categories: ["integration"], kinds: [], words: ["连接", "集成", "消息", "机器人", "integration", "connect", "bot", "message"] },
-] as const satisfies readonly { id: Exclude<PluginsSection, "featured" | "other">; categories: readonly PluginCategory[]; kinds: readonly ProviderCapability[]; words: readonly string[] }[];
+type Section = {
+  id: Exclude<PluginsSection, "featured" | "other">;
+  role: PluginRole;
+  /** Model services: the gateways, or what a service makes. */
+  gateway?: true;
+  kinds?: readonly ProviderCapability[];
+  /** Tools: the categories that put one here. */
+  categories?: readonly PluginCategory[];
+  /** What search also finds the section by, in both languages, so "配音" finds the plugins that say "speech". */
+  words: readonly string[];
+};
+
+/** The sections, grouped by role in `PLUGIN_ROLES` order, then in the order a game is made. */
+const SECTIONS: readonly Section[] = [
+  { id: "engine", role: "engines", words: ["引擎", "平台", "小游戏", "engine", "platform", "minigame"] },
+  { id: "agent", role: "agents", words: ["智能体", "编程", "agent", "coding", "cli"] },
+  { id: "models-gateway", role: "models", gateway: true, words: ["网关", "聚合", "多家", "gateway", "aggregator", "router"] },
+  { id: "models-language", role: "models", kinds: ["language"], words: ["大模型", "语言模型", "对话", "llm", "chat"] },
+  { id: "models-image", role: "models", kinds: ["image"], words: ["生图", "图片", "图像", "绘画", "image"] },
+  { id: "models-video", role: "models", kinds: ["video"], words: ["视频", "video"] },
+  { id: "models-audio", role: "models", kinds: ["audio"], words: ["声音", "音频", "配音", "语音", "音效", "音乐", "tts", "voice", "speech", "sound", "audio", "music", "sfx"] },
+  { id: "models-3d", role: "models", kinds: ["3d"], words: ["3d", "建模", "mesh", "glb"] },
+  { id: "art", role: "tools", categories: ["art"], words: ["美术", "像素", "贴图", "精灵", "立绘", "pixel", "art", "sprite", "texture", "drawing"] },
+  { id: "3d", role: "tools", categories: ["3d"], words: ["3d", "建模", "网格", "mesh"] },
+  { id: "audio", role: "tools", categories: ["audio"], words: ["声音", "音频", "音效", "音乐", "sound", "audio", "music"] },
+  { id: "video", role: "tools", categories: ["video"], words: ["视频", "过场", "video", "cutscene", "clip"] },
+  { id: "design", role: "tools", categories: ["design", "story", "workflow", "templates"], words: ["关卡", "玩法", "地图", "剧情", "策划", "模板", "level", "map", "tilemap", "gameplay", "story", "template", "workflow"] },
+  { id: "ship", role: "tools", categories: ["testing", "publishing", "online"], words: ["测试", "发布", "上架", "联机", "test", "publish", "release", "multiplayer", "online"] },
+  { id: "connect", role: "tools", categories: ["integration"], words: ["连接", "集成", "消息", "机器人", "integration", "connect", "bot", "message"] },
+];
+
+/** The side list's groups that hold several sections, under a heading. */
+const isGrouped = (role: PluginRole | undefined): role is "models" | "tools" => role === "models" || role === "tools";
 
 /**
  * Featured waits until the market's picks are made: off, the index's `featured`
@@ -36,18 +56,29 @@ const SECTIONS = [
  */
 const SHOW_FEATURED = false;
 
-const inSection = (plugin: MarketPlugin, section: (typeof SECTIONS)[number]) =>
-  section.categories.some((category) => plugin.categories?.includes(category))
-  || section.kinds.some((kind) => plugin.providerKinds?.includes(kind));
+/**
+ * A model service is in Gateways when it is one, and in the section for each
+ * kind it makes, a gateway after the services that make their own models. A
+ * tool is in the sections its categories name.
+ */
+function inSection(plugin: MarketPlugin, section: Section): boolean {
+  if (!pluginRoles(plugin).includes(section.role)) return false;
+  if (section.gateway) return isGatewayPlugin(plugin.categories);
+  if (section.kinds) return section.kinds.some((kind) => plugin.providerKinds?.includes(kind));
+  if (section.categories) return section.categories.some((category) => plugin.categories?.includes(category));
+  return true;
+}
 
 /** A search names a section by one of its words, or the start of one. */
-const namesSection = (query: string, section: (typeof SECTIONS)[number]) =>
+const namesSection = (query: string, section: Section) =>
   section.words.some((word) => query.includes(word) || (query.length >= 2 && word.startsWith(query)));
 
-/** Featured first, in the market's order, then by name. */
-function ordered(plugins: readonly MarketPlugin[]): MarketPlugin[] {
+/** Featured first, in the market's order, then by name; in a kind's section, gateways last. */
+function ordered(plugins: readonly MarketPlugin[], section?: Section): MarketPlugin[] {
   const featured = SHOW_FEATURED ? plugins.filter((plugin) => plugin.featured) : [];
-  return [...featured, ...plugins.filter((plugin) => !featured.includes(plugin)).sort((a, b) => a.displayName.localeCompare(b.displayName, language))];
+  const last = (plugin: MarketPlugin) => section?.kinds && isGatewayPlugin(plugin.categories) ? 1 : 0;
+  return [...featured, ...plugins.filter((plugin) => !featured.includes(plugin))
+    .sort((a, b) => last(a) - last(b) || a.displayName.localeCompare(b.displayName, language))];
 }
 
 /**
@@ -59,7 +90,7 @@ export function discoverSections(plugins: readonly MarketPlugin[], query: string
   const matches = (plugin: MarketPlugin, named: boolean) => !query || named || marketSearchText(plugin).includes(query);
   const sections: { id: PluginsSection; plugins: MarketPlugin[] }[] = SECTIONS.map((section) => {
     const named = Boolean(query) && namesSection(query, section);
-    return { id: section.id, plugins: ordered(plugins.filter((plugin) => inSection(plugin, section) && matches(plugin, named))) };
+    return { id: section.id, plugins: ordered(plugins.filter((plugin) => inSection(plugin, section) && matches(plugin, named)), section) };
   });
   const other = plugins.filter((plugin) => !SECTIONS.some((section) => inSection(plugin, section)) && matches(plugin, false));
   return [
@@ -71,13 +102,16 @@ export function discoverSections(plugins: readonly MarketPlugin[], query: string
 
 /**
  * What tells a card apart from its neighbours: whose it is when it isn't
- * OhMyGame's, and what it makes when that's more than one kind.
+ * OhMyGame's, that it is a gateway, and what it makes when that's more than
+ * one kind or it is a gateway.
  */
 export function marketFact(plugin: MarketPlugin): string | undefined {
-  const kinds = PROVIDER_KINDS.filter((kind) => kind !== "language" && plugin.providerKinds?.includes(kind));
+  const kinds = PROVIDER_KINDS.filter((kind) => plugin.providerKinds?.includes(kind));
+  const gateway = isGatewayPlugin(plugin.categories) && kinds.length > 0;
   return [
     ...(isOfficialPlugin(plugin.id) ? [] : [`${t("pluginCatalog.community")} · ${pluginPublisherName(plugin.id)}`]),
-    ...(kinds.length > 1 ? [kinds.map((kind) => t(`capability.${kind}`)).join(" · ")] : []),
+    ...(gateway ? [t("pluginCatalog.gateway")] : []),
+    ...(gateway || kinds.length > 1 ? [kinds.map((kind) => t(`capability.${kind}`)).join(" · ")] : []),
   ].join(" · ") || undefined;
 }
 
@@ -128,7 +162,9 @@ export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen
   const main = useRef<HTMLDivElement>(null);
   const sections = discoverSections(plugins, query);
   // A search lists every match once; otherwise a few of each section, and the section has the rest.
-  const overview = query ? onceEach(sections) : shelves(sections);
+  // All shows a gateway under Gateways only; a kind's own section lists it too.
+  const overview = query ? onceEach(sections) : shelves(sections.map((section) => SECTIONS.find((item) => item.id === section.id)?.kinds
+    ? { ...section, plugins: section.plugins.filter((plugin) => !isGatewayPlugin(plugin.categories)) } : section));
   if (!overview.length) return <Empty title={t("plugins.noMatch")} />;
   const picked = shelf === "all" ? undefined : sections.find((section) => section.id === shelf);
   const pick = (next: DiscoverShelf) => {
@@ -141,14 +177,24 @@ export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen
   </div>;
   const count = (id: DiscoverShelf) => id === "all" ? new Set(sections.flatMap((section) => section.plugins.map((plugin) => plugin.id))).size
     : sections.find((section) => section.id === id)?.plugins.length ?? 0;
-  const items: DiscoverShelf[] = ["all", ...sections.filter((section) => section.plugins.length || (section.id !== "featured" && section.id !== "other")).map((section) => section.id)];
+  // The side list leaves out what the market has nothing in; a search greys what it left empty.
+  const present = new Set(discoverSections(plugins, "").filter((section) => section.plugins.length).map((section) => section.id));
+  const items: DiscoverShelf[] = ["all", ...sections.filter((section) => present.has(section.id)).map((section) => section.id)];
+  const group = (id: DiscoverShelf) => SECTIONS.find((section) => section.id === id)?.role;
   return <div className="plugins-browse">
     <nav className="plugins-rail" aria-label={t("pluginCatalog.categoriesLabel")}>
-      {items.map((id) => <button key={id} type="button" className="plugins-rail-item" disabled={!count(id)}
-        aria-current={id === shelf ? "true" : undefined} onClick={() => pick(id)}>
-        <span>{shelfLabel(id)}</span>
-        {id === "featured" ? null : <span className="plugins-rail-count">{count(id)}</span>}
-      </button>)}
+      {items.map((id, index) => {
+        const role = group(id);
+        const heading = isGrouped(role) && group(items[index - 1]!) !== role ? role : undefined;
+        return <Fragment key={id}>
+          {heading ? <div className="plugins-rail-heading" role="presentation">{t(`pluginCatalog.roles.${heading}`)}</div> : null}
+          <button type="button" className="plugins-rail-item" disabled={!count(id)}
+            aria-current={id === shelf ? "true" : undefined} onClick={() => pick(id)}>
+            <span>{shelfLabel(id)}</span>
+            {id === "featured" ? null : <span className="plugins-rail-count">{count(id)}</span>}
+          </button>
+        </Fragment>;
+      })}
     </nav>
     <div ref={main} className="plugins-browse-main">
       {picked ? <section className="plugins-section" aria-label={shelfLabel(picked.id)}>

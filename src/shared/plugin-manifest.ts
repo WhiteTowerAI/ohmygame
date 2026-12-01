@@ -84,6 +84,7 @@ export const PLUGIN_CATEGORIES = [
   "templates",
   "agent",
   "provider",
+  "gateway",
   "art",
   "3d",
   "audio",

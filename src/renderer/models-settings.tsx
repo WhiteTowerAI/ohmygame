@@ -255,7 +255,7 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
         {/* Plugins add the rest, so Discover opens where the kind picked above is. */}
         <SettingsRow icon={<Plug size="md" />} title={t("providers.fromPlugins")} description={t("providers.fromPluginsHint")}>
           <Button size="sm" onClick={() => {
-            window.location.hash = capability === "all" ? pluginsTabHash("discover") : pluginsSectionHash(capability === "language" ? "agent" : capability);
+            window.location.hash = capability === "all" ? pluginsTabHash("discover") : pluginsSectionHash(`models-${capability}`);
           }}>{t("codingAgents.browsePlugins")}</Button>
         </SettingsRow>
       </section>

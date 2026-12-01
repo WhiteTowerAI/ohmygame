@@ -17,8 +17,8 @@ The Plugins page reads `GET /plugin-store/plugins` and has two tabs, kept in
 the route as `#/plugins?tab=discover|installed`, **Discover** first and by
 default. An old `tab=mine` link opens Installed. `#/plugins?section=<id>`
 (`pluginsSectionHash`) opens Discover at one of its sections, as **Browse
-plugins** does from **More coding agents** (Agents & models) and from
-Providers settings (the section for the kind picked there); the address then
+plugins** does from **More coding agents** (Agents) and from
+Providers settings (the model services that make the kind picked there); the address then
 drops it, and the page keeps the section across tabs. An old
 `adds=projectType` link opens **Engines & platforms**. Tabs show no counts;
 **Installed** has a dot when an installed plugin has an update. The header has
@@ -73,14 +73,27 @@ person's own.
   **Updates** when it has more than one and nothing is searched. Updates that
   ask for new permissions need individual review.
 - **Discover** lists the [plugin market](#the-plugin-market)'s plugins in
-  sections by what someone wants to make, in the order a game is made
-  (`SECTIONS` in `plugin-discover.tsx`): **Engines & platforms**, **Agents &
-  models**, **Images & pixel art**, **Sound**, **3D**, **Video**, **Levels &
-  gameplay**, **Testing & publishing** and **Connections**. A plugin is in a
-  section when it declares one of the section's
-  [categories](#more-manifest-fields) or makes one of its provider kinds, so a
-  provider that makes images and sound is in both; the kinds come from the
-  manifest, so a plugin can't claim one it doesn't implement. What no section
+  sections (`SECTIONS` in `plugin-discover.tsx`), first by what a plugin is,
+  then by what someone wants to make. What a plugin is comes from what its
+  manifest adds, not from its categories (`pluginRoles` in
+  `src/shared/plugin-roles.ts`), so a plugin that only adds an image model is
+  never listed among art tools:
+  - **Engines & platforms**: it adds a project type or has the `engine`
+    category. Its tools and Skills are part of it.
+  - **Agents**: it adds an agent.
+  - **Model services**: it adds a model provider. **Model gateways** holds
+    those with the `gateway` category, which serve many companies' models
+    through one key. **Language models**, **Image generation**, **Video
+    generation**, **Sound generation** and **3D generation** hold every
+    service that makes that kind, gateways last (All shows a gateway only
+    under Model gateways); the kinds come from the manifest, so a plugin can't
+    claim one it doesn't implement.
+  - **Tools**: anything else, in sections by its categories: **Art & pixel
+    art**, **3D**, **Sound**, **Video**, **Levels & gameplay**, **Testing &
+    publishing** and **Connections**.
+
+  A plugin can have more than one role, as a model service with a Skill for
+  using it is also an art tool, and is then in each section. What no section
   takes is under **Other**. Within a section plugins go by name. **Featured**
   (the index's picks: first in All, an entry of its own in the side list,
   and first in each section) is reserved but not shown until the market's
@@ -88,7 +101,8 @@ person's own.
   is no sort or filter: forty-odd plugins fit in sections, and a search does
   the rest.
   - A side list picks what's shown: **All**, first and by default, or one
-    section, each with how many plugins it has. All shows four of each
+    section, each with how many plugins it has, model services and tools each
+    under a heading. Sections the market has nothing in are left out. All shows four of each
     section, ones not shown above it first so a provider in several sections
     isn't repeated unless a section would be left short, and **All N** picks
     the section for the rest. A picked section shows all of it, from the top.
@@ -96,7 +110,7 @@ person's own.
   - A search narrows what's shown and lists each match once; a new search
     starts from All. Sections it left empty stay in the side list, greyed. Search also
     reads each section's words in both languages, so "配音" or "voice" finds
-    every plugin under **Sound** even when it says "speech".
+    every plugin under **Sound generation** even when it says "speech".
   - A card is one button. It shows the plugin's icon, or its first letter,
     then its name, **Installed** when it is, and its description. **Official**
     and **Beta** are on the plugin's page: nearly every plugin listed is both,
@@ -1851,7 +1865,8 @@ A manifest can also give a `longDescription` and up to five `examples`, shown
 on the plugin's page, and mark itself `beta`. `categories` sorts it on the
 Plugins page, grouped under the first, in the order a game is made:
 `engine` (engines and platforms), `templates` (starter games and presets),
-`agent` (coding agents), `provider` (model providers), `art`, `3d`, `audio`,
+`agent` (coding agents), `provider` (model providers), `gateway` (model
+providers that serve many companies' models through one key), `art`, `3d`, `audio`,
 `video`, `design` (game design and level tools), `story` (narrative, dialogue
 and translation), `workflow`, `testing`, `publishing`, `online` (multiplayer,
 leaderboards, saves, analytics, ads and purchases), `integration` (other apps

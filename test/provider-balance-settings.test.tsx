@@ -257,5 +257,5 @@ it("finds more providers in Discover, at the section for the kind picked", async
   expect(window.location.hash).toBe("#/plugins?tab=discover");
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === "Language")!.click());
   await act(async () => browse().click());
-  expect(window.location.hash).toBe("#/plugins?section=agent");
+  expect(window.location.hash).toBe("#/plugins?section=models-language");
 });

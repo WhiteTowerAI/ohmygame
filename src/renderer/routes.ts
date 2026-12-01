@@ -38,7 +38,7 @@ export function parseAppRoute(hash: string): AppRoute {
   if (hash === "#/" || hash === "") return { page: "home" };
   const builderMatch = /^#\/plugins\/builder\/([0-9a-f-]{36})(?:\/conversations\/([^/]+))?$/.exec(hash);
   if (builderMatch?.[1]) return { page: "plugin-builder", sessionId: builderMatch[1], ...(builderMatch[2] ? { conversationId: decodeURIComponent(builderMatch[2]) } : {}) };
-  const sectionMatch = /^#\/plugins\?section=([a-z0-9]+)$/.exec(hash);
+  const sectionMatch = /^#\/plugins\?section=([a-z0-9-]+)$/.exec(hash);
   if (sectionMatch?.[1] && (PLUGINS_SECTIONS as readonly string[]).includes(sectionMatch[1])) {
     return { page: "plugins", section: sectionMatch[1] as PluginsSection };
   }
@@ -146,8 +146,12 @@ export function pluginsTabHash(tab: PluginsTab): string {
   return `#/plugins?tab=${tab}`;
 }
 
-/** Discover's sections (`plugin-discover.tsx`), in the order a game is made. */
-export const PLUGINS_SECTIONS = ["featured", "engine", "agent", "image", "audio", "3d", "video", "design", "ship", "connect", "other"] as const;
+/** Discover's sections (`plugin-discover.tsx`): engines, agents, model services, then tools in the order a game is made. */
+export const PLUGINS_SECTIONS = [
+  "featured", "engine", "agent",
+  "models-gateway", "models-language", "models-image", "models-video", "models-audio", "models-3d",
+  "art", "3d", "audio", "video", "design", "ship", "connect", "other",
+] as const;
 export type PluginsSection = (typeof PLUGINS_SECTIONS)[number];
 
 /** Discover, scrolled to one of its sections. */

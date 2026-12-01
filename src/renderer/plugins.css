@@ -357,6 +357,18 @@
   font-weight: var(--weight-medium);
 }
 
+/* Model services and Tools, each over its sections */
+.plugins-rail-heading {
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  margin-top: var(--space-3);
+  padding: 0 var(--space-2);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
 /* a section the search left empty */
 .plugins-rail-item:disabled {
   color: var(--color-text-tertiary);
@@ -438,7 +450,8 @@
     flex: none;
   }
 
-  /* a row has no room for sections the search left empty */
+  /* a row has no room for headings or sections the search left empty */
+  .plugins-rail-heading,
   .plugins-rail-item:disabled {
     display: none;
   }
