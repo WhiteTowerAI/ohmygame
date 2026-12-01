@@ -5730,6 +5730,9 @@ export function createApp(options: AppOptions = {}) {
     await step(() => artifacts.close());
     await step(() => examples.close());
     await step(() => localPublisher?.close());
+    // Pi holds a lock in the data folder while the model runtime starts. Last, so a slow start
+    // delays nothing above; a failed start is not a failure to close.
+    await step(() => modelRuntimePromise?.catch(() => {}));
     // Whoever closed the daemon still learns that it did not close cleanly.
     if (failures.length) throw failures[0];
   });

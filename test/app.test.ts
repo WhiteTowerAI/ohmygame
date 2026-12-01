@@ -128,6 +128,19 @@ describe("daemon", () => {
     expect(warned).toHaveBeenCalledWith({ err: second }, "A step of closing the daemon failed");
   });
 
+  it("waits for the model runtime it started before it finishes closing", async () => {
+    // Pi holds a lock in the data folder while it starts; Windows cannot delete the folder until it lets go.
+    let finishStarting!: (runtime: ModelRuntime) => void;
+    const createModelRuntime = vi.fn(() => new Promise<ModelRuntime>((resolve) => { finishStarting = resolve; }));
+    const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-test-")), createModelRuntime });
+    await app.ready();
+    await vi.waitFor(() => expect(createModelRuntime).toHaveBeenCalled());
+    const closed = app.close().then(() => "closed");
+    expect(await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 500, "waiting"))])).toBe("waiting");
+    finishStarting(fakeModelRuntime([]));
+    expect(await closed).toBe("closed");
+  });
+
   it("creates an empty isolated Web Game project", async () => {
     const app = createApp({ dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-test-")) });
     apps.push(app);
