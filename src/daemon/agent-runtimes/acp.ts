@@ -183,18 +183,17 @@ function workingMode(mode: Choice | undefined): string | undefined {
 }
 
 /**
- * A session's choices after an update. A full list of config options replaces
- * the ones it lists before: a model without thinking levels drops the old
- * model's `thought_level`, which the agent would refuse.
+ * A session's choices after a full list of config options, which replaces the
+ * earlier list: a model without thinking levels drops the old model's
+ * `thought_level`, which the agent would refuse. Modes and models set with
+ * their own methods stay.
  */
 function updateChoices(
   previous: AcpChoices,
   update: Record<string, unknown>,
 ): AcpChoices {
-  const next = acpChoices(update);
-  if (!Array.isArray(update.configOptions)) return { ...previous, ...next };
   const kept = Object.entries(previous).filter(([, choice]) => !choice.configId);
-  return { ...Object.fromEntries(kept), ...next };
+  return { ...Object.fromEntries(kept), ...acpChoices(update) };
 }
 
 /**
@@ -294,7 +293,7 @@ interface AcpTurn {
   signal: AbortSignal;
   readOnly: boolean;
   calls: Map<string, AcpCall>;
-  /** Cards of OhMyGame's tools still running, shown from when they start. */
+  /** OhMyGame's tool calls this turn shows, each from when it starts. */
   bridgeCards: Set<string>;
   /** Text and reasoning blocks restart after each tool call. */
   segment: number;
@@ -666,7 +665,8 @@ export class AcpDriver implements NativeDriver {
     const update = record(params.update);
     if (!update) return;
     if (update.sessionUpdate === "config_option_update" && state) {
-      state.choices = updateChoices(state.choices, update);
+      if (Array.isArray(update.configOptions))
+        state.choices = updateChoices(state.choices, update);
       return;
     }
     if (update.sessionUpdate === "current_mode_update" && state?.choices.mode) {
@@ -781,13 +781,15 @@ export class AcpDriver implements NativeDriver {
     const turn = this.#turn;
     if (!turn || turn.signal.aborted) return;
     const args = record(call.args) ?? {};
-    // An agent may report the same call in its own words; this card replaces that one.
+    // An agent may report the same call in its own words, before or while it
+    // runs; this card replaces that one.
     for (const pending of turn.calls.values())
       if (!pending.announced && !pending.bridged && sameInput(pending, args)) {
         pending.bridged = true;
         break;
       }
     const id = `${BRIDGE_SERVER_NAME}:${call.callId}`;
+    if (turn.bridgeCards.has(id)) return;
     turn.bridgeCards.add(id);
     this.#closeText(turn);
     turn.segment++;
@@ -802,10 +804,8 @@ export class AcpDriver implements NativeDriver {
   ): void {
     const turn = this.#turn;
     if (!turn || turn.signal.aborted) return;
-    const id = `${BRIDGE_SERVER_NAME}:${call.callId}`;
-    if (!turn.bridgeCards.has(id)) this.#bridgeStarted(call);
-    turn.bridgeCards.delete(id);
-    turn.sink.toolResult(id, outcome.result, outcome.isError);
+    this.#bridgeStarted(call);
+    turn.sink.toolResult(`${BRIDGE_SERVER_NAME}:${call.callId}`, outcome.result, outcome.isError);
   }
 
   async #request(

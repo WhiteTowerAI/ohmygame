@@ -3642,7 +3642,7 @@ describe("ACP adapter", () => {
         // Antigravity names the call itself; the card shows from when the tool starts.
         const run = { sessionUpdate: "tool_call", toolCallId: "t4", name: "mcp_ohmygame_echo_tool", title: "Run mcp_ohmygame_echo_tool", kind: "other", status: "pending", rawInput: { toolSummary: "Echo" } };
         update(run);
-        expect(await ask({ toolCall: { ...run, toolCallId: "t4" }, options: permissionOptions })).toEqual({
+        expect(await ask({ toolCall: run, options: permissionOptions })).toEqual({
           outcome: { outcome: "selected", optionId: "yes" },
         });
         handlers!.onStart!({ name: "echo_tool", args: { value: "yo" }, callId: "echo_tool:8" });
@@ -3652,6 +3652,12 @@ describe("ACP adapter", () => {
           { result: { content: [{ type: "text", text: "echo yo" }] }, isError: false },
         );
         update({ ...run, sessionUpdate: "tool_call_update", status: "completed", content: [{ type: "content", content: { type: "text", text: "echo yo" } }] });
+        // An agent may report the call only once it is running; it still gets one card.
+        const late = { name: "echo_tool", args: { value: "late" }, callId: "echo_tool:9" };
+        handlers!.onStart!(late);
+        update({ sessionUpdate: "tool_call", toolCallId: "t5", title: "echo", kind: "other", status: "in_progress", rawInput: { value: "late" } });
+        handlers!.observe(late, { result: { content: [{ type: "text", text: "echo late" }] }, isError: false });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "t5", status: "completed" });
         update({ sessionUpdate: "usage_update", used: 1200, size: 200000 });
         reply({
           stopReason: "end_turn",
@@ -3720,6 +3726,9 @@ describe("ACP adapter", () => {
       'toolCall:ohmygame:echo_tool:8:echo_tool:{"value":"yo"}',
       "toolStarted:ohmygame:echo_tool:8",
       "toolResult:ohmygame:echo_tool:8:false",
+      'toolCall:ohmygame:echo_tool:9:echo_tool:{"value":"late"}',
+      "toolStarted:ohmygame:echo_tool:9",
+      "toolResult:ohmygame:echo_tool:9:false",
       "usage:0:0:200000:1200",
     ]);
     expect(recording.results.get("t1")?.result.content).toEqual([{ type: "text", text: "ok" }]);
