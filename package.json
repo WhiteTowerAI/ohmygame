@@ -130,7 +130,7 @@
     "@types/yazl": "3.3.0",
     "@vitejs/plugin-react": "6.1.2",
     "@xyflow/react": "12.11.3",
-    "concurrently": "10.0.4",
+    "concurrently": "10.0.7",
     "electron": "43.8.8",
     "electron-builder": "26.15.3",
     "happy-dom": "20.14.6",
