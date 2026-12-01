@@ -1251,12 +1251,16 @@ app and isn't disabled everywhere; projects' plugin switches don't apply.
   without one it shows a terminal, and its first letter in the model menu.
 - Checking it runs `command --version`, then starts an ACP session in an empty
   folder to read its models and reasoning levels from the session's config
-  options. An agent that answers `auth_required` shows as signed out. One
+  options. When the session also lists each model and level pair in `models`
+  (such as `gemini-4-carbon-high`), each model offers only its own levels.
+  An agent that answers `auth_required` shows as signed out. One
   that offers no choice of model gets a single model named after it.
 - A conversation runs one process and one ACP session. OhMyGame offers no file
   system or terminal of its own, so the agent uses its own tools. Its tools
-  reach the agent as an MCP server over HTTP when the agent supports one;
-  their token lasts as long as the process but answers only while a turn runs.
+  reach the agent as an MCP server over HTTP when its `initialize` answer
+  declares `mcpCapabilities.http`; an agent that doesn't gets none of them, so
+  start it with the arguments that turn HTTP MCP on. Their token lasts as long
+  as the process but answers only while a turn runs.
   Its instructions go with the session's first prompt, with the Skills it can
   read. A later process loads the session again (`session/load`, or
   `session/resume`); an agent that can do neither starts a new session with a
@@ -1265,8 +1269,9 @@ app and isn't disabled everywhere; projects' plugin switches don't apply.
   approval card, and **Allow all**. Planning turns switch to the agent's `plan`
   or read-only mode when it has one and refuse whatever it asks.
 - Stop sends `session/cancel`. Tool calls show with Pi's names where the ACP
-  kind says which (`execute`, `read`, `edit`), and OhMyGame's own tools show
-  what they returned.
+  kind says which (`execute`, `read`, `edit`). OhMyGame's own tools need no
+  permission, also while planning, and show from when they start until what
+  they returned.
 
 ## Asset sources
 
