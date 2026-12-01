@@ -99,8 +99,8 @@ choices. See [runtime.md](docs/runtime.md) for these boundaries.
   tests; edit plugins in `ohmygame-plugins`, not in this generated directory.
   If its download or checksum check fails,
   check the connection and run `bun run prepare:preinstalled-plugins` again.
-- Explore has its catalog and covers in `resources/examples/`. The first
-  Play or Remix downloads the files it needs. To preview a new example pin
+- **Start from a Template** uses the catalog and covers in `resources/examples/`.
+  The first Play or Remix downloads the files it needs. To preview a new example pin
   before the downloads have been published, run `bun run prepare:examples`
   to build the pinned example repository locally. Both dev modes can use
   those prepared files.

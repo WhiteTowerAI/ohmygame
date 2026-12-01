@@ -943,7 +943,7 @@ const en = {
   home: {
     placeholder: "Describe the game you want to create...",
     startBlank: "Blank project",
-    explore: "Explore",
+    startFromTemplate: "Start from a Template",
     importFolder: "Choose project",
     allProjects: "All projects",
     toCommunity: "Go to Community",
