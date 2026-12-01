@@ -1078,11 +1078,13 @@ Each project keeps its own layout. Its type determines which panels it offers
 | Web games, General projects, Godot | Chat, Game, Design, Canvas, Code, Assets |
 | Asset canvas | Chat, Canvas, Code, Assets |
 
-New games open with Chat on the left and Game and Canvas in the middle. Canvas
-leads when the project has no web preview, such as Godot without a web build.
-Use **+** on the tab strip to open Design, Code, or Assets. Eligible plugin
-panels open in their configured areas, and on-request panels are available from
-**+**. Existing projects keep their layouts. A chat moved to the middle reads
+New games open with Chat on the left and Game and Canvas in the middle, and
+**Restore default layout** brings back the same. Canvas leads when the project
+has no web preview, such as Godot without a web build. Design, Code and Assets
+wait in **+** on the tab strip, like Browser in every project, until the person
+or the agent opens them; Code also opens with a file. Eligible plugin panels
+open in their configured areas, and on-request panels are available from **+**.
+Existing projects keep their layouts. A chat moved to the middle reads
 in one centered column.
 
 Long conversations open at the most recent 40 turns. Scroll toward the top

@@ -59,6 +59,19 @@ function browserAvailable(): boolean {
 
 /** Panels every project offers but none opens until the person does, from a + menu or the agent. */
 const OPENED_ON_REQUEST: ReadonlySet<PanelId> = new Set<PanelId>(["browser"]);
+
+/**
+ * A game's other panels wait the same way: it opens on what it plays and
+ * looks like, and Code comes up once a file is opened.
+ */
+const TYPE_ON_REQUEST: Partial<Record<ProjectType, readonly WorkspacePanel[]>> = {
+  "web-game": ["design", "code", "assets"],
+  general: ["design", "code", "assets"],
+  "godot-game": ["design", "code", "assets"],
+};
+
+/** The type's panels that open on request, to join the plugins' in `OnRequestPanels`. */
+export const typeOnRequest = (project: Pick<ProjectState, "type">): readonly WorkspacePanel[] => TYPE_ON_REQUEST[project.type] ?? [];
 const opensOnRequest = (panel: PanelId, onRequest?: OnRequestPanels) => OPENED_ON_REQUEST.has(panel) || !!onRequest?.has(panel);
 
 /**
@@ -83,16 +96,14 @@ const area = (panels: PanelId[], size: number): AreaState => ({ panels, active: 
 
 /**
  * The chat on the left and the rest in the middle in the type's order, the
- * first in front. A project without a game opens on its
- * code. Art and Code bring the canvas or the code forward. Plugin panels
- * open in the areas their plugins name, except those that open on request.
+ * first in front. Art and Code bring the canvas or the code forward, opening
+ * it if it waits to be asked for. Plugin panels open in the areas their
+ * plugins name, except those that open on request.
  */
 export function presetLayout(preset: Preset, allOffered: readonly PanelId[], homes?: PanelHomes, onRequest?: OnRequestPanels): Layout {
-  const offered = allOffered.filter((panel) => !opensOnRequest(panel, onRequest));
+  const first: PanelId | undefined = preset === "art" ? "canvas" : preset === "code" ? "code" : undefined;
+  const offered = allOffered.filter((panel) => panel === first || !opensOnRequest(panel, onRequest));
   let middle = offered.filter((panel) => homeOf(panel, homes) === "center");
-  // A project with nothing to play opens on its code, unless it is a canvas.
-  const playable = middle.includes("game");
-  const first: PanelId | undefined = preset === "art" ? "canvas" : preset === "code" || (!playable && offered.includes("design")) ? "code" : undefined;
   if (first && middle.includes(first)) middle = [first, ...middle.filter((panel) => panel !== first)];
   return {
     left: area(offered.filter((panel) => homeOf(panel, homes) === "left"), 380),
@@ -129,12 +140,13 @@ export function saveLayout(projectId: string, saved: SavedLayout): void {
   writeLayout(projectId, saved, true);
 }
 
-/** Starts a new game with the secondary panels closed. Plugin panels join when they load. */
+/** Starts a new game on the default, not the latest layout. Plugin panels join when they load. */
 export function saveNewGameLayout(project: Pick<ProjectState, "id" | "type" | "webPreviewEnabled" | "pluginType">): void {
-  if (project.type === "asset-canvas" || project.type === "plugin") return;
+  const onRequest = typeOnRequest(project);
+  // An asset canvas or a plugin opens as the latest layout or the default has it.
+  if (!onRequest.length) return;
   const panels = panelsOf(project);
-  const initial = panels.filter((panel) => panel === "chat" || panel === "game" || panel === "canvas");
-  const layout = presetLayout("default", initial);
+  const layout = presetLayout("default", panels, undefined, new Set(onRequest));
   // General projects open on the Canvas route when created.
   if (project.type === "general") layout.center.active = "canvas";
   writeLayout(project.id, { layout, known: panels }, false);
