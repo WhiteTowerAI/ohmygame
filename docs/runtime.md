@@ -1068,19 +1068,20 @@ iframe from reloading. When the window is too narrow for the side areas beside
 the middle one, the areas stack in one scrolling column. Every tab is named for
 screen readers, also when a narrow area shows only its icon.
 
-Each project keeps its own layout. Its type only names the panels it offers, in
-the order they open (`src/renderer/workspace-layout.ts`):
+Each project keeps its own layout. Its type determines which panels it offers
+(`src/renderer/workspace-layout.ts`):
 
 | Project types | Panels |
 |---|---|
 | Web games, General projects, Godot | Chat, Game, Design, Canvas, Code, Assets |
 | Asset canvas | Chat, Canvas, Code, Assets |
 
-The default puts Chat on the left and the rest in the middle, the first in
-front. A project without a preview, such as Godot without a web build, has no
-Game and opens on Code; panels new to the saved layout join it in the
-default's order and front tab. A chat moved to the middle reads in one centered
-column.
+New games open with Chat on the left and Game and Canvas in the middle. Canvas
+leads when the project has no web preview, such as Godot without a web build.
+Use **+** on the tab strip to open Design, Code, or Assets. Eligible plugin
+panels open in their configured areas, and on-request panels are available from
+**+**. Existing projects keep their layouts. A chat moved to the middle reads
+in one centered column.
 
 Long conversations open at the most recent 40 turns. Scroll toward the top
 or choose **Show earlier messages** to read the preceding turns.

@@ -7,7 +7,7 @@ import { t } from "./i18n.js";
 // offers, in the order they open (the shape of a plugin's
 // `projectTypes[].panels`); the host decides where they go. A project without
 // a layout of its own starts from the latest one any project kept, fitted to
-// its panels, so it opens the way the person last arranged things.
+// its panels. New games start with their own initial layout.
 
 /** The latest layout; before projects kept their own, the one every project shared. */
 const LATEST_KEY = "ohmygame-workspace-layout";
@@ -126,10 +126,25 @@ function readSaved(key: string): SavedLayout | undefined {
 
 /** Keeps a project's layout, and it as the latest, which projects without their own start from. */
 export function saveLayout(projectId: string, saved: SavedLayout): void {
+  writeLayout(projectId, saved, true);
+}
+
+/** Starts a new game with the secondary panels closed. Plugin panels join when they load. */
+export function saveNewGameLayout(project: Pick<ProjectState, "id" | "type" | "webPreviewEnabled" | "pluginType">): void {
+  if (project.type === "asset-canvas" || project.type === "plugin") return;
+  const panels = panelsOf(project);
+  const initial = panels.filter((panel) => panel === "chat" || panel === "game" || panel === "canvas");
+  const layout = presetLayout("default", initial);
+  // General projects open on the Canvas route when created.
+  if (project.type === "general") layout.center.active = "canvas";
+  writeLayout(project.id, { layout, known: panels }, false);
+}
+
+function writeLayout(projectId: string, saved: SavedLayout, latest: boolean): void {
   try {
     const value = JSON.stringify({ version: VERSION, ...saved });
     localStorage.setItem(projectKey(projectId), value);
-    localStorage.setItem(LATEST_KEY, value);
+    if (latest) localStorage.setItem(LATEST_KEY, value);
   } catch { /* The layout still works without storage. */ }
 }
 

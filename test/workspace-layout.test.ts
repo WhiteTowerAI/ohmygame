@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closePanel, createPanelNodes, movePanel, PanelLayout, PanelMount, PanelToolbar, showPanel, visiblePanels, type Layout, type PanelDef } from "../src/renderer/panel-layout.js";
 import { PanelTool, PanelToolsMenu } from "../src/renderer/panel-tools.js";
-import { fitLayout, gamePanelAddable, keepLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, type WorkspacePanel } from "../src/renderer/workspace-layout.js";
+import { fitLayout, gamePanelAddable, keepLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, saveNewGameLayout, type WorkspacePanel } from "../src/renderer/workspace-layout.js";
 
 const tabs = (layout: Layout) => Object.fromEntries(Object.entries(layout).map(([area, value]) => [area, value.panels.map((id) => id === value.active ? `*${id}` : id).join(",")]));
 const GAME: WorkspacePanel[] = ["chat", "game", "design", "canvas", "code", "assets"];
@@ -62,6 +62,33 @@ describe("workspace layouts", () => {
     expect(tabs(openingLayout("a", GAME).layout)).toMatchObject({ left: "*chat", center: "game,*design,canvas,assets", right: "*code" });
     // The next new project starts from the latest: the chat on the right.
     expect(tabs(fitLayout(openingLayout("c", GAME), GAME, fallback))).toMatchObject({ left: "", right: "*code,chat" });
+  });
+
+  it("starts new games with their own compact layout and adds eligible plugin panels as they load", () => {
+    const existing = presetLayout("default", GAME);
+    saveLayout("existing", keepLayout(undefined, existing, GAME));
+
+    saveNewGameLayout({ id: "new", type: "web-game" });
+    const plugin = "plugin:acme/tools:preview" as const;
+    const onRequest = new Set(["plugin:acme/tools:logs"] as const);
+    const offered = [...GAME, plugin, ...onRequest];
+    const fallback = presetLayout("default", offered, undefined, onRequest);
+    const saved = openingLayout("new", offered, undefined, onRequest);
+    const fitted = fitLayout(saved, offered, fallback, onRequest);
+    expect(tabs(fitted)).toMatchObject({ left: "*chat", center: `*game,canvas,${plugin}` });
+    expect(openingLayout("existing", GAME).layout).toEqual(existing);
+    const inherited = openingLayout("existing-unsaved", GAME);
+    expect(fitLayout(inherited, GAME, existing)).toEqual(existing);
+
+    saveLayout("new", keepLayout(saved, showPanel(fitted, "design", "center"), offered));
+    const reopened = fitLayout(openingLayout("new", offered), offered, fallback, onRequest);
+    expect(tabs(reopened).center).toBe(`game,canvas,${plugin},*design`);
+
+    saveNewGameLayout({ id: "native", type: "godot-game", pluginType: { id: "ohmygame/godot:godot-game", plugin: "ohmygame/godot", preview: "native" } });
+    expect(tabs(openingLayout("native", GENERAL).layout).center).toBe("*canvas");
+
+    saveNewGameLayout({ id: "general", type: "general", webPreviewEnabled: true });
+    expect(tabs(openingLayout("general", GAME).layout).center).toBe("game,*canvas");
   });
 
   it("fits a saved layout to the project's panels", () => {
@@ -363,6 +390,23 @@ describe("the panel layout", () => {
     expect(current.center.active).toBe("code");
     // Opening a tab leaves the strip as it was.
     expect(strip("center").classList.contains("is-crowded")).toBe(true);
+  });
+
+  it("offers the closed built-in panels from the new game's + menu", async () => {
+    saveNewGameLayout({ id: "new", type: "web-game" });
+    const current = openingLayout("new", GAME).layout;
+    const definitions = GAME.map((id): PanelDef => ({
+      id, title: id[0]!.toUpperCase() + id.slice(1), icon: null, content: null, home: id === "chat" ? "left" : "center",
+    }));
+    const onChange = vi.fn();
+    await act(async () => root.render(createElement(PanelLayout, { layout: current, panels: definitions, onChange, empty: null })));
+    const center = container.querySelector(".dock-area-center")!;
+    expect([...center.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual(["Game", "Canvas"]);
+    await act(async () => center.querySelector<HTMLButtonElement>(".dock-add")!.click());
+    const items = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role^="menuitem"]')];
+    expect(items.map((item) => item.textContent)).toEqual(["Design", "Code", "Assets"]);
+    await act(async () => items[1]!.click());
+    expect(tabs(onChange.mock.calls[0]![0]).center).toBe("game,canvas,*code");
   });
 
   it("names every tab, with what it counts", async () => {

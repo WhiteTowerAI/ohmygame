@@ -521,7 +521,7 @@ export function ProjectShell({
   const coding = offered.includes("code") && !codeBeside;
   const panelled = offered.includes("code") && !codeBeside;
   const designShown = visible.includes("canvas");
-  useEffect(() => { if (view === "design" && panelled) revealPanel("canvas"); }, [view, panelled]);
+  useEffect(() => { if (view === "design" && panelled && !designShown) revealPanel("canvas"); }, [view, panelled]);
   useEffect(() => {
     if (layout && panelled && designShown !== (view === "design")) onViewChange?.(designShown ? "design" : "workspace", { replace: true });
   }, [designShown, panelled]);
