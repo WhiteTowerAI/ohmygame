@@ -893,8 +893,8 @@ screen: the older colour variables at the top of `styles.css` point at the
 design tokens in `ui/tokens.css`.
 
 Home leads with **New project**; **Recent projects** follows for people with
-projects: one row of project cards, latest first, on the same grid as Explore
-below, so a single project sits at the row's start; with two or more, **All
+projects: one row of project cards, latest first, on the same grid as
+**Start from a Template** below, so a single project sits at the row's start; with two or more, **All
 projects** sits beside the heading. **New project** shows a card per
 project type, plugin types included: the type's icon, name and line on the
 left, and its picture filling the right, cut off by the card's edges and
@@ -907,7 +907,7 @@ help mark says plugins can add more types, without leaving Home, and
 **+** (or **⌘N**) skips the choice.
 With no projects yet, Home opens on a heading over the type cards instead,
 which holds those two actions.
-Explore follows with playable examples. The app ships their catalog and covers.
+**Start from a Template** follows with playable examples. The app ships their catalog and covers.
 Play downloads a static build when the example has one. Remix downloads the
 editable project. An example that plays from its own files shares a download
 between the two actions. The daemon verifies and caches each download by

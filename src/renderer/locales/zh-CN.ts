@@ -928,7 +928,7 @@ const zhCN: typeof en = {
   home: {
     placeholder: "描述你想做的游戏…",
     startBlank: "空白项目",
-    explore: "探索",
+    startFromTemplate: "从模板开始",
     importFolder: "选择项目",
     allProjects: "全部项目",
     toCommunity: "去社区",
