@@ -148,18 +148,24 @@ greeting. Image, video, 3D, and audio providers are connected in **Settings →
 Providers**; setup does not ask for them. A saved `media` step from an earlier
 version resumes at `start`.
 
-Settings → Providers and the setup list share one grouping. Every working
-connection, including free cloud and local services, is under **Connected
-providers**. In Settings, a plugin's providers stay under **From plugins**,
-connected or not. Unconnected providers follow as **Free cloud**, **Popular
-providers** (OpenAI, Anthropic, OpenRouter, Google, DeepSeek, Meshy, Tripo,
-filtered by capability), **Local providers**, and the collapsed **More
-providers**. Right-clicking a connection offers **Manage**, **Enabled** and,
+Settings → Providers and the setup list share one grouping. Settings doesn't
+say whether a provider is built in or comes from a plugin: every working
+connection, including free cloud and local services, is under **Added
+providers**, with plugins' providers after the built-in ones, connected or not.
+A plugin's provider says how it connects (**API key**, or **No key needed**),
+as a built-in one does. Unconnected providers follow as **Free cloud**,
+**Popular providers** (OpenAI, Anthropic, Google, DeepSeek, Meshy, Tripo,
+filtered by capability), **Model gateways** (OpenRouter, Vercel AI Gateway,
+Cloudflare AI Gateway, OpenCode Zen and Go, then plugins with the `gateway`
+category; `isGatewayProvider` in `provider-groups.ts`), **Local providers**,
+and the collapsed **More providers**. A gateway elsewhere, in Added providers or
+a filtered list, has a **Gateway** label before what it makes. The setup list
+keeps OpenRouter among the popular ones. Right-clicking a connection offers **Manage**, **Enabled** and,
 except for OhMyGame's free models, Codex and plugins' providers, **Delete**,
 which asks what its page's delete asks and removes it from the list.
 
-Settings → Providers is ordered by what the person already has. Connected
-providers and **From plugins** come first, then **Default models**: the chat
+Settings → Providers is ordered by what the person already has. **Added
+providers** come first, then **Default models**: the chat
 model (chosen in Agents; the row opens them), which also writes Canvas text,
 ideas, project names and plugins' answers, and one compact row per media use
 that has a model to pick. Uses with no supporting provider share one quiet line
@@ -174,11 +180,13 @@ offered in the catalogue as that plugin: one row per plugin, with its market
 name and kinds. The app ships these plugins off; **Connect** turns the plugin
 on and opens its page in Plugins, where its settings take the key (or, if it
 was removed, where it can be installed again). Once it is on, its provider is
-listed under **From plugins** and the built-in row goes. A built-in connection
+listed under **Added providers** and the built-in row goes. A built-in connection
 that is already set up stays where it is until its settings move to the
 plugin, and the built-in row stays when the market can't be read or doesn't
 list the plugin. Hyper3D stays built in, since its entry
-holds OhMyGame's free daily allowance.
+holds OhMyGame's free daily allowance, so its plugin isn't offered. Every other
+model service the market lists that isn't on is offered the same way, with its
+market description; **Connect** opens its page to get it.
 
 The connection step lists language providers only. Without a search, connected and
 popular providers come first, and the rest, including local services, stay
