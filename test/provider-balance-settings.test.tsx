@@ -157,16 +157,25 @@ it("offers a connection's actions on right-click, and deletes it there after ask
   await act(async () => [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === "Delete provider")!.click());
   expect(api.remove).toHaveBeenCalledWith("meshy");
   expect(onViewChange).not.toHaveBeenCalled();
-  expect(container.querySelector('[aria-label="Added providers"]')).toBeNull();
+  expect([...container.querySelectorAll(".settings-provider-name")].map((item) => item.textContent)).not.toContain("meshy");
 });
 
-it("lists plugins' providers with the other added ones, connected first, saying how they connect", async () => {
+it("lists each added provider in its group, first there, and all of them under Added, saying how they connect", async () => {
   const hosted: ProviderSummary = { ...provider("plugin.acme.mesh.hosted"), name: "Mesh Hosted", plugin: { id: "acme/mesh", name: "Mesh", keySetting: "apiKey" } };
   const local: ProviderSummary = { ...provider("plugin.acme.local.workflows"), name: "Local Workflows", configured: false, status: "not_configured", plugin: { id: "acme/local", name: "Local" } };
   const router: ProviderSummary = { ...provider("plugin.acme.router.chat"), name: "Router", capabilities: ["language"], plugin: { id: "acme/router", name: "Router", keySetting: "apiKey", gateway: true } };
-  api.providers.mockResolvedValue([local, provider("meshy"), hosted, router]);
+  api.providers.mockResolvedValue([local, provider("meshy"), hosted, router, { ...provider("tripo"), configured: false, status: "not_configured" }, { ...provider("vercel-ai-gateway"), configured: false, status: "not_configured" }]);
   await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
-  const added = container.querySelector('[aria-label="Added providers"]')!;
+  const names = (group: Element) => [...group.querySelectorAll(".settings-provider-name")].map((item) => item.textContent);
+  // Nothing leads the page: an added provider is in its group, ahead of the rest there.
+  expect(container.querySelector('[aria-label="Added"]')).toBeNull();
+  expect(names(container.querySelector('[aria-label="Popular providers"]')!)).toEqual(["meshy", "tripo"]);
+  expect(names(container.querySelector('[aria-label="Model gateways"]')!)).toEqual(["Router", "vercel-ai-gateway"]);
+  // More, closed, still shows what's added in it, by name.
+  expect(container.querySelector(".settings-provider-more")?.getAttribute("aria-expanded")).toBe("false");
+  expect(names(container.querySelector('[aria-label="More providers"]')!)).toEqual(["Local Workflows", "Mesh Hosted"]);
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === "Added 4")!.click());
+  const added = container.querySelector('[aria-label="Added"]')!;
   const rows = [...added.querySelectorAll(".settings-provider-row")];
   expect(rows.map((row) => row.querySelector(".settings-provider-name")?.textContent)).toEqual(["meshy", "Mesh Hosted", "Router", "Local Workflows"]);
   expect(container.textContent).not.toContain("From plugins");
@@ -192,7 +201,7 @@ it("offers gateways in a group of their own, and the market's model services as 
   api.providers.mockResolvedValue([idle("vercel-ai-gateway"), idle("openai"), idle("openrouter", ["language", "image", "video"])]);
   await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
   const names = (group: Element) => [...group.querySelectorAll(".settings-provider-name")].map((item) => item.textContent);
-  const catalogue = container.querySelector('[aria-label="Add a provider"]')!;
+  const catalogue = container.querySelector('[aria-label="All providers"]')!;
   expect(names(catalogue.querySelector('[aria-label="Model gateways"]')!)).toEqual(["openrouter", "vercel-ai-gateway", "SiliconFlow"]);
   expect(names(catalogue.querySelector('[aria-label="Popular providers"]')!)).toEqual(["openai"]);
   await act(async () => catalogue.querySelector<HTMLButtonElement>(".settings-provider-more")!.click());
@@ -218,7 +227,7 @@ it("offers a vendor that now comes as a plugin as that plugin, once per plugin",
     idle("elevenlabs"), { ...idle("plugin.elevenlabs"), name: "ElevenLabs", plugin: { id: "ohmygame/elevenlabs", name: "ElevenLabs" } },
   ]);
   await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
-  const catalogue = container.querySelector('[aria-label="Add a provider"]')!;
+  const catalogue = container.querySelector('[aria-label="All providers"]')!;
   await act(async () => catalogue.querySelector<HTMLButtonElement>(".settings-provider-more")!.click());
   const rows = [...catalogue.querySelectorAll(".settings-provider-row")].map((row) => [row.querySelector(".settings-provider-name")?.textContent, row.querySelector("button")?.textContent]);
   expect(rows).toEqual(expect.arrayContaining([["Meshy", "Connect"], ["MiniMax", "Connect"], ["volcengine-tts", "Connect"]]));
@@ -227,7 +236,7 @@ it("offers a vendor that now comes as a plugin as that plugin, once per plugin",
   expect(catalogue.textContent).not.toContain("minimax-video");
   expect(catalogue.textContent).not.toContain("elevenlabs");
   // A connection that is set up stays where it is.
-  expect(container.querySelector('[aria-label="Added providers"]')?.textContent).toContain("tripo");
+  expect(rows.map(([name]) => name)).toContain("tripo");
   const minimax = [...catalogue.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.getAttribute("aria-label") === "Connect MiniMax")!;
   // It says how it connects, as a built-in one does, not that it is a plugin.
   expect(minimax.closest(".settings-provider-row")?.querySelector(".settings-provider-description")?.textContent).toBe("API key");
@@ -251,37 +260,37 @@ it("keeps the built-in vendors when the market can't be read", async () => {
   api.market.mockRejectedValue(new Error("offline"));
   api.providers.mockResolvedValue([{ ...provider("meshy"), configured: false, status: "not_configured" }]);
   await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
-  const catalogue = container.querySelector('[aria-label="Add a provider"]')!;
+  const catalogue = container.querySelector('[aria-label="All providers"]')!;
   expect(catalogue.textContent).toContain("meshy");
 });
 
-it("leads with connections, then default models, then the catalogue it filters", async () => {
+it("leads with default models once something is connected, then every provider, which it filters", async () => {
   const idle = (id: string): ProviderSummary => ({ ...provider(id), configured: false, status: "not_configured" });
   const show = () => act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
   const sections = () => [...container.querySelectorAll("section[aria-label]")].map((section) => section.getAttribute("aria-label"));
 
   api.providers.mockResolvedValue([idle("meshy"), idle("tripo")]);
   await show();
-  expect(sections()[0]).toBe("Add a provider");
+  expect(sections()[0]).toBe("All providers");
   expect(sections()).not.toContain("Default models");
-  expect(container.querySelector('[aria-label="Add a provider"] h2')?.textContent).toBe("Connect a provider to start");
+  expect(container.querySelector('[aria-label="All providers"] h2')?.textContent).toBe("Connect a provider to start");
+  expect([...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).not.toContain("Added 1");
 
   api.providers.mockResolvedValue([provider("meshy"), idle("tripo")]);
   await act(async () => root.unmount());
   root = createRoot(container);
   await show();
   const order = sections();
-  expect(order.indexOf("Added providers")).toBeLessThan(order.indexOf("Default models"));
-  expect(order.indexOf("Default models")).toBeLessThan(order.indexOf("Add a provider"));
-  const catalogue = container.querySelector('[aria-label="Add a provider"]')!;
+  expect(order.indexOf("Default models")).toBeLessThan(order.indexOf("All providers"));
+  const catalogue = container.querySelector('[aria-label="All providers"]')!;
   expect(catalogue.querySelector("input")).not.toBeNull();
   expect(catalogue.textContent).toContain("tripo");
-  expect(catalogue.textContent).not.toContain("meshy");
+  expect(catalogue.textContent).toContain("meshy");
 
-  // A link for one kind opens the catalogue filtered to it.
+  // A link for one kind opens the list filtered to it.
   for (const [kind, shown] of [["audio", false], ["3d", true]] as const) {
     await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} kind={kind} onViewChange={() => {}} onOpenAgents={() => {}} />));
-    const filtered = container.querySelector('[aria-label="Add a provider"]')!;
+    const filtered = container.querySelector('[aria-label="All providers"]')!;
     expect(filtered.querySelector('[aria-selected="true"]')?.textContent).toBe(kind === "3d" ? "3D" : "Audio");
     expect(filtered.textContent?.includes("tripo")).toBe(shown);
   }
@@ -292,7 +301,7 @@ it("finds more providers in Discover, at the section for the kind picked", async
   await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
   const browse = () => [...container.querySelectorAll(".settings-row")].find((row) => row.textContent?.includes("More from plugins"))!.querySelector("button")!;
   await act(async () => browse().click());
-  expect(window.location.hash).toBe("#/plugins?tab=discover");
+  expect(window.location.hash).toBe("#/plugins?section=models");
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === "Language")!.click());
   await act(async () => browse().click());
   expect(window.location.hash).toBe("#/plugins?section=models-language");

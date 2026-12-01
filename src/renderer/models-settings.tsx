@@ -67,7 +67,7 @@ import { useMarketImages } from "./plugin-catalog.js";
 import { isGatewayPlugin, pluginRoles } from "../shared/plugin-roles.js";
 import { VENDOR_PLUGINS } from "../shared/vendor-plugins.js";
 import type { MarketPlugin } from "../shared/plugins.js";
-import { pluginHash, pluginsSectionHash, pluginsTabHash } from "./routes.js";
+import { pluginHash, pluginsSectionHash } from "./routes.js";
 import { language, t } from "./i18n.js";
 // The plugin page shows providers too, before Settings may have loaded.
 import "./settings.css";
@@ -76,7 +76,8 @@ export type ModelsView = { page: "providers" } | { page: "provider"; provider: P
 
 const SEEDANCE_PROVIDER_IDS = new Set(["volcengine-ark", "byteplus-modelark"]);
 const MINIMAX_PROVIDER_IDS = new Set(["minimax-video-cn", "minimax-video-global"]);
-const PROVIDER_CAPABILITY_FILTERS: Array<{ value: "all" | ProviderCapability; label: string }> = [
+type ProviderFilter = "all" | "added" | ProviderCapability;
+const PROVIDER_CAPABILITY_FILTERS: Array<{ value: ProviderFilter; label: string }> = [
   { value: "all", label: t("common.all") },
   { value: "language", label: t("capability.language") },
   { value: "image", label: t("capability.image") },
@@ -109,7 +110,7 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
   const [moreOpen, setMoreOpen] = useState(false);
   const [adding, setAdding] = useState<"custom" | LocalModelProviderId>();
   const [pending, setPending] = useState<Set<string>>(new Set());
-  const [capability, setCapability] = useState<"all" | ProviderCapability>(kind ?? "all");
+  const [capability, setCapability] = useState<ProviderFilter>(kind ?? "all");
   useEffect(() => { if (kind) setCapability(kind); }, [kind]);
   // The market says which vendors' plugins can be installed; without it the built-in connections stay.
   const [market, setMarket] = useState<readonly MarketPlugin[]>();
@@ -188,31 +189,35 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
     isFree: (provider: ProviderSummary) => provider.managed === "free_cloud" || provider.id === "hyper3d",
     isLocal: (provider: ProviderSummary) => provider.id === "codex-cli" || isLocalModelProvider(provider),
   };
-  // What the person has added leads, wherever it comes from: their
-  // connections, then plugins' providers, connected ones first. The catalogue
-  // under them is what can still be added, built in or from a plugin alike,
-  // and its search and filters work on it alone.
+  // One list of every provider, built in or from a plugin, each once in its
+  // group, with what the person has added first in it; Added shows only those.
   const pluginProviders = listedProviders.filter((provider) => provider.plugin);
   const connectedProviders = groupProviders(listedProviders.filter((provider) => !provider.plugin), grouping).connected;
-  const addedProviders = [...connectedProviders, ...pluginProviders.filter((provider) => provider.status === "connected"), ...pluginProviders.filter((provider) => provider.status !== "connected")];
+  // Connections, then plugins' providers, connected ones first.
+  const added = new Set<ProviderSummary>([...connectedProviders, ...addedFirstBy(pluginProviders, (provider) => provider.status === "connected")]);
+  const addedFirst = <T extends ProviderSummary>(list: readonly T[]): T[] => addedFirstBy(list, (provider) => added.has(provider));
   // The market says which plugins are gateways, for one whose package doesn't yet.
   const gatewayPlugins = new Set(market?.filter((plugin) => isGatewayPlugin(plugin.categories)).map((plugin) => plugin.id));
   const isGateway = (provider: CatalogueProvider): boolean => isGatewayProvider(provider)
     || gatewayPlugins.has(provider.plugin?.id ?? provider.installs ?? "");
-  const matches = (provider: ProviderSummary): boolean => (capability === "all" || provider.capabilities.includes(capability)) && (!normalizedQuery || [
+  const matches = (provider: ProviderSummary): boolean => (capability === "all" || capability === "added" ? true : provider.capabilities.includes(capability)) && (!normalizedQuery || [
     provider.name,
     ...(isLocalModelProvider(provider) ? [LOCAL_MODEL_PROVIDERS[provider.preset].name] : []),
     providerDescription(provider),
     ...provider.capabilities.map((item) => PROVIDER_CAPABILITY_LABELS[item]),
   ].some((value) => value.toLowerCase().includes(normalizedQuery)));
-  const catalogue = modelServiceOffers(listedProviders, market).filter((provider) => !provider.plugin && !connectedProviders.includes(provider) && matches(provider));
-  const gatewayProviders = sortGateways(catalogue.filter(isGateway));
-  const { free: freeProviders, popular: popularProviders, local: localProviders, more } = groupProviders(catalogue.filter((provider) => !isGateway(provider)), grouping);
-  // By name, with the market's model services among the built-in ones.
-  const moreProviders = [...more].sort((first, second) => first.name.localeCompare(second.name, language));
+  const everything: CatalogueProvider[] = [...added, ...modelServiceOffers(listedProviders, market).filter((provider) => !added.has(provider))];
+  const catalogue = addedFirst(everything.filter((provider) => (capability !== "added" || added.has(provider)) && matches(provider)));
+  const gatewayProviders = addedFirst(sortGateways(catalogue.filter(isGateway)));
+  const { free, popular, local, more } = groupProviders(catalogue.filter((provider) => !isGateway(provider)), { ...grouping, isConnected: () => false });
+  const [freeProviders, popularProviders, localProviders] = [free, popular, local].map(addedFirst);
+  // By name, with the market's model services among the built-in ones; closed, it still shows what's added.
+  const moreProviders = addedFirst([...more].sort((first, second) => first.name.localeCompare(second.name, language)));
+  const moreShown = moreOpen ? moreProviders : moreProviders.filter((provider) => added.has(provider));
   const filtering = capability !== "all" || Boolean(normalizedQuery);
   // With nothing connected yet, the page is one path: choose a provider below.
   const hasConnections = connectedProviders.length > 0 || pluginProviders.some((provider) => provider.status === "connected");
+  const filters = added.size ? [PROVIDER_CAPABILITY_FILTERS[0]!, { value: "added" as const, label: `${t("providers.filterAdded")} ${added.size}` }, ...PROVIDER_CAPABILITY_FILTERS.slice(1)] : PROVIDER_CAPABILITY_FILTERS;
   return (
     <>
       {adding ? <CustomProviderDialog initialProvider={adding === "custom" ? undefined : LOCAL_MODEL_PROVIDERS[adding]} onClose={() => setAdding(undefined)} onSaved={(saved) => {
@@ -232,7 +237,6 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
           {removing.busy ? t("common.deleting") : removing.provider.id === "hyper3d" ? t("providers.delete.removeKey") : t("providers.delete.button")}
         </Button>
       </>}>{deleteQuestion(removing.provider)}</Dialog> : null}
-      {addedProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.added")} providers={addedProviders} isGateway={isGateway} onProvider={openProvider} /> : null}
       {hasConnections ? <GlobalMediaModelDefaults /> : null}
       <section className="settings-catalogue" aria-label={t("providers.catalogue")}>
         <header className="settings-catalogue-head">
@@ -244,11 +248,11 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
         </header>
         <div className="settings-catalogue-filters">
           <SearchInput value={query} onChange={setQuery} placeholder={t("providers.search")} label={t("providers.search")} />
-          <Tabs variant="pills" label={t("providers.filterLabel")} tabs={PROVIDER_CAPABILITY_FILTERS} value={capability} onChange={setCapability} />
+          <Tabs variant="pills" label={t("providers.filterLabel")} tabs={filters} value={capability} onChange={setCapability} />
         </div>
         {loading ? <div className="settings-loading-row"><Spinner size="md" />{t("providers.loadingProviders")}</div> : null}
-        {!loading && catalogue.length === 0 ? <SettingsNote>{filtering ? t("providers.noMatch") : t("providers.allConnected")}</SettingsNote> : null}
-        {filtering && catalogue.length ? <ProviderGroup {...rowActions} title={t("providers.group.providers")} providers={catalogue} isGateway={isGateway} onProvider={openProvider} /> : null}
+        {!loading && catalogue.length === 0 ? <SettingsNote>{t("providers.noMatch")}</SettingsNote> : null}
+        {filtering && catalogue.length ? <ProviderGroup {...rowActions} title={capability === "added" && !normalizedQuery ? t("providers.group.added") : t("providers.group.providers")} providers={catalogue} isGateway={isGateway} onProvider={openProvider} /> : null}
         {!filtering && freeProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.free")} providers={freeProviders} onProvider={openProvider} /> : null}
         {!filtering && popularProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.popular")} providers={popularProviders} onProvider={openProvider} /> : null}
         {!filtering && gatewayProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.gateways")} providers={gatewayProviders} onProvider={openProvider} /> : null}
@@ -259,20 +263,25 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
               {t("providers.group.more")} <span className="settings-count">{moreProviders.length}</span>
               <ChevronDown size="sm" />
             </button>
-          } bare={!moreOpen}>
-            {moreOpen ? moreProviders.map((provider) => <ProviderRow {...rowActions} provider={provider} onProvider={openProvider} key={provider.id} />) : null}
+          } bare={!moreShown.length}>
+            {moreShown.map((provider) => <ProviderRow {...rowActions} provider={provider} gateway={isGateway(provider)} onProvider={openProvider} key={provider.id} />)}
           </SettingsGroup>
         ) : null}
         {/* Plugins add the rest, so Discover opens where the kind picked above is. */}
         <SettingsRow icon={<Plug size="md" />} title={t("providers.fromPlugins")} description={t("providers.fromPluginsHint")}>
           <Button size="sm" onClick={() => {
-            window.location.hash = capability === "all" ? pluginsTabHash("discover") : pluginsSectionHash(`models-${capability}`);
+            window.location.hash = capability === "all" || capability === "added" ? pluginsSectionHash("models") : pluginsSectionHash(`models-${capability}`);
           }}>{t("codingAgents.browsePlugins")}</Button>
         </SettingsRow>
       </section>
       {error ? <SettingsNote tone="danger">{error}</SettingsNote> : null}
     </>
   );
+}
+
+/** The list with what passes first, each part in its order. */
+function addedFirstBy<T>(list: readonly T[], first: (item: T) => boolean): T[] {
+  return [...list.filter(first), ...list.filter((item) => !first(item))];
 }
 
 /**

@@ -20,7 +20,7 @@ own plugins again with their drafts.
 `#/plugins?section=<id>`
 (`pluginsSectionHash`) opens Discover at one of its sections, as **Browse
 plugins** does from **More coding agents** (Agents) and from
-Providers settings (the model services that make the kind picked there); the address then
+Providers settings (**AI models**, or its section for the kind picked there); the address then
 drops it, and the page keeps the section across tabs. An old
 `adds=projectType` link opens **Engines & platforms**. Tabs show no counts;
 **Installed** and **Mine** have a dot when one of their plugins has an update. The header has
