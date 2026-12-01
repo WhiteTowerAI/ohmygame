@@ -154,9 +154,16 @@ async function search(value: string, label = "Search plugins") {
 describe("plugin catalog browsing", () => {
   it("lists every installed plugin once, including those a project turns on and the person's own", async () => {
     await renderCatalog();
-    // What the person made comes first, under its own heading.
+    // What the person made comes first, under its own heading; the rest are in Discover's groups, each by name.
     const own = ["Alpha", "Zebra"];
-    expect(cards()).toEqual([...own, ...store.map((plugin) => plugin.displayName).filter((name) => !own.includes(name)).sort((a, b) => a.localeCompare(b))]);
+    expect(cards().slice(0, 2)).toEqual(own);
+    expect([...cards()].sort()).toEqual(store.map((plugin) => plugin.displayName).sort());
+    expect([...container.querySelectorAll(".installed-plugin-group h2")].map((item) => item.textContent)).toEqual([
+      "Made by you", "Engines & platforms", "Creation", "Testing & publishing", "Workflow & integrations", "Other",
+    ].filter((title) => container.querySelector(`section[aria-label="${title}"]`)));
+    // An engine's agent and services are part of it.
+    const engines = container.querySelector('.installed-plugin-inventory:not([hidden]) section[aria-label="Engines & platforms"]')!;
+    expect([...engines.querySelectorAll(".installed-plugin-name")].map((name) => name.textContent)).toEqual(["Cocos Creator", "Unity", "Unreal Engine"]);
     const mine = container.querySelector('section[aria-label="Made by you"]')!;
     expect([...mine.querySelectorAll(".installed-plugin-name")].map((name) => name.textContent)).toEqual(own);
     const unreal = [...container.querySelectorAll(".installed-plugin-row")].find((item) => item.textContent?.includes("Unreal Engine"))!;
@@ -344,6 +351,9 @@ describe("plugin catalog browsing", () => {
       expect(current()).toBe("Art");
       await click("All");
       expect(cards()).toEqual(["Market pixels", "Market voices"]);
+      // All closes the group; picking it opens it again.
+      expect(container.querySelector('.plugins-rail [role="group"]')).toBeNull();
+      await click("Creation");
       await click("Audio");
       expect(cards()).toEqual(["Market voices"]);
       await search("pixels");
@@ -407,7 +417,7 @@ describe("plugin catalog browsing", () => {
       const card = (name: string) => [...container.querySelectorAll(".plugin-card")].find((item) => item.textContent?.includes(name))!;
       const listedIn = async (label: string, heading = label) => { await click(label); return cards(section(heading)); };
       const nav = container.querySelector(".plugins-rail")!;
-      const rail = () => [...nav.children].map((item) => item.getAttribute("data-nested") ? `- ${item.textContent}` : item.textContent);
+      const rail = () => [...nav.querySelectorAll("button")].map((item) => item.getAttribute("data-nested") ? `- ${item.textContent}` : item.textContent);
       // The side list has the groups the market has something in; one with more than one section opens to them.
       expect(rail()).toEqual(["All9", "Engines & platforms1", "Agents1", "AI models6", "Creation2", "Other1"]);
       expect(await listedIn("Engines & platforms")).toEqual(["Market engine"]);
@@ -423,9 +433,8 @@ describe("plugin catalog browsing", () => {
       expect(await listedIn("Language", "AI models · Language")).toEqual(["Market chat", "Market coder", "Market studio"]);
       expect(await listedIn("Image", "AI models · Image")).toEqual(["Market canvas", "Market sprites", "Market studio"]);
       expect(await listedIn("Audio", "AI models · Audio")).toEqual(["Market voices"]);
-      // The group's row closes it again once it's picked.
-      await click("AI models");
-      await click("AI models");
+      // Picking another group closes it.
+      await click("Agents");
       expect(rail()).toEqual(["All9", "Engines & platforms1", "Agents1", "AI models6", "Creation2", "Other1"]);
       // A group with one section is shown as itself.
       expect(await listedIn("Creation")).toEqual(["Market pixels", "Market sprites"]);

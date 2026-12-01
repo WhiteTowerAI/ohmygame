@@ -10,7 +10,8 @@ import { PERSONAL_PUBLISHER } from "../shared/plugin-manifest.js";
 import { addPlugin, ApiError, inspectAddedPlugin, listStorePlugins, readPluginMarket, readPluginStatus, readPluginUpdates, waitForRuntime } from "./api.js";
 import { groupStorePlugins, marketUpdate, sourceUpdate, type StorePluginGroup, StorePluginRow, StorePluginDetail, storePluginEnabled, storePluginSearchText, useInstalledPluginMenu, useEveryProjectSwitch } from "./plugin-store.js";
 import { MarketPluginPage } from "./plugin-catalog.js";
-import { DiscoverList, DiscoverView, type DiscoverShelf } from "./plugin-discover.js";
+import type { PluginRoleFacts } from "../shared/plugin-roles.js";
+import { DISCOVER_GROUPS, discoverGroupOf, DiscoverList, DiscoverView, type DiscoverShelf } from "./plugin-discover.js";
 import { SidebarPageHeader } from "./sidebar-page.js";
 import { settingsHash, type PluginsSection, type PluginsTab } from "./routes.js";
 import { t } from "./i18n.js";
@@ -183,13 +184,14 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
     return target ? [{ plugin, target }] : [];
   });
   const updateIds = new Set(toUpdate.map(({ plugin }) => plugin.id));
-  // Installed in groups: what has an update, what the person makes, then the rest, each by name.
+  // Installed in groups: what has an update, what the person makes, then the rest by Discover's groups, each by name.
   const workspaces = usePluginWorkspaces();
   const drafts = pluginDrafts(workspaces.sessions ?? [], new Set(groups.map(({ plugin }) => plugin.id)), normalizedQuery);
   const installedGroups = [
     { id: "updates", title: t("plugins.groupUpdates"), plugins: matching.filter(({ plugin }) => updateIds.has(plugin.id)) },
     { id: "mine", title: t("plugins.groupMine"), plugins: matching.filter(({ plugin }) => isMine(plugin) && !updateIds.has(plugin.id)) },
-    { id: "others", title: t("plugins.groupOthers"), plugins: matching.filter(({ plugin }) => !isMine(plugin) && !updateIds.has(plugin.id)) },
+    ...DISCOVER_GROUPS.map((id) => ({ id, title: t(`pluginCatalog.sections.${id}`), plugins: matching.filter(({ plugin }) =>
+      !isMine(plugin) && !updateIds.has(plugin.id) && discoverGroupOf(installedRoleFacts(plugin)) === id) })),
   ].filter((group) => group.plugins.length || (group.id === "mine" && drafts.length));
   const shownInstalled = installedGroups.flatMap((group) => group.plugins);
   // One group needs no heading.
@@ -534,4 +536,14 @@ function updateErrorMessage(cause: unknown): string {
     if (cause.code === "needs-plugin-update") return t("pluginAdd.needsPluginUpdate");
   }
   return errorMessage(cause);
+}
+
+/** What decides an installed plugin's Discover group, from what its manifest adds. */
+function installedRoleFacts(plugin: StorePlugin): PluginRoleFacts {
+  const { adds } = plugin;
+  return { categories: plugin.categories ?? [], adds: {
+    projectTypes: adds.projectTypes.length, agents: adds.agents.length, providers: adds.modelProviders.length,
+    panels: adds.panels.length, commands: adds.commands.length, mcpServers: adds.mcpServers.length,
+    tools: adds.tools, skills: adds.skills, hooks: adds.hooks?.length ?? 0, instructions: adds.instructions ? 1 : 0,
+  } };
 }

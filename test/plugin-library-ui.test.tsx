@@ -145,7 +145,7 @@ describe("Plugin library", () => {
     // Their own and one developed from a folder, then a draft not installed yet; not a package added from a folder.
     expect(groups()).toEqual([
       ["Made by you", ["Level Tools", "My Notes", "Tile painter"]],
-      ["Others", ["Community Review", "Imported Pack", "Studio"]],
+      ["Other", ["Community Review", "Imported Pack", "Studio"]],
     ]);
     expect(row("Tile painter").textContent).toContain("Draft, not installed");
     expect(row("My Notes").textContent).not.toContain("@personal");

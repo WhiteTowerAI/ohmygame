@@ -1,14 +1,13 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { PluginCategory } from "../shared/plugin-manifest.js";
 import type { ProviderCapability } from "../shared/contracts.js";
 import { PROVIDER_KINDS, type MarketPlugin } from "../shared/plugins.js";
 import { language, t } from "./i18n.js";
-import { isGatewayPlugin, pluginRoles, type PluginRole } from "../shared/plugin-roles.js";
+import { isGatewayPlugin, pluginRoles, type PluginRole, type PluginRoleFacts } from "../shared/plugin-roles.js";
 import type { PluginsSection } from "./routes.js";
 import { isOfficialPlugin, MarketPluginCard, marketSearchText, MarketTile, pluginPublisherName } from "./plugin-catalog.js";
 import { PluginMarks } from "./plugin-marks.js";
 import { Button, Empty } from "./ui/index.js";
-import { ChevronDown, ChevronRight } from "./icons.js";
 
 // Discover: every plugin on the market, in groups by what it is, and inside a
 // group by what it's for. A group comes from what the manifest adds
@@ -87,6 +86,17 @@ const groupOf = (id: DiscoverShelf): Group | undefined =>
  * neither adds the section nor moves a plugin up. Turning it on brings both back.
  */
 const SHOW_FEATURED = false;
+
+/**
+ * The groups in order, and the first a plugin is in: Installed lists each
+ * plugin once, under the group Discover lists it in first.
+ */
+export const DISCOVER_GROUPS: readonly GroupId[] = GROUPS.map((group) => group.id);
+export function discoverGroupOf(facts: PluginRoleFacts): GroupId {
+  const role = pluginRoles(facts)[0] ?? "tools";
+  return GROUPS.find((group) => group.role === role
+    && (role !== "tools" || group.sections.some((section) => section.category && facts.categories?.includes(section.category))))?.id ?? "more";
+}
 
 /** A tool's categories put it in a section; one they don't is Uncategorized. */
 const categorized = (plugin: MarketPlugin) =>
@@ -220,12 +230,8 @@ export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen
 }): ReactNode {
   const main = useRef<HTMLDivElement>(null);
   const groups = discoverGroups(plugins, query);
-  // The group of what's picked is open; the others open and close by hand.
-  const [open, setOpen] = useState<ReadonlySet<GroupId>>(() => new Set(groupOf(shelf) ? [groupOf(shelf)!.id] : []));
-  useEffect(() => {
-    const group = groupOf(shelf);
-    if (group) setOpen((current) => current.has(group.id) ? current : new Set([...current, group.id]));
-  }, [shelf]);
+  // The group of what's picked opens to its sections; the others stay one row each.
+  const openGroup = groupOf(shelf)?.id;
   // A search lists every match once; otherwise a few of each group, and the group has the rest.
   const shown = shelf === "all" ? (query ? onceEach(groups) : firstFew(groups)) : shelfContent(groups, shelf);
   if (!groups.some((group) => group.plugins.length)) return <Empty title={t("plugins.noMatch")} />;
@@ -242,16 +248,10 @@ export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen
     : everything.find((item) => item.id === id)?.plugins.length ?? 0;
   // The side list leaves out what the market has nothing in; a search greys what it left empty.
   const present = new Set(discoverGroups(plugins, "").flatMap((group) => [group, ...group.sections]).filter((item) => item.plugins.length).map((item) => item.id));
-  const item = (id: DiscoverShelf, nested = false, toggle?: { expanded: boolean; onToggle: () => void }) =>
+  const item = (id: DiscoverShelf, nested = false, within = false) =>
     <button key={id} type="button" className="plugins-rail-item" data-nested={nested ? "true" : undefined}
-      data-within={toggle && id !== shelf && groupOf(shelf)?.id === id ? "true" : undefined} disabled={!count(id)}
-      aria-current={id === shelf ? "true" : undefined} aria-expanded={toggle?.expanded}
-      onClick={() => {
-        // A group's row opens it on the first click and closes it on the next.
-        if (toggle && (shelf === id || !toggle.expanded)) toggle.onToggle();
-        if (shelf !== id) pick(id);
-      }}>
-      {toggle ? <span className="plugins-rail-chevron" aria-hidden="true">{toggle.expanded ? <ChevronDown size="sm" /> : <ChevronRight size="sm" />}</span> : null}
+      data-within={within ? "true" : undefined} disabled={!count(id)}
+      aria-current={id === shelf ? "true" : undefined} onClick={() => { if (shelf !== id) pick(id); }}>
       <span className="plugins-rail-label">{nested ? t(`pluginCatalog.sections.${id as SectionId}`) : shelfLabel(id)}</span>
       {id === "featured" ? null : <span className="plugins-rail-count">{count(id)}</span>}
     </button>;
@@ -260,17 +260,12 @@ export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen
       {item("all")}
       {GROUPS.filter((group) => present.has(group.id)).map((group) => {
         const sections = group.sections.filter((section) => present.has(section.id));
-        if (sections.length < 2) return item(group.id);
-        const expanded = open.has(group.id);
-        const onToggle = () => setOpen((current) => {
-          const next = new Set(current);
-          if (expanded) next.delete(group.id);
-          else next.add(group.id);
-          return next;
-        });
+        const open = sections.length > 1 && openGroup === group.id;
         return <Fragment key={group.id}>
-          {item(group.id, false, { expanded, onToggle })}
-          {expanded ? sections.map((section) => item(section.id, true)) : null}
+          {item(group.id, false, open && shelf !== group.id)}
+          {open ? <div className="plugins-rail-sections" role="group" aria-label={t(`pluginCatalog.sections.${group.id}`)}>
+            {sections.map((section) => item(section.id, true))}
+          </div> : null}
         </Fragment>;
       })}
     </nav>

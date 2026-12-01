@@ -140,7 +140,7 @@ describe("PluginsSettings", () => {
       await renderInstalled();
       const scopes = () => [...host.querySelectorAll(".installed-plugin-scope")];
       const headings = () => [...host.querySelectorAll(".installed-plugin-group h2")].map((heading) => heading.textContent);
-      expect(headings()).toEqual(["Updates", "Others"]);
+      expect(headings()).toEqual(["Updates", "Other"]);
       expect(cards()).toEqual(["Alpha", "Beta", "Gamma"]);
       const officialSeals = host.querySelectorAll('.installed-plugin-title [role="img"][aria-label="Official"]');
       expect(officialSeals).toHaveLength(1);

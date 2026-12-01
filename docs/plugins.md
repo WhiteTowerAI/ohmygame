@@ -52,8 +52,10 @@ person's own.
   window, open the details from the list and use **Installed** to go back.
   Switching plugins keeps the last detail tab and any unsaved settings for
   each plugin while the page is open. The list is in groups, each by name:
-  **Updates**, then **Made by you**, then **Others**; with only one group it
-  has no heading. **Made by you** holds the person's own plugins
+  **Updates**, then **Made by you**, then the rest under Discover's groups
+  (**Engines & platforms**, **Agents**, **AI models**, **Creation** and so on),
+  each plugin under the first group Discover lists it in (`discoverGroupOf`);
+  with only one group it has no heading. **Made by you** holds the person's own plugins
   (`personal/<name>`, made with AI) and those developed from a folder, then the
   Plugin Builder's drafts not installed yet: each plugin's newest workspace
   whose plugin isn't installed (`GET /plugins/setup-sessions`). A draft opens its
@@ -61,8 +63,8 @@ person's own.
   `#/plugins/_draft%2F<workspace id>?tab=installed`,
   the id it runs as: what it adds so far, **Keep making**, which opens its
   workspace, and ⋯ or right-click to delete it after asking. A package added
-  from a folder or file is someone's release, so it's under **Others**. Each row
-  shows the installed version and publisher underneath, and **Every project**
+  from a folder or file is someone's release, so it's in Discover's groups. Each row
+  shows the installed version and publisher underneath, and **On everywhere**
   for one on in every project.
   Right-clicking a row offers its update, **On in every project**, the log,
   **Edit with AI** for your own plugins, its folder, and **Uninstall** when it
@@ -101,8 +103,8 @@ person's own.
   on. There is no sort or filter: the groups and a search do that.
   - A side list picks what's shown: **All**, first and by default, a group,
     or a section, each with how many plugins it has. A group with more than
-    one section the market has something in opens to them, with a chevron:
-    the group of what's picked is open, and a picked group's row closes it.
+    one section the market has something in opens to them when it or one of
+    them is picked, under a line from the group; the others stay one row each.
     Groups and sections the market has nothing in are left out. All shows six
     of each group, ones not shown above it first so a plugin in several
     groups isn't repeated unless a group would be left short, and **All N**
