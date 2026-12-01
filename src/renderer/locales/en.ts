@@ -1329,7 +1329,7 @@ const en = {
     backgroundHint: "Receive messages after closing the window. Quit or sleep interrupts the connection.",
     backgroundEnable: "Enable",
     backgroundLater: "Not now",
-    scopeHint: "Turn it on for every project, or switch it for one project from that project's Plugins sheet or by mentioning it with @.",
+    scopeHint: "Turn it on for every project, or switch it for one project from that project's Plugins sheet.",
     asksFor: "Asks for",
     adds: "Adds",
     addsType: "Project type",

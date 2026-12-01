@@ -1310,7 +1310,7 @@ const zhCN: typeof en = {
     backgroundHint: "关闭窗口后仍可接收消息；退出应用或电脑休眠会中断连接。",
     backgroundEnable: "开启",
     backgroundLater: "暂不开启",
-    scopeHint: "可以在所有项目开启，也可以在项目的插件面板里或用 @ 提及它，单独为某个项目开关。",
+    scopeHint: "可以在所有项目开启，也可以在项目的插件面板里单独开关。",
     asksFor: "请求的权限",
     adds: "提供的内容",
     addsType: "项目类型",
