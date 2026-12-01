@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webFrame } from "electron";
 import type { DesktopUpdateState } from "../shared/desktop-update.js";
 import type { ProjectFileEditor, ProjectFileOpenMode } from "../shared/contracts.js";
 import type { PlaytestWatchState } from "../shared/playtest.js";
@@ -33,6 +33,13 @@ if (process.isMainFrame) {
     }),
     setAppearance: (appearance: "system" | "light" | "dark") =>
       ipcRenderer.invoke("ohmygame:set-appearance", appearance) as Promise<void>,
+    // The window's zoom, shared with View › Zoom In and Zoom Out.
+    zoom: Object.freeze({
+      get: () => webFrame.getZoomFactor(),
+      set: (factor: number) => {
+        if (Number.isFinite(factor) && factor >= 0.5 && factor <= 3) webFrame.setZoomFactor(factor);
+      },
+    }),
     readUsageData: () => ipcRenderer.invoke("ohmygame:read-usage-data") as Promise<boolean>,
     onUsageDataChanged: (listener: (enabled: boolean) => void) => {
       ipcRenderer.on("ohmygame:usage-data-changed", (_event, enabled: boolean) => listener(enabled));
