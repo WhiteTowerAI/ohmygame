@@ -2488,7 +2488,8 @@ const en = {
     section: {
       Commands: "Commands",
       Project: "This project",
-      Plugins: "Plugins",
+      Engines: "Engines & platforms",
+      Tools: "Tools",
       Skills: "Skills",
     },
     attachFiles: "Add images or files",

@@ -1004,6 +1004,9 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   as for a dev server in a subfolder such as `apps/game`.
 - Mentions: `@` offers the plugins that suit the project, marking those off
   there (`off`) with what they ask for that isn't allowed yet (`asks`).
+  Engines and platforms come first, then tools; a plugin that only adds model
+  providers or agents isn't offered, as the model menu picks those (`roles`,
+  from `pluginRoles` in `src/shared/plugin-roles.ts`).
   Picking one that is off turns it on in the project first; a prompt that
   mentions a plugin not on in its project gets a 409.
 - Home: the composer's type menu lists the app's types, then plugins' types

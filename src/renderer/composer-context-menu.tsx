@@ -4,7 +4,7 @@ import type { AgentUsageLimit, ConversationCapabilities } from "../shared/contra
 import { AgentUsageInline } from "./agent-usage.js";
 import { ClipboardList, Clock, FileText, Paperclip, Plug, Plus, Share2, Sparkles, WandSparkles } from "./icons.js";
 import { attachmentFiles, type ComposerAttachment } from "./composer-attachments.js";
-import { matchingMentions, mentionQuery, slashCommandQuery, skillDisplayName, type ComposerMention, type ComposerMentionQuery } from "./composer-mentions.js";
+import { isEngineMention, matchingMentions, offersMention, mentionQuery, slashCommandQuery, skillDisplayName, type ComposerMention, type ComposerMentionQuery } from "./composer-mentions.js";
 import { t } from "./i18n.js";
 import { PluginGlyph } from "./plugin-icons.js";
 import { DropdownMenu, Kbd, type MenuEntry } from "./ui/index.js";
@@ -14,7 +14,7 @@ import type { PromptInput } from "./prompt-editor.js";
 type ContextAction = "plan" | "compact" | "publish" | "later";
 interface ContextMenuItem {
   id: string;
-  section: "Commands" | "Project" | "Plugins" | "Skills";
+  section: "Commands" | "Project" | "Engines" | "Tools" | "Skills";
   label: string;
   description: string;
   source?: string;
@@ -68,7 +68,7 @@ export function composerContextItems({ capabilities, query, planning, canToggleP
       const skillName = mention.type === "skill" ? mention.value.displayName ?? skillDisplayName(mention.value.name) : undefined;
       return {
         id: mention.type === "plugin" ? `plugin:${mention.value.id}` : `skill:${mention.value.name}`,
-        section: mention.type === "plugin" ? "Plugins" : fromProject(mention) ? "Project" : "Skills",
+        section: mention.type === "plugin" ? isEngineMention(mention.value) ? "Engines" : "Tools" : fromProject(mention) ? "Project" : "Skills",
         label: mention.type === "plugin" ? mention.value.displayName : mention.value.pluginDisplayName ? `${mention.value.pluginDisplayName}: ${skillName}` : skillName!,
         // One that is off here is turned on when picked.
         description: mention.type === "plugin" && mention.value.off ? t("contextMenu.turnsPluginOn", { description: mention.value.description }) : mention.value.description,
@@ -221,7 +221,7 @@ export function useComposerContextMenu({ prompt, cursor, input, disabled, capabi
     "separator",
     ...(canTogglePlanning ? [{ label: t("planMode.mode"), icon: <ClipboardList size="sm" />, checked: planning, onSelect: onTogglePlanning }] : []),
     { label: t("contextMenu.commandsAndSkills"), icon: <Sparkles size="sm" />, shortcut: "/", onSelect: () => openList("/") },
-    ...(capabilities.plugins.length ? [{ label: t("contextMenu.mentionPlugin"), icon: <Plug size="sm" />, shortcut: "@", onSelect: () => openList("@") }] : []),
+    ...(capabilities.plugins.some(offersMention) ? [{ label: t("contextMenu.mentionPlugin"), icon: <Plug size="sm" />, shortcut: "@", onSelect: () => openList("@") }] : []),
   ];
 
   return {

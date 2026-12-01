@@ -196,6 +196,7 @@ import { PluginMcpHost } from "./plugin-mcp-host.js";
 import { registerConnectionRoutes } from "./connection-routes.js";
 import type { PluginMention } from "../shared/contracts.js";
 import { hasPluginMentionToken, PLUGIN_ARCHIVE_MAX_BYTES, PLUGIN_DOWNLOAD_SOURCES, pluginMentionToken, type PluginAddSource, type PluginDownloadSource, type PluginLogView, type PluginMcpResult, type PluginSourceUpdate, type PluginTheme, type PluginUninstallPreview, type ProjectPluginItem, type ProjectPluginsView, type StorePlugin } from "../shared/plugins.js";
+import { manifestAdds, pluginRoles } from "../shared/plugin-roles.js";
 import { pluginSettingsView } from "../shared/plugin-settings.js";
 import { CORE_PROJECT_TYPES, projectTypePlugin } from "../shared/project-file.js";
 import { getWorkspaceMedia, listWorkspaceFiles, workspaceMediaInfo, locateWorkspaceEntry, readWorkspaceFile, validateWorkspaceFile, WorkspaceError } from "./workspace.js";
@@ -2141,10 +2142,11 @@ export function createApp(options: AppOptions = {}) {
       const on = project ? state?.status === "active" : pluginServices.onInEveryProject(id) && !missing.length;
       const text = (value: string) => localizePluginString(entry, value, locale === "zh-CN" ? "zh-CN" : "en");
       const [publisher, name] = id.split("/") as [string, string];
-      const { appliesTo, icon } = entry.manifest;
+      const { appliesTo, icon, categories, contributes } = entry.manifest;
       return [{
         id,
         name,
+        roles: pluginRoles({ adds: manifestAdds(contributes), categories }),
         displayName: text(entry.manifest.displayName),
         description: text(entry.manifest.description),
         marketplaceId: publisher,

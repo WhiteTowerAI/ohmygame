@@ -1202,6 +1202,8 @@ export interface ConversationCapabilities {
     off?: true;
     /** What turning it on needs the person to allow first. */
     asks?: string[];
+    /** What it is (`pluginRoles`); the @ menu offers engines and tools, as models and agents are picked elsewhere. */
+    roles?: import("./plugin-roles.js").PluginRole[];
   }>;
   skills: Array<{
     name: string;

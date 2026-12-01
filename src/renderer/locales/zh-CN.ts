@@ -2455,7 +2455,8 @@ const zhCN: typeof en = {
     section: {
       Commands: "命令",
       Project: "本项目",
-      Plugins: "插件",
+      Engines: "引擎和平台",
+      Tools: "功能",
       Skills: "技能",
     },
     attachFiles: "添加图片或文件",

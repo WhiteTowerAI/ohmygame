@@ -505,6 +505,10 @@ describe("plugin catalog API", () => {
       expect.objectContaining({ id: "ohmygame/unreal-engine", off: true }),
     ]));
     expect(home.plugins.find((plugin: { id: string }) => plugin.id === "ohmygame/unreal-engine")).toHaveProperty("asks", ["network:127.0.0.1", "network:localhost"]);
+    // Each says what it is, so the composer offers engines and tools, not model services.
+    const roles = (id: string) => home.plugins.find((plugin: { id: string }) => plugin.id === id)?.roles;
+    expect([roles("ohmygame/unity"), roles("ohmygame/game-studio"), roles("ohmygame/meshy"), roles("ohmygame/pixellab")])
+      .toEqual([["engines"], ["tools"], ["models"], ["models", "tools"]]);
     // Plugins that add a project type are picked as the type instead.
     expect(home.plugins.map((plugin: { id: string }) => plugin.id)).not.toContain("ohmygame/godot");
     // One turned off in every project is offered as off, and its Skills aren't.
