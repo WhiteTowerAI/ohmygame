@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closePanel, createPanelNodes, movePanel, PanelLayout, PanelMount, PanelToolbar, showPanel, visiblePanels, type Layout, type PanelDef } from "../src/renderer/panel-layout.js";
 import { PanelTool, PanelToolsMenu } from "../src/renderer/panel-tools.js";
-import { fitLayout, gamePanelAddable, keepLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, saveNewGameLayout, type WorkspacePanel } from "../src/renderer/workspace-layout.js";
+import { fitLayout, gamePanelAddable, keepLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, saveNewGameLayout, typeOnRequest, type WorkspacePanel } from "../src/renderer/workspace-layout.js";
 
 const tabs = (layout: Layout) => Object.fromEntries(Object.entries(layout).map(([area, value]) => [area, value.panels.map((id) => id === value.active ? `*${id}` : id).join(",")]));
 const GAME: WorkspacePanel[] = ["chat", "game", "design", "canvas", "code", "assets"];
@@ -16,10 +16,15 @@ describe("workspace layouts", () => {
   it("offers each project type its panels in one default layout", () => {
     expect(panelsOf({ type: "web-game", webPreviewEnabled: true })).toEqual(GAME);
     expect(tabs(presetLayout("default", GAME))).toMatchObject({ left: "*chat", center: "*game,design,canvas,code,assets", right: "" });
-    // Without a preview there is no game, and the project opens on its code.
+    // A game's Design, Code and Assets wait in the + menu; the Code preset brings its code in.
+    const game = new Set(typeOnRequest({ type: "web-game" }));
+    expect(tabs(presetLayout("default", GAME, undefined, game)).center).toBe("*game,canvas");
+    expect(tabs(presetLayout("code", GAME, undefined, game)).center).toBe("*code,game,canvas");
+    expect(typeOnRequest({ type: "asset-canvas" })).toEqual([]);
+    // Without a preview there is no game, and the project opens on its canvas.
     const general = panelsOf({ type: "general" });
     expect(general).toEqual(GENERAL);
-    expect(tabs(presetLayout("default", general)).center).toBe("*code,design,canvas,assets");
+    expect(tabs(presetLayout("default", general, undefined, game)).center).toBe("*canvas");
     expect(panelsOf({ type: "godot-game" })).toEqual(general);
     // A General project can add the game back, where it then says how to turn the preview on.
     expect(gamePanelAddable({ type: "general" })).toBe(true);
@@ -157,11 +162,12 @@ describe("workspace layouts", () => {
 
   it("opens new panels on the default's front tab", () => {
     // Saved when stories had a Story map, which OhMyGame no longer has, a
-    // Godot project without a preview opens on Code.
+    // Godot project without a preview opens on Canvas.
     const older = ["chat", "story"] as never as WorkspacePanel[];
     const story = { layout: presetLayout("default", older), known: older };
     const general = panelsOf({ type: "godot-game" });
-    expect(tabs(fitLayout(story, general, presetLayout("default", general))).center).toBe("*code,design,canvas,assets");
+    const onRequest = new Set(typeOnRequest({ type: "godot-game" }));
+    expect(tabs(fitLayout(story, general, presetLayout("default", general, undefined, onRequest), onRequest)).center).toBe("*canvas");
   });
 
   it("moves, closes and shows panels", () => {
