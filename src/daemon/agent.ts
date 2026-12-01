@@ -25,7 +25,8 @@ import type { RuntimeEventBus } from "../shared/events.js";
 import { terminalAgentItemId } from "../shared/turns.js";
 import type { AgentRuntimeId, ApprovalDecision, ApprovalRequestDetails } from "../shared/agent-runtimes.js";
 import { NATIVE_FAST_MODE_ENTRY, NATIVE_REASONING_ENTRY, savedConversationReasoningLevel, type StoredConversation } from "./conversations.js";
-import { replayNativeMessages } from "./agent-runtimes/replay.js";
+import { isNativeAssistant, replayNativeMessages } from "./agent-runtimes/replay.js";
+import { codingAgentHandoff, createHistoryTool, HISTORY_GUIDANCE, RECALL_HISTORY } from "./agent-runtimes/history.js";
 import { PROPOSED_PLAN_TOOL } from "./agent-runtimes/driver-context.js";
 import { invokedSkills } from "./agent-runtimes/skills.js";
 import {
@@ -1229,8 +1230,11 @@ export class AgentManager {
       }
 
       const activeTools = this.options.activeToolNames?.(active.mode, managed.session) ?? BASE_TOOL_NAMES;
-      managed.session.setActiveToolsByName?.(managed.session.getAllTools?.().some((tool) => tool.name === "recall_image")
-        ? [...new Set([...activeTools, "recall_image"])] : activeTools);
+      const recallTools = managed.session.getAllTools?.()
+        .filter((tool) => tool.name === "recall_image" || tool.name === RECALL_HISTORY)
+        .map((tool) => tool.name) ?? [];
+      managed.session.setActiveToolsByName?.(recallTools.length
+        ? [...new Set([...activeTools, ...recallTools])] : activeTools);
       appendPromptDetails(managed.session.sessionManager, active, prompt);
       const context = active.mode === "planning" ? PLANNING_CONTEXT : undefined;
       const options = { ...(images.length ? { images: images.map(toPiImage) } : {}), ...(context ? { context } : {}) };
@@ -3147,6 +3151,19 @@ export async function createPiSession(
   snapshotBeforeMessage?: () => Promise<string>,
   toolHooks?: { hooks: HostedToolHooks; mcpTools: ReadonlySet<string> },
 ): Promise<CodingSession> {
+  const historyEntries = () => {
+    const branch = sessionManager.getBranch();
+    // A context edit can remove or replace an item. Recall must not expose the old version.
+    const edited = new Set(branch.flatMap((entry) => entry.type === "context_edit" ? [entry.targetId] : []));
+    return branch.filter((entry) => !edited.has(entry.id));
+  };
+  const history = sessionManager.getBranch().some((entry) => entry.type === "message" && isNativeAssistant(entry.message))
+    ? createHistoryTool(() => {
+      const entries = historyEntries();
+      // The current request often contains the query phrase. Search the turns before it.
+      const current = entries.findLastIndex((entry) => entry.type === "message" && entry.message.role === "user");
+      return conversationItems(current < 0 ? entries : entries.slice(0, current), false);
+    }) : undefined;
   let toolController = new AbortController();
   /** This turn's context, which the run starting now hears beside the person's message. */
   let turnContext: string | undefined;
@@ -3193,7 +3210,7 @@ export async function createPiSession(
   // Trusted-local phase: cwd guides Pi but is not an OS security boundary.
   const { resourceLoader, sessionSettings, pluginSkills } = await createPiResourceLoader(project.workspacePath, agentDir, {
     resolvePluginSkills,
-    appendSystemPrompt: appendSystemPromptForProject(project),
+    appendSystemPrompt: [...appendSystemPromptForProject(project), ...(history ? [HISTORY_GUIDANCE] : [])],
     mcpFactory: mcp?.factory,
     checkpointFactory: guardedCheckpoints,
   });
@@ -3205,7 +3222,7 @@ export async function createPiSession(
       shellPath: sessionSettings.getShellPath(),
       commandPrefix: sessionSettings.getShellCommandPrefix(),
       spawnHook: (context) => ({ ...context, env: projectProcessEnvironment(context.env) }),
-    }) as ToolDefinition, images.recallTool as ToolDefinition, ...customTools],
+    }) as ToolDefinition, images.recallTool as ToolDefinition, ...(history ? [history as ToolDefinition] : []), ...customTools],
     model: model ? compatibleRuntimeModel(model) : undefined,
     // Pi only restores the selected effort once the branch contains a message.
     thinkingLevel: savedConversationReasoningLevel(sessionManager),
@@ -3223,8 +3240,15 @@ export async function createPiSession(
   };
   const convertToLlm = session.agent.convertToLlm;
   session.agent.convertToLlm = async (messages) => {
-    // Turns a coding agent ran reach Pi's model as text, not as calls of tools Pi does not have or calls differently.
-    const converted = await convertToLlm(replayNativeMessages(messages));
+    // Quote recent coding agent turns as historical context for Pi's model.
+    const converted = await convertToLlm(replayNativeMessages(messages, () => {
+      const entries = historyEntries();
+      const lastNative = entries.findLastIndex((entry) => entry.type === "message" && isNativeAssistant(entry.message));
+      const nextTurn = entries.findIndex((entry, index) => index > lastNative && entry.type === "message" && entry.message.role === "user");
+      const earlier = nextTurn < 0 ? entries : entries.slice(0, nextTurn);
+      const original = earlier.find((entry) => entry.type === "message" && entry.message.role === "user");
+      return codingAgentHandoff(conversationItems(earlier, false), original?.type === "message" && !messages.includes(original.message));
+    }));
     return converted.map((message) => message.role === "assistant" ? normalizeAssistantMessage(message) : message);
   };
   installDeepSeekImageFiles(session, agentDir);

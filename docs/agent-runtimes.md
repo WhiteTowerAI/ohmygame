@@ -251,11 +251,20 @@ prompt context and do not make another model call.
 An explicitly expired/not-found native resume receives one fresh-context retry,
 without appending the user message twice. Other failures remain visible.
 Moving back to Pi uses the shared messages; native hidden state is not imported.
-Native turns are replayed to Pi as text (`replay.ts`): the agent's words, each
-tool it used with bounded arguments, and bounded results, merged per turn,
-without reasoning. Replaying them as tool calls taught Pi the CLI's tool names
-and argument shapes; in a probe the text form made the next Pi turn call no
-foreign tools and cut the replayed history by about a third.
+Pi receives a bounded handoff and recent CLI replies as attributed historical
+context (`replay.ts`, `history.ts`). The handoff has up to 4,000 characters for
+the original request if needed, the latest proposed plan, explicit answers,
+outstanding tool failures and a few changed files. Recent replies use up to
+8,000 characters and 12 assistant records, skipping records that do not fit
+and preserving the order of the selected replies. CLI tool arguments,
+outputs and reasoning are excluded from automatic replay. Pi uses its own
+tools and verifies their results.
+
+When a conversation contains CLI history, Pi can search the active branch
+before the current request with `recall_history` and read saved chat items by
+ID. Results are bounded and can be paged. The tool exposes visible chat
+items only. Plans retain their recorded status as proposals until the user's
+messages establish what to carry out.
 
 ### Chat branches
 

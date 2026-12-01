@@ -36,6 +36,7 @@ const BUILT_IN_TOOLS: Record<string, { icon: IconComponent; key: ToolTexts }> = 
   crop_image: { icon: Maximize, key: "cropImage" },
   image_grid_split: { icon: LayoutGrid, key: "splitGrid" },
   recall_image: { icon: Image, key: "recallImage" },
+  recall_history: { icon: Search, key: "recallHistory" },
   generate_video: { icon: Film, key: "generateVideo" },
   video_frame_strip: { icon: Film, key: "videoFrames" },
   video_compose_frames: { icon: Film, key: "composeVideo" },

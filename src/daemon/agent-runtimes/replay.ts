@@ -1,123 +1,81 @@
+import type { UserMessage } from "@earendil-works/pi-ai";
 import { isAgentRuntimeId } from "../../shared/agent-runtimes.js";
 import { findAgentRuntimeDefinition } from "./definitions.js";
-import { PROPOSED_PLAN_TOOL, record as asRecord } from "./driver-context.js";
+import { record } from "./driver-context.js";
 
 /** The `api` of assistant messages a coding agent's turn recorded in the shared session. */
 export const NATIVE_API = "ohmygame-native";
 
-const MAX_RESULT = 2_000;
-const MAX_ARGUMENTS = 400;
+const MAX_RECENT_ITEMS = 12;
+const MAX_RECENT_TEXT = 8_000;
 
-interface ReplayMessage {
-  role?: unknown;
-  api?: unknown;
-  provider?: unknown;
-  content?: unknown;
-  toolCallId?: unknown;
-  isError?: unknown;
+export function isNativeAssistant(message: unknown): boolean {
+  const data = record(message);
+  return data?.role === "assistant" && data.api === NATIVE_API;
 }
 
-type Block = Record<string, unknown>;
-
-/**
- * Prepares a conversation a coding agent worked in for OhMyGame's own agent.
- * A native turn is stored as Pi messages so Undo, branches and the timeline
- * work, but its tool calls use the CLI's tools: names Pi may not have (Skill,
- * Agent, task, web_search) and arguments that do not fit Pi's tools of the
- * same name (Codex's edit is a path, not a replacement). Replayed as calls,
- * they read to the next model as examples of how to call its own tools. Each
- * native turn is replayed as text instead: what the agent said, which tools
- * it used with what, and a bounded account of their results. Everything else
- * passes through unchanged.
- */
+/** Quote native replies as historical context for Pi. Native tool calls and their
+ * results never become assistant examples or tool messages in a Pi request. */
 export function replayNativeMessages<Message>(
   messages: readonly Message[],
-): Message[] {
+  handoff: () => string,
+): Array<Message | UserMessage> {
   const nativeCalls = new Set<string>();
-  const proposedPlans = new Set<string>();
-  const replayed: Message[] = [];
-  let open: { message: ReplayMessage; lines: string[] } | undefined;
-  const close = () => {
-    if (!open) return;
-    const text = open.lines.join("\n\n").trim();
-    if (text)
-      replayed.push({
-        ...open.message,
-        content: [{ type: "text", text }],
-      } as Message);
-    open = undefined;
-  };
+  const replayed: Array<{ message: Message } | { excerpt: string; timestamp: number }> = [];
+  let handoffIndex = -1;
+  let handoffTime = 0;
   for (const message of messages) {
-    const record = message as ReplayMessage;
-    if (record.role === "assistant" && record.api === NATIVE_API) {
-      const agent = agentName(record.provider);
-      open ??= { message: record, lines: [] };
-      for (const block of blocks(record.content)) {
-        if (block.type === "text" && typeof block.text === "string") {
-          if (block.text.trim()) open.lines.push(block.text.trim());
-        } else if (block.type === "toolCall" && block.name === PROPOSED_PLAN_TOOL) {
-          // The plan is what the next agent carries out, so it goes over whole; its result says nothing.
-          if (typeof block.id === "string") proposedPlans.add(block.id);
-          const plan = asRecord(block.arguments)?.plan;
-          if (typeof plan === "string" && plan.trim()) open.lines.push(`[${agent} proposed this plan]\n${plan.trim()}`);
-        } else if (block.type === "toolCall") {
-          if (typeof block.id === "string") nativeCalls.add(block.id);
-          open.lines.push(
-            `[${agent} used ${String(block.name ?? "a tool")}${argumentText(block.arguments)}]`,
-          );
+    const data = record(message);
+    if (isNativeAssistant(message)) {
+      const timestamp = typeof data?.timestamp === "number" ? data.timestamp : 0;
+      const provider = data?.provider;
+      const agent = isAgentRuntimeId(provider)
+        ? findAgentRuntimeDefinition(provider)?.name ?? "Coding agent"
+        : "Coding agent";
+      const lines: string[] = [];
+      for (const block of Array.isArray(data?.content) ? data.content : []) {
+        const part = record(block);
+        if (part?.type === "text" && typeof part.text === "string" && part.text.trim()) {
+          lines.push(part.text.trim());
         }
-        // Native reasoning is not replayed: no other model can verify it.
+        if (part?.type === "toolCall" && typeof part.id === "string") nativeCalls.add(part.id);
       }
-      continue;
+      if (lines.length > 0) {
+        replayed.push({ excerpt: historicalText(`Reply from ${agent}\n${lines.join("\n\n")}`), timestamp });
+      }
+      handoffIndex = replayed.length;
+      handoffTime = timestamp;
+    } else if (data?.role === "toolResult" && typeof data.toolCallId === "string" && nativeCalls.delete(data.toolCallId)) {
+      handoffIndex = replayed.length;
+    } else {
+      replayed.push({ message });
     }
-    if (record.role === "toolResult" && typeof record.toolCallId === "string" && proposedPlans.has(record.toolCallId)) continue;
-    if (
-      record.role === "toolResult" &&
-      typeof record.toolCallId === "string" &&
-      nativeCalls.has(record.toolCallId)
-    ) {
-      // The CLI ran the call within its own turn; its result belongs with the call.
-      open ??= { message: { role: "assistant", api: NATIVE_API }, lines: [] };
-      open.lines.push(resultText(record));
-      continue;
-    }
-    close();
-    replayed.push(message);
   }
-  close();
-  return replayed;
+  if (handoffIndex === -1) return messages.slice();
+
+  const selected = new Set<number>();
+  let remaining = MAX_RECENT_TEXT;
+  for (let index = replayed.length - 1; index >= 0 && selected.size < MAX_RECENT_ITEMS; index--) {
+    const entry = replayed[index]!;
+    if ("message" in entry || entry.excerpt.length > remaining) continue;
+    selected.add(index);
+    remaining -= entry.excerpt.length;
+  }
+
+  const toMessage = (text: string, timestamp: number): UserMessage => ({
+    role: "user", content: [{ type: "text", text }], timestamp,
+  });
+  const output: Array<Message | UserMessage> = [];
+  for (let index = 0; index <= replayed.length; index++) {
+    if (index === handoffIndex) output.push(toMessage(handoff(), handoffTime));
+    const entry = replayed[index];
+    if (!entry) break;
+    if ("message" in entry) output.push(entry.message);
+    else if (selected.has(index)) output.push(toMessage(entry.excerpt, entry.timestamp));
+  }
+  return output;
 }
 
-function agentName(provider: unknown): string {
-  return isAgentRuntimeId(provider)
-    ? (findAgentRuntimeDefinition(provider)?.name ?? "The coding agent")
-    : "The coding agent";
-}
-
-function blocks(content: unknown): Block[] {
-  return Array.isArray(content)
-    ? content.filter(
-        (block): block is Block => !!block && typeof block === "object",
-      )
-    : [];
-}
-
-function argumentText(args: unknown): string {
-  if (!args || typeof args !== "object" || !Object.keys(args).length) return "";
-  const text = JSON.stringify(args);
-  return `: ${text.length > MAX_ARGUMENTS ? `${text.slice(0, MAX_ARGUMENTS)}…` : text}`;
-}
-
-function resultText(result: ReplayMessage): string {
-  const parts = blocks(result.content).map((block) =>
-    block.type === "text" && typeof block.text === "string"
-      ? block.text
-      : block.type === "image"
-        ? "[image]"
-        : "",
-  );
-  const text = parts.join("\n").trim();
-  const clipped =
-    text.length > MAX_RESULT ? `${text.slice(0, MAX_RESULT)}…` : text;
-  return `${result.isError === true ? "Failed" : "Result"}: ${clipped || "(no output)"}`;
+export function historicalText(text: string): string {
+  return `<conversation-history>\n${text.replaceAll("</conversation-history>", "<\\/conversation-history>")}\n</conversation-history>`;
 }

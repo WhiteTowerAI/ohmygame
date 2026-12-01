@@ -2652,6 +2652,7 @@ const en = {
       cropImage: { name: "Crop an image", running: "Cropping an image", done: "Cropped an image", doneMany: "Cropped {{count}} images" },
       splitGrid: { name: "Split an image grid", running: "Splitting an image grid", done: "Split an image grid", doneMany: "Split {{count}} image grids" },
       recallImage: { name: "Look at an image again", running: "Looking at an image again", done: "Looked at an image again", doneMany: "Looked at {{count}} images again" },
+      recallHistory: { name: "Read chat history", running: "Reading chat history", done: "Read chat history", doneMany: "Checked chat history {{count}} times" },
       generateVideo: { name: "Generate a video", running: "Generating a video", done: "Generated a video", doneMany: "Generated {{count}} videos" },
       videoFrames: { name: "Take frames from a video", running: "Taking frames from a video", done: "Took frames from a video", doneMany: "Took frames from {{count}} videos" },
       composeVideo: { name: "Make a video from frames", running: "Making a video from frames", done: "Made a video from frames", doneMany: "Made {{count}} videos from frames" },
