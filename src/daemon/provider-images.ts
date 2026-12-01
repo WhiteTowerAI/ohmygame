@@ -51,11 +51,6 @@ export class ProviderImages implements ImageGenerator {
     private readonly options: ProviderImagesOptions = {},
   ) {}
 
-  /** Plugin models' names and settings are in `locale`; English for agents and checks. */
-  async models(signal?: AbortSignal, locale: PluginLocale = "en"): Promise<ImageModel[]> {
-    return (await this.catalog(signal, locale)).models;
-  }
-
   /** Every connected image provider with its models, or the reason it has none. */
   async catalog(signal?: AbortSignal, locale: PluginLocale = "en"): Promise<ImageModelCatalog> {
     const runtime = await this.runtime().catch(() => undefined);

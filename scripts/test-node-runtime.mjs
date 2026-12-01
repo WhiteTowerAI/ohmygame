@@ -130,10 +130,10 @@ try {
   assert.deepEqual(seedanceConfiguration.arkApiKey, { type: "secret", configured: true });
   assert.deepEqual(seedanceConfiguration.byteplusApiKey, { type: "secret", configured: true });
   assert(!JSON.stringify(seedanceConfiguration).includes("canary"));
-  const images = await fetch(`${daemon.runtime.url}/image-models`, { headers: migrationHeaders }).then(r => r.json());
+  const { models: images } = await fetch(`${daemon.runtime.url}/image-models/catalog`, { headers: migrationHeaders }).then(r => r.json());
   assert(images.some(model => model.provider === "plugin.ohmygame.seedance.ark" && model.id === "doubao-seedream-5-0-pro-260628"));
   assert(!images.some(model => model.provider === "plugin.ohmygame.seedance.ark" && model.id === "doubao-seedream-5-0-flash-260915"), "Existing plugin image choice survives startup migration");
-  const videos = await fetch(`${daemon.runtime.url}/video-models`, { headers: migrationHeaders }).then(r => r.json());
+  const { models: videos } = await fetch(`${daemon.runtime.url}/video-models/catalog`, { headers: migrationHeaders }).then(r => r.json());
   assert(videos.some(model => model.provider === "plugin.ohmygame.minimax.global"));
   assert(videos.some(model => model.provider === "plugin.ohmygame.seedance.ark"));
   assert(videos.some(model => model.provider === "plugin.ohmygame.seedance.byteplus"));

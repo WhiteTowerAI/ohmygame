@@ -2516,7 +2516,6 @@ const en = {
     images: "Attached images",
     files: "Attached files",
     remove: "Remove {{name}}",
-    imageTypes: "Use PNG, JPEG, WebP, or GIF images",
     readFailed: "Could not read {{name}}",
   },
   videoPrompt: {
@@ -2527,7 +2526,6 @@ const en = {
     addImage: "Add or connect an image first",
     imageTypes: "Use PNG, JPEG, or WebP references",
     imageSize: "Image references must be no larger than 30 MB",
-    duration: "Could not read the duration of {{name}}",
   },
   imageViewer: {
     open: "Open {{name}}",
@@ -2946,17 +2944,7 @@ const en = {
     toolAfterCall: "After a tool runs. It can read the outcome.",
     imageBeforeGenerate: "An image is about to be generated. It can change the image's prompt and settings.",
     changedBy: "Changed by plugins",
-    changedFields: "{{plugin}} {{version}}: {{fields}}",
-    fieldSeparator: ", ",
     requestedPrompt: "Prompt before plugins",
-    field: {
-      prompt: "prompt",
-      imageModel: "model",
-      size: "size",
-      resolution: "resolution",
-      aspectRatio: "aspect ratio",
-      transparentBackground: "transparent background",
-    },
   },
   pluginAdd: {
     updateApp: "Update OhMyGame",

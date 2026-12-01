@@ -323,17 +323,6 @@ export class ProjectManager {
     return saved ? project : undefined;
   }
 
-  async setStartupDirectory(id: string, startupDirectory: string): Promise<ProjectState> {
-    const project = this.#projects.get(id);
-    if (!project) throw new Error(`Project not found: ${id}`);
-    // The rest of the run settings stay as the folder has them now.
-    await this.readySettings(id);
-    // Naming where its dev server is asks for the web preview, which a General
-    // project made in an existing folder may have started without.
-    const preview = project.type === "general" && project.pluginType?.preview !== "native" ? { webPreviewEnabled: true } : {};
-    return this.setRunSettings(id, { ...projectRunSettings(project), ...preview, startupDirectory });
-  }
-
   async setRunSettings(id: string, input: ProjectRunSettings): Promise<ProjectState> {
     const project = this.#projects.get(id);
     if (!project) throw new Error(`Project not found: ${id}`);
@@ -670,7 +659,7 @@ export class ProjectManager {
     const project = this.#projects.get(id);
     if (!project) throw new Error(`Project not found: ${id}`);
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(fileName)) throw new Error(`Invalid asset name: ${fileName}`);
-    const folder = mediaFolder(project, "generated");
+    const folder = mediaFolder("generated");
     const generatedDirectory = await importDirectory(project.workspacePath, folder);
 
     const relativePath = path.join(...folder, fileName);
@@ -752,7 +741,7 @@ export class ProjectManager {
       const added = await this.#storeImportedAsset(id, name, (temporary) => "file" in source
         ? copyFile(source.file, temporary, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
         : writeFile(temporary, source.bytes, { flag: "wx" }),
-      placement === "reference" ? CONVERSATION_REFERENCES_DIRECTORY.split("/") : mediaFolder(project, "imported"));
+      placement === "reference" ? CONVERSATION_REFERENCES_DIRECTORY.split("/") : mediaFolder("imported"));
       if (options.audio) await writeAudioCompanions(path.join(project.workspacePath, added), options.audio);
       // A sound copied from another project keeps what its generation recorded beside it.
       else if ("file" in source && await lstat(`${source.file}.audio.json`).then((stats) => stats.isFile(), () => false))
@@ -791,7 +780,7 @@ export class ProjectManager {
   async importWorkspaceFile(id: string, fileName: string, contents: Uint8Array, directory?: string): Promise<string> {
     const project = this.#projects.get(id);
     if (!project) throw new ProjectAssetError("Project not found", 404);
-    const files = mediaFolder(project, "files");
+    const files = mediaFolder("files");
     const parts = directory?.split("/") ?? files;
     if (parts.length < files.length || files.some((part, index) => parts[index] !== part)) throw new ProjectAssetError(`Imported files belong under ${files.join("/")}`, 400);
     return this.#mutateWorkspace(id, () => this.#storeImportedAsset(id, fileName, (temporary) => writeFile(temporary, contents, { flag: "wx" }), parts));
@@ -802,7 +791,7 @@ export class ProjectManager {
     const project = this.#projects.get(id);
     if (!project) throw new ProjectAssetError("Project not found", 404);
     if (!validAssetName(name)) throw new ProjectAssetError("Invalid folder name", 400);
-    const files = mediaFolder(project, "files");
+    const files = mediaFolder("files");
     return this.#mutateWorkspace(id, async () => {
       const parent = await importDirectory(project.workspacePath, files);
       for (let suffix = 1; ; suffix += 1) {
@@ -1344,18 +1333,6 @@ function normalizePreviewPath(value: unknown): string | undefined {
   return `/${normalized.replace(/^\/+/, "")}`;
 }
 
-function projectRunSettings(project: ProjectState): ProjectRunSettings {
-  return {
-    ...previewSettings(project),
-    ...(project.type === "general" ? { webPreviewEnabled: project.webPreviewEnabled ?? false } : {}),
-    startupDirectory: project.startupDirectory ?? ".",
-    startupScript: project.startupScript ?? "dev",
-    ...(project.packageManager ? { packageManager: project.packageManager } : {}),
-    previewPath: project.previewPath ?? "/",
-    previewViewport: project.previewViewport ?? "fit",
-  };
-}
-
 /**
  * Where a project's settings are: in its folder's `.ohmygame/settings.json`,
  * waiting in `project.json` for a folder that can't take them yet, or unknown,
@@ -1843,7 +1820,7 @@ function pathContains(parent: string, child: string): boolean {
  * Where OhMyGame keeps media it makes or copies in for a project, and other files
  * the canvas imports, from the workspace, one name each.
  */
-function mediaFolder(project: ProjectState, kind: "generated" | "imported" | "files"): string[] {
+function mediaFolder(kind: "generated" | "imported" | "files"): string[] {
   return [...PROJECT_MEDIA_DIRECTORY.split("/"), kind];
 }
 

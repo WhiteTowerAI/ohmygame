@@ -10,7 +10,7 @@ import { resolveGameAdapter, type GameAdapter } from "@ohmygame/server/adapters"
 import { inspectGameRules, loadRulesDefinition } from "../packages/server/src/dev.js";
 import { RoomStore } from "../packages/server/src/store.js";
 import { createBuiltInAdapter, createBuiltInAdapters, gomokuRules } from "@ohmygame/games";
-import { MultiplayerClient } from "../src/renderer/multiplayer-client.js";
+import { MultiplayerClient } from "@ohmygame/game-sdk/multiplayer";
 import { isGomokuState } from "@ohmygame/games/gomoku";
 import { LocalMultiplayerRuntime } from "../src/daemon/local-multiplayer.js";
 import { FakePeerConnection } from "./fake-peer-connection.js";

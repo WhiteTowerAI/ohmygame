@@ -3,7 +3,7 @@ import { MINIMAX_RETIRED_RETRY, SEEDANCE_RETIRED_RETRY, SEEDANCE_RETIRED_PROVIDE
 import { observeWorkspaceVersion, workspaceVersion } from "../src/renderer/workspace-version.js";
 import { ApiError, request, ServiceUnreachableError } from "../src/renderer/api.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addCanvasMedia, addCanvasMediaFromProject, addPlugin, addSourceItemToProject, compactConversation, copyProjectMedia, createConversation, createProject, deleteProject, deleteWorkspaceEntry, duplicateProject, getCheckpointChanges, getCheckpointFile, getConversation, getConversationCapabilities, getConversationContextUsage, getExploreGameCover, getHomeComposerCapabilities, getOpenAIEndpointSettings, getProjectCover, getUnfinishedChanges, getUnfinishedRestore, getWorkspaceAsset, getWorkspaceFile, inspectAddedPlugin, listLibrarySources, listModels, listProjects, listWorkspaceFiles, publishProject, readPluginSkill, reapplyCheckpoint, removePendingPrompt, renameConversation, renameProject, renameWorkspaceEntry, restoreUnfinished, reviseLastPrompt, searchLibrarySource, sendPrompt, setConversationModel, setConversationReasoning, setProjectCover, steerPendingPrompt, subscribeToProject, undoCheckpoint, updateAgentDefaults, updateOpenAIEndpointSettings, updateProjectRunSettings, updateProjectStartupDirectory, uploadProjectMedia } from "../src/renderer/api.js";
+import { addCanvasMedia, addCanvasMediaFromProject, addPlugin, addSourceItemToProject, compactConversation, copyProjectMedia, createConversation, createProject, deleteProject, deleteWorkspaceEntry, duplicateProject, getCheckpointChanges, getCheckpointFile, getConversation, getConversationCapabilities, getConversationContextUsage, getExploreGameCover, getHomeComposerCapabilities, getOpenAIEndpointSettings, getProjectCover, getUnfinishedChanges, getUnfinishedRestore, getWorkspaceAsset, getWorkspaceFile, inspectAddedPlugin, listLibrarySources, listModels, listProjects, listWorkspaceFiles, publishProject, readPluginSkill, reapplyCheckpoint, removePendingPrompt, renameConversation, renameProject, renameWorkspaceEntry, restoreUnfinished, reviseLastPrompt, searchLibrarySource, sendPrompt, setConversationModel, setConversationReasoning, setProjectCover, steerPendingPrompt, subscribeToProject, undoCheckpoint, updateAgentDefaults, updateOpenAIEndpointSettings, updateProjectRunSettings, uploadProjectMedia } from "../src/renderer/api.js";
 import { readPluginIconImage, updatePluginDraftIcon, getProjectCoverState, setProjectCoverMode } from "../src/renderer/api.js";
 import { exportProject, saveProjectDownload, streamProjectActivity, turnOnProjectPlugin } from "../src/renderer/api.js";
 import type { RuntimeEvent } from "../src/shared/contracts.js";
@@ -107,19 +107,6 @@ describe("renderer event stream", () => {
       status: 409,
       message: "Wait for the agent to finish before exporting",
     });
-  });
-
-  it("saves the configured project startup directory", async () => {
-    installWindow();
-    const project = { id: "project-1", name: "Game", type: "web-game", updatedAt: new Date(0).toISOString(), workspacePath: "/tmp/project-1", startupDirectory: "apps/game", preview: { status: "stopped" } };
-    const fetchMock = vi.fn(async () => Response.json(project));
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(updateProjectStartupDirectory(project.id, project.startupDirectory)).resolves.toEqual(project);
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/projects/project-1/settings/startup-directory",
-      expect.objectContaining({ method: "PUT", body: JSON.stringify({ startupDirectory: "apps/game" }) }),
-    );
   });
 
   it("saves a project's run and playtest settings together", async () => {

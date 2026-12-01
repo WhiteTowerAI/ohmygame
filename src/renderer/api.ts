@@ -39,7 +39,6 @@ import {
   type LibrarySourceSearchRequest,
   type MediaModelDefaults,
   type MediaModelUsage,
-  type ImageModel,
   type ImageModelCatalog,
   type ModelAuthEvent,
   type ModelAuthMethod,
@@ -310,13 +309,6 @@ export async function getExampleCover(exampleId: string): Promise<Blob | undefin
 
 export async function renameProject(projectId: string, name: string): Promise<ProjectState> {
   return request(`/projects/${projectId}`, { method: "PATCH", body: JSON.stringify({ name }) });
-}
-
-export async function updateProjectStartupDirectory(projectId: string, startupDirectory: string): Promise<ProjectState> {
-  return request(`/projects/${projectId}/settings/startup-directory`, {
-    method: "PUT",
-    body: JSON.stringify({ startupDirectory }),
-  });
 }
 
 export async function updateProjectRunSettings(projectId: string, input: ProjectRunSettings): Promise<ProjectState> {
@@ -711,15 +703,6 @@ export function subscribeToModelAuth(
   const controller = new AbortController();
   void streamModelAuthEvents(operationId, controller.signal, handlers);
   return () => controller.abort();
-}
-
-/** Plugin models' names and settings come in the app's language. */
-export async function listImageModels(): Promise<ImageModel[]> {
-  return request(`/image-models?locale=${encodeURIComponent(language)}`);
-}
-
-export async function listVideoModels(): Promise<VideoModel[]> {
-  return request("/video-models");
 }
 
 /** Image models grouped by connected provider, with the reason a provider has none. */

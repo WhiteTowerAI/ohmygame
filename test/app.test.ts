@@ -304,10 +304,17 @@ describe("daemon", () => {
     const project = (await app.inject({ method: "POST", url: "/projects", payload: { name: "Nested workspace", type, workspacePath } })).json();
     expect(project.preview).toEqual({ status: "waiting" });
 
+    const runSettings = {
+      startupDirectory: "apps/game",
+      startupScript: "dev",
+      previewPath: "/",
+      previewViewport: "fit",
+      ...(type === "general" ? { webPreviewEnabled: true } : {}),
+    };
     const configured = await app.inject({
       method: "PUT",
-      url: `/projects/${project.id}/settings/startup-directory`,
-      payload: { startupDirectory: "apps/game" },
+      url: `/projects/${project.id}/settings/run`,
+      payload: runSettings,
     });
     expect(configured.statusCode).toBe(200);
     expect(configured.json()).toMatchObject({ startupDirectory: "apps/game", preview: { status: "stopped" } });
@@ -349,8 +356,8 @@ describe("daemon", () => {
 
     const invalid = await app.inject({
       method: "PUT",
-      url: `/projects/${project.id}/settings/startup-directory`,
-      payload: { startupDirectory: "../outside" },
+      url: `/projects/${project.id}/settings/run`,
+      payload: { ...runSettings, startupDirectory: "../outside" },
     });
     expect(invalid.statusCode).toBe(400);
     expect(invalid.json()).toEqual({ error: "Startup directory must be a relative path inside the project workspace" });

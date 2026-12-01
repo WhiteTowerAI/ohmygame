@@ -57,14 +57,11 @@ import {
   FileIcon,
   FileTextIcon,
   FireIcon,
-  FlagIcon,
   FolderIcon,
   FolderOpenIcon,
   FolderWithFilesIcon,
   GalleryIcon,
-  GalleryRemoveIcon,
   GalleryWideIcon,
-  GameboyIcon,
   GamepadIcon,
   GhostSmileIcon,
   GlobalIcon,
@@ -77,7 +74,6 @@ import {
   ImportIcon,
   InfoCircleIcon,
   KeyIcon,
-  LaptopMinimalisticIcon,
   LayersIcon,
   LeafIcon,
   LightbulbIcon,
@@ -93,7 +89,6 @@ import {
   PaletteIcon,
   PaperclipIcon,
   PauseIcon,
-  Pen2Icon,
   PenIcon,
   PenNewSquareIcon,
   PlanetIcon,
@@ -138,7 +133,6 @@ import {
   VideoFrameIcon,
   VolumeCrossIcon,
   VolumeLoudIcon,
-  WiFiIcon,
   Widget4Icon,
   WidgetIcon,
   WindowFrameIcon,
@@ -232,9 +226,6 @@ export const Move = drawn("move-linear", [
   ["path", { d: "M18.5 9.5L21 12L18.5 14.5" }],
 ]);
 
-/** Six dots for drag handles. */
-export const Grip = drawn("grip-linear", [9, 15].flatMap((cx) => [6, 12, 18].map((cy): Shape => ["circle", { cx, cy, r: 1, fill: "currentColor" }])));
-
 /** A quarter arc over a faint ring; spins on its own. */
 export const Spinner = drawn("spinner-linear", [
   ["path", { d: "M21 12C21 16.97 16.97 21 12 21C7.03 21 3 16.97 3 12C3 7.03 7.03 3 12 3", opacity: 0.25 }],
@@ -271,7 +262,6 @@ export const Bolt = icon(BoltIcon);
 export const Book = icon(BookIcon);
 export const Bot = icon(BotIcon);
 export const Box = icon(BoxIcon);
-export const Brush = icon(Pen2Icon);
 export const Camera = icon(CameraIcon);
 export const Captions = icon(SubtitlesIcon);
 export const Cat = icon(CatIcon);
@@ -314,13 +304,11 @@ export const FileStyle = icon(HashtagIcon);
 export const FileText = icon(FileTextIcon);
 export const Film = icon(VideoFrameIcon);
 export const Fire = icon(FireIcon);
-export const Flag = icon(FlagIcon);
 export const Folder = icon(FolderIcon);
 export const FolderOpen = icon(FolderOpenIcon);
 export const FolderPlus = icon(AddFolderIcon);
 export const FolderWithFiles = icon(FolderWithFilesIcon);
 export const GalleryWide = icon(GalleryWideIcon);
-export const Gameboy = icon(GameboyIcon);
 export const Gamepad2 = icon(GamepadIcon);
 export const Gauge = icon(SpeedometerMiddleIcon);
 export const GhostSmile = icon(GhostSmileIcon);
@@ -330,11 +318,9 @@ export const Heart = icon(HeartIcon);
 export const History = icon(HistoryIcon);
 export const House = icon(HomeIcon);
 export const Image = icon(GalleryIcon);
-export const ImageOff = icon(GalleryRemoveIcon);
 export const Import = icon(ImportIcon);
 export const InfoCircle = icon(InfoCircleIcon);
 export const Key = icon(KeyIcon);
-export const LaptopMinimalistic = icon(LaptopMinimalisticIcon);
 export const Layers3 = icon(LayersIcon);
 export const LayoutGrid = icon(Widget4Icon);
 export const Library = icon(LibraryIcon);
@@ -398,7 +384,6 @@ export const Volume2 = icon(VolumeLoudIcon);
 export const VolumeX = icon(VolumeCrossIcon);
 export const WandSparkles = icon(MagicWandIcon);
 export const Widget = icon(WidgetIcon);
-export const Wifi = icon(WiFiIcon);
 export const WindowFrame = icon(WindowFrameIcon);
 export const X = icon(CloseIcon);
 

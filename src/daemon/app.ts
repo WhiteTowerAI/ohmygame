@@ -320,15 +320,6 @@ const projectAppearanceSchema = {
   },
 } as const;
 
-const startupDirectorySchema = {
-  body: {
-    type: "object",
-    additionalProperties: false,
-    required: ["startupDirectory"],
-    properties: { startupDirectory: { type: "string", minLength: 1, maxLength: 1_000 } },
-  },
-} as const;
-
 const runSettingsSchema = {
   body: {
     type: "object",
@@ -1473,7 +1464,7 @@ export function createApp(options: AppOptions = {}) {
         { hooks: toolHooks, mcpTools },
       );
     }),
-    activeToolNames: (project, mode, session) => {
+    activeToolNames: (mode, session) => {
       const registered = session.getAllTools?.().map((tool) => tool.name) ?? [];
       return projectPiToolNames(mode, TOOL_IDS, registered, webSearch.enabled());
     },
@@ -3951,23 +3942,6 @@ export function createApp(options: AppOptions = {}) {
     return project;
   };
 
-  app.put<{ Params: { projectId: string }; Body: { startupDirectory: string } }>(
-    "/projects/:projectId/settings/startup-directory",
-    { schema: startupDirectorySchema },
-    async (request, reply) => {
-      const existing = projects.get(request.params.projectId);
-      if (!existing) return reply.code(404).send({ error: "Project not found" });
-      const before = { ...existing };
-      try {
-        const project = await projects.setStartupDirectory(request.params.projectId, request.body.startupDirectory);
-        return await syncRunSettings(before, project);
-      } catch (cause) {
-        const statusCode = (cause as Error).message.startsWith("Project not found") ? 404 : 400;
-        return reply.code(statusCode).send({ error: cause instanceof Error ? cause.message : String(cause) });
-      }
-    },
-  );
-
   app.put<{
     Params: { projectId: string };
     Body: ProjectRunSettings;
@@ -4623,8 +4597,6 @@ export function createApp(options: AppOptions = {}) {
     pluginModelProviders,
   });
 
-  app.get<{ Querystring: { locale?: string } }>("/image-models", async (request) => providerImages.models(undefined, request.query.locale === "zh-CN" ? "zh-CN" : "en"));
-  app.get("/video-models", async () => providerVideos.models());
   app.get("/audio-models/catalog", async () => providerAudio.catalog());
   for (const kind of AUDIO_KINDS) {
     app.put<{ Body: AgentModelRef }>(`/audio-models/${kind}/default`, { schema: { body: modelRefSchema } }, async (request, reply) => {

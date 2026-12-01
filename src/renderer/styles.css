@@ -1409,11 +1409,6 @@ select.settings-search-input {
   color: var(--color-text-secondary);
 }
 
-.project-type-mark.is-own-icon {
-  width: 20px;
-  height: 20px;
-}
-
 .project-type-godot-icon {
   width: 14px;
   height: 14px;
@@ -3189,17 +3184,6 @@ select.settings-search-input {
   align-items: center;
   gap: 8px;
 }
-.library-dialog-footer-actions > span {
-  max-width: 180px;
-  overflow: hidden;
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.library-dialog-footer-actions > span.is-error {
-  color: var(--danger);
-}
 .library-dialog-footer-actions > button {
   display: inline-flex;
   height: 34px;
@@ -3218,17 +3202,6 @@ select.settings-search-input {
 }
 .library-dialog-footer-actions > button:hover:not(:disabled) {
   background: var(--surface-hover);
-}
-.library-dialog-footer-actions > button.is-primary {
-  background: var(--theme-accent);
-  color: var(--accent-ink);
-}
-.library-dialog-footer-actions > button.is-primary:hover:not(:disabled) {
-  background: var(--theme-accent-hover);
-}
-.library-dialog-footer-actions > button:disabled {
-  cursor: default;
-  opacity: 0.65;
 }
 .plugin-file-picker {
   display: grid;
@@ -11032,11 +11005,6 @@ summary.work-summary:hover {
     width: 100%;
     flex-wrap: wrap;
     justify-content: flex-end;
-  }
-  .library-dialog-footer-actions > span {
-    max-width: none;
-    flex: 1 0 100%;
-    text-align: right;
   }
   .agent-pane {
     border-right: 0;

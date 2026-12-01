@@ -2483,7 +2483,6 @@ const zhCN: typeof en = {
     images: "已添加的图片",
     files: "已添加的文件",
     remove: "移除 {{name}}",
-    imageTypes: "请使用 PNG、JPEG、WebP 或 GIF 图片",
     readFailed: "无法读取 {{name}}",
   },
   videoPrompt: {
@@ -2494,7 +2493,6 @@ const zhCN: typeof en = {
     addImage: "请先添加或连接一张图片",
     imageTypes: "参考图请使用 PNG、JPEG 或 WebP",
     imageSize: "参考图不能超过 30 MB",
-    duration: "无法读取 {{name}} 的时长",
   },
   imageViewer: {
     open: "打开{{name}}",
@@ -2899,17 +2897,7 @@ const zhCN: typeof en = {
     toolAfterCall: "工具运行后。它可以读取执行结果。",
     imageBeforeGenerate: "生成图片之前。它可以修改图片的提示词和设置。",
     changedBy: "插件做的修改",
-    changedFields: "{{plugin}} {{version}}：{{fields}}",
-    fieldSeparator: "、",
     requestedPrompt: "插件修改前的提示词",
-    field: {
-      prompt: "提示词",
-      imageModel: "模型",
-      size: "尺寸",
-      resolution: "分辨率",
-      aspectRatio: "画面比例",
-      transparentBackground: "透明背景",
-    },
   },
   pluginAdd: {
     updateApp: "更新 OhMyGame",

@@ -80,12 +80,6 @@ export interface SavedToolApproval extends ToolApprovalScope {
   digest: string;
 }
 
-/** Argument changes are never accepted. Remembering requires explicit human consent. */
-export type ToolHookDecision =
-  | { decision: "allow" }
-  | { decision: "deny"; reason: string }
-  | { decision: "ask"; reason: string; remember?: ToolApprovalScope };
-
 /** Read-only outcome; text is bounded and binary content is never included. */
 export interface ToolHookResult extends ToolHookInput {
   status: "succeeded" | "failed";
@@ -114,12 +108,6 @@ export type ImageHookChange = Partial<Omit<ImageHookInput, "references">>;
 
 /** The fields `image.beforeGenerate` may change, in the order they are checked. */
 export const IMAGE_HOOK_CHANGE_FIELDS = ["prompt", "imageModel", "size", "resolution", "aspectRatio", "transparentBackground"] as const satisfies ReadonlyArray<keyof ImageHookChange>;
-
-/** What a hook that only hears may return: a line the app shows the person under the plugin's name. */
-export interface HookNotice {
-  notice?: string;
-  tone?: "default" | "danger";
-}
 
 /** Longest notice the app shows; longer ones are cut. */
 export const HOOK_NOTICE_MAX_CHARS = 300;
