@@ -73,44 +73,49 @@ person's own.
   **Updates** when it has more than one and nothing is searched. Updates that
   ask for new permissions need individual review.
 - **Discover** lists the [plugin market](#the-plugin-market)'s plugins in
-  sections (`SECTIONS` in `plugin-discover.tsx`), first by what a plugin is,
-  then by what someone wants to make. What a plugin is comes from what its
-  manifest adds, not from its categories (`pluginRoles` in
-  `src/shared/plugin-roles.ts`), so a plugin that only adds an image model is
-  never listed among art tools:
+  groups, most with sections (`GROUPS` in `plugin-discover.tsx`). The groups
+  are general kinds of plugin, not the ones the market has today, so a new
+  plugin has somewhere to go. Which group comes from what the manifest adds,
+  not from its categories (`pluginRoles` in `src/shared/plugin-roles.ts`), so
+  a plugin that only adds an image model is never listed among art tools:
   - **Engines & platforms**: it adds a project type or has the `engine`
     category. Its tools and Skills are part of it.
   - **Agents**: it adds an agent.
-  - **Model services**: it adds a model provider. **Model gateways** holds
-    those with the `gateway` category, which serve many companies' models
-    through one key. **Language models**, **Image generation**, **Video
-    generation**, **Sound generation** and **3D generation** hold every
-    service that makes that kind, gateways last (All shows a gateway only
-    under Model gateways); the kinds come from the manifest, so a plugin can't
-    claim one it doesn't implement.
-  - **Tools**: anything else, in sections by its categories: **Art & pixel
-    art**, **3D**, **Sound**, **Video**, **Levels & gameplay**, **Testing &
-    publishing** and **Connections**.
+  - **AI models**: it adds a model provider. **Gateways** holds those with the
+    `gateway` category, which serve many companies' models through one key.
+    **Language**, **Image**, **Video**, **Audio** and **3D** hold every
+    service that makes that kind, gateways last; the kinds come from the
+    manifest, so a plugin can't claim one it doesn't implement.
+  - Anything else is a tool, in a group by its categories: **Creation**
+    (**Art**, **3D**, **Audio**, **Video**, **Gameplay & levels**, **Story &
+    text**, **Templates**), **Testing & publishing** (**Testing**,
+    **Publishing**, **Online & live ops**), **Workflow & integrations**
+    (**Workflow**, **Integrations**) and **Other** (**Appearance**,
+    **Learning**, and **Uncategorized** for what names no category).
 
-  A plugin can have more than one role, as a model service with a Skill for
-  using it is also an art tool, and is then in each section. What no section
-  takes is under **Other**. Within a section plugins go by name. **Featured**
-  (the index's picks: first in All, an entry of its own in the side list,
-  and first in each section) is reserved but not shown until the market's
-  picks are made: `SHOW_FEATURED` in `plugin-discover.tsx` turns it on. There
-  is no sort or filter: forty-odd plugins fit in sections, and a search does
-  the rest.
-  - A side list picks what's shown: **All**, first and by default, or one
-    section, each with how many plugins it has, model services and tools each
-    under a heading. Sections the market has nothing in are left out. All shows four of each
-    section, ones not shown above it first so a provider in several sections
-    isn't repeated unless a section would be left short, and **All N** picks
-    the section for the rest. A picked section shows all of it, from the top.
-    On a narrow window the side list becomes a row above the cards.
+  A plugin can be in more than one group, as a model service with a Skill for
+  using it is also an art tool. Within a section plugins go by name.
+  **Featured** (the index's picks: first in All, an entry of its own in the
+  side list, and first in each section) is reserved but not shown until the
+  market's picks are made: `SHOW_FEATURED` in `plugin-discover.tsx` turns it
+  on. There is no sort or filter: the groups and a search do that.
+  - A side list picks what's shown: **All**, first and by default, a group,
+    or a section, each with how many plugins it has. A group with more than
+    one section the market has something in opens to them, with a chevron:
+    the group of what's picked is open, and a picked group's row closes it.
+    Groups and sections the market has nothing in are left out. All shows six
+    of each group, ones not shown above it first so a plugin in several
+    groups isn't repeated unless a group would be left short, and **All N**
+    picks the group for the rest. A group shows its sections, each plugin
+    once, in the first section it's in, so a gateway only under Gateways; a
+    group with one such section, or a section, shows all of it, from the top. A section's heading names its
+    group where it stands alone (**AI models · Image**). On a narrow window
+    the side list becomes a row of groups above the cards.
   - A search narrows what's shown and lists each match once; a new search
-    starts from All. Sections it left empty stay in the side list, greyed. Search also
-    reads each section's words in both languages, so "配音" or "voice" finds
-    every plugin under **Sound generation** even when it says "speech".
+    starts from All. What it left empty stays in the side list, greyed.
+    Search also reads each group's and section's words in both languages, so
+    "配音" or "voice" finds every plugin under **AI models · Audio** even when
+    it says "speech".
   - A card is one button. It shows the plugin's icon, or its first letter,
     then its name, **Installed** when it is, and its description. **Official**
     and **Beta** are on the plugin's page: nearly every plugin listed is both,

@@ -39,8 +39,9 @@ export function parseAppRoute(hash: string): AppRoute {
   const builderMatch = /^#\/plugins\/builder\/([0-9a-f-]{36})(?:\/conversations\/([^/]+))?$/.exec(hash);
   if (builderMatch?.[1]) return { page: "plugin-builder", sessionId: builderMatch[1], ...(builderMatch[2] ? { conversationId: decodeURIComponent(builderMatch[2]) } : {}) };
   const sectionMatch = /^#\/plugins\?section=([a-z0-9-]+)$/.exec(hash);
-  if (sectionMatch?.[1] && (PLUGINS_SECTIONS as readonly string[]).includes(sectionMatch[1])) {
-    return { page: "plugins", section: sectionMatch[1] as PluginsSection };
+  const section = sectionMatch?.[1] && (OLD_PLUGINS_SECTIONS[sectionMatch[1]] ?? sectionMatch[1]);
+  if (section && (PLUGINS_SECTIONS as readonly string[]).includes(section)) {
+    return { page: "plugins", section: section as PluginsSection };
   }
   // compat: since beta.5.12, remove from beta.7 and 2027-01-28. `adds=projectType` was Discover filtered to project types.
   if (/^#\/plugins\?adds=projectType$/.test(hash)) return { page: "plugins", section: "engine" };
@@ -146,13 +147,21 @@ export function pluginsTabHash(tab: PluginsTab): string {
   return `#/plugins?tab=${tab}`;
 }
 
-/** Discover's sections (`plugin-discover.tsx`): engines, agents, model services, then tools in the order a game is made. */
+/** Discover's groups and their sections (`GROUPS` in `plugin-discover.tsx`). */
 export const PLUGINS_SECTIONS = [
   "featured", "engine", "agent",
-  "models-gateway", "models-language", "models-image", "models-video", "models-audio", "models-3d",
-  "art", "3d", "audio", "video", "design", "ship", "connect", "other",
+  "models", "models-gateway", "models-language", "models-image", "models-video", "models-audio", "models-3d",
+  "create", "create-art", "create-3d", "create-audio", "create-video", "create-design", "create-story", "create-templates",
+  "ship", "ship-testing", "ship-publishing", "ship-online",
+  "connect", "connect-workflow", "connect-integration",
+  "more", "more-theme", "more-learning", "other",
 ] as const;
 export type PluginsSection = (typeof PLUGINS_SECTIONS)[number];
+
+/** Sections Discover had before its groups, and where they went. Remove after 2027-06-01. */
+const OLD_PLUGINS_SECTIONS: Readonly<Record<string, PluginsSection>> = {
+  image: "models-image", audio: "models-audio", "3d": "models-3d", video: "models-video", design: "create-design",
+};
 
 /** Discover, scrolled to one of its sections. */
 export function pluginsSectionHash(section: PluginsSection): string {
