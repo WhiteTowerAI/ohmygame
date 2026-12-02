@@ -19,7 +19,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createTrackedWriteTool, fileChangeMetadata } from "./file-line-changes.js";
 import { readWorkspaceNotice } from "./workspace-notice.js";
-import type { PromptSource, AgentContextUsage, AgentMessagePhase, AgentReasoningLevel, AgentStatus, CheckpointChangeItem, ConversationAgentState, ConversationAttachment, PendingPrompt, PlanState, PluginMention, PromptMode, ProjectAgentActivity, ProjectState, PromptImage, PromptReference, QuestionnaireAnswer, QuestionnaireQuestion, QuestionnaireInput, QuestionnaireResponse, QuestionnaireResult, ResponsesTransportMode, ThreadItem, ThreadItemError, ToolArtifact, TurnChanges } from "../shared/contracts.js";
+import type { PromptSource, AgentContextUsage, AgentMessagePhase, AgentReasoningLevel, AgentStatus, CheckpointChangeItem, ConversationAgentState, ConversationAttachment, NativeActivity, PendingPrompt, PlanState, PluginMention, PromptMode, ProjectAgentActivity, ProjectState, PromptImage, PromptReference, QuestionnaireAnswer, QuestionnaireQuestion, QuestionnaireInput, QuestionnaireResponse, QuestionnaireResult, ResponsesTransportMode, ThreadItem, ThreadItemError, ToolArtifact, TurnChanges } from "../shared/contracts.js";
 import { hasPluginMentionToken, parsePluginMentions, serializePluginMentions } from "../shared/plugins.js";
 import type { RuntimeEventBus } from "../shared/events.js";
 import { terminalAgentItemId } from "../shared/turns.js";
@@ -80,6 +80,9 @@ export interface CodingSession {
   compact?(customInstructions?: string): Promise<unknown>;
   abortCompaction?(): void;
   getContextUsage?(): AgentContextUsage | undefined;
+  nativeActivity?(): NativeActivity | undefined;
+  answerNativeApproval?(requestId: string, decision: ApprovalDecision): boolean;
+  cancelNativeTask?(id: string): Promise<void>;
   clearQueue?(): { steering: string[]; followUp: string[] };
   navigateTree?(targetId: string, options?: { summarize?: boolean }): Promise<{ editorText?: string; cancelled: boolean }>;
   abort(): Promise<void>;
@@ -1579,10 +1582,23 @@ export class AgentManager {
     });
   }
 
+  nativeActivity(projectId: string, conversationId: string): NativeActivity | undefined {
+    return this.#sessions.get(conversationKey(projectId, conversationId))?.session.nativeActivity?.();
+  }
+
+  async cancelNativeTask(projectId: string, conversationId: string, id: string): Promise<void> {
+    const session = this.#sessions.get(conversationKey(projectId, conversationId))?.session;
+    if (!session?.cancelNativeTask) throw new Error("The agent has no active native tasks");
+    await session.cancelNativeTask(id);
+  }
+
   answerApproval(projectId: string, conversationId: string, requestId: string, decision: ApprovalDecision): void {
     const key = conversationKey(projectId, conversationId);
     const pending = this.#approvals.get(key)?.get(requestId);
-    if (!pending) throw new Error("Approval request is no longer active");
+    if (!pending) {
+      if (this.#sessions.get(key)?.session.answerNativeApproval?.(requestId, decision)) return;
+      throw new Error("Approval request is no longer active");
+    }
     if (decision === "allow-always" && !pending.item.request.always) throw new Error("This request can only be allowed once");
     this.#approvals.get(key)?.delete(requestId);
     pending.removeAbortListener?.();

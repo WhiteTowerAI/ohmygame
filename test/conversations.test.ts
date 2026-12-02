@@ -7,7 +7,7 @@ import { latestNativeSession } from "../src/daemon/agent-runtimes/native-session
 import { foldUsageReport, turnFiguresAt, type TurnFigures } from "../src/daemon/agent-runtimes/codex.js";
 import { ConversationImageStore } from "../src/daemon/conversation-images.js";
 import { carrySettings } from "../src/daemon/agent.js";
-import { ConversationManager, defaultConversationTitle } from "../src/daemon/conversations.js";
+import { ConversationManager, defaultConversationTitle, usesCodexAcp } from "../src/daemon/conversations.js";
 import type { ProjectState } from "../src/shared/contracts.js";
 
 describe("ConversationManager", () => {
@@ -19,6 +19,9 @@ describe("ConversationManager", () => {
     const reopened = await conversations.get(project, created.summary.id);
 
     expect(reopened).toEqual(created);
+    const manager = conversations.open(project, created);
+    expect(usesCodexAcp(manager)).toBe(true);
+    expect(usesCodexAcp(SessionManager.inMemory(project.workspacePath))).toBe(false);
     expect(await conversations.list(project)).toEqual([created.summary]);
     expect(created.summary).toMatchObject({
       projectId: project.id,
@@ -244,7 +247,8 @@ describe("ConversationManager", () => {
     const left = session.getBranch();
     session.branch(edited);
     carrySettings(session, left);
-    const carried = session.getBranch().filter((entry) => entry.type === "custom");
+    const carried = session.getBranch().filter((entry) =>
+      entry.type === "custom" && ["ohmygame-native-reasoning", "ohmygame-native-fast-mode"].includes(entry.customType));
     expect(carried.map((entry) => entry.type === "custom" && entry.data)).toEqual([
       { version: 1, ...{ provider: model.provider, model: model.id }, level: "xhigh" },
       { version: 1, ...{ provider: model.provider, model: model.id }, enabled: true },

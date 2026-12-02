@@ -1,11 +1,12 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createRequire } from "node:module";
 import { mkdir, readFile, writeFile, stat, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type {
   SessionManager,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { AgentModel, AgentUsageLimit } from "../../shared/contracts.js";
+import type { AgentModel, AgentUsageLimit, NativeActivity } from "../../shared/contracts.js";
 import {
   ACCOUNT_RUNTIME_IDS,
   AGENT_RUNTIME_IDS,
@@ -24,14 +25,17 @@ import {
   type AgentAccountProfile,
   type AgentAccountProfileStatus,
 } from "../../shared/agent-runtimes.js";
+import { EXTERNAL_MCP_SERVER_NAME } from "../../shared/external-mcp.js";
 import type { SkillCatalogItem } from "../agent.js";
+import { usesCodexAcp } from "../conversations.js";
 import type { EffectiveMcpConfig, McpGuard, PluginMcpHost } from "../plugin-mcp-host.js";
 import {
   agentRuntimeDefinition,
   agentRuntimeIds,
   findAgentRuntimeDefinition,
 } from "./definitions.js";
-import { AcpDriver } from "./acp.js";
+import { AcpActivity } from "./acp-activity.js";
+import { AcpDriver, CodexAcpDriver } from "./acp.js";
 import {
   AgentRuntimeCompatibilityError,
   checkRuntimeVersionRequirement,
@@ -150,6 +154,7 @@ export interface NativeSessionRequest {
   snapshotBeforeMessage?: () => Promise<string>;
   turnNotice?: () => Promise<string | undefined>;
   requestUserInput: NativeTurnSink["requestUserInput"];
+  onNativeActivity?: (activity?: NativeActivity) => void;
   requestApproval(
     details: ApprovalRequestDetails,
     toolCallId: string,
@@ -665,6 +670,9 @@ export class AgentRuntimeService {
   async createSession(
     request: NativeSessionRequest,
   ): Promise<NativeCodingSession> {
+    const acpEntry = request.runtime === "codex-cli" && usesCodexAcp(request.sessionManager)
+      ? createRequire(import.meta.url).resolve("@agentclientprotocol/codex-acp")
+      : undefined;
     request = { ...request, profileId: isAccountRuntimeId(request.runtime) ? this.#profileId(request.runtime, request.profileId) : undefined };
     if (!isBuiltInAgentRuntimeId(request.runtime)) await this.#pluginAgents;
     const settings = this.settings.get(request.runtime);
@@ -721,9 +729,9 @@ export class AgentRuntimeService {
     const env = await this.#environment(request.runtime, binary.path, request.profileId);
     if (request.runtime === "claude-code-cli" && settings.identifyAsOhMyGame)
       Object.assign(env, CLAUDE_CLIENT_ENV);
-    // Codex conversations with the same executable, environment and Skills share one app server.
+    // Legacy Codex conversations with the same executable, environment and Skills share one app server.
     const codexServer =
-      request.runtime === "codex-cli"
+      request.runtime === "codex-cli" && !acpEntry
         ? await codexServerIdentity(
             this.#root,
             binary.path,
@@ -731,6 +739,7 @@ export class AgentRuntimeService {
             request.skillDirectories,
           )
         : undefined;
+    let acpActivity = acpEntry ? new AcpActivity(request.onNativeActivity) : undefined;
     const revoke = new Set<() => void>();
     const context = (
       resume: string | undefined,
@@ -768,15 +777,38 @@ export class AgentRuntimeService {
       ...(request.fastMode ? { fastMode: true } : {}),
       ...(resume ? { resume } : {}),
     });
+    let previousDriver = false;
     const createDriver = (
       resume: string | undefined,
       current: { model: string; reasoningLevel?: string },
     ): NativeDriver => {
-      return driverFor(request.runtime, context(
-        resume,
-        current.model,
-        current.reasoningLevel,
-      ));
+      const driverContext = context(resume, current.model, current.reasoningLevel);
+      if (!acpEntry) return driverFor(request.runtime, driverContext);
+      if (previousDriver && !resume) {
+        acpActivity?.close();
+        acpActivity = new AcpActivity(request.onNativeActivity);
+      }
+      previousDriver = true;
+      return new CodexAcpDriver({
+        ...driverContext,
+        acpActivity,
+        binaryPath: process.execPath,
+        env: {
+          ...env,
+          ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+          CODEX_PATH: binary.path,
+          // Codex validates the server transport even when the entry is disabled.
+          CODEX_CONFIG: JSON.stringify({ mcp_servers: {
+            [EXTERNAL_MCP_SERVER_NAME]: { enabled: false, command: binary.path },
+          } }),
+          INITIAL_AGENT_MODE: settings.permissionMode === ":danger-full-access" ? "agent-full-access" : "workspace-write",
+        },
+      }, {
+        name: "Codex",
+        args: [acpEntry],
+        loginCommand: "codex login",
+        protocolVersion: 2,
+      });
     };
     return new NativeCodingSession({
       runtime: request.runtime,
@@ -800,6 +832,7 @@ export class AgentRuntimeService {
       ...(request.skills ? { skills: request.skills } : {}),
       ...(request.projectSkills?.length ? { projectSkills: request.projectSkills } : {}),
       dispose: async () => {
+        acpActivity?.close();
         for (const stop of revoke) stop();
         await pluginTool?.close().catch(() => {});
         await folder.remove();

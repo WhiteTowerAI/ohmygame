@@ -1,5 +1,6 @@
 import type { AgentPermissionMode } from "../../shared/agent-runtimes.js";
 import type { NativeToolResult } from "./native-session.js";
+import type { AcpActivity } from "./acp-activity.js";
 import type { ToolBridge } from "./tool-bridge.js";
 
 /** Why a planning turn refused a request, so the agent can adjust instead of stopping. */
@@ -22,6 +23,7 @@ export type SaveGeneratedImage = (
 /** What every protocol adapter is given to run one conversation. */
 export interface DriverContext {
   binaryPath: string;
+  acpActivity?: AcpActivity;
   workspacePath: string;
   env: Record<string, string>;
   /** A folder of the daemon's for this session's generated files, outside the workspace and removed with the session. */

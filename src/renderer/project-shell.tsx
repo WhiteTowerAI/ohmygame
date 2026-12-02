@@ -59,6 +59,7 @@ import {
   releasePreview,
   stopPreview,
   answerApproval,
+  cancelNativeTask,
   answerQuestionnaire,
   holdQuestionnaire,
   cancelPrompt,
@@ -147,6 +148,7 @@ import { composerDrafts } from "./composer-drafts.js";
 import { appendAttachments, attachmentFiles, imageAttachment } from "./composer-attachments.js";
 import { canvasDocumentPath } from "../shared/canvas-document.js";
 import { QuestionnaireCard } from "./questionnaire-card.js";
+import { NativeActivityPanel } from "./native-activity-panel.js";
 import { ApprovalCard } from "./approval-card.js";
 import { notifyPromptSent, useNotificationView } from "./agent-notifications.js";
 import { initialRendererState, rendererReducer } from "./state.js";
@@ -971,10 +973,11 @@ export function ProjectShell({
     if (isAgentRuntimeId(limitProvider)) changeLimitResume(updateAgentRuntime(limitProvider, { autoContinue: on }));
   }, [limitProvider, changeLimitResume]);
 
-  async function respondToApproval(decision: ApprovalDecision): Promise<boolean> {
-    if (!project || !conversation || !approval) return false;
+  const nativeApproval = state.nativeActivity?.approvals[0];
+  async function respondToApproval(decision: ApprovalDecision, requestId = approval?.requestId): Promise<boolean> {
+    if (!project || !conversation || !requestId) return false;
     try {
-      await answerApproval(project.id, conversation.id, approval.requestId, decision);
+      await answerApproval(project.id, conversation.id, requestId, decision);
       return true;
     } catch (error) {
       dispatch({ type: "notice", message: errorMessage(error) });
@@ -1794,12 +1797,31 @@ export function ProjectShell({
   // The cards that wait on an answer and the composer: in the chat panel, or
   // in the floating bar over the middle while the panel is closed.
   const chatInput = createPortal(<>
+    {conversation && state.nativeActivity?.tasks.length ? (
+      <NativeActivityPanel
+        key={conversation.id}
+        tasks={state.nativeActivity.tasks}
+        disabled={state.connection !== "open"}
+        onCancel={async (taskId) => {
+          if (!project) return;
+          try { await cancelNativeTask(project.id, conversation.id, taskId); }
+          catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
+        }}
+      />
+    ) : null}
     {approval ? (
       <ApprovalCard
         request={approval}
         agentName={approvalAgent}
-        waiting={approvals.length - 1}
+        waiting={approvals.length - 1 + (state.nativeActivity?.approvals.length ?? 0)}
         onDecide={respondToApproval}
+      />
+    ) : nativeApproval ? (
+      <ApprovalCard
+        request={nativeApproval}
+        agentName={nativeApproval.title}
+        waiting={(state.nativeActivity?.approvals.length ?? 1) - 1}
+        onDecide={(decision) => respondToApproval(decision, nativeApproval.requestId)}
       />
     ) : null}
 
@@ -1984,7 +2006,7 @@ export function ProjectShell({
           </ErrorBoundary>
         )}
         running={currentConversationBusy}
-        attention={Boolean(approval || questionnaire)}
+        attention={Boolean(approval || nativeApproval || questionnaire)}
         onExpand={() => revealPanel("chat")}
         input={chatInputNode}
       /> : undefined}

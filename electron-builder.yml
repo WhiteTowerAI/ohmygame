@@ -32,6 +32,8 @@ files:
   # The app never opens rooms itself: games get the browser SDK from
   # dist/multiplayer-sdk/resources.json. PostgreSQL is only for the hosted game service.
   - "!node_modules/@colyseus/sdk/**"
+  # Codex ACP uses the same installed CLI as discovery and existing conversations.
+  - "!**/node_modules/@openai/codex-*/**"
   - "!node_modules/pg/**"
   - "!node_modules/pg-*/**"
   - "!node_modules/pgpass/**"

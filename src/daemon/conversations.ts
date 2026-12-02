@@ -16,6 +16,18 @@ export interface StoredConversation {
   sessionPath: string;
 }
 
+const CODEX_TRANSPORT_ENTRY = "ohmygame-codex-transport";
+
+export function usesCodexAcp(manager: SessionManager): boolean {
+  // Existing conversations keep the transport that owns their native session.
+  const entry = manager.getEntries().find((item) => item.type === "custom" && item.customType === CODEX_TRANSPORT_ENTRY);
+  const data = entry?.type === "custom" ? entry.data as { version?: unknown; transport?: unknown } | undefined : undefined;
+  if (!entry) return false;
+  if (data?.version !== 1 || data.transport !== "acp")
+    throw new Error("This conversation uses an unsupported Codex transport");
+  return true;
+}
+
 export const NATIVE_REASONING_ENTRY = "ohmygame-native-reasoning";
 export const NATIVE_FAST_MODE_ENTRY = "ohmygame-native-fast-mode";
 
@@ -58,6 +70,7 @@ export class ConversationManager {
 
   async create(project: ProjectState, model?: AgentModelRef, reasoningLevel?: AgentReasoningLevel): Promise<StoredConversation> {
     const manager = SessionManager.create(project.workspacePath, sessionDirectory(project));
+    manager.appendCustomEntry(CODEX_TRANSPORT_ENTRY, { version: 1, transport: "acp" });
     if (model) manager.appendModelChange(model.provider, model.id);
     if (reasoningLevel) manager.appendThinkingLevelChange(reasoningLevel);
     const sessionPath = manager.getSessionFile();

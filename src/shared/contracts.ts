@@ -1070,7 +1070,24 @@ export interface Turn {
   steering?: boolean;
 }
 
+export interface NativeTask {
+  id: string;
+  kind: "subagent" | "terminal";
+  title?: string;
+  description?: string;
+  status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+  output: string;
+  canCancel: boolean;
+  stopping: boolean;
+}
+
+export interface NativeActivity {
+  tasks: NativeTask[];
+  approvals: Array<{ requestId: string; taskId: string; title: string; request: ApprovalRequestDetails }>;
+}
+
 export interface ConversationDetail {
+  nativeActivity?: NativeActivity;
   conversation: ConversationSummary;
   agent: ConversationAgentState;
   settings: ConversationAgentSettings;
@@ -1635,6 +1652,7 @@ export interface RuntimeEventData {
   "preview.picked": { client: string; pick?: PreviewPick };
   /** The project's tuned values, or who listens for them, changed. */
   "preview.tuning": GameTuningState;
+  "agent.nativeActivity.changed": { activity?: NativeActivity };
   "agent.started": { prompt: string; source?: PromptSource; mentions?: PluginMention[]; images?: PromptImage[]; attachments?: ConversationAttachment[]; contexts?: PromptContextLabel[]; revision?: "last-turn" };
   "checkpoint.created": { checkpointId: string };
   "checkpoint.completed": { checkpointId: string } & Pick<TurnChanges, "files" | "items">;
@@ -1682,6 +1700,7 @@ export const RUNTIME_EVENT_TYPES = [
   "preview.picked",
   "preview.tuning",
   "agent.started",
+  "agent.nativeActivity.changed",
   "checkpoint.created",
   "checkpoint.completed",
   "workspace.restored",

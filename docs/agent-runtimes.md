@@ -339,8 +339,20 @@ user-visible timeout policy and deliberately unsupported input types.
 | Runtime     | Interactive transport and tools                                                        | Real acceptance version |
 | ----------- | -------------------------------------------------------------------------------------- | --------------------- |
 | Claude Code | Long-lived stream-json stdin/stdout; control requests and MCP tool callbacks           | 2.1.302               |
-| Codex       | App Server JSON-RPC; native `dynamicTools`, approval responses, thread/turn lifecycle  | 0.163.0               |
+| Codex       | Codex ACP v2 for newly created conversations; direct App Server for existing conversations, discovery, sealed runs and image generation | 0.172.0 (ACP), 0.163.0 (direct App Server) |
 | OpenCode    | Private authenticated `serve --stdio`; v2 HTTP API, SSE events, daemon MCP endpoint | 2.1.0 |
+
+Codex ACP is pinned in the application dependencies. The adapter runs the
+installed CLI through `CODEX_PATH`, uses the same account environment as direct
+App Server, and exposes OhMyGame tools through the daemon's HTTP MCP bridge. The
+conversation's versioned transport entry is independent of its native session
+ID. Resetting the native context therefore keeps the conversation on the same
+transport. A conversation created before the entry was introduced keeps the
+direct App Server driver for as long as its native context is supported. The
+pinned ACP adapter is patched to use Codex's named permission profiles for
+OhMyGame's workspace, planning, and full-access modes. Codex's workspace
+profile permits reads outside the workspace and scopes writes. Remove the
+patch when the pinned upstream adapter can select the same named profiles.
 
 These versions record real acceptance, not minimum versions or certification of
 all later releases. Discovery checks required protocol capabilities; real drivers
@@ -390,7 +402,7 @@ catalogs as diagnostics. A sole callback path is not a sufficient assumption.
 
 Codex uses the built-in permission profile the person chose: `:workspace` with
 its `on-request` approval policy, or `:danger-full-access` with `never`; planning
-turns use `:read-only`. It verifies
+turns use `:read-only`. The direct driver verifies
 `activePermissionProfile` before delivering input. Command, file-change and
 permission requests become approval cards; always allowing uses the
 exec-policy amendment Codex proposes, otherwise its session-wide acceptance or

@@ -2304,6 +2304,23 @@ const en = {
       probeFailed: "{{name}} did not answer when checked.",
     },
   },
+  nativeActivity: {
+    title: "Codex tasks",
+    subagent: "Subagent",
+    terminal: "Background terminal",
+    runningCount_one: "{{count}} running",
+    runningCount_other: "{{count}} running",
+    stop: "Stop task",
+    output: "Output",
+    status: {
+      running: "Running",
+      stopping: "Stopping",
+      completed: "Completed",
+      failed: "Failed",
+      cancelled: "Cancelled",
+      interrupted: "Interrupted",
+    },
+  },
   approval: {
     label: "Approval request",
     theAgent: "The agent",

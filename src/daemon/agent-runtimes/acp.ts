@@ -1,4 +1,7 @@
 import path from "node:path";
+import { AcpActivity } from "./acp-activity.js";
+import { importCodexImage } from "./codex-images.js";
+import type { NativeActivity, QuestionnaireInput } from "../../shared/contracts.js";
 import type { ApprovalDecision, ApprovalRequestDetails } from "../../shared/agent-runtimes.js";
 import {
   PLANNING_DENIAL,
@@ -18,7 +21,7 @@ import { AgentRuntimeCompatibilityError } from "./compatibility.js";
 import { stageSkills } from "./skills.js";
 import { BRIDGE_SERVER_NAME } from "./tool-bridge.js";
 
-// The Agent Client Protocol, version 1: https://agentclientprotocol.com
+// Agent Client Protocol v1 for plugins and v2 for new Codex conversations.
 // OhMyGame is the client. It offers no file system or terminal of its own, so
 // an agent uses its own tools, and asks before using them as its rules say.
 
@@ -29,11 +32,12 @@ const ACP_CLIENT = { name: "ohmygame", title: "OhMyGame", version: "1" };
 /** The one model of an agent that offers no choice of model. */
 export const ACP_DEFAULT_MODEL = "default";
 
-/** How a plugin agent starts. */
+/** How an ACP agent starts. */
 export interface AcpAgent {
   name: string;
   args: readonly string[];
   loginCommand?: string;
+  protocolVersion?: 2;
 }
 
 export class AcpSignedOutError extends Error {}
@@ -42,7 +46,7 @@ export class AcpSignedOutError extends Error {}
 export class AcpConnection extends JsonRpcProcess {
   constructor(
     binaryPath: string,
-    agent: AcpAgent,
+    private readonly agent: AcpAgent,
     cwd: string,
     env: Record<string, string>,
     handlers: JsonRpcHandlers = {},
@@ -52,24 +56,26 @@ export class AcpConnection extends JsonRpcProcess {
 
   /** Agrees on the protocol; returns the agent's capabilities. */
   async initialize(timeoutMs?: number): Promise<Record<string, unknown>> {
+    const version = this.agent.protocolVersion ?? PROTOCOL_VERSION;
     const result = await this.request(
       "initialize",
       {
-        protocolVersion: PROTOCOL_VERSION,
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
-        },
-        clientInfo: ACP_CLIENT,
+        protocolVersion: version,
+        ...(version === 2
+          ? { capabilities: { elicitation: { form: {} } }, info: ACP_CLIENT }
+          : {
+              clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+              clientInfo: ACP_CLIENT,
+            }),
       },
       timeoutMs,
     );
-    if (result.protocolVersion !== PROTOCOL_VERSION)
+    if (result.protocolVersion !== version)
       throw new AgentRuntimeCompatibilityError(
-        `${this.name} speaks Agent Client Protocol version ${String(result.protocolVersion)}; OhMyGame speaks version ${PROTOCOL_VERSION}.`,
-        "Agent Client Protocol version 1",
+        `${this.name} speaks Agent Client Protocol version ${String(result.protocolVersion)}; OhMyGame needs version ${version}.`,
+        `Agent Client Protocol version ${version}`,
       );
-    return record(result.agentCapabilities) ?? {};
+    return record(version === 2 ? result.capabilities : result.agentCapabilities) ?? {};
   }
 }
 
@@ -96,11 +102,11 @@ export function acpChoices(session: Record<string, unknown>): AcpChoices {
     : [];
   for (const raw of options) {
     const option = record(raw);
-    if (!option || option.type !== "select" || typeof option.id !== "string")
-      continue;
+    const id = option?.configId ?? option?.id;
+    if (option?.type !== "select" || typeof id !== "string") continue;
     const values = selectValues(option.options);
     const choice: Choice = {
-      configId: option.id,
+      configId: id,
       values,
       ...(typeof option.currentValue === "string"
         ? { current: option.currentValue }
@@ -286,6 +292,8 @@ interface AcpCall {
   /** One of OhMyGame's own tools, which the bridge reports instead. */
   bridged: boolean;
   finished: boolean;
+  sessionId?: string;
+  childTitle?: string;
 }
 
 interface AcpTurn {
@@ -298,6 +306,10 @@ interface AcpTurn {
   /** Text and reasoning blocks restart after each tool call. */
   segment: number;
   open: Set<string>;
+  complete?: (update: Record<string, unknown>) => void;
+  imports?: Promise<void>[];
+  plans?: Map<string, string>;
+  terminalOutput?: Map<string, string>;
 }
 
 interface AcpState {
@@ -307,6 +319,7 @@ interface AcpState {
   choices: AcpChoices;
   /** The mode a working turn uses, which a planning turn leaves for a while. */
   workingMode?: string;
+  collaboration?: string;
   lifetime: AbortController;
   /**
    * OhMyGame's instructions go with a process's first prompt: as they are to
@@ -324,7 +337,7 @@ interface AcpState {
 const UNCLEAR_KINDS = new Set([undefined, "other", "think"]);
 
 /**
- * Runs a conversation with an agent a plugin adds, over the Agent Client
+ * Runs a conversation with an agent over the Agent Client
  * Protocol. One process and one ACP session serve the conversation; a later
  * process loads the session again when the agent can.
  */
@@ -337,12 +350,15 @@ export class AcpDriver implements NativeDriver {
   #loading = false;
   #sessionId?: string;
   #skills?: Promise<string[]>;
+  #children = new Map<string, { title: string; readOnly: boolean }>();
+  readonly #activity?: AcpActivity;
 
   constructor(
     private readonly context: DriverContext,
     private readonly agent: AcpAgent,
   ) {
     this.#sessionId = context.resume;
+    if (agent.protocolVersion === 2) this.#activity = context.acpActivity ?? new AcpActivity();
   }
 
   async runTurn(
@@ -360,6 +376,7 @@ export class AcpDriver implements NativeDriver {
       open: new Set(),
     };
     this.#turn = turn;
+    let submitted = false;
     try {
       const state = await this.#ready();
       if (!state.reported) {
@@ -372,12 +389,20 @@ export class AcpDriver implements NativeDriver {
       signal.throwIfAborted();
       state.instruct = false;
       state.listSkills = false;
-      const response = await state.connection.request(
+      const completion = this.agent.protocolVersion === 2
+        ? new Promise<Record<string, unknown>>((resolve) => { turn.complete = resolve; })
+        : undefined;
+      submitted = true;
+      const accepted = await state.connection.request(
         "session/prompt",
         { sessionId: state.sessionId, prompt },
         Infinity,
       );
+      const response = completion ? await completion : accepted;
+      await Promise.all(turn.imports ?? []);
       this.#closeText(turn);
+      for (const [id, markdown] of turn.plans ?? [])
+        if (markdown.trim()) sink.proposedPlan(id, markdown);
       const usage = record(response.usage);
       if (usage)
         sink.spent({
@@ -389,6 +414,8 @@ export class AcpDriver implements NativeDriver {
       switch (response.stopReason) {
         case "cancelled":
           return { status: "aborted", resumable: true };
+        case "error":
+          return { status: "failed", error: String(record(response.error)?.message ?? "Codex did not finish the turn"), resumable: true };
         case "refusal":
           return {
             status: "failed",
@@ -407,6 +434,9 @@ export class AcpDriver implements NativeDriver {
       return {
         status: "failed",
         error: cause instanceof Error ? cause.message : String(cause),
+        ...(this.agent.protocolVersion === 2 && !submitted && this.#sessionId
+          ? { resumable: true, inputAccepted: false as const }
+          : {}),
       };
     } finally {
       if (this.#turn === turn) this.#turn = undefined;
@@ -428,6 +458,29 @@ export class AcpDriver implements NativeDriver {
     }
   }
 
+  hasBackgroundWork(): boolean {
+    return this.#activity?.hasBackgroundWork ?? false;
+  }
+
+  nativeActivity(): NativeActivity | undefined {
+    return this.#activity?.snapshot();
+  }
+
+  answerNativeApproval(requestId: string, decision: ApprovalDecision): boolean {
+    return this.#activity?.answer(requestId, decision) ?? false;
+  }
+
+  async cancelNativeTask(id: string): Promise<void> {
+    const state = this.#state;
+    if (!state || !this.#activity) throw new Error("The native agent is disconnected");
+    await this.#activity.cancel(id, async ({ sessionId, terminalId }) => {
+      if (terminalId !== undefined)
+        await state.connection.request("terminal/cancel", { sessionId, terminalId });
+      else
+        state.connection.notify("session/cancel", { sessionId });
+    });
+  }
+
   async dispose(): Promise<void> {
     // A start waiting on the agent ends now; stopping its process fails what it waits for.
     await this.#connecting?.stop();
@@ -436,6 +489,8 @@ export class AcpDriver implements NativeDriver {
     this.#starting = undefined;
     if (!state) return;
     state.lifetime.abort();
+    this.#activity?.disconnect();
+    this.#turn?.complete?.({ stopReason: "cancelled" });
     await state.connection.stop();
   }
 
@@ -449,40 +504,59 @@ export class AcpDriver implements NativeDriver {
   async #start(): Promise<AcpState> {
     const { context, agent } = this;
     const lifetime = new AbortController();
+    const v2 = agent.protocolVersion === 2;
+    this.#children.clear();
+    const env = { ...context.env };
+    if (v2) {
+      const config = record(JSON.parse(env.CODEX_CONFIG ?? "{}")) ?? {};
+      const bridge = await this.#registerBridge(lifetime.signal);
+      // Match dynamic tools: OhMyGame's tool bridge applies its own permissions.
+      // Configure the HTTP server directly so Codex doesn't add a second approval.
+      env.CODEX_CONFIG = JSON.stringify({
+        ...config,
+        mcp_servers: {
+          ...record(config.mcp_servers),
+          [BRIDGE_SERVER_NAME]: {
+            url: bridge.url,
+            http_headers: { Authorization: `Bearer ${bridge.token}` },
+            default_tools_approval_mode: "approve",
+            required: true,
+          },
+        },
+      });
+    }
     const connection = new AcpConnection(
       context.binaryPath,
       agent,
       context.workspacePath,
-      context.env,
+      env,
       {
         ...(context.processDirectory
           ? { processDirectory: context.processDirectory }
           : {}),
-        notification: (method, params) => this.#notification(method, params),
-        request: (method, params) => this.#request(method, params),
-        exit: () => {
+        notification: (method, params) => { if (!lifetime.signal.aborted) this.#notification(method, params); },
+        request: (method, params, requestId) => this.#request(method, params, requestId),
+        exit: (failure) => {
           lifetime.abort();
-          if (this.#state?.connection === connection) this.#state = undefined;
+          if (this.#state?.connection === connection) {
+            this.#activity?.disconnect();
+            this.#turn?.complete?.({ stopReason: "error", error: { message: failure } });
+            this.#state = undefined;
+          }
         },
       },
     );
     this.#connecting = connection;
     try {
       const capabilities = await connection.initialize();
-      const mcp = record(capabilities.mcpCapabilities);
+      const sessionCapabilities = record(capabilities.session);
+      const mcp = record(v2 ? sessionCapabilities?.mcp : capabilities.mcpCapabilities);
+      const supportsHttp = v2 ? record(mcp?.http) !== undefined : mcp?.http === true;
       const mcpServers: unknown[] = [];
-      if (mcp?.http === true && context.httpBridge) {
-        // The agent connects once per session, so the token lasts as long as
-        // this process; it still answers only while a turn of this conversation runs.
-        const bridge = await context.httpBridge({
-          signal: lifetime.signal,
-          listAll: true,
-          active: () => !!this.#turn && !this.#turn.signal.aborted,
-          // A tool stops with the turn that called it, not with the process.
-          callSignal: () => this.#turn?.signal,
-          onStart: (call) => this.#bridgeStarted(call),
-          observe: (call, outcome) => this.#bridged(call, outcome),
-        });
+      if (v2 && (!supportsHttp || !context.httpBridge))
+        throw new Error("Codex ACP did not provide the HTTP MCP support required by OhMyGame tools");
+      if (!v2 && supportsHttp && context.httpBridge) {
+        const bridge = await this.#registerBridge(lifetime.signal);
         mcpServers.push({
           type: "http",
           name: BRIDGE_SERVER_NAME,
@@ -491,11 +565,17 @@ export class AcpDriver implements NativeDriver {
         });
       }
       const resume = this.#sessionId;
+      const setup = {
+        cwd: context.workspacePath,
+        mcpServers,
+        ...(v2 && context.instructions.trim() ? { systemPrompt: { mode: "append", content: [{ type: "text", text: context.instructions }] } } : {}),
+      };
       let session: Record<string, unknown>;
       let sessionId: string;
       if (resume) {
         const sessions = record(capabilities.sessionCapabilities);
         const method =
+          v2 ? "session/resume" :
           capabilities.loadSession === true
             ? "session/load"
             : record(sessions?.resume)
@@ -506,15 +586,13 @@ export class AcpDriver implements NativeDriver {
             `${agent.name} cannot continue an earlier session`,
           );
         // Loading replays the session's history, which the conversation already shows.
-        this.#loading = true;
+        this.#loading = !v2;
         try {
-          session = await connection.request(method, {
-            sessionId: resume,
-            cwd: context.workspacePath,
-            mcpServers,
-          });
+          session = await connection.request(method, { sessionId: resume, ...setup });
         } catch (cause) {
-          if (rpcErrorCode(cause) === AUTH_REQUIRED) throw this.#signedOut();
+          const code = rpcErrorCode(cause);
+          if (code === AUTH_REQUIRED) throw this.#signedOut();
+          if (v2 && code !== -32002) throw cause;
           throw new NativeSessionExpiredError(
             cause instanceof Error ? cause.message : String(cause),
           );
@@ -524,10 +602,7 @@ export class AcpDriver implements NativeDriver {
         sessionId = resume;
       } else {
         try {
-          session = await connection.request("session/new", {
-            cwd: context.workspacePath,
-            mcpServers,
-          });
+          session = await connection.request("session/new", setup);
         } catch (cause) {
           if (rpcErrorCode(cause) === AUTH_REQUIRED) throw this.#signedOut();
           throw cause;
@@ -543,26 +618,42 @@ export class AcpDriver implements NativeDriver {
         capabilities,
         choices,
         lifetime,
-        instruct: resume ? "again" : "new",
+        instruct: v2 ? false : resume ? "again" : "new",
         listSkills: true,
         reported: false,
-        ...(workingMode(choices.mode)
-          ? { workingMode: workingMode(choices.mode) }
-          : {}),
+        workingMode: v2 ? context.env.INITIAL_AGENT_MODE : workingMode(choices.mode),
       };
       await this.#choose(state, "model", context.model, "session/set_model", "modelId");
       if (context.reasoningLevel)
         await this.#choose(state, "thought", context.reasoningLevel);
+      if (v2 && Array.isArray(session.configOptions)) {
+        const fast = session.configOptions.map(record).find((option) => option?.configId === "fast-mode");
+        if (fast && fast.currentValue !== Boolean(context.fastMode))
+          await this.#setConfig(state, "fast-mode", Boolean(context.fastMode));
+      }
       this.#sessionId = sessionId;
       this.#state = state;
       return state;
     } catch (cause) {
       lifetime.abort();
+      this.#activity?.disconnect();
       await connection.stop();
       throw cause;
     } finally {
       if (this.#connecting === connection) this.#connecting = undefined;
     }
+  }
+
+  #registerBridge(signal: AbortSignal) {
+    if (!this.context.httpBridge) throw new Error("The OhMyGame MCP bridge is unavailable");
+    return this.context.httpBridge({
+      signal,
+      listAll: true,
+      active: () => !!this.#turn && !this.#turn.signal.aborted,
+      callSignal: () => this.#turn?.signal,
+      onStart: (call) => this.#bridgeStarted(call),
+      observe: (call, outcome) => this.#bridged(call, outcome),
+    });
   }
 
   #signedOut(): Error {
@@ -580,15 +671,14 @@ export class AcpDriver implements NativeDriver {
     field?: string,
   ): Promise<void> {
     const choice = state.choices[key];
-    if (!choice || choice.current === value) return;
-    if (!choice.values.some((item) => item.value === value)) return;
+    if (choice?.current === value) return;
+    if (!choice?.values.some((item) => item.value === value)) {
+      if (this.agent.protocolVersion === 2)
+        throw new Error(`Codex ACP does not offer ${key} ${value}`);
+      return;
+    }
     if (choice.configId) {
-      const answer = await state.connection.request(
-        "session/set_config_option",
-        { sessionId: state.sessionId, configId: choice.configId, value },
-      );
-      if (Array.isArray(answer.configOptions))
-        state.choices = updateChoices(state.choices, answer);
+      await this.#setConfig(state, choice.configId, value);
     } else if (method && field)
       await state.connection.request(method, {
         sessionId: state.sessionId,
@@ -599,10 +689,30 @@ export class AcpDriver implements NativeDriver {
     if (updated) updated.current = value;
   }
 
+  async #setConfig(state: AcpState, configId: string, value: string | boolean): Promise<void> {
+    const answer = await state.connection.request("session/set_config_option", {
+      sessionId: state.sessionId,
+      configId,
+      value,
+      ...(this.agent.protocolVersion === 2 ? { type: typeof value === "boolean" ? "boolean" : "id" } : {}),
+    });
+    if (Array.isArray(answer.configOptions)) state.choices = updateChoices(state.choices, answer);
+  }
+
   /** Planning turns use the agent's planning mode when it has one; other turns return to the working mode. */
   async #setMode(state: AcpState, readOnly: boolean): Promise<void> {
     const plan = planningMode(state.choices.mode);
     const target = readOnly ? plan : state.workingMode;
+    if (this.agent.protocolVersion === 2) {
+      if (!target) throw new Error("Codex ACP did not offer the required permission mode");
+      await this.#choose(state, "mode", target);
+      const collaboration = readOnly ? "plan" : "default";
+      if (state.collaboration !== collaboration) {
+        await this.#setConfig(state, "collaboration_mode", collaboration);
+        state.collaboration = collaboration;
+      }
+      return;
+    }
     if (!target) return;
     await this.#choose(state, "mode", target, "session/set_mode", "modeId").catch(
       () => {},
@@ -613,6 +723,8 @@ export class AcpDriver implements NativeDriver {
     state: AcpState,
     input: NativeTurnInput,
   ): Promise<unknown[]> {
+    if (this.agent.protocolVersion === 2 && input.text === "/compact" && !input.images.length)
+      return [{ type: "text", text: input.text }];
     const prompt: unknown[] = [];
     const root = path.join(this.context.privateDirectory, "skills");
     const skills = await (this.#skills ??= !this.context.sealed && this.context.skillDirectories.length
@@ -631,7 +743,7 @@ export class AcpDriver implements NativeDriver {
     else if (state.listSkills && listed)
       prompt.push({
         type: "text",
-        text: `${listed}\n(These paths replace any given earlier in this session.)`,
+        text: this.agent.protocolVersion === 2 ? listed : `${listed}\n(These paths replace any given earlier in this session.)`,
       });
     const named = (input.skills ?? []).filter((name) => skills.includes(name));
     if (named.length)
@@ -645,7 +757,12 @@ export class AcpDriver implements NativeDriver {
     if (input.readOnly && !planningMode(state.choices.mode))
       prompt.push({ type: "text", text: `${PLANNING_DENIAL} Propose a plan in your reply; the user carries it out in a later turn.` });
     prompt.push({ type: "text", text: input.text });
-    const images = record(state.capabilities.promptCapabilities)?.image === true;
+    const projectSkills = input.projectSkills ?? [];
+    if (this.agent.protocolVersion === 2 && projectSkills.length)
+      prompt.unshift({ type: "text", text: `Read and follow these Skills for this request:\n${projectSkills.map((skill) => skill.file).join("\n")}` });
+    const images = this.agent.protocolVersion === 2
+      ? record(record(record(state.capabilities.session)?.prompt)?.image) !== undefined
+      : record(state.capabilities.promptCapabilities)?.image === true;
     if (images)
       for (const image of input.images)
         prompt.push({ type: "image", data: image.data, mimeType: image.mimeType });
@@ -658,26 +775,75 @@ export class AcpDriver implements NativeDriver {
   }
 
   #notification(method: string, params: Record<string, unknown>): void {
+    if (method === "$/cancel_request") {
+      this.#activity?.cancelRequest(params.requestId);
+      return;
+    }
     if (method !== "session/update" || this.#loading) return;
     const state = this.#state;
     const turn = this.#turn;
-    if (params.sessionId !== (state?.sessionId ?? this.#sessionId)) return;
+    const sessionId = params.sessionId;
+    if (typeof sessionId !== "string") return;
+    const isRoot = sessionId === (state?.sessionId ?? this.#sessionId);
+    const child = this.#children.get(sessionId);
+    if (!isRoot && child === undefined) return;
     const update = record(params.update);
     if (!update) return;
-    if (update.sessionUpdate === "config_option_update" && state) {
+    if (this.agent.protocolVersion === 2) {
+      this.#activity?.update(sessionId, update);
+      if (update.sessionUpdate === "subagent_update" && typeof update.sessionId === "string") {
+        const previous = this.#children.get(update.sessionId);
+        this.#children.set(update.sessionId, {
+          title: typeof update.title === "string" ? update.title : previous?.title ?? "Codex subagent",
+          readOnly: previous?.readOnly ?? child?.readOnly ?? turn?.readOnly ?? true,
+        });
+        return;
+      }
+      if (update.sessionUpdate === "state_update") {
+        if (isRoot && update.state === "idle" && typeof update.stopReason === "string") {
+          if (turn && !turn.signal.aborted) this.#finishDetachedLaunches(turn);
+          turn?.complete?.(update);
+        }
+        return;
+      }
+      if (isRoot && update.sessionUpdate === "plan_update" && turn?.readOnly) {
+        const plan = record(update.plan);
+        if (plan?.type === "markdown" && typeof plan.content === "string")
+          (turn.plans ??= new Map()).set(String(plan.planId ?? "codex-plan"), plan.content);
+      }
+    }
+    if (isRoot && update.sessionUpdate === "config_option_update" && state) {
       if (Array.isArray(update.configOptions))
         state.choices = updateChoices(state.choices, update);
       return;
     }
-    if (update.sessionUpdate === "current_mode_update" && state?.choices.mode) {
+    if (isRoot && update.sessionUpdate === "current_mode_update" && state?.choices.mode) {
       if (typeof update.currentModeId === "string")
         state.choices.mode.current = update.currentModeId;
       return;
     }
     if (!turn || turn.signal.aborted) return;
     switch (update.sessionUpdate) {
+      case "terminal_update":
+      case "terminal_output_chunk": {
+        if (this.agent.protocolVersion !== 2 || typeof update.terminalId !== "string") return;
+        const snapshot = record(update.output)?.data;
+        const data = snapshot ?? update.data;
+        if (typeof data !== "string") return;
+        const key = `${sessionId}:${update.terminalId}`;
+        const terminals = turn.terminalOutput ??= new Map();
+        const previous = snapshot === undefined ? terminals.get(key) ?? "" : "";
+        const output = Buffer.from(data, "base64").toString("utf8").replaceAll("\r\n", "\n");
+        terminals.set(key, (previous + output).slice(-16_000));
+        for (const call of turn.calls.values()) {
+          if (call.announced && !call.finished && call.sessionId === sessionId && terminalId(call) === update.terminalId)
+            turn.sink.toolUpdate(call.id, toolResult(call, terminals));
+        }
+        return;
+      }
       case "agent_message_chunk":
       case "agent_thought_chunk": {
+        if (!isRoot) return;
         const content = record(update.content);
         if (content?.type !== "text" || typeof content.text !== "string") return;
         const thinking = update.sessionUpdate === "agent_thought_chunk";
@@ -689,9 +855,10 @@ export class AcpDriver implements NativeDriver {
       }
       case "tool_call":
       case "tool_call_update":
-        this.#toolCall(turn, update);
+        this.#toolCall(turn, this.#scopedTool(update, sessionId, child?.title));
         return;
       case "usage_update": {
+        if (!isRoot) return;
         const used = count(update.used);
         const size = count(update.size);
         turn.sink.usage(
@@ -704,6 +871,18 @@ export class AcpDriver implements NativeDriver {
     }
   }
 
+  #scopedTool(update: Record<string, unknown>, sessionId: unknown, child?: string): Record<string, unknown> {
+    if (this.agent.protocolVersion !== 2) return update;
+    return {
+      ...update,
+      sessionId,
+      ...(child !== undefined && typeof update.toolCallId === "string" ? {
+        toolCallId: `${String(sessionId)}:${update.toolCallId}`,
+        ...(typeof update.title === "string" ? { childTitle: child } : {}),
+      } : {}),
+    };
+  }
+
   #closeText(turn: AcpTurn): void {
     for (const key of turn.open)
       if (key.startsWith("thought-")) turn.sink.thinkingDone(key);
@@ -712,10 +891,10 @@ export class AcpDriver implements NativeDriver {
   }
 
   /** Records what an update says about a tool call; `show` announces it when it is clear what it is. */
-  #merge(turn: AcpTurn, update: Record<string, unknown>): AcpCall | undefined {
+  #merge(calls: Map<string, AcpCall>, update: Record<string, unknown>): AcpCall | undefined {
     const id = update.toolCallId;
     if (typeof id !== "string") return undefined;
-    let call = turn.calls.get(id);
+    let call = calls.get(id);
     if (!call) {
       call = {
         id,
@@ -726,9 +905,11 @@ export class AcpDriver implements NativeDriver {
         bridged: false,
         finished: false,
       };
-      turn.calls.set(id, call);
+      calls.set(id, call);
     }
     if (typeof update.title === "string") call.title = update.title;
+    if (typeof update.childTitle === "string") call.childTitle = update.childTitle;
+    if (typeof update.sessionId === "string") call.sessionId = update.sessionId;
     // Not in ACP, but Antigravity names the tool here too.
     if (typeof update.name === "string") call.name = update.name;
     if (typeof update.kind === "string") call.kind = update.kind;
@@ -742,13 +923,25 @@ export class AcpDriver implements NativeDriver {
       });
     if (Array.isArray(update.content)) call.content = update.content;
     const names = this.context.bridge.names;
-    if (
-      !call.bridged &&
-      (bridgedToolName(call.title, names) ||
-        (call.name && bridgedToolName(call.name, names)))
-    )
+    if (this.agent.protocolVersion === 2) {
+      const input = record(call.rawInput);
+      if (input?.server === BRIDGE_SERVER_NAME && typeof input.tool === "string" && names.includes(input.tool))
+        call.bridged = true;
+    } else if (bridgedToolName(call.title, names) || (call.name && bridgedToolName(call.name, names))) {
       call.bridged = true;
+    }
     return call;
+  }
+
+  #finishDetachedLaunches(turn: AcpTurn): void {
+    for (const call of turn.calls.values()) {
+      if (!call.announced || call.finished || !call.sessionId) continue;
+      const terminal = terminalId(call);
+      if (!terminal || !this.#activity?.backgroundTerminal(call.sessionId, terminal)) continue;
+      // The conversation records the launch. The detached process continues in Codex tasks.
+      call.finished = true;
+      turn.sink.toolResult(call.id, toolResult(call, turn.terminalOutput), false);
+    }
   }
 
   #announce(turn: AcpTurn, call: AcpCall): void {
@@ -761,7 +954,7 @@ export class AcpDriver implements NativeDriver {
   }
 
   #toolCall(turn: AcpTurn, update: Record<string, unknown>): void {
-    const call = this.#merge(turn, update);
+    const call = this.#merge(turn.calls, update);
     if (!call || call.bridged || call.finished) return;
     const done = call.status === "completed" || call.status === "failed";
     if (!UNCLEAR_KINDS.has(call.kind) || done || call.content.length)
@@ -771,9 +964,16 @@ export class AcpDriver implements NativeDriver {
     if (done) {
       call.finished = true;
       turn.sink.toolStarted(call.id);
-      turn.sink.toolResult(call.id, toolResult(call), call.status === "failed");
+      if (call.status === "completed" && call.title === "Image generation" && call.sessionId && this.context.saveGeneratedImage) {
+        const job = importCodexImage({ ...record(call.rawOutput), id: call.id }, call.sessionId, this.context)
+          .then(
+            (result) => turn.sink.toolResult(call.id, result, false),
+            (cause: unknown) => turn.sink.toolResult(call.id, { content: [{ type: "text", text: cause instanceof Error ? cause.message : String(cause) }] }, true),
+          );
+        (turn.imports ??= []).push(job);
+      } else turn.sink.toolResult(call.id, toolResult(call, turn.terminalOutput), call.status === "failed");
     } else if (call.content.length)
-      turn.sink.toolUpdate(call.id, toolResult(call));
+      turn.sink.toolUpdate(call.id, toolResult(call, turn.terminalOutput));
   }
 
   /** One of OhMyGame's tools started: its card shows while it runs, since media can take minutes. */
@@ -811,19 +1011,28 @@ export class AcpDriver implements NativeDriver {
   async #request(
     method: string,
     params: Record<string, unknown>,
+    requestId: string | number,
   ): Promise<unknown> {
+    const child = typeof params.sessionId === "string" ? this.#children.get(params.sessionId) : undefined;
+    if (this.agent.protocolVersion === 2 && method === "elicitation/create") {
+      const turn = this.#turn;
+      if (!turn || turn.signal.aborted || (params.sessionId !== this.#state?.sessionId && !child))
+        return { action: "cancel" };
+      return this.#question(turn, params, requestId);
+    }
     if (method !== "session/request_permission")
       throw Object.assign(new Error(`Method not found: ${method}`), {
         rpcCode: -32601,
       });
     const cancelled = { outcome: { outcome: "cancelled" } };
-    const turn = this.#turn;
-    if (
-      !turn ||
-      turn.signal.aborted ||
-      params.sessionId !== this.#state?.sessionId
-    )
-      return cancelled;
+    const foreground = this.#turn && !this.#turn.signal.aborted ? this.#turn : undefined;
+    const activity = this.#activity;
+    const sessionId = params.sessionId;
+    if (!this.#state || typeof sessionId !== "string") return cancelled;
+    // A child request belongs to that task even if its parent finishes while the person is deciding.
+    const nativeChild = child && activity && (foreground || activity.backgroundChild(sessionId))
+      ? { activity, sessionId, child } : undefined;
+    if (!nativeChild && (!foreground || sessionId !== this.#state.sessionId)) return cancelled;
     const options = (Array.isArray(params.options) ? params.options : []).flatMap(
       (raw) => {
         const option = record(raw);
@@ -848,21 +1057,29 @@ export class AcpDriver implements NativeDriver {
         : cancelled;
     const allow = pick("allow_once", "allow_always");
     const reject = pick("reject_once", "reject_always");
-    const call = this.#merge(turn, record(params.toolCall) ?? {});
+    const tool = record(record(params.subject)?.toolCall) ?? record(params.toolCall) ?? {};
+    const call = this.#merge(foreground?.calls ?? new Map(), this.#scopedTool(tool, sessionId, child?.title));
     // OhMyGame's own tools need no permission; the daemon runs them. A
     // sealed turn trusts the title only for a call no tool of the agent's
     // own could be, since an agent names its calls itself.
-    if (call?.bridged && (!this.context.sealed || !call.kind || call.kind === "other"))
+    if (this.agent.protocolVersion !== 2 && call?.bridged && (!this.context.sealed || !call.kind || call.kind === "other"))
       return select(allow);
     // Planning never stops to ask: what the agent would ask about is not reading.
     // A sealed turn grants nothing beyond the bridge's tools.
-    if (turn.readOnly || this.context.sealed) return select(reject);
+    if (foreground?.readOnly || child?.readOnly || this.context.sealed) return select(reject);
     if (this.context.permissionMode === "allow") return select(allow);
-    if (call) this.#announce(turn, call);
     const always = pick("allow_always");
+    if (nativeChild) {
+      const decision = await nativeChild.activity.ask(nativeChild.sessionId, requestId, nativeChild.child.title, approvalDetails(call, always, true));
+      if (!decision) return cancelled;
+      if (decision === "deny") return select(reject);
+      return select(decision === "allow-always" ? (always ?? allow) : allow);
+    }
+    const turn = foreground!;
+    if (call) this.#announce(turn, call);
     let decision: ApprovalDecision;
     try {
-      decision = await turn.sink.requestApproval(approvalDetails(call, always), {
+      decision = await turn.sink.requestApproval(approvalDetails(call, always, this.agent.protocolVersion === 2), {
         ...(call?.announced ? { callId: call.id } : {}),
         signal: turn.signal,
       });
@@ -872,6 +1089,63 @@ export class AcpDriver implements NativeDriver {
     if (turn.signal.aborted || this.#turn !== turn) return cancelled;
     if (decision === "deny") return select(reject);
     return select(decision === "allow-always" ? (always ?? allow) : allow);
+  }
+
+  async #question(turn: AcpTurn, params: Record<string, unknown>, requestId: string | number): Promise<unknown> {
+    if (params.mode !== "form" || this.context.sealed) return { action: "cancel" };
+    const properties = record(record(params.requestedSchema)?.properties);
+    if (!properties) return { action: "cancel" };
+    const notes = new Map<string, string>();
+    const questions: QuestionnaireInput["questions"] = [];
+    for (const [id, raw] of Object.entries(properties)) {
+      const field = record(raw);
+      const meta = record(record(field?._meta)?.codex);
+      if (field?.type !== "string" || meta?.isSecret === true) return { action: "cancel" };
+      if (meta?.role === "user_note" && typeof meta.questionId === "string") {
+        notes.set(meta.questionId, id);
+        continue;
+      }
+      const options = Array.isArray(field.oneOf) ? field.oneOf.flatMap((rawOption) => {
+        const option = record(rawOption);
+        return typeof option?.const === "string" ? [{
+          value: option.const,
+          label: typeof option.title === "string" ? option.title : option.const,
+          ...(typeof option.description === "string" ? { description: option.description } : {}),
+        }] : [];
+      }) : [];
+      questions.push({
+        id,
+        prompt: typeof field.title === "string" ? field.title : id,
+        options: options.filter(({ value }) => value !== "None of the above" || meta?.isOther !== true),
+        allowOther: meta?.isOther === true || !options.length,
+      });
+    }
+    if (!questions.length) return { action: "cancel" };
+    const result = await turn.sink.requestUserInput({ questions }, {
+      callId: `codex-acp:${requestId}`,
+      signal: turn.signal,
+      allowAutomatic: true,
+    });
+    if (result.cancelled || turn.signal.aborted || this.#turn !== turn) return { action: "cancel" };
+    const content: Record<string, string> = {};
+    for (const answer of result.answers) {
+      const note = notes.get(answer.questionId);
+      if (answer.custom && note && questions.find((question) => question.id === answer.questionId)?.options.length) {
+        content[answer.questionId] = "None of the above";
+        content[note] = answer.value;
+      } else content[answer.questionId] = answer.value;
+    }
+    return { action: "accept", content };
+  }
+}
+
+/** Codex supports an explicit native compaction through its ACP slash command. */
+export class CodexAcpDriver extends AcpDriver {
+  async compact(sink: NativeTurnSink, signal: AbortSignal): Promise<void> {
+    sink.compaction("start");
+    const outcome = await this.runTurn({ text: "/compact", images: [], readOnly: false }, sink, signal);
+    sink.compaction("end", outcome.status === "failed" ? { error: outcome.error } : undefined);
+    if (outcome.status === "failed") throw new Error(outcome.error);
   }
 }
 
@@ -930,6 +1204,7 @@ function shownTool(call: AcpCall): {
   const input = record(call.rawInput) ?? {};
   const file = call.locations[0]?.path;
   const title = call.title || call.kind || "tool";
+  const description = call.childTitle ? `${call.childTitle}: ${title}` : title;
   switch (call.kind) {
     case "execute": {
       const command = Array.isArray(input.command)
@@ -937,21 +1212,29 @@ function shownTool(call: AcpCall): {
         : typeof input.command === "string"
           ? input.command
           : title;
-      return { name: "bash", args: { command, description: title } };
+      return { name: "bash", args: { command, description } };
     }
     case "read":
-      return file ? { name: "read", args: { path: file } } : { name: title, args: input };
+      return file ? { name: "read", args: { path: file } } : { name: description, args: input };
     case "edit":
     case "delete":
     case "move":
-      return file ? { name: "edit", args: { path: file } } : { name: title, args: input };
+      return file ? { name: "edit", args: { path: file } } : { name: description, args: input };
     default:
-      return { name: title, args: input };
+      return { name: description, args: input };
   }
 }
 
-function toolResult(call: AcpCall): NativeToolResult {
+function terminalId(call: AcpCall): string | undefined {
+  const terminal = call.content.map(record).find((item) => item?.type === "terminal");
+  return typeof terminal?.terminalId === "string" ? terminal.terminalId : undefined;
+}
+
+function toolResult(call: AcpCall, terminals?: Map<string, string>): NativeToolResult {
   const content: NativeToolResult["content"] = [];
+  const id = terminalId(call);
+  const output = id && terminals?.get(`${call.sessionId}:${id}`);
+  if (output) content.push({ type: "text", text: output });
   for (const raw of call.content) {
     const item = record(raw);
     if (item?.type === "content") {
@@ -964,11 +1247,13 @@ function toolResult(call: AcpCall): NativeToolResult {
         typeof block.mimeType === "string"
       )
         content.push({ type: "image", data: block.data, mimeType: block.mimeType });
-    } else if (item?.type === "diff" && typeof item.path === "string")
-      content.push({
-        type: "text",
-        text: `${item.path}\n${typeof item.newText === "string" ? item.newText : ""}`,
-      });
+    } else if (item?.type === "diff") {
+      const patch = record(item.patch);
+      if (patch?.format === "git_patch" && typeof patch.text === "string")
+        content.push({ type: "text", text: patch.text });
+      else if (typeof item.path === "string")
+        content.push({ type: "text", text: `${item.path}\n${typeof item.newText === "string" ? item.newText : ""}` });
+    }
   }
   if (!content.length && call.rawOutput !== undefined)
     content.push({
@@ -983,7 +1268,8 @@ function toolResult(call: AcpCall): NativeToolResult {
 
 function approvalDetails(
   call: AcpCall | undefined,
-  always: { name: string } | undefined,
+  always: { name: string; optionId: string } | undefined,
+  codex: boolean,
 ): ApprovalRequestDetails {
   const input = record(call?.rawInput) ?? {};
   const file = call?.locations[0]?.path;
@@ -992,6 +1278,21 @@ function approvalDetails(
     : typeof input.command === "string"
       ? input.command
       : undefined;
+  const title = call?.title && (call.childTitle ? `${call.childTitle}: ${call.title}` : call.title);
+  const permissions = record(input.permissions) ?? record(input.additionalPermissions);
+  const fileSystem = record(permissions?.fileSystem);
+  const paths: NonNullable<ApprovalRequestDetails["paths"]> = [];
+  for (const access of ["read", "write"] as const) {
+    const values = fileSystem?.[access];
+    for (const value of Array.isArray(values) ? values : [])
+      if (typeof value === "string") paths.push({ path: value, access });
+  }
+  for (const raw of Array.isArray(fileSystem?.entries) ? fileSystem.entries : []) {
+    const entry = record(raw);
+    const location = record(entry?.path);
+    if (typeof location?.path === "string" && (entry?.access === "read" || entry?.access === "write"))
+      paths.push({ path: location.path, access: entry.access });
+  }
   return {
     kind:
       call?.kind === "execute"
@@ -1000,11 +1301,15 @@ function approvalDetails(
           ? "file"
           : "tool",
     tool: call?.title || call?.kind || "tool",
-    ...(call?.title ? { title: call.title } : {}),
+    ...(title ? { title } : {}),
     ...(command ? { command } : {}),
     ...(file ? { path: file } : {}),
-    // The agent's own "always" option, saved in its own settings.
-    ...(always ? { always: { scope: "saved" as const, rules: [always.name] } } : {}),
+    ...(codex && paths.length ? { paths } : {}),
+    ...(codex && (typeof input.url === "string" || record(permissions?.network)?.enabled === true) ? { network: true } : {}),
+    ...(always ? { always: {
+      scope: always.optionId === "allow_for_session" ? "session" as const : "saved" as const,
+      rules: [always.name],
+    } } : {}),
   };
 }
 

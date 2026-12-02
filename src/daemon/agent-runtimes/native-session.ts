@@ -7,6 +7,7 @@ import type {
 import type {
   AgentContextUsage,
   AgentUsageLimit,
+  NativeActivity,
   QuestionnaireInput,
   QuestionnaireResult,
 } from "../../shared/contracts.js";
@@ -168,6 +169,10 @@ export interface NativeDriver {
     signal: AbortSignal,
   ): Promise<NativeTurnOutcome>;
   interrupt(): Promise<void>;
+  hasBackgroundWork?(): boolean;
+  nativeActivity?(): NativeActivity | undefined;
+  answerNativeApproval?(requestId: string, decision: ApprovalDecision): boolean;
+  cancelNativeTask?(id: string): Promise<void>;
   /** Starts the agent ahead of its first turn, so that turn begins sooner. */
   warm?(): Promise<void>;
   compact?(
@@ -283,6 +288,19 @@ export class NativeCodingSession implements CodingSession {
       model: options.model,
       reasoningLevel: options.nativeReasoningLevel,
     });
+  }
+
+  nativeActivity(): NativeActivity | undefined {
+    return this.#driver.nativeActivity?.();
+  }
+
+  answerNativeApproval(requestId: string, decision: ApprovalDecision): boolean {
+    return this.#driver.answerNativeApproval?.(requestId, decision) ?? false;
+  }
+
+  cancelNativeTask(id: string): Promise<void> {
+    if (!this.#driver.cancelNativeTask) throw new Error("The agent has no native tasks");
+    return this.#driver.cancelNativeTask(id);
   }
 
   subscribe(listener: (event: CodingSessionEvent) => void): () => void {
@@ -685,6 +703,10 @@ export class NativeCodingSession implements CodingSession {
   #stopIdleProcess(): void {
     if (this.#running || this.#disposed) return;
     const idle = this.#driver;
+    if (idle.hasBackgroundWork?.()) {
+      this.#scheduleIdleStop();
+      return;
+    }
     this.#driver = this.options.createDriver(this.#nativeSessionId, {
       model: this.options.model,
       reasoningLevel: this.options.nativeReasoningLevel,

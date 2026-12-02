@@ -1,0 +1,34 @@
+diff --git a/dist/index.js b/dist/index.js
+index 589f10b30568d15692ee2ff80a926cfbf05ef025..7c18f9791a2ccefaabfb7594b160ec2297204674 100755
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -43488,7 +43488,8 @@ var AgentMode = class _AgentMode {
+       type: "readOnly",
+       networkAccess: false
+     },
+-    "read-only"
++    "read-only",
++    ":read-only"
+   );
+   static WorkspaceWrite = new _AgentMode(
+     "workspace-write",
+@@ -43504,7 +43505,8 @@ var AgentMode = class _AgentMode {
+       excludeTmpdirEnvVar: false,
+       excludeSlashTmp: false
+     },
+-    "workspace-write"
++    "workspace-write",
++    ":workspace"
+   );
+   static Agent = new _AgentMode(
+     "agent",
+@@ -43530,7 +43532,8 @@ var AgentMode = class _AgentMode {
+     "never",
+     "user",
+     { "type": "dangerFullAccess" },
+-    "danger-full-access"
++    "danger-full-access",
++    ":danger-full-access"
+   );
+   static DEFAULT_AGENT_MODE = _AgentMode.Agent;
+   /** Only AIR gets the mode kind, in `_meta.jetbrains.air.kind`. */

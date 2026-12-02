@@ -305,6 +305,18 @@ describe("rendererReducer", () => {
     expect(started.turns.at(-1)).toMatchObject({ id: "turn-2", status: "inProgress" });
   });
 
+  it("keeps native activity independent of turns and scoped to the selected conversation", () => {
+    const activity = { tasks: [], approvals: [] };
+    const state = rendererReducer(initialized(), { type: "conversation-loaded", detail: detail({ nativeActivity: activity }) });
+    expect(state.nativeActivity).toBe(activity);
+    const completed = event(state, runtimeEvent(1, "agent.completed", {}));
+    expect(completed.nativeActivity).toBe(activity);
+    const cleared = runtimeEvent(2, "agent.nativeActivity.changed", {});
+    expect(event(completed, { ...cleared, conversationId: "other" }).nativeActivity).toBe(activity);
+    expect(event(completed, cleared).nativeActivity).toBeUndefined();
+    expect(rendererReducer(completed, { type: "conversation-loaded", detail: detail() }).nativeActivity).toBeUndefined();
+  });
+
   it("follows this conversation's scheduled messages and no other's", () => {
     const messages = [{ id: "one", prompt: "Go", at: 1 }];
     const state = initialized();

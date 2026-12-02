@@ -3479,6 +3479,123 @@ describe("ACP adapter", () => {
     { optionId: "no", name: "Reject", kind: "reject_once" },
   ];
 
+  it("keeps Codex ACP child approvals and terminals available after foreground completion", async () => {
+    let sendUpdate!: (sessionId: string, update: Record<string, unknown>) => void;
+    const received: Record<string, unknown>[] = [];
+    const clis = fakeCli((message, process) => {
+      if (message.type === "spawned") return;
+      received.push(message);
+      const reply = (result: unknown) => process.send({ jsonrpc: "2.0", id: message.id, result });
+      sendUpdate = (sessionId, update) => process.send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
+      switch (message.method) {
+        case "initialize":
+          expect(message.params).toMatchObject({ protocolVersion: 2, info: { name: "ohmygame" } });
+          return reply({ protocolVersion: 2, capabilities: { session: { mcp: { http: {} } } } });
+        case "session/new":
+          return reply({
+            sessionId: "root",
+            configOptions: [
+              { configId: "model", category: "model", type: "select", currentValue: "smart", options: [{ value: "smart" }] },
+              { configId: "mode", category: "mode", type: "select", currentValue: "workspace-write", options: [{ value: "workspace-write" }] },
+            ],
+          });
+        case "session/set_config_option":
+          return reply({});
+        case "terminal/cancel":
+          return reply({});
+        case "session/prompt":
+          reply({ messageId: "user-1" });
+          return sendUpdate("root", { sessionUpdate: "state_update", state: "running", background: [] });
+      }
+    });
+    const driver = new AcpDriver(await context({
+      model: "smart",
+      reasoningLevel: undefined,
+      env: { INITIAL_AGENT_MODE: "workspace-write" },
+      httpBridge: async () => ({ url: "http://127.0.0.1:1/mcp", token: "tok", revoke: () => {} }),
+    }), { name: "Codex", args: [], protocolVersion: 2 });
+    try {
+      const recording = recordingSink(() => "allow");
+      let settled = false;
+      const running = driver.runTurn({ text: "Do it", images: [], readOnly: false }, recording.sink, new AbortController().signal)
+        .then((outcome) => { settled = true; return outcome; });
+      await vi.waitFor(() => expect(received.some((item) => item.method === "session/prompt")).toBe(true));
+      expect(settled).toBe(false);
+      const child = "child";
+      sendUpdate("root", { sessionUpdate: "subagent_update", sessionId: child, title: "Worker", capabilities: { cancel: {} }, state: { state: "running" } });
+      const ask = (id: number, sessionId: string) => clis[0]!.send({
+        jsonrpc: "2.0", id, method: "session/request_permission", params: {
+          sessionId, options: permissionOptions,
+          subject: { type: "tool_call", toolCall: { toolCallId: "command", title: "Run checks", kind: "execute" } },
+        },
+      });
+      ask(100, "unrelated-session");
+      ask(101, child);
+      const approval = driver.nativeActivity()?.approvals[0];
+      expect(approval?.request).toMatchObject({ kind: "command", title: "Worker: Run checks" });
+      await vi.waitFor(() => expect(received.find((item) => item.id === 100)?.result).toEqual({ outcome: { outcome: "cancelled" } }));
+      expect(recording.asked).toEqual([]);
+      const mcp = JSON.parse(clis[0]!.env.CODEX_CONFIG).mcp_servers.ohmygame;
+      expect(mcp).toMatchObject({ url: "http://127.0.0.1:1/mcp", default_tools_approval_mode: "approve", required: true });
+      sendUpdate(child, { sessionUpdate: "tool_call_update", toolCallId: "command", status: "in_progress", content: [{ type: "terminal", terminalId: "term" }] });
+      sendUpdate(child, { sessionUpdate: "terminal_output_chunk", terminalId: "term", data: Buffer.from("checks passed\r\n").toString("base64") });
+      sendUpdate(child, { sessionUpdate: "tool_call_update", toolCallId: "command", status: "completed" });
+      expect(recording.results.get("child:command")?.result.content).toEqual([{ type: "text", text: "checks passed\n" }]);
+      sendUpdate(child, { sessionUpdate: "state_update", state: "requires_action" });
+      sendUpdate("other", { sessionUpdate: "subagent_update", sessionId: "foreign", title: "Other chat" });
+      sendUpdate("root", { sessionUpdate: "terminal_update", terminalId: "detached", command: "sleep 60", capabilities: { cancel: {} } });
+      sendUpdate("root", { sessionUpdate: "tool_call", toolCallId: "launch", kind: "execute", status: "in_progress", content: [{ type: "terminal", terminalId: "detached" }] });
+      expect(settled).toBe(false);
+      sendUpdate("root", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done" } });
+      sendUpdate("root", {
+        sessionUpdate: "state_update", state: "idle", stopReason: "end_turn",
+        background: [{ type: "subagent", sessionId: child }, { type: "terminal", terminalId: "detached" }],
+      });
+      await expect(running).resolves.toEqual({ status: "completed" });
+      expect(recording.calls).toContain("text:text-2:Done");
+      expect(recording.results.get("launch")).toMatchObject({ isError: false });
+      expect(driver.hasBackgroundWork()).toBe(true);
+      expect(driver.nativeActivity()?.tasks.map(({ title }) => title)).toEqual(["sleep 60", "Worker"]);
+      expect(driver.answerNativeApproval(approval!.requestId, "allow")).toBe(true);
+      await vi.waitFor(() => expect(received.find((item) => item.id === 101)?.result).toEqual({
+        outcome: { outcome: "selected", optionId: "yes" },
+      }));
+      expect(driver.answerNativeApproval(approval!.requestId, "allow")).toBe(false);
+
+      ask(102, child);
+      expect(driver.nativeActivity()?.approvals).toHaveLength(1);
+      clis[0]!.send({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId: 102 } });
+      await vi.waitFor(() => expect(received.find((item) => item.id === 102)?.result).toEqual({ outcome: { outcome: "cancelled" } }));
+      expect(driver.nativeActivity()?.approvals).toEqual([]);
+
+      sendUpdate(child, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Background result" } });
+      sendUpdate("root", { sessionUpdate: "terminal_output_chunk", terminalId: "detached", data: Buffer.from("still running").toString("base64") });
+      const tasks = driver.nativeActivity()!.tasks;
+      const terminal = tasks.find((task) => task.kind === "terminal")!;
+      const worker = tasks.find((task) => task.kind === "subagent")!;
+      expect(terminal).toMatchObject({ output: "still running", canCancel: true });
+      expect(worker).toMatchObject({ output: "Background result", canCancel: true });
+
+      await driver.cancelNativeTask(terminal.id);
+      expect(received.some((item) => item.method === "terminal/cancel" && JSON.stringify(item.params) === JSON.stringify({
+        sessionId: "root", terminalId: "detached",
+      }))).toBe(true);
+      await driver.cancelNativeTask(worker.id);
+      await vi.waitFor(() => expect(received.some((item) => item.method === "session/cancel" && JSON.stringify(item.params) === JSON.stringify({ sessionId: child }))).toBe(true));
+      sendUpdate(child, { sessionUpdate: "state_update", state: "idle", stopReason: "cancelled" });
+      sendUpdate("root", { sessionUpdate: "terminal_update", terminalId: "detached", exitStatus: { exitCode: null, signal: null } });
+      sendUpdate("root", { sessionUpdate: "state_update", state: "idle", background: [] });
+      expect(driver.nativeActivity()?.tasks).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: worker.id, output: "Background result", status: "cancelled", canCancel: false }),
+        expect.objectContaining({ id: terminal.id, output: "still running", status: "cancelled", canCancel: false }),
+      ]));
+      await expect(driver.cancelNativeTask(terminal.id)).rejects.toThrow("cannot be stopped");
+      expect(driver.hasBackgroundWork()).toBe(false);
+    } finally {
+      await driver.dispose();
+    }
+  });
+
   it("reads a plugin agent's models and reasoning levels, and whether it needs signing in", async () => {
     setPluginAgentDefinitions([
       {
