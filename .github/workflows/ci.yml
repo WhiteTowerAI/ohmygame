@@ -27,6 +27,7 @@ jobs:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
       - run: bun run changelog:check
+      - run: bun run docs:check
       - run: bun run prepare:preinstalled-plugins
       - run: bun run typecheck
       - run: bun run lint
