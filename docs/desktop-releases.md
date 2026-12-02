@@ -48,6 +48,32 @@ maps, uploads them to the `ohmygame` Sentry project under the
 renderer `.map` files, so a failed upload cannot ship them. Builds without the
 token, including local builds and fork PRs, generate no source maps.
 
+Desktop packages also omit JavaScript and TypeScript sidecar maps from their
+production dependencies. Each platform's release job retains an Actions artifact
+named `dependency-maps-<platform>-<arch>` for 90 days. It contains the maps
+for executable dependencies and hashes of their packaged JavaScript. The
+release feed only publishes the installer artifacts.
+
+Sentry receives the main process's generated JavaScript frame locations.
+The Vite upload above covers the renderer. To resolve a main-process dependency
+frame or a daemon log entry locally, download the symbols from the matching
+release run and extract them into an empty directory. Use the installed
+`app.asar`, remove the `app:///` prefix from the frame path, and pass its
+one-based line and column:
+
+```bash
+node scripts/desktop-dependency-maps.mjs /path/to/app.asar /path/to/symbols node_modules/@sentry/core/build/cjs/utils/normalize.js 113 3
+```
+
+The command verifies the packaged file against the artifact before reporting
+the original position. After the retention period, a maintainer can rebuild the
+symbols on the target platform from the tagged checkout and frozen dependencies.
+Passing a new output directory collects matching symbols, including dependencies
+that electron-builder hoisted to a different path. Passing just the ASAR prints
+the package's ASAR, unpacked dependency and source-map byte counts. To compare
+download sizes, run the same platform packaging command on both revisions and
+record the generated ZIP or EXE file sizes in bytes.
+
 The R2 credentials belong only in GitHub Secrets. Do not include GitHub, R2,
 or code-signing credentials in the application or the public update bucket.
 

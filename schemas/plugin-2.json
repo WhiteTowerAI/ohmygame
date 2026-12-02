@@ -160,6 +160,10 @@
           },
           {
             "type": "string",
+            "const": "gateway"
+          },
+          {
+            "type": "string",
             "const": "art"
           },
           {

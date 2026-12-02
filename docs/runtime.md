@@ -148,25 +148,32 @@ greeting. Image, video, 3D, and audio providers are connected in **Settings →
 Providers**; setup does not ask for them. A saved `media` step from an earlier
 version resumes at `start`.
 
-Settings → Providers and the setup list share one grouping. Every working
-connection, including free cloud and local services, is under **Connected
-providers**. In Settings, a plugin's providers stay under **From plugins**,
-connected or not. Unconnected providers follow as **Free cloud**, **Popular
-providers** (OpenAI, Anthropic, OpenRouter, Google, DeepSeek, Meshy, Tripo,
-filtered by capability), **Local providers**, and the collapsed **More
-providers**. Right-clicking a connection offers **Manage**, **Enabled** and,
-except for OhMyGame's free models, Codex and plugins' providers, **Delete**,
-which asks what its page's delete asks and removes it from the list.
+Settings → Providers and the setup list share one grouping. Settings doesn't
+say whether a provider is built in or comes from a plugin, and lists each
+provider once, in its group: **Free cloud**, **Popular providers** (OpenAI,
+Anthropic, Google, DeepSeek, Meshy, Tripo), **Model gateways** (OpenRouter,
+Vercel AI Gateway, Cloudflare AI Gateway, OpenCode Zen and Go, then plugins with
+the `gateway` category; `isGatewayProvider` in `provider-groups.ts`), **Local
+providers**, and the collapsed **More providers**. What the person has added
+(every working connection, including free cloud and local services, and every
+installed plugin's provider) comes first in its group, with its switch and
+settings, and closed More still shows it. A plugin's provider says how it
+connects (**API key**, or **No key needed**), as a built-in one does. A gateway
+outside Model gateways, in More or a filtered list, has a **Gateway** label
+before what it makes. The setup list keeps OpenRouter among the popular ones.
+Right-clicking a connection offers **Manage**, **Enabled** and, except for
+OhMyGame's free models, Codex and plugins' providers, **Delete**, which asks
+what its page's delete asks and removes it from the list.
 
-Settings → Providers is ordered by what the person already has. Connected
-providers and **From plugins** come first, then **Default models**: the chat
-model (chosen in Agents; the row opens them), which also writes Canvas text,
-ideas, project names and plugins' answers, and one compact row per media use
-that has a model to pick. Uses with no supporting provider share one quiet line
-instead of their own rows. **Add a provider** follows with the search box and
-capability tabs that filter it, and a **Custom** button for a custom provider.
-With nothing connected, that catalogue is the whole page, headed **Connect a
-provider to start**.
+Settings → Providers leads with **Default models** once something is
+connected: the chat model (chosen in Agents; the row opens them), which also
+writes Canvas text, ideas, project names and plugins' answers, and one compact
+row per media use that has a model to pick. Uses with no supporting provider
+share one quiet line instead of their own rows. **All providers** follows with
+a search box, filters (**All**, **Added** with how many, then each
+capability) that turn the groups into one list, and a **Custom** button for a
+custom provider. With nothing connected, that list is the whole page, headed
+**Connect a provider to start**, without Added.
 
 Vendors that now come as official plugins (Meshy, Tripo, MiniMax, Seedream and
 Seedance, Doubao Speech, ElevenLabs; `src/shared/vendor-plugins.ts`) are
@@ -174,11 +181,13 @@ offered in the catalogue as that plugin: one row per plugin, with its market
 name and kinds. The app ships these plugins off; **Connect** turns the plugin
 on and opens its page in Plugins, where its settings take the key (or, if it
 was removed, where it can be installed again). Once it is on, its provider is
-listed under **From plugins** and the built-in row goes. A built-in connection
+listed as an added provider and the built-in row goes. A built-in connection
 that is already set up stays where it is until its settings move to the
 plugin, and the built-in row stays when the market can't be read or doesn't
 list the plugin. Hyper3D stays built in, since its entry
-holds OhMyGame's free daily allowance.
+holds OhMyGame's free daily allowance, so its plugin isn't offered. Every other
+model service the market lists that isn't on is offered the same way, with its
+market description; **Connect** opens its page to get it.
 
 The connection step lists language providers only. Without a search, connected and
 popular providers come first, and the rest, including local services, stay
@@ -958,7 +967,8 @@ Projects lists every project as covers or as a list (name, type and when it
 was edited); the layout choice stays in that browser. Search, the type filter
 and sorting sit beside the title, and **New project** opens a menu: **New
 project** (the new-project dialog: name, type and folder), **Import folder** (desktop app) and
-**Import project ZIP**. Cards and rows share one menu, from **…** or a
+**Import ZIP**; a folder or ZIP file dragged onto the page does the same as
+**Import folder** or **Import ZIP**. Cards and rows share one menu, from **…** or a
 right-click: open, rename, duplicate, open in folder (desktop app), export and
 delete, which asks first in a dialog.
 

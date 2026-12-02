@@ -9,14 +9,14 @@ import { isAppWidePlugin } from "../src/shared/plugin-manifest.js";
 import type { PluginCategory } from "../src/shared/plugin-manifest.js";
 import { isPreparedPluginIndex, type PreparedPluginIndex } from "../src/shared/preinstalled-plugins.js";
 import { isLockedNpmPlugin, prepareNpmPlugin, unpackPinnedNpmPlugin, type LockedNpmPlugin } from "./preinstalled-npm.js";
-import { downloadRelease, MARKET_RELEASE_KEYS, readCatalog, unpackRelease, verifyReleaseSignature, type PluginRelease } from "../src/daemon/plugin-releases.js";
+import { MARKET_RELEASE_KEYS, readCatalog, unpackRelease, verifyReleaseSignature, type PluginRelease } from "../src/daemon/plugin-releases.js";
 import { isOfficialRepository, PLUGIN_ARCHIVE_MAX_BYTES } from "../src/shared/plugins.js";
 import { DOUBAO_MIGRATION_PACKAGES } from "../src/daemon/doubao-migration-package.js";
 import { ELEVENLABS_MIGRATION_PACKAGES } from "../src/daemon/elevenlabs-migration-package.js";
 import { SEEDANCE_MIGRATION_PACKAGES } from "../src/daemon/seedance-migration-package.js";
 import { MODEL3D_MIGRATION_PACKAGES } from "../src/daemon/model3d-migration-package.js";
 import { MINIMAX_MIGRATION_PACKAGES } from "../src/daemon/minimax-migration-package.js";
-import { git, replaceDirectory } from "./runtime-directory.js";
+import { downloadWithRetry, git, replaceDirectory } from "./runtime-directory.js";
 
 interface LockedSkillsPlugin {
   type?: "skills";
@@ -201,10 +201,9 @@ async function prepareRelease(entry: LockedReleasePlugin, directory: string): Pr
   const root = await unpackRelease(release, archive, unpacked, async (file) => {
     for (const url of [release.url, ...(entry.github ? [entry.github] : [])]) {
       try {
-        await downloadRelease(url, file, PLUGIN_ARCHIVE_MAX_BYTES, AbortSignal.timeout(300_000));
+        await downloadWithRetry(url, file, PLUGIN_ARCHIVE_MAX_BYTES, AbortSignal.timeout(300_000));
         return;
       } catch (cause) {
-        await rm(file, { force: true });
         if (url === (entry.github ?? release.url)) throw cause;
       }
     }
@@ -244,7 +243,7 @@ for (const pin of [...MINIMAX_MIGRATION_PACKAGES, ...SEEDANCE_MIGRATION_PACKAGES
     catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
       if (pin.type === "release") {
-        await downloadRelease(pin.url, archive, pin.size, AbortSignal.timeout(300_000));
+        await downloadWithRetry(pin.url, archive, pin.size, AbortSignal.timeout(300_000));
       } else {
         const download = await mkdtemp(path.join(migrationStage, "download-"));
         await writeFile(archive, await prepareNpmPlugin(pin, download));
