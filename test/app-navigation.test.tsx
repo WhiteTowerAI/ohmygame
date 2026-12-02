@@ -83,6 +83,8 @@ describe("project return navigation", () => {
   it.each([
     ["#/", "Home"],
     ["#/community/games", "Community"],
+    ["#/skills", "Skills"],
+    ["#/skills/global/hit-feel", "Skills"],
     ["#/plugins", "Plugins"],
     ["#/plugins/plugin", "Plugins"],
   ])(
