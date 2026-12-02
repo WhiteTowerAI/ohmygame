@@ -194,6 +194,8 @@ declare global {
       revealPluginSkill: (pluginId: string, skillId: string) => Promise<void>;
       selectPluginDirectory: () => Promise<string | undefined>;
       selectProjectDirectory: () => Promise<string | undefined>;
+      /** Where a dropped file or folder is on disk, or "" for one made in the page. Older desktop builds lack it. */
+      pathForFile?: (file: File) => string;
       /** Older desktop builds do not write log files. */
       openLogsDirectory?: () => Promise<void>;
       removeProject?: (projectId: string) => Promise<void>;

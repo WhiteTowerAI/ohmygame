@@ -3,7 +3,7 @@ import { ProjectAttentionProvider } from "./project-attention.js";
 import { Home } from "./home.js";
 // Only lazy routes use this; loading it eagerly keeps it ahead of styles.css as before code splitting.
 import "./plugin-builder.css";
-import { communityHash, createdProjectView, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginBuilderHash, pluginHash, pluginsTabHash, projectHash, projectsHash, settingsHash, sidebarHash, type AppNavigationTarget, type SettingsSection } from "./routes.js";
+import { communityHash, createdProjectView, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginBuilderHash, pluginHash, pluginsTabHash, projectHash, projectsHash, settingsHash, sidebarHash, type AppNavigationTarget, type PluginListTab, type SettingsSection } from "./routes.js";
 import { historyState, useAppNavigation } from "./app-navigation.js";
 import { PageFrame } from "./page-frame.js";
 import { SidebarPageLayout } from "./sidebar-page.js";
@@ -185,7 +185,7 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
     navigate(settingsHash(section, agent), agent ? { state: historyState() } : { replace: true, state: historyState() });
   }
 
-  function navigateToPlugin(pluginId?: string, tab?: "installed"): void {
+  function navigateToPlugin(pluginId?: string, tab?: PluginListTab): void {
     navigate(pluginHash(pluginId, tab), { replace: true, state: historyState() });
   }
 

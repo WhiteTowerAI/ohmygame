@@ -61,7 +61,7 @@ function returnHash(hash: unknown): string | undefined {
 
 /** A Plugins page link without what it only says once, such as `section`; its tab stays. */
 function pluginsPageHash(route: Extract<AppRoute, { page: "plugins" }>): string {
-  if (route.pluginId) return pluginHash(route.pluginId, route.tab === "installed" ? route.tab : undefined);
+  if (route.pluginId) return pluginHash(route.pluginId, route.tab === "discover" ? undefined : route.tab);
   return route.tab ? pluginsTabHash(route.tab) : pluginHash();
 }
 

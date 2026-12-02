@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -5,6 +6,7 @@ import path from "node:path";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/daemon/app.js";
+import { ffmpegExecutable } from "../src/daemon/media-tools.js";
 import { readAssetMetadata, writeAssetMetadata } from "../src/daemon/asset-metadata.js";
 import { LIBRARY_UPLOAD_MAX_BYTES } from "../src/shared/media-files.js";
 import type { CanvasBoardDetail } from "../src/shared/canvas-workspace.js";
@@ -120,6 +122,15 @@ describe("project file management", () => {
     expect(poster.headers["content-type"]).toBe("image/jpeg");
     expect(poster.rawPayload.byteLength).toBeLessThanOrEqual(256 * 1024);
     expect(await sharp(poster.rawPayload).metadata()).toMatchObject({ width: 320, height: 180 });
+    // 720 by 576 samples displayed as widescreen PAL (16:9).
+    const widescreen = path.join(project.workspacePath, "widescreen.mp4");
+    execFileSync(ffmpegExecutable(), [
+      "-nostdin", "-hide_banner", "-loglevel", "error", "-i", frame,
+      "-vf", "scale=720:576,setsar=64/45", "-frames:v", "1", "-c:v", "libx264", widescreen,
+    ]);
+    const widescreenPoster = await app.inject(base + "/raw?path=widescreen.mp4&thumbnail=tile");
+    expect(widescreenPoster.statusCode).toBe(200);
+    expect(await sharp(widescreenPoster.rawPayload).metadata()).toMatchObject({ width: 320, height: 180 });
     vi.stubEnv("OHMYGAME_FFMPEG_PATH", path.join(project.workspacePath, "unavailable"));
     try {
       expect((await app.inject(raw + "&thumbnail=tile")).statusCode).toBe(204);

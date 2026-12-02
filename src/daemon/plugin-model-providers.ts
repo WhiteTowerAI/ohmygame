@@ -6,6 +6,7 @@ import { localizePluginString, type PluginIndexEntry, type PluginLocale } from "
 import type { PluginServices } from "./plugin-services.js";
 import { discoverProviderModels } from "./provider-model-discovery.js";
 import { namedNotForChat } from "../shared/custom-models.js";
+import { isGatewayPlugin } from "../shared/plugin-roles.js";
 
 // The model providers installed plugins add (`contributes.providers`). Each
 // joins the model runtime as a provider of its own, like one the person adds
@@ -72,6 +73,7 @@ export class PluginModelProviders {
       ...(item.provider.apiKey ? { keySetting: item.provider.apiKey } : {}),
       ...(keyField?.description ? { keyHint: localizePluginString(item.entry, keyField.description, locale) } : {}),
       ...(item.provider.icon ? { icon: item.entry.digest } : {}),
+      ...(isGatewayPlugin(item.entry.manifest.categories) ? { gateway: true as const } : {}),
     };
   }
 
