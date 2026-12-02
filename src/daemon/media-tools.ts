@@ -1,15 +1,13 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import sharp from "sharp";
 import yazl from "yazl";
 import { MAX_MEDIA_FRAMES, MAX_MEDIA_OUTPUT_BYTES, MAX_MEDIA_TOTAL_PIXELS } from "../shared/media-tools.js";
 import { readMediaDimensions } from "./media-dimensions.js";
 
-const execFileAsync = promisify(execFile);
 // libvips keeps recently read files open, and Windows cannot delete or move an
 // open file. Media tools read workspace assets the person may remove next.
 sharp.cache({ files: 0 });
@@ -659,8 +657,4 @@ async function runFfmpeg(args: string[], signal?: AbortSignal, temporary?: strin
       else resolve();
     });
   });
-}
-
-export async function assertFfmpegAvailable(): Promise<void> {
-  await execFileAsync(ffmpegExecutable(), ["-version"], { timeout: 5_000 });
 }

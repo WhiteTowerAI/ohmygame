@@ -50,8 +50,11 @@ export interface DriverContext {
   contextWindow?: number;
   /** The native session to continue, if the conversation has one. */
   resume?: string;
-  /** The pooled Codex app server this conversation shares with others of the same configuration. */
-  codexServer?: { key: string; directory: string };
+  /**
+   * The pooled Codex app server this conversation shares with others of the
+   * same configuration; `idleMs` keeps it that long after the last one.
+   */
+  codexServer?: { key: string; directory: string; idleMs?: number };
   /**
    * A turn outside a conversation, such as a canvas answer or a panel's
    * assistant: the CLI runs with none of its own tools, MCP servers, hooks,
@@ -69,6 +72,8 @@ export interface HttpBridgeHandlers {
   /** The signal a tool call runs under, when it is shorter than `signal`, such as the current turn's. */
   callSignal?(): AbortSignal | undefined;
   active(): boolean;
+  /** A tool call began; `observe` follows when it ends. */
+  onStart?(call: { name: string; args: unknown; callId: string }): void;
   observe(
     call: { name: string; args: unknown; callId: string },
     outcome: { result: NativeToolResult; isError: boolean },

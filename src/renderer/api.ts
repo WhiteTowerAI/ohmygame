@@ -1,5 +1,7 @@
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 import { mediaMigrationError } from "./media-migration-errors.js";
+import { modelFailureText } from "./agent-error-presentation.js";
+import { NO_TEXT_MODEL } from "../shared/contracts.js";
 import type { AgentInstructionsView, ConversationInstructions } from "../shared/agent-instructions.js";
 import type { BrowserSettings, DesktopBrowserBridge, PluginBrowserShortcut, ProjectBrowser, SavedBrowserTab } from "../shared/browser.js";
 import { notifyAgentModelsChanged } from "./model-settings-events.js";
@@ -11,6 +13,7 @@ import { PROJECT_ARCHIVE_CONTENT_TYPE } from "../shared/project-archive.js";
 import type { CommunityCommentPage, CommunityGameStats, CommunityGamesQuery, CommunityProfile, CreateCommunityCommentResult, GameNameAvailability, PublishContents } from "../shared/publish-v1.js";
 import { runtimeConnection, subscribeRuntimeConnection } from "./runtime-connection.js";
 import { assertWorkspaceVersion, observeWorkspaceVersion, workspaceVersion, type WorkspaceRequestInit } from "./workspace-version.js";
+import { saveNewGameLayout } from "./workspace-layout.js";
 import { forgetLastProject } from "./general-preferences.js";
 import { syncPluginTheme } from "./appearance.js";
 import type { DesktopRuntimeService, ServiceDownloadResult } from "../shared/desktop-runtime.js";
@@ -37,7 +40,6 @@ import {
   type LibrarySourceSearchRequest,
   type MediaModelDefaults,
   type MediaModelUsage,
-  type ImageModel,
   type ImageModelCatalog,
   type ModelAuthEvent,
   type ModelAuthMethod,
@@ -151,6 +153,7 @@ declare global {
         onChange: (listener: (gameId: string, open: boolean) => void) => () => void;
       };
       setAppearance: (appearance: "system" | "light" | "dark") => Promise<void>;
+      zoom?: { get: () => number; set: (factor: number) => void };
       readUsageData?: () => Promise<boolean>;
       onUsageDataChanged?: (listener: (enabled: boolean) => void) => void;
       updateUsageData?: (enabled: boolean, initialize: boolean) => Promise<boolean>;
@@ -191,6 +194,8 @@ declare global {
       revealPluginSkill: (pluginId: string, skillId: string) => Promise<void>;
       selectPluginDirectory: () => Promise<string | undefined>;
       selectProjectDirectory: () => Promise<string | undefined>;
+      /** Where a dropped file or folder is on disk, or "" for one made in the page. Older desktop builds lack it. */
+      pathForFile?: (file: File) => string;
       /** Older desktop builds do not write log files. */
       openLogsDirectory?: () => Promise<void>;
       removeProject?: (projectId: string) => Promise<void>;
@@ -248,7 +253,9 @@ declare global {
 }
 
 export async function createProject(input: CreateProjectRequest = {}): Promise<ProjectState> {
-  return request("/projects", { method: "POST", body: JSON.stringify(input) });
+  const project = await request<ProjectState>("/projects", { method: "POST", body: JSON.stringify(input) });
+  saveNewGameLayout(project);
+  return project;
 }
 
 /** The type a folder chosen to open names, as the new-project dialog lists types; none when it doesn't say. */
@@ -308,13 +315,6 @@ export async function getExampleCover(exampleId: string): Promise<Blob | undefin
 
 export async function renameProject(projectId: string, name: string): Promise<ProjectState> {
   return request(`/projects/${projectId}`, { method: "PATCH", body: JSON.stringify({ name }) });
-}
-
-export async function updateProjectStartupDirectory(projectId: string, startupDirectory: string): Promise<ProjectState> {
-  return request(`/projects/${projectId}/settings/startup-directory`, {
-    method: "PUT",
-    body: JSON.stringify({ startupDirectory }),
-  });
 }
 
 export async function updateProjectRunSettings(projectId: string, input: ProjectRunSettings): Promise<ProjectState> {
@@ -709,15 +709,6 @@ export function subscribeToModelAuth(
   const controller = new AbortController();
   void streamModelAuthEvents(operationId, controller.signal, handlers);
   return () => controller.abort();
-}
-
-/** Plugin models' names and settings come in the app's language. */
-export async function listImageModels(): Promise<ImageModel[]> {
-  return request(`/image-models?locale=${encodeURIComponent(language)}`);
-}
-
-export async function listVideoModels(): Promise<VideoModel[]> {
-  return request("/video-models");
 }
 
 /** Image models grouped by connected provider, with the reason a provider has none. */
@@ -1711,9 +1702,10 @@ async function responseError(response: Response): Promise<ApiError> {
 
 /** The error a service response carries, from its status and parsed body. */
 function bodyError(status: number, parsed: unknown): ApiError {
-  const body = (parsed && typeof parsed === "object" ? parsed : {}) as { error?: string; message?: string; code?: string; conflicts?: unknown; blocked?: unknown; panel?: unknown };
+  const body = (parsed && typeof parsed === "object" ? parsed : {}) as { error?: string; message?: string; code?: string; errorCode?: unknown; conflicts?: unknown; blocked?: unknown; panel?: unknown };
   const conflicts = Array.isArray(body.conflicts) && body.conflicts.every((path) => typeof path === "string") ? body.conflicts as string[] : undefined;
-  return new ApiError(mediaMigrationError(body.message ?? body.error ?? t("api.requestFailed", { status })), status, body.code, conflicts, body.blocked === true || undefined, typeof body.panel === "string" ? body.panel : undefined);
+  const message = body.code === NO_TEXT_MODEL ? t("api.noTextModel") : modelFailureText(body.errorCode) ?? mediaMigrationError(body.message ?? body.error ?? t("api.requestFailed", { status }));
+  return new ApiError(message, status, body.code, conflicts, body.blocked === true || undefined, typeof body.panel === "string" ? body.panel : undefined);
 }
 
 async function streamProjectEvents(

@@ -87,15 +87,16 @@ async function renderHome(props: { save?: () => Promise<void>; onCreate?: () => 
   </>));
 }
 
-it("shows two rows of examples in Explore, above Asset templates, so an example past the first row is there too", async () => {
+it("shows two rows of examples under Start from a Template", async () => {
   await renderHome();
 
+  expect(container!.querySelector("#home-examples-heading")?.textContent).toBe("Start from a Template");
   const shown = [...container!.querySelectorAll(".home-explore-card")].map((card) => card.textContent);
   // Four columns by default: eight cards, including Last Bus in fifth place.
   expect(shown).toHaveLength(8);
   expect(shown.some((text) => text?.includes("Last Bus"))).toBe(true);
   expect(shown.some((text) => text?.includes("meadow"))).toBe(false);
-  // Asset presets live on the canvas, so Home has no template section.
+  // Asset presets live on the canvas.
   expect(container!.querySelector(".home-templates")).toBeNull();
   // Example cards are titled only; the type isn't repeated under every one.
   expect(container!.querySelector(".home-explore-card small")).toBeNull();
@@ -203,14 +204,25 @@ it("lets the user replace an unavailable type before creating a project", async 
   expect(dialog.querySelector('[role="alert"]')).toBeNull();
 });
 
-it("keeps the plugin type chosen on Home when starting a blank project", async () => {
+it("saves once and creates one blank project of the chosen plugin type", async () => {
   projectTypes = [{ id: "acme/plain:game", title: "Plain", plugin: { id: "acme/plain", version: "1.0.0" } }];
-  await renderHome();
+  let saved!: () => void;
+  const pending = new Promise<void>((resolve) => { saved = resolve; });
+  const save = vi.fn(() => pending);
+  const onOpen = vi.fn();
+  createProject.mockClear();
+  await renderHome({ save, onOpen });
   const card = [...container!.querySelectorAll<HTMLButtonElement>(".new-game-card")].find((item) => item.textContent?.includes("Plain"));
   await act(async () => card!.click());
   const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === text)!;
-  await act(async () => button("Blank project").click());
+  const blank = button("Blank project");
+  await act(async () => { blank.click(); blank.click(); });
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(createProject).not.toHaveBeenCalled();
+  await act(async () => saved());
+  expect(createProject).toHaveBeenCalledTimes(1);
   expect(createProject).toHaveBeenCalledWith({ projectType: "acme/plain:game" });
+  expect(onOpen).toHaveBeenCalledTimes(1);
 });
 
 it("opens the new game dialog on a type card, keeps it while switching types, and creates the project from the prompt", async () => {

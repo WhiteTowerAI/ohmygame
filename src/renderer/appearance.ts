@@ -148,6 +148,43 @@ export function applyChatFont(font: ChatFont): void {
   else document.documentElement.dataset.chatFont = font;
 }
 
+// The desktop window's zoom. View › Zoom In and Zoom Out change it too, so the
+// zoom it has is kept whichever way it was set, and set again at launch.
+export const ZOOM_LEVELS = [0.8, 0.9, 1, 1.1, 1.25, 1.5] as const;
+const ZOOM_STORAGE_KEY = "ohmygame:zoom";
+
+function storedZoom(): number {
+  const stored = Number(readStored(ZOOM_STORAGE_KEY) ?? 1);
+  return Number.isFinite(stored) && stored >= 0.5 && stored <= 3 ? stored : 1;
+}
+
+const roundZoom = (factor: number): number => Math.round(factor * 1000) / 1000;
+
+function keepZoom(factor: number): void {
+  if (factor !== storedZoom()) writeStored(ZOOM_STORAGE_KEY, factor === 1 ? undefined : String(factor));
+}
+
+/** The window's zoom now, or undefined outside the desktop app. */
+export function readZoom(): number | undefined {
+  const zoom = window.ohMyGameDesktop?.zoom;
+  return zoom ? roundZoom(zoom.get()) : undefined;
+}
+
+export function setZoom(factor: number): void {
+  keepZoom(factor);
+  window.ohMyGameDesktop?.zoom?.set(factor);
+}
+
+/** Sets the kept zoom at launch, then keeps whatever the menu changes it to. */
+export function restoreZoom(): void {
+  const zoom = window.ohMyGameDesktop?.zoom;
+  if (!zoom) return;
+  const stored = storedZoom();
+  if (stored !== 1) zoom.set(stored);
+  // A zoom change resizes the page's viewport.
+  window.addEventListener("resize", () => keepZoom(roundZoom(zoom.get())));
+}
+
 function readStored(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
 }

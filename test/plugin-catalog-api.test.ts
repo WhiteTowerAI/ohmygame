@@ -66,7 +66,7 @@ describe("plugin catalog API", () => {
     expect((await app.inject({ method: "POST", url: `/plugin-sources/file/install?digest=short`, headers: { "content-type": "application/gzip" }, payload: Buffer.from("nope") })).statusCode).toBe(400);
   });
 
-  it("returns localized plugin image models from the list and catalog", async () => {
+  it("returns localized plugin image models from the catalog", async () => {
     const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-image-models-"));
     const source = path.join(dataDirectory, "source");
     await mkdir(path.join(source, ".ohmygame-plugin"), { recursive: true });
@@ -92,9 +92,7 @@ describe("plugin catalog API", () => {
       id: "sprite", name: "精灵", referenceImageLabels: ["主体"],
       params: [{ key: "angle", type: "select", title: "视角", options: [{ value: "side", title: "侧面" }] }],
     });
-    const list = await app.inject({ method: "GET", url: "/image-models?locale=zh-CN" });
     const catalog = await app.inject({ method: "GET", url: "/image-models/catalog?locale=zh-CN" });
-    expect(list.json()).toContainEqual(expected);
     expect(catalog.json().models).toContainEqual(expected);
   });
 
@@ -507,6 +505,10 @@ describe("plugin catalog API", () => {
       expect.objectContaining({ id: "ohmygame/unreal-engine", off: true }),
     ]));
     expect(home.plugins.find((plugin: { id: string }) => plugin.id === "ohmygame/unreal-engine")).toHaveProperty("asks", ["network:127.0.0.1", "network:localhost"]);
+    // Each says what it is, so the composer offers engines and tools, not model services.
+    const roles = (id: string) => home.plugins.find((plugin: { id: string }) => plugin.id === id)?.roles;
+    expect([roles("ohmygame/unity"), roles("ohmygame/game-studio"), roles("ohmygame/meshy"), roles("ohmygame/pixellab")])
+      .toEqual([["engines"], ["tools"], ["models"], ["models", "tools"]]);
     // Plugins that add a project type are picked as the type instead.
     expect(home.plugins.map((plugin: { id: string }) => plugin.id)).not.toContain("ohmygame/godot");
     // One turned off in every project is offered as off, and its Skills aren't.
@@ -515,19 +517,19 @@ describe("plugin catalog API", () => {
     const off = (await app.inject({ method: "GET", url: "/composer/capabilities" })).json();
     expect(off.plugins).toEqual(expect.arrayContaining([expect.objectContaining({ id: "ohmygame/game-studio", off: true })]));
     expect(off.skills.map((skill: { name: string }) => skill.name)).not.toContain("game-studio");
-    // A prompt can't mention one that is off in its project; the composer turns it on first.
+    // A prompt can't mention one that is off in its project.
     const mention = { name: "unity", marketplaceId: "ohmygame", displayName: "Unity" };
     const story = (await app.inject({ method: "POST", url: "/projects", payload: { type: "web-game" } })).json();
     const storyConversation = (await app.inject({ method: "POST", url: `/projects/${story.id}/conversations` })).json();
     const refused = await app.inject({ method: "POST", url: `/projects/${story.id}/conversations/${storyConversation.id}/turns`, payload: { prompt: `${pluginMentionToken(mention)} build`, mentions: [mention] } });
     expect(refused.statusCode).toBe(409);
     expect(refused.json().error).toContain("Turn Unity on in this project first");
-    // In a project, one that is off there is marked so.
+    // A project offers only what's on in it.
     await app.inject({ method: "PUT", url: "/plugin-store/ohmygame/game-studio/every-project", payload: { on: true } });
     const general = (await app.inject({ method: "POST", url: "/projects", payload: { type: "general" } })).json();
     const generalConversation = (await app.inject({ method: "POST", url: `/projects/${general.id}/conversations` })).json();
     const offered = (await app.inject({ method: "GET", url: `/projects/${general.id}/conversations/${generalConversation.id}/capabilities` })).json().plugins;
-    expect(offered.find((plugin: { id: string }) => plugin.id === "ohmygame/unity")).toMatchObject({ off: true });
+    expect(offered.map((plugin: { id: string }) => plugin.id)).not.toContain("ohmygame/unity");
     expect(offered.find((plugin: { id: string }) => plugin.id === "ohmygame/game-studio").off).toBeUndefined();
   });
 

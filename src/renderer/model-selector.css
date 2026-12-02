@@ -316,6 +316,25 @@
   color: var(--color-text-tertiary);
 }
 
+.model-picker-setup {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  justify-items: center;
+  text-align: center;
+}
+
+.model-picker-setup p {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.model-picker-setup div {
+  display: flex;
+  gap: var(--space-2);
+}
+
 .model-picker-empty {
   margin: 0;
   padding: var(--space-4);

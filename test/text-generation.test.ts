@@ -1,5 +1,6 @@
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
+import { createProviderFailureDiagnostic } from "@earendil-works/pi-ai/utils/provider-failure";
 import { generateCreativeText, generateDesignDocumentMarkdown, generateDesignTable, generateGameIdea, generateProjectName } from "../src/daemon/text-generation.js";
 import { createCanvasTable } from "../src/shared/canvas-table.js";
 import type { RuntimeModel } from "../src/daemon/agent.js";
@@ -153,6 +154,12 @@ describe("text generation", () => {
     const runtime = { streamSimple } as unknown as ModelRuntime;
     await expect(generateDesignDocumentMarkdown(texts(runtime), pi(model), document, "Revise")).resolves.toMatchObject({ status: "incomplete", markdown: "## Draft\n\n正文", error: expect.stringMatching(/Connection reset|connection ended/) });
   });
+  it("names a provider's failure by its diagnostics, as chat does, not only by its message", async () => {
+    const cause = Object.assign(new Error('{"error":{"code":403,"status":"PERMISSION_DENIED"}}'), { status: 403 });
+    const { runtime } = fixture({ ...assistant(""), stopReason: "error", errorMessage: cause.message, diagnostics: [createProviderFailureDiagnostic(cause, "https://generativelanguage.googleapis.com")] } as ResponseMessage);
+    await expect(generateCreativeText(texts(runtime), pi(model), "Write")).rejects.toMatchObject({ code: "access_denied" });
+    await expect(generateDesignDocumentMarkdown(texts(runtime), pi(model), document, "Revise")).resolves.toMatchObject({ status: "empty", errorCode: "access_denied" });
+  });
   it("reports timeout instead of a generic empty response", async () => {
     const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort(new DOMException("Timed out", "TimeoutError")));
     try {
@@ -229,7 +236,7 @@ describe("text generation", () => {
     });
     const models = texts(fixture(assistant("unused")).runtime, { run });
     await expect(generateCreativeText(models, claude, "Write")).rejects.toThrow("not signed in");
-    await expect(generateDesignDocumentMarkdown(models, claude, document, "Revise")).resolves.toEqual({ status: "incomplete", markdown: "Partial", error: "Claude Code is not signed in" });
+    await expect(generateDesignDocumentMarkdown(models, claude, document, "Revise")).resolves.toEqual({ status: "incomplete", markdown: "Partial", error: "Claude Code is not signed in", errorCode: "authentication_failed" });
     await expect(generateProjectName(models, claude, "Make a game", new AbortController().signal)).resolves.toBeUndefined();
   });
 });

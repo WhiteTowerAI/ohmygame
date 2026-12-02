@@ -172,6 +172,8 @@ export interface PluginProviderInfo {
   keyHint?: string;
   /** Changes with the package, when the provider has its own icon (`/plugin-providers/:id/icon`). */
   icon?: string;
+  /** It serves many companies' models through one key: its plugin has the `gateway` category. */
+  gateway?: true;
 }
 
 export interface CustomProviderSettings {
@@ -658,6 +660,9 @@ export interface AssetCanvasTextGenerationSource {
   boardId: string;
   nodeId: string;
 }
+
+/** The error code of a request for text when no language model is set up at all. */
+export const NO_TEXT_MODEL = "no_text_model";
 
 export interface AssetCanvasTextGenerationResponse {
   text: string;
@@ -1195,10 +1200,12 @@ export interface ConversationCapabilities {
     projectTypes?: ProjectType[];
     /** The project types it works in (`appliesTo`); absent means every type. */
     appliesTo?: string[];
-    /** Off in this project (on Home: not on in every project); mentioning it turns it on. */
+    /** Home only: not on in every project, so the project it starts turns it on. A project lists only what's on in it. */
     off?: true;
     /** What turning it on needs the person to allow first. */
     asks?: string[];
+    /** What it is (`pluginRoles`); the @ menu offers engines and tools, as models and agents are picked elsewhere. */
+    roles?: import("./plugin-roles.js").PluginRole[];
   }>;
   skills: Array<{
     name: string;

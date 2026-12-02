@@ -208,6 +208,10 @@ export class OpenCodeDriver implements NativeDriver {
     });
   }
 
+  async warm(): Promise<void> {
+    await this.#start();
+  }
+
   async interrupt(): Promise<void> {
     if (!this.#sessionId || !this.#server) return;
     await this.#api("POST", `/session/${this.#sessionId}/interrupt`).catch(

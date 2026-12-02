@@ -168,6 +168,8 @@ export interface NativeDriver {
     signal: AbortSignal,
   ): Promise<NativeTurnOutcome>;
   interrupt(): Promise<void>;
+  /** Starts the agent ahead of its first turn, so that turn begins sooner. */
+  warm?(): Promise<void>;
   compact?(
     sink: NativeTurnSink,
     signal: AbortSignal,

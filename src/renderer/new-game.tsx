@@ -111,6 +111,7 @@ export function NewGameHost({
   const [creating, setCreating] = useState<CreateRequest>();
   const [creatingBlank, setCreatingBlank] = useState(false);
   const [error, setError] = useState<string>();
+  const blankInFlight = useRef(false);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -127,8 +128,15 @@ export function NewGameHost({
       else
         setOpen({ type: detail.type ?? rememberedType(), from: detail.from });
     };
+    // Leaving for another page, such as Settings from the model picker, closes the
+    // dialog; what was typed stays as a draft.
+    const onNavigate = () => setOpen(undefined);
     window.addEventListener(OPEN_EVENT, onOpenRequest);
-    return () => window.removeEventListener(OPEN_EVENT, onOpenRequest);
+    window.addEventListener("hashchange", onNavigate);
+    return () => {
+      window.removeEventListener(OPEN_EVENT, onOpenRequest);
+      window.removeEventListener("hashchange", onNavigate);
+    };
   }, []);
 
   function openExisting(projectId: string): void {
@@ -156,7 +164,8 @@ export function NewGameHost({
 
   // The type is already chosen and validated in NewGameDialog; create directly with defaults and keep errors in place.
   async function createBlank(type: string): Promise<void> {
-    if (creatingBlank || creating?.firstMessage) return;
+    if (blankInFlight.current || creating?.firstMessage) return;
+    blankInFlight.current = true;
     setError(undefined);
     setCreatingBlank(true);
     try {
@@ -172,6 +181,7 @@ export function NewGameHost({
       if (mounted.current)
         setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
+      blankInFlight.current = false;
       if (mounted.current) setCreatingBlank(false);
     }
   }

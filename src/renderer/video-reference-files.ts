@@ -22,22 +22,3 @@ export function prepareVideoReferenceFile(file: File): PreparedVideoReferenceFil
     mediaType: selected.mediaType as LibraryUploadMediaType,
   };
 }
-
-export async function readMediaFileDuration(file: File, type: "video" | "audio"): Promise<number> {
-  const element = document.createElement(type);
-  const url = URL.createObjectURL(file);
-  try {
-    element.preload = "metadata";
-    element.src = url;
-    const duration = await new Promise<number>((resolve, reject) => {
-      element.onloadedmetadata = () => resolve(element.duration);
-      element.onerror = () => reject(new Error(t("videoPrompt.duration", { name: file.name })));
-    });
-    if (!Number.isFinite(duration) || duration <= 0) throw new Error(t("videoPrompt.duration", { name: file.name }));
-    return duration;
-  } finally {
-    element.removeAttribute("src");
-    element.load();
-    URL.revokeObjectURL(url);
-  }
-}

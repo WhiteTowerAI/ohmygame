@@ -97,11 +97,3 @@ async function resolveCanvasAsset(workspace: string, id: string, asset: CanvasAs
   const dimensions = file.mediaType === "image" || file.mediaType === "video" ? await readMediaDimensions(file.absolutePath) : undefined;
   return { ...asset, id, contentType: file.contentType, mediaType: file.mediaType, size: info.size, createdAt: info.mtime.toISOString(), ...dimensions };
 }
-
-/** The project file a canvas asset names, for a generation that reads it. */
-export async function canvasAssetFile(workspace: string, id: string): Promise<CanvasAsset> {
-  const asset = (await readCanvasAssets(workspace)).assets[id];
-  if (!asset) throw new CanvasError(`canvas/assets.json: asset ${id} is not registered`);
-  await getWorkspaceMedia(workspace, asset.path);
-  return asset;
-}

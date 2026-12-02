@@ -540,7 +540,9 @@ describe("Claude Code adapter", () => {
     const skill = await mkdtemp(path.join(tmpdir(), "ohmygame-skill-"));
     cleanup.push(() => rm(skill, { recursive: true, force: true }));
     await writeFile(path.join(skill, "SKILL.md"), "---\nname: fixture\n---\n");
+    const received: string[] = [];
     const clis = fakeCli((message, cli) => {
+      received.push(String((message.request as Record<string, unknown> | undefined)?.subtype ?? message.type));
       if (message.type === "control_request")
         cli.send({
           type: "control_response",
@@ -553,6 +555,11 @@ describe("Claude Code adapter", () => {
         await context({ sealed, permissionMode: "bypassPermissions", skillDirectories: [skill] }),
       );
       cleanup.push(() => driver.dispose());
+      // Started ahead, it is ready before the turn, which then runs in the same process.
+      if (sealed.ephemeral) {
+        await driver.warm();
+        expect(received.at(-1)).toBe("initialize");
+      }
       await driver.runTurn(
         { text: "answer", images: [], readOnly: false },
         recordingSink().sink,
@@ -573,6 +580,7 @@ describe("Claude Code adapter", () => {
       // Only an ephemeral turn leaves no session behind.
       expect(args.includes("--no-session-persistence")).toBe(index === 0);
     }
+    expect(clis).toHaveLength(2);
     // Whatever Claude Code would still ask about is refused without asking.
     const sealed = { sealed: {}, permissionMode: "bypassPermissions" } as const;
     expect((await claudeRequest(hook("Bash", { command: "ls" }), false, () => "allow", sealed)).answer).toEqual({
@@ -2177,6 +2185,43 @@ describe("Codex adapter", () => {
     await expect(stat(directory)).rejects.toThrow();
   });
 
+  it("keeps a shared app server a while after its last conversation, for the next sealed turn", async () => {
+    let threads = 0;
+    const unsubscribed: unknown[] = [];
+    const clis = fakeCli((message, cli) => {
+      if (typeof message.method !== "string" || message.id === undefined) return;
+      const params = message.params as Record<string, unknown>;
+      if (message.method === "thread/unsubscribe") unsubscribed.push(params.threadId);
+      if (message.method === "thread/start")
+        return cli.send({ id: message.id, result: { thread: { id: `thread-${++threads}` }, activePermissionProfile: { id: params.permissions } } });
+      if (message.method === "turn/start") {
+        cli.send({ id: message.id, result: { turn: { id: "turn-1" } } });
+        setTimeout(() => cli.send({ method: "turn/completed", params: { threadId: params.threadId, turn: { id: "turn-1", status: "completed" } } }), 0);
+        return;
+      }
+      cli.send({ id: message.id, result: {} });
+    });
+    const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-codex-idle-"));
+    const codexServer = { key: `idle-${directory}`, directory, idleMs: 1_500 };
+    const turn = async () => {
+      const driver = new CodexDriver(await context({ codexServer, bridge: new ToolBridge([]) }));
+      const recorded = recordingSink();
+      expect(await driver.runTurn({ text: "hi", images: [], readOnly: false }, recorded.sink, new AbortController().signal)).toEqual({ status: "completed" });
+      await driver.dispose();
+      return recorded.sessionId();
+    };
+    const first = await turn();
+    // With nobody using it, the server waits, without the thread it no longer needs.
+    expect(clis[0]!.exited).toBeFalsy();
+    await vi.waitFor(() => expect(unsubscribed).toEqual([first]));
+    // The next turn starts on it, and after a while unused it stops and its folder goes.
+    const second = await turn();
+    expect(clis).toHaveLength(1);
+    await vi.waitFor(() => expect(unsubscribed).toEqual([first, second]));
+    await vi.waitFor(() => expect(clis[0]!.exited).toBe(true), { timeout: 6_000 });
+    await expect(stat(directory)).rejects.toThrow();
+  });
+
   it("projects quota windows from initial limits and live updates", async () => {
     const routing = { threadId: "thread-1", turnId: "turn-1" };
     fakeCli((message, cli) => {
@@ -3300,6 +3345,10 @@ describe("ACP adapter", () => {
       authRequired?: boolean;
       /** The agent has no plan mode. */
       noPlanMode?: boolean;
+      /** Every model and thinking level pair, as Antigravity lists them in `models`. */
+      modelVariants?: string[];
+      /** What setting a config option answers. */
+      setConfig?: (params: Record<string, unknown>) => unknown;
       prompt?: (turn: {
         message: Record<string, unknown>;
         update: (update: Record<string, unknown>) => void;
@@ -3346,6 +3395,9 @@ describe("ACP adapter", () => {
             });
           return reply({
             sessionId: "s1",
+            ...(options.modelVariants
+              ? { models: { currentModelId: options.modelVariants[0], availableModels: options.modelVariants.map((modelId) => ({ modelId, name: modelId })) } }
+              : {}),
             modes: {
               currentModeId: "default",
               availableModes: [
@@ -3395,6 +3447,7 @@ describe("ACP adapter", () => {
             },
           });
         case "session/set_config_option":
+          return reply(options.setConfig?.(message.params as Record<string, unknown>) ?? {});
         case "session/set_mode":
           return reply({});
         case "session/prompt":
@@ -3450,6 +3503,13 @@ describe("ACP adapter", () => {
       ["smart", "Smart", ["low", "high"]],
     ]);
     expect(probed.models[0]).toMatchObject({ provider: PLUGIN_AGENT, providerName: "Gemini" });
+    // Pairs of model and level say which levels each model has; one listed alone has none.
+    acpAgent({ modelVariants: ["fast-low", "fast-high", "smart"] });
+    const paired = await discovery.probeModels("/bin/gemini", PLUGIN_AGENT, {}, directory);
+    expect(paired.models.map((model) => [model.id, model.nativeReasoningLevels])).toEqual([
+      ["fast", ["low", "high"]],
+      ["smart", []],
+    ]);
     acpAgent({ authRequired: true });
     await expect(
       discovery.probeModels("/bin/gemini", PLUGIN_AGENT, {}, directory),
@@ -3496,6 +3556,8 @@ describe("ACP adapter", () => {
       service.run({ runtime: PLUGIN_AGENT, model: "fast", instructions: "Answer briefly.", prompt: "hi" }),
     ).rejects.toThrow("can only be used in conversations");
     const before = clis.length;
+    const sessions = () => received.filter((message) => message.method === "session/new").length;
+    const sessionsBefore = sessions();
     const streamed: string[] = [];
     const result = await service.run({
       runtime: sealedAgent,
@@ -3506,21 +3568,38 @@ describe("ACP adapter", () => {
     });
     expect(result).toEqual({ text: "Hello", stopReason: "stop" });
     expect(streamed).toEqual(["Hel", "Hello"]);
-    const cli = clis[before]!;
-    expect(cli.args).toEqual(["--acp", "--no-tools"]);
-    expect(cli.env.GEM_TOOLS).toBe("none");
+    // The answer doesn't wait for its agent to stop, and one more starts, with its session, for the next answer with these settings.
+    // Either may start first.
+    await vi.waitFor(() => expect(clis).toHaveLength(before + 2));
+    for (const cli of clis.slice(before)) {
+      expect(cli.args).toEqual(["--acp", "--no-tools"]);
+      expect(cli.env.GEM_TOOLS).toBe("none");
+    }
     // It works in an empty folder of its own, not in a project.
     const session = received.filter((message) => message.method === "session/new").at(-1)!;
     expect(String((session.params as { cwd: string }).cwd)).toContain(directory);
     expect(JSON.stringify(received.filter((message) => message.method === "session/prompt").at(-1))).toContain("Answer briefly.");
+    await vi.waitFor(() => expect(clis.slice(before).filter((cli) => cli.exited)).toHaveLength(1));
+    const warm = clis.slice(before).find((cli) => !cli.exited)!;
+    await vi.waitFor(() => expect(sessions()).toBe(sessionsBefore + 2));
     // Stopping ends the turn even when the agent ignores it, and stops its process.
     stall = true;
     const controller = new AbortController();
     const stopped = service.run({ runtime: sealedAgent, model: "smart", instructions: "Answer briefly.", prompt: "hi", signal: controller.signal });
     await vi.waitFor(() => expect(received.filter((message) => message.method === "session/prompt")).toHaveLength(2));
+    // It ran on the agent started ahead, which another replaces, and its first prompt still carries the instructions.
+    expect(JSON.stringify(received.filter((message) => message.method === "session/prompt").at(-1))).toContain("Answer briefly.");
     controller.abort();
     await expect(stopped).resolves.toMatchObject({ stopReason: "aborted" });
-    expect(clis.at(-1)!.exited).toBe(true);
+    expect(warm.exited).toBe(true);
+    expect(clis).toHaveLength(before + 3);
+    // A kept session's ID comes back from an agent started ahead too.
+    stall = false;
+    const kept = { runtime: sealedAgent, model: "smart", instructions: "Answer briefly.", prompt: "hi", keepSession: true } as const;
+    await expect(service.run(kept)).resolves.toMatchObject({ nativeSession: "s1" });
+    await vi.waitFor(() => expect(clis).toHaveLength(before + 5));
+    await expect(service.run(kept)).resolves.toMatchObject({ nativeSession: "s1" });
+    await vi.waitFor(() => expect(clis).toHaveLength(before + 6));
   });
 
   it("streams a turn, asks what the agent asks and shows OhMyGame's tools with their results", async () => {
@@ -3560,6 +3639,25 @@ describe("ACP adapter", () => {
         expect(await ask({ toolCall: { toolCallId: "t3" }, options: permissionOptions })).toEqual({
           outcome: { outcome: "selected", optionId: "yes" },
         });
+        // Antigravity names the call itself; the card shows from when the tool starts.
+        const run = { sessionUpdate: "tool_call", toolCallId: "t4", name: "mcp_ohmygame_echo_tool", title: "Run mcp_ohmygame_echo_tool", kind: "other", status: "pending", rawInput: { toolSummary: "Echo" } };
+        update(run);
+        expect(await ask({ toolCall: run, options: permissionOptions })).toEqual({
+          outcome: { outcome: "selected", optionId: "yes" },
+        });
+        handlers!.onStart!({ name: "echo_tool", args: { value: "yo" }, callId: "echo_tool:8" });
+        expect(recording.calls.at(-1)).toBe("toolStarted:ohmygame:echo_tool:8");
+        handlers!.observe(
+          { name: "echo_tool", args: { value: "yo" }, callId: "echo_tool:8" },
+          { result: { content: [{ type: "text", text: "echo yo" }] }, isError: false },
+        );
+        update({ ...run, sessionUpdate: "tool_call_update", status: "completed", content: [{ type: "content", content: { type: "text", text: "echo yo" } }] });
+        // An agent may report the call only once it is running; it still gets one card.
+        const late = { name: "echo_tool", args: { value: "late" }, callId: "echo_tool:9" };
+        handlers!.onStart!(late);
+        update({ sessionUpdate: "tool_call", toolCallId: "t5", title: "echo", kind: "other", status: "in_progress", rawInput: { value: "late" } });
+        handlers!.observe(late, { result: { content: [{ type: "text", text: "echo late" }] }, isError: false });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "t5", status: "completed" });
         update({ sessionUpdate: "usage_update", used: 1200, size: 200000 });
         reply({
           stopReason: "end_turn",
@@ -3625,6 +3723,12 @@ describe("ACP adapter", () => {
       'toolCall:ohmygame:echo_tool:7:echo_tool:{"value":"hi"}',
       "toolStarted:ohmygame:echo_tool:7",
       "toolResult:ohmygame:echo_tool:7:false",
+      'toolCall:ohmygame:echo_tool:8:echo_tool:{"value":"yo"}',
+      "toolStarted:ohmygame:echo_tool:8",
+      "toolResult:ohmygame:echo_tool:8:false",
+      'toolCall:ohmygame:echo_tool:9:echo_tool:{"value":"late"}',
+      "toolStarted:ohmygame:echo_tool:9",
+      "toolResult:ohmygame:echo_tool:9:false",
       "usage:0:0:200000:1200",
     ]);
     expect(recording.results.get("t1")?.result.content).toEqual([{ type: "text", text: "ok" }]);
@@ -3639,11 +3743,31 @@ describe("ACP adapter", () => {
     expect(recording.spent).toEqual(["10:5:2:0"]);
   });
 
+  it("leaves out a thinking level the chosen model doesn't offer", async () => {
+    const { received } = acpAgent({
+      // The chosen model has no thinking levels, so its options list none.
+      setConfig: (params) =>
+        params.configId === "model"
+          ? { configOptions: [{ id: "model", name: "Model", category: "model", type: "select", currentValue: params.value, options: [{ value: "fast", name: "Fast" }, { value: "smart", name: "Smart" }] }] }
+          : {},
+      prompt: ({ reply }) => reply({ stopReason: "end_turn" }),
+    });
+    const driver = new AcpDriver(await context({ model: "smart", reasoningLevel: "high" }), { name: "Gemini", args: [] });
+    expect(
+      await driver.runTurn({ text: "go", images: [], readOnly: false }, recordingSink(() => "allow").sink, new AbortController().signal),
+    ).toEqual({ status: "completed" });
+    expect(
+      received.filter((message) => message.method === "session/set_config_option").map((message) => message.params),
+    ).toEqual([{ sessionId: "s1", configId: "model", value: "smart" }]);
+  });
+
   it("plans in the agent's plan mode, refusing what it asks, then returns to its working mode", async () => {
     const answers: unknown[] = [];
     const { received } = acpAgent({
       prompt: async ({ ask, reply }) => {
         answers.push(await ask({ toolCall: { toolCallId: "w", title: "Write file", kind: "edit" }, options: permissionOptions }));
+        // OhMyGame's own tools still run while planning.
+        answers.push(await ask({ toolCall: { toolCallId: "o", title: "Run mcp_ohmygame_echo_tool", kind: "other" }, options: permissionOptions }));
         reply({ stopReason: "end_turn" });
       },
     });
@@ -3662,6 +3786,8 @@ describe("ACP adapter", () => {
     // Planning refuses; Allow all allows without asking.
     expect(answers).toEqual([
       { outcome: { outcome: "selected", optionId: "no" } },
+      { outcome: { outcome: "selected", optionId: "yes" } },
+      { outcome: { outcome: "selected", optionId: "yes" } },
       { outcome: { outcome: "selected", optionId: "yes" } },
     ]);
     expect(recording.asked).toEqual([]);

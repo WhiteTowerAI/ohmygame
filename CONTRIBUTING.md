@@ -99,8 +99,8 @@ choices. See [runtime.md](docs/runtime.md) for these boundaries.
   tests; edit plugins in `ohmygame-plugins`, not in this generated directory.
   If its download or checksum check fails,
   check the connection and run `bun run prepare:preinstalled-plugins` again.
-- Explore has its catalog and covers in `resources/examples/`. The first
-  Play or Remix downloads the files it needs. To preview a new example pin
+- **Start from a Template** uses the catalog and covers in `resources/examples/`.
+  The first Play or Remix downloads the files it needs. To preview a new example pin
   before the downloads have been published, run `bun run prepare:examples`
   to build the pinned example repository locally. Both dev modes can use
   those prepared files.
@@ -199,6 +199,14 @@ cloud repository or its dependencies are unavailable. That is expected for
 public-only checkouts; mention the skips in your PR. A passing public suite
 does not verify the hosted service. See [cloud integration](#cloud-integration)
 and the [maintainer guide](docs/maintaining.md#review-and-merge).
+
+For canvas drag changes, run `node --import tsx scripts/bench-canvas/run.cjs`.
+Pass another checkout directory to measure that revision using the same fixture
+and installed dependencies. A hidden, unthrottled Electron window runs the
+production renderer and processes mouse events on a 320-node board with 2,400 catalog entries. The benchmark checks the
+saved position after each drag and verifies renamed and missing assets. Compare
+the p50/p95 time spent preparing nodes separately from the wait for the next
+animation frame. Repeat both revisions on the same machine.
 
 ### Keep tests and documentation focused
 

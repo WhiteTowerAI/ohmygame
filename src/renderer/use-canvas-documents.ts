@@ -23,6 +23,7 @@ import { isCanvasDocument } from "../shared/canvas-document-schema.js";
 import { useDesktopClosing } from "./desktop-close-guard.js";
 import { isDesktopClosing } from "./desktop-save.js";
 import { t } from "./i18n.js";
+import { modelFailureText } from "./agent-error-presentation.js";
 
 export interface DocumentGenerationState {
   instruction: string;
@@ -414,14 +415,14 @@ export function useCanvasDocuments(projectId: string, enabled = true) {
           revision: base.revision,
         }, version);
         if (result.status === "empty") {
-          changeGeneration(id, { error: result.error });
+          changeGeneration(id, { error: modelFailureText(result.errorCode) ?? result.error });
           return;
         }
         changeGeneration(id, {
           proposal: result.markdown,
           proposalStatus: result.status,
           model: result.model,
-          error: result.status === "incomplete" ? result.error : undefined,
+          error: result.status === "incomplete" ? modelFailureText(result.errorCode) ?? result.error : undefined,
         });
         // Incomplete results and retries remain candidates until explicitly adopted.
         if (!mounted.current || result.status !== "complete" || state?.proposal !== undefined) return;
