@@ -110,6 +110,7 @@ the suites are `test/usage-stats.test.ts` and `test/usage-settings-ui.test.tsx`.
 | [plugin-security.md](plugin-security.md) | Plugin security model: panel sandbox, native code trust, approvals, publishers, credentials, and known gaps. |
 | [plugin-plan.zh-CN.md](plugin-plan.zh-CN.md) | 插件演进计划：项目级插件、fork 到项目、GitHub 发布，以及进度。 |
 | [agent-models-plan.zh-CN.md](agent-models-plan.zh-CN.md) | Agent 模型计划：Agent CLI 也能用于画布、命名、插件和面板助手，以及进度。 |
+| [canvas-plan.zh-CN.md](canvas-plan.zh-CN.md) | 画布重做计划：一个素材登记和生成服务、Agent 产物上画布、画布操作工具、新编辑器，以及进度。 |
 | [custom-models.md](custom-models.md)             | Provider protocols, capabilities, visibility, model definitions, and defaults.                                                 |
 | [3d-providers.md](3d-providers.md)               | 3D operations, provider compatibility, paid-task recovery, and GLB validation.                                                 |
 | [free-cloud-models.md](free-cloud-models.md)     | Account models, personal quotas, and the desktop/cloud contract. Cloud deployment sections need access to the private service. |

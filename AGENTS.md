@@ -47,3 +47,6 @@ their code, documentation, and tests.
 - Work on Skills installed outside plugins (the Skills page, its market, moving
   skill-only plugins) follows [docs/skills-plan.zh-CN.md](docs/skills-plan.zh-CN.md)
   the same way.
+- Work on rebuilding the canvas (one asset registry and generation service,
+  agent media on the canvas, canvas tools for agents, the new editor) follows
+  [docs/canvas-plan.zh-CN.md](docs/canvas-plan.zh-CN.md) the same way.
