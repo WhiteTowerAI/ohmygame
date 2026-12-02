@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { LibrarySource, LibrarySourceItem } from "../shared/contracts.js";
 import { addSourceItemToProject, searchLibrarySource } from "./api.js";
 import { cachedSourceBrowse, runSourceSearch, sourceMedia, sourceMediaKey, updateSourceBrowse } from "./library-source-searches.js";
@@ -97,8 +97,8 @@ export function AssetSourceBrowser({ source, query, search, projectId, added, on
     return () => { live = false; window.clearTimeout(timer); };
   }, [key, attempt]);
 
-  // The page's scroll position goes with a kept browse, for when the tab comes back.
-  useEffect(() => {
+  // Read scrollTop before React detaches the scroller on a tab or project switch.
+  useLayoutEffect(() => {
     const scroller = panel.current?.closest(".assets-view");
     if (!scroller) return;
     const asked = current.current;

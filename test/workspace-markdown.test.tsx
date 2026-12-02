@@ -236,11 +236,19 @@ describe("workspace Markdown preview", () => {
     });
     await clickTab("Shapes");
     const scroller = container.querySelector<HTMLElement>(".assets-view")!;
+    // Browsers report zero after detaching a scroller. happy-dom keeps its old value.
+    let offset = 0;
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => scroller.isConnected ? offset : 0,
+      set: (value: number) => { offset = value; },
+    });
     scroller.scrollTop = 480;
     await clickTab("Images");
     expect(scroller.scrollTop).toBe(120);
     await clickTab("All assets");
     expect(scroller.scrollTop).toBe(480);
+    await act(async () => root.render(null));
+    expect(cachedSourceBrowse(all)?.scrollTop).toBe(480);
   });
 
   it("keeps a disabled source's pending search from replacing its new browse", async () => {
