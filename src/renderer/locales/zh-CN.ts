@@ -2286,8 +2286,8 @@ const zhCN: typeof en = {
     title: "Codex 任务",
     subagent: "子 Agent",
     terminal: "后台终端",
-    runningCount_one: "{{count}} 项运行中",
-    runningCount_other: "{{count}} 项运行中",
+    finishedCount_one: "{{count}} 项已结束",
+    finishedCount_other: "{{count}} 项已结束",
     stop: "停止任务",
     output: "输出",
     status: {

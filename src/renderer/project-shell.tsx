@@ -148,7 +148,6 @@ import { composerDrafts } from "./composer-drafts.js";
 import { appendAttachments, attachmentFiles, imageAttachment } from "./composer-attachments.js";
 import { canvasDocumentPath } from "../shared/canvas-document.js";
 import { QuestionnaireCard } from "./questionnaire-card.js";
-import { NativeActivityPanel } from "./native-activity-panel.js";
 import { ApprovalCard } from "./approval-card.js";
 import { notifyPromptSent, useNotificationView } from "./agent-notifications.js";
 import { initialRendererState, rendererReducer } from "./state.js";
@@ -972,6 +971,13 @@ export function ProjectShell({
   const onLimitResumeChange = useCallback((on: boolean): void => {
     if (isAgentRuntimeId(limitProvider)) changeLimitResume(updateAgentRuntime(limitProvider, { autoContinue: on }));
   }, [limitProvider, changeLimitResume]);
+
+  const openConversationId = conversation?.id;
+  const cancelNativeTaskOf = useCallback(async (taskId: string) => {
+    if (!openConversationId) return;
+    try { await cancelNativeTask(projectId, openConversationId, taskId); }
+    catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
+  }, [projectId, openConversationId]);
 
   const nativeApproval = state.nativeActivity?.approvals[0];
   async function respondToApproval(decision: ApprovalDecision, requestId = approval?.requestId): Promise<boolean> {
@@ -1797,18 +1803,6 @@ export function ProjectShell({
   // The cards that wait on an answer and the composer: in the chat panel, or
   // in the floating bar over the middle while the panel is closed.
   const chatInput = createPortal(<>
-    {conversation && state.nativeActivity?.tasks.length ? (
-      <NativeActivityPanel
-        key={conversation.id}
-        tasks={state.nativeActivity.tasks}
-        disabled={state.connection !== "open"}
-        onCancel={async (taskId) => {
-          if (!project) return;
-          try { await cancelNativeTask(project.id, conversation.id, taskId); }
-          catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
-        }}
-      />
-    ) : null}
     {approval ? (
       <ApprovalCard
         request={approval}
@@ -1859,6 +1853,8 @@ export function ProjectShell({
       stopping={state.agent.status === "cancelling" || sendingInitialPrompt}
       pendingPrompts={state.pendingPrompts}
       scheduledMessages={state.scheduledMessages}
+      nativeTasks={state.nativeActivity?.tasks}
+      onCancelNativeTask={cancelNativeTaskOf}
       plan={activePlan}
       notice={state.connection === "reconnecting" ? t("projectShell.reconnecting") : state.notice}
       status={initialPromptReturned}

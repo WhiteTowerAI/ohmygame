@@ -3575,7 +3575,7 @@ button {
   color: var(--color-text);
 }
 
-.agent-pane .agent-body > .chat-input > :is(.questionnaire-card, .native-activity-panel) {
+.agent-pane .agent-body > .chat-input > .questionnaire-card {
   width: min(
     calc(100% - 2 * var(--chat-inset)),
     var(--agent-content-column-width)
@@ -9815,6 +9815,53 @@ summary.work-summary:hover {
   opacity: 0.4;
 }
 
+/* The agent's own subagents and terminals, in the queue's rows. */
+.native-tasks-toggle {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: var(--color-text-tertiary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.native-tasks-chevron {
+  transition: transform var(--duration-fast);
+}
+
+.native-tasks-toggle[aria-expanded="true"] .native-tasks-chevron {
+  transform: rotate(90deg);
+}
+
+.native-task:is(.is-running, .is-stopping) .message-queue-marker {
+  color: var(--theme-accent);
+}
+
+.native-task:is(.is-failed, .is-interrupted) .message-queue-marker {
+  color: var(--color-danger);
+}
+
+.native-task:not(.is-running, .is-stopping) .message-queue-text {
+  color: var(--color-text-tertiary);
+}
+
+.native-task-output {
+  flex: none;
+  max-height: 120px;
+  margin: 0 0 var(--space-1) calc(var(--space-2) + 12px + var(--space-2));
+  overflow: auto;
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-stage);
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .icon-button {
   display: inline-grid;
   flex: 0 0 auto;
@@ -11900,64 +11947,4 @@ summary.work-summary:hover {
     border: 0;
     background: var(--color-border);
   }
-}
-
-.native-activity-panel {
-  flex: 0 0 auto;
-  min-width: 0;
-  margin: var(--space-2) var(--chat-inset);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  font-size: var(--text-sm);
-}
-
-.native-activity-panel summary {
-  cursor: pointer;
-}
-
-.native-activity-panel > summary > small {
-  margin-inline-start: var(--space-2);
-}
-
-.native-activity-panel small {
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-}
-
-.native-activity-panel > ul {
-  max-height: 28vh;
-  margin: var(--space-2) 0 0;
-  padding: 0;
-  overflow: auto;
-  list-style: none;
-}
-
-.native-activity-panel li {
-  padding: var(--space-2) 0;
-  border-top: 1px solid var(--color-border);
-}
-
-.native-task-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.native-task-copy {
-  display: grid;
-  min-width: 0;
-}
-
-.native-task-copy > strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.native-activity-panel li > p {
-  margin: var(--space-1) 0;
-  overflow-wrap: anywhere;
 }

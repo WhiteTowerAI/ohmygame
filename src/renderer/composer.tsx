@@ -1,9 +1,10 @@
 import { DangerCircle, FileText, InfoCircle, X } from "./icons.js";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { AgentModel, AgentModelRef, AgentReasoningLevel, ConversationCapabilities, PendingPrompt, PlanState, PluginMention, PromptAttachment, PromptContext, PromptImage, PromptMode, PromptReference, ScheduledMessage } from "../shared/contracts.js";
+import type { AgentModel, AgentModelRef, AgentReasoningLevel, ConversationCapabilities, NativeTask, PendingPrompt, PlanState, PluginMention, PromptAttachment, PromptContext, PromptImage, PromptMode, PromptReference, ScheduledMessage } from "../shared/contracts.js";
 import { AttachmentStrip, appendAttachments, attachmentFiles, uploadAttachments, type ComposerAttachment } from "./composer-attachments.js";
 import type { AgentModelCatalogStatus } from "./model-selector.js";
 import { MessageQueue, ScheduledMessages } from "./message-queue.js";
+import { NativeTasks } from "./native-tasks.js";
 import { isLaterCommand, laterCommand, parseLaterCommand } from "./later-command.js";
 import { PromptBox, type DroppedFile, type PromptInput, type PromptSelection } from "./prompt-box.js";
 import { ComposerActions } from "./composer-actions.js";
@@ -33,6 +34,9 @@ interface ComposerProps {
   stopping: boolean;
   pendingPrompts: PendingPrompt[];
   scheduledMessages: ScheduledMessage[];
+  /** The agent's own subagents and background terminals. */
+  nativeTasks?: NativeTask[];
+  onCancelNativeTask?: (taskId: string) => Promise<void>;
   plan?: PlanState;
   notice?: string;
   /** Something to know that isn't a failure, such as a message put back in the box. */
@@ -93,6 +97,8 @@ export function Composer({
   stopping,
   pendingPrompts,
   scheduledMessages,
+  nativeTasks,
+  onCancelNativeTask,
   plan,
   notice,
   status,
@@ -449,6 +455,12 @@ export function Composer({
       <PlanStatus
         plan={plan}
       />
+      {nativeTasks && onCancelNativeTask ? <NativeTasks
+        tasks={nativeTasks}
+        running={running}
+        disabled={!conversationReady}
+        onCancel={onCancelNativeTask}
+      /> : null}
       <MessageQueue
         prioritizeOnly={isAgentRuntimeId(model?.provider)}
         items={pendingPrompts}

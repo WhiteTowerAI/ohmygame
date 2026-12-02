@@ -2308,8 +2308,8 @@ const en = {
     title: "Codex tasks",
     subagent: "Subagent",
     terminal: "Background terminal",
-    runningCount_one: "{{count}} running",
-    runningCount_other: "{{count}} running",
+    finishedCount_one: "{{count}} finished",
+    finishedCount_other: "{{count}} finished",
     stop: "Stop task",
     output: "Output",
     status: {

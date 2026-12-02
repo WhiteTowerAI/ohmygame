@@ -396,8 +396,9 @@ Codex discovery, the dedicated image provider, and sealed runs also use App
 Server. In ACP a prompt acknowledgement means Codex accepted the message. The
 foreground turn ends when the main session reports completion. **Codex tasks**
 above the chat composer lists subagents and background terminals, with their
-status and recent output. **Stop task** targets only the selected task when
-Codex advertises cancellation. Subagent approval cards remain answerable if
+status and recent output. Finished tasks fold into one row and are put away
+when the next message starts a turn; their results stay in the conversation.
+**Stop task** targets only the selected task when Codex advertises cancellation. Subagent approval cards remain answerable if
 the foreground turn ends while the subagent is still working. Planning and
 the conversation's permission mode still apply.
 
