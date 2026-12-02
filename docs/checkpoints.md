@@ -119,6 +119,12 @@ Explicit Undo, Reapply and Restore can restore `.gitignore` alongside other
 project files. This is internal snapshot storage rather than a user-facing Git
 workflow. File modes retain only whether a file is executable.
 
+Repeated snapshots reuse verification of settled objects while their file
+identity, size and modification times match. The daemon keeps at most 4096
+verified objects across projects. When larger scans fill that cache, it
+retains a sample across the scanned files and makes room for other projects.
+A changed or uncached object goes through the full integrity check.
+
 Snapshots include creative project files and workspace asset metadata. They
 exclude `node_modules` and `.git` anywhere, and these paths at the workspace root:
 `dist`, `build`, `out`, `.godot`, `.ohmygame/local`, `.ohmygame/build`, the

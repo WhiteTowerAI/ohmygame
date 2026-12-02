@@ -20,6 +20,7 @@ import {
   constants,
   createDeflate,
   createInflate,
+  crc32,
   deflate,
   inflate,
   inflateSync,
@@ -85,7 +86,26 @@ export type ObjectType = "blob" | "tree" | "commit";
 
 /** Reuses verification only for settled objects whose identity, size and times have not changed. */
 export class ObjectVerifier {
-  readonly #verified = new Map<string, { type: ObjectType; stats: Stats }>();
+  readonly #verified = new Map<
+    string,
+    { type: ObjectType; stats: Stats; rank: number; lastUsed: number }
+  >();
+
+  constructor(private readonly capacity = 4_096) {}
+
+  #makeRoom(now: number): void {
+    if (this.#verified.size < this.capacity) return;
+    for (const [target, entry] of this.#verified)
+      if (now - entry.lastUsed > 5 * 60_000) this.#verified.delete(target);
+    const keep = this.capacity - Math.max(1, Math.floor(this.capacity / 8));
+    if (this.#verified.size <= keep) return;
+
+    // FIFO evicts a whole working set on every sequential scan just over capacity. Keep a stable sample
+    // of recently used objects across all projects, leaving space for the next batch of admissions.
+    const ranked = [...this.#verified].sort((a, b) => b[1].rank - a[1].rank);
+    const evict = ranked.length - keep;
+    for (let i = 0; i < evict; i++) this.#verified.delete(ranked[i]![0]);
+  }
 
   async has(gitdir: string, oid: string, type: ObjectType): Promise<boolean> {
     const target = objectPath(gitdir, oid);
@@ -95,7 +115,10 @@ export class ObjectVerifier {
       return false;
     }
     const cached = this.#verified.get(target);
-    if (cached?.type === type && sameObject(cached.stats, stats)) return true;
+    if (cached?.type === type && sameObject(cached.stats, stats)) {
+      cached.lastUsed = Date.now();
+      return true;
+    }
     this.#verified.delete(target);
     try {
       if (type === "blob") await verifyBlob(gitdir, oid);
@@ -107,10 +130,15 @@ export class ObjectVerifier {
     const after = await objectStats(target);
     if (!after?.isFile() || !sameObject(stats, after)) return false;
     // Young objects can change again within a file system's timestamp resolution.
-    if (Math.max(after.mtimeMs, after.ctimeMs) <= Date.now() - 2_000) {
-      if (this.#verified.size >= 4_096)
-        this.#verified.delete(this.#verified.keys().next().value!);
-      this.#verified.set(target, { type, stats: after });
+    const now = Date.now();
+    if (Math.max(after.mtimeMs, after.ctimeMs) <= now - 2_000) {
+      this.#makeRoom(now);
+      this.#verified.set(target, {
+        type,
+        stats: after,
+        rank: crc32(target),
+        lastUsed: now,
+      });
     }
     return true;
   }

@@ -22,6 +22,8 @@ import {
 } from "../src/daemon/checkpoints.js";
 import {
   DamagedObjectError,
+  ObjectVerifier,
+  initialize,
   readCommitTree,
   readTree,
   verifyBlob,
@@ -87,6 +89,52 @@ function objectFile(project: Awaited<ReturnType<typeof game>>, oid: string) {
     oid.slice(2),
   );
 }
+
+it("reuses a bounded set of verified objects across scans larger than the cache and across projects", async () => {
+  const projects = [await game(), await game()];
+  const capacity = 16;
+  const cache = new ObjectVerifier(capacity);
+  const stores: { gitdir: string; ids: string[] }[] = [];
+  for (const project of projects) {
+    const gitdir = checkpointDirectory(project);
+    await initialize(gitdir);
+    const ids = [];
+    for (let i = 0; i < capacity * 2; i++)
+      ids.push(await writeObject(gitdir, "blob", Buffer.from(String(i))));
+    stores.push({ gitdir, ids });
+  }
+  // Both projects have the same object ids. Only the particular file that was checked can be reused.
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 3_000 });
+  const scan = async (store: (typeof stores)[number]) => {
+    let reads = 0;
+    for (const id of store.ids) {
+      let stats = 0;
+      hooks.beforeStat = async () => {
+        stats++;
+      };
+      expect(await cache.has(store.gitdir, id, "blob")).toBe(true);
+      if (stats === 2) reads++;
+    }
+    return reads;
+  };
+  for (const store of stores) await scan(store);
+  const reused = [];
+  for (const store of stores)
+    reused.push(store.ids.length - (await scan(store)));
+  expect(reused[0]).toBeGreaterThan(0);
+  expect(reused[1]).toBeGreaterThan(0);
+  // Each scan contains distinct files; the hits must fit the global bound.
+  expect(reused[0]! + reused[1]!).toBeLessThanOrEqual(capacity);
+  vi.setSystemTime(Date.now() + 6 * 60_000);
+  const small = { gitdir: stores[1]!.gitdir, ids: stores[1]!.ids.slice(0, capacity) };
+  await scan(small);
+  expect(await scan(small)).toBe(0);
+
+  const id = stores[1]!.ids[0]!;
+  await writeFile(objectFile(projects[1]!, id), deflateSync("blob 1\0x"));
+  expect(await cache.has(stores[1]!.gitdir, id, "blob")).toBe(false);
+  expect(await cache.has(stores[0]!.gitdir, id, "blob")).toBe(true);
+});
 
 it("rolls files back when persisting the associated conversation rewind fails", async () => {
   const project = await game();
