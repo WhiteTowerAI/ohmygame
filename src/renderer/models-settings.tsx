@@ -110,7 +110,7 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
   const [moreOpen, setMoreOpen] = useState(false);
   const [adding, setAdding] = useState<"custom" | LocalModelProviderId>();
   const [pending, setPending] = useState<Set<string>>(new Set());
-  const [capability, setCapability] = useState<ProviderFilter>(kind ?? "all");
+  const [pickedFilter, setCapability] = useState<ProviderFilter>(kind ?? "all");
   useEffect(() => { if (kind) setCapability(kind); }, [kind]);
   // The market says which vendors' plugins can be installed; without it the built-in connections stay.
   const [market, setMarket] = useState<readonly MarketPlugin[]>();
@@ -195,6 +195,8 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
   const connectedProviders = groupProviders(listedProviders.filter((provider) => !provider.plugin), grouping).connected;
   // Connections, then plugins' providers, connected ones first.
   const added = new Set<ProviderSummary>([...connectedProviders, ...addedFirstBy(pluginProviders, (provider) => provider.status === "connected")]);
+  // Added goes with the last provider in it, and the list shows them all again.
+  const capability = pickedFilter === "added" && !added.size ? "all" : pickedFilter;
   const addedFirst = <T extends ProviderSummary>(list: readonly T[]): T[] => addedFirstBy(list, (provider) => added.has(provider));
   // The market says which plugins are gateways, for one whose package doesn't yet.
   const gatewayPlugins = new Set(market?.filter((plugin) => isGatewayPlugin(plugin.categories)).map((plugin) => plugin.id));
@@ -390,7 +392,7 @@ function ProviderRow({ detail, featured = false, gateway = false, onProvider, pr
 /** A market plugin's icon, or its initial, as a provider's mark; empty while the icon loads. */
 function MarketMark({ plugin }: { plugin: MarketPlugin }) {
   const [icon] = useMarketImages("icon", plugin.source, [plugin.icon]);
-  if (!icon && plugin.icon && icon === undefined) return <span className="settings-mark" aria-hidden="true" />;
+  if (plugin.icon && icon === undefined) return <span className="settings-mark" aria-hidden="true" />;
   return <span className={`settings-mark ${icon ? "is-color" : "is-initial"}`} aria-hidden="true">
     {icon ? <img src={icon} alt="" /> : plugin.displayName.trim().charAt(0).toUpperCase()}
   </span>;

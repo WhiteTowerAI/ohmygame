@@ -294,6 +294,16 @@ it("leads with default models once something is connected, then every provider, 
     expect(filtered.querySelector('[aria-selected="true"]')?.textContent).toBe(kind === "3d" ? "3D" : "Audio");
     expect(filtered.textContent?.includes("tripo")).toBe(shown);
   }
+
+  // Added goes with the last provider in it, and the list shows them all again.
+  await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
+  const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  await act(async () => tabs().find((tab) => tab.textContent === "Added 1")!.click());
+  api.providers.mockResolvedValue([idle("meshy"), idle("tripo")]);
+  await act(async () => { window.dispatchEvent(new Event("ohmygame-models-changed")); });
+  await vi.waitFor(() => expect(tabs().map((tab) => tab.textContent)).not.toContain("Added 1"));
+  expect(tabs().find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent).toBe("All");
+  expect(container.querySelector('[aria-label="All providers"]')!.textContent).toContain("tripo");
 });
 
 it("finds more providers in Discover, at the section for the kind picked", async () => {
