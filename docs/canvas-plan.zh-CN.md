@@ -1,0 +1,208 @@
+# 画布重做计划（2026-12）
+
+> **状态**：计划中。进度和验收记录在 #1281。
+> **负责**：Claude 受维护者委托实现和维护。范围有变化时，先和维护者确认，再改本文。
+> **依据**：#767 的讨论；`dev@2b8ba971` 的代码（2026-12-03 核对）；维护者 2026-11-24 至 12-03 的决定。
+> **本文分工**：第 1–4 节说明做什么、为什么；第 5–8 节说明怎么做、怎么算做完。
+
+---
+
+## 1. 目标
+
+画布成为项目里所有媒体的家：不管是人在画布上点生成、Agent 调用生成工具、插件节点还是预设，产物都以同一种方式出现在画板上，带着它是怎么做出来的，可以再生成、比较版本。Agent 和人用同一套操作改画布，改动实时出现在对方眼前。
+
+起因是 #767：Agent 用 `generate_image`、`generate_3d_asset`、`animate_3d_asset`、`generate_audio` 等直接工具生成的东西不会出现在画布上。现在游戏默认打开「游戏 + 画布」两个面板（#1240），打开画布就会创建 `canvas/`，这个缺口在每个游戏项目里都看得见。
+
+## 2. 现状
+
+#767 只是表现。根子在画布的结构：
+
+| 问题 | 位置 | 后果 |
+| --- | --- | --- |
+| 素材登记有两份：画布 ID → 路径的 `canvas/assets.json`，按路径记 prompt、来源、朝向的 `.ohmygame/assets.json` | `src/daemon/canvas-assets.ts`、`src/daemon/asset-metadata.ts` | 直接工具只写后一份（`projects.addGeneratedAsset`），画布看不见 |
+| 生成请求拼了两遍：画布节点在 `CanvasStore.generateNode`，直接工具在 `agent-tools.ts` | `src/daemon/canvas-workspace.ts`、`src/daemon/agent-tools.ts` | 两边能力不一样：`generate_image` 不能带参考图，`animate-3d` 节点只收动作 ID（Meshy 要数字，Agent 查不到），直接工具收动作名 |
+| 节点既是配方又是唯一的产物，重新生成就覆盖 `assetId` | `src/shared/asset-canvas-schema.ts` | 没有版本。#767 里画布上是第一版 11 个模型，游戏用的是重新生成的那批 |
+| Agent 改画布要手写 JSON（必填字段、ID、引用），再跑 `canvas_check` | `canvas/AGENTS.md`（`CANVAS_INSTRUCTIONS`） | 比直接工具难得多，Agent 一调参就离开画布；`canvas/AGENTS.md` 也没写 `model-3d`、`animate-3d` 节点 |
+| 预设的专用字段在核心 schema 里，生成时再展开：`presetId`、`promptExpanded`、`pixelStyle`、`effect*`、`quickReskinMode`、`generationMode`、`actionDescription`、`materialStyle`、`sourceInput*`、`exampleImage` | `asset-canvas-schema.ts`、`CanvasStore.generateNode`、`src/shared/canvas-pixel-prompts.ts` | 节点存的不是真正发给模型的内容；插件预设（`canvasPresets`）和内置像素包是两条路 |
+| 编辑器集中在 `CanvasBoardEditor` 一个组件（`asset-canvas-workspace.tsx` 4,149 行，86 个 `useState`），没有 store，节点不做 memo | `src/renderer/asset-canvas-workspace.tsx` | 拖动一帧就重建整份文档；状态来源约 9 处；画板、文档、表格各有一套草稿、三方合并和冲突界面 |
+| 每次保存整板 PUT，客户端三方合并；外部改动靠文件监听 | `canvas-board-storage.ts`、`canvas-sync.ts`、`canvas-watch.ts` | 2026-10 以来画布相关文件改了 240 次，其中约 93 次是修复，很多在同步、合并和冲突上；`jobs.json` 曾涨到 146 MB 卡住画布锁（#1145、#1151） |
+
+已经做掉的部分，本计划直接沿用：Library 已移除，素材以项目路径为准（#1166–#1190）；画布任务是唯一的任务列表（#1153、#1151）；产物写盘经过项目写入门（#1150）；预设成为可由插件提供的包（#1125）；图片模型能声明自己的参数（`modelParams`）；画布文本走 `TextModels`，可用封闭的 Agent CLI（#1208、#1210）；素材画布支持多画板（#1235）；`scripts/bench-canvas/` 能量拖动性能（#1267）。
+
+## 3. 已定的决策
+
+| # | 决策 | 原因 |
+| --- | --- | --- |
+| 1 | **一个素材登记**：`.ohmygame/assets.json` 升到 v2，并入 `canvas/assets.json`。每个素材有稳定的 ID（沿用现有画布 ID，画板文件因此不用改引用）、名称、类型、版本列表和当前版本；按路径记的 prompt、来源、朝向等移到对应版本上 | 一处登记，谁生成的都看得见；保留 ID 让迁移只动登记文件 |
+| 2 | **一次生成就是素材的一个新版本**。版本文件生成后不再改；切换当前版本只改指针。版本记下配方快照、模型、任务 ID 和来源（人、Agent、插件） | 能比较、能回到上一版；画布显示的就是登记里的当前版本 |
+| 3 | **一个生成服务**：画布的生成按钮、`generate_canvas_media`、直接工具和插件节点都交给它；每种媒体只在这里拼请求。写盘经过 `ProjectWrites`（#1150）。任务一个文件一条，放在 `.ohmygame/jobs/` | 拼两遍是 #767 的根源；单个大文件拖慢了画布锁 |
+| 4 | **直接工具的产物一律放上画板**（游戏和素材画布项目；还没有画布就先建）。新增可选参数 `boardId`（默认第一个画板）和 `nodeId`（给已有节点的素材加新版本）；输入路径若是已有节点的产物，就引用那个节点，来源连线自动出现。结果里返回 `boardId`、`nodeId`、素材 ID 和路径 | 画布是游戏的默认面板；只靠提示词已经证明不够（系统提示词一直写着「Show final media deliverables on the relevant canvas board」） |
+| 5 | **Agent 用操作工具改画布**：`canvas_read`（精简摘要：节点、状态、当前版本路径、是否过期、问题）和 `canvas_edit`（增、改、删、移动、分组、连线，返回 ID）。`canvas_check`、`canvas_initialize` 并进这两个。文件照样可读，外部直接改文件也照样同步，但指令只教工具 | 由工具校验和布局，Agent 不再手写必填字段和 ID；工具描述就在用的地方（Anthropic 的工具设计建议） |
+| 6 | **预设在添加时展开成普通节点**，核心 schema 去掉第 2 节列出的预设专用字段，生成时不再展开。内置像素包和插件的 `canvasPresets` 用同一种预设画板文件 | 节点存的就是发给模型的内容，Agent 读得懂；一条路径 |
+| 7 | **模型参数统一**：所有生成节点和文本节点都是 `model` 加 `params`，按模型声明的能力校验。图片的 `modelParams`、音频设置、视频和 3D 的选项、文本的 `reasoningLevel` / `nativeReasoningLevel` 都并进来 | 新模型、插件模型不用再改 schema |
+| 8 | **一个画板一个文件**：`canvas/boards/<id>.json` 带上位置和尺寸，不再拆出 `editor/<id>.json`；视口留在本机 | 由 daemon 统一写盘后，不需要靠拆文件保持 Agent 的 diff 干净；少一处两份文件对不上 |
+| 9 | **daemon 持有画板的权威状态，改动以操作提交**。`src/shared/canvas-core/` 是纯 TS 的核心（类型、校验、`apply`、反向操作），daemon 和前端用同一份。daemon 应用后写盘，经现有的 `/canvas/events` 推送操作；前端用同一份 `apply` 先行显示；外部改文件由监听转成整板替换。撤销用反向操作 | 去掉客户端三方合并、整板 PUT、本机草稿和冲突选择界面；人和 Agent 的改动走同一条路 |
+| 10 | **参数表单留在节点下方**，就是现在的输入框（prompt、参考图、模型、设置）；只修它和工具栏、菜单的遮挡与溢出 | 维护者 2026-12-03 决定 |
+| 11 | **新编辑器在开关下开发**：数据格式的改动（PR 2、3、5）同时让旧编辑器能用；新编辑器在项目级开关下逐步做完，验收后切为默认，再删旧的 | 每个 PR 都能单独上线和回退 |
+| 12 | **兼容**：旧的画布、登记和任务文件在加载时迁移一次，写回新格式，兼容代码按 [compatibility](compatibility.md) 标注移除时间。插件的预设画板是对外契约，v1 格式在插入时转换，到插件 API 3 再去掉 | 维护者不要长期兼容成本；仓库规则要求加载时迁移、读不懂的不覆盖 |
+
+## 4. 不做的事
+
+| 不做 | 什么情况下重新考虑 |
+| --- | --- |
+| 右侧参数面板 | 不考虑（决策 10） |
+| 复制进游戏的文件跟着版本自动更新 | 游戏打包计划（#1069）改成游戏直接引用 `.ohmygame/media/` 时 |
+| 多人实时协作、CRDT | 有了远程协作的需求时；现在只有本机一个 daemon |
+| 画布里单独的「让 Agent 来做」（封闭的行动回合，agent-models 计划第 3 节留给本计划的一项） | 画布旁边就是对话，PR 6 之后对话里的 Agent 用画布工具就能做到；有人需要在没有对话的地方用时再做，工具集直接用 PR 6 的 |
+| 新的节点类型或媒体能力 | 另开计划 |
+| 文档改成富文本 | 不在本计划 |
+
+---
+
+## 5. 实现规则
+
+- **一次只做一个 PR**，按第 6 节的顺序。从最新的 `dev` 拉分支，分支名用本文给的；PR 目标是 `dev`，标题用 Conventional Commit，描述里写明对应本文哪个 PR。
+- **范围**：只做本文列出的改动，第 4 节的内容哪怕顺手也不做。
+- **测试**：先把完成标准写成测试。每个迁移步骤配一个旧数据 fixture。
+- **兼容**：遵循 [compatibility](compatibility.md)；兼容代码用 `compat:` 标注。
+- **界面**：文案同时写进 `src/renderer/locales/en.ts` 和 `zh-CN.ts`，发给 Agent 的文字用英文；在渲染出来的页面里实际看过，中英文和明暗主题各截图。
+- **性能**：动到编辑器的 PR 用 `scripts/bench-canvas/run.cjs` 和当前 `dev` 对比，数字写进 PR，不能比 `dev` 差。
+- **提示词**：系统提示词正在另外压缩（画布那一段也在改），动提示词的 PR 以合进 `dev` 的版本为准。
+- **检查**：按 [CONTRIBUTING](../CONTRIBUTING.md#make-and-check-your-change) 跑完；开 PR 前在本机跑 Codex 只读审查，修掉真实的问题。
+- **进度**：PR 合并后，在 #1281 勾选对应的项，并留一条进度评论。
+
+**遇到下面的情况就停下，先和维护者确认：**
+
+- 某条完成标准不改范围就做不到；
+- 需要改本文没有列出的对外契约（插件 API、页面组件、项目归档格式）；
+- 迁移会丢掉现有项目里的数据。
+
+---
+
+## 6. PR 列表
+
+### PR 1 · `docs/canvas-plan`：本计划
+
+本文、`AGENTS.md` 里指向本文的一行、`docs/README.md` 的计划列表。
+
+### PR 2 · `refactor/asset-registry`：一个素材登记（决策 1、2）
+
+**做什么**
+
+- `.ohmygame/assets.json` v2：`assets: Record<id, { name, kind, current, versions: [{ id, path, createdAt, by, prompt?, recipe?, jobId?, audio?, model3d?, axes?, source? }] }>`。v1 按路径记的 `prompts`、`previews`、`origins`、`purposes`、`sources`、`axes` 归到对应素材的版本上。
+- 加载时迁移：读 `canvas/assets.json` 和 v1 登记，合并写成 v2，素材 ID 沿用画布 ID；没在画布里的文件按路径生成 ID。`canvas/assets.json` 迁移后不再读写，留在磁盘上。
+- `canvas-assets.ts`、`asset-metadata.ts`、`projects.addGeneratedAsset`、`media-routes.ts`、`canvas-routes.ts` 的 `/assets*`、Assets 面板和画布工作区的 `assets` 都改读 v2。
+- 节点的 `assetId` 仍指向素材，显示当前版本；这一步还没有新版本的来源（下一个 PR 才有）。
+
+**测试**：`test/media-assets.test.ts`、`test/media-api.test.ts`、`test/canvas-api.test.ts`、`test/canvas-media-routes.test.ts`；迁移 fixture：同时有两份登记的项目、只有一份的、读不懂的 v1（不覆盖）、来自更新版本的 v3（不覆盖）。
+
+**文档**：`docs/canvas-agent.md`（文件布局和 `assets.json`）、`docs/runtime.md`（`.ohmygame/` 的内容）。
+
+**完成**：一个 beta.5.12 的游戏项目和一个素材画布项目打开后，画布和 Assets 面板里的媒体、节点上的图都和之前一样；`canvas/assets.json` 之后不再被写。
+
+### PR 3 · `refactor/media-generation`：一个生成服务（决策 2、3）
+
+**做什么**
+
+- 新增 `src/daemon/media-generation.ts`：输入配方（类型、模型、参数、prompt、输入素材）和目标（已有素材加版本，或新素材），返回任务；完成时经 `ProjectWrites` 写盘，产物成为素材的新版本，配方快照记在版本上。
+- `CanvasStore.generateNode`、`regenerateFrom`、插件节点和 `agent-tools.ts` 的六个直接工具都改用它；拼请求的代码只留一份（参考图、视频引用、3D 源模型、动画源模型、音频设置）。
+- `generate_image` 补上参考图（`imagePaths`），和图片节点一致。
+- 任务一条一个文件，放在 `.ohmygame/jobs/`；加载时把 `canvas/jobs.json` 拆过去（只保留现有字段），旧文件不再读写。直接工具的任务也记在这里。
+- 「已过期」（`upstream`）和复用（`inputRevision`）的判断搬进服务，行为不变。
+
+**测试**：`test/tools.test.ts`、`test/canvas-api.test.ts`（借助 `test/canvas-generation.ts`）、`test/agent-tools.test.ts`、`test/media-tools.test.ts`、`test/turn-checkpoints.test.ts`（生成中不占住检查点）；迁移 fixture：旧 `jobs.json`、读不懂的 `jobs.json`。
+
+**文档**：`docs/canvas-agent.md`、`docs/media-tools.md`、`docs/checkpoints.md`（如有变化）。
+
+**完成**：画布生成和直接工具对同一组参数发出的请求相同（测试里比对）；重新生成后登记里有两个版本，节点显示新的那个。
+
+### PR 4 · `feat/agent-media-on-canvas`：Agent 的产物上画布（决策 4）· 关闭 #767
+
+**做什么**
+
+- 六个直接工具：产物放上画板（没有画布先建），参数加 `boardId`、`nodeId`；输入路径是已有节点的产物时引用那个节点；返回 `boardId`、`nodeId`、素材 ID、路径。新节点由自动布局放在画板上，标注由 Agent 生成。
+- `inspect_media_models` 覆盖 3D 模型和动画动作（按模型和骨骼版本列出动作名和 ID）。
+- `canvas/AGENTS.md`（`CANVAS_INSTRUCTIONS`）补上 `model-3d`、`animate-3d` 节点；直接工具的描述各加一句会放上画板。
+- 外部 MCP（`external-mcp.ts`）同样生效；`integrations/skills/ohmygame-studio/SKILL.md` 和预装的 web-game-studio Skill 里「独立素材用 `generate_3d_asset`」改掉，补上动画和音频。
+
+**测试**：`test/agent-tools.test.ts`（放上画板、`nodeId` 加版本、来源连线、没有画布时先建）、`test/external-mcp.test.ts`。
+
+**评测**：在本机用 OhMyGame 内置 Agent 和通过 MCP 的 Claude Code，各跑一遍 #767 的场景（3D 角色 + 重新生成 + 动画 + 音效 + 音乐）。在 PR 里写明放上画板的比例、调用错误数和步数，和 `dev` 对比。
+
+**完成**：评测场景里所有产物都在画板上，动画节点连着模型节点；#767 关闭。
+
+### PR 5 · `refactor/canvas-board-v2`：画板格式 v2（决策 6、7、8）
+
+**做什么**
+
+- 画板 schema v2：一个文件带位置和尺寸；所有生成节点和文本节点改为 `model` + `params`；去掉预设专用字段。
+- 加载时迁移 v1：把 `editor/<id>.json` 的位置并进来；把预设字段按现在生成时的规则展开成 prompt 写回节点（`canvasImagePresetPrompt`、`effectLibraryPrompt`、`resolveContinuousActionPrompt`、分组的像素密度），之后生成时不再展开。
+- 内置像素包和特效包改成预设画板文件，和插件的 `canvasPresets` 走同一个插入函数；插件的 v1 预设画板在插入时转换（`compat:` 到插件 API 3）。
+- 旧编辑器的 `toFlowNode` / `toAssetCanvasNode` 跟着改；分组标题不再读 `pixelStyle`。
+
+**测试**：`test/asset-canvas-schema.test.ts`、`test/asset-canvas-serialize.test.ts`、`test/asset-canvas-templates.test.ts`、`test/asset-canvas-preset-dialog.test.tsx`、`test/plugin-canvas.test.ts`；迁移 fixture：每个内置预设生成的 v1 画板，迁移后发出的生成请求和迁移前一字不差。
+
+**文档**：`docs/canvas-agent.md`（节点字段）、`docs/plugins.md`（`canvasPresets` 的画板格式，标注旧格式什么时候不再接受）。
+
+**完成**：所有内置预设和一个插件预设插入后都能生成；迁移前后同一节点的请求相同。
+
+### PR 6 · `feat/canvas-core`：共享核心和操作同步（决策 9）
+
+**做什么**
+
+- `src/shared/canvas-core/`：画板的操作集合（增、改、删、移动、调整尺寸、分组、连线、设当前版本），`apply` 返回新状态和反向操作，校验沿用 v2 schema。
+- daemon：每个打开的画板在内存里有权威状态；`POST /projects/:id/canvas/boards/:boardId/ops` 按顺序应用、写盘、经 `/canvas/events` 推送；外部改文件由 `canvas-watch.ts` 转成整板替换。旧的整板 PUT 在旧编辑器删掉前保留。
+
+**测试**：核心的单元测试（每个操作和它的反向操作、并发的两组操作、超出 2,000 个节点）；`test/canvas-api.test.ts` 加操作路由、外部改文件、并发提交。
+
+**完成**：两个客户端和一次外部改文件同时作用在一个画板上，结果一致，没有冲突选择。
+
+### PR 7 · `feat/canvas-agent-tools`：`canvas_read` 和 `canvas_edit`（决策 5）
+
+**做什么**
+
+- 两个工具建在 PR 6 的核心上，内置 Agent 和外部 MCP 都有；`canvas_check`、`canvas_initialize` 并进来后删掉。
+- `canvas_read` 默认给精简摘要，可按画板或节点取详情；`canvas_edit` 一次收一组操作，失败时给出可以照改的说明。
+- 精简系统提示词里画布那一段和 `canvas/AGENTS.md`，细节放进工具描述。
+
+**测试**：`test/agent-tools.test.ts`、`test/external-mcp.test.ts`、`test/agent-prompts.test.ts`。
+
+**评测**：PR 4 的场景再跑一遍，加两个只改画布的任务（整理分组、给一组节点换模型），和 PR 4 的结果对比。
+
+**完成**：评测任务里 Agent 没有手写画布 JSON；画布 JSON 的调用错误为零。
+
+### PR 8 · `feat/canvas-editor-v2`：新编辑器（决策 9、10、11）
+
+分几步合进 `dev`，都在项目级开关后面：
+
+1. **8a 骨架**：每个画板一个 store（`useSyncExternalStore`，节点按 ID，组件按 ID 订阅并 memo）、节点注册表（每种类型提供组件、端口、表单）、操作同步和撤销；文本、分组、素材节点。
+2. **8b 生成节点**：节点下方的输入框，修掉遮挡；状态（排队、生成中、失败、已过期）；版本条（切换当前版本）；Agent 生成的节点标注来源。
+3. **8c 文档、表格、文件和插件节点**；文档和表格也改走操作同步。
+4. **8d 其余功能**：剪贴板、导入、按住 Option 复制、组运行、从这里重新生成、多图运行、封面。
+
+**测试**：按功能把现有的组件测试搬到新编辑器上（`test/canvas-*.test.tsx`、`test/editor-canvas*.test.tsx`），旧编辑器的测试在 PR 9 删掉。
+
+**完成**：每一步在渲染出来的页面里截图；8d 后 `bench-canvas` 不比 `dev` 差；开关打开时旧编辑器的功能都在。
+
+### PR 9 · `refactor/canvas-editor-switch`：切为默认，删掉旧的
+
+**做什么**：新编辑器设为默认，删掉开关、`CanvasBoardEditor`、整板 PUT、本机草稿和冲突选择界面、`canvas-board-storage.ts` 的三方合并。
+
+**完成**：`asset-canvas-workspace.tsx` 和它只给旧编辑器用的模块都已删除；全部检查通过。
+
+## 7. 整体验收
+
+由一个**新会话**（不是写代码的那个）逐条核对，并给出证据：
+
+- 每个 PR 的「完成」一项，以及对应的测试名；
+- 第 4 节的内容都没有实现；
+- #767 的场景：内置 Agent 和 Claude Code（MCP）生成的图片、模型、重新生成的模型、动画和音频都在画板上，来源连线正确，重新生成的模型是同一素材的新版本；
+- 一个 beta.5.12 的项目（含内置预设、插件预设、生成历史）升级后：媒体、节点和生成历史都在，再生成的请求和升级前一致；
+- 两个窗口和 Agent 同时改一个画板，没有冲突提示，结果一致；
+- `bench-canvas` 的数字不比计划开始时的 `dev` 差。
+
+全部完成后：本文状态改为「已完成」，删除 `AGENTS.md` 里指向本文的那一行。
+
+## 8. 进度
+
+进度在 #1281 跟踪。顺序：PR 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9，前一个合并后再开始下一个。PR 4 做完就关闭 #767。
