@@ -299,7 +299,7 @@ describe("Markdown design workspace", () => {
     expect(workspace.boards).toHaveLength(1);
     expect((await store.board(project.id, workspace.boards[0]!.id)).board.nodes).toEqual([]);
   });
-  it("shares documents and file edits across Asset Canvas boards", async () => {
+  it("keeps production references when managing Asset Canvas boards", async () => {
     const { store, project, boardId, assets } = await runtime(fakeGenerator, "asset-canvas");
     const doc = await store.createDocument(project.id, "Production reference");
     const updated = await store.save(project.id, { ...doc.document, markdown: "# Brief\n\n一只像素风格的角色。" }, doc.revision, doc.document.id);
@@ -316,11 +316,18 @@ describe("Markdown design workspace", () => {
     await writeFile(file, "# Updated production brief");
     expect((await store.read(project.id, doc.document.id))!.document.markdown).toBe("# Updated production brief");
     await expect(store.save(project.id, inserted.document, inserted.revision, doc.document.id)).rejects.toMatchObject({ statusCode: 409 });
-    // Its one board can be renamed, as templates do, but not added to, removed or moved.
-    expect((await store.changeBoards(project.id, { type: "rename", boardId, name: "Effects" })).boards).toEqual([expect.objectContaining({ id: boardId, name: "Effects" })]);
-    await expect(store.changeBoards(project.id, { type: "create", name: "Second" })).rejects.toMatchObject({ statusCode: 409 });
-    await expect(store.changeBoards(project.id, { type: "delete", boardId })).rejects.toMatchObject({ statusCode: 409 });
-    await expect(store.changeBoards(project.id, { type: "move", boardId, direction: 1 })).rejects.toMatchObject({ statusCode: 409 });
+    const created = await store.changeBoards(project.id, { type: "create", name: "Characters" });
+    const secondId = created.boards[1]!.id;
+    expect((await store.board(project.id, secondId)).board.nodes).toEqual([]);
+    await store.changeBoards(project.id, { type: "rename", boardId, name: "Effects" });
+    const reordered = await store.changeBoards(project.id, { type: "move", boardId: secondId, direction: -1 });
+    expect(reordered.boards).toEqual([{ id: secondId, name: "Characters" }, { id: boardId, name: "Effects" }]);
+    await store.changeBoards(project.id, { type: "delete", boardId: secondId });
+    const remaining = await store.workspace(project.id);
+    expect(remaining.boards).toEqual([{ id: boardId, name: "Effects" }]);
+    expect(remaining.documents[0]?.id).toBe(doc.document.id);
+    expect(remaining.assets.map((entry) => entry.id)).toContain(asset.id);
+    await expect(store.changeBoards(project.id, { type: "delete", boardId })).rejects.toMatchObject({ statusCode: 409, message: "Keep at least one board" });
     await expect(store.setMainDocument(project.id, doc.document.id)).rejects.toMatchObject({ statusCode: 409 });
     expect((await checkCanvasWorkspace(project.workspacePath)).ok).toBe(true);
   });

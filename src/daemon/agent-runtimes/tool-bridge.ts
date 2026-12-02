@@ -143,7 +143,8 @@ export class ToolBridge {
   /**
    * Answers one MCP JSON-RPC message. A notification gets no answer. Each
    * tool call reports through `observe`, which records it in the conversation
-   * with the result the tool returned rather than the text MCP carries back.
+   * with the result the tool returned rather than the text MCP carries back;
+   * `onStart` hears of it as it begins.
    */
   async handle(
     message: unknown,
@@ -153,6 +154,7 @@ export class ToolBridge {
     ) => void,
     signal?: AbortSignal,
     scope: "active" | "all" = "active",
+    onStart?: (call: { name: string; args: unknown; callId: string }) => void,
   ): Promise<Record<string, unknown> | undefined> {
     const request =
       message && typeof message === "object"
@@ -194,6 +196,7 @@ export class ToolBridge {
           typeof meta["claudecode/toolUseId"] === "string"
             ? meta["claudecode/toolUseId"]
             : `${name}:${String(id)}`;
+        onStart?.({ name, args: params.arguments, callId });
         const outcome = await this.call(name, params.arguments, callId, signal);
         observe?.({ name, args: params.arguments, callId }, outcome);
         return {

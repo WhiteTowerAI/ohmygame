@@ -165,6 +165,11 @@ Document and Table AI offers the providers' language models and the models of
 coding agents that can run [sealed](coding-agents.md#sealed-turns), such as
 Claude Code's and Codex's. A coding agent's model offers its own effort levels,
 saved on a Text node as `nativeReasoningLevel` instead of `reasoningLevel`.
+With no model at all, the picker points to Settings → Providers and Agents,
+and a generation answers 409 with `code: "no_text_model"`. A failure the
+person fixes themselves (signed out, quota, rate limit, access, setup) carries
+`errorCode`, the code chat uses (`src/daemon/agent-errors.ts`), and the canvas
+shows chat's wording for it.
 Each canvas job records `upstream`, what every node it read gave when it
 started (`asset:<id>`, or a hash of the text). A node whose last finished run
 read something that has changed since, and every node after it that made
@@ -354,24 +359,12 @@ Three tools supplement ordinary file editing:
   always starts a new run.
 
 Both editors share nodes, documents, metadata, generation, history, clipboard,
-file uploads and external file synchronization. Asset Canvas starts with one
-board and supports additional boards for separate asset workflows. The main
-home page, below Recent Projects, and the Asset Canvas home show examples for
-Game Assets, Character Sequences, and Character Action Set. Opening one creates a board
-without starting image generation. Each board has a guide and editable
-generation nodes. The Game Assets board lays out ten pixel-style generators,
-and Character Sequences lays out its continuous-frame and consistent-scene
-generators beside a shared character reference. Every node is present when the
-board opens; the guide examples only explain the output formats. Model, size,
-and prompt settings remain in each generator and its form follows normal node
-selection. The result is
-a static image grid that can be split into frames and composed as a GIF. Character
-Action Set uses one reference image across six separate sprite-sheet image nodes.
-These outputs are static images and require an image provider that supports
-references. A selected image can start either action workflow on a new board in
-the same project. Asset Canvas retains automatic covers and sending assets to
-projects. Game projects expose multiple boards and an optional main game design
-document.
+file uploads and external file synchronization. An Asset Canvas project starts
+with one empty board. Use the board switcher to add, switch, rename, reorder
+or delete boards. A project always keeps at least one board, and its assets
+and documents are shared across boards. The Asset presets picker adds a workflow
+to the current board. Asset Canvas supports automatic covers and sending assets
+to other projects. Game projects can also select a main game design document.
 
 Dropping, pasting or uploading files imports Markdown and text files as
 documents (up to 1 MB) and CSV or TSV files as tables (up to 4 MB). Images

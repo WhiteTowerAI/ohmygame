@@ -3,7 +3,7 @@ import { MINIMAX_RETIRED_RETRY, SEEDANCE_RETIRED_RETRY, SEEDANCE_RETIRED_PROVIDE
 import { observeWorkspaceVersion, workspaceVersion } from "../src/renderer/workspace-version.js";
 import { ApiError, request, ServiceUnreachableError } from "../src/renderer/api.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addCanvasMedia, addCanvasMediaFromProject, addPlugin, addSourceItemToProject, compactConversation, copyProjectMedia, createConversation, createProject, deleteProject, deleteWorkspaceEntry, duplicateProject, getCheckpointChanges, getCheckpointFile, getConversation, getConversationCapabilities, getConversationContextUsage, getExploreGameCover, getHomeComposerCapabilities, getOpenAIEndpointSettings, getProjectCover, getUnfinishedChanges, getUnfinishedRestore, getWorkspaceAsset, getWorkspaceFile, inspectAddedPlugin, listLibrarySources, listModels, listProjects, listWorkspaceFiles, publishProject, readPluginSkill, reapplyCheckpoint, removePendingPrompt, renameConversation, renameProject, renameWorkspaceEntry, restoreUnfinished, reviseLastPrompt, searchLibrarySource, sendPrompt, setConversationModel, setConversationReasoning, setProjectCover, steerPendingPrompt, subscribeToProject, undoCheckpoint, updateAgentDefaults, updateOpenAIEndpointSettings, updateProjectRunSettings, updateProjectStartupDirectory, uploadProjectMedia } from "../src/renderer/api.js";
+import { addCanvasMedia, addCanvasMediaFromProject, addPlugin, addSourceItemToProject, compactConversation, copyProjectMedia, createConversation, createProject, deleteProject, deleteWorkspaceEntry, duplicateProject, getCheckpointChanges, getCheckpointFile, getConversation, getConversationCapabilities, getConversationContextUsage, getExploreGameCover, getHomeComposerCapabilities, getOpenAIEndpointSettings, getProjectCover, getUnfinishedChanges, getUnfinishedRestore, getWorkspaceAsset, getWorkspaceFile, inspectAddedPlugin, listLibrarySources, listModels, listProjects, listWorkspaceFiles, publishProject, readPluginSkill, reapplyCheckpoint, removePendingPrompt, renameConversation, renameProject, renameWorkspaceEntry, restoreUnfinished, reviseLastPrompt, searchLibrarySource, sendPrompt, setConversationModel, setConversationReasoning, setProjectCover, steerPendingPrompt, subscribeToProject, undoCheckpoint, updateAgentDefaults, updateOpenAIEndpointSettings, updateProjectRunSettings, uploadProjectMedia } from "../src/renderer/api.js";
 import { readPluginIconImage, updatePluginDraftIcon, getProjectCoverState, setProjectCoverMode } from "../src/renderer/api.js";
 import { exportProject, saveProjectDownload, streamProjectActivity, turnOnProjectPlugin } from "../src/renderer/api.js";
 import type { RuntimeEvent } from "../src/shared/contracts.js";
@@ -24,6 +24,20 @@ describe("renderer event stream", () => {
         ? "无法恢复这项旧内置 Seedream 或 Seedance 任务。请先在火山方舟或 BytePlus 确认结果和计费，再决定是否使用插件重新生成。"
         : "Seedream 和 Seedance 已迁移到插件。请选择插件模型，旧内置服务已停用。" });
     } finally { await i18next.changeLanguage(previousLanguage); }
+  });
+
+  it("words a missing language model, and a model failure the person fixes, in the UI language", async () => {
+    installWindow();
+    const previousLanguage = i18next.language;
+    try {
+      await i18next.changeLanguage("zh-CN");
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "No language model is set up.", code: "no_text_model" }, { status: 409 })));
+      await expect(getProjectCoverState("project-1")).rejects.toMatchObject({ status: 409, code: "no_text_model", message: "还没有语言模型。请在「设置 → 服务商」连接一个服务商，或在「设置 → Agent」开启一个 Agent。" });
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "Not logged in · Please run /login", errorCode: "authentication_failed" }, { status: 502 })));
+      await expect(getProjectCoverState("project-1")).rejects.toMatchObject({ status: 502, message: "认证失败。服务商拒绝了你的凭据。请在设置中检查 API 密钥或重新登录。" });
+    } finally {
+      await i18next.changeLanguage(previousLanguage);
+    }
   });
 
   it("explains retired MiniMax tasks in the selected UI language", async () => {
@@ -93,19 +107,6 @@ describe("renderer event stream", () => {
       status: 409,
       message: "Wait for the agent to finish before exporting",
     });
-  });
-
-  it("saves the configured project startup directory", async () => {
-    installWindow();
-    const project = { id: "project-1", name: "Game", type: "web-game", updatedAt: new Date(0).toISOString(), workspacePath: "/tmp/project-1", startupDirectory: "apps/game", preview: { status: "stopped" } };
-    const fetchMock = vi.fn(async () => Response.json(project));
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(updateProjectStartupDirectory(project.id, project.startupDirectory)).resolves.toEqual(project);
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/projects/project-1/settings/startup-directory",
-      expect.objectContaining({ method: "PUT", body: JSON.stringify({ startupDirectory: "apps/game" }) }),
-    );
   });
 
   it("saves a project's run and playtest settings together", async () => {

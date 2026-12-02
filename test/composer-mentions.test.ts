@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activePluginMentions, extractLeadingPluginMention, formatPluginInvocation, formatSkillInvocation, insertMention, matchingMentions, mentionQuery, parseSkillInvocation, skillDisplayName, slashCommandQuery, toPluginMention } from "../src/renderer/composer-mentions.js";
+import { activePluginMentions, formatPluginInvocation, formatSkillInvocation, insertMention, matchingMentions, mentionQuery, parseSkillInvocation, skillDisplayName, slashCommandQuery, toPluginMention } from "../src/renderer/composer-mentions.js";
 import type { ConversationCapabilities } from "../src/shared/contracts.js";
 import { parsePluginMentions, serializePluginMentions } from "../src/shared/plugins.js";
 import { skillMentionRanges } from "../src/shared/skill-mentions.js";
@@ -93,13 +93,8 @@ describe("composer mentions", () => {
     expect(skillDisplayName("godot-2d-movement")).toBe("Godot 2D Movement");
   });
 
-  it("separates a leading plugin from its prompt without changing the wire text", () => {
+  it("formats a plugin invocation without changing the wire text", () => {
     const mention = toPluginMention(capabilities.plugins[0]);
-    expect(extractLeadingPluginMention("@Image Generation Create an icon", [mention])).toEqual({
-      mention,
-      prompt: "Create an icon",
-    });
-    expect(extractLeadingPluginMention("Use @Image Generation", [mention])).toEqual({ prompt: "Use @Image Generation" });
     expect(formatPluginInvocation(mention, "Create an icon")).toBe("@Image Generation Create an icon");
     expect(formatPluginInvocation(undefined, "Create an icon")).toBe("Create an icon");
   });

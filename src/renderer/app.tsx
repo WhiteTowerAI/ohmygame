@@ -3,7 +3,7 @@ import { ProjectAttentionProvider } from "./project-attention.js";
 import { Home } from "./home.js";
 // Only lazy routes use this; loading it eagerly keeps it ahead of styles.css as before code splitting.
 import "./plugin-builder.css";
-import { communityHash, createdProjectView, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginBuilderHash, pluginHash, pluginsTabHash, projectHash, projectsHash, settingsHash, sidebarHash, type AppNavigationTarget, type SettingsSection } from "./routes.js";
+import { communityHash, createdProjectView, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginBuilderHash, pluginHash, pluginsTabHash, projectHash, projectsHash, settingsHash, sidebarHash, type AppNavigationTarget, type PluginListTab, type SettingsSection } from "./routes.js";
 import { historyState, useAppNavigation } from "./app-navigation.js";
 import { PageFrame } from "./page-frame.js";
 import { SidebarPageLayout } from "./sidebar-page.js";
@@ -86,7 +86,7 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
   if (route.page === "plugin-builder") return <Suspense fallback={<RouteLoading />}><PluginBuilder key={route.sessionId} sessionId={route.sessionId} conversationId={route.conversationId}
     onOpenConversation={(conversationId, replace) => navigate(pluginBuilderHash(route.sessionId, conversationId), { replace })} onNavigate={navigateToSidebarPage} onTryPlugin={tryPlugin} /></Suspense>;
   if (route.page === "settings") {
-    return <Suspense fallback={<PageFrame>{null}</PageFrame>}><SettingsPage section={route.section} agent={route.agent} kind={route.kind} onSectionChange={navigateToSettingsSection} onLeave={navigation.leaveSettings} onOpenOnboarding={onboarding.open} /></Suspense>;
+    return <Suspense fallback={<PageFrame>{null}</PageFrame>}><SettingsPage section={route.section} agent={route.agent} providersLink={route} onSectionChange={navigateToSettingsSection} onLeave={navigation.leaveSettings} onOpenOnboarding={onboarding.open} /></Suspense>;
   }
   if (route.page === "plugins") return <SidebarPageLayout active="plugins" onNavigate={navigateToSidebarPage}>
     <Suspense fallback={null}><PluginsSettings pluginId={route.pluginId} section={route.section} tab={route.tab} onPluginChange={navigateToPlugin}
@@ -185,7 +185,7 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
     navigate(settingsHash(section, agent), agent ? { state: historyState() } : { replace: true, state: historyState() });
   }
 
-  function navigateToPlugin(pluginId?: string, tab?: "installed"): void {
+  function navigateToPlugin(pluginId?: string, tab?: PluginListTab): void {
     navigate(pluginHash(pluginId, tab), { replace: true, state: historyState() });
   }
 

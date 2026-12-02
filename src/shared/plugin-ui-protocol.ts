@@ -108,10 +108,6 @@ export interface PluginUiRequest {
   params?: Record<string, unknown>;
 }
 
-export type PluginUiReply =
-  | { id: number; result: unknown }
-  | { id: number; error: string };
-
 /** What the host tells a page without being asked. */
 export type PluginUiEvent =
   | { event: "theme"; tokens: Record<string, string>; appearance: "dark" | "light" }

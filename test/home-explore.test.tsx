@@ -86,15 +86,16 @@ async function renderHome(props: { save?: () => Promise<void>; onCreate?: () => 
   </>));
 }
 
-it("shows two rows of examples in Explore, above Asset templates, so an example past the first row is there too", async () => {
+it("shows two rows of examples under Start from a Template", async () => {
   await renderHome();
 
+  expect(container!.querySelector("#home-examples-heading")?.textContent).toBe("Start from a Template");
   const shown = [...container!.querySelectorAll(".home-explore-card")].map((card) => card.textContent);
   // Four columns by default: eight cards, including Last Bus in fifth place.
   expect(shown).toHaveLength(8);
   expect(shown.some((text) => text?.includes("Last Bus"))).toBe(true);
   expect(shown.some((text) => text?.includes("meadow"))).toBe(false);
-  // Asset presets live on the canvas, so Home has no template section.
+  // Asset presets live on the canvas.
   expect(container!.querySelector(".home-templates")).toBeNull();
   // Example cards are titled only; the type isn't repeated under every one.
   expect(container!.querySelector(".home-explore-card small")).toBeNull();

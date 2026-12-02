@@ -500,9 +500,7 @@ export class CanvasStore {
     });
   }
   async changeBoards(id: string, action: { type: "create"; name: string } | { type: "rename" | "delete" | "move"; boardId: string; name?: string; direction?: number }) {
-    const project = this.#project(id), workspace = project.workspacePath;
-    // Asset Canvas shows one board; templates only rename it.
-    if (project.type === "asset-canvas" && action.type !== "rename") throw new CanvasError("Asset Canvas uses one default board", 409);
+    const { workspacePath: workspace } = this.#project(id);
     return withCanvasLock(workspace, async () => {
       const index = await ensureCanvasIndex(workspace);
       if (action.type === "create") {

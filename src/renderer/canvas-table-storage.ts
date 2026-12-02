@@ -20,6 +20,7 @@ import {
 } from "./canvas-api.js";
 import { Equal as equal } from "typebox/value";
 import { t } from "./i18n.js";
+import { modelFailureText } from "./agent-error-presentation.js";
 
 export interface CanvasTableConflict {
   local: CanvasTable;
@@ -185,7 +186,7 @@ export class CanvasTableStorage {
         revision: base.revision,
       }, this.#version);
       if (result.status !== "complete") {
-        this.changeGeneration(id, { error: result.error });
+        this.changeGeneration(id, { error: modelFailureText(result.errorCode) ?? result.error });
         return;
       }
       if (!isCanvasTable(result.table) || result.table.id !== id)

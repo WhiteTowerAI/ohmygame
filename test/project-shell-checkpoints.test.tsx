@@ -157,7 +157,8 @@ async function openProject(
         return new Response(
           new ReadableStream<Uint8Array>({
             start(controller) {
-              daemon.events = controller;
+              // `send` speaks for the project's stream, not the canvas's or the activity's.
+              if (pathname === "/projects/project/events") daemon.events = controller;
               init.signal!.addEventListener(
                 "abort",
                 () =>
@@ -256,6 +257,13 @@ const texts = (selector: string) =>
   );
 async function click(name: string) {
   await act(async () => button(name)!.click());
+  await settle();
+}
+/** Opens a panel that waits in the + menu, such as a game's Code. */
+async function openPanel(name: string) {
+  await act(async () => container.querySelector<HTMLButtonElement>(".dock-area-center .dock-add")!.click());
+  const item = [...document.querySelectorAll<HTMLButtonElement>(".ui-menu-item")].find((candidate) => candidate.textContent?.trim() === name)!;
+  await act(async () => item.click());
   await settle();
 }
 
@@ -421,7 +429,7 @@ describe("project shell layout", () => {
     // A General project without a preview offers no game panel. The design
     // route brings its canvas forward, beside the design document.
     expect(tabs("left")).toEqual(["*Chat"]);
-    expect(tabs("center")).toEqual(["Code", "Design", "*Canvas", "Assets"]);
+    expect(tabs("center")).toEqual(["*Canvas"]);
     const composer = document.querySelector(".composer");
     expect(composer).not.toBeNull();
     await click("Close Chat");
@@ -471,7 +479,7 @@ describe("project shell layout", () => {
     await act(async () => container.querySelector<HTMLButtonElement>(".dock-area-center .dock-add")!.click());
     await act(async () => menuItem("Game").click());
     await settle();
-    expect(tabs("center")).toEqual(["Code", "Design", "Canvas", "Assets", "*Game"]);
+    expect(tabs("center")).toEqual(["Canvas", "*Game"]);
     expect(container.querySelector(".project-top-play")).toBeNull();
   });
 
@@ -1508,6 +1516,8 @@ describe("checkpoints in the project shell", () => {
           )
         : Response.json({ changed: ["b.js"], conflicts: ["a.js"] });
     });
+    // The open file list is what the restore reads again.
+    await openPanel("Code");
     const asked = (route: string) =>
       daemon.requests.filter((request) => request.route.startsWith(route))
         .length;
@@ -1610,6 +1620,8 @@ describe("checkpoints in the project shell", () => {
         });
       return undefined;
     });
+    // The open file list is what the restore reads again.
+    await openPanel("Code");
     await click("2 files changed");
     await click("Undo");
     expect(button("Reapply")).toBeDefined();

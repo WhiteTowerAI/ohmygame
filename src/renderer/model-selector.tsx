@@ -12,7 +12,7 @@ import { settingsHash } from "./routes.js";
 import { PROVIDER_ICONS } from "./provider-icons.js";
 import { isPluginMarkId, usePluginIcon } from "./plugin-mark-icon.js";
 import { loadRecentModels, rememberModels, type RecentModel } from "./model-recents.js";
-import { IconButton, SegmentedControl } from "./ui/index.js";
+import { Button, IconButton, SegmentedControl } from "./ui/index.js";
 import "./model-selector.css";
 
 interface ModelSelectorProps {
@@ -367,6 +367,19 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
                   <span className="model-picker-item-name">{t("modelSelector.allModels")}</span>
                   <ChevronRight aria-hidden="true" size="xs" />
                 </>, { className: "model-picker-more" })}
+              </div>
+            ) : status === "ready" ? (
+              // Nothing to choose: say where a model comes from.
+              <div className="model-picker-setup" role="status">
+                <p>{t("modelSelector.setup")}</p>
+                <div>
+                  {(["providers", "agents"] as const).map((section) => (
+                    <Button key={section} size="sm" onClick={() => {
+                      close(true);
+                      window.location.hash = settingsHash(section);
+                    }}>{t(`settings.nav.${section}`)}</Button>
+                  ))}
+                </div>
               </div>
             ) : <p className="model-picker-empty" role="status">{unavailableLabel}</p>}
           </>)}

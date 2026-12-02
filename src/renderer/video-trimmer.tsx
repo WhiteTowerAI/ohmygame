@@ -189,4 +189,3 @@ export function trimmedVideoFile(video: Blob, originalName: string): { file: Fil
   const name = `${t("videoTrim.fileName", { name: stem }).slice(0, 190)}.${type.extension}`;
   return { file: new File([video], name, { type: type.mediaType }), mediaType: type.mediaType };
 }
-

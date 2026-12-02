@@ -115,17 +115,15 @@ function GlobalModelDefaultRow({ usage, catalog, disabled, onChange }: {
   </SettingsRow>;
 }
 
-/** A kind has a choice once a connected provider makes it, or a default is saved for it. */
-function hasChoice(catalog: Catalog | undefined): catalog is Catalog {
-  return Boolean(catalog && (catalog.models.length || catalog.defaultModel));
-}
-
 /** Image, video, 3D and audio defaults; the chat model is on the Agent page. Hidden until a kind has a model. */
 export function GlobalMediaModelDefaults() {
   const { catalogs, loading, error: loadError } = useMediaModelCatalogs();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const usable = MEDIA_MODEL_USAGES.filter((usage) => hasChoice(catalogs[usage]));
+  const usable = MEDIA_MODEL_USAGES.flatMap((usage) => {
+    const catalog = catalogs[usage];
+    return catalog && (catalog.models.length || catalog.defaultModel) ? [{ usage, catalog }] : [];
+  });
   async function choose(usage: MediaModelUsage, model?: ModelRef) {
     if (busy) return;
     setBusy(true); setError(undefined);
@@ -134,8 +132,8 @@ export function GlobalMediaModelDefaults() {
     finally { setBusy(false); }
   }
   if (!usable.length && !error && !loadError) return null;
-  return <SettingsGroup className="settings-generation-defaults" label={t("mediaDefaults.globalDefaults")} title={t("mediaDefaults.title")}>
-    {usable.map((usage) => <GlobalModelDefaultRow key={usage} usage={usage} catalog={catalogs[usage]!} disabled={busy || loading} onChange={(model) => void choose(usage, model)} />)}
+  return <SettingsGroup label={t("mediaDefaults.globalDefaults")} title={t("mediaDefaults.title")}>
+    {usable.map(({ usage, catalog }) => <GlobalModelDefaultRow key={usage} usage={usage} catalog={catalog} disabled={busy || loading} onChange={(model) => void choose(usage, model)} />)}
     {error || loadError ? <div className="settings-pad"><SettingsNote tone="danger">{error ?? loadError}</SettingsNote></div> : null}
   </SettingsGroup>;
 }

@@ -448,7 +448,7 @@ interface AgentManagerOptions {
   createSession?: SessionFactory;
   /** The Skills a conversation lists before its session starts, which depend on its agent. */
   loadSkills?: (project: ProjectState, conversation: StoredConversation) => Promise<SkillCatalogItem[]>;
-  activeToolNames?: (project: ProjectState, mode: PromptMode, session: CodingSession) => string[];
+  activeToolNames?: (mode: PromptMode, session: CodingSession) => string[];
   onRunCompleted?: (project: ProjectState) => void;
   onRunFinished?: (project: ProjectState, conversationId: string) => Promise<void>;
   /** Told once a run's turns are closed: how the run ended and the files its turns changed. */
@@ -1228,7 +1228,7 @@ export class AgentManager {
         return "cancelled";
       }
 
-      const activeTools = this.options.activeToolNames?.(project, active.mode, managed.session) ?? BASE_TOOL_NAMES;
+      const activeTools = this.options.activeToolNames?.(active.mode, managed.session) ?? BASE_TOOL_NAMES;
       managed.session.setActiveToolsByName?.(managed.session.getAllTools?.().some((tool) => tool.name === "recall_image")
         ? [...new Set([...activeTools, "recall_image"])] : activeTools);
       appendPromptDetails(managed.session.sessionManager, active, prompt);

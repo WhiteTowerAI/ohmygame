@@ -248,7 +248,6 @@ function escapeRegExp(value: string): string {
 
 /** What a plugin adds, for its card's tags and the browse page's category filter. */
 export type PluginContribution = "projectType" | "skills" | "mcp" | "service";
-export const PLUGIN_CONTRIBUTIONS: readonly PluginContribution[] = ["projectType", "skills", "mcp", "service"];
 
 export interface PluginSkillContent {
   id: string;

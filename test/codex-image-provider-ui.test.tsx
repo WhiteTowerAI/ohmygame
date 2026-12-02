@@ -71,7 +71,7 @@ it("offers an independent image switch and recheck without an API key form", asy
   );
   expect(host.textContent).toContain("Codex Image");
   expect(host.textContent).not.toContain("Uses your saved Codex login");
-  expect(host.querySelector(".settings-generation-defaults")).toBeNull();
+  expect(host.querySelector('[aria-label="Global generation defaults"]')).toBeNull();
   expect(
     [...host.querySelectorAll("button")].some(
       (button) => button.textContent === "Sign in",
@@ -185,9 +185,9 @@ it("keeps global media defaults hidden while empty and saves before connecting a
   );
   await act(async () => root!.render(<GlobalMediaModelDefaults />));
   // No loading card flashes before any media kind is known to have models.
-  expect(host.querySelector(".settings-generation-defaults")).toBeNull();
+  expect(host.querySelector('[aria-label="Global generation defaults"]')).toBeNull();
   await act(async () => resolveImages({ models: [], providers: [] }));
-  expect(host.querySelector(".settings-generation-defaults")).toBeNull();
+  expect(host.querySelector('[aria-label="Global generation defaults"]')).toBeNull();
 
   let resolveSave!: () => void;
   const save = vi.fn(() => new Promise<void>((resolve) => { resolveSave = resolve; }));

@@ -3,7 +3,8 @@ import type { RuntimeModel } from "./agent.js";
 import type { AgentRunRequest, AgentRunResult } from "./agent-runtimes/service.js";
 import { isAgentRuntimeId, nativeEffort, type AgentRuntimeId } from "../shared/agent-runtimes.js";
 import { findAgentModel } from "../shared/agent-models.js";
-import type { AgentModel, AgentModelRef, AgentReasoningLevel } from "../shared/contracts.js";
+import type { AgentModel, AgentModelRef, AgentReasoningLevel, ThreadItemErrorCode } from "../shared/contracts.js";
+import { assistantMessageError, fixableModelError, thrownAgentError } from "./agent-errors.js";
 import { clampReasoningLevel, supportedReasoningLevels } from "../shared/reasoning.js";
 import { normalizeAssistantText } from "./assistant-thinking.js";
 import { isOpenRouterModel, withOpenRouterAttribution } from "./openrouter-attribution.js";
@@ -50,6 +51,8 @@ export interface TextAnswer {
   /** `stop` and `length` answered; `error` says why in `errorMessage`. */
   stopReason: "stop" | "length" | "error" | "aborted";
   errorMessage?: string;
+  /** The failure's kind, as chat classifies it, when the person can fix it. */
+  errorCode?: ThreadItemErrorCode;
   usage: { input: number; output: number };
 }
 
@@ -177,10 +180,14 @@ export class TextModels {
         if (!response) return { text: partial(), stopReason: "error", errorMessage: "The model connection ended before the answer was complete. Try again.", usage: { input: 0, output: 0 } };
       } else response = await runtime.completeSimple(model, context, options);
       const text = responseText(response) || partial();
+      const stopReason = response.stopReason === "stop" || response.stopReason === "length" || response.stopReason === "aborted" ? response.stopReason : "error";
+      // The provider's own diagnostics say more than its message.
+      const errorCode = stopReason === "error" ? fixableModelError(assistantMessageError(response)) : undefined;
       return {
         text,
-        stopReason: response.stopReason === "stop" || response.stopReason === "length" || response.stopReason === "aborted" ? response.stopReason : "error",
+        stopReason,
         ...(response.errorMessage?.trim() ? { errorMessage: response.errorMessage.trim() } : {}),
+        ...(errorCode ? { errorCode } : {}),
         usage: { input: response.usage?.input ?? 0, output: response.usage?.output ?? 0 },
       };
     } catch (cause) {
@@ -221,7 +228,11 @@ export class TextModels {
 function failure(text: string, signal: AbortSignal | undefined, cause: unknown): TextAnswer {
   return signal?.aborted
     ? { text, stopReason: "aborted", usage: { input: 0, output: 0 } }
-    : { text, stopReason: "error", errorMessage: cause instanceof Error && cause.message ? cause.message : String(cause), usage: { input: 0, output: 0 } };
+    : { text, stopReason: "error", errorMessage: cause instanceof Error && cause.message ? cause.message : String(cause), ...withCode(fixableModelError(thrownAgentError(cause))), usage: { input: 0, output: 0 } };
+}
+
+function withCode(errorCode: ThreadItemErrorCode | undefined): { errorCode?: ThreadItemErrorCode } {
+  return errorCode ? { errorCode } : {};
 }
 
 /**
@@ -304,4 +315,3 @@ function stringHeaders(headers: Record<string, string | null>): Record<string, s
 function sameRef(a: AgentModelRef, b: AgentModelRef): boolean {
   return a.provider === b.provider && a.id === b.id;
 }
-

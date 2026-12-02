@@ -76,6 +76,10 @@ export const MARKET_RELEASE_KEYS: PluginReleaseKeys = {
 
 export class PluginReleaseError extends Error {
   readonly statusCode = 400;
+
+  constructor(message: string, readonly retryable = false) {
+    super(message);
+  }
 }
 
 /** The bytes a release's signature covers. */
@@ -253,7 +257,13 @@ export async function unpackRelease(release: Pick<PluginRelease, "id" | "version
 export async function downloadRelease(url: string, file: string, maxBytes: number, signal?: AbortSignal): Promise<void> {
   if (!url.startsWith("https://")) throw new PluginReleaseError("Releases download over HTTPS only");
   const response = await fetch(url, { redirect: "follow", ...(signal ? { signal } : {}) });
-  if (!response.ok || !response.body) throw new PluginReleaseError(`The download failed (${response.status})`);
+  if (!response.ok || !response.body) {
+    const { status, headers } = response;
+    const throttled = status === 403 && (headers.has("retry-after") || headers.get("x-ratelimit-remaining") === "0");
+    // GitHub's release CDN also uses 618 for temporary refusals.
+    const retryable = throttled || [408, 425, 429, 500, 502, 503, 504, 618].includes(status);
+    throw new PluginReleaseError(`The download failed (${status})`, retryable);
+  }
   if (!response.url.startsWith("https://")) throw new PluginReleaseError("The download left HTTPS");
   let received = 0;
   const limit = new Transform({

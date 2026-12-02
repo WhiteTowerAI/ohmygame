@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowLeft, Cloud, ExternalLink, Globe2, MessageCircle } from "./icons.js";
 import githubMark from "@lobehub/icons-static-svg/icons/github.svg";
 import { useAuth } from "./auth.js";
-import { ModelsSettings, type ModelsView } from "./models-settings.js";
+import { ModelsSettings, type ModelsView, type ProvidersLink } from "./models-settings.js";
 import { AgentsSettings } from "./agents-settings.js";
 import { PageFrame } from "./page-frame.js";
 import type { SettingsSection } from "./routes.js";
@@ -12,11 +12,11 @@ import { WindowDragRegion } from "./window-drag-region.js";
 import { installingText, useDesktopUpdate } from "./use-desktop-update.js";
 import { SETTINGS_NAV as NAV } from "./settings-sections.js";
 import {
-  pluginThemeValues, readAppearance, readChatFont, readPalette, readPluginTheme, setAppearance as persistAppearance, setChatFont, setPalette, setPluginTheme,
-  type Appearance, type ChatFont, type Palette,
+  pluginThemeValues, readAppearance, readChatFont, readPalette, readPluginTheme, readZoom,
+  setAppearance as persistAppearance, setChatFont, setPalette, setPluginTheme, setZoom,
+  ZOOM_LEVELS, type Appearance, type ChatFont, type Palette,
 } from "./appearance.js";
 import type { PluginTheme } from "../shared/plugins.js";
-import type { ProviderCapability } from "../shared/contracts.js";
 import { ConnectionsSettings } from "./connections-settings.js";
 import { WebSearchSettingsPanel } from "./web-search-settings.js";
 import { NetworkSettingsPanel } from "./network-settings.js";
@@ -42,12 +42,12 @@ const LANGUAGE_OPTIONS: readonly { value: LanguagePreference; label: string }[] 
   { value: "zh-CN", label: "简体中文" },
 ];
 
-export function SettingsPage({ section, agent, kind, onSectionChange, onLeave, onOpenOnboarding }: {
+export function SettingsPage({ section, agent, providersLink, onSectionChange, onLeave, onOpenOnboarding }: {
   section: SettingsSection;
   /** An agent's own page under Agents (`#/settings/agents/<id>`). */
   agent?: string;
   /** Providers filtered to what makes this (`#/settings/providers?kind=<kind>`). */
-  kind?: ProviderCapability;
+  providersLink?: ProvidersLink;
   onSectionChange: (section: SettingsSection, agent?: string) => void;
   /** Back to the page Settings was opened from. */
   onLeave: () => void;
@@ -105,7 +105,7 @@ export function SettingsPage({ section, agent, kind, onSectionChange, onLeave, o
           {section === "appearance" ? <AppearanceSettings /> : null}
           {section === "account" ? <AccountSettings /> : null}
           {section === "billing" ? <BillingSettings /> : null}
-          {section === "providers" ? <ModelsSettings view={modelsView} kind={kind} onViewChange={setModelsView} onOpenAgents={() => chooseSection("agents")} /> : null}
+          {section === "providers" ? <ModelsSettings view={modelsView} link={providersLink} onViewChange={setModelsView} onOpenAgents={() => chooseSection("agents")} /> : null}
           {section === "agents" ? <AgentsSettings agent={agent} onOpen={(id) => onSectionChange("agents", id)} onBack={() => onSectionChange("agents")} onOpenSection={chooseSection} /> : null}
           {section === "web-search" ? <WebSearchSettingsPanel /> : null}
           {section === "usage" ? <TokenUsage /> : null}
@@ -356,11 +356,23 @@ function AppearanceSettings() {
   const [pluginTheme, updatePluginTheme] = useState<PluginTheme | undefined>(readPluginTheme);
   const [pluginThemes, setPluginThemes] = useState<PluginTheme[]>([]);
   const [chatFont, updateChatFont] = useState<ChatFont>(readChatFont);
+  const [zoom, updateZoom] = useState(readZoom);
   useEffect(() => {
     let current = true;
     void listPluginThemes().then((themes) => { if (current) setPluginThemes(themes); }, () => undefined);
-    return () => { current = false; };
+    // View › Zoom In and Zoom Out change the zoom while this is open.
+    const onResize = () => updateZoom(readZoom());
+    window.addEventListener("resize", onResize);
+    return () => {
+      current = false;
+      window.removeEventListener("resize", onResize);
+    };
   }, []);
+  // A zoom set from the menu may sit between the listed ones; it takes the place of one it rounds to.
+  const percent = (value: number) => `${Math.round(value * 100)}%`;
+  const zoomOptions = [...ZOOM_LEVELS.filter((value) => !zoom || percent(value) !== percent(zoom)), ...(zoom ? [zoom] : [])]
+    .sort((a, b) => a - b).map((value) => ({ value: String(value), label: percent(value) }));
+  const mac = window.ohMyGameDesktop?.platform === "darwin";
   const system = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   const shown = appearance === "system" ? system : appearance;
   const themes: Appearance[] = ["system", "light", "dark"];
@@ -404,7 +416,15 @@ function AppearanceSettings() {
           ))}
         </div>
       </SettingsGroup>
-      <SettingsGroup title={t("settings.appearance.text")}>
+      <SettingsGroup title={t("settings.appearance.display")}>
+        {zoom ? (
+          <SettingsRow title={t("settings.appearance.zoom")} description={t("settings.appearance.zoomHint", { zoomIn: mac ? "⌘+" : "Ctrl+=", zoomOut: mac ? "⌘−" : "Ctrl+−" })}>
+            <Select<string> size="sm" label={t("settings.appearance.zoom")} options={zoomOptions} value={String(zoom)} onChange={(next) => {
+              updateZoom(Number(next));
+              setZoom(Number(next));
+            }} />
+          </SettingsRow>
+        ) : null}
         <SettingsRow title={t("settings.appearance.chatFont")} description={<span className={`font-sample${chatFont === "serif" ? " is-serif" : ""}`}>{t("settings.appearance.chatFontSample")}</span>}>
           <SegmentedControl size="sm" label={t("settings.appearance.chatFont")} value={chatFont} onChange={(next) => {
             updateChatFont(next);
