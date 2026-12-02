@@ -218,6 +218,12 @@ function localizedKeys(manifest: PluginManifestV2): Set<string> {
   return keys;
 }
 
+/** Whether the installed bytes still match, without re-indexing or changing a locally edited package. */
+export async function matchesPluginPackageDigest(root: string, expected: string): Promise<boolean> {
+  const files = await readPackage(root).catch(() => undefined);
+  return !!files && digest(files) === expected;
+}
+
 /** Reads, validates and summarizes one unpacked package; `project` for one a project carries. */
 export async function indexPluginPackage(
   packageRoot: string,

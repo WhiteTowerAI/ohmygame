@@ -122,8 +122,15 @@ export function NewGameHost({
       else
         setOpen({ type: detail.type ?? rememberedType(), from: detail.from });
     };
+    // Leaving for another page, such as Settings from the model picker, closes the
+    // dialog; what was typed stays as a draft.
+    const onNavigate = () => setOpen(undefined);
     window.addEventListener(OPEN_EVENT, onOpenRequest);
-    return () => window.removeEventListener(OPEN_EVENT, onOpenRequest);
+    window.addEventListener("hashchange", onNavigate);
+    return () => {
+      window.removeEventListener(OPEN_EVENT, onOpenRequest);
+      window.removeEventListener("hashchange", onNavigate);
+    };
   }, []);
 
   function openExisting(projectId: string): void {
