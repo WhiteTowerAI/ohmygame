@@ -5,14 +5,21 @@ import { t } from "./i18n.js";
 import { ArrowLeft, History, MoreHorizontal } from "./icons.js";
 import { PluginIcon } from "./plugin-icons.js";
 import { PluginChanges } from "./project-plugin-contributions.js";
-import { Alert, Badge, Button, DropdownMenu, IconButton, Sheet, Skeleton, Switch, type MenuEntry } from "./ui/index.js";
+import { useProjectSkills } from "./project-skills.js";
+import { Alert, Badge, Button, DropdownMenu, IconButton, Sheet, Skeleton, Switch, Tabs, type MenuEntry } from "./ui/index.js";
 
-// A project's plugins: every one that suits it, each on or off here. Those on
-// in every project start on; the project's `ohmygame.json` keeps only what
-// differs from that. Its Change history lists what the plugins changed, to undo.
-export function ProjectPluginsSheet({ projectId, open, busy, onClose, onChanged, onUndone, onOpenPlugins }: {
+export type SheetTab = "plugins" | "skills";
+
+// A project's plugins and Skills. Plugins: every one that suits it, on here
+// first, each switched here. Those on in every project start on; the
+// project's `ohmygame.json` keeps only what differs from that. Its Change
+// history lists what the plugins changed, to undo. Skills: see
+// project-skills.tsx.
+export function ProjectPluginsSheet({ projectId, open, initialTab = "plugins", busy, onClose, onChanged, onUndone, onOpenPlugins }: {
   projectId: string;
   open: boolean;
+  /** The tab it opens on. */
+  initialTab?: SheetTab;
   /** An agent is working in the project; its plugins wait until it is done. */
   busy: boolean;
   onClose: () => void;
@@ -22,6 +29,7 @@ export function ProjectPluginsSheet({ projectId, open, busy, onClose, onChanged,
   onUndone?: () => void;
   onOpenPlugins?: () => void;
 }) {
+  const [tab, setTab] = useState<SheetTab>("plugins");
   const [history, setHistory] = useState(false);
   const [view, setView] = useState<ProjectPluginsView>();
   const [error, setError] = useState<string>();
@@ -31,6 +39,7 @@ export function ProjectPluginsSheet({ projectId, open, busy, onClose, onChanged,
   useEffect(() => {
     if (!open) return;
     setHistory(false);
+    setTab(initialTab);
     setView(undefined);
     void load().catch((cause: unknown) => setError(message(cause)));
   }, [open, projectId]);
@@ -72,56 +81,79 @@ export function ProjectPluginsSheet({ projectId, open, busy, onClose, onChanged,
     { label: t("projectPlugins.copyToProject"), description: t("projectPlugins.copyToProjectHint"), onSelect: () => void copy(plugin, "fork") },
   ] : [];
 
-  const on = view?.plugins.filter((plugin) => plugin.used !== undefined).length ?? 0;
+  const plugins = view?.plugins ?? [];
+  const onHere = plugins.filter((plugin) => plugin.used !== undefined);
+  const offHere = plugins.filter((plugin) => plugin.used === undefined);
   const openPlugins = onOpenPlugins ? () => { onClose(); onOpenPlugins(); } : undefined;
+  const row = (plugin: ProjectPluginItem) => (
+    <div className="project-plugin" key={plugin.id}>
+      <PluginIcon plugin={plugin} />
+      <span className="project-plugin-text">
+        <strong>
+          {plugin.displayName}
+          {plugin.providesType ? <Badge tone="outline">{t("projectPlugins.providesType")}</Badge> : null}
+          {plugin.used !== undefined && plugin.everyProject && !plugin.providesType ? <Badge tone="outline">{t("projectPlugins.everyProject")}</Badge> : null}
+          {plugin.used !== undefined && plugin.detected && !plugin.providesType ? <Badge tone="outline">{t("projectPlugins.detected")}</Badge> : null}
+          {plugin.copy ? <span title={t("projectPlugins.copyHint")}><Badge tone="outline">{t("projectPlugins.copy")}</Badge></span> : null}
+        </strong>
+        {pluginDescription(plugin) ? <small>{pluginDescription(plugin)}</small> : null}
+      </span>
+      {plugin.used && plugin.status === "needs-consent" ? (
+        <Button size="sm" disabled={busy || pending !== undefined} onClick={() => void change(plugin, true)}>{t("projectPlugins.allowHere")}</Button>
+      ) : null}
+      {openPlugins && (plugin.status === "not-installed" || plugin.status === "incompatible" || (plugin.providesType && plugin.status === "not-applicable")) ? (
+        <Button size="sm" variant="ghost" onClick={openPlugins}>{t("projectPlugins.reinstall")}</Button>
+      ) : null}
+      {plugin.status === "not-installed" && !plugin.providesType ? (
+        <Button size="sm" disabled={busy || pending !== undefined} onClick={() => void change(plugin, false)}>{t("projectPlugins.removeHere")}</Button>
+      ) : null}
+      {copyActions(plugin).length ? <DropdownMenu placement="bottom-end" items={copyActions(plugin)} trigger={(props) => (
+        <IconButton {...props} size="sm" label={t("projectPlugins.actions", { name: plugin.displayName })} disabled={busy || pending !== undefined}>
+          <MoreHorizontal size="sm" />
+        </IconButton>
+      )} /> : null}
+      {plugin.status !== "not-installed" ? <Switch size="sm" checked={plugin.used !== undefined} label={plugin.displayName}
+        disabled={busy || plugin.providesType || pending !== undefined || (!plugin.used && !plugin.version) || plugin.status === "invalid"}
+        onChange={(next) => void change(plugin, next)} /> : null}
+    </div>
+  );
+  const skills = useProjectSkills(projectId, open, view?.plugins, onChanged);
+
+  const pluginsTab = history ? <div className="project-plugins">
+    <div><Button size="sm" variant="ghost" icon={<ArrowLeft size="sm" />} onClick={() => setHistory(false)}>{t("common.back")}</Button></div>
+    <PluginChanges projectId={projectId} busy={busy} onUndone={() => {
+      onUndone?.();
+      void load().catch((cause: unknown) => setError(message(cause)));
+      skills.reload();
+    }} />
+  </div> : <div className="project-plugins">
+    {error ? <Alert tone="danger" title={error} /> : null}
+    {busy ? <Alert title={t("projectPlugins.busy")} /> : null}
+    {!view && !error ? <Skeleton height={120} /> : null}
+    {view && !plugins.length ? <p className="project-plugins-empty"><strong>{t("projectPlugins.noneInstalled")}</strong>{t("projectPlugins.noneInstalledHint")}</p> : null}
+    {onHere.length ? <section className="project-plugins-section" aria-label={t("projectPlugins.onHere")}>
+      <h3 className="project-plugins-heading">{t("projectPlugins.onHere")}</h3>
+      {onHere.map(row)}
+    </section> : null}
+    {offHere.length ? <section className="project-plugins-section" aria-label={t("projectPlugins.offHere")}>
+      <h3 className="project-plugins-heading">{t("projectPlugins.offHere")}<span>{t("projectPlugins.offHereHint")}</span></h3>
+      {offHere.map(row)}
+    </section> : null}
+  </div>;
+
   return (
     <Sheet open={open} onClose={onClose} title={t("projectPlugins.title")}
-      footer={openPlugins ? <Button onClick={openPlugins}>{t("projectPlugins.manageAll")}</Button> : undefined}>
-      {history ? <div className="project-plugins">
-        <div><Button size="sm" variant="ghost" icon={<ArrowLeft size="sm" />} onClick={() => setHistory(false)}>{t("common.back")}</Button></div>
-        <PluginChanges projectId={projectId} busy={busy} onUndone={onUndone} />
-      </div> : <div className="project-plugins">
-        <p className="project-plugins-intro">{t("projectPlugins.intro")}</p>
-        {error ? <Alert tone="danger" title={error} /> : null}
-        {busy ? <Alert title={t("projectPlugins.busy")} /> : null}
-        {!view && !error ? <Skeleton height={120} /> : null}
-        <div><Button size="sm" variant="ghost" icon={<History size="sm" />} onClick={() => setHistory(true)}>{t("pluginChanges.history")}</Button></div>
-        {view ? <section className="project-plugins-section" aria-label={t("projectPlugins.title")}>
-          <div className="project-plugins-count">{t("projectPlugins.onCount", { count: on })}</div>
-          {view.plugins.length ? view.plugins.map((plugin) => (
-            <div className="project-plugin" key={plugin.id}>
-              <PluginIcon plugin={plugin} />
-              <span className="project-plugin-text">
-                <strong>
-                  {plugin.displayName}
-                  {plugin.providesType ? <Badge tone="outline">{t("projectPlugins.providesType")}</Badge> : null}
-                  {plugin.used !== undefined && plugin.everyProject && !plugin.providesType ? <Badge tone="outline">{t("projectPlugins.everyProject")}</Badge> : null}
-                  {plugin.used !== undefined && plugin.detected && !plugin.providesType ? <Badge tone="outline">{t("projectPlugins.detected")}</Badge> : null}
-                  {plugin.copy ? <span title={t("projectPlugins.copyHint")}><Badge tone="outline">{t("projectPlugins.copy")}</Badge></span> : null}
-                </strong>
-                {pluginDescription(plugin) ? <small>{pluginDescription(plugin)}</small> : null}
-              </span>
-              {plugin.used && plugin.status === "needs-consent" ? (
-                <Button size="sm" disabled={busy || pending !== undefined} onClick={() => void change(plugin, true)}>{t("projectPlugins.allowHere")}</Button>
-              ) : null}
-              {openPlugins && (plugin.status === "not-installed" || plugin.status === "incompatible" || (plugin.providesType && plugin.status === "not-applicable")) ? (
-                <Button size="sm" variant="ghost" onClick={openPlugins}>{t("projectPlugins.reinstall")}</Button>
-              ) : null}
-              {plugin.status === "not-installed" && !plugin.providesType ? (
-                <Button size="sm" disabled={busy || pending !== undefined} onClick={() => void change(plugin, false)}>{t("projectPlugins.removeHere")}</Button>
-              ) : null}
-              {copyActions(plugin).length ? <DropdownMenu placement="bottom-end" items={copyActions(plugin)} trigger={(props) => (
-                <IconButton {...props} size="sm" label={t("projectPlugins.actions", { name: plugin.displayName })} disabled={busy || pending !== undefined}>
-                  <MoreHorizontal size="sm" />
-                </IconButton>
-              )} /> : null}
-              {plugin.status !== "not-installed" ? <Switch size="sm" checked={plugin.used !== undefined} label={plugin.displayName}
-                disabled={busy || plugin.providesType || pending !== undefined || (!plugin.used && !plugin.version) || plugin.status === "invalid"}
-                onChange={(next) => void change(plugin, next)} /> : null}
-            </div>
-          )) : <p className="project-plugins-empty"><strong>{t("projectPlugins.noneInstalled")}</strong>{t("projectPlugins.noneInstalledHint")}</p>}
-        </section> : null}
-      </div>}
+      footer={tab === "skills" ? skills.footer : history ? undefined : <>
+        <span className="project-plugins-footer-start"><Button variant="ghost" icon={<History size="sm" />} onClick={() => setHistory(true)}>{t("pluginChanges.history")}</Button></span>
+        {openPlugins ? <Button onClick={openPlugins}>{t("projectPlugins.manageAll")}</Button> : null}
+      </>}>
+      <div className="project-plugins-tabs">
+        <Tabs<SheetTab> variant="pills" label={t("projectPlugins.title")} value={tab} onChange={setTab} tabs={[
+          { value: "plugins", label: t("projectPlugins.pluginsTab"), ...(view ? { count: onHere.length } : {}) },
+          { value: "skills", label: "Skills", ...(skills.count !== undefined ? { count: skills.count } : {}) },
+        ]} />
+      </div>
+      {tab === "plugins" ? pluginsTab : skills.content}
     </Sheet>
   );
 }

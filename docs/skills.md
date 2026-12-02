@@ -118,6 +118,13 @@ project's own) shows:
   person picks; and where it is used, how to call it, its source, when it was
   installed, its size and whether it has scripts.
 
+In a project, **Plugins & Skills** in the project menu opens the project's
+panel. Its **Skills** tab lists the project's own Skills, which open their
+page; the Skills for every project, each with a switch for this project (off
+and greyed out where the project has its own of the same name); and the
+plugins on here that bring Skills. Below them it counts the Skills on here and
+adds a Skill to the project.
+
 ## The Skills market
 
 The market is the [ohmygame-skills](https://github.com/WhiteTowerAI/ohmygame-skills)

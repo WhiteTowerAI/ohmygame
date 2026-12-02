@@ -11615,6 +11615,76 @@ summary.work-summary:hover {
   font-size: var(--text-sm);
 }
 
+/* Plugins & Skills: two tabs above a group for what's on, then what isn't. */
+.project-plugins-tabs {
+  margin-bottom: var(--space-4);
+}
+
+.project-plugins-heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-1);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.project-plugins-heading span {
+  color: var(--color-text-tertiary);
+  font-weight: var(--weight-regular);
+}
+
+/* The footer's left side: Change history, or how many Skills the agent gets. */
+.project-plugins-footer-start {
+  margin-inline-end: auto;
+}
+
+.project-skills-count {
+  align-self: center;
+  margin-inline-end: auto;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.project-skill {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+button.project-skill,
+.project-skill-open {
+  cursor: pointer;
+}
+
+.project-skill-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+button.project-skill:hover strong,
+.project-skill-open:hover strong {
+  text-decoration: underline;
+}
+
+.project-skill .skill-cover {
+  width: 48px;
+}
+
 .project-plugin {
   display: flex;
   align-items: center;

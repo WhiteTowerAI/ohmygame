@@ -1125,6 +1125,11 @@ export function listSkills(): Promise<SkillsView> {
   return request("/skills?projects=all");
 }
 
+/** The Skills a project's agents get: those for every project, each `on` or off here, and the project's own. */
+export function listProjectSkills(projectId: string): Promise<SkillsView> {
+  return request(`/skills?project=${encodeURIComponent(projectId)}`);
+}
+
 /** Where a Skill would go: every project, or one project. */
 export type SkillTarget = { scope: "global" } | { scope: "project"; project: string };
 
