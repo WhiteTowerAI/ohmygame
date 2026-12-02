@@ -150,7 +150,9 @@ export class LocalPublisher {
   }
 
   async setLike(gameId: string, accessToken: string | undefined, liked: boolean): Promise<CommunityGameStats> {
-    if (accessToken) this.#authorize(accessToken);
+    // Likes need an account, as in Cloud.
+    if (!accessToken) throw new RemotePublishError("Sign in to like games.", 401, "authentication_required");
+    this.#authorize(accessToken);
     const record = this.#listedGame(gameId);
     record.liked = liked;
     return this.#stats(record);

@@ -679,8 +679,10 @@ export function createApp(options: AppOptions = {}) {
   const publisher = localPublisher ?? new RemotePublisher({
     apiUrl: options.publishApiUrl ?? process.env.CLOUD_API_URL ?? process.env.PUBLISH_API_URL ?? "http://127.0.0.1:43130",
     fetch: options.publishFetch,
-    visitorTokenFile: path.join(dataDirectory, "community-visitor.json"),
   });
+  // Likes need an account since 2026-12, so the anonymous visitor kept here is unused.
+  // Remove this cleanup in 2027-06, once releases that saved it have updated.
+  void rm(path.join(dataDirectory, "community-visitor.json"), { force: true }).catch(() => undefined);
   // The plugin services are made below; a build only runs once the app is up.
   const gameTuning = new GameTuning({
     push: (project, values) => previews.setTuning(project, values),

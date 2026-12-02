@@ -185,15 +185,18 @@ export function GameStats({
   }, [game.id, userId]);
 
   async function like() {
-    if (busy || !stats || !onChange) return;
+    // A saved session may still be restoring; a like then waits for it rather than asking to sign in.
+    if (busy || !stats || !onChange || auth.state.status === "loading") return;
+    // Likes need an account; signing in is the like's first step.
+    if (!userId) return auth.openSignIn();
     setBusy(true);
     setError(undefined);
     const identity = currentIdentity.current;
     const isCurrent = () =>
       mounted.current && currentIdentity.current === identity;
     try {
-      const token = userId ? await auth.requestAccessToken() : undefined;
-      if ((userId && !token) || !isCurrent()) return;
+      const token = await auth.requestAccessToken();
+      if (!token || !isCurrent()) return;
       const next = await setCommunityLike(game.id, token, !liked);
       // Preserve the game's comment count when the like response omits it.
       if (isCurrent())

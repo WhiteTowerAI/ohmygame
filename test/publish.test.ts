@@ -24,7 +24,7 @@ const createPublishApp = existsSync(publishServerModule) && existsSync(publishSe
         dataDirectory: string;
         playOrigin?: string;
         pageOrigin?: string;
-        communityVisitors?: { visitorSecret: string };
+        communityLimits?: { secret: string };
         playMetrics?: { secret: string };
         verifyPublisherToken: (token: string) => Promise<string | undefined>;
       }) => FastifyInstance;
@@ -395,29 +395,26 @@ describePublishContract("remote publish", () => {
     );
   });
 
-  it("likes anonymously through the daemon, restores its credential after restart, and merges at sign-in", async () => {
-    const dataDirectory = await temporary("ohmygame-anonymous-daemon-");
+  it("likes through the daemon only with an account and keeps no anonymous visitor", async () => {
+    const dataDirectory = await temporary("ohmygame-account-likes-daemon-");
+    // A visitor saved by an earlier release is removed at start.
+    await mkdir(dataDirectory, { recursive: true });
+    await writeFile(path.join(dataDirectory, "community-visitor.json"), JSON.stringify({ apiUrl: "https://cloud.example", visitorToken: "old" }));
     const runtime = await testRuntime(dataDirectory);
-    const project = await createProject(runtime.daemon, "Anonymous likes");
+    const project = await createProject(runtime.daemon, "Account likes");
     await writeFile(path.join(project.workspacePath, "index.html"), "Game");
-    const published = (await publishProject(runtime.daemon, project.id)).json();
-    const gameId = published.game.id;
-    const like = (app: FastifyInstance, liked: boolean, accessToken?: string) => app.inject({ method: "PUT", url: `/community/games/${gameId}/like`, payload: { liked, ...(accessToken ? { accessToken } : {}) } });
-    expect((await like(runtime.daemon, true)).json()).toMatchObject({ likeCount: 1, liked: true });
-    expect((await like(runtime.daemon, true)).json()).toMatchObject({ likeCount: 1 });
-    expect((await runtime.daemon.inject({ method: "GET", url: "/community/games?metrics=true" })).json()[0].stats.liked).toBe(true);
-    await runtime.daemon.close();
-    const restarted = createApp({ dataDirectory, publishApiUrl: runtime.apiUrl });
-    apps.push(restarted);
-    expect((await restarted.inject({ method: "GET", url: "/community/games?metrics=true" })).json()[0].stats.liked).toBe(true);
-    expect((await like(restarted, false)).json()).toMatchObject({ likeCount: 0, liked: false });
-    await like(restarted, true);
+    const gameId = (await publishProject(runtime.daemon, project.id)).json().game.id;
+    const like = (liked: boolean, accessToken?: string) => runtime.daemon.inject({ method: "PUT", url: `/community/games/${gameId}/like`, payload: { liked, ...(accessToken ? { accessToken } : {}) } });
+    const signedOut = await like(true);
+    expect(signedOut.statusCode).toBe(401);
+    expect(signedOut.json()).toEqual({ code: "authentication_required", error: "Sign in to like games." });
+    expect((await like(true, token)).json()).toMatchObject({ likeCount: 1, liked: true });
     const headers = { "x-publish-access-token": token };
-    expect((await restarted.inject({ method: "GET", url: "/community/games?metrics=true", headers })).json()[0].stats).toMatchObject({ likeCount: 1, liked: true });
-    expect((await restarted.inject({ method: "GET", url: "/community/games?metrics=true" })).json()[0].stats).toMatchObject({ likeCount: 1 });
-    expect((await restarted.inject({ method: "GET", url: "/community/games?metrics=true" })).json()[0].stats.liked).not.toBe(true);
-    expect((await like(restarted, false)).json()).toMatchObject({ likeCount: 1, liked: false });
-    expect((await like(restarted, false, token)).json()).toMatchObject({ likeCount: 0, liked: false });
+    expect((await runtime.daemon.inject({ method: "GET", url: "/community/games?metrics=true", headers })).json()[0].stats).toMatchObject({ likeCount: 1, liked: true });
+    const publicStats = (await runtime.daemon.inject({ method: "GET", url: "/community/games?metrics=true" })).json()[0].stats;
+    expect(publicStats.likeCount).toBe(1);
+    expect(publicStats.liked).not.toBe(true);
+    expect(existsSync(path.join(dataDirectory, "community-visitor.json"))).toBe(false);
   });
 
   it("unpublishes remote works without deleting local files and can publish the same artifact again", async () => {
@@ -574,7 +571,7 @@ async function testRuntime(dataDirectory = undefined as string | undefined, publ
   const publishData = await temporary("ohmygame-publish-server-");
   const publishServer = createPublishApp!({
     playMetrics: { secret: "test-only-play-metrics-secret-at-least-32" },
-    communityVisitors: { visitorSecret: "test-only-community-secret-at-least-32-characters" },
+    communityLimits: { secret: "test-only-community-secret-at-least-32-characters" },
     dataDirectory: publishData,
     playOrigin: "http://localhost:43130",
     pageOrigin: "https://site.test",

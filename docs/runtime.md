@@ -1485,7 +1485,7 @@ them; writing one needs an account (`POST` with `accessToken` and `body`, plain
 text up to 500 characters), and signed-out viewers see a sign-in button instead.
 The commenter can delete their own comment, and the game's creator any comment on
 their game (`DELETE /community/comments/:commentId`). Reads go to the Cloud
-without an account or visitor credential. Hidden games show no comments. Local
+without an account. Hidden games show no comments. Local
 debug publishing keeps comments in memory for the daemon session. The website's
 game page shows the same comments read-only.
 
@@ -1532,7 +1532,7 @@ The Cloud play server considers GET requests for
 web Community players with the same `playUrl`. Lists, covers, assets, other HTML
 pages, HEAD requests, missing files, and explicit preloads do not add views.
 The client reads the latest metrics after the game iframe loads; it does not
-send a view mutation or create a Community visitor identity. Cloud uses a
+send a view mutation. Cloud uses a
 separate signed play cookie for a 10-minute per-browser/game cooldown, a 60-second
 IP/User-Agent fallback for new or unavailable cookies, and a generous shared IP
 quota. Repeated or excessive entries still open normally without adding counts.
@@ -1549,22 +1549,16 @@ in the Cloud Publish contract.
 
 ![Game details display cumulative opens from embedded and shared play](assets/community-view-count.png)
 
-Likes work directly on Community cards without sign-in, support undo, and are
-unique per visitor or account and work. The daemon stores a signed visitor
-credential in `community-visitor.json` under its data directory, scoped to the
-Cloud API URL and readable only by the current user on POSIX systems. It is
-never sent to game frames. Public browsing does not create it; the first anonymous
-like does. Signing in explicitly merges that visitor's likes into the account,
-deduplicates existing likes, and clears the credential after acknowledgement.
-Failed merges preserve the credential for retry without blocking public reads;
-signing out creates a new identity only on the next anonymous mutation.
-A completed like updates the card,
-sort order, and profile total together, even when an earlier refresh is still
-in flight. Clearing application data resets the visitor identity; it does not
-remove likes already stored by Cloud. This is browser/app identity, not a
-hardware device guarantee. Cloud applies shared IP and identity rate limits.
+Likes need an account, like comments: a signed-out player who presses a like
+on a card or a game opens sign-in instead. Likes support undo and are unique per
+account and work. A completed like updates the card, sort order, and profile
+total together, even when an earlier refresh is still in flight. Cloud applies
+shared network and account rate limits.
 
-![Signed-out players can like games directly from Community cards](assets/community-anonymous-like.png)
+Releases before 2026-12 liked anonymously with a visitor credential saved in
+`community-visitor.json` under the daemon's data directory. Cloud no longer
+counts those likes, and the daemon deletes the file at start; that cleanup goes
+in 2027-06.
 
 Community reads opt in to metrics with `?metrics=true`; older service responses
 without metrics show unavailable counts. Cloud access tokens are forwarded
@@ -1573,9 +1567,7 @@ same flows through temporary debug snapshots.
 
 Hosted use requires the Cloud play-count migration and matching API/client rollout.
 The old unique-viewer endpoint and schema are removed. See the Cloud contract
-for deployment and cache-purge instructions. Anonymous likes additionally need
-the anonymous-likes migration and server-side visitor secret; older Cloud
-deployments still allow public browsing but cannot accept anonymous likes.
+for deployment and cache-purge instructions.
 
 The Publish v1 contract is in the
 [`ohmygame-cloud` repository](https://github.com/WhiteTowerAI/ohmygame-cloud/blob/main/docs/publish-v1.md).

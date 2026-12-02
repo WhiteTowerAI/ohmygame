@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   auth: {
     state: { status: "signed-in", user: { id: "viewer" } },
     requestAccessToken: vi.fn(async () => "token"),
+    openSignIn: vi.fn(),
   },
   cover: vi.fn(),
   like: vi.fn(),
@@ -166,19 +167,29 @@ describe("Community covers", () => {
 });
 
 describe("Community like identity", () => {
-  it("lets a signed-out visitor unlike from a card without opening the game or sign-in", async () => {
+  it("asks a signed-out viewer to sign in instead of liking, without opening the game", async () => {
     mocks.auth.state = { status: "signed-out", user: { id: "viewer" } };
-    mocks.like.mockResolvedValue({ viewCount: 4, likeCount: 1, liked: false });
     const onOpen = vi.fn();
     const onStatsChange = vi.fn();
-    await act(async () => root.render(<GameTile game={game} onOpen={onOpen} onStatsChange={onStatsChange} />));
-    const button = container.querySelector<HTMLButtonElement>('[aria-label="Unlike Example"]')!;
-    expect(button.getAttribute("aria-pressed")).toBe("true");
+    const unliked = { ...game, stats: { ...game.stats!, liked: false } };
+    await act(async () => root.render(<GameTile game={unliked} onOpen={onOpen} onStatsChange={onStatsChange} />));
+    const button = container.querySelector<HTMLButtonElement>('[aria-label="Like Example"]')!;
+    expect(button.getAttribute("aria-pressed")).toBe("false");
     await act(async () => button.click());
+    expect(mocks.auth.openSignIn).toHaveBeenCalledOnce();
     expect(mocks.auth.requestAccessToken).not.toHaveBeenCalled();
-    expect(mocks.like).toHaveBeenCalledWith("game", undefined, false);
-    expect(onStatsChange).toHaveBeenCalledWith("game", { viewCount: 4, likeCount: 1, liked: false });
+    expect(mocks.like).not.toHaveBeenCalled();
+    expect(onStatsChange).not.toHaveBeenCalled();
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("does not ask to sign in while a saved session is restoring", async () => {
+    mocks.auth.state = { status: "loading" } as typeof mocks.auth.state;
+    const unliked = { ...game, stats: { ...game.stats!, liked: false } };
+    await act(async () => root.render(<GameTile game={unliked} onOpen={vi.fn()} onStatsChange={vi.fn()} />));
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Like Example"]')!.click());
+    expect(mocks.auth.openSignIn).not.toHaveBeenCalled();
+    expect(mocks.like).not.toHaveBeenCalled();
   });
 
   it("omits the comment count from the card and preserves it when liking", async () => {
