@@ -216,7 +216,9 @@ export class ProviderVideos implements VideoGenerator {
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         // Reading the body is part of the check: headers can arrive before the connection drops.
-        status = response.ok ? await response.json() as Record<string, unknown> : await json(response, statusError);
+        const body: unknown = response.ok ? await response.json() : await json(response, statusError);
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new VideoGenerationError(statusError, 502);
+        status = body as Record<string, unknown>;
         failures = 0;
       } catch (cause) {
         signal?.throwIfAborted();
@@ -259,10 +261,9 @@ async function referenceItem(reference: VideoReferenceAsset) {
 async function json(response: Response, message: string): Promise<Record<string, unknown>> {
   const body = await response.json().catch(() => ({})) as Record<string, unknown>;
   if (response.ok) return body;
-  const detail = errorMessage(body.error);
   if (response.status === 401 || response.status === 403) throw new VideoGenerationError("OpenRouter credentials were rejected", 503);
   if (response.status === 429) throw new VideoGenerationError("OpenRouter video generation is temporarily rate limited", 429);
-  throw new VideoGenerationError(detail ?? message, response.status >= 500 ? 502 : 400);
+  throw new VideoGenerationError(errorMessage(body?.error) ?? message, response.status >= 500 ? 502 : 400);
 }
 
 function errorMessage(value: unknown): string | undefined {

@@ -93,6 +93,8 @@ describe("ProviderVideos", () => {
 
   it.each([
     ["bad gateway", () => new Response("Bad gateway", { status: 502 })],
+    ["null status", () => Response.json(null)],
+    ["array status", () => Response.json([])],
     ["interrupted status body", () => new Response(new ReadableStream({
       start(controller) { controller.error(new TypeError("terminated")); },
     }))],
@@ -108,7 +110,8 @@ describe("ProviderVideos", () => {
   });
 
   it.each([
-    ["rejected credentials", () => new Response("{}", { status: 401 }), 503],
+    ["rejected credentials", () => Response.json(null, { status: 401 }), 503],
+    ["forbidden credentials", () => Response.json(false, { status: 403 }), 503],
     ["a missing job", () => Response.json({ error: { message: "No such video" } }, { status: 404 }), 400],
   ])("does not repeat an OpenRouter status check after %s", async (_name, answer, statusCode) => {
     const request = acceptedVideo().mockImplementation(async () => answer());
