@@ -116,7 +116,7 @@ describe("Plugin library", () => {
     expect([...container.querySelectorAll(".installed-plugin-list .ui-badge")].map((badge) => badge.textContent)).not.toContain("Beta");
   });
 
-  it("lists the person's own plugins in Mine, apart from the rest", async () => {
+  it("lists every installed plugin, the person's own among them", async () => {
     await act(async () =>
       root.render(
         <PluginsSettings
@@ -128,8 +128,8 @@ describe("Plugin library", () => {
     );
     expect(container.querySelector(".installed-plugin-inventory")!.textContent).toContain("Studio");
     expect(container.querySelector(".installed-plugin-inventory")!.textContent).toContain("Community Review");
-    // Their own are in Mine.
-    expect(container.querySelector(".installed-plugin-inventory")!.textContent).not.toContain("My Notes");
+    // Their own are installed too; Mine lists them again with their drafts.
+    expect(container.querySelector(".installed-plugin-inventory")!.textContent).toContain("My Notes");
     const toggle = () => container.querySelector<HTMLButtonElement>('[aria-label="Turn Studio on in every project"]')!;
     await act(async () => toggle().click());
     expect(saved).toEqual({ on: false });
@@ -142,8 +142,8 @@ describe("Plugin library", () => {
   it("lists what the person makes in Mine, a draft opening its page beside the list", async () => {
     const opened: Array<[string | undefined, string | undefined]> = [];
     await act(async () => root.render(<PluginsSettings tab="installed" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
-    // A package added from a folder is someone's release, so it's in Installed.
-    expect(groups()).toEqual([[undefined, ["Community Review", "Imported Pack", "Studio"]]]);
+    // Installed lists them all, the draft aside, as it isn't installed.
+    expect(groups().flatMap(([, names]) => names).sort()).toEqual(["Community Review", "Imported Pack", "Level Tools", "My Notes", "Studio"]);
     await act(async () => root.render(<PluginsSettings tab="mine" onPluginChange={(id, tab) => opened.push([id, tab])} onTryPlugin={async () => {}} />));
     // Their own and one developed from a folder, then a draft not installed yet.
     expect(groups()).toEqual([[undefined, ["Level Tools", "My Notes", "Tile painter"]]]);

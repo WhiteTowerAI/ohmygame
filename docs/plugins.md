@@ -15,7 +15,8 @@ from the [plugin market](#the-plugin-market).
 
 The Plugins page reads `GET /plugin-store/plugins` and has three tabs, kept in
 the route as `#/plugins?tab=discover|installed|mine`: **Discover**, first and
-by default, **Installed**, and **Mine**, the person's own plugins and drafts.
+by default, **Installed**, every installed plugin, and **Mine**, the person's
+own plugins again with their drafts.
 `#/plugins?section=<id>`
 (`pluginsSectionHash`) opens Discover at one of its sections, as **Browse
 plugins** does from **More coding agents** (Agents) and from
@@ -61,12 +62,12 @@ person's own.
   developed from a folder, by name, then the Plugin Builder's drafts not
   installed yet: each plugin's newest workspace whose plugin isn't installed
   (`GET /plugins/setup-sessions`). With none, it offers **Create with AI**. A
-  link to one of them with `tab=installed` opens it in Mine. A draft opens its
+  link to a draft with `tab=installed` opens it in Mine. A draft opens its
   page beside the list like any other row, at
   `#/plugins/_draft%2F<workspace id>?tab=mine`,
   the id it runs as: what it adds so far, **Keep making**, which opens its
   workspace, and ⋯ or right-click to delete it after asking. A package added
-  from a folder or file is someone's release, so it's in Installed. A row is
+  from a folder or file is someone's release, so it's only in Installed. A row is
   marked as Discover's are: its name with **On everywhere** when it is on in
   every project and its state (**Disabled**, stopped, blocked), then
   **Community** and the publisher for one not OhMyGame's or the person's own,

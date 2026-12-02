@@ -153,11 +153,11 @@ async function search(value: string, label = "Search plugins") {
 }
 
 describe("plugin catalog browsing", () => {
-  it("lists every installed plugin once, including those a project turns on, and the person's own in Mine", async () => {
+  it("lists every installed plugin once, including those a project turns on, and the person's own in Mine too", async () => {
     await renderCatalog();
-    // The rest are in Discover's groups, each by name; what the person made is in Mine.
+    // In Discover's groups, each by name; what the person made is in Mine as well.
     const own = ["Alpha", "Zebra"];
-    expect([...cards()].sort()).toEqual(store.map((plugin) => plugin.displayName).filter((name) => !own.includes(name)).sort());
+    expect([...cards()].sort()).toEqual(store.map((plugin) => plugin.displayName).sort());
     expect([...container.querySelectorAll(".installed-plugin-group h2")].map((item) => item.textContent)).toEqual([
       "Engines & platforms", "Creation", "Testing & publishing", "Workflow & integrations", "Other",
     ].filter((title) => container.querySelector(`section[aria-label="${title}"]`)));
@@ -206,9 +206,9 @@ describe("plugin catalog browsing", () => {
     expect(cards()).toEqual(["Blender"]);
     await search("unreal agent");
     expect(cards()).toEqual(["Unreal Engine"]);
-    // Each tab searches its own list: the person's own plugin is in Mine.
+    // Each tab searches its own list.
     await search("publish-wechat");
-    expect(cards()).toEqual([]);
+    expect(cards()).toEqual(["Alpha"]);
     await click("Mine");
     expect(cards()).toEqual(["Alpha"]);
     await click("Installed");

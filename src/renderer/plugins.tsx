@@ -187,16 +187,15 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
   const workspaces = usePluginWorkspaces();
   const drafts = pluginDrafts(workspaces.sessions ?? [], new Set(groups.map(({ plugin }) => plugin.id)), normalizedQuery);
   const detail = pluginId ? groups.find(group => group.plugin.id === pluginId) : undefined;
-  // The person's own plugins and drafts are in Mine, wherever a link to one says it is.
-  const tab: PluginsTab = shownTab === "installed" && pluginId && (detail ? isMine(detail.plugin) : Boolean(draftSetupId(pluginId))) ? "mine" : shownTab;
-  // Installed in groups: what has an update, then the rest by Discover's groups. Mine: the person's own, then their drafts. Each by name.
-  const others = matching.filter(({ plugin }) => !isMine(plugin));
-  const anyOthers = groups.some(({ plugin }) => !isMine(plugin));
+  // A draft isn't installed, so it is in Mine wherever a link to one says it is.
+  const tab: PluginsTab = shownTab === "installed" && pluginId && !detail && draftSetupId(pluginId) ? "mine" : shownTab;
+  // Installed: everything installed, the person's own included, by what has an update and then Discover's groups.
+  // Mine: the person's own, then their drafts. Each by name.
   const installedGroups = tab === "mine"
     ? [{ id: "mine", title: t("plugins.mineTab"), plugins: matching.filter(({ plugin }) => isMine(plugin)) }].filter((group) => group.plugins.length || drafts.length)
     : [
-      { id: "updates", title: t("plugins.groupUpdates"), plugins: others.filter(({ plugin }) => updateIds.has(plugin.id)) },
-      ...DISCOVER_GROUPS.map((id) => ({ id, title: t(`pluginCatalog.sections.${id}`), plugins: others.filter(({ plugin }) =>
+      { id: "updates", title: t("plugins.groupUpdates"), plugins: matching.filter(({ plugin }) => updateIds.has(plugin.id)) },
+      ...DISCOVER_GROUPS.map((id) => ({ id, title: t(`pluginCatalog.sections.${id}`), plugins: matching.filter(({ plugin }) =>
         !updateIds.has(plugin.id) && discoverGroupOf(installedRoleFacts(plugin)) === id) })),
     ].filter((group) => group.plugins.length);
   const listTab: PluginListTab = tab === "mine" ? "mine" : "installed";
@@ -383,7 +382,7 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
     {!installedGroups.length && !showInstalledDetail ? tab === "mine"
       ? <Empty fill title={normalizedQuery ? t("plugins.noMatch") : t("plugins.noneMine")} description={normalizedQuery ? undefined : t("plugins.noneMineHint")}
         action={normalizedQuery ? undefined : <Button icon={<Sparkles size="sm" />} onClick={createWithAi}>{t("plugins.createWithAi")}</Button>} />
-      : <Empty fill title={anyOthers ? t("plugins.noMatch") : t("plugins.noneInstalled")} action={!anyOthers
+      : <Empty fill title={groups.length ? t("plugins.noMatch") : t("plugins.noneInstalled")} action={!groups.length
         ? <Button icon={<Package size="sm" />} onClick={() => setTab("discover")}>{t("plugins.discoverTab")}</Button> : undefined} />
     : null}
     <div className="installed-plugins" data-compact={compact || undefined} hidden={!installedGroups.length && !showInstalledDetail}>
@@ -453,7 +452,7 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
       </div>} />
       <Tabs<PluginsTab> variant="pills" label={t("plugins.title")} value={tab} onChange={setTab} tabs={[
         { value: "discover", label: t("plugins.discoverTab") },
-        { value: "installed", label: t("plugins.installedTab"), attention: toUpdate.some(({ plugin }) => !isMine(plugin)) ? t("plugins.updatesAvailable") : undefined },
+        { value: "installed", label: t("plugins.installedTab"), attention: toUpdate.length ? t("plugins.updatesAvailable") : undefined },
         { value: "mine", label: t("plugins.mineTab"), attention: toUpdate.some(({ plugin }) => isMine(plugin)) ? t("plugins.updatesAvailable") : undefined },
       ]} />
       <div className="plugins-panel" role="tabpanel" aria-label={t(`plugins.${tab}Tab`)}>
