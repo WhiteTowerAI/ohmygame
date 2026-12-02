@@ -35,7 +35,7 @@ import { OnboardingStore } from "./onboarding.js";
 import type { UpdateOnboardingRequest } from "../shared/onboarding.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, toUSVString } from "node:util";
 import { ModelRuntime, SettingsManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import Fastify, { LogController, type FastifyReply, type FastifyRequest } from "fastify";
 import { daemonLoggerOptions, logFailedRequests } from "./request-log.js";
@@ -5623,9 +5623,13 @@ export function createApp(options: AppOptions = {}) {
     if (building.has(project.id)) return reply.code(409).send({ error: "The web build is already being exported" });
     building.add(project.id);
     try {
+      const disposition = projectZipDisposition(project.name);
       const artifact = await buildArtifact(project, "export", () => artifacts.build(project));
       const download = createReadStream(artifact.file);
+      const stopDownload = () => download.destroy();
+      reply.raw.once("close", stopDownload);
       download.once("close", () => {
+        reply.raw.off("close", stopDownload);
         void artifact.dispose().catch((error) => request.log.warn({ err: error }, "Could not remove game archive"));
       });
       if (reply.raw.destroyed) {
@@ -5635,7 +5639,7 @@ export function createApp(options: AppOptions = {}) {
       return reply
         .header("content-type", "application/zip")
         .header("content-length", artifact.byteLength)
-        .header("content-disposition", `attachment; filename="${encodeURIComponent(project.name)}.zip"`)
+        .header("content-disposition", disposition)
         .send(download);
     } catch (cause) {
       const statusCode = cause instanceof PublishError ? cause.statusCode : 500;
@@ -5659,7 +5663,7 @@ export function createApp(options: AppOptions = {}) {
       const archive = await exportProjectArchive(project);
       return reply
         .header("content-type", "application/zip")
-        .header("content-disposition", `attachment; filename="${encodeURIComponent(project.name)}.zip"`)
+        .header("content-disposition", projectZipDisposition(project.name))
         .send(archive);
     } catch (cause) {
       if (cause instanceof ProjectArchiveError) return reply.code(cause.statusCode).send({ error: cause.message });
@@ -5787,6 +5791,10 @@ function publishedGameService(url: string | undefined): string | undefined {
   return isCloudConfig({ serverUrl: origin, gameId: "check" }) ? origin : undefined;
 }
 
+
+function projectZipDisposition(name: string): string {
+  return `attachment; filename="${encodeURIComponent(toUSVString(name))}.zip"`;
+}
 
 function firstHeader(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
