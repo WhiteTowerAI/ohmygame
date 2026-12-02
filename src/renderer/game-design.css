@@ -136,12 +136,22 @@
 .canvas-node-stale:disabled {
   cursor: default;
 }
-.canvas-node-id {
-  display: block;
-  overflow-wrap: anywhere;
-  color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
+/* A node's name edited in place, in its header or a group's heading. */
+.canvas-node-rename {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  padding: 0 4px;
+  margin-left: -4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  outline: none;
 }
+.canvas-node-rename:focus { border-color: var(--theme-accent); }
+.canvas-group-heading .canvas-node-rename { height: 26px; }
 
 /* The saved node frame covers reading content; selection tools sit below it. */
 .canvas-text-node { width: 100%; height: 100%; }

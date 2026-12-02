@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Node } from "@xyflow/react";
 import type { EditorCanvas } from "../src/renderer/editor-canvas.js";
 import type { CanvasBoardStorage } from "../src/renderer/canvas-board-storage.js";
+import type { CanvasNodeDetails } from "../src/renderer/canvas-node-label.js";
 import type { CanvasDocuments } from "../src/renderer/canvas-document-node.js";
 import type {
   AssetCanvasDocument,
@@ -1310,28 +1311,29 @@ describe("canvas grouping interactions", () => {
         flowNode(group.id),
       ),
     );
-    const input = document.querySelector<HTMLInputElement>(
-      'input[maxlength="120"]',
-    )!;
-    expect(input).not.toBeNull();
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        "value",
-      )!.set!.call(input, "Characters");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () =>
-      input
-        .closest("form")!
-        .dispatchEvent(
-          new Event("submit", { bubbles: true, cancelable: true }),
-        ),
-    );
+    const { rename } = flowNode(group.id).data.nodeDetails as CanvasNodeDetails;
+    await act(async () => rename!("Characters"));
     await settle();
     expect(flowNode(group.id).data.name).toBe("Characters");
     await shortcut("z");
     expect(flowNode(group.id).data.name).toBe("Group");
+  });
+
+  it("renames a legacy density group without discarding its automatic name or style", async () => {
+    const board = createAssetCanvasDocument();
+    board.nodes = [{ id: "density", type: "group", position: { x: 0, y: 0 }, data: { name: "detailed", pixelStyle: "detailed" } }];
+    await mount(board);
+    const rename = async (name: string) => {
+      await act(async () => captured.props!.onNodeDoubleClick!({ target: document.body } as never, flowNode("density")));
+      const details = flowNode("density").data.nodeDetails as CanvasNodeDetails;
+      await act(async () => details.rename!(name));
+      await settle();
+    };
+    await rename("角色😀");
+    expect(lastSaved().nodes[0]).toMatchObject({ title: "角色😀", data: { name: "detailed", pixelStyle: "detailed" } });
+    await rename("");
+    expect(lastSaved().nodes[0]).not.toHaveProperty("title");
+    expect(lastSaved().nodes[0]?.data).toMatchObject({ name: "detailed", pixelStyle: "detailed" });
   });
 
   it("clamps a group at its children and still expands when the same resize reverses", async () => {

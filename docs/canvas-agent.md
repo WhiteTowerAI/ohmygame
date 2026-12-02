@@ -263,6 +263,11 @@ The hand tool also pans with a left drag. Right-click opens the context menu.
 Space in fields, editors, buttons and media controls keeps its normal behavior.
 Wheel panning and trackpad pinch zoom are available in either tool.
 
+Use the pencil in a node header, or **Rename** in its context menu, to edit
+its name in place. Double-click a group heading to rename it. Enter or leaving
+the field saves, and Escape cancels. Leaving an automatic name unchanged lets it keep
+following its source. **Copy node ID** in the context menu copies the stable ID.
+
 Canvas generation prompts use Enter to generate and Shift+Enter for a new line.
 Enter confirms an active input-method composition or a video `@` reference
 suggestion before it can generate. Text and document content keep ordinary

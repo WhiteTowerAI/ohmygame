@@ -130,9 +130,10 @@ import type { CanvasBoardStorage } from "./canvas-board-storage.js";
 import { CanvasNotice } from "./canvas-notice.js";
 import { useDesktopClosing } from "./desktop-close-guard.js";
 import { isDesktopClosing } from "./desktop-save.js";
-import { Button, Dialog, Empty, Field, IconButton, Input, Loading, Textarea, useToast } from "./ui/index.js";
+import { Button, Dialog, Empty, IconButton, Loading, useToast } from "./ui/index.js";
 import { CanvasInteractions, CANVAS_REFERENCE_EDGE_TYPES, CANVAS_CONNECTION_DRAG_THRESHOLD, type CanvasPortType } from "./canvas-node-interactions.js";
 import { CanvasTextarea, textEffort, textEffortData } from "./canvas-text-composer.js";
+import { CanvasNodeRenameInput } from "./canvas-node-label.js";
 import { videoReferenceLimit } from "../shared/video-references.js";
 import type { CanvasNodeReferencesRuntime } from "./canvas-node-references.js";
 import { t } from "./i18n.js";
@@ -223,10 +224,14 @@ const CANVAS_NODE_TYPES: NodeTypes = {
 };
 
 function CanvasGroupNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
+  // Earlier Home templates name density groups by their pixel style until the person gives one a title.
+  const automaticName = data.pixelStyle ? pixelArtLevelLabel(data.pixelStyle) : localizedTemplateText(data.name) || t("assetCanvas.groupName");
+  const name = localizedTemplateText(data.nodeDetails?.title) || automaticName;
   return <div className={`canvas-group-node${selected ? " is-selected" : ""}`}>
     <CanvasNodeResizer selected={selected} runtime={data.resizeRuntime} />
-    {/* A density group from an earlier Home template is named by its density. */}
-    <div className="canvas-group-heading"><Layers3 size="sm" /><strong>{data.pixelStyle ? pixelArtLevelLabel(data.pixelStyle) : localizedTemplateText(data.name)}</strong></div>
+    <div className="canvas-group-heading"><Layers3 size="sm" />{data.nodeDetails?.rename
+      ? <CanvasNodeRenameInput name={name} placeholder={data.pixelStyle || data.nodeDetails.title ? automaticName : t("assetCanvas.groupName")} maxLength={120} onFinish={data.nodeDetails.rename} />
+      : <strong>{name}</strong>}</div>
   </div>;
 }
 
@@ -317,7 +322,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     return index;
   }, [canvasAssets]);
   const assetPaths = useCanvasAssetSources();
-  const [nodeDetails, setNodeDetails] = useState<{ id: string; title: string; description: string }>();
+  const [renamingId, setRenamingId] = useState<string>();
   const [batchSourceId, setBatchSourceId] = useState<string>();
 
   const [backgroundRemovalModels, setBackgroundRemovalModels] = useState<BackgroundRemovalModel[]>([]);
@@ -2049,6 +2054,16 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
 
   const tableContents = [...tables.storage.sessions.values()].map((session) => session.local);
   const nodesById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  function finishRename(id: string, name?: string): void {
+    setRenamingId(undefined);
+    if (name === undefined) return;
+    setNodes((current) => current.map((node) => {
+      if (node.id !== id) return node;
+      if (node.type === "group" && !node.data.pixelStyle && !node.title)
+        return { ...node, data: { ...node.data, name: name || t("assetCanvas.groupName") } };
+      return { ...node, title: name || undefined };
+    }));
+  }
   const boardNodes = useMemo(() => nodes.map((node) => toAssetCanvasNode(node, model3DModels)), [nodes, model3DModels]);
   const staleIds = useMemo(() => staleCanvasNodes(boardNodes, jobUpstream, (id) => documents.documents.find((doc) => doc.id === id)?.markdown), [boardNodes, jobUpstream, documents.documents]);
   const pixelStyleGroupIds = new Set(nodes.filter((node) => node.type === "group" && node.data.pixelStyle).map((node) => node.id));
@@ -2061,7 +2076,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     const isPixelWorkflow = Boolean(parent?.parentId && pixelStyleGroupIds.has(parent.parentId));
     // A render can arrive before React Flow publishes its first dimensions.
     // An empty measurement keeps it from clearing freshly measured handle bounds.
-    const nodeLabel = canvasNodeTitle(toAssetCanvasNode(original, model3DModels), documents.documents, mediaById, tableContents);
+    const nodeLabel = referenceTarget ? canvasNodeTitle(toAssetCanvasNode(original, model3DModels), documents.documents, mediaById, tableContents) : "";
     const isReferenceTarget = original.id === referenceTargetId;
     const linked = linkedSources.has(original.id);
     const eligible = referenceTarget && !isReferenceTarget && !linked && connectionRelation(original, referenceTarget, OUTPUT_HANDLE, nodes, canvasAssets, imageModels, model3DModels, audioModels, pluginNodes);
@@ -2076,8 +2091,9 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
         reset: () => { beginHistoryGesture(); setNodes((current) => current.map((node) => { if (node.id !== original.id || node.type === "group") return node; const { width: _width, height: _height, ...rest } = node; return rest; })); finishHistoryGesture(); },
         ...(original.type === "text" ? { open: () => setExpandedTextId(original.id) } : {}),
     } } : {}), assetAspectRatio: mediaAspectRatio(asset), panelOpen: original.selected === true && !marqueeActive && !marqueeSelectedIds.has(original.id), nodeDetails: {
-      title: original.title?.trim(), label: nodeLabel, description: original.description,
-      edit: () => setNodeDetails({ id: original.id, title: localizedTemplateText(original.type === "group" ? original.data.name ?? "" : original.title ?? ""), description: localizedTemplateText(original.description ?? "") }),
+      title: original.title?.trim(), description: original.description,
+      edit: () => setRenamingId(original.id),
+      ...(renamingId === original.id ? { rename: (name?: string) => finishRename(original.id, name) } : {}),
       ...(staleIds.has(original.id) ? { stale: { ...(nodeBusy(original.id) || hidden || conflicted || !canRegenerateFrom(boardNodes, original.id) ? {} : { regenerate: () => setRegenerateConfirm(original.id) }) } } : {}),
     } } };
     if (node.type === "group") return { ...node, dragHandle: ".canvas-group-heading" };
@@ -2443,7 +2459,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
                 if (eventWithin(event, ".canvas-media-view-button")) openViewer(node);
               }}
               // Only the preview opens the viewer; the prompt, chips, and video controls below keep their own double-click.
-              onNodeDoubleClick={(event, node) => { if (referenceTargetId) return; if (node.type === "group") setNodeDetails({ id: node.id, title: node.data.name ?? "", description: node.description ?? "" }); else if (eventWithin(event, ".canvas-media-stage")) openViewer(node); }}
+              onNodeDoubleClick={(event, node) => { if (referenceTargetId) return; if (node.type === "group") setRenamingId(node.id); else if (eventWithin(event, ".canvas-media-stage")) openViewer(node); }}
               onPaneClick={() => { setCanvasContextMenu(undefined); setPortMenu(undefined); if (!referenceTargetId) clearSelection(); }}
               onNodeContextMenu={(_event, node) => {
                 if (referenceTargetId) return;
@@ -2518,7 +2534,10 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
             onClose={() => setCanvasContextMenu(undefined)}
             onRegenerate={contextMenuNode && canRegenerateFrom(boardNodes, contextMenuNode.id) && !nodeBusy(contextMenuNode.id) ? () => void regenerateFrom(contextMenuNode.id) : undefined}
             onBatch={contextMenuNode && canRunWithImages(boardNodes, contextMenuNode.id) ? () => setBatchSourceId(contextMenuNode.id) : undefined}
-            onDetails={contextMenuNode ? () => setNodeDetails({ id: contextMenuNode.id, title: contextMenuNode.type === "group" ? contextMenuNode.data.name ?? "" : contextMenuNode.title ?? "", description: contextMenuNode.description ?? "" }) : undefined}
+            onRename={contextMenuNode ? () => setRenamingId(contextMenuNode.id) : undefined}
+            onCopyId={contextMenuNode ? () => void Promise.resolve().then(() => navigator.clipboard.writeText(contextMenuNode.id))
+              .then(() => toast({ title: t("common.copied"), tone: "success" }))
+              .catch(() => toast({ title: t("common.copyFailed"), tone: "danger" })) : undefined}
             onUngroup={ungroupSelection}
             onUndo={undoEditorChange}
             onRedo={redoEditorChange}
@@ -2580,17 +2599,6 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
           <Button onClick={() => setRegenerateConfirm(undefined)}>{t("common.cancel")}</Button>
           <Button variant="primary" onClick={() => { const nodeId = regenerateConfirm; setRegenerateConfirm(undefined); if (nodeId) void regenerateFrom(nodeId); }}>{t("assetCanvas.regenerateAction")}</Button>
         </>} />
-      {nodeDetails ? <Dialog open size="sm" className="nokey" title={t("assetCanvas.nodeDetails")} onClose={() => setNodeDetails(undefined)}
-        footer={<>
-          <Button onClick={() => setNodeDetails(undefined)}>{t("common.cancel")}</Button>
-          <Button type="submit" form="canvas-node-details-form" variant="primary">{t("common.save")}</Button>
-        </>}>
-        <form id="canvas-node-details-form" className="canvas-dialog-form" onSubmit={(event) => { event.preventDefault(); setNodes((current) => current.map((node) => node.id === nodeDetails.id ? node.type === "group" ? { ...node, data: { ...node.data, name: nodeDetails.title.trim().slice(0, 120) || t("assetCanvas.groupName") }, description: nodeDetails.description.trim() || undefined } : { ...node, title: nodeDetails.title.trim() || undefined, description: nodeDetails.description.trim() || undefined } : node)); setNodeDetails(undefined); }}>
-          <Field label={t("common.name")}>{(field) => <Input {...field} autoFocus maxLength={nodes.find((node) => node.id === nodeDetails.id)?.type === "group" ? 120 : 200} value={nodeDetails.title} placeholder={t("assetCanvas.automaticName")} onChange={(event) => setNodeDetails({ ...nodeDetails, title: event.target.value })} />}</Field>
-          <Field label={t("publish.description")}>{(field) => <Textarea {...field} rows={3} maxLength={2000} value={nodeDetails.description} onChange={(event) => setNodeDetails({ ...nodeDetails, description: event.target.value })} />}</Field>
-          <code className="canvas-node-id">{nodeDetails.id}</code>
-        </form>
-      </Dialog> : null}
     </section>
     </CanvasInteractions.Provider>
   );
@@ -3207,7 +3215,8 @@ function AssetCanvasContextMenu({
   onDuplicate,
   onUngroup,
   onDelete,
-  onDetails,
+  onRename,
+  onCopyId,
   onRegenerate,
   onBatch,
   pluginTarget,
@@ -3238,7 +3247,8 @@ function AssetCanvasContextMenu({
   onDuplicate: () => void;
   onUngroup: () => void;
   onDelete: () => void;
-  onDetails?: () => void;
+  onRename?: () => void;
+  onCopyId?: () => void;
   onRegenerate?: () => void;
   onBatch?: () => void;
   /** The node, for the project's plugins' entries (`canvas.node`). */
@@ -3289,7 +3299,8 @@ function AssetCanvasContextMenu({
     [
       <button type="button" role="menuitem" key="copy" disabled={nodeActionsDisabled} onClick={() => run(onCopy)}><Copy size="sm" /><span>{t("assetCanvas.copyNode")}</span><kbd>{shortcut("c")}</kbd></button>,
       <button type="button" role="menuitem" key="duplicate" disabled={nodeActionsDisabled || !canDuplicate} onClick={() => run(onDuplicate)}><Duplicate size="sm" /><span>{t("common.duplicate")}</span></button>,
-      onDetails ? <button type="button" role="menuitem" key="details" onClick={() => run(onDetails)}><Pencil size="sm" /><span>{t("assetCanvas.nodeDetails")}</span></button> : null,
+      onRename ? <button type="button" role="menuitem" key="rename" onClick={() => run(onRename)}><Pencil size="sm" /><span>{t("common.rename")}</span></button> : null,
+      onCopyId ? <button type="button" role="menuitem" key="copy-id" onClick={() => run(onCopyId)}><Copy size="sm" /><span>{t("assetCanvas.copyNodeId")}</span></button> : null,
       canUngroup ? <Fragment key="ungroup">{ungroupItem}</Fragment> : null,
     ],
     [
