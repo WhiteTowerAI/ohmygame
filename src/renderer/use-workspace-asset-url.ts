@@ -41,7 +41,7 @@ export function useWorkspaceImagePreview(project: string | undefined, path: stri
   const load = useCallback((signal: AbortSignal) => thumbnails && thumbnailKey
     ? thumbnails.read(thumbnailKey, signal, () => getWorkspaceAsset(projectId!, filePath, signal, "tile"))
     : getWorkspaceAsset(projectId!, filePath, signal), [thumbnails, thumbnailKey, projectId, filePath]);
-  const preview = useImagePreview(thumbnailKey ?? key, version, load, thumbnails?.previews);
+  const preview = useImagePreview(key, version, load, thumbnails?.previews);
   return { ...preview, error: preview.error ?? (preview.url ? undefined : local?.error) };
 }
 
