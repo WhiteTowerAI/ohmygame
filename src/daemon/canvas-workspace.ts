@@ -13,7 +13,7 @@ import { convertToPng } from "@earendil-works/pi-coding-agent";
 import sharp from "sharp";
 import type { AssetCanvasNode, ProjectState, PromptImage, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
 import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
-import { CANVAS_ASSETS_SCHEMA, canvasNodeAssetIds } from "../shared/canvas-assets.js";
+import { canvasNodeAssetIds } from "../shared/canvas-assets.js";
 import { migrateLegacyAudioJob, migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
 import { combineAssetCanvasPrompt, createAssetCanvasDocument, effectLibraryPrompt, resolveAssetCanvasAssetId, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
 import { canvasImagePresetPrompt } from "../shared/canvas-image-presets.js";
@@ -26,7 +26,8 @@ import type { ProjectManager } from "./projects.js";
 import { GenerationShutdown } from "./media-task-journal.js";
 import type { ToolRunner } from "./tools.js";
 import { CanvasError, canvasPath, parseCanvasJson, readCanvasFile, writeCanvasFile as writeAtomic, writeCanvasJson as writeJson } from "./canvas-files.js";
-import { addCanvasAsset, canvasAssetCatalog, inspectCanvasAssets, readCanvasAssets, registerCanvasAsset, requireCanvasAssets } from "./canvas-assets.js";
+import { addCanvasAsset, canvasAssetCatalog, inspectCanvasAssets, requireCanvasAssets } from "./canvas-assets.js";
+import { readProjectAssets, registerProjectAsset } from "./project-assets.js";
 import { sameJson } from "../shared/same-json.js";
 import type { ProjectWrites } from "./project-writes.js";
 export { CanvasError } from "./canvas-files.js";
@@ -53,13 +54,13 @@ Canvas files are the source of truth in both Design and Asset Canvas. Use normal
 - For game work, identify reference mockups and production assets in node titles/descriptions. Record production assets' intended gameplay use in the design document; reference mockups do not fulfill those requirements.
 - editor/<board-id>.json stores positions, zoom, and width/height for text, document, table, and group nodes only; media and generation nodes size to their content. fitView requests a one-time fit when a remixed board is first opened; the editor clears it after saving the new viewport. New nodes are placed automatically; layout edits are only needed when the user asks to arrange the canvas.
 - Group nodes have data.name and a required width/height in editor layout. A node may have parentId pointing at a group; its position is relative to that group. Parents must exist and cannot form cycles. Removing a group in the editor removes its descendants; ungrouping preserves them.
-- assets.json maps asset IDs to names, workspace-relative paths, optional descriptions and generation prompts. Use the same ID for the same asset across boards. References with type "library" resolve through this manifest.
+- The project's media are recorded in .ohmygame/assets.json (outside canvas/): asset IDs mapped to names, workspace-relative paths, optional descriptions and generation prompts. Use the same ID for the same asset across boards. References with type "library" resolve through these records.
 - Read actual image files with read when judging their appearance. A name, description, or generation prompt is not proof of what the image shows.
 - promptSource references a text or document node. Text and document nodes accept references to text, document, image, or image asset nodes as AI source material. images, references, and source declare dependencies; their canvas lines are derived. Do not duplicate these relationships in edges.
 - For background removal, use an image node with data.backgroundRemoval:true, an empty prompt, exactly one image reference, and a model from list_background_removal_models. Keep required resolution/aspectRatio fields for file compatibility; processing ignores them and preserves source dimensions and colors. Do not add a promptSource or image preset. Generate through generate_canvas_media for shared, resumable jobs. This is separate from prompted AI redraw cutout.
 - Resume a failed or cancelled media task through its saved job's Retry action. Calling generate_canvas_media again for a failed node creates new work, so do not use a new call to replace an uncertain paid task. Ordinary image recovery requires a provider that explicitly supports it.
 - An audio node makes speech, sound effects or music; its model decides which. A model whose capabilities set readsText speaks the prompt word for word, and one that sets requiresVoice needs a voiceId from its provider's voice list; the others follow the prompt as a description. Options a model doesn't advertise are ignored. Generation metadata is saved beside the audio. Keep provider-specific credentials out of canvas files; select models by provider/id and only use options advertised by that model's capabilities.
-- To add local media, register its workspace-relative path in assets.json and reference its ID from an asset node or an existing generation node.
+- To add local media, record its workspace-relative path and name under a new ID in .ohmygame/assets.json and reference that ID from an asset node or an existing generation node.
 - A file node points at any other project file by its project-relative path (data.path), such as a source file, font, archive or editor project; with directory: true it points at a folder whose structure matters, such as an asset pack. Files and folders imported on the canvas live under .ohmygame/media/files/. Read them in place; to use one in the game, copy it into the game's own files as with any media. Update the path if you move them.
 - Do not trigger generation merely by editing a prompt or adding a reference. A game-creation request includes its needed media unless the user narrows the scope. Use generate_canvas_media with the saved boardId and nodeIds for generation; it uses the node settings and shared generation history.
 - A plugin node (type "plugin") runs a project plugin's code: data.node names it as publisher/name:node, data.params holds its settings, data.inputs maps each input ID to node or asset references, and its output is data.assetId or data.text. Keep data.node as it is, and generate it with generate_canvas_media like other generation nodes.
@@ -76,15 +77,14 @@ The canvas edits ordinary project files. Documents are Markdown, and media files
 | boards/<id>.json | Node IDs, optional titles/descriptions, content and references |
 | documents/<id>.md | Canonical document body |
 | tables/<id>.json | Typed columns and rows with stable IDs; cells keyed by column ID |
-| assets.json | Asset IDs, names, project-relative file paths, descriptions and generation prompts |
 | editor/<id>.json | Positions, text/document/table node dimensions and canvas viewport; missing node positions are filled automatically |
 | schemas/ | Exact persisted file contracts |
 | jobs.json | Generation history managed by the application |
 
-Read AGENTS.md for editing conventions. Asset paths are relative to the project root; Markdown image links are relative to the document file. Node IDs need only be unique within their board; asset, document and table IDs are shared across the canvas workspace.
+Read AGENTS.md for editing conventions. Asset IDs and their project-relative paths are recorded in .ohmygame/assets.json; Markdown image links are relative to the document file. Node IDs need only be unique within their board; asset, document and table IDs are shared across the canvas workspace.
 `;
 export async function ensureCanvasContract(workspace: string, replaceReadme = false): Promise<void> {
-  for (const [name, value] of [["index", CANVAS_INDEX_SCHEMA], ["board", CANVAS_BOARD_SCHEMA], ["layout", CANVAS_LAYOUT_SCHEMA], ["assets", CANVAS_ASSETS_SCHEMA], ["table", CANVAS_TABLE_SCHEMA]] as const) {
+  for (const [name, value] of [["index", CANVAS_INDEX_SCHEMA], ["board", CANVAS_BOARD_SCHEMA], ["layout", CANVAS_LAYOUT_SCHEMA], ["table", CANVAS_TABLE_SCHEMA]] as const) {
     const file = `schemas/${name}.schema.json`, text = `${JSON.stringify(value, null, 2)}\n`;
     if (await readCanvasFile(workspace, file) !== text) await writeAtomic(workspace, file, text);
   }
@@ -120,7 +120,6 @@ async function ensureCanvasIndex(workspace: string): Promise<CanvasWorkspaceInde
   const board = createCanvasBoard();
   const index: CanvasWorkspaceIndex = { version: 1, boards: [{ id: board.id, name: "Untitled" }], documents: [] };
   await writeCanvasBoard(workspace, board);
-  await writeJson(workspace, "assets.json", { version: 1, assets: {} });
   await ensureCanvasContract(workspace);
   await writeJson(workspace, "index.json", index);
   return index;
@@ -228,43 +227,34 @@ async function writeCanvasBoard(workspace: string, board: CanvasBoard): Promise<
   await writeJson(workspace, `editor/${board.id}.json`, editorLayout);
   return (await readCanvasBoard(workspace, board.id))!;
 }
-export async function renameCanvasAssetPaths(workspace: string, from: string, to: string): Promise<void> {
+const documentLink = (file: string) => `../../${file.split("/").map(encodeURIComponent).join("/")}`;
+
+/** Points the documents' links to a file or folder renamed from `from` to `to`. */
+export async function renameCanvasDocumentLinks(workspace: string, from: string, to: string): Promise<void> {
   await withCanvasLock(workspace, async () => {
-    const manifest = await readCanvasAssets(workspace);
-    const renamed = Object.values(manifest.assets).filter((asset) => asset.path === from || asset.path.startsWith(`${from}/`));
-    if (!renamed.length) return;
-    const links = renamed.map((asset) => {
-      const oldPath = asset.path;
-      asset.path = `${to}${oldPath.slice(from.length)}`;
-      if (oldPath === from && asset.name === path.posix.basename(oldPath)) asset.name = path.posix.basename(to);
-      return [oldPath, asset.path] as const;
-    });
     const index = await readCanvasIndex(workspace);
-    const documents = index ? await readCanvasDocuments(workspace, index) : [];
-    await writeJson(workspace, "assets.json", manifest);
-    for (const detail of documents) {
-      let markdown = detail.document.markdown;
-      for (const [oldPath, newPath] of links) {
-        const link = (file: string) => `../../${file.split("/").map(encodeURIComponent).join("/")}`;
-        markdown = markdown.replaceAll(`](${link(oldPath)})`, `](${link(newPath)})`);
-      }
+    for (const detail of index ? await readCanvasDocuments(workspace, index) : []) {
+      const markdown = detail.document.markdown
+        .replaceAll(`](${documentLink(from)})`, `](${documentLink(to)})`)
+        .replaceAll(`](${documentLink(from)}/`, `](${documentLink(to)}/`);
       if (markdown !== detail.document.markdown) await writeAtomic(workspace, `documents/${detail.document.id}.md`, markdown);
     }
   });
 }
 
+/** Takes assets off the boards and their pictures out of the documents; their records are the project's to forget. */
 export async function removeCanvasAssetReferences(workspace: string, assetIds: string | readonly string[]): Promise<void> {
   const ids = new Set(typeof assetIds === "string" ? [assetIds] : assetIds);
   if (!ids.size) return;
+  const { assets } = await readProjectAssets(workspace);
   await withCanvasLock(workspace, async () => {
     const index = await readCanvasIndex(workspace);
-    const manifest = await readCanvasAssets(workspace);
     const boards = await Promise.all((index?.boards ?? []).map(async (entry) => {
       const detail = await readCanvasBoard(workspace, entry.id);
       if (!detail) throw new CanvasError("Canvas board data is missing", 409);
       return detail;
     }));
-    const removedLinks = new Set([...ids].flatMap((assetId) => manifest.assets[assetId] ? [`../../${manifest.assets[assetId]!.path.split("/").map(encodeURIComponent).join("/")}`] : []));
+    const removedLinks = new Set([...ids].flatMap((assetId) => assets[assetId] ? [documentLink(assets[assetId]!.path)] : []));
     if (index && removedLinks.size) {
       const removedImages = new RegExp(`!\\[[^\\]\\n]*\\]\\((?:${[...removedLinks].map((link) => link.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\)`, "g");
       for (const detail of await readCanvasDocuments(workspace, index)) {
@@ -288,12 +278,9 @@ export async function removeCanvasAssetReferences(workspace: string, assetIds: s
       detail.board.editorLayout.nodes = Object.fromEntries(detail.board.nodes.map((node) => [node.id, canvasNodeLayout(node)]));
       await writeCanvasBoard(workspace, detail.board);
     }
-    if ([...ids].some((assetId) => manifest.assets[assetId])) {
-      for (const assetId of ids) delete manifest.assets[assetId];
-      await writeJson(workspace, "assets.json", manifest);
-    }
   });
 }
+
 /** A job the app stopped by closing or quitting; the canvas has no retry, so the node is generated again. */
 const INTERRUPTED = "Generation interrupted. Generate again to start a new request.";
 type StoredJob = ToolJob & { recoveryId?: string; inputRevision?: string; pluginOutput?: string };
@@ -381,7 +368,7 @@ export class CanvasStore {
     const media = await getWorkspaceMedia(workspace, filePath);
     return withCanvasLock(workspace, async () => {
       await ensureCanvasIndex(workspace);
-      return registerCanvasAsset(workspace, { name: path.basename(media.relativePath), path: media.relativePath });
+      return registerProjectAsset(workspace, { name: path.basename(media.relativePath), path: media.relativePath });
     });
   }
   async workspace(id: string): Promise<CanvasWorkspaceDetail> {
@@ -402,7 +389,7 @@ export class CanvasStore {
         }
       }))).filter((document) => document !== undefined);
       await ensureCanvasContract(workspace);
-      const assets = await inspectCanvasAssets(workspace, await readCanvasAssets(workspace));
+      const assets = await inspectCanvasAssets(workspace, await readProjectAssets(workspace));
       // File revisions cover the large table cells and Markdown bodies. Include index titles,
       // ordering, asset availability and read errors so an external edit is always visible.
       const workspaceRevision = revision([index, assets, tables.map((table) => table.revision),
@@ -493,7 +480,7 @@ export class CanvasStore {
       if (board.nodes.some((node) => node.type === "table" && !existingTables.has(node.data.tableId) && !index.tables?.some((table) => table.id === node.data.tableId))) throw new CanvasError("Table reference not found", 404);
       const existingDocuments = new Set(current.board.nodes.flatMap((node) => node.type === "document" ? [node.data.documentId] : []));
       if (board.nodes.some((node) => node.type === "document" && !existingDocuments.has(node.data.documentId) && !documents.some((document) => document.id === node.data.documentId))) throw new CanvasError("Document reference not found", 404);
-      requireCanvasAssets(await readCanvasAssets(workspace), canvasNodeAssetIds(board.nodes), canvasNodeAssetIds(current.board.nodes));
+      requireCanvasAssets(await readProjectAssets(workspace), canvasNodeAssetIds(board.nodes), canvasNodeAssetIds(current.board.nodes));
       const detail = await writeCanvasBoard(workspace, board);
       // Moving the view is not editing the project.
       if (!sameJson(canvasBoardContent(current.board), canvasBoardContent(board))) await this.projects.touch(id);
@@ -525,7 +512,7 @@ export class CanvasStore {
   async insertAsset(id: string, documentId: string, assetId: string): Promise<CanvasDocumentDetail> {
     const project = this.#project(id), workspace = project.workspacePath;
     return withCanvasLock(workspace, async () => {
-      const asset = (await canvasAssetCatalog(workspace, await readCanvasAssets(workspace), [assetId]))[0]!;
+      const asset = (await canvasAssetCatalog(workspace, await readProjectAssets(workspace), [assetId]))[0]!;
       if (asset.mediaType !== "image") throw new CanvasError("Choose an image asset");
       const detail = await readCanvasDocument(workspace, documentId);
       if (!detail) throw new CanvasError("Document not found", 404);
@@ -593,7 +580,7 @@ export class CanvasStore {
     // The request is built from this read; edits elsewhere on the board, such as another node's output, don't stop it.
     const revision = nodeReads(board, nodeId);
     if (!node || !["image", "video", "model-3d", "animate-3d", "audio"].includes(node.type)) throw new CanvasError("Choose a media generation node");
-    const manifest = await readCanvasAssets(project.workspacePath);
+    const manifest = await readProjectAssets(project.workspacePath);
     const assetId = (reference: Parameters<typeof resolveAssetCanvasAssetId>[1]): string => {
       const id = resolveAssetCanvasAssetId(board.nodes, reference);
       if (!id || !manifest.assets[id]) throw new CanvasError("A referenced node has no saved output. Generate it first.");
@@ -747,7 +734,7 @@ export class CanvasStore {
   }
   /** What a plugin node's code gets, and what identifies it for reuse: asset ids and text, not paths. */
   async #pluginInputs(id: string, board: CanvasBoard, node: Extract<AssetCanvasNode, { type: "plugin" }>, declared?: readonly string[]) {
-    const project = this.#project(id), manifest = await readCanvasAssets(project.workspacePath);
+    const project = this.#project(id), manifest = await readProjectAssets(project.workspacePath);
     const inputs: Record<string, CanvasPluginInput[]> = {}, signature: Record<string, string[]> = {};
     // Inputs an update of the plugin took away aren't read, so what they link to can't stop the run.
     for (const [key, references] of Object.entries(node.data.inputs).filter(([key]) => !declared || declared.includes(key))) {
@@ -812,7 +799,7 @@ export class CanvasStore {
       await this.#saveOutput(id, controller.signal, async () => {
         if (controller.signal.aborted) return;
         const project = this.#project(id), workspace = project.workspacePath, boardId = job.context!.boardId!;
-        const assetId = "path" in output ? (await registerCanvasAsset(workspace, { name: path.basename(output.path), path: output.path })).id : undefined;
+        const assetId = "path" in output ? (await registerProjectAsset(workspace, { name: path.basename(output.path), path: output.path })).id : undefined;
         if ((await readCanvasIndex(workspace))?.boards.some((board) => board.id === boardId)) {
           const detail = await readCanvasBoard(workspace, boardId), node = detail?.board.nodes.find((node) => node.id === job.context!.nodeId);
           if (detail && node?.type === "plugin" && node.data.node === request.node) {

@@ -18,7 +18,8 @@ import { fixPixelArt, PixelArtFixerError } from "./pixel-art-fixer.js";
 import { checkPixelArtImages, PixelArtCheckError } from "./pixel-art-check.js";
 import type { PixelArtCheckBatch, PixelArtCheckExpectations } from "../shared/pixel-art-check.js";
 import { MAX_MEDIA_FRAMES, type CanvasMediaOperation } from "../shared/media-tools.js";
-import { canvasAssetCatalog, readCanvasAssets } from "./canvas-assets.js";
+import { canvasAssetCatalog } from "./canvas-assets.js";
+import { readProjectAssets } from "./project-assets.js";
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 import { getWorkspaceMedia } from "./workspace.js";
 import type { ProjectWrites } from "./project-writes.js";
@@ -44,7 +45,7 @@ export function registerCanvasRoutes(app: FastifyInstance, options: {
     } catch (cause) { return failure(cause, reply); }
   });
   /** A media file put on the canvas: uploaded from this computer, or from a project's media, this one's or another's. */
-  const catalogEntry = async (projectId: string, id: string) => (await canvasAssetCatalog(options.projects.get(projectId)!.workspacePath, await readCanvasAssets(options.projects.get(projectId)!.workspacePath), [id]))[0]!;
+  const catalogEntry = async (projectId: string, id: string) => (await canvasAssetCatalog(options.projects.get(projectId)!.workspacePath, await readProjectAssets(options.projects.get(projectId)!.workspacePath), [id]))[0]!;
   app.post<{ Params: { projectId: string }; Querystring: { name: string; mediaType: string }; Body: Buffer }>(`${base}/assets`, {
     schema: { querystring: { type: "object", additionalProperties: false, required: ["name", "mediaType"], properties: { name: { type: "string", minLength: 1, maxLength: 200 }, mediaType: { type: "string", enum: [...MEDIA_CONTENT_TYPES] } } } },
   }, async (request, reply) => {
@@ -217,9 +218,9 @@ async function runCanvasMedia(
   if (!Array.isArray(request.assetIds) || request.assetIds.length < 1 || request.assetIds.length > MAX_MEDIA_FRAMES || request.assetIds.some((id) => typeof id !== "string" || !id)) {
     throw new CanvasError("Choose at least one canvas asset", 400);
   }
-  const manifest = await readCanvasAssets(project.workspacePath);
+  const { assets } = await readProjectAssets(project.workspacePath);
   const sources = await Promise.all(request.assetIds.map(async (id) => {
-    const asset = manifest.assets[id];
+    const asset = assets[id];
     if (!asset) throw new CanvasError(`Canvas asset not found: ${id}`, 404);
     return getWorkspaceMedia(project.workspacePath, asset.path);
   }));
@@ -285,12 +286,12 @@ async function runCanvasMedia(
     if (project.type === "asset-canvas" && frameOutputs.length > await availableNodes()) throw new CanvasError("Canvas is full", 409);
     const ids = [];
     for (const frame of frameOutputs) ids.push((await options.store.addAsset(projectId, frame.name, { bytes: frame.bytes }, { origin: "generated" })).id);
-    return { kind: "assets", assets: await canvasAssetCatalog(project.workspacePath, await readCanvasAssets(project.workspacePath), ids) };
+    return { kind: "assets", assets: await canvasAssetCatalog(project.workspacePath, await readProjectAssets(project.workspacePath), ids) };
   }
   if (!output) throw new CanvasError("Media operation produced no output", 500);
   if (project.type === "asset-canvas" && await availableNodes() < 1) throw new CanvasError("Canvas is full", 409);
   const { id } = await options.store.addAsset(projectId, output.name, { bytes: output.bytes }, { origin: "generated" });
-  return { kind: "asset", asset: (await canvasAssetCatalog(project.workspacePath, await readCanvasAssets(project.workspacePath), [id]))[0]! };
+  return { kind: "asset", asset: (await canvasAssetCatalog(project.workspacePath, await readProjectAssets(project.workspacePath), [id]))[0]! };
 }
 
 /** What a pixel-art check compares against: only valid settings the request names. */

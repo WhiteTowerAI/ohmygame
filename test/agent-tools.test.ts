@@ -550,7 +550,7 @@ describe("agent tools", () => {
     expect(result.details).toEqual({ artifact: { type: "model", path: relativePath, mediaType: "model/gltf-binary" } });
     expect(await readdir(path.join(dataDirectory, "tools", "runs"))).toEqual([]);
     // Which way it faces outlives the run, for animating it later.
-    expect((await projectToolMedia(projects)(project.id, relativePath)).model3d).toEqual({ forwardAxis: "+X" });
+    expect((await projectToolMedia(projects)(project.id, relativePath)).model3d).toMatchObject({ forwardAxis: "+X" });
   });
 
   it("generates a video from a project image", async () => {

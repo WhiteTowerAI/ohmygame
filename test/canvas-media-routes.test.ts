@@ -6,7 +6,8 @@ import sharp from "sharp";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProjectManager } from "../src/daemon/projects.js";
 import { ToolRunner } from "../src/daemon/tools.js";
-import { projectToolMedia, readCanvasAssets } from "../src/daemon/canvas-assets.js";
+import { projectToolMedia } from "../src/daemon/canvas-assets.js";
+import { readProjectAssets } from "../src/daemon/project-assets.js";
 import { MAX_ASSET_CANVAS_NODES } from "../src/shared/asset-canvas-schema.js";
 import { canvasImagePresetPrompt } from "../src/shared/canvas-image-presets.js";
 import { createAssetCanvasDocument } from "../src/shared/asset-canvas.js";
@@ -322,8 +323,8 @@ it("requires person and clothing references for the new quick reskin mode", asyn
   expect(input.prompt).toContain("second reference image as the clothing design");
   expect(input.prompt).toContain("Requested appearance changes: Use a red jacket");
   expect(images).toHaveLength(2);
-  expect(Buffer.from(images[0]!.data, "base64")).toEqual(await readFile(path.join(project.workspacePath, (await readCanvasAssets(project.workspacePath)).assets[assetId]!.path)));
-  expect(Buffer.from(images[1]!.data, "base64")).toEqual(await readFile(path.join(project.workspacePath, (await readCanvasAssets(project.workspacePath)).assets[clothingAssetId]!.path)));
+  expect(Buffer.from(images[0]!.data, "base64")).toEqual(await readFile(path.join(project.workspacePath, (await readProjectAssets(project.workspacePath)).assets[assetId]!.path)));
+  expect(Buffer.from(images[1]!.data, "base64")).toEqual(await readFile(path.join(project.workspacePath, (await readProjectAssets(project.workspacePath)).assets[clothingAssetId]!.path)));
 });
 
 it.each([
@@ -389,7 +390,7 @@ it("processes crop-image before the input node has been saved and registers a us
   const result = response.json();
   expect(result).toMatchObject({ kind: "asset", asset: { mediaType: "image" } });
   expect(result.asset.id).not.toBe(assetId);
-  const manifest = await readCanvasAssets(project.workspacePath);
+  const manifest = await readProjectAssets(project.workspacePath);
   expect(manifest.assets[result.asset.id]).toBeDefined();
   const metadata = await sharp(
     path.join(project.workspacePath, manifest.assets[result.asset.id]!.path),
@@ -420,7 +421,7 @@ it("reconstructs a native-resolution pixel-art asset without changing its source
   const result = response.json();
   expect(result).toMatchObject({ kind: "asset", asset: { name: "pixel-art-fixed.png", mediaType: "image" } });
   expect(result.asset.id).not.toBe(sourceId);
-  const fixedPath = (await readCanvasAssets(project.workspacePath)).assets[result.asset.id]!.path;
+  const fixedPath = (await readProjectAssets(project.workspacePath)).assets[result.asset.id]!.path;
   expect(await sharp(path.join(project.workspacePath, fixedPath)).metadata()).toMatchObject({ width: 128, height: 128 });
 });
 
@@ -432,7 +433,7 @@ it("checks pixel art without adding canvas assets", async () => {
   });
   // The first request registers the source asset itself; checking adds nothing after that.
   await check();
-  const before = Object.keys((await readCanvasAssets(project.workspacePath)).assets).length;
+  const before = Object.keys((await readProjectAssets(project.workspacePath)).assets).length;
   const response = await app.inject({
     method: "POST",
     url: `/projects/${project.id}/canvas/media`,
@@ -443,7 +444,7 @@ it("checks pixel art without adding canvas assets", async () => {
   expect(result.kind).toBe("pixel-check");
   expect(result.checks.reports).toHaveLength(1);
   expect(result.checks.reports[0].items.find((item: { id: string }) => item.id === "colors")).toMatchObject({ expected: "≤ 1" });
-  expect(Object.keys((await readCanvasAssets(project.workspacePath)).assets)).toHaveLength(before);
+  expect(Object.keys((await readProjectAssets(project.workspacePath)).assets)).toHaveLength(before);
 });
 
 it("returns every split frame as a registered canvas asset in frame order", async () => {
@@ -465,7 +466,7 @@ it("returns every split frame as a registered canvas asset in frame order", asyn
     "frame-0002.png",
     "frame-0003.png",
   ]);
-  const manifest = await readCanvasAssets(project.workspacePath);
+  const manifest = await readProjectAssets(project.workspacePath);
   for (const asset of result.assets) {
     const metadata = await sharp(
       path.join(project.workspacePath, manifest.assets[asset.id]!.path),
@@ -498,7 +499,7 @@ it("composes selected image assets into one layered PNG", async () => {
   expect(response.statusCode, response.body).toBe(200);
   const result = response.json();
   expect(result).toMatchObject({ kind: "asset", asset: { mediaType: "image" } });
-  const manifest = await readCanvasAssets(project.workspacePath);
+  const manifest = await readProjectAssets(project.workspacePath);
   const { data, info } = await sharp(path.join(project.workspacePath, manifest.assets[result.asset.id]!.path)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   expect(info).toMatchObject({ width: 8, height: 4 });
   expect([...data.subarray((1 * 8 + 1) * 4, (1 * 8 + 1) * 4 + 4)]).toEqual([0, 0, 255, 255]);
@@ -518,7 +519,7 @@ it.each([
   expect(response.statusCode, response.body).toBe(200);
   const result = response.json();
   expect(result).toMatchObject({ kind: "asset", asset: { mediaType } });
-  const manifest = await readCanvasAssets(project.workspacePath);
+  const manifest = await readProjectAssets(project.workspacePath);
   const saved = path.join(project.workspacePath, manifest.assets[result.asset.id]!.path);
   if (operation === "compose-gif") expect((await sharp(saved, { animated: true }).metadata()).pages).toBe(2);
   else expect((await readFile(saved)).toString("ascii", 4, 8)).toBe("ftyp");
@@ -564,11 +565,11 @@ it("does not register extracted frames when their actual count exceeds board cap
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
   const current = await store.board(project.id, boardId);
   vi.spyOn(store, "board").mockResolvedValue({ ...current, board: { ...current.board, nodes: Array(MAX_ASSET_CANVAS_NODES - 1).fill(current.board.nodes[0]) } });
-  const before = Object.keys((await readCanvasAssets(project.workspacePath)).assets).length;
+  const before = Object.keys((await readProjectAssets(project.workspacePath)).assets).length;
   const response = await app.inject({ method: "POST", url: `/projects/${project.id}/canvas/media`, payload: { boardId, operation: "extract-gif-frames", assetIds: [gifId] } });
   expect(response.statusCode).toBe(409);
   expect(response.json().error).toBe("Canvas is full");
-  expect(Object.keys((await readCanvasAssets(project.workspacePath)).assets)).toHaveLength(before);
+  expect(Object.keys((await readProjectAssets(project.workspacePath)).assets)).toHaveLength(before);
 });
 
 it("transcribes an audio asset to text without registering media", async () => {

@@ -612,8 +612,8 @@ OhMyGame's own files in the workspace are in `.ohmygame/`:
 ```text
 .ohmygame/
 ├── .gitignore        leaves local/ and build/ out of the project's repository
-├── assets.json       prompts, previews, origins and sources of assets,
-│                     and which way generated 3D models face
+├── assets.json       one record per asset under the ID the canvas uses: name,
+│                     path, prompt, preview, origin, source and 3D model facts
 ├── asset-previews/   preview images of generated assets
 ├── media/            media OhMyGame generated (generated/) or copied in from
 │                     elsewhere (imported/) for the game to use

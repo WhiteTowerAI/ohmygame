@@ -1,40 +1,13 @@
-import { Type } from "typebox";
 import type { AssetCanvasNode, MediaAsset } from "./contracts.js";
+import type { ProjectAsset } from "./project-assets.js";
 
-export interface CanvasAsset {
-  audio?: MediaAsset["audio"];
-  model3d?: MediaAsset["model3d"];
-  name: string;
-  path: string;
-  description?: string;
-  prompt?: string;
-  /** The Library asset it was copied from, which versions before the Library was removed recorded. */
-  libraryAssetId?: string;
-}
-export interface CanvasAssetManifest { version: 1; assets: Record<string, CanvasAsset> }
-export interface CanvasAssetCatalogEntry extends CanvasAsset, Omit<MediaAsset, "name" | "prompt"> {}
-export interface UnavailableCanvasAsset extends CanvasAsset {
+/** A recorded asset as the canvas shows it, with what its file says. */
+export interface CanvasAssetCatalogEntry extends ProjectAsset, Omit<MediaAsset, "name" | "prompt" | "model3d" | "origin" | "purpose" | "audio"> {}
+export interface UnavailableCanvasAsset extends ProjectAsset {
   id: string;
   status: "missing" | "unavailable";
   message: string;
 }
-
-export const CANVAS_ASSETS_SCHEMA = Type.Object({
-  version: Type.Literal(1),
-  assets: Type.Record(Type.String({ pattern: "^[a-zA-Z0-9_-]{1,120}$" }), Type.Object({
-    audio: Type.Optional(Type.Object({}, { additionalProperties: true })),
-    model3d: Type.Optional(Type.Object({
-      triangles: Type.Integer({ minimum: 0 }), textured: Type.Boolean(), rigged: Type.Boolean(), animations: Type.Array(Type.String()),
-      forwardAxis: Type.Optional(Type.Union([Type.Literal("+X"), Type.Literal("+Z")])), provider: Type.Optional(Type.String()),
-      operation: Type.Optional(Type.Union([Type.Literal("image"), Type.Literal("text"), Type.Literal("retexture"), Type.Literal("remesh"), Type.Literal("animate")])),
-    }, { additionalProperties: false })),
-    name: Type.String({ minLength: 1, maxLength: 200 }),
-    path: Type.String({ minLength: 1, maxLength: 1000, pattern: "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*\\\\).+" }),
-    description: Type.Optional(Type.String({ maxLength: 2000 })),
-    prompt: Type.Optional(Type.String()),
-    libraryAssetId: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
-  }, { additionalProperties: false }), { maxProperties: 10_000 }),
-}, { additionalProperties: false });
 
 export function canvasNodeAssetIds(nodes: readonly AssetCanvasNode[]): string[] {
   const ids = new Set<string>();
