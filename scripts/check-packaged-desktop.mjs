@@ -4,6 +4,7 @@ import { access, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { extractFile } from "@electron/asar";
+import { inventory } from "./desktop-dependency-maps.mjs";
 import { startDaemon } from "../dist/desktop/daemon-process.js";
 import { isPreparedExampleCatalog } from "../dist/shared/examples.js";
 import { isolateDesktopArchive } from "./isolated-desktop-archive.mjs";
@@ -13,6 +14,8 @@ export default async function checkPackagedDesktop(context) {
   const { packager, appOutDir, electronPlatformName } = context;
   const resources = packager.getResourcesDir(appOutDir);
   const archive = path.join(resources, "app.asar");
+  const { mapCount } = inventory(archive);
+  assert.equal(mapCount, 0, "Dependency source maps must stay outside the app, including unpacked modules");
   const appDirectory = packager.info.appDir;
   const metadata = JSON.parse(await readFile(path.join(appDirectory, "package.json"), "utf8"));
   const piVersion = metadata.dependencies["@earendil-works/pi-ai"];
