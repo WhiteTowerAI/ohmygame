@@ -164,6 +164,15 @@ describe("workspace inspection", () => {
     expect((await readProjectAssets(workspace)).assets).toEqual({});
   });
 
+  it("refuses an asset the registry can't hold, leaving the file readable", async () => {
+    const workspace = await mkdtemp(path.join(tmpdir(), "ohmygame-workspace-"));
+    const assets = Object.fromEntries(Array.from({ length: 10_000 }, (_, index) => [`a${index}`, { name: `${index}.png`, path: `media/${index}.png` }]));
+    await mkdir(path.join(workspace, ".ohmygame"));
+    await writeFile(path.join(workspace, ".ohmygame", "assets.json"), JSON.stringify({ version: 2, assets }));
+    await expect(registerProjectAsset(workspace, { name: "one more.png", path: "media/one more.png" })).rejects.toMatchObject({ statusCode: 409 });
+    expect(Object.keys((await readProjectAssets(workspace)).assets)).toHaveLength(10_000);
+  });
+
   describe("moves version 1 asset records into one registry", () => {
     const setup = async (files: Record<string, unknown>) => {
       const workspace = await mkdtemp(path.join(tmpdir(), "ohmygame-workspace-"));

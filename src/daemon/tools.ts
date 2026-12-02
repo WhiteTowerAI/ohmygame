@@ -32,6 +32,8 @@ import {
   type ToolRun,
   type ToolRunFile,
   type Model3DMetadata,
+  type Model3DModel,
+  type Model3DOperation,
 } from "../shared/contracts.js";
 import { ImageGenerationError, type ImageGenerator, type ImageGenerationRecovery, type GeneratedImage } from "./openai-image.js";
 import { sniffImageType } from "./image-format.js";
@@ -124,6 +126,17 @@ export class ToolRunner {
     catch (cause) { throw cause instanceof Model3DGenerationError ? new ToolRunError(cause.message, cause.statusCode) : cause; }
   }
 
+  /**
+   * The 3D model an operation runs on, chosen and migrated as generation does: `ref` is the selection, `model` the
+   * connected model it resolves to, if any. Animation picks its provider itself when no model is named.
+   */
+  async model3D(operation: Model3DOperation, model: ModelRef | undefined, projectId?: string): Promise<{ ref?: ModelRef; model?: Model3DModel }> {
+    const ref = operation === "animate" ? model
+      : (await this.resolve("image-to-3d", { ...(model ? { model } : {}), operation, images: [] } as Run3DToolRequest, projectId) as Run3DToolRequest).model;
+    const live = await this.model3DGenerator?.resolveOperationModel?.(migratedModel3DSelection(ref, operation, this.mediaMigrations), operation);
+    return { ...(ref ? { ref } : {}), ...(live ? { model: live } : {}) };
+  }
+
   /** `projectId`: the project whose files the input names, as a model to retexture or a video's references. */
   async run(toolId: string, input: RunToolRequest, signal?: AbortSignal, projectId?: string): Promise<ToolRun> {
     let prepared = input;
@@ -131,6 +144,11 @@ export class ToolRunner {
       prepared = await this.#prepare(toolId, input, projectId);
       return this.#runPrepared(toolId, prepared, signal, randomUUID(), projectId);
     });
+  }
+
+  /** The model and settings a request resolves to, as generation selects them, without plugins' changes or a record. */
+  async resolve(toolId: ToolId, input: RunToolRequest, projectId?: string): Promise<RunToolRequest> {
+    return this.resolveInput ? this.resolveInput(toolId, input, projectId) : input;
   }
 
   /** `hooksApplied`: the input was prepared before (a retry), so plugins' changes and their records are kept as they are. */

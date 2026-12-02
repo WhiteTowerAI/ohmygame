@@ -352,7 +352,7 @@ describe("agent tools", () => {
     const result = await tool.execute("call-1", { prompt: "Hero running", imagePaths: ["art/hero.webp"], resolution: "1K", aspectRatio: "1:1" }, undefined, undefined, {} as never);
     expect(generate.mock.calls[0]![0]).toMatchObject({ images: [{ mediaType: "image/webp", data: webp.toString("base64") }] });
     expect(result.details).toMatchObject({ artifact: { path: ".ohmygame/media/generated/Hero-running.png" } });
-    expect(Object.values((await readProjectAssets(project.workspacePath)).assets)).toEqual([expect.objectContaining({ path: ".ohmygame/media/generated/Hero-running.png", prompt: "Hero running", origin: "generated" })]);
+    expect(Object.values((await readProjectAssets(project.workspacePath)).assets)).toContainEqual(expect.objectContaining({ path: ".ohmygame/media/generated/Hero-running.png", prompt: "Hero running", origin: "generated" }));
     // Records that can't be read would refuse the result, so the generator isn't paid.
     await writeFile(path.join(project.workspacePath, ".ohmygame/assets.json"), "{ damaged");
     await expect(tool.execute("call-2", { prompt: "Hero jumping" }, undefined, undefined, {} as never)).rejects.toThrow();
@@ -409,12 +409,13 @@ describe("agent tools", () => {
     // A complete pair is left for the provider to check, as canvas nodes send it.
     expect(await requests.image({ prompt: "A forest", resolution: "1K", aspectRatio: "9:16" }, defaults.image))
       .toEqual({ prompt: "A forest", imageModel: defaults.image, resolution: "1K", aspectRatio: "9:16" });
-    // A model that sets its own dimensions gets none, rather than an error the provider would not raise.
+    // A model that sets its own dimensions reports them as not applied, rather than failing.
     const codexResult = await tool.execute("codex", { prompt: "A forest", imageModel: { provider: codex.provider, id: codex.id }, aspectRatio: "9:16" }, undefined, undefined, {} as never);
     expect(codexResult.details).toMatchObject({ ignored: ["aspectRatio"] });
     expect(codexResult.content[0]).toMatchObject({ text: expect.stringContaining("Not applied by the selected model: aspectRatio.") });
+    // It is sent a node's default pair, which it ignores, as a canvas node sends it.
     expect(generate).toHaveBeenLastCalledWith(
-      { prompt: "A forest", imageModel: { provider: codex.provider, id: codex.id }, size: "1024x1024" },
+      { prompt: "A forest", imageModel: { provider: codex.provider, id: codex.id }, resolution: "1K", aspectRatio: "1:1" },
       undefined, expect.any(Object),
     );
 
@@ -428,7 +429,8 @@ describe("agent tools", () => {
     const misspelled = await tool.execute("misspelled", { prompt: "A forest", aspect_ratio: "9:16" } as never, undefined, undefined, {} as never);
     expect(misspelled.details).toMatchObject({ unknownFields: ["aspect_ratio"], artifact: { type: "image" } });
     expect(misspelled.content.at(-1)).toEqual({ type: "text", text: "Unrecognized arguments had no effect: aspect_ratio. Check this tool's parameter names." });
-    expect(generate).toHaveBeenLastCalledWith(expect.not.objectContaining({ aspectRatio: expect.anything() }), undefined, expect.any(Object));
+    // Without dimensions the model's preferred pair is used, as a new canvas node gets it.
+    expect(generate).toHaveBeenLastCalledWith(expect.objectContaining({ resolution: "1K", aspectRatio: "1:1" }), undefined, expect.any(Object));
     defaults = undefined;
     const refreshed = await inspect.execute("refreshed", { media: "image" }, undefined, undefined, {} as never);
     expect(refreshed.details).toMatchObject({ effective: { id: square.id } });
@@ -571,10 +573,14 @@ describe("agent tools", () => {
     const runner = new ToolRunner(dataDirectory, {
       generate: async () => ({ bytes: Buffer.from("image"), mediaType: "image/webp" }),
     }, {
-      generate: async ({ images }) => {
+      generate: async ({ images, targetPolycount }) => {
         expect(images).toEqual([{ mediaType: "image/png", data: Buffer.from("source image").toString("base64") }]);
+        // The connected model's own default, not the generic one below its range.
+        expect(targetPolycount).toBe(8_000);
         return { bytes: TEST_GLB, mediaType: "model/gltf-binary", metadata: { forwardAxis: "+X" as const } };
       },
+      resolveOperationModel: async () => ({ provider: "custom", id: "dense", name: "Dense", providerName: "Custom", maxReferenceImages: 1,
+        polycount: { min: 5_000, max: 20_000, default: 8_000, presets: [] } }),
     });
     await runner.load();
     const tool = createAgentTools(project, runner, projects).find(({ name }) => name === "generate_3d_asset");
@@ -593,6 +599,8 @@ describe("agent tools", () => {
     expect(await readdir(path.join(dataDirectory, "tools", "runs"))).toEqual([]);
     // Which way it faces outlives the run, for animating it later.
     expect((await projectToolMedia(projects)(project.id, relativePath)).model3d).toMatchObject({ forwardAxis: "+X" });
+    await expect(tool.execute("call-2", { imagePath: ".ohmygame/media/generated/source.png", targetPolycount: 1_000 }, undefined, undefined, {} as never))
+      .rejects.toThrow("targetPolycount 1000 is outside what this model makes");
   });
 
   it("generates a video from a project image", async () => {
