@@ -5,8 +5,8 @@ import type {
   PromptAttachment,
   PromptImage,
   PromptMode,
-  ProjectType,
 } from "../shared/contracts.js";
+import { projectTypeForCreation } from "../shared/project-runtime.js";
 import { FilePlus, FolderOpen, Plug } from "./icons.js";
 import {
   pickProjectFolder,
@@ -20,6 +20,8 @@ import {
   projectTypeDescription,
 } from "./project-types.js";
 import {
+  CORE_CREATION_TYPES,
+  projectCreationType,
   projectTypeChoiceLabel,
   usePluginProjectTypes,
 } from "./project-type-choices.js";
@@ -35,14 +37,6 @@ import "./new-game.css";
 // Every way to start a game opens one dialog: Home's type cards, its
 // 直接描述, ⌘N, the command menu and the project rail's +. The dialog keeps
 // Home's prompt (one draft), so switching types or closing loses nothing.
-
-/** The order types are offered in; plugins' types follow. */
-export const NEW_GAME_TYPES = [
-  "web-game",
-  "godot-game",
-  "general",
-  "asset-canvas",
-] as const satisfies readonly ProjectType[];
 
 const OPEN_EVENT = "ohmygame:new-game";
 const TYPE_KEY = "ohmygame.home.projectType";
@@ -71,10 +65,10 @@ function rememberedType(): string {
     const saved = localStorage.getItem(TYPE_KEY);
     // Remove with the local Interactive Story project migration after its compatibility window.
     return saved === "interactive-story"
-      ? "web-game"
-      : (saved ?? NEW_GAME_TYPES[0]);
+      ? CORE_CREATION_TYPES[0]
+      : projectTypeForCreation(saved ?? CORE_CREATION_TYPES[0]);
   } catch {
-    return NEW_GAME_TYPES[0];
+    return CORE_CREATION_TYPES[0];
   }
 }
 
@@ -126,7 +120,7 @@ export function NewGameHost({
       if (detail.start === "blank") setCreating({ type: detail.type });
       else if (detail.start === "import") void importFolder();
       else
-        setOpen({ type: detail.type ?? rememberedType(), from: detail.from });
+        setOpen({ type: detail.type ? projectTypeForCreation(detail.type) : rememberedType(), from: detail.from });
     };
     // Leaving for another page, such as Settings from the model picker, closes the
     // dialog; what was typed stays as a draft.
@@ -157,7 +151,7 @@ export function NewGameHost({
         setCreating({ workspacePath: picked.path });
       }
     } catch (cause) {
-      setOpen((current) => current ?? { type: NEW_GAME_TYPES[0] });
+      setOpen((current) => current ?? { type: CORE_CREATION_TYPES[0] });
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   }
@@ -171,9 +165,7 @@ export function NewGameHost({
     try {
       await saveBeforeLeaving();
       if (!mounted.current) return;
-      const project = await createProject(
-        isAppProjectType(type) ? { type } : { projectType: type },
-      );
+      const project = await createProject(projectCreationType(type));
       if (!mounted.current) return;
       setOpen(undefined);
       onOpen(project.id, createdProjectView(project.type));
@@ -313,7 +305,7 @@ function NewGameDialog({
         role="radiogroup"
         aria-label={t("newGame.types")}
       >
-        {[...NEW_GAME_TYPES, ...pluginTypes.map((option) => option.id)].map(
+        {[...CORE_CREATION_TYPES, ...pluginTypes.map((option) => option.id)].map(
           (value) => (
             <button
               key={value}

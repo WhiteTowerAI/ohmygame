@@ -2891,9 +2891,11 @@ for that plugin.
   (played in the game panel as a web build), native tools (`godot_status`,
   `run_headless`, `export_web`), **Run in Godot**, a Godot Skill, and the
   pinned `@coding-solo/godot-mcp@0.1.1` as its MCP server. Godot game projects
-  have it: creating one with the app's `godot-game` kind makes it the
-  plugin's type while the plugin is on. A General project turns Godot on in
-  its plugins.
+  have it: Godot appears with the other plugin project types when the plugin
+  is available. When the plugin is missing or disabled, existing Godot
+  projects still open, but the app cannot create a new Godot project. Older
+  clients can still request this type as `godot-game`. A General project can
+  use Godot through its project plugins.
   Keep Web preview off when using General for native Godot development. The
   **Godot executable** setting (`godotPath`) is an absolute path, or empty to
   look in `GODOT_PATH`, the PATH and the usual install folders. On Windows

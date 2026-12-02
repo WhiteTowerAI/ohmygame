@@ -47,7 +47,7 @@ import { registerUsageRoutes, UsageIndex } from "./usage-stats.js";
 import { isGamepadKeyMap } from "../shared/preview-input.js";
 import { AGENT_REASONING_LEVELS, IMAGE_MAX_REFERENCE_IMAGES, PLUGIN_PREVIEW_DEVICE_PATTERN, PROJECT_TYPE_IDS, PREVIEW_VIEWPORTS, TOOL_IDS, type BuiltinProjectType, type AgentContextUsage, type AgentModel, type AgentModelRef, type AgentReasoningLevel, type AnswerQuestionnaireRequest, type AssetCanvasTextGenerationRequest, type ConversationAgentSettings, type ConversationCapabilities, type ConversationDetail, type CreateConversationRequest, type CreateProjectRequest, type MediaModelDefaults, type ProjectAppearance, type ProjectRunSettings, type ProjectState, type PromptImage, type PromptRequest, type PublishProjectRequest, type RenameConversationRequest, type ReviseLastPromptRequest, ScheduleMessageRequest, type RunImageToolRequest, type RunVideoToolRequest, type RuntimeEvent, type SetConversationFastModeRequest, type SetConversationModelRequest, type SetConversationReasoningRequest, type UpdateAgentDefaultsRequest } from "../shared/contracts.js";
 import { findAgentModel, preferredAgentModel } from "../shared/agent-models.js";
-import { appWidePluginSuits, buildsWebPreview, isWebRuntimeProjectType, PLUGIN_PROJECT_KINDS, pluginAppliesTo, projectEngaged, supportsWebPreview, webPreviewSettingsChanged } from "../shared/project-runtime.js";
+import { appWidePluginSuits, buildsWebPreview, isWebRuntimeProjectType, PLUGIN_PROJECT_KINDS, pluginAppliesTo, projectEngaged, projectTypeForCreation, supportsWebPreview, webPreviewSettingsChanged } from "../shared/project-runtime.js";
 import { groupThreadItems } from "../shared/turns.js";
 import { RuntimeEventBus } from "../shared/events.js";
 import { ScheduledMessages } from "./scheduled-messages.js";
@@ -3694,14 +3694,12 @@ export function createApp(options: AppOptions = {}) {
       // an explicit step in its connection panel.
       const existing = request.body?.workspacePath ? await projects.findByWorkspace(request.body.workspacePath) : undefined;
       if (existing) return reply.code(200).send(existing);
-      // An app kind that a plugin's type took over, as Godot, starts as that type while its plugin is on.
-      const aliased = request.body?.type && !request.body.projectType && Object.hasOwn(PLUGIN_PROJECT_KINDS, request.body.type)
-        ? (await availableProjectTypes(pluginServices)).find((type) => type.plugin && type.id === PLUGIN_PROJECT_KINDS[request.body!.type as keyof typeof PLUGIN_PROJECT_KINDS])
-        : undefined;
-      const projectType = request.body?.projectType ?? aliased?.id;
+      const kindRequested = request.body?.type ?? "web-game";
+      const canonicalType = projectTypeForCreation(kindRequested);
+      const projectType = request.body?.projectType ?? (canonicalType !== kindRequested ? canonicalType : undefined);
       if (projectType) {
         const selected = (await availableProjectTypes(pluginServices)).find((type) => type.id === projectType);
-        if (!selected?.plugin) return reply.code(400).send({ error: `${projectType} is not an installed plugin project type` });
+        if (!selected?.plugin) return reply.code(400).send({ error: `${projectType} is not an available plugin project type` });
         // A chosen folder that already holds files is taken on as it is; an empty one starts from the type.
         const adopting = request.body.workspacePath ? (await readdir(request.body.workspacePath).catch(() => [])).some((item) => item !== ".DS_Store") : false;
         if (adopting) {
@@ -3725,8 +3723,7 @@ export function createApp(options: AppOptions = {}) {
         await projects.storeSettings(project.id);
         return reply.code(201).send(project);
       }
-      const type = request.body?.type ?? "web-game";
-      const project = await projects.create(request.body?.name, type, request.body?.workspacePath);
+      const project = await projects.create(request.body?.name, kindRequested, request.body?.workspacePath);
       return reply.code(201).send(project);
     } catch (cause) {
       if (cause instanceof ProjectWorkspaceError) {

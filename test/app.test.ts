@@ -440,6 +440,9 @@ describe("daemon", () => {
     // The type's plugin is written at its installed version, which releases up to beta.5.11 require.
     expect(file).toMatchObject({ type: "ohmygame/godot:godot-game", plugins: { "ohmygame/godot": expect.stringMatching(/^\d+\.\d+\.\d+/) } });
     expect(await readdir(godot.json().workspacePath)).toContain("project.godot");
+    const pluginType = await app.inject({ method: "POST", url: "/projects", payload: { projectType: "ohmygame/godot:godot-game" } });
+    expect(pluginType.statusCode).toBe(201);
+    expect(pluginType.json()).toMatchObject({ type: "godot-game", pluginType: godot.json().pluginType });
     expect(general.statusCode).toBe(201);
     expect(general.json()).toMatchObject({ type: "general", webPreviewEnabled: true, preview: { status: "waiting" } });
     expect(await readdir(general.json().workspacePath)).toEqual(["ohmygame.json"]);
@@ -447,6 +450,23 @@ describe("daemon", () => {
     const preview = await app.inject({ method: "POST", url: `/projects/${general.json().id}/preview?reuse=1` });
     expect(preview.statusCode).toBe(409);
     expect(preview.json().error).toContain("dev script");
+  });
+
+  it.each(["missing", "disabled"])("does not create a Godot project if its plugin is %s", async (state) => {
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-godot-off-"));
+    const app = createApp(state === "missing"
+      ? { dataDirectory, bundledPluginsDirectory: dataDirectory }
+      : { dataDirectory, pluginSafeMode: true });
+    apps.push(app);
+
+    const types = (await app.inject({ method: "GET", url: "/project-types" })).json();
+    expect(types).not.toContainEqual(expect.objectContaining({ id: "ohmygame/godot:godot-game" }));
+    for (const payload of [{ type: "godot-game" }, { projectType: "ohmygame/godot:godot-game" }]) {
+      const response = await app.inject({ method: "POST", url: "/projects", payload });
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error).toContain("ohmygame/godot:godot-game");
+    }
+    expect((await app.inject({ method: "GET", url: "/projects" })).json()).toEqual([]);
   });
 
   it("lists projects", async () => {
