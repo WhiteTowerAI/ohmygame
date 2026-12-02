@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   PluginMention,
   ProjectState,
@@ -23,12 +23,12 @@ import {
   projectTypeChoiceLabel,
   usePluginProjectTypes,
 } from "./project-type-choices.js";
-import { readProjectTypeCover, type AvailableProjectType } from "./api.js";
+import { createProject, readProjectTypeCover, type AvailableProjectType } from "./api.js";
 import { createdProjectView, settingsHash } from "./routes.js";
 import { PLUGIN_TYPE_IMAGE, TYPE_IMAGES } from "./project-type-images.js";
 import { PluginGlyph } from "./plugin-icons.js";
 import { Button, Dialog } from "./ui/index.js";
-import { leave } from "./app-navigation.js";
+import { leave, saveBeforeLeaving } from "./app-navigation.js";
 import { t } from "./i18n.js";
 import "./new-game.css";
 
@@ -90,8 +90,6 @@ interface CreateRequest {
   clearDraft?: () => void;
   workspacePath?: string;
   type?: string;
-  /** Create without asking: the dialog it came from already has what's needed. */
-  direct?: boolean;
 }
 
 export function NewGameHost({
@@ -111,7 +109,15 @@ export function NewGameHost({
 }) {
   const [open, setOpen] = useState<{ type: string; from?: DOMRect }>();
   const [creating, setCreating] = useState<CreateRequest>();
+  const [creatingBlank, setCreatingBlank] = useState(false);
   const [error, setError] = useState<string>();
+  const blankInFlight = useRef(false);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     const onOpenRequest = (event: Event) => {
@@ -156,6 +162,30 @@ export function NewGameHost({
     }
   }
 
+  // The type is already chosen and validated in NewGameDialog; create directly with defaults and keep errors in place.
+  async function createBlank(type: string): Promise<void> {
+    if (blankInFlight.current || creating?.firstMessage) return;
+    blankInFlight.current = true;
+    setError(undefined);
+    setCreatingBlank(true);
+    try {
+      await saveBeforeLeaving();
+      if (!mounted.current) return;
+      const project = await createProject(
+        isAppProjectType(type) ? { type } : { projectType: type },
+      );
+      if (!mounted.current) return;
+      setOpen(undefined);
+      onOpen(project.id, createdProjectView(project.type));
+    } catch (cause) {
+      if (mounted.current)
+        setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      blankInFlight.current = false;
+      if (mounted.current) setCreatingBlank(false);
+    }
+  }
+
   function chooseType(type: string): void {
     try {
       localStorage.setItem(TYPE_KEY, type);
@@ -165,30 +195,30 @@ export function NewGameHost({
     setOpen((current) => current && { ...current, type });
   }
 
+  const busy = !!creating?.firstMessage || creatingBlank;
+
   return (
     <>
       {open ? (
         <NewGameDialog
           type={open.type}
           from={open.from}
-          sending={!!creating?.direct}
+          sending={busy}
           error={error}
           onType={chooseType}
-          onClose={() => setOpen(undefined)}
+          onClose={() => { if (!busy) setOpen(undefined); }}
           onSubmit={(firstMessage, clearDraft) =>
-            setCreating({ firstMessage, clearDraft, direct: true })
+            setCreating({ firstMessage, clearDraft })
           }
-          // The type is chosen here, so a blank project needs nothing more: it
-          // takes the default name and location, which can change later.
-          onBlank={(type) => setCreating({ type, direct: true })}
+          onBlank={(type) => void createBlank(type)}
           onImport={() => void importFolder()}
         />
       ) : null}
-      {/* Started from the dialog (a prompt or Blank project), the project dialog shows only for what needs the person. */}
+      {/* The project dialog shows only for what needs the person when a prompt starts it. */}
       {creating ? (
         <ProjectCreateDialog
           firstMessage={creating.firstMessage}
-          direct={!!creating.direct}
+          direct={!!creating.firstMessage}
           initialType={creating.type}
           initialWorkspacePath={creating.workspacePath}
           onClose={() => setCreating(undefined)}

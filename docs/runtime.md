@@ -942,11 +942,11 @@ once, with the prompt as its first message: the type comes from the dialog,
 the plugins from the prompt box, the name from the prompt, and the folder from
 Settings → General → Project location. With no model connected, a row in the
 box leads to Settings → Providers and sending waits. The new-project dialog (name, type and folder) opens only when
-something needs the person: a type's plugin asking for access, a chosen type
-that is no longer available, plugins that fail to load, or creating failing or
-being cancelled. The dialog waits while it is made. **Blank project** creates
-an empty project of the selected type the same way, with the default name and
-folder, and opens it; the name can change later. **Choose project** (desktop app) picks an existing folder,
+something needs the person: a chosen type that is no longer available, plugins
+that fail to load, or creating failing or being cancelled. The dialog waits
+while it is made. **Blank project** creates an empty project of the selected
+type right away, with the default name and folder, and opens it (any error
+stays in the dialog without opening a second one; the name can change later). **Choose project** (desktop app) picks an existing folder,
 opening its project if it already has one; both sit at the dialog's foot. The
 dialog offers every project type, narrowed to those the prompt's plugins
 support. The type switcher adds the enabled plugins that set up their own
@@ -1120,6 +1120,17 @@ model opens it in a dialog, where the model can be turned and played. Results
 are not repeated under the response; open a finished turn's work to see them.
 The files remain in the project's media (`.ohmygame/media/generated/`), and
 the conversation keeps their references.
+
+Project asset tiles and the media picker load previews within 160 pixels of the
+viewport. The daemon fits large still JPEG, PNG and WebP files into a 320-pixel
+WebP thumbnail. Still images already within that size are also compressed when
+their files exceed 32 KiB and a new encoding saves bytes. MP4, MOV and WebM
+tiles request a JPEG of the first frame. When the bounded decoder cannot
+provide one, the tile shows a video icon.
+Animated images and other image formats keep their original preview.
+Opening a tile reads the original file. Each gallery reuses up to 96 recent
+image previews (4 MiB total) and releases their display URLs when they leave
+view. The gallery drops its cache when it closes or changes project.
 
 In chat and project assets, a model tile shows a small cube
 until its rendered frame is ready. You can open the model at any time. On
@@ -1381,7 +1392,13 @@ description, and cover in the dialog to publish and get the share link.
 Published ZIPs may be up to 100 MiB. The matching Cloud API accepts up to
 200 MiB per file, 1 GiB after extraction, and 2,000 entries. Deploy the Cloud
 limit update before releasing the client; older services still reject larger
-uploads. Deployment uploads have a ten-minute timeout per attempt.
+uploads. Deployment uploads have a ten-minute timeout per attempt. The daemon
+writes the ZIP to the profile's `cache/game-archives/` directory and computes its
+size and SHA-256 during that write. Retries read the same file. Publishing
+releases it when the request finishes. A build download releases it when the
+stream closes, including when the client disconnects. After a crash, the next
+daemon that acquires this profile's lock removes leftover game ZIPs before
+accepting requests.
 
 The dialog shows what publishes before it does
 (`GET /projects/:projectId/publish/contents`, `publishContents` in

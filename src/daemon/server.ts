@@ -1,5 +1,6 @@
 import { migrateMediaSettingsAtStartup } from "./media-settings-startup.js";
 import { acquireProfileOwnership } from "./profile-ownership.js";
+import { clearStaleGameArchives } from "./publish/archive.js";
 import { ProcessBrowserDriver } from "./browser-driver.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,6 +61,7 @@ try {
   // Keep ownership through asynchronous shutdown; crash/kill releases OS locks too.
   const releaseProfile = acquireProfileOwnership([dataDirectory, piAgentDirectory]);
   process.once("exit", releaseProfile);
+  await clearStaleGameArchives(dataDirectory).catch((error) => console.warn("Could not remove stale game archives", error));
   // Before createApp's eager plugin indexing or any settings caches exist.
   const migrations = await migrateMediaSettingsAtStartup(dataDirectory, process.env.OHMYGAME_SAFE_MODE === "1");
   for (const [name, result] of Object.entries(migrations)) {

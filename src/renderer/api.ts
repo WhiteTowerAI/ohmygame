@@ -1379,12 +1379,17 @@ export async function getConversationImage(url: string, signal?: AbortSignal): P
   return response.blob();
 }
 
-export async function getWorkspaceAsset(projectId: string, filePath: string, signal?: AbortSignal): Promise<Blob> {
-  const response = await fetch(apiUrl(`/projects/${projectId}/files/raw?path=${encodeURIComponent(filePath)}`), {
+export async function getWorkspaceAsset(projectId: string, filePath: string, signal?: AbortSignal, thumbnail?: "tile"): Promise<Blob> {
+  const response = await fetch(apiUrl(`/projects/${projectId}/files/raw?path=${encodeURIComponent(filePath)}${thumbnail ? "&thumbnail=tile" : ""}`), {
     headers: runtimeHeaders(),
     ...(signal ? { signal } : {}),
   });
   if (!response.ok) throw await responseError(response);
+  // A tile consumes only pictures, even when a service answers with the original video.
+  if (thumbnail && response.headers.get("content-type")?.startsWith("video/")) {
+    await response.body?.cancel();
+    return new Blob();
+  }
   return response.blob();
 }
 

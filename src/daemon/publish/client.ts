@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import type { GameArchive } from "./archive.js";
+import { openAsBlob } from "node:fs";
 import { getGlobalDispatcher, type Dispatcher } from "undici/index.js";
 import type { CommunityGame, ProjectState, PublishResult } from "../../shared/contracts.js";
 import type {
@@ -54,14 +55,13 @@ export class RemotePublisher {
    */
   async publish(
     project: ProjectState,
-    artifact: Buffer | ((gameId: string) => Promise<Buffer>),
+    artifact: GameArchive | ((gameId: string) => Promise<GameArchive>),
     accessToken: string,
     metadata: { title: string; description?: string },
   ): Promise<PublishResult> {
     const game = await this.#game(project, metadata, accessToken);
     if (typeof artifact === "function") artifact = await artifact(game.id);
-    const artifactSha256 = createHash("sha256").update(artifact).digest("hex");
-    const created = await this.#createDeployment(project, game.id, artifact, artifactSha256, accessToken);
+    const created = await this.#createDeployment(project, game.id, artifact, accessToken);
     if (!project.publication || project.publication.gameId !== game.id) await this.#listGame(game.id, accessToken);
     return publishResult(created.game, created.deployment);
   }
@@ -155,24 +155,23 @@ export class RemotePublisher {
     }, accessToken);
   }
 
-  #createDeployment(
+  async #createDeployment(
     project: Pick<ProjectState, "id" | "publication">,
     gameId: string,
-    artifact: Buffer,
-    artifactSha256: string,
+    artifact: GameArchive,
     accessToken: string,
   ): Promise<CreatePublishDeploymentResult> {
     const metadata = {
-      artifactSha256,
-      artifactBytes: artifact.length,
+      artifactSha256: artifact.sha256,
+      artifactBytes: artifact.byteLength,
     };
     const form = new FormData();
     form.set("metadata", JSON.stringify(metadata));
-    form.set("artifact", new Blob([new Uint8Array(artifact)], { type: "application/zip" }), "game.zip");
+    form.set("artifact", await openAsBlob(artifact.file, { type: "application/zip" }), "game.zip");
     const init: RequestInit & { dispatcher: Pick<Dispatcher, "dispatch"> } = {
       method: "POST",
       headers: {
-        "idempotency-key": `publish-${project.id}-${project.publication?.deploymentId ?? "initial"}-${artifactSha256}`,
+        "idempotency-key": `publish-${project.id}-${project.publication?.deploymentId ?? "initial"}-${artifact.sha256}`,
       },
       body: form,
       dispatcher: uploadDispatcher,

@@ -1,8 +1,11 @@
+import { createHash, randomUUID } from "node:crypto";
+import fs, { type ReadStream } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
-import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { access, cp, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { ZipFile } from "yazl";
 import type { ProjectState } from "../../shared/contracts.js";
 import { PROJECT_FILE_NAME } from "../../shared/project-file.js";
@@ -36,6 +39,8 @@ export class PublishError extends Error {
 }
 
 export interface ArtifactBuilderOptions {
+  /** The daemon owns this profile. Standalone builders use the system temp directory. */
+  dataDirectory?: string;
   /**
    * Where published games sign players in with their OhMyGame account; publishing writes
    * it to manifest.json as "account". Local publishing never does: local builds play as guests.
@@ -49,18 +54,27 @@ export interface ArtifactBuilderOptions {
   gameServiceUrl?: string;
 }
 
+/** An immutable ZIP. Its consumer owns the file until its last download or upload finishes. */
+export interface GameArchive {
+  file: string;
+  byteLength: number;
+  sha256: string;
+  dispose(): Promise<void>;
+}
+
 /** A built game waiting to be packaged; see ArtifactBuilder.prepare. */
 export interface PreparedArtifact {
   /**
    * The artifact. gameId is the game's OhMyGame ID, which a build with cloud saves names;
    * a multiplayer game also needs the publisher's access token to register its deployment.
    */
-  package(gameId?: string, publication?: { accessToken?: string }): Promise<Buffer>;
+  package(gameId?: string, publication?: { accessToken?: string }): Promise<GameArchive>;
   dispose(): Promise<void>;
 }
 
 export class ArtifactBuilder {
   readonly #running = new Map<string, ChildProcess>();
+  readonly #dataDirectory?: string;
   readonly #account?: GameAccountConfig;
   readonly #gameServiceUrl?: string;
 
@@ -69,10 +83,11 @@ export class ArtifactBuilder {
     if (options.gameServiceUrl && !isCloudConfig({ serverUrl: options.gameServiceUrl, gameId: "check" }))
       throw new Error("The game service must be an HTTPS origin.");
     this.#account = options.account;
+    this.#dataDirectory = options.dataDirectory;
     this.#gameServiceUrl = options.gameServiceUrl;
   }
 
-  async create(project: ProjectState, cover?: Buffer, multiplayer?: MultiplayerManifestConfig): Promise<Buffer> {
+  async create(project: ProjectState, cover?: Buffer, multiplayer?: MultiplayerManifestConfig): Promise<GameArchive> {
     return this.#create(project, cover, PUBLISH_ARTIFACT_MAX_BYTES, multiplayer);
   }
 
@@ -87,7 +102,7 @@ export class ArtifactBuilder {
   }
 
   /** Only the authenticated local debug publisher may use a loopback backend. */
-  async createLocal(project: ProjectState, cover?: Buffer, multiplayer?: MultiplayerManifestConfig): Promise<Buffer> {
+  async createLocal(project: ProjectState, cover?: Buffer, multiplayer?: MultiplayerManifestConfig): Promise<GameArchive> {
     return this.#create(project, cover, PUBLISH_ARTIFACT_MAX_BYTES, multiplayer, "local");
   }
 
@@ -96,7 +111,7 @@ export class ArtifactBuilder {
    * set up for multiplayer keeps the deployment its build names: an export has no OhMyGame
    * game to register rooms for, so whoever hosts it points the manifest at their own service.
    */
-  async build(project: ProjectState): Promise<Buffer> {
+  async build(project: ProjectState): Promise<GameArchive> {
     assertBuildable(project);
     return this.#create(project, undefined, undefined, undefined, "export");
   }
@@ -117,13 +132,19 @@ export class ArtifactBuilder {
     }
   }
 
-  async #create(project: ProjectState, cover?: Buffer, maxBytes?: number, multiplayer?: MultiplayerManifestConfig, purpose: BuildPurpose = "publish"): Promise<Buffer> {
+  async #create(project: ProjectState, cover?: Buffer, maxBytes?: number, multiplayer?: MultiplayerManifestConfig, purpose: BuildPurpose = "publish"): Promise<GameArchive> {
     const prepared = await this.#prepare(project, cover, maxBytes, multiplayer, purpose);
-    try {
-      return await prepared.package();
-    } finally {
+    const archive = await prepared.package().catch(async (cause) => {
       await prepared.dispose();
+      throw cause;
+    });
+    try {
+      await prepared.dispose();
+    } catch (cause) {
+      await archive.dispose();
+      throw cause;
     }
+    return archive;
   }
 
   async #prepare(project: ProjectState, cover?: Buffer, maxBytes?: number, multiplayer?: MultiplayerManifestConfig, purpose: BuildPurpose = "publish"): Promise<PreparedArtifact & { folder(): Promise<string> }> {
@@ -184,7 +205,7 @@ export class ArtifactBuilder {
       };
       return {
         package: async (gameId?: string, publication?: { accessToken?: string }) =>
-          createZip(await folder(gameId, publication), false, cover, maxBytes, false, media),
+          createGameArchive(await folder(gameId, publication), this.#dataDirectory, cover, maxBytes, media),
         folder: () => folder(),
         dispose,
       };
@@ -318,7 +339,9 @@ async function publishStartupDirectory(project: ProjectState): Promise<string> {
 }
 
 export async function createPluginArchive(source: string, maxBytes = 25 * 1024 * 1024, preserveExecutable = false): Promise<Buffer> {
-  return createZip(source, true, undefined, maxBytes, preserveExecutable);
+  const chunks: Buffer[] = [];
+  for await (const chunk of zipChunks(source, { plugin: true, maxBytes, preserveExecutable })) chunks.push(chunk);
+  return Buffer.concat(chunks);
 }
 
 async function prepareSource(workspacePath: string, track: (child: ChildProcess) => void, project: ProjectState): Promise<string> {
@@ -343,46 +366,105 @@ async function prepareSource(workspacePath: string, track: (child: ChildProcess)
   throw new PublishError("Project has no build script or static index.html yet");
 }
 
-async function createZip(source: string, plugin = false, cover?: Buffer, maxBytes?: number, preserveExecutable = false, media?: PublishMediaOptimizer): Promise<Buffer> {
-  const zip = new ZipFile();
-  const files = await filesIn(source, "", plugin);
-  const zipOptions = {
-    mtime: new Date(1980, 0, 2),
-    forceDosTimestamp: true,
-    // Deflate output differs between zlib builds, so Plugin entries are stored
-    // to keep the archive's checksum the same on every runtime.
-    ...(plugin ? { mode: 0o100644, compress: false } : {}),
-  } as const;
-  if (cover !== undefined && files.includes(PUBLISH_GAME_COVER_PATH)) {
-    throw new PublishError(`Publish output uses reserved path: ${PUBLISH_GAME_COVER_PATH}`);
+async function gameArchiveCache(dataDirectory: string, create: boolean): Promise<string> {
+  let directory = dataDirectory;
+  for (const name of ["cache", "game-archives"]) {
+    directory = path.join(directory, name);
+    if (create) await mkdir(directory, { recursive: true, mode: 0o700 });
+    if (!(await lstat(directory)).isDirectory()) throw new Error(`Invalid game archive cache directory: ${directory}`);
   }
-  for (const file of files) {
-    const original = path.join(source, ...file.split("/"));
-    const filename = media ? await media.optimize(original) : original;
-    const executable = preserveExecutable && ((await stat(filename)).mode & 0o111) !== 0;
-    const options = { ...zipOptions, compress: !plugin && compressArchiveFile(file) };
-    zip.addFile(filename, file, executable ? { ...options, mode: 0o100755 } : options);
-  }
-  if (cover !== undefined) zip.addBuffer(cover, PUBLISH_GAME_COVER_PATH, { ...zipOptions, compress: false });
-  const chunks: Buffer[] = [];
-  const output = zip.outputStream as Readable;
-  const completed = new Promise<Buffer>((resolve, reject) => {
-    let bytes = 0;
-    output.on("data", (chunk: Buffer) => {
-      bytes += chunk.length;
-      if (maxBytes !== undefined && bytes > maxBytes) {
-        output.destroy(new PublishError(`Publish artifact exceeds ${maxBytes / (1024 * 1024)} MB`, 413));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    output.once("error", reject);
-    // yazl reports a file it cannot stat or read on the ZipFile, possibly once per file, and then never ends the output.
-    zip.on("error", reject);
-    output.once("end", () => resolve(Buffer.concat(chunks)));
+  return directory;
+}
+
+/** Run once after acquiring the profile lock and before accepting requests. */
+export async function clearStaleGameArchives(dataDirectory: string): Promise<void> {
+  const cache = await gameArchiveCache(dataDirectory, false).catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code === "ENOENT") return undefined;
+    throw cause;
   });
-  zip.end();
-  return completed;
+  if (!cache) return;
+  const owned = /^ohmygame-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.zip$/;
+  const entries = await readdir(cache, { withFileTypes: true });
+  await Promise.all(entries.filter((entry) => entry.isFile() && owned.test(entry.name))
+    .map((entry) => rm(path.join(cache, entry.name), { force: true })));
+}
+
+async function createGameArchive(source: string, dataDirectory?: string, cover?: Buffer, maxBytes?: number, media?: PublishMediaOptimizer): Promise<GameArchive> {
+  const directory = dataDirectory ? await gameArchiveCache(dataDirectory, true) : tmpdir();
+  const file = path.join(directory, `ohmygame-${randomUUID()}.zip`);
+  const output = await open(file, "wx", 0o600);
+  const dispose = () => rm(file, { force: true });
+  const hash = createHash("sha256");
+  let byteLength = 0;
+  try {
+    await pipeline(
+      async function* () {
+        for await (const chunk of zipChunks(source, { cover, maxBytes, media })) {
+          byteLength += chunk.length;
+          hash.update(chunk);
+          yield chunk;
+        }
+      },
+      output.createWriteStream(),
+    );
+    return { file, byteLength, sha256: hash.digest("hex"), dispose };
+  } catch (cause) {
+    await dispose();
+    throw cause;
+  }
+}
+
+interface ZipOptions {
+  cover?: Buffer;
+  maxBytes?: number;
+  media?: PublishMediaOptimizer;
+  plugin?: boolean;
+  preserveExecutable?: boolean;
+}
+
+async function* zipChunks(source: string, { cover, maxBytes, media, plugin = false, preserveExecutable }: ZipOptions): AsyncGenerator<Buffer> {
+  const files = await filesIn(source, "", plugin);
+  if (cover !== undefined && files.includes(PUBLISH_GAME_COVER_PATH))
+    throw new PublishError(`Publish output uses reserved path: ${PUBLISH_GAME_COVER_PATH}`);
+
+  const entries = [];
+  for (const name of files) {
+    const original = path.join(source, ...name.split("/"));
+    const filename = media ? await media.optimize(original) : original;
+    const info = await fs.promises.stat(filename);
+    if (!info.isFile()) throw new PublishError(`Not a file: ${name}`);
+    const mode = plugin ? (preserveExecutable && (info.mode & 0o111) ? 0o100755 : 0o100644) : info.mode;
+    entries.push({ name, filename, mode, size: info.size });
+  }
+
+  const zip = new ZipFile();
+  const output = zip.outputStream as Readable;
+  zip.on("error", (error: Error) => output.destroy(error));
+  const timestamp = { mtime: new Date(1980, 0, 2), forceDosTimestamp: true };
+  let input: ReadStream | undefined;
+  try {
+    for (const { name, filename, mode, size } of entries) {
+      // Plugin entries use STORE so their checksum is independent of the runtime's zlib.
+      zip.addReadStreamLazy(name, { ...timestamp, mode, size, compress: !plugin && compressArchiveFile(name) }, (open) => {
+        if (output.destroyed) return;
+        input = fs.createReadStream(filename);
+        input.once("error", (error) => output.destroy(error));
+        open(null, input);
+      });
+    }
+    if (cover !== undefined) zip.addBuffer(cover, PUBLISH_GAME_COVER_PATH, { ...timestamp, compress: false });
+    zip.end();
+    let bytes = 0;
+    for await (const chunk of output) {
+      bytes += chunk.length;
+      if (maxBytes !== undefined && bytes > maxBytes)
+        throw new PublishError(`Publish artifact exceeds ${maxBytes / (1024 * 1024)} MB`, 413);
+      yield chunk;
+    }
+  } finally {
+    output.destroy();
+    input?.destroy();
+  }
 }
 
 const PUBLISH_CONTENTS_LISTED = 8;

@@ -5,6 +5,7 @@ import type { ProjectState } from "../shared/contracts.js";
 import { mediaFileInfo } from "../shared/media-files.js";
 import { listProjects, listWorkspaceFiles } from "./api.js";
 import { useNearViewport } from "./asset-gallery.js";
+import { AssetThumbnailProvider } from "./asset-thumbnail-cache.js";
 import { AssetThumbnail, assetTypeBadge, fileName, type BrowsableAsset } from "./asset-browser.js";
 import { Button, IconButton, Select } from "./ui/index.js";
 import { t } from "./i18n.js";
@@ -99,12 +100,12 @@ export function MediaPicker({ title, projectId, accept, includeReferences = fals
           {projects.length > 1 ? <Select size="sm" label={t("libraryFilters.project")} value={shown} onChange={setShown}
             options={projects.map((project) => ({ value: project.id, label: project.id === projectId ? t("libraryPicker.thisProject", { name: project.name }) : project.name }))} /> : null}
         </div>
-        <div className="canvas-video-picker-list">
+        <AssetThumbnailProvider key={shown}><div className="canvas-video-picker-list">
           {!listing?.files && !listing?.error ? <p><Spinner size="sm" /></p> : null}
           {listing?.error ? <p role="alert">{listing.error}</p> : null}
           {listing?.files && visible.length === 0 ? <p>{offered.length ? t("libraryPicker.noMatch") : t("libraryPicker.empty")}</p> : null}
           {visible.map((file) => <MediaPickerItem key={file.path} file={file} {...(multiple ? { selected: picked.some((item) => same(item, file)) } : {})} onSelect={() => multiple ? toggle(file) : onSelect?.(file)} />)}
-        </div>
+        </div></AssetThumbnailProvider>
         {multiple ? <footer className="library-picker-footer">
           <span>{t("libraryPicker.pickedCount", { count: picked.length, max: multiple.max })}</span>
           <Button variant="primary" disabled={picked.length < multiple.min} onClick={() => multiple.onSubmit(picked)}>{multiple.action(picked.length)}</Button>
@@ -117,7 +118,7 @@ export function MediaPicker({ title, projectId, accept, includeReferences = fals
 
 /** One file in the picker: its thumbnail, loaded once it scrolls near view, and its name. */
 function MediaPickerItem({ file, selected, onSelect }: { file: ProjectMedia; selected?: boolean; onSelect: () => void }) {
-  const [item, visible] = useNearViewport<HTMLButtonElement>(file.mediaType !== "model");
+  const [item, visible] = useNearViewport<HTMLButtonElement>(file.mediaType !== "model", true);
   const badge = assetTypeBadge(file.mediaType);
   const name = fileName(file.path);
   const title = file.prompt ?? name;
