@@ -11,6 +11,12 @@ for attempt in 1 2 3 4; do
     results=("${PIPESTATUS[@]}")
   fi
   if (( results[1] != 0 )); then exit "${results[1]}"; fi
+  # Bun reinstalls failed packages. An explicit ffmpeg target can live outside
+  # the package and its installer accepts an existing file, even a partial one.
+  if [[ -n ${FFMPEG_BIN:-} && -f "$FFMPEG_BIN" ]] &&
+    grep -Fq 'install script from "ffmpeg-static" exited' "$log"; then
+    exit "${results[0]}"
+  fi
   if (( attempt == 4 )) || grep -Fq 'lockfile had changes, but lockfile is frozen' "$log"; then
     exit "${results[0]}"
   fi
