@@ -27,7 +27,7 @@ vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   getExampleCover: async () => undefined,
   playExample,
   waitForRuntime: async () => undefined,
-  getHomeComposerCapabilities: async () => ({ plugins: [], skills: [] }),
+  getHomeComposerCapabilities: () => getCapabilities(),
   getProjectLocation: async () => ({ location: "/tmp/projects" }),
   createProject,
   createConversation: async () => ({ id: "first" }),
@@ -36,6 +36,7 @@ const created = { id: "maze", name: "Maze", type: "web-game", updatedAt: "2026-1
 let projects: typeof created[] = [];
 let projectTypes: import("../src/renderer/api.js").AvailableProjectType[] = [];
 const listTypes = vi.fn(async () => projectTypes);
+const getCapabilities = vi.fn(async () => ({ plugins: [], skills: [] }));
 const createProject = vi.fn(async (_input: unknown): Promise<typeof created> => created);
 const playExample = vi.fn(async (_id: string) => ({ url: "about:blank#example" }));
 vi.doMock(path.resolve("src/renderer/page-frame.tsx"), () => ({
@@ -203,14 +204,25 @@ it("lets the user replace an unavailable type before creating a project", async 
   expect(dialog.querySelector('[role="alert"]')).toBeNull();
 });
 
-it("keeps the plugin type chosen on Home when starting a blank project", async () => {
+it("saves once and creates one blank project of the chosen plugin type", async () => {
   projectTypes = [{ id: "acme/plain:game", title: "Plain", plugin: { id: "acme/plain", version: "1.0.0" } }];
-  await renderHome();
+  let saved!: () => void;
+  const pending = new Promise<void>((resolve) => { saved = resolve; });
+  const save = vi.fn(() => pending);
+  const onOpen = vi.fn();
+  createProject.mockClear();
+  await renderHome({ save, onOpen });
   const card = [...container!.querySelectorAll<HTMLButtonElement>(".new-game-card")].find((item) => item.textContent?.includes("Plain"));
   await act(async () => card!.click());
   const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === text)!;
-  await act(async () => button("Blank project").click());
+  const blank = button("Blank project");
+  await act(async () => { blank.click(); blank.click(); });
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(createProject).not.toHaveBeenCalled();
+  await act(async () => saved());
+  expect(createProject).toHaveBeenCalledTimes(1);
   expect(createProject).toHaveBeenCalledWith({ projectType: "acme/plain:game" });
+  expect(onOpen).toHaveBeenCalledTimes(1);
 });
 
 it("opens the new game dialog on a type card, keeps it while switching types, and creates the project from the prompt", async () => {
@@ -254,11 +266,17 @@ it("opens the new game dialog on a type card, keeps it while switching types, an
   expect(onCreate).toHaveBeenCalledWith(created, "first", "Make a maze", [], [], "normal", []);
   expect(dialog()).toBeNull();
 
-  // + opens it on General Game; Blank project creates one of that type and opens it, with no second dialog.
+  // + opens it on General Game; Blank project creates one of that type directly and keeps errors in place without stacking a second dialog.
+  getCapabilities.mockClear();
   await act(async () => container!.querySelector<HTMLButtonElement>(".home-first button[aria-label='New project']")!.click());
   expect(dialog()?.querySelector(".ui-dialog-title")?.textContent).toBe("General Game");
   // Choose project needs the desktop folder picker.
   expect(button("Choose project")).toBeUndefined();
+  createProject.mockRejectedValueOnce(new Error("Disk full"));
+  await act(async () => button("Blank project").click());
+  expect(dialog()?.textContent).toContain("Disk full");
+  expect(document.querySelector(".new-project-form")).toBeNull();
+  expect(getCapabilities).not.toHaveBeenCalled();
   await act(async () => button("Blank project").click());
   expect(createProject).toHaveBeenLastCalledWith({ type: "general" });
   expect(onOpen).toHaveBeenCalledWith(created.id, undefined);
