@@ -1,4 +1,5 @@
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
+import type { InspectSkillsResult, InstalledSkill, InstallSkillsRequest, InstallSkillsResult, SkillFileEntry, SkillScope, SkillsView } from "../shared/skills.js";
 import { mediaMigrationError } from "./media-migration-errors.js";
 import { modelFailureText } from "./agent-error-presentation.js";
 import { NO_TEXT_MODEL } from "../shared/contracts.js";
@@ -192,6 +193,8 @@ declare global {
       browsePluginDirectory: (pluginId: string) => Promise<void>;
       browseAccountDirectory?: (runtime: AccountRuntimeId, profileId: string) => Promise<void>;
       revealPluginSkill: (pluginId: string, skillId: string) => Promise<void>;
+      /** Older desktop builds lack it. */
+      revealSkill?: (scope: SkillScope, name: string, projectId?: string) => Promise<void>;
       selectPluginDirectory: () => Promise<string | undefined>;
       selectProjectDirectory: () => Promise<string | undefined>;
       /** Where a dropped file or folder is on disk, or "" for one made in the page. Older desktop builds lack it. */
@@ -1116,6 +1119,67 @@ export async function readPluginSkill(pluginId: string, skillId: string): Promis
   return request(`/plugins/${encodeURIComponent(pluginId)}/skill-content?id=${encodeURIComponent(skillId)}`);
 }
 
+
+/** Installed Skills: for every project, and every project's own. See docs/skills.md. */
+export function listSkills(): Promise<SkillsView> {
+  return request("/skills?projects=all");
+}
+
+/** Where a Skill would go: every project, or one project. */
+export type SkillTarget = { scope: "global" } | { scope: "project"; project: string };
+
+export function inspectSkills(source: InstallSkillsRequest["source"], target: SkillTarget): Promise<InspectSkillsResult> {
+  return request("/skills/inspect", { method: "POST", body: JSON.stringify({ source, ...target }) });
+}
+
+export function installSkills(source: InstallSkillsRequest["source"], target: SkillTarget, options: { names?: string[]; replace?: boolean } = {}): Promise<InstallSkillsResult> {
+  return request("/skills", { method: "POST", body: JSON.stringify({ source, ...target, ...options }) });
+}
+
+function skillArchiveQuery(file: File, target: SkillTarget, replace?: boolean, names?: string[]): string {
+  const query = new URLSearchParams({ scope: target.scope, name: file.name });
+  if (target.scope === "project") query.set("project", target.project);
+  if (replace) query.set("replace", "true");
+  for (const name of names ?? []) query.append("names", name);
+  return query.toString();
+}
+
+export function inspectSkillArchive(file: File, target: SkillTarget): Promise<InspectSkillsResult> {
+  return request(`/skills/archive/inspect?${skillArchiveQuery(file, target)}`, { method: "POST", body: file, headers: { "content-type": "application/zip" } });
+}
+
+export function installSkillArchive(file: File, target: SkillTarget, options: { names?: string[]; replace?: boolean } = {}): Promise<InstallSkillsResult> {
+  return request(`/skills/archive?${skillArchiveQuery(file, target, options.replace, options.names)}`, { method: "POST", body: file, headers: { "content-type": "application/zip" } });
+}
+
+const skillPath = (skill: Pick<InstalledSkill, "scope" | "name">) => `/skills/${skill.scope}/${encodeURIComponent(skill.name)}`;
+const skillProject = (project: string | undefined, prefix: "?" | "&") => project ? `${prefix}project=${encodeURIComponent(project)}` : "";
+
+export function removeSkill(skill: Pick<InstalledSkill, "scope" | "name">, project?: string): Promise<void> {
+  return request(`${skillPath(skill)}${skillProject(project, "?")}`, { method: "DELETE" });
+}
+
+/** To the other scope: `project` is where it goes, or where it comes from. */
+export function moveSkill(skill: Pick<InstalledSkill, "scope" | "name">, project: string): Promise<InstalledSkill> {
+  return request(`${skillPath(skill)}/move`, { method: "POST", body: JSON.stringify({ project }) });
+}
+
+export function setProjectSkillOn(projectId: string, name: string, on: boolean): Promise<SkillsView> {
+  return request(`/projects/${encodeURIComponent(projectId)}/skills/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify({ on }) });
+}
+
+export function listSkillFiles(skill: Pick<InstalledSkill, "scope" | "name">, project?: string): Promise<{ entries: SkillFileEntry[]; truncated: boolean }> {
+  return request(`${skillPath(skill)}/files${skillProject(project, "?")}`);
+}
+
+export async function readSkillFile(skill: Pick<InstalledSkill, "scope" | "name">, project: string | undefined, file: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetch(apiUrl(`${skillPath(skill)}/file?path=${encodeURIComponent(file)}${skillProject(project, "&")}`), {
+    headers: runtimeHeaders(),
+    ...(signal ? { signal } : {}),
+  });
+  if (!response.ok) throw await responseError(response);
+  return response.blob();
+}
 
 export async function publishProject(projectId: string, accessToken: string, metadata: Omit<PublishProjectRequest, "accessToken">): Promise<PublishResult> {
   const body: PublishProjectRequest = { accessToken, ...metadata };

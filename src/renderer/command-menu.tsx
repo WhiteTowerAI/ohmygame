@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from "react";
-import { CirclePlus, FolderWithFiles, House, Palette, Plug, UsersGroupRounded } from "./icons.js";
+import { CirclePlus, FolderWithFiles, House, Lightbulb, Palette, Plug, UsersGroupRounded } from "./icons.js";
 import { listProjects } from "./api.js";
 import { setAppearance } from "./appearance.js";
 import { parseAppRoute, projectHash, settingsHash, sidebarHash, type SidebarPage } from "./routes.js";
@@ -94,6 +94,7 @@ const PAGES: { page: SidebarPage; label: () => string; icon: typeof House }[] = 
   { page: "home", label: () => t("sidebar.home"), icon: House },
   { page: "projects", label: () => t("sidebar.projects"), icon: FolderWithFiles },
   { page: "community", label: () => t("sidebar.community"), icon: UsersGroupRounded },
+  { page: "skills", label: () => t("sidebar.skills"), icon: Lightbulb },
   { page: "plugins", label: () => t("sidebar.plugins"), icon: Plug },
 ];
 

@@ -791,7 +791,9 @@ preserves its type filter, search (`q`), and name sorting (`sort=name`) when
 returning or refreshing.
 
 Pages outside a project share one sidebar: Search, Home, Projects,
-Community, Plugins, **Quick access**, and the account. A link to the Library
+Community, Skills, Plugins, **Quick access**, and the account. Skills lists the
+Skills installed for every project and for each project, and those plugins
+bring ([skills.md](skills.md#the-skills-page)). A link to the Library
 page, which was removed, opens Home.
 
 ### Assets and their sources

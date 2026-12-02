@@ -97,9 +97,10 @@
 
 **做什么**
 
-- 导航：`src/renderer/routes.ts` 的 `SidebarPage` 加 `skills`，地址 `#/skills?tab=installed`（PR 4 之前只有「已安装」）和 `#/skills/<scope>/<name>?project=`；`src/renderer/app-sidebar.tsx` 的 `SECTIONS` 在「插件」前加一项。
+- 导航：`src/renderer/routes.ts` 的 `SidebarPage` 加 `skills`，地址 `#/skills`（PR 4 之前只有已安装的列表，不显示页签；PR 4 加 `?tab=discover`）和 `#/skills/<scope>/<name>?project=`；`src/renderer/app-sidebar.tsx` 的 `SECTIONS` 在「插件」前加一项。
 - 新文件 `src/renderer/skills.tsx`（页面）和 `src/renderer/skill-detail.tsx`（详情），`src/renderer/api.ts` 加 `/skills` 的调用。
-- **已安装**：按「所有项目 / 每个项目 / 来自插件」分组。每行有封面缩略图、名称、描述、来源；「⋯」菜单：在项目中试用、改范围、在访达中显示、删除。来自插件的 Skill 从 `/plugin-store/plugins` 的 Skill 列表来，点开跳到插件页。
+- **已安装**：按「所有项目 / 每个项目 / 来自插件」分组。每行有封面缩略图、名称、描述、来源；「⋯」菜单：改范围、在文件夹中显示、删除（「试试」在详情页）。来自插件的 Skill 从 `/plugin-store/plugins` 的 Skill 列表来，每个插件一行，点开跳到插件页。
+- daemon 补充：`GET /skills?projects=all`（所有项目各自的 Skill）、`POST /skills/inspect` 和 `/skills/archive/inspect`（安装前先读来源，供选择）、`GET /skills/:scope/:name/folder`（桌面版「在文件夹中显示」）。
 - **详情**：左边大预览加缩略图条（封面和 README 里的媒体），下面「介绍 / 文件」两个页签；右边名称、描述、安装范围按钮、信息行（来源、更新时间、大小、包含脚本）、标签。
   - README 用 `src/renderer/markdown-content.tsx` 渲染，图片、视频、音频指向 `/skills/:scope/:name/file`；`.glb` 用 `src/renderer/model-preview.tsx`；外链图片不加载，只显示链接。
   - 「文件」页签：左边文件树，右边预览（Markdown 渲染、代码原样、媒体播放）。
@@ -194,8 +195,8 @@
 
 | PR | 状态 |
 | --- | --- |
-| 1 | #1277 已开，等待审查 |
-| 2 | 未开始 |
+| 1 | #1277 已合并（2026-12-03） |
+| 2 | 进行中（`feat/skills-page`） |
 | 2b | 未开始（先出草图） |
 | 3 | 未开始（等维护者建仓库） |
 | 4 | 未开始 |

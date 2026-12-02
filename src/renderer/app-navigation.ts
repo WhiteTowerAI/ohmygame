@@ -139,6 +139,8 @@ function returnPageLabel(hash: string): string {
       return t("sidebar.community");
     case "game":
       return t("community.game");
+    case "skills":
+      return t("sidebar.skills");
     case "plugins":
       return t("sidebar.plugins");
     case "settings":

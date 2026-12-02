@@ -74,11 +74,21 @@ export interface SkillsView {
   global: InstalledSkill[];
   /** The project's own Skills, when the request named a project. */
   project?: InstalledSkill[];
+  /** With `projects=all`: every project that has Skills of its own, by id. */
+  projects?: { project: string; skills: InstalledSkill[] }[];
 }
 
 export interface InstallSkillsResult {
   installed: InstalledSkill[];
   /** What changed on the way, such as a renamed Skill, for the person. */
+  notes: string[];
+}
+
+/** What a source holds, before installing it. */
+export interface InspectSkillsResult {
+  skills: InstalledSkill[];
+  /** Those of them already installed where they would go; installing them needs `replace`. */
+  taken: string[];
   notes: string[];
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { communityProfileHash, communityHash, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginHash, pluginBuilderHash, pluginsSectionHash, pluginsTabHash, projectHash, projectsHash, providersHash, settingsHash, sidebarHash } from "../src/renderer/routes.js";
+import { communityProfileHash, communityHash, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginHash, pluginBuilderHash, pluginsSectionHash, pluginsTabHash, projectHash, projectsHash, providersHash, settingsHash, sidebarHash, skillsHash } from "../src/renderer/routes.js";
 
 describe("renderer routes", () => {
   it("uses Home as the default route", () => {
@@ -42,6 +42,18 @@ describe("renderer routes", () => {
     expect(projectsHash({ query: "", sort: "updated" })).toBe("#/projects");
     expect(parseAppRoute("#/projects?type=missing&q=Garden&sort=missing")).toEqual({ page: "projects", query: "Garden" });
     expect(parseAppRoute("#/projects?q=&sort=updated")).toEqual({ page: "projects" });
+  });
+
+  it("opens Skills and an installed Skill's page", () => {
+    expect(sidebarHash("skills")).toBe("#/skills");
+    expect(parseAppRoute("#/skills")).toEqual({ page: "skills" });
+    expect(parseAppRoute(skillsHash({ scope: "global", name: "hit-feel" }))).toEqual({ page: "skills", skill: { scope: "global", name: "hit-feel" } });
+    const inProject = { scope: "project" as const, name: "pixel-16", project: "a b" };
+    expect(skillsHash(inProject)).toBe("#/skills/project/pixel-16?project=a%20b");
+    expect(parseAppRoute(skillsHash(inProject))).toEqual({ page: "skills", skill: inProject });
+    // A project's Skill needs its project; a name that isn't a Skill's opens the list.
+    expect(parseAppRoute("#/skills/project/pixel-16")).toEqual({ page: "skills" });
+    expect(parseAppRoute("#/skills/global/Bad_Name")).toEqual({ page: "home" });
   });
 
   it("opens plugins from the main navigation and keeps Settings links working", () => {

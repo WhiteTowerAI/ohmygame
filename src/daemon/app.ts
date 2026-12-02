@@ -1665,6 +1665,8 @@ export function createApp(options: AppOptions = {}) {
         initialType: (CORE_PROJECT_TYPES as readonly string[]).includes(found.type) ? found.type : "general",
       };
     },
+    // Plugin Builder drafts are projects too, but not the person's games.
+    projects: () => projects.list().filter((project) => project.type !== "plugin").map((project) => project.id),
   });
   const pluginSetup = new PluginSetupManager(dataDirectory, piAgentDirectory, pluginMcpHost, pluginServices, invalidatePluginSessions, {
     create: (name, workspacePath) => projects.create(name, "plugin", workspacePath),

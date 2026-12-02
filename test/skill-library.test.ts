@@ -322,11 +322,17 @@ describe("Skill routes", () => {
     const library = new SkillLibrary(await temporary());
     const folder = await project();
     const app = Fastify();
-    registerSkillRoutes(app, { library, project: (id) => id === "p1" ? { folder, initialType: "general" } : undefined });
+    registerSkillRoutes(app, { library, project: (id) => id === "p1" ? { folder, initialType: "general" } : undefined, projects: () => ["p1", "gone"] });
+
+    const source = { type: "directory", path: await skillsRepository() };
+    const found = await app.inject({ method: "POST", url: "/skills/inspect", payload: { source, scope: "global" } });
+    expect(found.json()).toMatchObject({ skills: [{ name: "hit-feel" }, { name: "pixel-16", scripts: true }], taken: [] });
+    expect((await library.list()).global).toEqual([]);
 
     const installed = await app.inject({ method: "POST", url: "/skills", payload: { source: { type: "directory", path: await skillsRepository() }, scope: "global" } });
     expect(installed.statusCode).toBe(201);
     expect(installed.json().installed).toHaveLength(2);
+    expect((await app.inject({ method: "POST", url: "/skills/inspect", payload: { source, scope: "global" } })).json().taken).toEqual(["hit-feel", "pixel-16"]);
     expect((await app.inject({ method: "POST", url: "/skills", payload: { source: { type: "directory", path: folder }, scope: "project" } })).statusCode).toBe(400);
     expect((await app.inject({ method: "POST", url: "/skills", payload: { source: { type: "directory", path: folder }, scope: "project", project: "nope" } })).statusCode).toBe(404);
 
@@ -336,6 +342,10 @@ describe("Skill routes", () => {
     const moved = await app.inject({ method: "POST", url: "/skills/global/pixel-16/move", payload: { project: "p1" } });
     expect(moved.json()).toMatchObject({ name: "pixel-16", scope: "project" });
     expect((await app.inject({ url: "/skills?project=p1" })).json().project.map((item: { name: string }) => item.name)).toEqual(["pixel-16"]);
+    const all = (await app.inject({ url: "/skills?projects=all" })).json();
+    expect(all.global.map((item: { name: string }) => item.name)).toEqual(["hit-feel"]);
+    expect(all.projects).toMatchObject([{ project: "p1", skills: [{ name: "pixel-16", scope: "project" }] }]);
+    expect((await app.inject({ url: "/skills/project/pixel-16/folder?project=p1" })).json().path).toBe(path.join(await realpath(folder), ".agents", "skills", "pixel-16"));
 
     const readme = await app.inject({ url: "/skills/project/pixel-16/file?project=p1&path=README.md" });
     expect(readme.headers["content-type"]).toBe("text/plain; charset=utf-8");
@@ -345,6 +355,30 @@ describe("Skill routes", () => {
     expect((await app.inject({ url: "/skills/global/Bad_Name/files" })).statusCode).toBe(400);
 
     expect((await app.inject({ method: "DELETE", url: "/skills/project/pixel-16?project=p1" })).statusCode).toBe(204);
+    await app.close();
+  });
+
+  it("installs one or all of a ZIP's Skills, from the query as the daemon reads it", async () => {
+    const library = new SkillLibrary(await temporary());
+    // As in app.ts: query strings aren't coerced.
+    const app = Fastify({ ajv: { customOptions: { coerceTypes: false } } });
+    registerSkillRoutes(app, { library, project: () => undefined, projects: () => [] });
+    const zip = new ZipFile();
+    zip.addBuffer(Buffer.from(skill("alpha")), "pack/alpha/SKILL.md");
+    zip.addBuffer(Buffer.from(skill("beta")), "pack/beta/SKILL.md");
+    zip.end();
+    const chunks: Buffer[] = [];
+    for await (const chunk of zip.outputStream) chunks.push(chunk as Buffer);
+    const send = (query: string) => app.inject({ method: "POST", url: `/skills/archive?${query}`, headers: { "content-type": "application/zip" }, payload: Buffer.concat(chunks) });
+
+    const found = await app.inject({ method: "POST", url: "/skills/archive/inspect?scope=global&name=pack.zip", headers: { "content-type": "application/zip" }, payload: Buffer.concat(chunks) });
+    expect(found.json().skills.map((item: { name: string }) => item.name)).toEqual(["alpha", "beta"]);
+    const one = await send("scope=global&name=pack.zip&names=alpha");
+    expect(one.statusCode).toBe(201);
+    expect(one.json().installed.map((item: { name: string }) => item.name)).toEqual(["alpha"]);
+    expect((await send("scope=global&names=alpha&names=beta")).statusCode).toBe(409);
+    const again = await send("scope=global&names=alpha&names=beta&replace=true");
+    expect(again.json().installed.map((item: { name: string }) => item.name)).toEqual(["alpha", "beta"]);
     await app.close();
   });
 });

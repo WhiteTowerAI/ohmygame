@@ -515,6 +515,22 @@ handle("ohmygame:reveal-plugin-skill", async (event, pluginId: unknown, skillId:
   if (typeof result.path !== "string" || !path.isAbsolute(result.path)) throw new Error("Invalid Plugin Skill path");
   shell.showItemInFolder(result.path);
 });
+// An installed Skill's folder, which the daemon resolves and checks.
+handle("ohmygame:reveal-skill", async (event, scope: unknown, name: unknown, projectId: unknown) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid browse source");
+  if ((scope !== "global" && scope !== "project") || typeof name !== "string" || !/^[a-z0-9-]{1,64}$/.test(name)
+    || (projectId !== undefined && (typeof projectId !== "string" || !projectId || projectId.length > 200)) || !daemon) {
+    throw new Error("Invalid Skill");
+  }
+  const query = typeof projectId === "string" ? `?project=${encodeURIComponent(projectId)}` : "";
+  const response = await fetch(`${daemon.runtime.url}/skills/${scope}/${name}/folder${query}`, {
+    headers: { authorization: `Bearer ${daemon.runtime.token}` },
+  });
+  if (!response.ok) throw new Error("Skill is not available");
+  const result = await response.json() as { path?: unknown };
+  if (typeof result.path !== "string" || !path.isAbsolute(result.path)) throw new Error("Invalid Skill path");
+  shell.showItemInFolder(result.path);
+});
 // Removes a project from OhMyGame. The daemon moves the files of a project in
 // its own storage aside and says where; they go to the Trash from there, so
 // removing never deletes what the person made.

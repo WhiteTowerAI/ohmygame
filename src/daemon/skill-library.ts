@@ -10,6 +10,7 @@ import {
   SKILL_STAGING_PREFIX,
   SKILL_ARCHIVE_MAX_ENTRIES,
   type InstalledSkill,
+  type InspectSkillsResult,
   type InstallSkillsResult,
   type SkillFileEntry,
   type SkillInstallSource,
@@ -115,31 +116,21 @@ export class SkillLibrary {
 
   /** The same, from a ZIP the person chose. */
   async installArchive(archive: Buffer, place: SkillPlace, options: { name?: string; names?: string[]; replace?: boolean } = {}): Promise<InstallSkillsResult> {
-    const folder = await mkdtemp(path.join(tmpdir(), "ohmygame-skill-"));
-    const cleanup = () => rm(folder, { recursive: true, force: true });
-    try {
-      const file = path.join(folder, "skills.zip");
-      await writeFile(file, archive, { flag: "wx" });
-      const unpacked = path.join(folder, "skills");
-      await mkdir(unpacked);
-      await extractArchive(file, unpacked, {
-        maxEntries: SKILL_ARCHIVE_MAX_ENTRIES,
-        maxBytes: SKILL_ARCHIVE_MAX_BYTES,
-        include: (relative) => !relative.split("/").includes("__MACOSX"),
-        error: (reason) => new SkillLibraryError(`This ZIP can't be unpacked (${reason}).`),
-      });
-      const name = options.name?.replace(/\.zip$/i, "");
-      return await this.#installFetched({
-        root: await singleFolder(unpacked),
-        declared: ["."],
-        source: { type: "archive", ...(name ? { name } : {}) },
-        collection: name || "skills",
-        cleanup,
-      }, place, options);
-    } catch (cause) {
-      await cleanup();
-      throw cause;
-    }
+    return this.#installFetched(await this.#unpack(archive, options.name), place, options);
+  }
+
+  /** The Skills a source holds, without installing them, and which of them `place` already has. */
+  async inspect(source: SkillInstallSource, place: SkillPlace): Promise<InspectSkillsResult> {
+    return this.#inspectFetched(await this.#fetch(source), place);
+  }
+
+  async inspectArchive(archive: Buffer, place: SkillPlace, options: { name?: string } = {}): Promise<InspectSkillsResult> {
+    return this.#inspectFetched(await this.#unpack(archive, options.name), place);
+  }
+
+  /** A project's own Skills, without the ones for every project. */
+  async projectSkills(projectFolder: string): Promise<InstalledSkill[]> {
+    return this.#read({ scope: "project", folder: await projectFolderKey(projectFolder) });
   }
 
   async remove(name: string, place: SkillPlace): Promise<void> {
@@ -217,6 +208,12 @@ export class SkillLibrary {
     return folders.map((entry) => ({ path: path.join(entry, "SKILL.md") }));
   }
 
+  /** An installed Skill's folder. */
+  async folder(name: string, place: SkillPlace): Promise<string> {
+    await this.#writes;
+    return this.#skillFolder(name, place);
+  }
+
   /** A Skill's files, for its page. Hidden files are left out. */
   async files(name: string, place: SkillPlace): Promise<{ entries: SkillFileEntry[]; truncated: boolean }> {
     await this.#writes;
@@ -276,6 +273,58 @@ export class SkillLibrary {
       return result;
     } finally {
       await fetched.cleanup?.();
+    }
+  }
+
+  async #inspectFetched(fetched: Fetched, place: SkillPlace): Promise<InspectSkillsResult> {
+    const folder = await mkdtemp(path.join(tmpdir(), "ohmygame-skill-"));
+    try {
+      const copied = await copySkills(fetched.root, fetched.declared, path.join(folder, "new"), { label: fetched.collection }).catch((cause: unknown) => {
+        if (cause instanceof PluginConversionError) throw new SkillLibraryError(cause.message);
+        throw cause;
+      });
+      const names = Object.values(copied.skills).sort((a, b) => a.localeCompare(b));
+      if (!names.length) throw new SkillLibraryError("There is no SKILL.md here.");
+      const root = await this.#root(place, false);
+      const skills: InstalledSkill[] = [];
+      const taken: string[] = [];
+      for (const name of names) {
+        const skill = await describe(path.join(folder, "new", name), name, place.scope, undefined);
+        if (skill) skills.push(skill);
+        if (await exists(path.join(root, name))) taken.push(name);
+      }
+      return { skills, taken, notes: copied.notes };
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+      await fetched.cleanup?.();
+    }
+  }
+
+  async #unpack(archive: Buffer, fileName: string | undefined): Promise<Fetched> {
+    const folder = await mkdtemp(path.join(tmpdir(), "ohmygame-skill-"));
+    const cleanup = () => rm(folder, { recursive: true, force: true });
+    try {
+      const file = path.join(folder, "skills.zip");
+      await writeFile(file, archive, { flag: "wx" });
+      const unpacked = path.join(folder, "skills");
+      await mkdir(unpacked);
+      await extractArchive(file, unpacked, {
+        maxEntries: SKILL_ARCHIVE_MAX_ENTRIES,
+        maxBytes: SKILL_ARCHIVE_MAX_BYTES,
+        include: (relative) => !relative.split("/").includes("__MACOSX"),
+        error: (reason) => new SkillLibraryError(`This ZIP can't be unpacked (${reason}).`),
+      });
+      const name = fileName?.replace(/\.zip$/i, "");
+      return {
+        root: await singleFolder(unpacked),
+        declared: ["."],
+        source: { type: "archive", ...(name ? { name } : {}) },
+        collection: name || "skills",
+        cleanup,
+      };
+    } catch (cause) {
+      await cleanup();
+      throw cause;
     }
   }
 

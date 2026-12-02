@@ -86,18 +86,49 @@ nothing is installed then. `names` installs only some of a source's Skills,
 with the Skills they link to (`../other/…`). Moving a Skill to the other scope
 doesn't move the Skills it links to, so those links break until they move too.
 
+## The Skills page
+
+**Skills**, in the sidebar before Plugins (`#/skills`), lists the Skills for
+every project, then each project's own under the project's name, then the
+plugins that are on and bring Skills, one row each, which open the plugin's
+page. A row's menu moves a Skill to one project or to every project, shows its
+folder (desktop app) and removes it.
+
+**Add** reads a GitHub address, a folder or a ZIP first (`/skills/inspect`),
+lists the Skills it holds to choose from, says which would replace one already
+there, and installs the chosen ones for every project or for a project.
+
+A Skill's page (`#/skills/<scope>/<name>`, with `?project=<id>` for a
+project's own) shows:
+
+- **Pictures:** the cover, then the images and video its README shows, then
+  the rest of `preview/`, to pick from below the large one.
+- **About:** its README, or its `SKILL.md` without the frontmatter. Markdown's
+  image syntax shows an image, a video (`.mp4`, `.webm`, `.mov`), a sound
+  (`.mp3`, `.wav`, `.ogg`, `.m4a`) or a 3D model (`.glb`), from the Skill's
+  folder only: a web address is shown as its text, never loaded.
+- **Files:** its files beside the chosen one: Markdown rendered, text as it
+  is, media played.
+- Beside them, its name and description; **Try it**, which starts a
+  conversation with `$<name>` in the message box, in its project or in one the
+  person picks; and where it is used, how to call it, its source, when it was
+  installed, its size and whether it has scripts.
+
 ## Routes
 
 `project` is a project's id.
 
 | Route | Does |
 | --- | --- |
-| `GET /skills?project=` | The Skills for every project and, with a project, its own. With a project, each Skill for every project says whether it is `on` there. |
+| `GET /skills?project=` | The Skills for every project and, with a project, its own. With a project, each Skill for every project says whether it is `on` there. With `projects=all` instead, `projects` lists every project that has Skills of its own. |
 | `POST /skills` | Installs from `{ source: { type: "github", url } \| { type: "directory", path }, scope, project?, names?, replace? }` |
-| `POST /skills/archive?scope=&project=&name=&replace=` | Installs from a ZIP (`application/zip`) |
+| `POST /skills/inspect` | What `{ source, scope, project? }` holds, without installing it: `{ skills, taken, notes }`, where `taken` are the ones already installed there |
+| `POST /skills/archive?scope=&project=&name=&names=&replace=` | Installs from a ZIP (`application/zip`) |
+| `POST /skills/archive/inspect?scope=&project=&name=` | What a ZIP holds, as `/skills/inspect` |
 | `DELETE /skills/:scope/:name?project=` | Removes a Skill |
 | `POST /skills/:scope/:name/move` | Moves a Skill to the other scope: `{ project }` is the project it goes to or comes from |
 | `PUT /projects/:id/skills/:name` | `{ on }` for a Skill for every project, in that project |
+| `GET /skills/:scope/:name/folder?project=` | The Skill's folder, for the desktop app to show it |
 | `GET /skills/:scope/:name/files?project=` | A Skill's files, without hidden ones |
 | `GET /skills/:scope/:name/file?project=&path=` | One of them. Text files come as `text/plain`, media with its type, everything with `nosniff` and a sandboxing CSP. |
 
@@ -109,4 +140,6 @@ for every project, the project's for its own.
 `src/daemon/skill-library.ts` (the library), `src/daemon/skill-routes.ts`,
 `src/shared/skills.ts` (the shapes), and in `src/daemon/app.ts`,
 `projectPluginSkills`, which gives agent sessions plugins' Skills and these.
-Tests: `test/skill-library.test.ts`.
+The page: `src/renderer/skills.tsx`, `skill-detail.tsx`, `skill-add-dialog.tsx`
+and `skill-media.tsx`. Tests: `test/skill-library.test.ts`,
+`test/skills-page.test.tsx`.
