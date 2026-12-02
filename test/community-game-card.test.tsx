@@ -183,12 +183,22 @@ describe("Community like identity", () => {
     expect(onOpen).not.toHaveBeenCalled();
   });
 
-  it("does not ask to sign in while a saved session is restoring", async () => {
+  it.each(["card", "page"] as const)("disables the %s like until a saved session finishes restoring", async (variant) => {
     mocks.auth.state = { status: "loading" } as typeof mocks.auth.state;
     const unliked = { ...game, stats: { ...game.stats!, liked: false } };
-    await act(async () => root.render(<GameTile game={unliked} onOpen={vi.fn()} onStatsChange={vi.fn()} />));
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Like Example"]')!.click());
+    const renderStats = () => act(async () => root.render(<GameStats game={unliked} variant={variant} onChange={vi.fn()} />));
+    await renderStats();
+    const button = container.querySelector<HTMLButtonElement>('[aria-label="Like Example"]')!;
+    expect(button.disabled).toBe(true);
+    await act(async () => button.click());
     expect(mocks.auth.openSignIn).not.toHaveBeenCalled();
+    expect(mocks.like).not.toHaveBeenCalled();
+
+    mocks.auth.state = { status: "signed-out" } as typeof mocks.auth.state;
+    await renderStats();
+    expect(button.disabled).toBe(false);
+    await act(async () => button.click());
+    expect(mocks.auth.openSignIn).toHaveBeenCalledOnce();
     expect(mocks.like).not.toHaveBeenCalled();
   });
 

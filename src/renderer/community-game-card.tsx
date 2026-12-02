@@ -184,10 +184,9 @@ export function GameStats({
     setError(undefined);
   }, [game.id, userId]);
 
+  const likeDisabled = busy || !stats || auth.state.status === "loading";
   async function like() {
-    // A saved session may still be restoring; a like then waits for it rather than asking to sign in.
-    if (busy || !stats || !onChange || auth.state.status === "loading") return;
-    // Likes need an account; signing in is the like's first step.
+    if (likeDisabled || !onChange) return;
     if (!userId) return auth.openSignIn();
     setBusy(true);
     setError(undefined);
@@ -240,7 +239,7 @@ export function GameStats({
   );
   const likeProps = {
     onClick: () => void like(),
-    disabled: busy || !stats,
+    disabled: likeDisabled,
     "aria-pressed": liked,
     "aria-label": t(liked ? "community.unlikeGame" : "community.likeGame", {
       title: game.title,
