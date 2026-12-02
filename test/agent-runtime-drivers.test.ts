@@ -15,7 +15,7 @@ import { AgentRuntimeService } from "../src/daemon/agent-runtimes/service.js";
 import { OpenCodeDriver } from "../src/daemon/agent-runtimes/opencode.js";
 import { createServer, type ServerResponse } from "node:http";
 import type { DriverContext, HttpBridgeHandlers } from "../src/daemon/agent-runtimes/driver-context.js";
-import { AcpDriver } from "../src/daemon/agent-runtimes/acp.js";
+import { AcpDriver, CodexAcpDriver } from "../src/daemon/agent-runtimes/acp.js";
 import { setPluginAgentDefinitions } from "../src/daemon/agent-runtimes/definitions.js";
 import type {
   NativeToolResult,
@@ -3591,6 +3591,68 @@ describe("ACP adapter", () => {
       ]));
       await expect(driver.cancelNativeTask(terminal.id)).rejects.toThrow("cannot be stopped");
       expect(driver.hasBackgroundWork()).toBe(false);
+    } finally {
+      await driver.dispose();
+    }
+  });
+
+  it("shows the compactions Codex ACP reports as the conversation's, once each", async () => {
+    let sendUpdate!: (update: Record<string, unknown>) => void;
+    let initialize: Record<string, unknown> | undefined;
+    const clis = fakeCli((message, process) => {
+      if (message.type === "spawned") return;
+      const reply = (result: unknown) => process.send({ jsonrpc: "2.0", id: message.id, result });
+      sendUpdate = (update) => process.send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "root", update } });
+      switch (message.method) {
+        case "initialize":
+          initialize = message.params as Record<string, unknown>;
+          return reply({ protocolVersion: 2, capabilities: { session: { mcp: { http: {} } } } });
+        case "session/new":
+          return reply({
+            sessionId: "root",
+            configOptions: [
+              { configId: "model", category: "model", type: "select", currentValue: "smart", options: [{ value: "smart" }] },
+              { configId: "mode", category: "mode", type: "select", currentValue: "workspace-write", options: [{ value: "workspace-write" }] },
+            ],
+          });
+        case "session/set_config_option":
+          return reply({});
+        case "session/prompt": {
+          reply({ messageId: "user-1" });
+          const text = JSON.stringify(message.params);
+          if (text.includes("/compact")) {
+            sendUpdate({ sessionUpdate: "compaction_update", compactionId: "asked", status: "in_progress" });
+            sendUpdate({ sessionUpdate: "compaction_update", compactionId: "asked", status: "completed" });
+          } else {
+            sendUpdate({ sessionUpdate: "compaction_update", compactionId: "auto", status: "in_progress" });
+            sendUpdate({ sessionUpdate: "compaction_update", compactionId: "auto", status: "completed" });
+            sendUpdate({ sessionUpdate: "compaction_update", compactionId: "auto", status: "completed" });
+            sendUpdate({ sessionUpdate: "compaction_update", compactionId: "late", status: "failed", error: "Too large" });
+          }
+          return sendUpdate({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+        }
+      }
+    });
+    const driver = new CodexAcpDriver(await context({
+      model: "smart",
+      reasoningLevel: undefined,
+      env: { INITIAL_AGENT_MODE: "workspace-write" },
+      httpBridge: async () => ({ url: "http://127.0.0.1:1/mcp", token: "tok", revoke: () => {} }),
+    }), { name: "Codex", args: [], protocolVersion: 2 });
+    try {
+      const automatic = recordingSink(() => "allow");
+      await expect(driver.runTurn({ text: "Keep going", images: [], readOnly: false }, automatic.sink, new AbortController().signal))
+        .resolves.toEqual({ status: "completed" });
+      expect(initialize).toMatchObject({ capabilities: { session: { compaction: {} } } });
+      expect(automatic.calls.filter((call) => call.startsWith("compaction:"))).toEqual([
+        "compaction:start", "compaction:end", "compaction:start", "compaction:end",
+      ]);
+      expect(automatic.results.size).toBe(0);
+
+      const asked = recordingSink(() => "allow");
+      await driver.compact(asked.sink, new AbortController().signal);
+      expect(asked.calls.filter((call) => call.startsWith("compaction:"))).toEqual(["compaction:start", "compaction:end"]);
+      expect(clis).toHaveLength(1);
     } finally {
       await driver.dispose();
     }

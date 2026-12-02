@@ -400,7 +400,10 @@ status and recent output. Finished tasks fold into one row and are put away
 when the next message starts a turn; their results stay in the conversation.
 **Stop task** targets only the selected task when Codex advertises cancellation. Subagent approval cards remain answerable if
 the foreground turn ends while the subagent is still working. Planning and
-the conversation's permission mode still apply.
+the conversation's permission mode still apply. A compaction Codex starts by
+itself shows in the timeline like any other compaction, not as a tool call.
+The daemon logs once each ACP session update kind it does not read, so a
+Codex upgrade that adds one is visible.
 
 Reported background work keeps the process from being reclaimed by the idle
 timer. The task list is live session state. Reopening a chat in the same daemon

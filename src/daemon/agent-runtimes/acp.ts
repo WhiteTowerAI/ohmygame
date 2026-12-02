@@ -62,7 +62,7 @@ export class AcpConnection extends JsonRpcProcess {
       {
         protocolVersion: version,
         ...(version === 2
-          ? { capabilities: { elicitation: { form: {} } }, info: ACP_CLIENT }
+          ? { capabilities: { elicitation: { form: {} }, session: { compaction: {} } }, info: ACP_CLIENT }
           : {
               clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
               clientInfo: ACP_CLIENT,
@@ -310,6 +310,10 @@ interface AcpTurn {
   imports?: Promise<void>[];
   plans?: Map<string, string>;
   terminalOutput?: Map<string, string>;
+  /** Codex's own `/compact`, which the driver reports itself. */
+  compacting?: boolean;
+  /** Compactions Codex started by itself: whether each is still open. */
+  compactions?: Map<string, boolean>;
 }
 
 interface AcpState {
@@ -331,6 +335,30 @@ interface AcpState {
   listSkills: boolean;
   /** Whether a turn has heard the session's ID; the agent may start before any turn. */
   reported: boolean;
+}
+
+/**
+ * ACP v2 updates the driver reads, and those it leaves out on purpose. Any
+ * other kind is new to OhMyGame and is noted once, so a Codex upgrade that
+ * adds one shows in the daemon's log.
+ */
+const KNOWN_UPDATES = new Set([
+  "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update",
+  "terminal_update", "terminal_output_chunk", "usage_update", "state_update",
+  "subagent_update", "plan_update", "config_option_update", "current_mode_update",
+  "compaction_update",
+  // OhMyGame keeps its own copy, title and commands of the conversation.
+  "user_message", "user_message_chunk", "agent_message", "agent_thought",
+  "session_message", "session_message_chunk", "session_info_update",
+  "available_commands_update", "plan", "plan_removed", "replay_complete",
+  "compaction_summary_chunk", "cursor_update", "prompt_suggestions_update",
+]);
+const unhandledUpdates = new Set<string>();
+
+function noteUnhandledUpdate(agent: string, kind: unknown): void {
+  if (typeof kind !== "string" || KNOWN_UPDATES.has(kind) || unhandledUpdates.has(kind)) return;
+  unhandledUpdates.add(kind);
+  console.warn(`${agent} sent an ACP session update OhMyGame does not read: ${kind}`);
 }
 
 // Tools whose kind says little are matched to OhMyGame's own before they are shown.
@@ -374,6 +402,7 @@ export class AcpDriver implements NativeDriver {
       bridgeCards: new Set(),
       segment: 0,
       open: new Set(),
+      ...(this.agent.protocolVersion === 2 && input.text === "/compact" && !input.images.length ? { compacting: true } : {}),
     };
     this.#turn = turn;
     let submitted = false;
@@ -790,6 +819,7 @@ export class AcpDriver implements NativeDriver {
     const update = record(params.update);
     if (!update) return;
     if (this.agent.protocolVersion === 2) {
+      noteUnhandledUpdate(this.agent.name, update.sessionUpdate);
       this.#activity?.update(sessionId, update);
       if (update.sessionUpdate === "subagent_update" && typeof update.sessionId === "string") {
         const previous = this.#children.get(update.sessionId);
@@ -857,6 +887,9 @@ export class AcpDriver implements NativeDriver {
       case "tool_call_update":
         this.#toolCall(turn, this.#scopedTool(update, sessionId, child?.title));
         return;
+      case "compaction_update":
+        if (isRoot && !turn.compacting) this.#compaction(turn, update);
+        return;
       case "usage_update": {
         if (!isRoot) return;
         const used = count(update.used);
@@ -869,6 +902,27 @@ export class AcpDriver implements NativeDriver {
         return;
       }
     }
+  }
+
+  /** A compaction Codex started by itself, shown as the conversation's own. */
+  #compaction(turn: AcpTurn, update: Record<string, unknown>): void {
+    const id = update.compactionId;
+    if (typeof id !== "string") return;
+    const compactions = turn.compactions ??= new Map();
+    const open = compactions.get(id);
+    if (open === false) return;
+    const status = update.status;
+    if (status !== "in_progress" && status !== "completed" && status !== "failed" && status !== "cancelled") return;
+    // A compaction Codex reports only once it is over still shows as one.
+    if (open === undefined) turn.sink.compaction("start");
+    if (status === "in_progress") {
+      compactions.set(id, true);
+      return;
+    }
+    compactions.set(id, false);
+    turn.sink.compaction("end", status === "failed"
+      ? { error: typeof update.error === "string" && update.error ? update.error : `${this.agent.name} could not compact the conversation` }
+      : status === "cancelled" ? { aborted: true } : {});
   }
 
   #scopedTool(update: Record<string, unknown>, sessionId: unknown, child?: string): Record<string, unknown> {
