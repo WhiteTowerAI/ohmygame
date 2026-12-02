@@ -8,7 +8,7 @@ import path from "node:path";
 import { isPreviewViewport, MEDIA_MODEL_USAGES } from "../shared/contracts.js";
 import { hasGamePage, withRename, type GameRename } from "../shared/publish-v1.js";
 import { parseProjectAppearance } from "../shared/project-appearance.js";
-import type { MediaModelDefaults, ProjectAppearance, PreviewViewport, ProjectCoverMode, ProjectCoverState, ProjectOrigin, ProjectPackageManager, ProjectRunSettings, ProjectState, ProjectType, PublicationState, ToolJob } from "../shared/contracts.js";
+import type { MediaModelDefaults, ProjectAppearance, PreviewViewport, ProjectCoverMode, ProjectCoverState, ProjectOrigin, ProjectPackageManager, ProjectRunSettings, ProjectState, ProjectType, PublicationState } from "../shared/contracts.js";
 import { defaultProjectName } from "../shared/project-names.js";
 import { buildsWebPreview, isProjectType, isWebRuntimeProjectType, PLUGIN_PROJECT_KINDS, projectEngaged, supportsWebPreview } from "../shared/project-runtime.js";
 import { projectAssetAt, readProjectAssets, registerProjectAsset, removeProjectAssets, renameProjectAssets } from "./project-assets.js";
@@ -17,7 +17,6 @@ import { getWorkspaceMedia, resolveWorkspaceDirectory, resolveWorkspaceEntry } f
 import { legacyLibrary, type LegacyLibrary } from "./legacy-story-assets.js";
 import { isProjectPackageManager } from "./package-manager.js";
 import { removeCanvasAssetReferences, renameCanvasDocumentLinks } from "./canvas-workspace.js";
-import { readCanvasFile, writeCanvasJson } from "./canvas-files.js";
 import { writeAudioCompanions } from "./audio-files.js";
 import type { AudioAssetData } from "../shared/audio.js";
 import { ProjectCovers } from "./project-covers.js";
@@ -430,7 +429,6 @@ export class ProjectManager {
           return path.basename(sourcePath) !== "node_modules" && relative !== AGENT_ATTACHMENTS_DIRECTORY;
         },
       });
-      await bindCanvasHistory(path.join(duplicateDirectory, "workspace"), duplicateId);
       this.#settings.set(duplicateId, await this.#writeProject(duplicateDirectory, path.join(duplicateDirectory, "workspace"), metadata, "pending"));
     } catch (error) {
       await rm(duplicateDirectory, { recursive: true, force: true });
@@ -488,7 +486,6 @@ export class ProjectManager {
       await rename(workspacePath, path.join(staging, "workspace"));
       await migrateProjectLayout(path.join(staging, "workspace"));
       this.#settings.set(id, await this.#writeProject(staging, path.join(staging, "workspace"), metadata, "pending"));
-      await bindCanvasHistory(path.join(staging, "workspace"), id);
       await rename(staging, this.#projectDirectory(id));
     } catch (error) {
       await rm(staging, { recursive: true, force: true });
@@ -1771,32 +1768,6 @@ function parseFolderSettings(text: string): ProjectSettings | "unreadable" {
   } catch {
     return "unreadable";
   }
-}
-
-/**
- * Binds copied Canvas generation history to the project that now owns it.
- * Canvas rejects history recorded for another project; node IDs, status,
- * settings and outputs stay intact.
- */
-async function bindCanvasHistory(workspacePath: string, projectId: string): Promise<void> {
-  let jobs: unknown;
-  try {
-    // Retry inputs can contain inline images, exceeding the board-file limit.
-    const history = await readCanvasFile(workspacePath, "jobs.json", Infinity);
-    if (history === undefined) return;
-    jobs = JSON.parse(history) as unknown;
-  } catch {
-    // History that cannot be read stays as copied; Canvas reports it when opened.
-    return;
-  }
-  if (!Array.isArray(jobs)) return;
-  await writeCanvasJson(workspacePath, "jobs.json", (jobs as (ToolJob | null)[]).map((job) => {
-    if (!job?.context || typeof job.context !== "object") return job;
-    // A retry trusts its input's record of what plugins changed; a copied one can't bring its own.
-    const input = (job as { input?: unknown }).input;
-    const { requestedPrompt: _, pluginChanges: __, ...asked } = input && typeof input === "object" ? input as Record<string, unknown> : {};
-    return { ...job, context: { ...job.context, projectId }, ...(input && typeof input === "object" ? { input: asked } : {}) };
-  }));
 }
 
 async function exists(target: string): Promise<boolean> {

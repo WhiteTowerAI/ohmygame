@@ -1387,7 +1387,7 @@ registry. Copy the app data and selected projects while the app is closed.
   review. Counts distinguish built-in and plugin MiniMax references and unknown
   model IDs. Existing schema and cross-node checks still apply; editor layout
   files are read as part of board validation, without saving normalized data.
-- Job inspection reads `canvas/jobs.json` without creating a canvas, marking
+- Job inspection reads `.ohmygame/jobs/` and a `canvas/jobs.json` not yet moved there, without creating a canvas, marking
   running jobs interrupted, or saving history. The application's ordinary load
   path still performs its existing interruption handling. Retry ownership comes
   from saved `input.model`, not the current board or display model; disagreement,

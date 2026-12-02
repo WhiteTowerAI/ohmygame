@@ -97,8 +97,8 @@ task credentials.
 Fingerprints cover the endpoint, authentication/headers and effective request body.
 API keys are hashed into fingerprints and never saved in the journal. Hyper3D's
 subscription credential stays in the private journal; it is not included in public
-jobs or assets. Journal files use owner-only permissions. Canvas history stays
-in the project's existing `canvas/jobs.json` and does not store resolved inputs.
+jobs or assets. Journal files use owner-only permissions. Canvas history is kept
+in the project's `.ohmygame/jobs/`, one file per job, and does not store resolved inputs.
 
 Native task journals store `version: 1` alongside their existing stage entries,
 so older daemons can still find paid receipts. Loading a valid older

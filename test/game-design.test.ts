@@ -1,9 +1,10 @@
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/daemon/app.js";
-import { CanvasStore, readCanvasJobHistory, readCanvasDocument, removeCanvasAssetReferences } from "../src/daemon/canvas-workspace.js";
+import { CanvasStore, readCanvasDocument, removeCanvasAssetReferences } from "../src/daemon/canvas-workspace.js";
+import { inspectMediaJobs, pruneMediaJobs, readMediaJobs, writeMediaJob, type StoredJob } from "../src/daemon/media-jobs.js";
 import { ProjectManager } from "../src/daemon/projects.js";
 import { ProjectWrites } from "../src/daemon/project-writes.js";
 import { ToolRunner } from "../src/daemon/tools.js";
@@ -75,7 +76,7 @@ describe("Markdown design workspace", () => {
       await mkdir(path.join(folder, "boards"));
       await writeFile(path.join(folder, "board.tmp"), "{}");
       await rename(path.join(folder, "board.tmp"), path.join(folder, "boards", "current.json"));
-      await writeFile(path.join(folder, "jobs.json"), "[]");
+      await mkdir(path.join(workspace, ".ohmygame/jobs"), { recursive: true });
       await expect.poll(() => second.mock.calls.flat(2)).toEqual(expect.arrayContaining(["jobs", "board"]));
       expect(first).toHaveBeenCalledTimes(received);
     } finally { closeFirst(); closeSecond(); }
@@ -226,8 +227,7 @@ describe("Markdown design workspace", () => {
     const restored = new CanvasStore(projects, tools); stores.push(restored);
     expect((await restored.jobs(project.id))[0]).toMatchObject({ id: first.id, model: { provider: project.id, id: "project-image" } });
     expect(generate.mock.calls.map(([input]) => input.imageModel)).toEqual([{ provider: project.id, id: "project-image" }]);
-    const history = JSON.parse(await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8"));
-    expect(history[0].model).toEqual({ provider: project.id, id: "project-image" });
+    expect((await inspectMediaJobs(project.workspacePath))[0]!.model).toEqual({ provider: project.id, id: "project-image" });
     const saved = (await restored.board(project.id, boardId)).board.nodes[0]!;
     expect("model" in saved.data ? saved.data.model : undefined).toBeUndefined();
   });
@@ -493,9 +493,9 @@ describe("Markdown design workspace", () => {
     const { store, project, boardId, node } = await runtime({ generate }, "asset-canvas");
     const first = await store.generateNode(project.id, boardId, node.id);
     await expect.poll(() => generate.mock.calls.length).toBe(1);
-    // A directory in the file's place makes every save fail, as a file held open by another process does on Windows.
-    const history = path.join(project.workspacePath, "canvas/jobs.json");
-    await rm(history); await mkdir(history);
+    // A file in the folder's place makes every save fail, as a folder held open by another process does on Windows.
+    const history = path.join(project.workspacePath, ".ohmygame/jobs");
+    await rm(history, { recursive: true }); await writeFile(history, "");
     release();
     // The output reached the node, so the run succeeded even though the history didn't record it.
     // Windows tries a refused save again, so reading the history waits longer there.
@@ -857,16 +857,42 @@ describe("Markdown design workspace", () => {
     } });
     await writeFile(path.join(project.workspacePath, "canvas/jobs.json"), JSON.stringify([{ id: "interrupted", toolId: "generate-image", context: { projectId: project.id, boardId, nodeId: node.id }, status: "running", createdAt: "now", input: { prompt: "Garden" } }]));
     const before = await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8");
-    expect((await readCanvasJobHistory(project.workspacePath, project.id))[0].status).toBe("running");
-    await expect(readCanvasJobHistory(project.workspacePath, "wrong-project")).rejects.toThrow("Invalid generation history");
+    // Inspecting history changes nothing.
+    expect((await inspectMediaJobs(project.workspacePath))[0]).toMatchObject({ status: "running", input: { prompt: "Garden" } });
     expect(await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8")).toBe(before);
     expect((await store.jobs(project.id))[0]).toMatchObject({ status: "cancelled", error: expect.stringContaining("interrupted") });
-    // Earlier versions kept the input for a retry the canvas no longer offers.
-    expect(JSON.parse(await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8"))[0]).not.toHaveProperty("input");
+    // The history moves into one file per job, without the input earlier versions kept for a retry the canvas no longer offers.
+    await expect(readFile(path.join(project.workspacePath, "canvas/jobs.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    const moved = JSON.parse(await readFile(path.join(project.workspacePath, ".ohmygame/jobs/interrupted.json"), "utf8"));
+    expect(moved).toMatchObject({ status: "cancelled" });
+    expect(moved).not.toHaveProperty("input");
     // Quitting stops a running job the same way, and points to generating again rather than a retry.
     await store.start(project.id, boardId, node.id, "generate-image", { prompt: "Garden" }); await expect.poll(() => started).toBe(true);
     await store.close();
-    expect(JSON.parse(await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8"))[0]).toMatchObject({ status: "cancelled", error: "Generation interrupted. Generate again to start a new request." });
+    expect((await inspectMediaJobs(project.workspacePath))[0]).toMatchObject({ status: "cancelled", error: "Generation interrupted. Generate again to start a new request." });
+  });
+  it("keeps one file per job, leaving files it can't read and only trimming unsuccessful jobs", async () => {
+    const workspace = await temp(), folder = path.join(workspace, ".ohmygame/jobs");
+    const job = (id: string, status: StoredJob["status"], minute: number): StoredJob => ({ id, toolId: "generate-image", status, title: id, createdAt: new Date(Date.UTC(2026, 11, 1, 0, minute)).toISOString(), context: { projectId: "p", boardId: "b", nodeId: id } });
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, "kept.json"), JSON.stringify({ ...job("kept", "succeeded", 0), title: "Already moved" }));
+    await writeFile(path.join(folder, "future.json"), "{ \"version\": 3");
+    const canvasHistoryFolder = path.join(workspace, "canvas");
+    await mkdir(canvasHistoryFolder);
+    // A job already in the folder isn't replaced by the older file's copy, even one this version can't read.
+    await writeFile(path.join(canvasHistoryFolder, "jobs.json"), JSON.stringify([job("kept", "succeeded", 0), job("old", "failed", 1), job("future", "failed", 2)]));
+    await expect(inspectMediaJobs(workspace)).rejects.toThrow("future.json can't be read");
+    expect((await readMediaJobs(workspace)).map((stored) => [stored.id, stored.title])).toEqual([["old", "old"], ["kept", "Already moved"]]);
+    expect(await readFile(path.join(folder, "future.json"), "utf8")).toBe("{ \"version\": 3");
+    const failed = Array.from({ length: 85 }, (_, index) => job(`failed-${index}`, index % 2 ? "failed" : "cancelled", 100 - index));
+    for (const stored of failed) await writeMediaJob(workspace, stored);
+    const left = await pruneMediaJobs(workspace, await readMediaJobs(workspace));
+    expect(left.filter((stored) => stored.status !== "succeeded")).toHaveLength(80);
+    expect(left.some((stored) => stored.id === "kept")).toBe(true);
+    expect((await readdir(folder)).filter((name) => name.startsWith("failed-") || name === "old.json")).toHaveLength(80);
+    await rm(folder, { recursive: true });
+    await symlink(await temp(), folder, process.platform === "win32" ? "junction" : "dir");
+    await expect(writeMediaJob(workspace, job("new", "running", 200))).rejects.toThrow("must be a folder");
   });
   it("keeps generation history usable in a duplicated project", async () => {
     const { store, projects, project, boardId, node } = await runtime();
@@ -1105,8 +1131,7 @@ describe("Markdown design workspace", () => {
     await generating;
 
     await app.close();
-    const history = JSON.parse(await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8"));
-    expect(history[0]).toMatchObject({ status: "cancelled" });
+    expect((await inspectMediaJobs(project.workspacePath))[0]).toMatchObject({ status: "cancelled" });
     expect(generate).toHaveBeenCalledTimes(1);
   });
   it.each(["web-game", "asset-canvas"] as const)("generates from a saved %s document snapshot and rejects stale revisions before calling the model", async (type) => {
@@ -1420,8 +1445,7 @@ describe("Seedance canvas model migration", () => {
     const migrating = new CanvasStore(state.projects, state.tools, undefined, { seedance: true }); stores.push(migrating);
     await migrating.board(state.project.id, state.boardId);
     expect((await migrating.jobs(state.project.id))[0]?.error).toContain("Check its result and billing");
-    const file = path.join(state.project.workspacePath, "canvas/jobs.json"), before = await readFile(file, "utf8");
-    expect(JSON.parse(before)[0]).toMatchObject({ error: "Original provider error", recoveryId: run.mock.calls[0]![3]?.recoveryId });
+    expect((await inspectMediaJobs(state.project.workspacePath))[0]).toMatchObject({ error: "Original provider error", recoveryId: run.mock.calls[0]![3]?.recoveryId });
   });
 
   it.each([false, true])("maps image and video selections only in committed Seedance profiles (%s)", async (committed) => {

@@ -40,6 +40,7 @@ import type { ProjectManager } from "./projects.js";
 import { refreshStoryGuides } from "./story-guides.js";
 import {
   AUTOMATIC_COVER_FILE,
+  MEDIA_JOBS_DIRECTORY,
   PROJECT_BUILD_DIRECTORY,
   PROJECT_LOCAL_DIRECTORY,
   PROJECT_SETTINGS_FILE,
@@ -66,6 +67,8 @@ const EXCLUDED_AT_ROOT = new Set([
   ".ohmygame-install-pending",
   // compat: since beta.5.5, remove from beta.7 and 2026-12-06. Projects kept agent attachments in `.data/`.
   ".data/agent-attachments",
+  MEDIA_JOBS_DIRECTORY,
+  // compat: since beta.5.13, remove from beta.7 and 2027-01-05. The canvas kept its generation history here.
   "canvas/jobs.json",
 ]);
 const SKIPPED_ON_IMPORT_AT_ROOT = new Set([

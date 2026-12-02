@@ -456,7 +456,7 @@ describe("project archive import", () => {
     ).toHaveLength(1);
   });
 
-  it("gives the project a new identity and binds its Canvas generation history", async () => {
+  it("gives the project a new identity and keeps its Canvas generation history as it was", async () => {
     const dataDirectory = await temporaryDirectory();
     const projects = new ProjectManager(dataDirectory);
     const job = {
@@ -519,7 +519,7 @@ describe("project archive import", () => {
           "utf8",
         ),
       ),
-    ).toEqual([{ ...job, context: { ...job.context, projectId: project.id } }]);
+    ).toEqual([job]);
     // An archive from before keeps OhMyGame's files in `.data/`; they move into `.ohmygame/`.
     expect(await listFiles(project.workspacePath)).toEqual([
       ".ohmygame/.gitignore",

@@ -125,8 +125,8 @@ canvas/
   tables/<table-id>.json
   editor/<board-id>.json
   schemas/{index,board,layout,table}.schema.json
-  jobs.json
 .ohmygame/assets.json   the project's media records, which the canvas refers to by ID
+.ohmygame/jobs/         generation history, one file per job
 .ohmygame/media/        media the canvas generates or copies in
 ```
 
