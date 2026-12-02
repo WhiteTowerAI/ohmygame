@@ -904,6 +904,16 @@ export function createApp(options: AppOptions = {}) {
     mediaRequests,
     options.audioGenerator ? undefined : () => providerAudio.catalog(),
     () => projects.get(projectId)?.mediaModelDefaults,
+    options.model3DGenerator ? undefined : {
+      models: async (operation) => (operation === "image" || operation === "text" ? (await providerModels3D.catalog()).models : await providerModels3D.operationModels())
+        .filter((model) => (model.operations ?? ["image"]).includes(operation)),
+      // With no 3D model connected, there is none to report.
+      resolve: (operation, model) => tools.model3D(operation, model, projectId).catch((cause) => {
+        if (cause instanceof ToolRunError && cause.statusCode === 503) return {};
+        throw cause;
+      }),
+      actions: (model, rig) => tools.animationActions(model, rig),
+    },
   );
   const tools = new ToolRunner(
     dataDirectory,

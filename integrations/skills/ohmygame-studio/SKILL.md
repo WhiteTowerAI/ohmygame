@@ -32,9 +32,14 @@ credits, so:
   asked.
 - Start 3D from an approved image: `generate_image` first, then
   `generate_3d_asset` with `imagePath`, then `animate_3d_asset` for rigged
-  characters.
+  characters. `inspect_media_models` with `media` `3d` gives a model's face
+  count range; with `animation` it lists the moves you can name.
 - Results name the saved file's workspace-relative path. Read the file with
   your own tools to check it before using it in the game.
+- In a project with a canvas, each result also goes on it as a node, and
+  the result names the board and node. To redo one, call the tool again
+  with that `boardId` and `nodeId`: that keeps the node and its history,
+  and optional settings you leave out stay as they were.
 - `generate_audio` makes speech, sound effects and music. Set `kind` and
   OhMyGame picks a model that makes it, or pick a `model` yourself. For a
   text-to-speech model the prompt is the exact line to speak; otherwise it
@@ -52,7 +57,7 @@ waiting; `cancel_job` stops a job the person no longer wants.
 Projects keep design docs, concept art and assets on a canvas under
 `canvas/`. If you change files there, run `canvas_check` and fix what it
 reports. `canvas_initialize` creates the canvas in a project without one.
-`generate_canvas_media` generates into an existing canvas node.
+`generate_canvas_media` generates nodes you wrote into the board files.
 
 ## Playtest
 

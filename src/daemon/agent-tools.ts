@@ -92,6 +92,11 @@ const mediaModelParameter = (description = "Override the project or global defau
 }, { description });
 
 const imageSourceParameter = Type.String({ minLength: 1 });
+/** Tripo's rig version and body type; an animation library depends on them. */
+const rigParameters = {
+  rigModel: Type.Optional(Type.Union([Type.Literal("v1.0-20240301"), Type.Literal("v2.5-20260210"), Type.Literal("v3.0-20260909")])),
+  rigType: Type.Optional(Type.Union([Type.Literal("biped"), Type.Literal("quadruped"), Type.Literal("hexapod"), Type.Literal("octopod"), Type.Literal("serpentine"), Type.Literal("aquatic")])),
+};
 const imageParameters = {
   sourcePath: imageSourceParameter,
   format: Type.Optional(Type.Union([Type.Literal("png"), Type.Literal("jpeg"), Type.Literal("webp")])),
@@ -429,18 +434,25 @@ export function createAgentTools(
   }), ...(mediaModels ? [defineTool({
     name: MEDIA_MODEL_QUERY,
     label: "Inspect Media Models",
-    description: "Inspect the effective project generation model and supported parameters without generating anything. List connected alternatives only when needed to satisfy a request or select another model.",
+    description: "Inspect the effective project generation model and supported parameters without generating anything. List connected alternatives only when needed to satisfy a request or select another model. For 3d it gives the face count range and texture support; for animation, the moves the model's library offers, by name.",
     parameters: Type.Object({
-      media: Type.Union([Type.Literal("image"), Type.Literal("audio"), Type.Literal("video")]),
+      media: Type.Union([Type.Literal("image"), Type.Literal("audio"), Type.Literal("video"), Type.Literal("3d"), Type.Literal("animation")], { description: "3d is generate_3d_asset; animation is animate_3d_asset." }),
       kind: Type.Optional(Type.Union(AUDIO_KINDS.map((kind) => Type.Literal(kind)), { description: "Audio only. Selects the relevant default and filters alternatives." })),
-      model: Type.Optional(mediaModelParameter("Inspect a model by its exact provider and model ID.")),
-      search: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Search connected model or provider names and IDs." })),
+      operation: Type.Optional(Type.Union([Type.Literal("image"), Type.Literal("text"), Type.Literal("retexture"), Type.Literal("remesh")], { description: "3d only; defaults to image." })),
+      ...rigParameters,
+      model: Type.Optional(mediaModelParameter("Inspect a model by its exact provider and model ID. For animation, the moves listed are this model's.")),
+      search: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Search connected model or provider names and IDs; for animation, move names and categories." })),
       offset: Type.Optional(Type.Integer({ minimum: 0, description: "For subsequent pages, pass the previous result’s nextOffset." })),
       alternatives: Type.Optional(Type.Boolean({ description: "Include up to 12 connected alternatives even without a search." })),
     }),
     execute: async (_toolCallId, input, signal) => {
       if (input.kind && input.media !== "audio") throw new Error("kind only applies to audio models");
-      const details = await mediaModels.inspect(input.media, input, signal);
+      if (input.operation && input.media !== "3d") throw new Error("operation only applies to 3d models");
+      if ((input.rigModel || input.rigType) && input.media !== "animation") throw new Error("rigModel and rigType only apply to animation");
+      const { media, operation, rigModel, rigType, ...options } = input;
+      const details = media === "3d" || media === "animation"
+        ? await mediaModels.inspect3D(media === "animation" ? "animate" : operation ?? "image", { ...options, ...(rigModel || rigType ? { rig: { rigModel, rigType } } : {}) }, signal)
+        : await mediaModels.inspect(media, options, signal);
       return { content: [{ type: "text", text: JSON.stringify(details) }], details };
     },
   })] : []), defineTool({
@@ -578,8 +590,7 @@ export function createAgentTools(
     parameters: Type.Object({
       modelPath: Type.String({ description: "Path to a GLB model in the current project workspace" }),
       model: Type.Optional(mediaModelParameter()),
-      rigModel: Type.Optional(Type.Union([Type.Literal("v1.0-20240301"), Type.Literal("v2.5-20260210"), Type.Literal("v3.0-20260909")])),
-      rigType: Type.Optional(Type.Union([Type.Literal("biped"), Type.Literal("quadruped"), Type.Literal("hexapod"), Type.Literal("octopod"), Type.Literal("serpentine"), Type.Literal("aquatic")])),
+      ...rigParameters,
       animateInPlace: Type.Optional(Type.Boolean()),
       actions: Type.Optional(Type.Array(Type.String({ minLength: 1 }), {
         minItems: 1,

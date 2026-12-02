@@ -21,6 +21,9 @@ connection shows. Any other file is recorded in `.ohmygame/assets.json` and
 referenced by its ID. The result gives the path and the board, node and asset
 IDs. A plugin's workspace keeps no canvas, so there the same settings make the
 file directly. Local media can reference existing project-relative paths.
+Before a 3D call, `inspect_media_models` with `media: "3d"` gives the model's
+face count range and texture support, and with `media: "animation"` the moves
+its library offers for a rig, by name.
 
 New Asset Canvas boards start empty. Asset presets come from the bottom-toolbar
 picker, grouped into preset packs. A pack is one style from one source; search

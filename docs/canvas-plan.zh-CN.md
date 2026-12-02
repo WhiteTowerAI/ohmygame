@@ -139,7 +139,7 @@
 
 - `inspect_media_models` 覆盖 3D 模型和动画动作（按模型和骨骼版本列出动作名和 ID）。
 - `canvas/AGENTS.md`（`CANVAS_INSTRUCTIONS`）补上 `model-3d`、`animate-3d` 节点。
-- 外部 MCP（`external-mcp.ts`）同样生效；`integrations/skills/ohmygame-studio/SKILL.md` 和预装的 web-game-studio Skill 里「独立素材用 `generate_3d_asset`」改掉，补上动画和音频。
+- 外部 MCP（`external-mcp.ts`）同样生效；`integrations/skills/ohmygame-studio/SKILL.md` 补上放上画板和 `nodeId`；web-game-studio 的 Skill 已移到 ohmygame-skills 仓库，那里「独立素材用 `generate_3d_asset`」在本 PR 合并后另开 PR 改掉。
 
 **测试**：`test/game-design.test.ts`（放上画板、`nodeId` 加版本、来源连线、没有画布时先建、插件工作区不建画布）、`test/agent-tools.test.ts`、`test/external-mcp.test.ts`。
 
