@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { rename, rm } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import { downloadRelease } from "../src/daemon/plugin-releases.js";
+import { downloadRelease, PluginReleaseError } from "../src/daemon/plugin-releases.js";
 
 // Shared by the scripts that prepare pinned third-party content under .runtime/.
 
@@ -47,15 +47,16 @@ export async function downloadWithRetry(
   file: string,
   maxBytes: number,
   signal?: AbortSignal,
-  { download = downloadRelease, pause = sleep as (ms: number) => Promise<unknown> } = {},
+  { download = downloadRelease, pause = (ms: number): Promise<void> => sleep(ms, undefined, { signal }) } = {},
 ): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
+    signal?.throwIfAborted();
     try {
       return await download(url, file, maxBytes, signal);
     } catch (cause) {
       // The download refuses to overwrite, so a partial file would fail the next attempt.
       await rm(file, { force: true });
-      if (attempt === DOWNLOAD_ATTEMPTS || signal?.aborted) throw cause;
+      if (attempt === DOWNLOAD_ATTEMPTS || signal?.aborted || (cause instanceof PluginReleaseError && !cause.retryable)) throw cause;
       console.warn(`Download of ${url} failed (${cause instanceof Error ? cause.message : String(cause)}); trying again`);
       await pause(1_000 * 2 ** attempt);
     }
