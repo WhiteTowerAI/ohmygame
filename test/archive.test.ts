@@ -8,6 +8,8 @@ import sharp from "sharp";
 import yauzl, { type Entry } from "yauzl";
 import {
   ArtifactBuilder,
+  clearStaleGameArchives,
+  type GameArchive,
   createPluginArchive,
   publishContents,
 } from "../src/daemon/publish/archive.js";
@@ -27,8 +29,8 @@ describe("publish archives", () => {
     // Games made before OhMyGame's multiplayer may use PeerJS; they keep publishing and exporting.
     const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-peerjs-publish-"));
     await writeFile(path.join(directory, "index.html"), '<script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>');
-    await expect(new ArtifactBuilder().create(projectAt(directory))).resolves.toBeInstanceOf(Buffer);
-    await expect(new ArtifactBuilder().build(projectAt(directory))).resolves.toBeInstanceOf(Buffer);
+    await expect(new ArtifactBuilder().create(projectAt(directory)).then(archiveBytes)).resolves.toBeInstanceOf(Buffer);
+    await expect(new ArtifactBuilder().build(projectAt(directory)).then(archiveBytes)).resolves.toBeInstanceOf(Buffer);
   });
 
   it("requires the build to retain the declared multiplayer deployment", async () => {
@@ -49,14 +51,14 @@ describe("publish archives", () => {
     await expect(builder.create(projectAt(directory))).rejects.toThrow(/needs OhMyGame's game service/);
     const fetchDeployment = vi.fn(async () => Response.json(localConfig));
     vi.stubGlobal("fetch", fetchDeployment);
-    await expect(builder.createLocal(projectAt(directory))).resolves.toBeInstanceOf(Buffer);
+    await expect(builder.createLocal(projectAt(directory)).then(archiveBytes)).resolves.toBeInstanceOf(Buffer);
     expect(fetchDeployment).toHaveBeenCalledWith(new URL("http://127.0.0.1:43130/v1/games/gomoku/deployments/local-v1"), expect.objectContaining({ redirect: "error" }));
 
     // An export has no OhMyGame game to register rooms for: it keeps the deployment the
     // build names, with or without a game service, and asks no service about it.
     fetchDeployment.mockClear();
     for (const exporter of [builder, new ArtifactBuilder({ gameServiceUrl: "https://games.example" })]) {
-      await expect(exporter.build(projectAt(directory))).resolves.toBeInstanceOf(Buffer);
+      await expect(exporter.build(projectAt(directory)).then(archiveBytes)).resolves.toBeInstanceOf(Buffer);
       const folder = await mkdtemp(path.join(tmpdir(), "ohmygame-export-multiplayer-"));
       await exporter.buildFolder(projectAt(directory), folder);
       expect(JSON.parse(fs.readFileSync(path.join(folder, "manifest.json"), "utf8")).multiplayer).toEqual(localConfig);
@@ -199,7 +201,7 @@ describe("publish archives", () => {
     await expect(new ArtifactBuilder().create({
       id: "environment-test", name: "Game", type: "web-game", updatedAt: new Date(0).toISOString(),
       workspacePath, preview: { status: "stopped" },
-    })).resolves.toBeInstanceOf(Buffer);
+    }).then(archiveBytes)).resolves.toBeInstanceOf(Buffer);
     expect(process.env.ESBUILD_BINARY_PATH).toBe("/app/esbuild");
   });
 
@@ -264,7 +266,7 @@ describe("publish archives", () => {
         workspacePath,
         startupDirectory: "apps/game",
         preview: { status: "stopped" },
-      }),
+      }).then(archiveBytes),
     ).resolves.toBeInstanceOf(Buffer);
   });
 
@@ -344,6 +346,60 @@ describe("publish archives", () => {
     expect(await zipFile(await new ArtifactBuilder().build(project), "photo.jpg")).toContain("Phone");
   });
 
+  it("recovers abandoned ZIPs on profile restart while keeping other cache contents and profiles", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "ohmygame-archive-restart-"));
+    const profile = path.join(root, "profile");
+    const workspace = path.join(root, "workspace");
+    try {
+      await mkdir(workspace);
+      await writeFile(path.join(workspace, "index.html"), "game");
+      await clearStaleGameArchives(profile);
+      const first = new ArtifactBuilder({ dataDirectory: profile });
+      const [abandoned, second, otherProfile] = await Promise.all([
+        first.build(projectAt(workspace)), first.build(projectAt(workspace)),
+        new ArtifactBuilder({ dataDirectory: path.join(root, "other-profile") }).build(projectAt(workspace)),
+      ]);
+      const cache = path.join(profile, "cache", "game-archives");
+      expect(path.dirname(abandoned.file)).toBe(cache);
+      const unrelatedDirectory = "ohmygame-abbacafe-beef-4abc-8abc-0123456789ab.zip";
+      await mkdir(path.join(cache, unrelatedDirectory));
+      await writeFile(path.join(cache, "someone-elses.zip"), "keep");
+
+      await clearStaleGameArchives(profile);
+
+      expect((await fs.promises.readdir(cache)).sort()).toEqual([unrelatedDirectory, "someone-elses.zip"]);
+      await expect(fs.promises.stat(second.file)).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await fs.promises.stat(otherProfile.file)).size).toBe(otherProfile.byteLength);
+      const current = await new ArtifactBuilder({ dataDirectory: profile }).build(projectAt(workspace));
+      await abandoned.dispose();
+      expect((await fs.promises.stat(current.file)).size).toBe(current.byteLength);
+      await current.dispose();
+      await otherProfile.dispose();
+    } finally {
+      await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+
+  it("removes a partial publish ZIP that exceeds the byte limit", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-publish-limit-"));
+    const workspace = path.join(directory, "workspace");
+    try {
+      await mkdir(workspace);
+      await writeFile(path.join(workspace, "index.html"), "game");
+      const file = await fs.promises.open(path.join(workspace, "clip.mp4"), "wx");
+      try {
+        await file.truncate(100 * 1024 * 1024);
+      } finally {
+        await file.close();
+      }
+      for (const variable of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(variable, directory);
+      await expect(new ArtifactBuilder().create(projectAt(workspace))).rejects.toMatchObject({ statusCode: 413 });
+      expect(await fs.promises.readdir(directory)).toEqual(["workspace"]);
+    } finally {
+      await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("rejects when a file in the publish output cannot be read", async () => {
     const workspacePath = await mkdtemp(path.join(tmpdir(), "ohmygame-archive-unreadable-"));
     await writeFile(path.join(workspacePath, "index.html"), "game");
@@ -360,10 +416,11 @@ describe("publish archives", () => {
     const source = await mkdtemp(path.join(tmpdir(), "ohmygame-archive-removed-"));
     await writeFile(path.join(source, "first.txt"), "first");
     await writeFile(path.join(source, "second.txt"), "second");
-    const mocked = vi.spyOn(fs, "stat").mockImplementation(((...args: unknown[]) => {
-      const callback = args.at(-1) as (error: NodeJS.ErrnoException) => void;
-      queueMicrotask(() => callback(Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT" })));
-    }) as typeof fs.stat);
+    const open = fs.createReadStream;
+    const mocked = vi.spyOn(fs, "createReadStream").mockImplementation((file, options) => {
+      fs.unlinkSync(file);
+      return open(file, options);
+    });
 
     try {
       await expect(createPluginArchive(source)).rejects.toMatchObject({ code: "ENOENT" });
@@ -374,20 +431,10 @@ describe("publish archives", () => {
 });
 
 async function archiveWithMode(source: string, mode: number): Promise<Buffer> {
-  const stat = fs.stat.bind(fs);
-  const mocked = vi.spyOn(fs, "stat").mockImplementation(((
-    ...args: unknown[]
-  ) => {
-    const target = args[0] as fs.PathLike;
-    const callback = args.at(-1) as (
-      error: NodeJS.ErrnoException | null,
-      stats?: fs.Stats,
-    ) => void;
-    stat(target, (error, stats) => {
-      if (error) callback(error);
-      else callback(null, Object.assign(stats, { mode }));
-    });
-  }) as typeof fs.stat);
+  const original = fs.promises.stat.bind(fs.promises);
+  const mocked = vi.spyOn(fs.promises, "stat").mockImplementation(async (target) =>
+    Object.assign(await original(target), { mode }),
+  );
   try {
     return await createPluginArchive(source);
   } finally {
@@ -395,8 +442,21 @@ async function archiveWithMode(source: string, mode: number): Promise<Buffer> {
   }
 }
 
+/** Check the upload metadata against the bytes a consumer gets, then release its temporary file. */
+async function archiveBytes(archive: GameArchive): Promise<Buffer> {
+  try {
+    const bytes = await fs.promises.readFile(archive.file);
+    expect(bytes.length).toBe(archive.byteLength);
+    expect(createHash("sha256").update(bytes).digest("hex")).toBe(archive.sha256);
+    return bytes;
+  } finally {
+    await archive.dispose();
+  }
+}
+
 /** The text of one file in a ZIP. */
-function zipFile(archive: Buffer, name: string): Promise<string> {
+async function zipFile(file: GameArchive, name: string): Promise<string> {
+  const archive = await archiveBytes(file);
   return new Promise((resolve, reject) => {
     yauzl.fromBuffer(archive, { lazyEntries: true }, (error, zip) => {
       if (error || !zip) {
@@ -426,7 +486,8 @@ function zipFile(archive: Buffer, name: string): Promise<string> {
   });
 }
 
-function zipEntries(archive: Buffer): Promise<Entry[]> {
+async function zipEntries(file: GameArchive | Buffer): Promise<Entry[]> {
+  const archive = Buffer.isBuffer(file) ? file : await archiveBytes(file);
   return new Promise((resolve, reject) => {
     yauzl.fromBuffer(archive, { lazyEntries: true }, (error, zip) => {
       if (error || !zip) {

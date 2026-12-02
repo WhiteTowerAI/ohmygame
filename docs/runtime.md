@@ -1392,7 +1392,13 @@ description, and cover in the dialog to publish and get the share link.
 Published ZIPs may be up to 100 MiB. The matching Cloud API accepts up to
 200 MiB per file, 1 GiB after extraction, and 2,000 entries. Deploy the Cloud
 limit update before releasing the client; older services still reject larger
-uploads. Deployment uploads have a ten-minute timeout per attempt.
+uploads. Deployment uploads have a ten-minute timeout per attempt. The daemon
+writes the ZIP to the profile's `cache/game-archives/` directory and computes its
+size and SHA-256 during that write. Retries read the same file. Publishing
+releases it when the request finishes. A build download releases it when the
+stream closes, including when the client disconnects. After a crash, the next
+daemon that acquires this profile's lock removes leftover game ZIPs before
+accepting requests.
 
 The dialog shows what publishes before it does
 (`GET /projects/:projectId/publish/contents`, `publishContents` in
