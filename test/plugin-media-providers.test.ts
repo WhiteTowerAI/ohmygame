@@ -1,4 +1,5 @@
-import { CanvasStore, readCanvasJobHistory } from "../src/daemon/canvas-workspace.js";
+import { CanvasStore } from "../src/daemon/canvas-workspace.js";
+import { inspectMediaJobs, readMediaJobs } from "../src/daemon/media-jobs.js";
 import { createAssetGenerationNode } from "../src/shared/asset-canvas.js";
 import { fork } from "node:child_process";
 import sharp from "sharp";
@@ -457,7 +458,8 @@ describe("opted-in image recovery", () => {
     await mkdir(path.join(workspace, "canvas"), { recursive: true });
     const canvasHistory = path.join(workspace, "canvas/jobs.json");
     await writeFile(canvasHistory, record);
-    await expect(readCanvasJobHistory(workspace, "p")).rejects.toThrow("Invalid generation history");
+    await expect(inspectMediaJobs(workspace)).rejects.toThrow("another version");
+    await expect(readMediaJobs(workspace)).rejects.toThrow("left as it is");
     expect(await readFile(canvasHistory, "utf8")).toBe(record);
   });
 

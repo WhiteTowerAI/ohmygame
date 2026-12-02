@@ -854,9 +854,6 @@ export function createAgentTools(
         for (const other of waitsFor.get(nodeId) ?? []) visit(other, [...path, nodeId]);
       };
       for (const nodeId of input.nodeIds) visit(nodeId, []);
-      // The calls in one batch share one read of the jobs.
-      let jobs: Promise<ToolJob[]> | undefined;
-      const latestJobs = () => jobs ??= canvasStore.jobs(project.id).finally(() => setTimeout(() => { jobs = undefined; }, 200));
       const generate = async (nodeId: string, retried = false): Promise<{ job: ToolJob; text: string }> => {
         // Once the agent is stopped, no new run starts, such as one waiting for another node's output.
         signal?.throwIfAborted();
@@ -880,7 +877,7 @@ export function createAgentTools(
           while (current.status === "running") {
             signal?.throwIfAborted();
             await new Promise((resolve) => setTimeout(resolve, 250));
-            const next = (await latestJobs()).find((candidate) => candidate.id === job.id);
+            const next = await canvasStore.job(project.id, job.id);
             if (!next) throw new Error("Generation job is no longer available");
             current = next;
           }

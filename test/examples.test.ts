@@ -169,23 +169,25 @@ describe("examples", () => {
     const created = await app.inject({ method: "POST", url: "/projects", payload: { type: "web-game", exampleId: "pond" } });
     expect(created.statusCode).toBe(201);
     const project = created.json();
-    const expected = history.map((job) => ({ ...job, context: { ...job.context, projectId: project.id } }));
-    expect(JSON.parse(await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8"))).toEqual(expected);
+    expect(JSON.parse(await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8"))).toEqual(history);
     const response = await app.inject({ method: "GET", url: `/projects/${project.id}/canvas/jobs` });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual(expected.map(({ input: _input, ...job }) => job));
+    // History in the project's folder is the project's.
+    expect(response.json()).toEqual(history.map(({ input: _input, ...job }) => ({ ...job, context: { ...job.context, projectId: project.id } })));
     expect(JSON.parse(await readFile(path.join(canvas, "jobs.json"), "utf8"))).toEqual(history);
   });
 
-  it("rejects invalid generation history without leaving a partially copied project", async () => {
+  it("copies generation history it can't read as it is, for the canvas to report", async () => {
     const directory = await writeExamples();
     const canvas = path.join(directory, "pond/files/canvas");
     await mkdir(canvas, { recursive: true });
     await writeFile(path.join(canvas, "jobs.json"), JSON.stringify({ jobs: [] }));
     const app = await startApp(directory);
-    const response = await app.inject({ method: "POST", url: "/projects", payload: { type: "web-game", exampleId: "pond" } });
-    expect(response.statusCode).toBe(400);
-    expect((await app.inject({ method: "GET", url: "/projects" })).json()).toEqual([]);
+    const created = await app.inject({ method: "POST", url: "/projects", payload: { type: "web-game", exampleId: "pond" } });
+    expect(created.statusCode).toBe(201);
+    const project = created.json();
+    expect((await app.inject({ method: "GET", url: `/projects/${project.id}/canvas/jobs` })).statusCode).toBe(409);
+    expect(await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8")).toBe(JSON.stringify({ jobs: [] }));
   });
 
   it("lists packaged examples and serves their covers", async () => {

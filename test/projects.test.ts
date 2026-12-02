@@ -105,7 +105,8 @@ describe("Web Game project codebase", () => {
     }));
     await writeFile(path.join(canvas, "jobs.json"), JSON.stringify(history));
     const copy = await manager.duplicate(project.id);
-    expect(JSON.parse(await readFile(path.join(copy.workspacePath, "canvas/jobs.json"), "utf8"))).toEqual(history.map((job) => ({ ...job, context: { ...job.context, projectId: copy.id } })));
+    // History in a project's folder is that project's, so the copy needs no change.
+    expect(JSON.parse(await readFile(path.join(copy.workspacePath, "canvas/jobs.json"), "utf8"))).toEqual(history);
     expect(JSON.parse(await readFile(path.join(canvas, "jobs.json"), "utf8"))).toEqual(history);
   });
   it.each([

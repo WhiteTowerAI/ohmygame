@@ -17,7 +17,7 @@ import path from "node:path";
 import ignore, { type Ignore } from "ignore";
 import type { ProjectState, TurnChanges } from "../shared/contracts.js";
 import { countLineChanges } from "../shared/line-diff.js";
-import { PROJECT_BUILD_DIRECTORY, PROJECT_DATA_DIRECTORY, PROJECT_IDENTITY_FILES, PROJECT_LOCAL_DIRECTORY } from "../shared/project-layout.js";
+import { MEDIA_JOBS_DIRECTORY, PROJECT_BUILD_DIRECTORY, PROJECT_DATA_DIRECTORY, PROJECT_IDENTITY_FILES, PROJECT_LOCAL_DIRECTORY } from "../shared/project-layout.js";
 import { changeText, MAX_CHANGE_BYTES } from "./file-line-changes.js";
 import {
   BUFFERED_BYTES,
@@ -251,6 +251,8 @@ const EXCLUDED_AT_ROOT = new Set([
   ".data/agent-attachments",
   ".ohmygame/thumbnails",
   ".ohmygame/story-runtime",
+  MEDIA_JOBS_DIRECTORY,
+  // compat: since beta.5.13, remove from beta.7 and 2027-01-05. The canvas kept its generation history here.
   "canvas/jobs.json",
 ]);
 // What a project's `.gitignore` files ignore is left out as well, wherever they are, except the files OhMyGame keeps

@@ -615,6 +615,8 @@ OhMyGame's own files in the workspace are in `.ohmygame/`:
 ├── assets.json       one record per asset under the ID the canvas uses: name,
 │                     path, prompt, preview, origin, source and 3D model facts
 ├── asset-previews/   preview images of generated assets
+├── jobs/             generation history, one file per job: every success and
+│                     the newest 80 failures; not in snapshots or archives
 ├── media/            media OhMyGame generated (generated/) or copied in from
 │                     elsewhere (imported/) for the game to use
 ├── cover.webp        uploaded cover, retained while automatic mode is enabled

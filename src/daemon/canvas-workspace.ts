@@ -14,7 +14,7 @@ import sharp from "sharp";
 import type { AssetCanvasNode, ProjectState, PromptImage, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
 import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
 import { canvasNodeAssetIds } from "../shared/canvas-assets.js";
-import { migrateLegacyAudioJob, migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
+import { migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
 import { combineAssetCanvasPrompt, createAssetCanvasDocument, effectLibraryPrompt, resolveAssetCanvasAssetId, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
 import { canvasImagePresetPrompt } from "../shared/canvas-image-presets.js";
 import { resolveContinuousActionPrompt } from "../shared/canvas-character-tools.js";
@@ -28,6 +28,7 @@ import type { ToolRunner } from "./tools.js";
 import { CanvasError, canvasPath, parseCanvasJson, readCanvasFile, writeCanvasFile as writeAtomic, writeCanvasJson as writeJson } from "./canvas-files.js";
 import { addCanvasAsset, canvasAssetCatalog, inspectCanvasAssets, requireCanvasAssets } from "./canvas-assets.js";
 import { readProjectAssets, registerProjectAsset } from "./project-assets.js";
+import { pruneMediaJobs, readMediaJobs, writeMediaJob, type StoredJob } from "./media-jobs.js";
 import { sameJson } from "../shared/same-json.js";
 import type { ProjectWrites } from "./project-writes.js";
 export { CanvasError } from "./canvas-files.js";
@@ -79,7 +80,6 @@ The canvas edits ordinary project files. Documents are Markdown, and media files
 | tables/<id>.json | Typed columns and rows with stable IDs; cells keyed by column ID |
 | editor/<id>.json | Positions, text/document/table node dimensions and canvas viewport; missing node positions are filled automatically |
 | schemas/ | Exact persisted file contracts |
-| jobs.json | Generation history managed by the application |
 
 Read AGENTS.md for editing conventions. Asset IDs and their project-relative paths are recorded in .ohmygame/assets.json; Markdown image links are relative to the document file. Node IDs need only be unique within their board; asset, document and table IDs are shared across the canvas workspace.
 `;
@@ -283,25 +283,6 @@ export async function removeCanvasAssetReferences(workspace: string, assetIds: s
 
 /** A job the app stopped by closing or quitting; the canvas has no retry, so the node is generated again. */
 const INTERRUPTED = "Generation interrupted. Generate again to start a new request.";
-type StoredJob = ToolJob & { recoveryId?: string; inputRevision?: string; pluginOutput?: string };
-/** A job as history files may hold it: earlier versions also kept an unfinished job's input for retry. */
-type HistoricalJob = StoredJob & { input?: RunToolRequest; resuming?: true };
-
-/** Read history without creating a canvas, interrupting running jobs or saving it.
- * Without projectId this checks file shape only, not project registration.
- */
-export async function readCanvasJobHistory(workspace: string, projectId?: string): Promise<HistoricalJob[]> {
-  try {
-    const value: unknown = JSON.parse(await readFile(await canvasPath(workspace, "jobs.json"), "utf8"));
-    if (!Array.isArray(value) || value.length > 1000 || value.some((job) => !job || typeof job.id !== "string" ||
-      (projectId === undefined ? typeof job.context?.projectId !== "string" : job.context?.projectId !== projectId) ||
-      typeof job.context?.boardId !== "string" || typeof job.context?.nodeId !== "string" ||
-      (job.resuming !== undefined && job.resuming !== true) ||
-      !["running", "succeeded", "failed", "cancelled"].includes(job.status))) throw new CanvasError("Invalid generation history");
-    return value;
-  } catch (cause) { if ((cause as NodeJS.ErrnoException).code === "ENOENT") return []; throw cause; }
-}
-
 /** A plugin canvas node's input, as its code gets it. */
 export type CanvasPluginInput =
   | { type: "image" | "audio" | "video" | "model"; path: string; contentType: string }
@@ -524,20 +505,39 @@ export class CanvasStore {
   }
   async #loadJobs(id: string): Promise<StoredJob[]> {
     if (this.#jobs.has(id)) return this.#jobs.get(id)!;
-    const project = this.#project(id);
-    await ensureCanvasIndex(project.workspacePath);
-    // compat: since beta.5.12, remove from beta.7 and 2026-12-26. History kept each unfinished job's input, reference images inline, for a retry the canvas no longer offers.
-    const stored = (await readCanvasJobHistory(project.workspacePath, id)).map(({ input: _input, resuming: _resuming, ...job }): StoredJob => job);
-    const jobs = stored.map(migrateLegacyAudioJob).map((job) => job.status === "running" ? { ...job, status: "cancelled" as const, error: INTERRUPTED } : job);
-    this.#jobs.set(id, jobs); await this.#saveJobs(id); return jobs;
+    const workspace = this.#project(id).workspacePath;
+    await ensureCanvasIndex(workspace);
+    // A job in the project's folder is the project's, also when the folder was copied from another one.
+    const jobs = (await readMediaJobs(workspace)).map((job): StoredJob => job.context ? { ...job, context: { ...job.context, projectId: id } } : job);
+    for (const job of jobs) if (job.status === "running") { Object.assign(job, { status: "cancelled", error: INTERRUPTED }); await writeMediaJob(workspace, job); }
+    this.#jobs.set(id, jobs); return jobs;
   }
-  #saveJobs(id: string) { return writeJson(this.#project(id).workspacePath, "jobs.json", this.#jobs.get(id) ?? []); }
+  /** Jobs whose last save failed, saved again with the next one, so a success isn't lost to one refused write. */
+  readonly #unsaved = new Map<string, Set<StoredJob>>();
+  async #saveJob(id: string, job: StoredJob) {
+    const unsaved = this.#unsaved.get(id) ?? new Set<StoredJob>();
+    this.#unsaved.set(id, unsaved.add(job));
+    for (const pending of unsaved) { await writeMediaJob(this.#project(id).workspacePath, pending); unsaved.delete(pending); }
+  }
   /** Adds a job to the history. One that can't be saved is dropped: its run never starts, so left as running it would never finish. */
   async #record(id: string, jobs: StoredJob[], job: StoredJob): Promise<void> {
-    this.#jobs.set(id, [job, ...jobs.filter((candidate) => candidate.status === "running"), ...jobs.filter((candidate) => candidate.status !== "running").slice(0, 80)]);
-    try { await this.#saveJobs(id); } catch (cause) { this.#jobs.set(id, jobs); throw cause; }
+    await this.#saveJob(id, job);
+    this.#jobs.set(id, await pruneMediaJobs(this.#project(id).workspacePath, [job, ...jobs]));
   }
-  async jobs(id: string): Promise<ToolJob[]> { return withCanvasLock(this.#project(id).workspacePath, async () => (await this.#loadJobs(id)).map(job => publicJob(mediaJobNotice(job, this.mediaMigrations)))); }
+  /** What the canvas shows: running jobs and the newest finished ones. */
+  async jobs(id: string): Promise<ToolJob[]> {
+    return withCanvasLock(this.#project(id).workspacePath, async () => {
+      const jobs = await this.#loadJobs(id);
+      return [...jobs.filter((job) => job.status === "running"), ...jobs.filter((job) => job.status !== "running").slice(0, 80)]
+        .map((job) => publicJob(mediaJobNotice(job, this.mediaMigrations)));
+    });
+  }
+  async job(id: string, jobId: string): Promise<ToolJob | undefined> {
+    return withCanvasLock(this.#project(id).workspacePath, async () => {
+      const job = (await this.#loadJobs(id)).find((candidate) => candidate.id === jobId);
+      return job && publicJob(mediaJobNotice(job, this.mediaMigrations));
+    });
+  }
   async start(id: string, boardId: string, nodeId: string, toolId: ToolId, input: RunToolRequest, expectedReads?: string, reuse = false): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
     const workspace = this.#project(id).workspacePath;
     const read = await this.board(id, boardId), reading = read.board.nodes.find((node) => node.id === nodeId);
@@ -705,7 +705,7 @@ export class CanvasStore {
   }
   /** A finished job handed back for a run that would read the same: it now records what that run read. */
   async #reused(id: string, job: StoredJob, upstream: Record<string, string>): Promise<StoredJob> {
-    if (JSON.stringify(job.upstream ?? {}) !== JSON.stringify(upstream)) { job.upstream = upstream; await this.#saveJobs(id); }
+    if (JSON.stringify(job.upstream ?? {}) !== JSON.stringify(upstream)) { job.upstream = upstream; await this.#saveJob(id, job); }
     return job;
   }
   /** A job once it has finished, or nothing if it is gone or the store closes first. */
@@ -809,12 +809,12 @@ export class CanvasStore {
           }
         }
         job.pluginOutput = assetId ? `asset:${assetId}` : `text:${revision("text" in output ? output.text : "")}`;
-        job.status = "succeeded"; await this.#saveJobs(id);
+        job.status = "succeeded"; await this.#saveJob(id, job);
       });
     } catch (cause) {
       // Output already saved to the node stays a success when only the history couldn't be written.
       if (job.status !== "succeeded") { job.status = controller.signal.aborted ? "cancelled" : "failed"; job.error = controller.signal.reason instanceof GenerationShutdown ? INTERRUPTED : cause instanceof Error ? cause.message : String(cause); }
-      try { await withCanvasLock(this.#project(id).workspacePath, () => this.#saveJobs(id)); } catch { /* Removed projects have no history to update. */ }
+      try { await withCanvasLock(this.#project(id).workspacePath, () => this.#saveJob(id, job)); } catch { /* Removed projects have no history to update. */ }
     } finally { this.#controllers.delete(job.id); }
   }
   #track(id: string, execution: Promise<void>) {
@@ -846,20 +846,20 @@ export class CanvasStore {
           const expectedType = ({ "generate-image": "image", "remove-image-background": "image", "generate-video": "video", "image-to-3d": "model-3d", "animate-3d": "animate-3d", "generate-audio": "audio" } as Partial<Record<ToolId, string>>)[toolId];
           if (detail && node && expectedType && node.type === expectedType) { Object.assign(node.data, { assetId: output.assetId }); await writeCanvasBoard(workspace, detail.board); }
         }
-        job.run = run; job.status = "succeeded"; await this.#saveJobs(id);
+        job.run = run; job.status = "succeeded"; await this.#saveJob(id, job);
       });
       await this.tools.removeRun(run.id).catch(() => {});
     } catch (cause) {
       // Output already saved to the node stays a success when only the history couldn't be written.
       if (job.status !== "succeeded") { job.status = controller.signal.aborted ? "cancelled" : "failed"; job.error = controller.signal.reason instanceof GenerationShutdown ? INTERRUPTED : cause instanceof Error ? cause.message : String(cause); }
-      try { await withCanvasLock(this.#project(id).workspacePath, () => this.#saveJobs(id)); } catch { /* Removed projects have no history to update. */ }
+      try { await withCanvasLock(this.#project(id).workspacePath, () => this.#saveJob(id, job)); } catch { /* Removed projects have no history to update. */ }
     } finally { this.#controllers.delete(job.id); }
   }
   async cancel(id: string, jobId: string): Promise<ToolJob> {
     return withCanvasLock(this.#project(id).workspacePath, async () => {
       const job = (await this.#loadJobs(id)).find((job) => job.id === jobId);
       if (!job) throw new CanvasError("Generation job not found", 404);
-      if (job.status === "running") { job.status = "cancelled"; job.error = job.toolId === "image-to-3d" || job.toolId === "animate-3d" || job.toolId === "remove-image-background" ? "Stopped waiting locally. The provider task may still be running." : "Generation cancelled"; this.#controllers.get(job.id)?.abort(); await this.#saveJobs(id); }
+      if (job.status === "running") { job.status = "cancelled"; job.error = job.toolId === "image-to-3d" || job.toolId === "animate-3d" || job.toolId === "remove-image-background" ? "Stopped waiting locally. The provider task may still be running." : "Generation cancelled"; this.#controllers.get(job.id)?.abort(); await this.#saveJob(id, job); }
       return publicJob(job);
     });
   }
