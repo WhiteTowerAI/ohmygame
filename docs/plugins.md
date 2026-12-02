@@ -834,7 +834,8 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   Agents and commands both call them through `PluginServices.callTool`, which
   checks the input and the result against the manifest's schemas.
 - Skills of a project's active plugins load in its agent sessions, both
-  OhMyGame's agent and the coding agents.
+  OhMyGame's agent and the coding agents, beside the [Skills the person
+  installs](skills.md) themselves.
 - MCP servers (`contributes.mcpServers`) of a project's active plugins start
   in its agent sessions beside the person's [connections](#connections), through
   the same MCP host (`PluginServices.mcpServers`). A server runs a `command` listed in

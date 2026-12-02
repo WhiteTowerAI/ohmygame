@@ -47,15 +47,25 @@ export async function stageSkills(
       continue;
     }
     names.add(name);
-    await cp(await realpath(directory), path.join(target, name), {
+    const real = await realpath(directory);
+    await cp(real, path.join(target, name), {
       recursive: true,
       dereference: false,
-      filter: async (source) => !(await lstat(source)).isSymbolicLink(),
+      filter: async (source) => !forPeopleOnly(path.relative(real, source)) && !(await lstat(source)).isSymbolicLink(),
       force: true,
     });
     staged.push(name);
   }
   return staged;
+}
+
+/**
+ * A Skill's cover image and `preview/` folder, which its page shows and its
+ * agent never reads, so they aren't copied for it. See docs/skills.md.
+ */
+function forPeopleOnly(relative: string): boolean {
+  const parts = relative.split(path.sep);
+  return parts[0] === "preview" || (parts.length === 1 && /^cover\.[a-z0-9]+$/i.test(parts[0]!));
 }
 
 /** The Skill folders inside a folder of Skills, such as OhMyGame's own in the Pi agent folder. */

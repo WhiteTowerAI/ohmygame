@@ -1,10 +1,12 @@
 import { Type, type Static } from "typebox";
 import { Errors } from "typebox/value";
 import { isPluginVersion } from "./plugins.js";
+import { SKILL_NAME_MAX_LENGTH, SKILL_NAME_PATTERN } from "./skills.js";
 
 // `ohmygame.json` at a project's root: the project's type and how its plugins
 // differ from the person's choice for every project: `true` for on at the
-// installed version, or `false` for off. The plugin that provides the type is
+// installed version, or `false` for off; and `skills`, which turns off Skills
+// installed for every project. The plugin that provides the type is
 // written as its installed version, which also means on. The file travels
 // with the project in Git and archives. Approvals stay with the local
 // installation. Unrecognized keys are preserved when OhMyGame writes the file.
@@ -34,6 +36,13 @@ export const ProjectFileSchema = Type.Object(
           Type.Boolean(),
         ]),
         { description: "Per-project plugin switches. An enabled plugin uses the current installation.", additionalProperties: false },
+      ),
+    ),
+    skills: Type.Optional(
+      Type.Record(
+        Type.String({ pattern: SKILL_NAME_PATTERN, maxLength: SKILL_NAME_MAX_LENGTH }),
+        Type.Boolean(),
+        { description: "Per-project switches for the Skills installed for every project: false turns one off here.", additionalProperties: false },
       ),
     ),
   },
