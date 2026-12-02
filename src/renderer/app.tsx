@@ -3,7 +3,7 @@ import { ProjectAttentionProvider } from "./project-attention.js";
 import { Home } from "./home.js";
 // Only lazy routes use this; loading it eagerly keeps it ahead of styles.css as before code splitting.
 import "./plugin-builder.css";
-import { communityHash, createdProjectView, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginBuilderHash, pluginHash, pluginsTabHash, projectHash, projectsHash, settingsHash, sidebarHash, type AppNavigationTarget, type SettingsSection } from "./routes.js";
+import { communityHash, createdProjectView, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginBuilderHash, pluginHash, pluginsTabHash, projectHash, projectsHash, settingsHash, sidebarHash, type AppNavigationTarget, type PluginListTab, type SettingsSection } from "./routes.js";
 import { historyState, useAppNavigation } from "./app-navigation.js";
 import { PageFrame } from "./page-frame.js";
 import { SidebarPageLayout } from "./sidebar-page.js";
@@ -19,7 +19,7 @@ import type { ComposerDraft } from "./composer.js";
 import { runtimeConnection, useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { Onboarding, OnboardingArrival, OnboardingLoadError, OnboardingLoading, type OnboardingStart } from "./onboarding.js";
 import { useOnboarding } from "./use-onboarding.js";
-import { isAppProjectType } from "./project-types.js";
+import { projectCreationType } from "./project-type-choices.js";
 import { CommandMenuHost } from "./command-menu.js";
 import { useNotificationTargets } from "./agent-notifications.js";
 import { rememberLastProject } from "./general-preferences.js";
@@ -87,7 +87,7 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
   if (route.page === "plugin-builder") return <Suspense fallback={<RouteLoading />}><PluginBuilder key={route.sessionId} sessionId={route.sessionId} conversationId={route.conversationId}
     onOpenConversation={(conversationId, replace) => navigate(pluginBuilderHash(route.sessionId, conversationId), { replace })} onNavigate={navigateToSidebarPage} onTryPlugin={tryPlugin} /></Suspense>;
   if (route.page === "settings") {
-    return <Suspense fallback={<PageFrame>{null}</PageFrame>}><SettingsPage section={route.section} agent={route.agent} kind={route.kind} onSectionChange={navigateToSettingsSection} onLeave={navigation.leaveSettings} onOpenOnboarding={onboarding.open} /></Suspense>;
+    return <Suspense fallback={<PageFrame>{null}</PageFrame>}><SettingsPage section={route.section} agent={route.agent} providersLink={route} onSectionChange={navigateToSettingsSection} onLeave={navigation.leaveSettings} onOpenOnboarding={onboarding.open} /></Suspense>;
   }
   if (route.page === "plugins") return <SidebarPageLayout active="plugins" onNavigate={navigateToSidebarPage}>
     <Suspense fallback={null}><PluginsSettings pluginId={route.pluginId} section={route.section} tab={route.tab} onPluginChange={navigateToPlugin}
@@ -145,7 +145,7 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
 
   async function tryPlugin({ mention, turnOn, newProjectType }: PluginTryTarget, prompt: string, projectId?: string): Promise<void> {
     const type = newProjectType ?? "general";
-    const project = projectId ? await getProject(projectId) : await createProject(isAppProjectType(type) ? { type } : { projectType: type });
+    const project = projectId ? await getProject(projectId) : await createProject(projectCreationType(type));
     const blocked = turnOn && (projectId || project.pluginType?.plugin !== turnOn) ? await turnOnProjectPlugin(project.id, turnOn) : undefined;
     if (blocked) throw new Error(blocked === "not-offered" ? t("pluginStore.doesNotSuitProject") : t(`projectPlugins.status.${blocked}`));
     const conversation = await createConversation(project.id);
@@ -187,7 +187,7 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
     navigate(settingsHash(section, agent), agent ? { state: historyState() } : { replace: true, state: historyState() });
   }
 
-  function navigateToPlugin(pluginId?: string, tab?: "installed"): void {
+  function navigateToPlugin(pluginId?: string, tab?: PluginListTab): void {
     navigate(pluginHash(pluginId, tab), { replace: true, state: historyState() });
   }
 

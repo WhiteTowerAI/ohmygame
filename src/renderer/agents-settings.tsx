@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 import { ChevronRight, FileText, RefreshCw } from "./icons.js";
 import { AGENT_INSTRUCTIONS, AgentInstructionsSettings } from "./agent-instructions-settings.js";
-import { isAgentRuntimeId } from "../shared/agent-runtimes.js";
-import { getQuestionSettings, setQuestionSettings, listAgentRuntimes, notifyAgentModelsChanged } from "./api.js";
+import { isAgentRuntimeId, nativeEffort } from "../shared/agent-runtimes.js";
+import type { ModelRef } from "../shared/contracts.js";
+import { clampReasoningLevel } from "../shared/reasoning.js";
+import { getQuestionSettings, setQuestionSettings, listAgentRuntimes, notifyAgentModelsChanged, updateAgentDefaults } from "./api.js";
 import { CodingAgentDetail, CodingAgentsGroup } from "./coding-agents-settings.js";
-import { useAgentModels } from "./model-selector.js";
+import { ProviderMark, useAgentModels } from "./model-selector.js";
 import type { SettingsSection } from "./routes.js";
 import { Badge, Button, IconButton, Select } from "./ui/index.js";
 import { SettingsDetailHead, SettingsGroup, SettingsNote, SettingsRow } from "./settings-parts.js";
-import { ChatModelDefaultRow } from "./media-model-defaults.js";
 import { t } from "./i18n.js";
 import { BrandLogo } from "./brand-logo.js";
 
@@ -143,6 +144,50 @@ function OhMyGameAgent({ onBack, onOpenSection }: {
       </SettingsGroup>
     </>
   );
+}
+
+/**
+ * The model new conversations start on, chosen from OhMyGame's own models.
+ * A conversation that switches model moves it too; a coding agent's model
+ * chosen elsewhere stays listed while it is the default, and also answers
+ * outside conversations when it can (`TextModels`).
+ */
+function ChatModelDefaultRow({ title }: { title: string }) {
+  const catalog = useAgentModels({ agentRuntimes: true });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  const own = catalog.models.filter((model) => !isAgentRuntimeId(model.provider));
+  const chosen = catalog.defaultModel;
+  const modelKey = (model: ModelRef) => JSON.stringify([model.provider, model.id]);
+  const current = chosen && catalog.models.find((model) => modelKey(model) === modelKey(chosen));
+  // Without a default, a new conversation starts on the first of OhMyGame's models.
+  const first = own[0];
+  const options = [
+    ...(!current && first ? [{ value: "", label: t("mediaDefaults.automatic", { label: first.name }), icon: <ProviderMark provider={first.provider} name={first.providerName} /> }] : []),
+    ...(current && isAgentRuntimeId(current.provider) ? [current] : []).concat(own).map((model) => ({
+      value: modelKey(model), label: model.name, description: model.providerName, icon: <ProviderMark provider={model.provider} name={model.providerName} />,
+    })),
+  ];
+  async function choose(value: string) {
+    const model = catalog.models.find((item) => modelKey(item) === value);
+    if (!model || saving || (current && modelKey(current) === value)) return;
+    setSaving(true); setError(undefined);
+    try {
+      await updateAgentDefaults(isAgentRuntimeId(model.provider)
+        ? { model, nativeReasoningLevel: nativeEffort(model, catalog.defaultNativeReasoningLevel) }
+        : { model, reasoningLevel: clampReasoningLevel(catalog.defaultReasoningLevel, model.reasoningLevels) });
+      notifyAgentModelsChanged();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setSaving(false); }
+  }
+  const hint = own.length || current ? t("settings.agents.chatModelHint") : undefined;
+  return <SettingsRow className="is-compact" title={title} description={error ?? hint}>
+    {catalog.status === "loading" && !catalog.models.length ? <span className="settings-muted">{t("common.loading")}</span>
+      : !own.length && !current ? <span className="settings-muted">{t("mediaDefaults.connectFirst")}</span>
+      : <span className={saving ? "settings-select-busy" : undefined}>
+        <Select size="sm" label={title} value={current ? modelKey(current) : ""} options={options} onChange={(value) => void choose(value)} />
+      </span>}
+  </SettingsRow>;
 }
 
 function QuestionSettings() {

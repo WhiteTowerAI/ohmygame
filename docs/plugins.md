@@ -13,15 +13,17 @@ from the [plugin market](#the-plugin-market).
 
 ## Browse plugins
 
-The Plugins page reads `GET /plugin-store/plugins` and has two tabs, kept in
-the route as `#/plugins?tab=discover|installed`, **Discover** first and by
-default. An old `tab=mine` link opens Installed. `#/plugins?section=<id>`
+The Plugins page reads `GET /plugin-store/plugins` and has three tabs, kept in
+the route as `#/plugins?tab=discover|installed|mine`: **Discover**, first and
+by default, **Installed**, every installed plugin, and **Mine**, the person's
+own plugins again with their drafts.
+`#/plugins?section=<id>`
 (`pluginsSectionHash`) opens Discover at one of its sections, as **Browse
-plugins** does from **More coding agents** (Agents & models) and from
-Providers settings (the section for the kind picked there); the address then
+plugins** does from **More coding agents** (Agents) and from
+Providers settings (**AI models**, or its section for the kind picked there); the address then
 drops it, and the page keeps the section across tabs. An old
 `adds=projectType` link opens **Engines & platforms**. Tabs show no counts;
-**Installed** has a dot when an installed plugin has an update. The header has
+**Installed** and **Mine** have a dot when one of their plugins has an update. The header has
 one search for whichever tab is open and an **Add** menu: **Create with AI**,
 which opens the [Plugin Builder](#making-a-plugin), **From GitHub or this
 computer**, **Add MCP service** and, below a line, **Plugin sources**. `src/renderer/plugin-discover.tsx` is
@@ -47,23 +49,30 @@ that failed). Discover and Installed display each publisher as `@publisher`;
 an installed row leaves it out when the seal already says OhMyGame, and for the
 person's own.
 
-- **Installed** opens a plugin list alongside its details. Select a plugin to
+- **Installed** and **Mine** open a plugin list alongside its details. Select a plugin to
   see its overview, skills, settings, and management actions. In a narrow
-  window, open the details from the list and use **Installed** to go back.
+  window, open the details from the list and use the tab's name to go back.
   Switching plugins keeps the last detail tab and any unsaved settings for
-  each plugin while the page is open. The list is in groups, each by name:
-  **Updates**, then **Made by you**, then **Others**; with only one group it
-  has no heading. **Made by you** holds the person's own plugins
-  (`personal/<name>`, made with AI) and those developed from a folder, then the
-  Plugin Builder's drafts not installed yet: each plugin's newest workspace
-  whose plugin isn't installed (`GET /plugins/setup-sessions`). A draft opens its
+  each plugin while the page is open. Each tab searches its own list.
+  Installed's list is in groups, each by name: **Updates**, then Discover's
+  groups (**Engines & platforms**, **Agents**, **AI models**, **Creation** and
+  so on), each plugin under the first group Discover lists it in
+  (`discoverGroupOf`); with only one group it has no heading. **Mine** holds
+  the person's own plugins (`personal/<name>`, made with AI) and those
+  developed from a folder, by name, then the Plugin Builder's drafts not
+  installed yet: each plugin's newest workspace whose plugin isn't installed
+  (`GET /plugins/setup-sessions`). With none, it offers **Create with AI**. A
+  link to a draft with `tab=installed` opens it in Mine. A draft opens its
   page beside the list like any other row, at
-  `#/plugins/_draft%2F<workspace id>?tab=installed`,
+  `#/plugins/_draft%2F<workspace id>?tab=mine`,
   the id it runs as: what it adds so far, **Keep making**, which opens its
   workspace, and ⋯ or right-click to delete it after asking. A package added
-  from a folder or file is someone's release, so it's under **Others**. Each row
-  shows the installed version and publisher underneath, and **Every project**
-  for one on in every project.
+  from a folder or file is someone's release, so it's only in Installed. A row is
+  marked as Discover's are: its name with **On everywhere** when it is on in
+  every project and its state (**Disabled**, stopped, blocked), then
+  **Community** and the publisher for one not OhMyGame's or the person's own,
+  else its description. The Official seal, Beta, Built-in and the version are
+  on its page.
   Right-clicking a row offers its update, **On in every project**, the log,
   **Edit with AI** for your own plugins, its folder, and **Uninstall** when it
   has one version to remove; the uninstall dialog is the one its page uses.
@@ -73,30 +82,49 @@ person's own.
   **Updates** when it has more than one and nothing is searched. Updates that
   ask for new permissions need individual review.
 - **Discover** lists the [plugin market](#the-plugin-market)'s plugins in
-  sections by what someone wants to make, in the order a game is made
-  (`SECTIONS` in `plugin-discover.tsx`): **Engines & platforms**, **Agents &
-  models**, **Images & pixel art**, **Sound**, **3D**, **Video**, **Levels &
-  gameplay**, **Testing & publishing** and **Connections**. A plugin is in a
-  section when it declares one of the section's
-  [categories](#more-manifest-fields) or makes one of its provider kinds, so a
-  provider that makes images and sound is in both; the kinds come from the
-  manifest, so a plugin can't claim one it doesn't implement. What no section
-  takes is under **Other**. Within a section plugins go by name. **Featured**
-  (the index's picks: first in All, an entry of its own in the side list,
-  and first in each section) is reserved but not shown until the market's
-  picks are made: `SHOW_FEATURED` in `plugin-discover.tsx` turns it on. There
-  is no sort or filter: forty-odd plugins fit in sections, and a search does
-  the rest.
-  - A side list picks what's shown: **All**, first and by default, or one
-    section, each with how many plugins it has. All shows four of each
-    section, ones not shown above it first so a provider in several sections
-    isn't repeated unless a section would be left short, and **All N** picks
-    the section for the rest. A picked section shows all of it, from the top.
-    On a narrow window the side list becomes a row above the cards.
+  groups, most with sections (`GROUPS` in `plugin-discover.tsx`). The groups
+  are general kinds of plugin, not the ones the market has today, so a new
+  plugin has somewhere to go. Which group comes from what the manifest adds,
+  not from its categories (`pluginRoles` in `src/shared/plugin-roles.ts`), so
+  a plugin that only adds an image model is never listed among art tools:
+  - **Engines & platforms**: it adds a project type or has the `engine`
+    category. Its tools and Skills are part of it.
+  - **Agents**: it adds an agent.
+  - **AI models**: it adds a model provider. **Gateways** holds those with the
+    `gateway` category, which serve many companies' models through one key.
+    **Language**, **Image**, **Video**, **Audio** and **3D** hold every
+    service that makes that kind, gateways last; the kinds come from the
+    manifest, so a plugin can't claim one it doesn't implement.
+  - Anything else is a tool, in a group by its categories: **Creation**
+    (**Art**, **3D**, **Audio**, **Video**, **Gameplay & levels**, **Story &
+    text**, **Templates**), **Testing & publishing** (**Testing**,
+    **Publishing**, **Online & live ops**), **Workflow & integrations**
+    (**Workflow**, **Integrations**) and **Other** (**Appearance**,
+    **Learning**, and **Uncategorized** for what names no category).
+
+  A plugin can be in more than one group, as a model service with a Skill for
+  using it is also an art tool. Within a section plugins go by name.
+  **Featured** (the index's picks: first in All, an entry of its own in the
+  side list, and first in each section) is reserved but not shown until the
+  market's picks are made: `SHOW_FEATURED` in `plugin-discover.tsx` turns it
+  on. There is no sort or filter: the groups and a search do that.
+  - A side list picks what's shown: **All**, first and by default, a group,
+    or a section, each with how many plugins it has. A group with more than
+    one section the market has something in opens to them when it or one of
+    them is picked, under a line from the group; the others stay one row each.
+    Groups and sections the market has nothing in are left out. All shows six
+    of each group, ones not shown above it first so a plugin in several
+    groups isn't repeated unless a group would be left short, and **All N**
+    picks the group for the rest. A group shows its sections, each plugin
+    once, in the first section it's in, so a gateway only under Gateways; a
+    group with one such section, or a section, shows all of it, from the top. A section's heading names its
+    group where it stands alone (**AI models · Image**). On a narrow window
+    the side list becomes a row of groups above the cards.
   - A search narrows what's shown and lists each match once; a new search
-    starts from All. Sections it left empty stay in the side list, greyed. Search also
-    reads each section's words in both languages, so "配音" or "voice" finds
-    every plugin under **Sound** even when it says "speech".
+    starts from All. What it left empty stays in the side list, greyed.
+    Search also reads each group's and section's words in both languages, so
+    "配音" or "voice" finds every plugin under **AI models · Audio** even when
+    it says "speech".
   - A card is one button. It shows the plugin's icon, or its first letter,
     then its name, **Installed** when it is, and its description. **Official**
     and **Beta** are on the plugin's page: nearly every plugin listed is both,
@@ -974,16 +1002,20 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   an engine's project doesn't report a missing dev script. Any other folder
   starts with it on. Setting its startup directory turns the web preview on,
   as for a dev server in a subfolder such as `apps/game`.
-- Mentions: `@` offers the plugins that suit the project, marking those off
-  there (`off`) with what they ask for that isn't allowed yet (`asks`).
-  Picking one that is off turns it on in the project first; a prompt that
-  mentions a plugin not on in its project gets a 409.
+- Mentions: in a project, `@` offers the plugins on in it; the project's
+  Plugins sheet turns others on. Engines and platforms come first, then
+  tools; a plugin that only adds model providers or agents isn't offered, as
+  the model menu picks those (`roles`, from `pluginRoles` in
+  `src/shared/plugin-roles.ts`). A prompt that mentions a plugin not on in
+  its project gets a 409.
 - Home: the composer's type menu lists the app's types, then plugins' types
   from `GET /project-types` (with what each type's plugin `asks` for); a
   mark beside it says plugins can add more types, without leaving Home. There
   is no plugin menu: the type's plugin and those on in every project are on
   in the new project. `@` offers the plugins that suit the chosen type,
-  except those that add types, which are picked as the type. The new-project
+  except those that add types, which are picked as the type, marking those
+  not on in every project (`off`) with what they ask for that isn't allowed
+  yet (`asks`). The new-project
   dialog turns on the mentioned plugins that are off and work in the type it
   creates, going by the prompt and type it ends with. It shows itself only
   when the types failed to load or the type it would create isn't Home's.
@@ -1073,6 +1105,10 @@ Subsequent updates come from the market's signed releases under the normal
 update policy, not the app lock.
 
 The version-1 receipt keeps its existing shape and preserves unknown fields.
+The receipt can also keep the SHA-256 of the checked archive. On restart the
+daemon checks the shipped archive and the installed package digest, version,
+release and origin. When they match the receipt, it skips unpacking and indexing
+the archive again. An older receipt gains the archive digest after a full check.
 Removal writes serialize; the last-version uninstall records the removal under
 the package mutation lock before deleting files. Failure to save the receipt
 leaves the installed copy intact. Removed packages stay removed across restart
@@ -1251,12 +1287,16 @@ app and isn't disabled everywhere; projects' plugin switches don't apply.
   without one it shows a terminal, and its first letter in the model menu.
 - Checking it runs `command --version`, then starts an ACP session in an empty
   folder to read its models and reasoning levels from the session's config
-  options. An agent that answers `auth_required` shows as signed out. One
+  options. When the session also lists each model and level pair in `models`
+  (such as `gemini-4-carbon-high`), each model offers only its own levels.
+  An agent that answers `auth_required` shows as signed out. One
   that offers no choice of model gets a single model named after it.
 - A conversation runs one process and one ACP session. OhMyGame offers no file
   system or terminal of its own, so the agent uses its own tools. Its tools
-  reach the agent as an MCP server over HTTP when the agent supports one;
-  their token lasts as long as the process but answers only while a turn runs.
+  reach the agent as an MCP server over HTTP when its `initialize` answer
+  declares `mcpCapabilities.http`; an agent that doesn't gets none of them, so
+  start it with the arguments that turn HTTP MCP on. Their token lasts as long
+  as the process but answers only while a turn runs.
   Its instructions go with the session's first prompt, with the Skills it can
   read. A later process loads the session again (`session/load`, or
   `session/resume`); an agent that can do neither starts a new session with a
@@ -1265,8 +1305,9 @@ app and isn't disabled everywhere; projects' plugin switches don't apply.
   approval card, and **Allow all**. Planning turns switch to the agent's `plan`
   or read-only mode when it has one and refuse whatever it asks.
 - Stop sends `session/cancel`. Tool calls show with Pi's names where the ACP
-  kind says which (`execute`, `read`, `edit`), and OhMyGame's own tools show
-  what they returned.
+  kind says which (`execute`, `read`, `edit`). OhMyGame's own tools need no
+  permission, also while planning, and show from when they start until what
+  they returned.
 
 ## Asset sources
 
@@ -1275,7 +1316,10 @@ Assets panel next to **This project**, for media a plugin can find: a stock or
 CC0 library, a team's asset server, sounds made on request. The person
 searches it there and adds what they pick to the project; nothing else is
 downloaded. `src/daemon/library-sources.ts` checks what the plugin returns,
-and `src/renderer/asset-source-browser.tsx` shows it.
+and `src/renderer/asset-source-browser.tsx` shows it. A project lists the
+sources of the plugins on in it, and each call runs in that project, at the
+plugin version it uses, so `context.project` is set; `context.dataFolder` is
+the same for every project.
 
 ```json
 "entrypoints": { "native": "./dist/index.mjs" },
@@ -1322,7 +1366,7 @@ and `src/renderer/asset-source-browser.tsx` shows it.
   thumbnail (`SourceEmbed` in `asset-source-browser.tsx`). It is kept only
   when it is https, carries no user name, password or port, and its host is
   one the plugin's `capabilities.network` lists (as `host` or `host:443`),
-  which the person saw when allowing the plugin; `GET /asset-sources` gives
+  which the person saw when allowing the plugin; `GET /projects/:projectId/asset-sources` gives
   them as the source's `embedHosts` (`src/shared/library-embeds.ts`). Any
   other `embed` is dropped and the item still shows. Nothing reaches the site
   until the person chooses **Load interactive preview**, which says the host.
@@ -1345,11 +1389,12 @@ and `src/renderer/asset-source-browser.tsx` shows it.
   search showed it, so a source may name them in its results alone.
 - Adding the same item again, to this project or another, uses the file
   already downloaded.
-- These calls run outside any project, in an app-wide extension host, so a
-  project's own plugin choices don't apply. A source is offered only while
-  its plugin is installed, runs in this app, is on (its switch on the Plugins
-  page) and has been allowed everything it asks for; the host stops when that
-  ends.
+- These calls run in the project's extension host, so the plugin registers
+  its `search` and `fetch` commands when it activates in a project. A source
+  is offered in a project only while its plugin is on there (on in every
+  project, or turned on in that project) and has been allowed everything it
+  asks for; a project's Assets lists its sources again when its plugins
+  change.
 - Agents search a source too, with
   [`asset_search`](runtime.md#assets-and-their-sources): the same `search` call, whose words
   an agent writes, so a source's description should say when its queries
@@ -1846,7 +1891,8 @@ A manifest can also give a `longDescription` and up to five `examples`, shown
 on the plugin's page, and mark itself `beta`. `categories` sorts it on the
 Plugins page, grouped under the first, in the order a game is made:
 `engine` (engines and platforms), `templates` (starter games and presets),
-`agent` (coding agents), `provider` (model providers), `art`, `3d`, `audio`,
+`agent` (coding agents), `provider` (model providers), `gateway` (model
+providers that serve many companies' models through one key), `art`, `3d`, `audio`,
 `video`, `design` (game design and level tools), `story` (narrative, dialogue
 and translation), `workflow`, `testing`, `publishing`, `online` (multiplayer,
 leaderboards, saves, analytics, ads and purchases), `integration` (other apps

@@ -211,13 +211,6 @@ function mix(color: string, background: string, share: number): string {
     .join("")}`;
 }
 
-export function cardSize(layout: CardLayout): {
-  width: number;
-  height: number;
-} {
-  return SIZES[layout];
-}
-
 /**
  * The shared image, drawn as SVG so the preview and the PNG are the same
  * drawing. Project names stay out of it; it shows models and totals only.

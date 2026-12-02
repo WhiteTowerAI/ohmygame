@@ -13,19 +13,25 @@ export const CORE_CREATION_TYPES = ["web-game", "general", "asset-canvas"] as co
  * The types installed and enabled plugins add. `types` is undefined until they load, and stays so when loading
  * failed, so a plugin's type is never swapped for another one unseen.
  */
-export function usePluginProjectTypes(): { types?: AvailableProjectType[]; failed: boolean; retry: () => void } {
+export function usePluginProjectTypes(enabled = true): { types?: AvailableProjectType[]; failed: boolean; retry: () => void } {
   const [types, setTypes] = useState<AvailableProjectType[]>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
     setFailed(false);
+    if (!enabled) { setTypes(undefined); return; }
     void listProjectTypes()
       .then((all) => { if (active) setTypes(all.filter((type) => type.plugin)); })
       .catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [attempt]);
+  }, [enabled, attempt]);
   return { types, failed, retry: () => setAttempt((value) => value + 1) };
+}
+
+/** The daemon accepts a built-in kind or the name of a plugin type. */
+export function projectCreationType(type: string): { type: ProjectType } | { projectType: string } {
+  return isAppProjectType(type) ? { type } : { projectType: type };
 }
 
 /** Match the kind the daemon assigns when checking plugins' `appliesTo`. */

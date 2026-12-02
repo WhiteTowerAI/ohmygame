@@ -454,6 +454,25 @@ it("keeps a Skill's content below empty metadata", async () => {
   expect(content.textContent).toContain("Last part");
 });
 
+it("keeps existing projects usable when the type for a new project fails to load", async () => {
+  const onTry = vi.fn(async () => {});
+  const [group] = groupStorePlugins([row("1.0.0", { examples: ["Build a level"], appliesTo: ["ohmygame/godot:godot-game"] })]);
+  api.listProjectTypes.mockRejectedValueOnce(new Error("types offline"));
+  await act(async () => root.render(<StorePluginDetail group={group!} onChanged={async () => {}} onRemoved={() => {}} onTry={onTry} />));
+  await act(async () => button("Build a level").click());
+  expect(document.querySelector(".project-switcher-item strong")?.textContent).toBe("Godot game");
+  await act(async () => button("Retry").click());
+  expect(api.listProjects).toHaveBeenCalledTimes(1);
+  expect(document.querySelector(".project-switcher-footer button")?.textContent).toContain("Maker game");
+  onTry.mockRejectedValueOnce(new Error("could not start conversation"));
+  await act(async () => document.querySelector<HTMLButtonElement>(".project-switcher-footer button")!.click());
+  expect(document.body.textContent).toContain("could not start conversation");
+  await act(async () => button("Retry").click());
+  expect(onTry).toHaveBeenCalledTimes(1);
+  await act(async () => document.querySelector<HTMLButtonElement>(".project-switcher-item")!.click());
+  expect(onTry).toHaveBeenCalledWith(expect.anything(), "Build a level", "godot");
+});
+
 it("offers a new project of the plugin's own type over a general one", async () => {
   const onTry = vi.fn(async () => {});
   const [group] = groupStorePlugins([row("1.0.0", { id: "ohmygame/godot", examples: ["Build a level"], appliesTo: ["general", "ohmygame/godot:godot-game"], grants: { enabled: true, allowed: ["native", "network:api.example.com"] } })]);
@@ -772,7 +791,8 @@ it("offers an in-place Update button on rows with available updates and shows it
   };
   await act(async () => root.render(<StorePluginRow group={group!} market={market} selected={false} onUpdate={onUpdate} onOpen={onOpen} />));
   expect(host.querySelector(".installed-plugin-title")?.textContent).toBe("Maker");
-  expect(host.querySelector(".installed-plugin-meta")?.textContent).toBe("1.0.0 @acme");
+  // As in Discover: a community plugin says whose it is.
+  expect(host.querySelector(".installed-plugin-meta")?.textContent).toBe("Community · @acme");
   const updateButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="Update Maker"]');
   expect(updateButton()?.title).toBe("Update to 1.2.0");
   expect(updateButton()?.disabled).toBe(false);

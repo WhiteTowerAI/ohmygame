@@ -25,6 +25,7 @@ import { pluginAgentDefinitions, pluginAgentIconFile } from "./plugin-agents.js"
 import { setPluginAgentDefinitions } from "./agent-runtimes/definitions.js";
 import type { EffectiveMcpConfig, McpGuard } from "./plugin-mcp-host.js";
 import { sniffImageType } from "./image-format.js";
+import { workspaceImageThumbnail } from "./workspace-image-thumbnail.js";
 import { registerModelThumbnailRoutes } from "./model-thumbnail-routes.js";
 import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
@@ -35,7 +36,7 @@ import { OnboardingStore } from "./onboarding.js";
 import type { UpdateOnboardingRequest } from "../shared/onboarding.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, toUSVString } from "node:util";
 import { ModelRuntime, SettingsManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import Fastify, { LogController, type FastifyReply, type FastifyRequest } from "fastify";
 import { daemonLoggerOptions, logFailedRequests } from "./request-log.js";
@@ -97,7 +98,7 @@ import { registerProviderSettingsRoutes } from "./provider-settings-routes.js";
 import { CanvasError } from "./canvas-workspace.js";
 import { projectToolMedia } from "./canvas-assets.js";
 import { gameDesignReference } from "./game-design-context.js";
-import { ArtifactBuilder, assertBuildable, PublishError, publishContents } from "./publish/archive.js";
+import { ArtifactBuilder, assertBuildable, PublishError, publishContents, type GameArchive } from "./publish/archive.js";
 import { gameServiceUrlFor } from "./publish/game-service.js";
 import { isGameAccountConfig, type GameAccountConfig } from "@ohmygame/game-sdk/account-protocol";
 import { isCloudConfig } from "@ohmygame/game-sdk/cloud-protocol";
@@ -196,6 +197,7 @@ import { PluginMcpHost } from "./plugin-mcp-host.js";
 import { registerConnectionRoutes } from "./connection-routes.js";
 import type { PluginMention } from "../shared/contracts.js";
 import { hasPluginMentionToken, PLUGIN_ARCHIVE_MAX_BYTES, PLUGIN_DOWNLOAD_SOURCES, pluginMentionToken, type PluginAddSource, type PluginDownloadSource, type PluginLogView, type PluginMcpResult, type PluginSourceUpdate, type PluginTheme, type PluginUninstallPreview, type ProjectPluginItem, type ProjectPluginsView, type StorePlugin } from "../shared/plugins.js";
+import { manifestAdds, pluginRoles } from "../shared/plugin-roles.js";
 import { pluginSettingsView } from "../shared/plugin-settings.js";
 import { CORE_PROJECT_TYPES, projectTypePlugin } from "../shared/project-file.js";
 import { getWorkspaceMedia, listWorkspaceFiles, workspaceMediaInfo, locateWorkspaceEntry, readWorkspaceFile, validateWorkspaceFile, WorkspaceError } from "./workspace.js";
@@ -317,15 +319,6 @@ const projectAppearanceSchema = {
       tone: { type: "integer", minimum: 0, maximum: PROJECT_TONES - 1 },
       cover: { type: "string", enum: ["template"] },
     },
-  },
-} as const;
-
-const startupDirectorySchema = {
-  body: {
-    type: "object",
-    additionalProperties: false,
-    required: ["startupDirectory"],
-    properties: { startupDirectory: { type: "string", minLength: 1, maxLength: 1_000 } },
   },
 } as const;
 
@@ -652,6 +645,7 @@ export function createApp(options: AppOptions = {}) {
   // Projects whose web build is being exported; a build and a publish share the build output.
   const building = new Set<string>();
   const artifacts = new ArtifactBuilder({
+    dataDirectory,
     account: publishedGameAccount(process.env.OHMYGAME_ACCOUNT_ISSUER ?? options.publishApiUrl ?? process.env.CLOUD_API_URL ?? process.env.PUBLISH_API_URL),
     gameServiceUrl: publishedGameService(gameServiceUrlFor(process.env, options.publishApiUrl ?? process.env.CLOUD_API_URL ?? process.env.PUBLISH_API_URL)),
   });
@@ -687,8 +681,10 @@ export function createApp(options: AppOptions = {}) {
   const publisher = localPublisher ?? new RemotePublisher({
     apiUrl: options.publishApiUrl ?? process.env.CLOUD_API_URL ?? process.env.PUBLISH_API_URL ?? "http://127.0.0.1:43130",
     fetch: options.publishFetch,
-    visitorTokenFile: path.join(dataDirectory, "community-visitor.json"),
   });
+  // Likes need an account since 2026-12, so the anonymous visitor kept here is unused.
+  // Remove this cleanup in 2027-06, once releases that saved it have updated.
+  void rm(path.join(dataDirectory, "community-visitor.json"), { force: true }).catch(() => undefined);
   // The plugin services are made below; a build only runs once the app is up.
   const gameTuning = new GameTuning({
     push: (project, values) => previews.setTuning(project, values),
@@ -1201,8 +1197,8 @@ export function createApp(options: AppOptions = {}) {
   });
   const librarySources = new LibrarySources(pluginServices, projects);
   const assetSearch = new AssetSearch(librarySources);
-  /** Whether a plugin the person turned on offers assets; agents get `asset_search` only then. */
-  const hasAssetSources = async () => (await librarySources.list("en")).length > 0;
+  /** Whether a plugin on in the project offers assets; its agents get `asset_search` only then. */
+  const hasAssetSources = async (project: ProjectState) => (await librarySources.list(project.workspacePath, "en")).length > 0;
   /** Screenshots of a project's plugin panels for its agents, which its open desktop window takes. */
   const panelScreenshots = new PanelScreenshots({
     publish: (projectId, type, data) => events.publish(projectId, type, data),
@@ -1215,7 +1211,7 @@ export function createApp(options: AppOptions = {}) {
   /** OhMyGame's own tools for a conversation, the same for Pi and for a coding agent. */
   const projectAgentTools = async (project: ProjectState, conversation: StoredConversation) => {
     const playtest = await ownedPlaytest(project, `${project.id}:${conversation.summary.id}`);
-    const sources = await hasAssetSources();
+    const sources = await hasAssetSources(project);
     return [...createAgentTools(
       project,
       tools,
@@ -1239,7 +1235,7 @@ export function createApp(options: AppOptions = {}) {
       () => localMultiplayer.gameServices(project.id),
       options.browserDriver,
       mediaModelsFor(project.id),
-      sources ? (input, signal) => assetSearch.search(conversation.summary.id, input, signal) : undefined,
+      sources ? (input, signal) => assetSearch.search(project.workspacePath, conversation.summary.id, input, signal) : undefined,
       sources ? (input, toolCallId, signal) => assetSearch.use(input, {
         conversation: conversation.summary.id,
         projectId: project.id,
@@ -1270,7 +1266,7 @@ export function createApp(options: AppOptions = {}) {
       project, tools, projects, undefined, undefined,
       await ownedPlaytest(project, `${project.id}:external:${sessionId}`),
       undefined, canvasStore, undefined, undefined, options.browserDriver, mediaModelsFor(project.id),
-      await hasAssetSources() ? (input, signal) => assetSearch.search(`external:${sessionId}`, input, signal) : undefined,
+      await hasAssetSources(project) ? (input, signal) => assetSearch.search(project.workspacePath, `external:${sessionId}`, input, signal) : undefined,
       // An outside agent has no OhMyGame conversation to ask the person in, so it can't add a source's result.
       undefined,
       panelScreenshots,
@@ -1292,7 +1288,7 @@ export function createApp(options: AppOptions = {}) {
       // project's own accepts a subset.
       const placeholder: ProjectState = { id: "", name: "", type: "web-game", updatedAt: "", workspacePath: "", preview: { status: "stopped" } };
       return [
-        ...createAgentTools(placeholder, tools, projects, undefined, undefined, undefined, undefined, canvasStore, undefined, undefined, options.browserDriver, mediaModelsFor(placeholder.id), (input, signal) => assetSearch.search("catalog", input, signal), undefined, panelScreenshots, () => Promise.reject(new Error("No project"))),
+        ...createAgentTools(placeholder, tools, projects, undefined, undefined, undefined, undefined, canvasStore, undefined, undefined, options.browserDriver, mediaModelsFor(placeholder.id), (input, signal) => assetSearch.search(placeholder.workspacePath, "catalog", input, signal), undefined, panelScreenshots, () => Promise.reject(new Error("No project"))),
         createGameUseTool(options.playtestDriver ?? UNAVAILABLE_GAME_RUNTIME, () => playtestTarget(placeholder), { catalog: true }),
       ];
     },
@@ -1473,7 +1469,7 @@ export function createApp(options: AppOptions = {}) {
         { hooks: toolHooks, mcpTools },
       );
     }),
-    activeToolNames: (project, mode, session) => {
+    activeToolNames: (mode, session) => {
       const registered = session.getAllTools?.().map((tool) => tool.name) ?? [];
       return projectPiToolNames(mode, TOOL_IDS, registered, webSearch.enabled());
     },
@@ -1602,7 +1598,7 @@ export function createApp(options: AppOptions = {}) {
     void pluginHooks.notify(project.workspacePath, "build.started", { purpose });
     let ended = false;
     return {
-      succeeded(artifact: Buffer): Buffer {
+      succeeded(artifact: GameArchive): GameArchive {
         if (!ended) void pluginHooks.notify(project.workspacePath, "build.completed", { purpose, status: "succeeded", bytes: artifact.byteLength });
         ended = true;
         return artifact;
@@ -1613,7 +1609,7 @@ export function createApp(options: AppOptions = {}) {
       },
     };
   };
-  const buildArtifact = async (project: ProjectState, purpose: "export" | "publish", build: () => Promise<Buffer>): Promise<Buffer> => {
+  const buildArtifact = async (project: ProjectState, purpose: "export" | "publish", build: () => Promise<GameArchive>): Promise<GameArchive> => {
     const report = startBuild(project, purpose);
     try {
       return report.succeeded(await build());
@@ -2148,12 +2144,15 @@ export function createApp(options: AppOptions = {}) {
       if (kind ? !state?.providesType && !appWidePluginSuits(entry.manifest.appliesTo, kind) : entry.manifest.contributes?.projectTypes?.length) return [];
       const missing = missingGrants(capabilityGrants(entry.manifest), grant?.allowed ?? []);
       const on = project ? state?.status === "active" : pluginServices.onInEveryProject(id) && !missing.length;
+      // A project offers what's on in it; Home also offers what a new project would turn on.
+      if (project && !on) return [];
       const text = (value: string) => localizePluginString(entry, value, locale === "zh-CN" ? "zh-CN" : "en");
       const [publisher, name] = id.split("/") as [string, string];
-      const { appliesTo, icon } = entry.manifest;
+      const { appliesTo, icon, categories, contributes } = entry.manifest;
       return [{
         id,
         name,
+        roles: pluginRoles({ adds: manifestAdds(contributes), categories }),
         displayName: text(entry.manifest.displayName),
         description: text(entry.manifest.description),
         marketplaceId: publisher,
@@ -3948,23 +3947,6 @@ export function createApp(options: AppOptions = {}) {
     return project;
   };
 
-  app.put<{ Params: { projectId: string }; Body: { startupDirectory: string } }>(
-    "/projects/:projectId/settings/startup-directory",
-    { schema: startupDirectorySchema },
-    async (request, reply) => {
-      const existing = projects.get(request.params.projectId);
-      if (!existing) return reply.code(404).send({ error: "Project not found" });
-      const before = { ...existing };
-      try {
-        const project = await projects.setStartupDirectory(request.params.projectId, request.body.startupDirectory);
-        return await syncRunSettings(before, project);
-      } catch (cause) {
-        const statusCode = (cause as Error).message.startsWith("Project not found") ? 404 : 400;
-        return reply.code(statusCode).send({ error: cause instanceof Error ? cause.message : String(cause) });
-      }
-    },
-  );
-
   app.put<{
     Params: { projectId: string };
     Body: ProjectRunSettings;
@@ -4022,7 +4004,17 @@ export function createApp(options: AppOptions = {}) {
         : undefined;
     if (!upload) return reply.code(400).send({ error: "Choose a project archive to import." });
     try {
-      const imported = await importProjectArchive(projects, upload, { name: request.query.name });
+      const imported = await importProjectArchive(projects, upload, {
+        name: request.query.name,
+        // A plain folder takes the one plugin type its files look like, as Import folder starts on it; a project
+        // it can't be sure of stays a web game.
+        recognize: async (workspace) => {
+          const recognized = await recognizeProjectTypes(workspace, pluginServices).catch(() => []);
+          if (recognized.length !== 1) return;
+          await adoptTypedProject({ folder: workspace, type: recognized[0]!.id, services: pluginServices })
+            .catch((err) => app.log.warn({ err }, "Could not take on the imported folder's type"));
+        },
+      });
       // A plugin's type previews as the version its `ohmygame.json` pins says.
       await syncPluginType(imported).catch((err) => app.log.warn({ err, projectId: imported.id }, "Could not update the project's plugin type"));
       return reply.code(201).send(projects.get(imported.id) ?? imported);
@@ -4307,7 +4299,7 @@ export function createApp(options: AppOptions = {}) {
     },
   );
 
-  app.get<{ Params: { projectId: string }; Querystring: { path?: string } }>(
+  app.get<{ Params: { projectId: string }; Querystring: { path?: string; thumbnail?: string } }>(
     "/projects/:projectId/files/raw",
     async (request, reply) => {
       const project = projects.get(request.params.projectId);
@@ -4315,12 +4307,22 @@ export function createApp(options: AppOptions = {}) {
       if (!request.query.path) return reply.code(400).send({ error: "File path is required" });
       try {
         const media = await getWorkspaceMedia(project.workspacePath, request.query.path);
+        let thumbnail: Buffer | undefined;
+        if (request.query.thumbnail === "tile") {
+          if (media.mediaType === "video") {
+            if (media.size <= LIBRARY_UPLOAD_MAX_BYTES) {
+              const { workspaceVideoPoster } = await import("./media-tools.js");
+              thumbnail = await workspaceVideoPoster(media.absolutePath, media.contentType, request.signal);
+            }
+            if (!thumbnail) return reply.code(204).header("cache-control", "no-store").send();
+          } else thumbnail = await workspaceImageThumbnail(media.absolutePath, media.contentType, media.size, request.signal);
+        }
         return reply
-          .type(media.contentType)
-          .header("content-length", media.size)
+          .type(thumbnail ? (media.mediaType === "video" ? "image/jpeg" : "image/webp") : media.contentType)
+          .header("content-length", thumbnail?.length ?? media.size)
           .header("cache-control", "no-store")
           .header("x-content-type-options", "nosniff")
-          .send(createReadStream(media.absolutePath));
+          .send(thumbnail ?? createReadStream(media.absolutePath));
       } catch (cause) {
         if (cause instanceof WorkspaceError) return reply.code(400).send({ error: cause.message });
         throw cause;
@@ -4620,8 +4622,6 @@ export function createApp(options: AppOptions = {}) {
     pluginModelProviders,
   });
 
-  app.get<{ Querystring: { locale?: string } }>("/image-models", async (request) => providerImages.models(undefined, request.query.locale === "zh-CN" ? "zh-CN" : "en"));
-  app.get("/video-models", async () => providerVideos.models());
   app.get("/audio-models/catalog", async () => providerAudio.catalog());
   for (const kind of AUDIO_KINDS) {
     app.put<{ Body: AgentModelRef }>(`/audio-models/${kind}/default`, { schema: { body: modelRefSchema } }, async (request, reply) => {
@@ -5585,12 +5585,20 @@ export function createApp(options: AppOptions = {}) {
         // The game is built and checked first, then packaged once its record exists, so a
         // published build can name the game for cloud saves.
         const prepared = localDebug ? undefined : await artifacts.prepare(project, cover, request.body.multiplayer);
+        let archive: GameArchive | undefined;
         const result = await publisher.publish(
           project,
-          prepared ? async (gameId) => build.succeeded(await prepared.package(gameId, { accessToken: request.body.accessToken })) : build.succeeded(await artifacts.createLocal(project, cover, request.body.multiplayer)),
+          async (gameId) => {
+            archive = prepared
+              ? await prepared.package(gameId, { accessToken: request.body.accessToken })
+              : await artifacts.createLocal(project, cover, request.body.multiplayer);
+            return build.succeeded(archive);
+          },
           request.body.accessToken,
           { title: request.body.title.trim(), description: request.body.description?.trim() },
-        ).finally(() => prepared?.dispose());
+        ).finally(() => Promise.all([archive, prepared].map((resource) =>
+          resource?.dispose().catch((error) => request.log.warn({ err: error }, "Could not remove publish temporary files")),
+        )));
         await projects.setPublication(project.id, publicationOf(result.game));
         events.publish(project.id, "publish.completed", { game: result.game });
         return reply.code(201).send(result);
@@ -5625,11 +5633,24 @@ export function createApp(options: AppOptions = {}) {
     if (building.has(project.id)) return reply.code(409).send({ error: "The web build is already being exported" });
     building.add(project.id);
     try {
+      const disposition = projectZipDisposition(project.name);
       const artifact = await buildArtifact(project, "export", () => artifacts.build(project));
+      const download = createReadStream(artifact.file);
+      const stopDownload = () => download.destroy();
+      reply.raw.once("close", stopDownload);
+      download.once("close", () => {
+        reply.raw.off("close", stopDownload);
+        void artifact.dispose().catch((error) => request.log.warn({ err: error }, "Could not remove game archive"));
+      });
+      if (reply.raw.destroyed) {
+        download.destroy();
+        return reply;
+      }
       return reply
         .header("content-type", "application/zip")
-        .header("content-disposition", `attachment; filename="${encodeURIComponent(project.name)}.zip"`)
-        .send(artifact);
+        .header("content-length", artifact.byteLength)
+        .header("content-disposition", disposition)
+        .send(download);
     } catch (cause) {
       const statusCode = cause instanceof PublishError ? cause.statusCode : 500;
       return reply.code(statusCode).send({ error: cause instanceof Error ? cause.message : String(cause) });
@@ -5652,7 +5673,7 @@ export function createApp(options: AppOptions = {}) {
       const archive = await exportProjectArchive(project);
       return reply
         .header("content-type", "application/zip")
-        .header("content-disposition", `attachment; filename="${encodeURIComponent(project.name)}.zip"`)
+        .header("content-disposition", projectZipDisposition(project.name))
         .send(archive);
     } catch (cause) {
       if (cause instanceof ProjectArchiveError) return reply.code(cause.statusCode).send({ error: cause.message });
@@ -5780,6 +5801,10 @@ function publishedGameService(url: string | undefined): string | undefined {
   return isCloudConfig({ serverUrl: origin, gameId: "check" }) ? origin : undefined;
 }
 
+
+function projectZipDisposition(name: string): string {
+  return `attachment; filename="${encodeURIComponent(toUSVString(name))}.zip"`;
+}
 
 function firstHeader(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;

@@ -6,7 +6,7 @@ import { activePluginMentions } from "./composer-mentions.js";
 import { Folder, Spinner } from "./icons.js";
 import { saveHomePrompt } from "./prompt-history.js";
 import { defaultProjectName, isAppProjectType } from "./project-types.js";
-import { CORE_CREATION_TYPES, newProjectKind, projectTypeOptions, usePluginProjectTypes } from "./project-type-choices.js";
+import { CORE_CREATION_TYPES, newProjectKind, projectCreationType, projectTypeOptions, usePluginProjectTypes } from "./project-type-choices.js";
 import { Button, Dialog, Field, Input, Select, Textarea } from "./ui/index.js";
 import type {
   ConversationCapabilities,
@@ -50,9 +50,13 @@ export async function pickProjectFolder(): Promise<{ owner: ProjectState } | { p
   const selectDirectory = window.ohMyGameDesktop?.selectProjectDirectory;
   if (!selectDirectory) throw new Error(t("createDialog.restartForFolders"));
   const selected = await selectDirectory();
-  if (!selected) return undefined;
-  const owner = (await listProjects()).find((project) => project.workspacePath === selected);
-  return owner ? { owner } : { path: selected };
+  return selected ? projectFolder(selected) : undefined;
+}
+
+/** A folder as the project that already uses it, or as a path for a new project. */
+export async function projectFolder(folder: string): Promise<{ owner: ProjectState } | { path: string }> {
+  const owner = (await listProjects()).find((project) => project.workspacePath === folder);
+  return owner ? { owner } : { path: folder };
 }
 
 /**
@@ -97,11 +101,18 @@ export function ProjectCreateDialog({
   const types = CORE_CREATION_TYPES.filter(fits);
   const installedPluginTypes = usePluginProjectTypes();
   // If type loading fails, surface it when the mentioned plugins could use a plugin type.
-  const offersPluginTypes = referenced.every((plugin) => !plugin.appliesTo || plugin.appliesTo.some((name) => name === "general" || name.includes(":")));
+  const offersPluginTypes = referenced.every((plugin) => !plugin.appliesTo || plugin.appliesTo.some((name) => name === "general" || projectTypeForCreation(name).includes(":")));
   const pluginTypes = (installedPluginTypes.types ?? []).filter((option) => fits(option.id));
   const offered = (value: string | undefined): value is string =>
     Boolean(value) && (types.some((option) => option === value) || pluginTypes.some((option) => option.id === value));
-  const [chosenType, setChosenType] = useState<string>();
+  const [workspacePath, setWorkspacePath] = useState(initialWorkspacePath);
+  const [picked, setPicked] = useState<{ type: string; folder?: string | undefined }>();
+  const [inspected, setInspected] = useState<{ folder: string; type?: string | undefined; error?: string }>();
+  const [folderRetry, setFolderRetry] = useState(0);
+  const folder = inspected?.folder === workspacePath ? inspected : undefined;
+  const pickedHere = picked?.folder === workspacePath ? picked?.type : undefined;
+  const folderError = !pickedHere && folder?.error;
+  const chosenType = pickedHere ?? folder?.type ?? picked?.type;
   const preferred = projectTypeForCreation(firstMessage?.type ?? initialType);
   const wanted = chosenType ?? preferred;
   const unavailable = !isAppProjectType(wanted) && installedPluginTypes.types !== undefined
@@ -111,15 +122,14 @@ export function ProjectCreateDialog({
   const type: string = unavailable ? wanted : offered(chosenType) ? chosenType
     : offered(preferred) ? preferred
     : addedType ?? types[0] ?? pluginTypes[0]?.id ?? preferred;
-  const kind = newProjectKind(type).type;
+  const projectKind = newProjectKind(type);
   // The mentioned plugins that are off and work in the type: creating the project turns them on.
   // What the prompt and type are now decides, not what Home sent.
   const owner = pluginTypes.find((option) => option.id === type)?.plugin?.id;
-  const turnOn = referenced.filter((plugin) => plugin.id !== owner && plugin.off && appWidePluginSuits(plugin.appliesTo, newProjectKind(type)));
+  const turnOn = referenced.filter((plugin) => plugin.id !== owner && plugin.off && appWidePluginSuits(plugin.appliesTo, projectKind));
   // Home's plugin type loads apart from the plugins.
-  const ready = pluginsPhase === "ready"
+  const ready = pluginsPhase === "ready" && (!workspacePath || !!pickedHere || (!!folder && !folder.error))
     && (isAppProjectType(wanted) || installedPluginTypes.types !== undefined);
-  const [workspacePath, setWorkspacePath] = useState(initialWorkspacePath);
   // Where a project without a chosen folder goes: Settings → General → Project location, else OhMyGame's own storage.
   const [defaultLocation, setDefaultLocation] = useState<{ location?: string; storage?: string }>({});
   useEffect(() => {
@@ -132,10 +142,10 @@ export function ProjectCreateDialog({
     if (!workspacePath) return;
     let active = true;
     void getProjectFolderType(workspacePath).then(({ type: named }) => {
-      if (active && named) setChosenType(projectTypeForCreation(named));
-    }).catch(() => undefined);
+      if (active) setInspected({ folder: workspacePath, type: named && projectTypeForCreation(named) });
+    }).catch((cause) => { if (active) setInspected({ folder: workspacePath, error: errorMessage(cause) }); });
     return () => { active = false; };
-  }, [workspacePath]);
+  }, [workspacePath, folderRetry]);
   const [selectingWorkspace, setSelectingWorkspace] = useState(false);
   const [existingProject, setExistingProject] = useState<ProjectState>();
   const [creating, setCreating] = useState(false);
@@ -143,7 +153,7 @@ export function ProjectCreateDialog({
   const created = useRef<{ key: string; project: ProjectState; conversationId?: string } | undefined>(undefined);
   // Types are waited for when offered or when Home asked for a plugin's type.
   const typesFailed = installedPluginTypes.failed && (offersPluginTypes || !isAppProjectType(wanted));
-  const loadFailed = pluginsPhase === "error" || typesFailed;
+  const loadFailed = pluginsPhase === "error" || typesFailed || !!folderError;
   const [shown, setShown] = useState(!direct);
 
   useEffect(() => {
@@ -194,7 +204,7 @@ export function ProjectCreateDialog({
       if (!offered(type)) throw new Error(t("createDialog.incompatiblePlugins"));
       const input = {
         ...(name.trim() ? { name: name.trim() } : {}),
-        ...(isAppProjectType(type) ? { type } : { projectType: type }),
+        ...projectCreationType(type),
         ...(workspacePath ? { workspacePath } : {}),
       };
       await saveBeforeLeaving();
@@ -247,7 +257,7 @@ export function ProjectCreateDialog({
     <Dialog open onClose={close} title={t("createDialog.newProject")} size="md"
       footer={<>
         <Button disabled={creating} onClick={close}>{t("common.cancel")}</Button>
-        <Button variant="primary" disabled={creating || !ready || unavailable} icon={creating || (!ready && pluginsPhase !== "error") ? <Spinner size="sm" /> : undefined} onClick={() => void submit()}>
+        <Button variant="primary" disabled={creating || !ready || unavailable} icon={creating || (!ready && !loadFailed) ? <Spinner size="sm" /> : undefined} onClick={() => void submit()}>
           {firstMessage ? t("createDialog.createAndStart") : t("common.create")}
         </Button>
       </>}>
@@ -260,12 +270,12 @@ export function ProjectCreateDialog({
         ) : null}
         <Field label={t("common.name")}>
           {(props) => <Input {...props} value={name} maxLength={120} disabled={creating}
-            placeholder={firstMessage ? t("createDialog.namedFromPrompt") : defaultProjectName(kind)}
+            placeholder={firstMessage ? t("createDialog.namedFromPrompt") : defaultProjectName(projectKind.type)}
             onChange={(event) => setName(event.target.value)} />}
         </Field>
         <Field label={t("createDialog.type")}>
           {(props) => <Select<string> id={props.id} label={t("createDialog.type")} value={type}
-            onChange={setChosenType}
+            onChange={(type) => setPicked({ type, folder: workspacePath })}
             options={projectTypeOptions(types, pluginTypes)} />}
         </Field>
         {unavailable ? <p className="home-notice" role="alert">{t("newGame.unavailableType")}</p> : null}
@@ -285,6 +295,12 @@ export function ProjectCreateDialog({
             </div>
           )}
         </Field>
+        {folderError ? (
+          <p className="new-project-error" role="alert">
+            {folderError}
+            <Button size="sm" onClick={() => { setInspected(undefined); setFolderRetry((value) => value + 1); }}>{t("common.retry")}</Button>
+          </p>
+        ) : null}
         {existingProject ? (
           <p className="new-project-error" role="alert">
             {t("creator.folderInUse", { name: existingProject.name })}

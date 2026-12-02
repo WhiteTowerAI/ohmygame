@@ -42,7 +42,7 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
   onProjectUpdated?: (project: ProjectState) => void;
 }) {
   const [writeVersion] = useState(() => workspaceVersion(project.id));
-  const singleBoard = project.type === "asset-canvas";
+  const isAssetCanvas = project.type === "asset-canvas";
   const own = useCanvasDocuments(project.id, !documents);
   const docs = documents ?? own, workspace = docs.workspace;
   const tableStorage = useCanvasTables(project.id, workspace);
@@ -93,14 +93,14 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
   const leave = useCallback((action: () => void) => { void run(async () => { await flush(); action(); }); }, [run, flush]);
   useEffect(() => { onLeaveReady?.(leave); return () => onLeaveReady?.(undefined); }, [leave, onLeaveReady]);
   useEffect(() => { onSaveReady?.(flush); return () => onSaveReady?.(undefined); }, [flush, onSaveReady]);
-  useEffect(() => { if (workspace && (singleBoard || !workspace.boards.some((board) => board.id === activeId))) setActiveId(workspace.boards[0]?.id); }, [workspace, activeId, singleBoard]);
+  useEffect(() => { if (workspace && !workspace.boards.some((board) => board.id === activeId)) setActiveId(workspace.boards[0]?.id); }, [workspace, activeId]);
   useEffect(() => { if (activeId) { try { localStorage.setItem(`canvas-active:${project.id}`, activeId); } catch { /* Board selection remains usable without storage. */ } } }, [project.id, activeId]);
   const boardName = workspace?.boards.find((board) => board.id === activeId)?.name;
   const selectionContext = JSON.stringify({ total: selectedNodes.length, nodes: selectedNodes.slice(0, 25).map((node) => ({ id: node.id, name: canvasNodeTitle(node, workspace?.documents, workspace?.assets, tableContents).slice(0, 80), type: node.type, ...(node.type === "document" ? { source: canvasDocumentPath(node.data.documentId) } : node.type === "table" ? { source: canvasTablePath(node.data.tableId) } : node.type === "file" ? { source: node.data.path } : {}) })) });
   useEffect(() => {
     if (!activeId || !boardName) return;
-    onContextChange?.({ kind: "canvas-board", label: `${singleBoard ? project.name : boardName}${selectedNodes.length ? t("canvas.selectedCount", { count: selectedNodes.length }) : ""}`.slice(0, 200), text: `Current canvas board: ${canvasBoardPath(activeId)}\nSelected nodes: ${selectionContext}\nAsset paths and descriptions: canvas/assets.json\nRead these current project files to resolve the user's references. Selected nodes identify what the message refers to; they do not limit the requested work. Read actual image files when evaluating their appearance.` });
-  }, [activeId, boardName, singleBoard, project.name, selectionContext, onContextChange]);
+    onContextChange?.({ kind: "canvas-board", label: `${boardName}${selectedNodes.length ? t("canvas.selectedCount", { count: selectedNodes.length }) : ""}`.slice(0, 200), text: `Current canvas board: ${canvasBoardPath(activeId)}\nSelected nodes: ${selectionContext}\nAsset paths and descriptions: canvas/assets.json\nRead these current project files to resolve the user's references. Selected nodes identify what the message refers to; they do not limit the requested work. Read actual image files when evaluating their appearance.` });
+  }, [activeId, boardName, selectionContext, onContextChange]);
   useEffect(() => { setSelectedNodes([]); }, [activeId]);
   useEffect(() => { setBoardConflict(undefined); }, [project.id, activeId]);
   useEffect(() => () => onContextChange?.(undefined), [onContextChange]);
@@ -121,7 +121,7 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
     generate: (id, model, effort, referenceSource) => {
       void docsRef.current.generate(id, model, effort, referenceSource, () => boardSave.current?.() ?? Promise.resolve());
     }, applyGeneration: docs.applyGeneration,
-    setMain: singleBoard ? undefined : (id) => { void run(() => docsRef.current.setMain(id)); },
+    setMain: isAssetCanvas ? undefined : (id) => { void run(() => docsRef.current.setMain(id)); },
     insertImage: (id, assetId) => { void run(() => docsRef.current.insertImage(id, assetId)); },
     pickImage: (id) => setInsertion({ documentId: id }),
     appendImage: (assetId) => setInsertion({ assetId, documentId: workspace?.mainDocumentId ?? workspace?.documents[0]?.id }),
@@ -137,8 +137,8 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
       onChange={(id) => void run(async () => { await flush(); setActiveId(id); })} />
   </div>;
   const settingsButton = <ProjectMediaModelSettings key={project.id} project={project} onSaved={(updated) => onProjectUpdated?.(updated)} />;
-  return <CanvasAssetProvider assets={assetPaths}><section className="viewer-pane design-workspace" aria-label={singleBoard ? t("canvas.assetCanvasWorkspace") : t("canvas.designWorkspace")}>
-    {singleBoard && !headerActionsTarget ? <header className="pane-header viewer-header canvas-pane-header">
+  return <CanvasAssetProvider assets={assetPaths}><section className="viewer-pane design-workspace" aria-label={isAssetCanvas ? t("canvas.assetCanvasWorkspace") : t("canvas.designWorkspace")}>
+    {isAssetCanvas && !headerActionsTarget ? <header className="pane-header viewer-header canvas-pane-header">
       <div className="viewer-navigation" />
       <div className="viewer-controls-slot" />
       <div className="viewer-publish design-header-actions">
@@ -159,7 +159,7 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
       setBoardConflict(undefined);
     })}>{version === "remote" ? t("canvas.useDisk") : t("canvas.keepMine")}</button>)}</CanvasNotice> : null}
     </div></div>
-    {workspace && adapter ? <CanvasBoardEditor key={adapter.key} project={project} storage={adapter} documents={design} tables={tables} assets={workspace.assets} onAssetsAdded={docs.addAssets} conflicted={!!boardConflict} overlay={singleBoard ? undefined : floating} onSaveReady={registerSave} onSyncReady={registerSync} onResolveReady={registerResolve} noticeTarget={noticeStack} onSyncFailedChange={setBoardSyncFailed} onSelectionChange={setSelectedNodes} expandedDocument={documentView ? { ...documentView, busy, onClose: () => void run(async () => { await docsRef.current.flush(); setDocumentView(undefined); }) } : undefined} /> : docs.loadError ? <div className="design-loading"><span>{t("canvas.restoreWorkspace")}</span></div> : <Loading label={t("assetCanvas.loading")} />}
+    {workspace && adapter ? <CanvasBoardEditor key={adapter.key} project={project} storage={adapter} documents={design} tables={tables} assets={workspace.assets} onAssetsAdded={docs.addAssets} conflicted={!!boardConflict} overlay={floating} onSaveReady={registerSave} onSyncReady={registerSync} onResolveReady={registerResolve} noticeTarget={noticeStack} onSyncFailedChange={setBoardSyncFailed} onSelectionChange={setSelectedNodes} expandedDocument={documentView ? { ...documentView, busy, onClose: () => void run(async () => { await docsRef.current.flush(); setDocumentView(undefined); }) } : undefined} /> : docs.loadError ? <div className="design-loading"><span>{t("canvas.restoreWorkspace")}</span></div> : <Loading label={t("assetCanvas.loading")} />}
     {boardOptions && workspace && optionsBoard ? <CanvasContextMenu screenPosition={boardOptions} label={t("canvas.boardOptions", { name: optionsBoard.name })} onClose={() => setBoardOptions(undefined)}>
       <button type="button" role="menuitem" onClick={() => { setBoardOptions(undefined); setName(optionsBoard.name); setDialog({ type: "rename", id: optionsBoard.id }); }}><Pencil size="sm" /><span>{t("common.rename")}</span></button>
       {([-1, 1] as const).map((direction) => <button type="button" role="menuitem" key={direction} disabled={workspace.boards.findIndex((board) => board.id === optionsBoard.id) === (direction === -1 ? 0 : workspace.boards.length - 1)} onClick={() => { setBoardOptions(undefined); void run(async () => { await flush(); await changeCanvasBoard(project.id, optionsBoard.id, { direction }, writeVersion); await docsRef.current.refresh(); }); }}>{direction === -1 ? <ChevronLeft size="sm" /> : <ChevronRight size="sm" />}<span>{direction === -1 ? t("canvas.moveUp") : t("canvas.moveDown")}</span></button>)}

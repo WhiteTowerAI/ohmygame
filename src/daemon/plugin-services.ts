@@ -690,10 +690,13 @@ export class PluginServices {
     return { plugins: entries.map((entry) => entry.id), commands };
   }
 
-  /** The asset sources from plugins that may run outside projects, in `locale`. */
-  async assetSources(locale: PluginLocale = "en"): Promise<LibrarySource[]> {
+  /** The asset sources of the plugins on in the project in `folder`, in `locale`. */
+  async assetSources(folder: string, locale: PluginLocale = "en"): Promise<LibrarySource[]> {
+    const resolved = await this.resolve(folder);
+    if (!resolved.ok) return [];
     const sources: LibrarySource[] = [];
-    for (const entry of await this.everyProject()) {
+    for (const { entry } of resolved.plugins.filter((plugin) => plugin.status === "active")) {
+      if (!entry) continue;
       const text = (value: string) => localizePluginString(entry, value, locale);
       const embedHosts = libraryEmbedHosts(entry.manifest.capabilities?.network);
       for (const source of entry.manifest.contributes?.assetSources ?? [])
@@ -713,9 +716,9 @@ export class PluginServices {
   }
 
   /** Runs an asset source's `search` or `fetch`; secrets are taken out of what it says went wrong. */
-  runAssetSource(source: string, handler: "search" | "fetch", options: Omit<PluginCallOptions, "folder" | "version">): Promise<unknown> {
+  runAssetSource(folder: string, source: string, handler: "search" | "fetch", options: Omit<PluginCallOptions, "folder" | "version">): Promise<unknown> {
     const plugin = source.slice(0, Math.max(0, source.lastIndexOf(":")));
-    return this.#redacting(plugin, this.native.runAssetSource(source, handler, options));
+    return this.#redacting(plugin, this.native.runAssetSource(folder, source, handler, options));
   }
 
   /** The Skills of `everyProject`, as a new project's agent would load them. */

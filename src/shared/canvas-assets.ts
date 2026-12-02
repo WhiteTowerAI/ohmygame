@@ -49,12 +49,15 @@ export function canvasNodeAssetIds(nodes: readonly AssetCanvasNode[]): string[] 
   return [...ids];
 }
 
-export function canvasNodeTitle(node: AssetCanvasNode, documents: readonly { id: string; title: string }[] = [], assets: readonly { id: string; name: string }[] = [], tables: readonly { id: string; title: string }[] = []): string {
+export function canvasNodeTitle(node: AssetCanvasNode, documents: readonly { id: string; title: string }[] = [], assets: readonly { id: string; name: string }[] | ReadonlyMap<string, { name: string }> = [], tables: readonly { id: string; title: string }[] = []): string {
   if (node.title?.trim()) return node.title.trim();
   if (node.type === "group") return node.data.name;
   if (node.type === "document") return documents.find((doc) => doc.id === node.data.documentId)?.title || "Untitled document";
   if (node.type === "table") return tables.find((table) => table.id === node.data.tableId)?.title || "Table";
-  if (node.type === "asset") return assets.find((asset) => asset.id === node.data.assetId)?.name || "Asset";
+  if (node.type === "asset") {
+    const asset = "get" in assets ? assets.get(node.data.assetId) : assets.find((entry) => entry.id === node.data.assetId);
+    return asset?.name || "Asset";
+  }
   if (node.type === "file") return node.data.path.split("/").at(-1) || "File";
   if (node.type === "text") return node.data.text.trim().split("\n")[0]?.slice(0, 80) || "Text";
   if (node.type === "audio") return node.data.prompt.trim().split("\n")[0]?.slice(0, 80) || "Audio";

@@ -1,4 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import type { GameArchive } from "./archive.js";
+import { once } from "node:events";
+import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -40,7 +42,7 @@ export class LocalPublisher {
   /** Takes the artifact, or a function that builds it for the game's ID, as RemotePublisher does. */
   async publish(
     project: ProjectState,
-    artifact: Buffer | ((gameId: string) => Promise<Buffer>),
+    artifact: GameArchive | ((gameId: string) => Promise<GameArchive>),
     accessToken: string,
     metadata: { title: string; description?: string },
   ): Promise<PublishResult> {
@@ -50,7 +52,7 @@ export class LocalPublisher {
     const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-local-publish-"));
     let mount: { token: string; url: string } | undefined;
     try {
-      await extractArtifact(artifact, directory);
+      await extractArtifact(artifact.file, directory);
       const deploymentId = `local-${randomUUID()}`;
       mount = await this.#files.mount(directory, () => {
         const current = this.#games.get(gameId);
@@ -84,7 +86,7 @@ export class LocalPublisher {
         deployment: {
           id: deploymentId,
           gameId,
-          artifactSha256: createHash("sha256").update(artifact).digest("hex"),
+          artifactSha256: artifact.sha256,
           versionUrl: playUrl,
           ...(coverUrl ? { coverUrl } : {}),
           publishedAt,
@@ -150,7 +152,9 @@ export class LocalPublisher {
   }
 
   async setLike(gameId: string, accessToken: string | undefined, liked: boolean): Promise<CommunityGameStats> {
-    if (accessToken) this.#authorize(accessToken);
+    // Likes need an account, as in Cloud.
+    if (!accessToken) throw new RemotePublishError("Sign in to like games.", 401, "authentication_required");
+    this.#authorize(accessToken);
     const record = this.#listedGame(gameId);
     record.liked = liked;
     return this.#stats(record);
@@ -230,9 +234,9 @@ export class LocalPublisher {
   }
 }
 
-async function extractArtifact(artifact: Buffer, directory: string): Promise<void> {
+async function extractArtifact(file: string, directory: string): Promise<void> {
   const zip = await new Promise<ZipFile>((resolve, reject) => {
-    yauzl.fromBuffer(artifact, { lazyEntries: true, validateEntrySizes: true }, (error, result) => {
+    yauzl.open(file, { autoClose: false, lazyEntries: true, validateEntrySizes: true }, (error, result) => {
       if (error || !result) reject(error ?? new Error("Invalid publish archive"));
       else resolve(result);
     });
@@ -260,7 +264,9 @@ async function extractArtifact(artifact: Buffer, directory: string): Promise<voi
       await pipeline(stream, createWriteStream(target, { flags: "wx" }));
     }
   } finally {
+    const closed = once(zip, "close");
     zip.close();
+    await closed;
   }
 }
 

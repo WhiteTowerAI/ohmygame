@@ -9,7 +9,7 @@ import { PROJECT_ARCHIVE_MAX_BYTES } from "../shared/project-archive.js";
 import { hasTransferredFiles } from "./file-transfer.js";
 import { ProjectCard, ProjectRow, useProjectActions } from "./project-card.js";
 import { useProjectsSelection } from "./projects-selection.js";
-import { pickProjectFolder, ProjectCreateDialog } from "./project-create-dialog.js";
+import { pickProjectFolder, projectFolder, ProjectCreateDialog } from "./project-create-dialog.js";
 import { createdProjectView, type AppNavigationTarget, type ProjectListFilters, type ProjectSort } from "./routes.js";
 import { PROJECTS_CHANGED_EVENT, publishSidebarProjects } from "./sidebar-projects.js";
 import { SidebarPageHeader, SidebarPageLayout } from "./sidebar-page.js";
@@ -93,7 +93,7 @@ export function ProjectsPage({ projectType = "all", query = "", sort = "updated"
   async function importArchive(file: File): Promise<void> {
     if (importPending.current) return;
     if (!/\.zip$/i.test(file.name)) {
-      setActionError(t("projects.importChooseZip"));
+      setActionError(t("projects.importDropOne"));
       return;
     }
     if (file.size > PROJECT_ARCHIVE_MAX_BYTES) {
@@ -115,16 +115,23 @@ export function ProjectsPage({ projectType = "all", query = "", sort = "updated"
   }
 
   // An existing folder opens its project if it has one, or becomes a new project's workspace.
-  async function importFolder(): Promise<void> {
+  async function importFolder(dropped?: File): Promise<void> {
     setActionError(undefined);
     try {
-      const picked = await pickProjectFolder();
+      const picked = dropped ? await droppedFolder(dropped) : await pickProjectFolder();
       if (!picked) return;
       if ("owner" in picked) onOpenProject(picked.owner.id);
       else setCreating({ workspacePath: picked.path });
     } catch (cause) {
       setActionError(errorMessage(cause));
     }
+  }
+
+  async function droppedFolder(file: File): Promise<Awaited<ReturnType<typeof projectFolder>>> {
+    const desktop = window.ohMyGameDesktop;
+    const folder = desktop?.pathForFile?.(file);
+    if (!folder) throw new Error(t(desktop ? "createDialog.restartForFolders" : "projects.dropFolderInApp"));
+    return projectFolder(folder);
   }
 
   const newMenu: MenuEntry[] = [
@@ -191,13 +198,14 @@ export function ProjectsPage({ projectType = "all", query = "", sort = "updated"
           dragDepth.current = 0;
           setDropActive(false);
           if (importPending.current) return;
+          // A folder is used where it is, as Import folder does; a ZIP file is copied into a new project.
           const { files, items } = event.dataTransfer;
-          const directory = [...items].some((item) => item.webkitGetAsEntry?.()?.isDirectory);
-          if (files.length !== 1 || directory) {
-            setActionError(t("projects.importChooseZip"));
+          if (files.length !== 1) {
+            setActionError(t("projects.importDropOne"));
             return;
           }
-          void importArchive(files[0]!);
+          if (items[0]?.webkitGetAsEntry?.()?.isDirectory) void importFolder(files[0]);
+          else void importArchive(files[0]!);
         }}
       >
         <SidebarPageHeader

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MarketPlugin, PluginMarketListing, PluginMarketSettings, StorePlugin } from "../src/shared/plugins.js";
 import { PluginsSettings } from "../src/renderer/plugins.js";
+import type { PluginsTab } from "../src/renderer/routes.js";
 
 function storePlugin(name: string, displayName: string, overrides: Partial<StorePlugin> = {}): StorePlugin {
   return {
@@ -102,8 +103,8 @@ afterEach(async () => {
 });
 
 /** The page as the app routes it: opening a plugin or a tab changes what it's given. */
-function Routed({ pluginId, tab, section }: { pluginId?: string; tab?: "installed" | "discover"; section?: "image" }) {
-  const [route, setRoute] = useState<{ pluginId?: string; tab?: "installed" | "discover" }>({ pluginId, tab });
+function Routed({ pluginId, tab, section }: { pluginId?: string; tab?: PluginsTab; section?: "create-art" }) {
+  const [route, setRoute] = useState<{ pluginId?: string; tab?: PluginsTab }>({ pluginId, tab });
   return <PluginsSettings {...(route.pluginId ? { pluginId: route.pluginId } : {})} {...(route.tab ? { tab: route.tab } : {})} {...(section ? { section } : {})}
     onPluginChange={(id, next) => setRoute({ ...(id ? { pluginId: id } : {}), ...(next ? { tab: next } : {}) })}
     onTabChange={(next) => setRoute({ tab: next })} onTryPlugin={async () => {}} />;
@@ -132,7 +133,7 @@ async function click(label: string) {
     (button) =>
       button.textContent === label ||
       button.getAttribute("aria-label") === label ||
-      (button.matches(".plugins-rail-item") && button.firstElementChild?.textContent === label) ||
+      (button.matches(".plugins-rail-item") && button.querySelector(".plugins-rail-label")?.textContent === label) ||
       (button.getAttribute("role") === "tab" && button.textContent?.startsWith(label)),
   )!;
   expect(button, label).toBeTruthy();
@@ -152,16 +153,22 @@ async function search(value: string, label = "Search plugins") {
 }
 
 describe("plugin catalog browsing", () => {
-  it("lists every installed plugin once, including those a project turns on and the person's own", async () => {
+  it("lists every installed plugin once, including those a project turns on, and the person's own in Mine too", async () => {
     await renderCatalog();
-    // What the person made comes first, under its own heading.
+    // In Discover's groups, each by name; what the person made is in Mine as well.
     const own = ["Alpha", "Zebra"];
-    expect(cards()).toEqual([...own, ...store.map((plugin) => plugin.displayName).filter((name) => !own.includes(name)).sort((a, b) => a.localeCompare(b))]);
-    const mine = container.querySelector('section[aria-label="Made by you"]')!;
-    expect([...mine.querySelectorAll(".installed-plugin-name")].map((name) => name.textContent)).toEqual(own);
+    expect([...cards()].sort()).toEqual(store.map((plugin) => plugin.displayName).sort());
+    expect([...container.querySelectorAll(".installed-plugin-group h2")].map((item) => item.textContent)).toEqual([
+      "Engines & platforms", "Creation", "Testing & publishing", "Workflow & integrations", "Other",
+    ].filter((title) => container.querySelector(`section[aria-label="${title}"]`)));
+    // An engine's agent and services are part of it.
+    const engines = container.querySelector('.installed-plugin-inventory:not([hidden]) section[aria-label="Engines & platforms"]')!;
+    expect([...engines.querySelectorAll(".installed-plugin-name")].map((name) => name.textContent)).toEqual(["Cocos Creator", "Unity", "Unreal Engine"]);
     const unreal = [...container.querySelectorAll(".installed-plugin-row")].find((item) => item.textContent?.includes("Unreal Engine"))!;
     expect(unreal.textContent).toContain("Disabled");
     expect(unreal.querySelector('[role="switch"]')).toBeNull();
+    await click("Mine");
+    expect(cards()).toEqual(own);
     await renderCatalog("ohmygame/unity");
     expect(container.querySelector('[aria-label="Turn Unity on in every project"]')?.getAttribute("aria-checked")).toBe("false");
   });
@@ -179,19 +186,32 @@ describe("plugin catalog browsing", () => {
     expect(blender()?.getAttribute("aria-checked")).toBe("true");
   });
 
+  it("offers Create with AI in Mine when the person has made nothing", async () => {
+    store = store.filter((plugin) => !plugin.id.startsWith("personal/"));
+    await renderCatalog();
+    await click("Mine");
+    expect(container.querySelector(".installed-plugins")?.hasAttribute("hidden")).toBe(true);
+    expect(container.textContent).toContain("You haven't made a plugin yet");
+    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toContain("Create with AI");
+  });
+
   it("searches installed plugins by description, name, keywords, agents, and skills", async () => {
     await renderCatalog();
     await search("Mini Games");
     expect(cards()).toEqual(["Douyin Mini Games", "WeChat Mini Games"]);
     await search("a");
-    expect(cards()).toContain("Alpha");
+    expect(cards()).toContain("Blender");
     // Keywords and what a plugin adds by name are searched too.
     await search("sculpt");
     expect(cards()).toEqual(["Blender"]);
     await search("unreal agent");
     expect(cards()).toEqual(["Unreal Engine"]);
+    // Each tab searches its own list.
     await search("publish-wechat");
     expect(cards()).toEqual(["Alpha"]);
+    await click("Mine");
+    expect(cards()).toEqual(["Alpha"]);
+    await click("Installed");
     await search("missing tool");
     expect(cards()).toEqual([]);
     expect(container.textContent).toContain("No matching plugins");
@@ -260,10 +280,10 @@ describe("plugin catalog browsing", () => {
       // Featured waits for the market's picks: the index marking one neither shows the section nor moves it up.
       expect(container.querySelector('section[aria-label="Featured"]')).toBeNull();
       expect([...container.querySelectorAll(".plugins-rail-item")].map((item) => item.textContent)).not.toContain("Featured");
-      // A plugin no section takes is in Other, by name. All shows a few of it; Other has them all.
-      expect(cards(section("Other"))).toEqual(["Market avatar", "Market official", "Market owned", "Market picked"]);
-      await click("All 5");
-      expect(container.querySelector('.plugins-rail-item[aria-current="true"]')?.firstElementChild?.textContent).toBe("Other");
+      // A plugin no section takes is in Other, by name.
+      expect(cards(section("Other"))).toEqual(["Market avatar", "Market official", "Market owned", "Market picked", "Market popular"]);
+      await click("Other");
+      expect(container.querySelector('.plugins-rail-item[aria-current="true"] .plugins-rail-label')?.textContent).toBe("Other");
       expect(cards(section("Other"))).toEqual(["Market avatar", "Market official", "Market owned", "Market picked", "Market popular"]);
       const card = (name: string) => [...section("Other").querySelectorAll(".plugin-card")].find((item) => item.textContent?.includes(name))!;
       // A card is one button: it is added from its page.
@@ -316,7 +336,7 @@ describe("plugin catalog browsing", () => {
       const open = (name: string, selector: string) => act(async () => [...container.querySelectorAll<HTMLButtonElement>(selector)].find((item) => item.textContent?.includes(name))!.click());
       await open("Market voices", ".plugin-card-link");
       // The cards fold into one list, still in sections, with the open one marked.
-      expect(container.querySelector('.installed-plugin-inventory section[aria-label="Sound"] [aria-current="true"]')?.textContent).toContain("Market voices");
+      expect(container.querySelector('.installed-plugin-inventory section[aria-label="Creation"] [aria-current="true"]')?.textContent).toContain("Market voices");
       expect(container.querySelector(".plugin-head h1")?.textContent).toBe("Market voices");
       await open("Market other", ".installed-plugin-open");
       expect(container.querySelector(".plugin-head h1")?.textContent).toBe("Market other");
@@ -330,21 +350,24 @@ describe("plugin catalog browsing", () => {
 
     it("opens the section a link names and keeps it, while a new search looks through all of Discover", async () => {
       market = { status: "ready", blocked: [], plugins: [listed("pixels", { categories: ["art"] }), listed("voices", { categories: ["audio"] })] };
-      const current = () => container.querySelector('.plugins-rail-item[aria-current="true"]')?.firstElementChild?.textContent;
-      await act(async () => root.render(<Routed tab="discover" section="image" />));
-      expect(current()).toBe("Images & pixel art");
+      const current = () => container.querySelector('.plugins-rail-item[aria-current="true"] .plugins-rail-label')?.textContent;
+      await act(async () => root.render(<Routed tab="discover" section="create-art" />));
+      expect(current()).toBe("Art");
       expect(cards()).toEqual(["Market pixels"]);
       // Kept across tabs, and beside a plugin opened from it.
       await click("Installed");
       await click("Discover");
       expect(cards()).toEqual(["Market pixels"]);
       await act(async () => container.querySelector<HTMLButtonElement>(".plugin-card-link")!.click());
-      expect([...container.querySelectorAll('aside[aria-label="Discover"] h2')].map((item) => item.textContent)).toEqual(["Images & pixel art"]);
+      expect([...container.querySelectorAll('aside[aria-label="Discover"] h2')].map((item) => item.textContent)).toEqual(["Creation · Art"]);
       await click("Close");
-      expect(current()).toBe("Images & pixel art");
+      expect(current()).toBe("Art");
       await click("All");
       expect(cards()).toEqual(["Market pixels", "Market voices"]);
-      await click("Sound");
+      // All closes the group; picking it opens it again.
+      expect(container.querySelector('.plugins-rail [role="group"]')).toBeNull();
+      await click("Creation");
+      await click("Audio");
       expect(cards()).toEqual(["Market voices"]);
       await search("pixels");
       expect(current()).toBe("All");
@@ -365,9 +388,9 @@ describe("plugin catalog browsing", () => {
 
     it("finds a plugin by its keywords and what it adds, and searches for a keyword from its page", async () => {
       market = { status: "ready", blocked: [], plugins: [
-        listed("agents", { categories: ["agent"], names: ["Gemini CLI"] }),
-        listed("flow", { categories: ["provider"], providerKinds: ["language"], keywords: ["aggregator", "LLM"] }),
-        listed("router", { categories: ["provider"], providerKinds: ["language"], keywords: ["aggregator"] }),
+        listed("agents", { categories: ["agent"], adds: { agents: 1 }, names: ["Gemini CLI"] }),
+        listed("flow", { categories: ["provider"], adds: { providers: 1 }, providerKinds: ["language"], keywords: ["aggregator", "LLM"] }),
+        listed("router", { categories: ["provider"], adds: { providers: 1 }, providerKinds: ["language"], keywords: ["aggregator"] }),
         listed("pixels", { categories: ["art"] }),
       ] };
       await act(async () => root.render(<Routed tab="discover" />));
@@ -376,7 +399,7 @@ describe("plugin catalog browsing", () => {
       await search("aggregator");
       expect(cards()).toEqual(["Market flow", "Market router"]);
       await search("");
-      await act(async () => [...section("Images & pixel art").querySelectorAll<HTMLButtonElement>(".plugin-card-link")][0]!.click());
+      await act(async () => [...section("Creation").querySelectorAll<HTMLButtonElement>(".plugin-card-link")][0]!.click());
       expect(container.querySelector(".plugin-keywords")).toBeNull();
       await click("Close");
       await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".plugin-card-link")].find((item) => item.textContent?.includes("Market flow"))!.click());
@@ -388,34 +411,62 @@ describe("plugin catalog browsing", () => {
       expect(cards()).toEqual(["Market flow", "Market router"]);
     });
 
-    it("puts each plugin in the sections for what it makes, which a search finds by name in either language", async () => {
+    it("sorts plugins by what they are, then by what they make, which a search finds by name in either language", async () => {
+      const provider = { adds: { providers: 1 } };
       market = { status: "ready", blocked: [], plugins: [
-        listed("chat", { categories: ["provider"], providerKinds: ["language"] }),
-        listed("studio", { categories: ["provider"], providerKinds: ["language", "image", "video"] }),
-        listed("voices", { categories: ["provider"], providerKinds: ["audio"], description: "Speech for characters" }),
+        listed("chat", { ...provider, categories: ["provider"], providerKinds: ["language"] }),
+        listed("studio", { ...provider, categories: ["gateway", "provider"], providerKinds: ["language", "image", "video"] }),
+        listed("canvas", { ...provider, categories: ["provider"], providerKinds: ["image", "video"] }),
+        listed("voices", { ...provider, categories: ["provider"], providerKinds: ["audio"], description: "Speech for characters" }),
+        // Its own models and a Skill for using them: a model service and an art tool.
+        listed("sprites", { adds: { providers: 1, skills: 1 }, categories: ["art"], providerKinds: ["image"] }),
+        listed("coder", { adds: { agents: 1, providers: 1 }, categories: ["agent", "provider"], providerKinds: ["language"] }),
         listed("pixels", { categories: ["art"] }),
-        listed("look", { categories: ["theme"] }),
+        // An engine's tools and Skills are part of it, whatever else it says it is.
+        listed("engine", { adds: { projectTypes: 1, tools: 3, skills: 1 }, categories: ["engine", "publishing"] }),
+        listed("look", { adds: { themes: 1 }, categories: ["theme"] }),
+        // A model service whose kinds the market doesn't say is in Other, not lost.
+        listed("bare", { adds: { providers: 1 }, categories: ["provider"] }),
       ] };
       await renderCatalog(undefined, "discover");
       const card = (name: string) => [...container.querySelectorAll(".plugin-card")].find((item) => item.textContent?.includes(name))!;
-      expect(cards(section("Agents & models"))).toEqual(["Market chat", "Market studio"]);
-      expect(cards(section("Images & pixel art"))).toEqual(["Market pixels", "Market studio"]);
-      expect(cards(section("Video"))).toEqual(["Market studio"]);
-      expect(cards(section("Other"))).toEqual(["Market look"]);
-      // What it makes, past one kind, tells a provider apart; a language model is what Agents says already.
-      expect(card("Market studio").querySelector(".plugin-card-fact")?.textContent).toBe("Community · @acme · Image · Video");
+      const listedIn = async (label: string, heading = label) => { await click(label); return cards(section(heading)); };
+      const nav = container.querySelector(".plugins-rail")!;
+      const rail = () => [...nav.querySelectorAll("button")].map((item) => item.getAttribute("data-nested") ? `- ${item.textContent}` : item.textContent);
+      // The side list has the groups the market has something in; one with more than one section opens to them.
+      expect(rail()).toEqual(["All10", "Engines & platforms1", "Agents1", "AI models6", "Creation2", "Other2"]);
+      expect(await listedIn("Engines & platforms")).toEqual(["Market engine"]);
+      expect(await listedIn("Agents")).toEqual(["Market coder"]);
+      await click("AI models");
+      expect(rail()).toEqual(["All10", "Engines & platforms1", "Agents1", "AI models6",
+        "- Gateways1", "- Language3", "- Image3", "- Video2", "- Audio1", "Creation2", "Other2"]);
+      // A group lists each plugin once, in the first section it's in, so a gateway only under Gateways.
+      expect([...container.querySelectorAll(".plugins-section h2")].map((item) => item.textContent)).toEqual(["Gateways", "Language", "Image", "Audio"]);
+      expect(cards(section("AI models · Language"))).toEqual(["Market chat", "Market coder"]);
+      expect(cards(section("AI models · Image"))).toEqual(["Market canvas", "Market sprites"]);
+      // A kind's own section has the services that make their own models, then the gateways.
+      expect(await listedIn("Language", "AI models · Language")).toEqual(["Market chat", "Market coder", "Market studio"]);
+      expect(await listedIn("Image", "AI models · Image")).toEqual(["Market canvas", "Market sprites", "Market studio"]);
+      expect(await listedIn("Audio", "AI models · Audio")).toEqual(["Market voices"]);
+      // Picking another group closes it.
+      await click("Agents");
+      expect(rail()).toEqual(["All10", "Engines & platforms1", "Agents1", "AI models6", "Creation2", "Other2"]);
+      // A group with one section is shown as itself.
+      expect(await listedIn("Creation")).toEqual(["Market pixels", "Market sprites"]);
+      expect(await listedIn("Other", "Other · Appearance")).toEqual(["Market look"]);
+      expect(cards(section("Other · Uncategorized"))).toEqual(["Market bare"]);
+      await click("All");
+      expect([...container.querySelectorAll(".plugins-section")].map((item) => item.getAttribute("aria-label"))).toEqual(["Engines & platforms", "Agents", "AI models", "Creation", "Other"]);
+      // A gateway says so, with what it makes; a service that makes one kind needs neither.
+      expect(card("Market studio").querySelector(".plugin-card-fact")?.textContent).toBe("Community · @acme · Gateway · Language · Image · Video");
+      expect(card("Market canvas").querySelector(".plugin-card-fact")?.textContent).toBe("Community · @acme · Image · Video");
       expect(card("Market voices").querySelector(".plugin-card-fact")?.textContent).toBe("Community · @acme");
-      // The side list counts each section and leaves out the empty ones.
-      const rail = () => [...container.querySelectorAll<HTMLButtonElement>(".plugins-rail-item")];
-      expect(rail().map((item) => item.textContent)).toEqual([
-        "All5", "Engines & platforms0", "Agents & models2", "Images & pixel art2", "Sound1", "3D0", "Video1", "Levels & gameplay0", "Testing & publishing0", "Connections0", "Other1",
-      ]);
-      expect(rail().filter((item) => item.disabled).map((item) => item.firstElementChild?.textContent)).toEqual(["Engines & platforms", "3D", "Levels & gameplay", "Testing & publishing", "Connections"]);
-      // A section's name finds what's in it, even when no plugin says that word.
+      // A search greys the groups it left empty. A section's name finds what's in it, even when no plugin says that word.
       await search("配音");
       expect(cards()).toEqual(["Market voices"]);
+      expect([...nav.querySelectorAll(".plugins-rail-item:disabled .plugins-rail-label")].map((item) => item.textContent)).toContain("Creation");
       await search("vid");
-      expect([...container.querySelectorAll(".plugins-section")].map((item) => item.getAttribute("aria-label"))).toEqual(["Video"]);
+      expect(cards()).toEqual(["Market canvas", "Market studio"]);
     });
 
     it("reviews a listed plugin from Get on its page, which a link opens too", async () => {
@@ -444,14 +495,14 @@ describe("plugin catalog browsing", () => {
     it("shows a few of each section in All, and all of one when it's picked", async () => {
       market = { status: "ready", blocked: [], plugins: Array.from({ length: 15 }, (_, index) => listed(`p${String(index).padStart(2, "0")}`, { categories: ["art"] })) };
       await act(async () => root.render(<Routed tab="discover" />));
-      expect(cards(section("Images & pixel art"))).toHaveLength(4);
+      expect(cards(section("Creation"))).toHaveLength(6);
       await click("All 15");
-      expect(cards(section("Images & pixel art"))).toHaveLength(15);
+      expect(cards(section("Creation"))).toHaveLength(15);
       expect(container.textContent).not.toContain("All 15");
       // Opened, a plugin and closed again, the section is still picked, so the list comes back as it was.
       await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".plugin-card-link")].at(-1)!.click());
       await click("Close");
-      expect(cards(section("Images & pixel art"))).toHaveLength(15);
+      expect(cards(section("Creation"))).toHaveLength(15);
       // A search shows all it finds.
       await search("market p1");
       expect(cards()).toHaveLength(5);
@@ -569,7 +620,7 @@ describe("plugin catalog browsing", () => {
     const tabs = [
       ...container.querySelectorAll<HTMLButtonElement>('[role="tablist"][aria-label="Plugins"] [role="tab"]'),
     ];
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Discover", "Installed"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Discover", "Installed", "Mine"]);
     expect(tabs[1].getAttribute("aria-selected")).toBe("true");
     expect(container.querySelector('[role="tablist"] .plugins-count')).toBeNull();
     tabs[1].focus();

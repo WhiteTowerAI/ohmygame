@@ -148,25 +148,32 @@ greeting. Image, video, 3D, and audio providers are connected in **Settings →
 Providers**; setup does not ask for them. A saved `media` step from an earlier
 version resumes at `start`.
 
-Settings → Providers and the setup list share one grouping. Every working
-connection, including free cloud and local services, is under **Connected
-providers**. In Settings, a plugin's providers stay under **From plugins**,
-connected or not. Unconnected providers follow as **Free cloud**, **Popular
-providers** (OpenAI, Anthropic, OpenRouter, Google, DeepSeek, Meshy, Tripo,
-filtered by capability), **Local providers**, and the collapsed **More
-providers**. Right-clicking a connection offers **Manage**, **Enabled** and,
-except for OhMyGame's free models, Codex and plugins' providers, **Delete**,
-which asks what its page's delete asks and removes it from the list.
+Settings → Providers and the setup list share one grouping. Settings doesn't
+say whether a provider is built in or comes from a plugin, and lists each
+provider once, in its group: **Free cloud**, **Popular providers** (OpenAI,
+Anthropic, Google, DeepSeek, Meshy, Tripo), **Model gateways** (OpenRouter,
+Vercel AI Gateway, Cloudflare AI Gateway, OpenCode Zen and Go, then plugins with
+the `gateway` category; `isGatewayProvider` in `provider-groups.ts`), **Local
+providers**, and the collapsed **More providers**. What the person has added
+(every working connection, including free cloud and local services, and every
+installed plugin's provider) comes first in its group, with its switch and
+settings, and closed More still shows it. A plugin's provider says how it
+connects (**API key**, or **No key needed**), as a built-in one does. A gateway
+outside Model gateways, in More or a filtered list, has a **Gateway** label
+before what it makes. The setup list keeps OpenRouter among the popular ones.
+Right-clicking a connection offers **Manage**, **Enabled** and, except for
+OhMyGame's free models, Codex and plugins' providers, **Delete**, which asks
+what its page's delete asks and removes it from the list.
 
-Settings → Providers is ordered by what the person already has. Connected
-providers and **From plugins** come first, then **Default models**: the chat
-model (chosen in Agents; the row opens them), which also writes Canvas text,
-ideas, project names and plugins' answers, and one compact row per media use
-that has a model to pick. Uses with no supporting provider share one quiet line
-instead of their own rows. **Add a provider** follows with the search box and
-capability tabs that filter it, and a **Custom** button for a custom provider.
-With nothing connected, that catalogue is the whole page, headed **Connect a
-provider to start**.
+Settings → Providers leads with **Default models** once something is
+connected: the chat model (chosen in Agents; the row opens them), which also
+writes Canvas text, ideas, project names and plugins' answers, and one compact
+row per media use that has a model to pick. Uses with no supporting provider
+share one quiet line instead of their own rows. **All providers** follows with
+a search box, filters (**All**, **Added** with how many, then each
+capability) that turn the groups into one list, and a **Custom** button for a
+custom provider. With nothing connected, that list is the whole page, headed
+**Connect a provider to start**, without Added.
 
 Vendors that now come as official plugins (Meshy, Tripo, MiniMax, Seedream and
 Seedance, Doubao Speech, ElevenLabs; `src/shared/vendor-plugins.ts`) are
@@ -174,11 +181,13 @@ offered in the catalogue as that plugin: one row per plugin, with its market
 name and kinds. The app ships these plugins off; **Connect** turns the plugin
 on and opens its page in Plugins, where its settings take the key (or, if it
 was removed, where it can be installed again). Once it is on, its provider is
-listed under **From plugins** and the built-in row goes. A built-in connection
+listed as an added provider and the built-in row goes. A built-in connection
 that is already set up stays where it is until its settings move to the
 plugin, and the built-in row stays when the market can't be read or doesn't
 list the plugin. Hyper3D stays built in, since its entry
-holds OhMyGame's free daily allowance.
+holds OhMyGame's free daily allowance, so its plugin isn't offered. Every other
+model service the market lists that isn't on is offered the same way, with its
+market description; **Connect** opens its page to get it.
 
 The connection step lists language providers only. Without a search, connected and
 popular providers come first, and the rest, including local services, stay
@@ -789,7 +798,7 @@ page, which was removed, opens Home.
 
 A project's **Assets** panel lists its media: what it generated, what was
 uploaded or recorded, and what was added from elsewhere. Each
-[asset source](plugins.md#asset-sources) a turned-on plugin offers gets a tab
+[asset source](plugins.md#asset-sources) of a plugin on in the project gets a tab
 beside **This project** (`src/renderer/asset-source-browser.tsx`), searched
 with the panel's search box. Nothing from a source is downloaded until the
 person adds it; then it is copied into the project's
@@ -890,11 +899,13 @@ also sets the grey palette (Neutral, Warm, High contrast) and a serif chat
 font; both are stored in the renderer and applied as `data-palette` and
 `data-chat-font` on the root before the first render. The palette reaches every
 screen: the older colour variables at the top of `styles.css` point at the
-design tokens in `ui/tokens.css`.
+design tokens in `ui/tokens.css`. In the desktop app, Appearance also sets the
+window's zoom. It is the same zoom as View › Zoom In and Zoom Out,
+so a zoom set either way is kept and set again at launch.
 
 Home leads with **New project**; **Recent projects** follows for people with
-projects: one row of project cards, latest first, on the same grid as Explore
-below, so a single project sits at the row's start; with two or more, **All
+projects: one row of project cards, latest first, on the same grid as
+**Start from a Template** below, so a single project sits at the row's start; with two or more, **All
 projects** sits beside the heading. **New project** shows a card per
 project type, plugin types included: the type's icon, name and line on the
 left, and its picture filling the right, cut off by the card's edges and
@@ -907,7 +918,7 @@ help mark says plugins can add more types, without leaving Home, and
 **+** (or **⌘N**) skips the choice.
 With no projects yet, Home opens on a heading over the type cards instead,
 which holds those two actions.
-Explore follows with playable examples. The app ships their catalog and covers.
+**Start from a Template** follows with playable examples. The app ships their catalog and covers.
 Play downloads a static build when the example has one. Remix downloads the
 editable project. An example that plays from its own files shares a download
 between the two actions. The daemon verifies and caches each download by
@@ -931,11 +942,11 @@ once, with the prompt as its first message: the type comes from the dialog,
 the plugins from the prompt box, the name from the prompt, and the folder from
 Settings → General → Project location. With no model connected, a row in the
 box leads to Settings → Providers and sending waits. The new-project dialog (name, type and folder) opens only when
-something needs the person: a type's plugin asking for access, a chosen type
-that is no longer available, plugins that fail to load, or creating failing or
-being cancelled. The dialog waits while it is made. **Blank project** creates
-an empty project of the selected type the same way, with the default name and
-folder, and opens it; the name can change later. **Choose project** (desktop app) picks an existing folder,
+something needs the person: a chosen type that is no longer available, plugins
+that fail to load, or creating failing or being cancelled. The dialog waits
+while it is made. **Blank project** creates an empty project of the selected
+type right away, with the default name and folder, and opens it (any error
+stays in the dialog without opening a second one; the name can change later). **Choose project** (desktop app) picks an existing folder,
 opening its project if it already has one; both sit at the dialog's foot. The
 dialog offers every project type, narrowed to those the prompt's plugins
 support. The type switcher adds the enabled plugins that set up their own
@@ -956,7 +967,8 @@ Projects lists every project as covers or as a list (name, type and when it
 was edited); the layout choice stays in that browser. Search, the type filter
 and sorting sit beside the title, and **New project** opens a menu: **New
 project** (the new-project dialog: name, type and folder), **Import folder** (desktop app) and
-**Import project ZIP**. Cards and rows share one menu, from **…** or a
+**Import ZIP**; a folder or ZIP file dragged onto the page does the same as
+**Import folder** or **Import ZIP**. Cards and rows share one menu, from **…** or a
 right-click: open, rename, duplicate, open in folder (desktop app), export and
 delete, which asks first in a dialog.
 
@@ -1068,19 +1080,22 @@ iframe from reloading. When the window is too narrow for the side areas beside
 the middle one, the areas stack in one scrolling column. Every tab is named for
 screen readers, also when a narrow area shows only its icon.
 
-Each project keeps its own layout. Its type only names the panels it offers, in
-the order they open (`src/renderer/workspace-layout.ts`):
+Each project keeps its own layout. Its type determines which panels it offers
+(`src/renderer/workspace-layout.ts`):
 
 | Project types | Panels |
 |---|---|
 | Web games, General projects, Godot | Chat, Game, Design, Canvas, Code, Assets |
 | Asset canvas | Chat, Canvas, Code, Assets |
 
-The default puts Chat on the left and the rest in the middle, the first in
-front. A project without a preview, such as Godot without a web build, has no
-Game and opens on Code; panels new to the saved layout join it in the
-default's order and front tab. A chat moved to the middle reads in one centered
-column.
+New games open with Chat on the left and Game and Canvas in the middle, and
+**Restore default layout** brings back the same. Canvas leads when the project
+has no web preview, such as Godot without a web build. Design, Code and Assets
+wait in **+** on the tab strip, like Browser in every project, until the person
+or the agent opens them; Code also opens with a file. Eligible plugin panels
+open in their configured areas, and on-request panels are available from **+**.
+Existing projects keep their layouts. A chat moved to the middle reads
+in one centered column.
 
 Long conversations open at the most recent 40 turns. Scroll toward the top
 or choose **Show earlier messages** to read the preceding turns.
@@ -1105,6 +1120,17 @@ model opens it in a dialog, where the model can be turned and played. Results
 are not repeated under the response; open a finished turn's work to see them.
 The files remain in the project's media (`.ohmygame/media/generated/`), and
 the conversation keeps their references.
+
+Project asset tiles and the media picker load previews within 160 pixels of the
+viewport. The daemon fits large still JPEG, PNG and WebP files into a 320-pixel
+WebP thumbnail. Still images already within that size are also compressed when
+their files exceed 32 KiB and a new encoding saves bytes. MP4, MOV and WebM
+tiles request a JPEG of the first frame. When the bounded decoder cannot
+provide one, the tile shows a video icon.
+Animated images and other image formats keep their original preview.
+Opening a tile reads the original file. Each gallery reuses up to 96 recent
+image previews (4 MiB total) and releases their display URLs when they leave
+view. The gallery drops its cache when it closes or changes project.
 
 In chat and project assets, a model tile shows a small cube
 until its rendered frame is ready. You can open the model at any time. On
@@ -1366,7 +1392,13 @@ description, and cover in the dialog to publish and get the share link.
 Published ZIPs may be up to 100 MiB. The matching Cloud API accepts up to
 200 MiB per file, 1 GiB after extraction, and 2,000 entries. Deploy the Cloud
 limit update before releasing the client; older services still reject larger
-uploads. Deployment uploads have a ten-minute timeout per attempt.
+uploads. Deployment uploads have a ten-minute timeout per attempt. The daemon
+writes the ZIP to the profile's `cache/game-archives/` directory and computes its
+size and SHA-256 during that write. Retries read the same file. Publishing
+releases it when the request finishes. A build download releases it when the
+stream closes, including when the client disconnects. After a crash, the next
+daemon that acquires this profile's lock removes leftover game ZIPs before
+accepting requests.
 
 The dialog shows what publishes before it does
 (`GET /projects/:projectId/publish/contents`, `publishContents` in
@@ -1470,7 +1502,7 @@ them; writing one needs an account (`POST` with `accessToken` and `body`, plain
 text up to 500 characters), and signed-out viewers see a sign-in button instead.
 The commenter can delete their own comment, and the game's creator any comment on
 their game (`DELETE /community/comments/:commentId`). Reads go to the Cloud
-without an account or visitor credential. Hidden games show no comments. Local
+without an account. Hidden games show no comments. Local
 debug publishing keeps comments in memory for the daemon session. The website's
 game page shows the same comments read-only.
 
@@ -1517,7 +1549,7 @@ The Cloud play server considers GET requests for
 web Community players with the same `playUrl`. Lists, covers, assets, other HTML
 pages, HEAD requests, missing files, and explicit preloads do not add views.
 The client reads the latest metrics after the game iframe loads; it does not
-send a view mutation or create a Community visitor identity. Cloud uses a
+send a view mutation. Cloud uses a
 separate signed play cookie for a 10-minute per-browser/game cooldown, a 60-second
 IP/User-Agent fallback for new or unavailable cookies, and a generous shared IP
 quota. Repeated or excessive entries still open normally without adding counts.
@@ -1534,22 +1566,16 @@ in the Cloud Publish contract.
 
 ![Game details display cumulative opens from embedded and shared play](assets/community-view-count.png)
 
-Likes work directly on Community cards without sign-in, support undo, and are
-unique per visitor or account and work. The daemon stores a signed visitor
-credential in `community-visitor.json` under its data directory, scoped to the
-Cloud API URL and readable only by the current user on POSIX systems. It is
-never sent to game frames. Public browsing does not create it; the first anonymous
-like does. Signing in explicitly merges that visitor's likes into the account,
-deduplicates existing likes, and clears the credential after acknowledgement.
-Failed merges preserve the credential for retry without blocking public reads;
-signing out creates a new identity only on the next anonymous mutation.
-A completed like updates the card,
-sort order, and profile total together, even when an earlier refresh is still
-in flight. Clearing application data resets the visitor identity; it does not
-remove likes already stored by Cloud. This is browser/app identity, not a
-hardware device guarantee. Cloud applies shared IP and identity rate limits.
+Likes need an account, like comments: a signed-out player who presses a like
+on a card or a game opens sign-in instead. Likes support undo and are unique per
+account and work. A completed like updates the card, sort order, and profile
+total together, even when an earlier refresh is still in flight. Cloud applies
+shared network and account rate limits.
 
-![Signed-out players can like games directly from Community cards](assets/community-anonymous-like.png)
+Releases before 2026-12 liked anonymously with a visitor credential saved in
+`community-visitor.json` under the daemon's data directory. Cloud no longer
+counts those likes, and the daemon deletes the file at start; that cleanup goes
+in 2027-06.
 
 Community reads opt in to metrics with `?metrics=true`; older service responses
 without metrics show unavailable counts. Cloud access tokens are forwarded
@@ -1558,9 +1584,7 @@ same flows through temporary debug snapshots.
 
 Hosted use requires the Cloud play-count migration and matching API/client rollout.
 The old unique-viewer endpoint and schema are removed. See the Cloud contract
-for deployment and cache-purge instructions. Anonymous likes additionally need
-the anonymous-likes migration and server-side visitor secret; older Cloud
-deployments still allow public browsing but cannot accept anonymous likes.
+for deployment and cache-purge instructions.
 
 The Publish v1 contract is in the
 [`ohmygame-cloud` repository](https://github.com/WhiteTowerAI/ohmygame-cloud/blob/main/docs/publish-v1.md).

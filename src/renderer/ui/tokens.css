@@ -115,8 +115,8 @@
   --text-sm: 12px;
   --text-md: 13px;
   --text-lg: 15px;
-  /* the chat's reading size, a step above the interface's */
-  --text-chat: 14px;
+  /* the chat's reading size; its tool and thinking rows sit one step below */
+  --text-chat: 13px;
   /* a page's title, such as a settings section's */
   --text-title: 17px;
   --text-xl: 20px;

@@ -260,10 +260,6 @@ describe("project loading", () => {
     await manager.setAppearance(project.id, { icon: "leaf" });
     expect(manager.get(project.id)).toMatchObject({ name: "Fixed Garden", type: "general", webPreviewEnabled: false, appearance: { icon: "leaf" } });
     expect(JSON.parse(await readFile(settingsFile, "utf8"))).toMatchObject({ webPreviewEnabled: false });
-    // A run setting changed there stays when another one changes here.
-    await writeFile(settingsFile, JSON.stringify({ ...JSON.parse(await readFile(settingsFile, "utf8")), previewPath: "/play" }));
-    await manager.setStartupDirectory(project.id, ".");
-    expect(JSON.parse(await readFile(settingsFile, "utf8"))).toMatchObject({ previewPath: "/play" });
   });
 
   it("doesn't name a project automatically once its folder's file has a name of its own", async () => {

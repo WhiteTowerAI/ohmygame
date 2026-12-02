@@ -29,7 +29,7 @@ class OnScreen {
 type CanvasProps = Parameters<typeof EditorCanvas<Node>>[0];
 let props: CanvasProps;
 const getWorkspaceAsset = vi.fn(
-  async (_projectId: string, filePath: string) =>
+  async (_projectId: string, filePath: string, _signal?: AbortSignal) =>
     new Blob(["media"], {
       type: assets.find((asset) => asset.path === filePath)!.contentType,
     }),
@@ -375,8 +375,11 @@ it("downloads a node's file only once the node comes near the screen", async () 
   const node = await renderNode("image-0");
   expect(getWorkspaceAsset).not.toHaveBeenCalled();
   await act(async () => observers.at(-1)!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
-  expect(getWorkspaceAsset).toHaveBeenCalledExactlyOnceWith("download", "assets/imported/output.webp");
+  expect(getWorkspaceAsset).toHaveBeenCalledExactlyOnceWith("download", "assets/imported/output.webp", expect.any(AbortSignal));
+  const signal = getWorkspaceAsset.mock.calls[0]![2]!;
+  expect(signal.aborted).toBe(false);
   await node.unmount();
+  expect(signal.aborted).toBe(true);
 });
 
 it("waits for the person before it downloads a large 3D file", async () => {
@@ -387,7 +390,7 @@ it("waits for the person before it downloads a large 3D file", async () => {
   expect(node.host.textContent).toContain(t("assetCanvas.largeModel", { size: "100.0 MB" }));
   const load = [...node.host.querySelectorAll("button")].find((button) => button.textContent === t("assetCanvas.loadModel"))!;
   await act(async () => load.click());
-  expect(getWorkspaceAsset).toHaveBeenCalledExactlyOnceWith("download", "assets/imported/model.glb");
+  expect(getWorkspaceAsset).toHaveBeenCalledExactlyOnceWith("download", "assets/imported/model.glb", expect.any(AbortSignal));
   await node.unmount();
 });
 
@@ -405,7 +408,7 @@ it("keeps a plugin node's large 3D output waiting for the person", async () => {
   expect(getWorkspaceAsset).not.toHaveBeenCalled();
   const load = [...node.host.querySelectorAll("button")].find((button) => button.textContent === t("assetCanvas.loadModel"))!;
   await act(async () => load.click());
-  expect(getWorkspaceAsset).toHaveBeenCalledExactlyOnceWith("download", "assets/imported/model.glb");
+  expect(getWorkspaceAsset).toHaveBeenCalledExactlyOnceWith("download", "assets/imported/model.glb", expect.any(AbortSignal));
   await node.unmount();
 });
 

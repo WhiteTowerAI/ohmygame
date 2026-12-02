@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { PluginMention, ProjectState } from "../shared/contracts.js";
-import { listProjects, listProjectTypes, type AvailableProjectType } from "./api.js";
+import { listProjects, type AvailableProjectType } from "./api.js";
 import { t } from "./i18n.js";
 import { ChevronRight, FolderPlus, Spinner, Search } from "./icons.js";
 import { ProjectTypeIcon, projectTypeLabel } from "./project-types.js";
-import { projectTypeChoiceLabel } from "./project-type-choices.js";
+import { projectTypeChoiceLabel, usePluginProjectTypes } from "./project-type-choices.js";
 
 /** What trying a plugin starts: a conversation with its prompt, in a project it works in. */
 export interface PluginTryTarget {
@@ -41,7 +41,8 @@ export function usePluginTry({ displayName, suits, emptyLabel, findProjectType, 
 }): PluginTryMenu {
   const [prompt, setPrompt] = useState<string>();
   const [projects, setProjects] = useState<ProjectState[]>([]);
-  const [pluginType, setPluginType] = useState<AvailableProjectType>();
+  const available = usePluginProjectTypes(!!prompt && !!findProjectType);
+  const pluginType = available.types && findProjectType?.(available.types);
   const [phase, setPhase] = useState<"loading" | "ready" | "error" | "starting">("loading");
   const [error, setError] = useState<string>();
   const [query, setQuery] = useState("");
@@ -68,14 +69,9 @@ export function usePluginTry({ displayName, suits, emptyLabel, findProjectType, 
     setQuery("");
     setError(undefined);
     setPhase("loading");
-    setPluginType(undefined);
     try {
-      const [items, types] = await Promise.all([
-        listProjects(),
-        findProjectType ? listProjectTypes() : [],
-      ]);
+      const items = await listProjects();
       setProjects(items.filter(suits).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)));
-      setPluginType(findProjectType?.(types));
       setPhase("ready");
     } catch (cause) {
       setError(errorMessage(cause));
@@ -115,6 +111,7 @@ export function usePluginTry({ displayName, suits, emptyLabel, findProjectType, 
       </button>) : null}
       {phase === "ready" && !visible.length ? <div className="project-switcher-state">{normalized ? t("plugins.noMatchingProjects") : emptyLabel}</div> : null}
     </div>
+    {available.failed ? <div className="project-switcher-state is-error" role="alert">{t("createDialog.pluginsFailed")} <button type="button" onClick={available.retry}>{t("common.retry")}</button></div> : null}
     {newProjectType ? <div className="project-switcher-footer"><button type="button" disabled={phase !== "ready"} onClick={() => void start()}><FolderPlus size="sm" />{t("plugins.newProject", { type: projectTypeChoiceLabel(newProjectType, pluginType ? [pluginType] : []) })}</button></div> : null}
   </div> : null;
 

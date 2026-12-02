@@ -158,7 +158,7 @@ export function Home({ onNavigate, onOpen, inert = false, start, onStartHandled 
 
           {visibleExamples.length > 0 ? <section className="home-section home-explore" aria-labelledby="home-examples-heading">
             <header className="home-section-head">
-              <h2 id="home-examples-heading">{t("home.explore")}</h2>
+              <h2 id="home-examples-heading">{t("home.startFromTemplate")}</h2>
               <Button size="sm" variant="ghost" onClick={() => onNavigate("community")}>{t("home.toCommunity")}</Button>
             </header>
             <ExampleShelf examples={visibleExamples} covers={exampleCovers} onOpenProject={onOpen} />
@@ -187,7 +187,7 @@ function ContinueSection({ projects, columns, activity, actionsFor, onOpen, onAl
           <Button size="sm" variant="ghost" onClick={onAll}>{t("home.allProjects")}</Button>
         </span>}
       </header>
-      {/* One row of cards the size of 探索's, so a single project sits at the
+      {/* One row of cards matching the template shelf, so a single project sits at the
           row's start like any shelf instead of stretching across it. */}
       <div className="home-continue-body">
         {projects.slice(0, columns).map((project) => (

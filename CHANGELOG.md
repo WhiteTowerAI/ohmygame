@@ -4,6 +4,71 @@ User-visible changes are collected here when maintainers prepare a release.
 Older versions are documented in
 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 
+## [0.0.0-beta.5.12] - 2026-12-01
+
+### Added
+
+- Sign in with a code sent to your email address.
+  ([#1105](https://github.com/WhiteTowerAI/ohmygame/pull/1105) by @xinyang6879)
+- Use coding agent models for short tasks outside chat, including game ideas, project names, and Canvas text. Plugin panels can also offer those models in their assistants.
+  ([#1208](https://github.com/WhiteTowerAI/ohmygame/pull/1208) by @dogxii, [#1210](https://github.com/WhiteTowerAI/ohmygame/pull/1210) by @dogxii, [#1214](https://github.com/WhiteTowerAI/ohmygame/pull/1214) by @dogxii)
+- Pick a recent model, change its thinking level, and use Fast mode on supported Codex and Claude Code models. Coding agents can also show the skills available in a project.
+  ([#1196](https://github.com/WhiteTowerAI/ohmygame/pull/1196) by @dogxii, [#1197](https://github.com/WhiteTowerAI/ohmygame/pull/1197) by @dogxii, [#1188](https://github.com/WhiteTowerAI/ohmygame/pull/1188) by @dihuangdh)
+- Zoom the desktop interface from Settings → Appearance and see local token usage on its own page.
+  ([#1251](https://github.com/WhiteTowerAI/ohmygame/pull/1251) by @dogxii, [#1218](https://github.com/WhiteTowerAI/ohmygame/pull/1218) by @dogxii)
+- Save a workspace layout for each project, maximize a panel area, and scroll crowded panel tabs. Reload the game directly from its toolbar.
+  ([#1160](https://github.com/WhiteTowerAI/ohmygame/pull/1160) by @dogxii, [#1192](https://github.com/WhiteTowerAI/ohmygame/pull/1192) by @dogxii, [#1224](https://github.com/WhiteTowerAI/ohmygame/pull/1224) by @dogxii)
+- Clear older project file history on demand or set it to expire automatically.
+  ([#1138](https://github.com/WhiteTowerAI/ohmygame/pull/1138) by @ShiYioo)
+- Plugin pages can generate images and audio through configured models. Panel assistants can show previous turns and offer a model picker. Image plugins can expose their own model settings.
+  ([#1111](https://github.com/WhiteTowerAI/ohmygame/pull/1111) by @dogxii, [#1124](https://github.com/WhiteTowerAI/ohmygame/pull/1124) by @dihuangdh, [#1193](https://github.com/WhiteTowerAI/ohmygame/pull/1193) by @dogxii)
+
+### Changed
+
+- Home uses a shared new project dialog and shows recent projects. New games open with a simpler layout, and restoring the default layout brings those same tabs back.
+  ([#1219](https://github.com/WhiteTowerAI/ohmygame/pull/1219) by @dogxii, [#1222](https://github.com/WhiteTowerAI/ohmygame/pull/1222) by @dogxii, [#1240](https://github.com/WhiteTowerAI/ohmygame/pull/1240) by @dihuangdh, [#1252](https://github.com/WhiteTowerAI/ohmygame/pull/1252) by @dogxii)
+- The Home template shelf downloads the files it needs the first time you play or remix a template. Community games open in the page and can be moved into their own desktop window.
+  ([#1157](https://github.com/WhiteTowerAI/ohmygame/pull/1157) by @dogxii, [#1222](https://github.com/WhiteTowerAI/ohmygame/pull/1222) by @dogxii)
+- Browse plugins by category in Discover and find your own plugins and drafts in Installed. The plugin's details open beside the list.
+  ([#1191](https://github.com/WhiteTowerAI/ohmygame/pull/1191) by @dogxii)
+- Connect a custom provider and choose its models during setup. The Agent settings page holds the chat default, the media defaults can take you to provider setup, and missing model, sign-in, and quota messages give more specific guidance.
+  ([#1211](https://github.com/WhiteTowerAI/ohmygame/pull/1211) by @dogxii, [#1215](https://github.com/WhiteTowerAI/ohmygame/pull/1215) by @dogxii, [#1216](https://github.com/WhiteTowerAI/ohmygame/pull/1216) by @dogxii, [#1234](https://github.com/WhiteTowerAI/ohmygame/pull/1234) by @dogxii)
+- Verified image, video, audio, and 3D vendor plugins come with the app. Existing supported connections move to those plugins.
+  ([#1127](https://github.com/WhiteTowerAI/ohmygame/pull/1127) by @dogxii, [#1134](https://github.com/WhiteTowerAI/ohmygame/pull/1134) by @dogxii, [#1136](https://github.com/WhiteTowerAI/ohmygame/pull/1136) by @dogxii, [#1220](https://github.com/WhiteTowerAI/ohmygame/pull/1220) by @dogxii, [#1221](https://github.com/WhiteTowerAI/ohmygame/pull/1221) by @dogxii)
+- Assets now live in each project. Open Assets alongside the Asset Canvas to find project files and available plugin sources. Rendered 3D thumbnails are cached.
+  ([#1166](https://github.com/WhiteTowerAI/ohmygame/pull/1166) by @dogxii, [#1167](https://github.com/WhiteTowerAI/ohmygame/pull/1167) by @dogxii, [#1178](https://github.com/WhiteTowerAI/ohmygame/pull/1178) by @dogxii, [#1190](https://github.com/WhiteTowerAI/ohmygame/pull/1190) by @dogxii, [#1140](https://github.com/WhiteTowerAI/ohmygame/pull/1140) by @dogxii)
+- Desktop installers can also be offered through the mainland China download mirror.
+  ([#1133](https://github.com/WhiteTowerAI/ohmygame/pull/1133) by @xinyang6879)
+
+### Removed
+
+- Interactive Story is no longer a new project type. Existing stories open as Web Games using the runtime in their own project files. Plugins no longer supply project templates.
+  ([#1147](https://github.com/WhiteTowerAI/ohmygame/pull/1147) by @dihuangdh, [#1171](https://github.com/WhiteTowerAI/ohmygame/pull/1171) by @dihuangdh)
+- Canvas no longer offers Retry for a stopped generation. Start a new generation when needed.
+  ([#1153](https://github.com/WhiteTowerAI/ohmygame/pull/1153) by @dihuangdh)
+
+### Fixed
+
+- Multiple Asset Canvas boards open again. In-progress media generation no longer holds up a file checkpoint, and image previews stay steady during updates.
+  ([#1235](https://github.com/WhiteTowerAI/ohmygame/pull/1235) by @dihuangdh, [#1150](https://github.com/WhiteTowerAI/ohmygame/pull/1150) by @xinyang6879, [#1072](https://github.com/WhiteTowerAI/ohmygame/pull/1072) by @dogxii)
+- Plugins keep their panels open across workspace restores and file writes. Tools with colliding names or long server names remain discoverable and reach the correct MCP server.
+  ([#1212](https://github.com/WhiteTowerAI/ohmygame/pull/1212) by @dogxii, [#1141](https://github.com/WhiteTowerAI/ohmygame/pull/1141) by @dihuangdh, [#1227](https://github.com/WhiteTowerAI/ohmygame/pull/1227) by @dogxii, [#1228](https://github.com/WhiteTowerAI/ohmygame/pull/1228) by @dogxii)
+- Plan mode shows the plan for review and stays consistent when editing and retrying. Codex questions stay in chat, and generated images can arrive before the turn ends.
+  ([#1135](https://github.com/WhiteTowerAI/ohmygame/pull/1135) by @dihuangdh, [#1156](https://github.com/WhiteTowerAI/ohmygame/pull/1156) by @ShiYioo, [#1076](https://github.com/WhiteTowerAI/ohmygame/pull/1076) by @dogxii, [#1144](https://github.com/WhiteTowerAI/ohmygame/pull/1144) by @xinyang6879)
+- Find the CLI bundled with the Windows Codex app, wait for OpenCode's model list, and recognize Antigravity's reported tool calls and thinking levels. A CLI that exits during a control reply no longer stops the local service.
+  ([#1152](https://github.com/WhiteTowerAI/ohmygame/pull/1152) by @ShiYioo, [#1186](https://github.com/WhiteTowerAI/ohmygame/pull/1186) by @dihuangdh, [#1249](https://github.com/WhiteTowerAI/ohmygame/pull/1249) by @dogxii, [#1213](https://github.com/WhiteTowerAI/ohmygame/pull/1213) by @dogxii)
+- Save project exports straight to disk and allow project removal after restoring workspace files. Close the new project dialog when navigating away.
+  ([#1159](https://github.com/WhiteTowerAI/ohmygame/pull/1159) by @xinyang6879, [#1126](https://github.com/WhiteTowerAI/ohmygame/pull/1126) by @dogxii, [#1250](https://github.com/WhiteTowerAI/ohmygame/pull/1250) by @dogxii)
+- Keep hosted multiplayer rooms running when a command is sent twice. Navigating during a playtest no longer counts canceled requests as failures.
+  ([#1179](https://github.com/WhiteTowerAI/ohmygame/pull/1179) by @Aden-Q, [#1146](https://github.com/WhiteTowerAI/ohmygame/pull/1146) by @xinyang6879)
+- Explain when sign-in cannot reach the service. The local service continues closing after a cleanup step fails and revokes external agent sessions even if it cannot remove the endpoint file.
+  ([#1083](https://github.com/WhiteTowerAI/ohmygame/pull/1083) by @LeeX852, [#1198](https://github.com/WhiteTowerAI/ohmygame/pull/1198) by @Aden-Q, [#1199](https://github.com/WhiteTowerAI/ohmygame/pull/1199) by @Aden-Q)
+
+### Security
+
+- Update dependencies to versions with fixes for reported advisories.
+  ([#1243](https://github.com/WhiteTowerAI/ohmygame/pull/1243) by @Aden-Q)
+
 ## [0.0.0-beta.5.11] - 2026-11-24
 
 ### Added
