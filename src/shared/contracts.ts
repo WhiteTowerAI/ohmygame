@@ -172,6 +172,8 @@ export interface PluginProviderInfo {
   keyHint?: string;
   /** Changes with the package, when the provider has its own icon (`/plugin-providers/:id/icon`). */
   icon?: string;
+  /** It serves many companies' models through one key: its plugin has the `gateway` category. */
+  gateway?: true;
 }
 
 export interface CustomProviderSettings {
