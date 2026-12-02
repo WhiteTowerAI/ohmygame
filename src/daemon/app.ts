@@ -2621,6 +2621,7 @@ export function createApp(options: AppOptions = {}) {
     const copyable = (id: string) => { const installed = pluginServices.index.get(id); return Boolean(installed && !pluginAppOnly(installed.manifest)); };
     const plugins = ids.map((id): ProjectPluginItem => {
       const state = states.find((item) => item.id === id);
+      const skills = state?.status === "active" && state.entry?.skills.length ? { skills: state.entry.skills.map(({ name }) => name) } : {};
       // The project's own copy stands in for the installed plugin, at its one version, with nothing to allow.
       if (state?.status === "off" || state?.status === "invalid" || state?.entry?.source === "project") {
         const entry = state.entry;
@@ -2639,6 +2640,7 @@ export function createApp(options: AppOptions = {}) {
           capabilities: entry ? capabilityGrants(entry.manifest) : [],
           consented: true,
           ...(copyable(id) ? { canCopy: true as const } : {}),
+          ...skills,
         };
       }
       const entry = state?.entry ?? offered.get(id) ?? pluginServices.index.get(id);
@@ -2658,6 +2660,7 @@ export function createApp(options: AppOptions = {}) {
         capabilities: requested,
         consented: missingGrants(requested, grant?.allowed ?? []).length === 0,
         ...(entry?.manifest.icon ? { icon: { type: "asset" as const, path: entry.manifest.icon }, iconRevision: entry.digest } : {}),
+        ...skills,
       };
     });
     return { plugins };

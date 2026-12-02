@@ -197,13 +197,14 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
     }
   });
 
-  app.put<{ Params: { id: string; name: string }; Body: { on: boolean } }>("/projects/:id/skills/:name", {
+  // `projectId`, so the change waits for the project's workspace like its other writes, and an Undo doesn't take it along.
+  app.put<{ Params: { projectId: string; name: string }; Body: { on: boolean } }>("/projects/:projectId/skills/:name", {
     schema: {
-      params: { type: "object", required: ["id", "name"], properties: { id: { type: "string" }, name } },
+      params: { type: "object", required: ["projectId", "name"], properties: { projectId: { type: "string" }, name } },
       body: { type: "object", additionalProperties: false, required: ["on"], properties: { on: { type: "boolean" } } },
     },
   }, async (request, reply) => {
-    const found = project(request.params.id);
+    const found = project(request.params.projectId);
     if (!found) return reply.code(404).send({ error: "There is no such project." });
     try {
       await library.setOn(found.folder, request.params.name, request.body.on, found.initialType);
