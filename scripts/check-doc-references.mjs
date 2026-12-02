@@ -15,7 +15,15 @@ function trackedFiles() {
   const files = new Set(
     git("ls-files", "--cached", "-z").split("\0").filter(Boolean),
   );
-  for (const removed of git("ls-files", "--deleted", "-z").split("\0"))
+  // Diff against the index: a tracked child is gone if its parent became a symlink.
+  for (const removed of git(
+    "diff-files",
+    "--no-renames",
+    "--diff-filter=D",
+    "--name-only",
+    "-z",
+    "--",
+  ).split("\0"))
     files.delete(removed);
   return files;
 }
@@ -55,6 +63,15 @@ function replacement(file, ref, renamed, suffix) {
   return encoded + suffix;
 }
 
+// An assume-unchanged entry can hide a directory replaced by a symlink in Git.
+function isWorkingDirectory(dir) {
+  return (
+    dir === "." ||
+    (isWorkingDirectory(path.dirname(dir)) &&
+      lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())
+  );
+}
+
 function scan(renames) {
   const files = trackedFiles();
   const directories = new Set(["."]);
@@ -66,7 +83,11 @@ function scan(renames) {
       directories.add(dir);
       dir = path.dirname(dir);
     }
-    if (/\.md$/i.test(file) && lstatSync(file).isFile()) {
+    if (
+      /\.md$/i.test(file) &&
+      isWorkingDirectory(path.dirname(file)) &&
+      lstatSync(file, { throwIfNoEntry: false })?.isFile()
+    ) {
       const source = readFileSync(file, "utf8");
       docs.set(file, { source, ...parseDocument(file, source, rootEntries) });
     }

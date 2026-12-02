@@ -138,6 +138,8 @@
     "happy-dom": "20.14.6",
     "i18next": "26.4.2",
     "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-gfm-footnote": "2.1.0",
+    "micromark-extension-gfm-footnote": "2.1.0",
     "oxlint": "1.90.0",
     "posthog-js": "^1.434.11",
     "prettier": "3.9.7",

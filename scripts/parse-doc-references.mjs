@@ -1,5 +1,7 @@
 import GithubSlugger from "github-slugger";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
+import { gfmFootnote } from "micromark-extension-gfm-footnote";
 import { parseFragment } from "parse5";
 
 const indexPath =
@@ -102,7 +104,9 @@ export function parseDocument(file, source, rootEntries) {
     });
   }
   const tree = fromMarkdown(source, {
+    extensions: [gfmFootnote()],
     mdastExtensions: [
+      gfmFootnoteFromMarkdown(),
       {
         enter: {
           resourceDestination: captureDestination,

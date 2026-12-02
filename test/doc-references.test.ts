@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readFileSync,
   renameSync,
+  symlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -109,7 +110,11 @@ it("checks rendered local references, GitHub heading slugs and module map paths"
 it("fixes only reference destinations and preserves fragments, examples and line endings", () => {
   const before = [
     "[../files/old.md](../files/old.md?q=1#topic)",
-    "![cover][picture]",
+    "![cover][picture] and a note[^note].",
+    "",
+    "[^note]: Notes",
+    "",
+    "    See [source](../files/old.md#topic).",
     "",
     "[picture]: ../files/old.md",
     "",
@@ -130,12 +135,34 @@ it("fixes only reference destinations and preserves fragments, examples and line
     before
       .replace("](../files/old.md?", "](../files/new%20name.md?")
       .replace(
+        "[source](../files/old.md#topic)",
+        "[source](../files/new%20name.md#topic)",
+      )
+      .replace(
         "[picture]: ../files/old.md",
         "[picture]: ../files/new%20name.md",
       )
       .replace('href="../files/old.md"', 'href="../files/new%20name.md"'),
   );
   expect(run(root, "--fix-renames", "HEAD").stdout).not.toContain("Updated");
+});
+
+it("leaves documents below a replaced directory alone when fixing a rename", () => {
+  const { root, git } = repository({
+    "docs/guide.md": "[file](/old.txt)\n",
+    "old.txt": "moving",
+  });
+  const other = mkdtempSync(join(tmpdir(), "ohmygame-other-docs-"));
+  roots.push(other);
+  const note = "[elsewhere](/old.txt)\n";
+  writeFileSync(join(other, "guide.md"), note);
+  git("mv", "old.txt", "new.txt");
+  git("update-index", "--assume-unchanged", "docs/guide.md");
+  rmSync(join(root, "docs"), { recursive: true });
+  symlinkSync(other, join(root, "docs"), "junction");
+  const fixed = run(root, "--fix-renames", "HEAD");
+  expect(fixed.status, fixed.stderr).toBe(0);
+  expect(readFileSync(join(other, "guide.md"), "utf8")).toBe(note);
 });
 
 it("locates an exact staged or committed move using repository paths", () => {

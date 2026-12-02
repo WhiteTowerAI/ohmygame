@@ -209,6 +209,14 @@ public-only checkouts; mention the skips in your PR. A passing public suite
 does not verify the hosted service. See [cloud integration](#cloud-integration)
 and the [maintainer guide](docs/maintaining.md#review-and-merge).
 
+For canvas drag changes, run `node --import tsx scripts/bench-canvas/run.cjs`.
+Pass another checkout directory to measure that revision using the same fixture
+and installed dependencies. A hidden, unthrottled Electron window runs the
+production renderer and processes mouse events on a 320-node board with 2,400 catalog entries. The benchmark checks the
+saved position after each drag and verifies renamed and missing assets. Compare
+the p50/p95 time spent preparing nodes separately from the wait for the next
+animation frame. Repeat both revisions on the same machine.
+
 ### Keep tests and documentation focused
 
 - Extend an existing test or guide before adding one. Merge tests only when
