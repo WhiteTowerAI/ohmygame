@@ -68,7 +68,6 @@ import {
   getConversation,
   getConversationContextUsage,
   getConversationCapabilities,
-  turnOnProjectPlugin,
   setProjectPlugin,
   getCheckpointChanges,
   getCheckpointFile,
@@ -544,15 +543,6 @@ export function ProjectShell({
     return () => { disposed = true; };
     // Each agent lists the project's own Skills it reads, so another model may list others.
   }, [projectId, state.conversation?.id, state.connection, capabilitiesRevision, state.settings.model?.provider]);
-
-  // A plugin mentioned while it is off here is turned on first; mentioning it is turning it on, which allows it.
-  async function turnOnMentionedPlugin(plugin: ConversationCapabilities["plugins"][number]): Promise<boolean> {
-    if (agentBusy) throw new Error(t("projectPlugins.busy"));
-    const blocked = await turnOnProjectPlugin(projectId, plugin.id);
-    if (blocked) throw new Error(blocked === "not-offered" ? t("pluginStore.doesNotSuitProject") : t(`projectPlugins.status.${blocked}`));
-    setCapabilitiesRevision((value) => value + 1);
-    return true;
-  }
 
   function subscribe(detail: ConversationDetail): void {
     unsubscribeEvents.current?.();
@@ -1893,7 +1883,6 @@ export function ProjectShell({
       canPublish={Boolean(project && isWebRuntimeProjectType(project.type) && !publishing && !agentBusy)}
       onPublish={project ? () => setPublishDialog({ projectId: project.id, status: "open" }) : undefined}
       pluginCommands={{ slash: slashCommands(plugins.commands, plugins.when), add: commandsForSlot(plugins.commands, "composer.add", plugins.when) }}
-      onTurnOnPlugin={turnOnMentionedPlugin}
       onPluginCommand={(command) => void runProjectPluginCommand(command)}
     /> : null}
   </>, chatInputNode);

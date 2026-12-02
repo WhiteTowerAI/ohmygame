@@ -1198,10 +1198,12 @@ export interface ConversationCapabilities {
     projectTypes?: ProjectType[];
     /** The project types it works in (`appliesTo`); absent means every type. */
     appliesTo?: string[];
-    /** Off in this project (on Home: not on in every project); mentioning it turns it on. */
+    /** Home only: not on in every project, so the project it starts turns it on. A project lists only what's on in it. */
     off?: true;
     /** What turning it on needs the person to allow first. */
     asks?: string[];
+    /** What it is (`pluginRoles`); the @ menu offers engines and tools, as models and agents are picked elsewhere. */
+    roles?: import("./plugin-roles.js").PluginRole[];
   }>;
   skills: Array<{
     name: string;

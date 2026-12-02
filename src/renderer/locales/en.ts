@@ -1330,7 +1330,7 @@ const en = {
     backgroundHint: "Receive messages after closing the window. Quit or sleep interrupts the connection.",
     backgroundEnable: "Enable",
     backgroundLater: "Not now",
-    scopeHint: "Turn it on for every project, or switch it for one project from that project's Plugins sheet or by mentioning it with @.",
+    scopeHint: "Turn it on for every project, or switch it for one project from that project's Plugins sheet.",
     asksFor: "Asks for",
     adds: "Adds",
     addsType: "Project type",
@@ -2489,7 +2489,8 @@ const en = {
     section: {
       Commands: "Commands",
       Project: "This project",
-      Plugins: "Plugins",
+      Engines: "Engines & platforms",
+      Tools: "Tools",
       Skills: "Skills",
     },
     attachFiles: "Add images or files",
@@ -2500,7 +2501,6 @@ const en = {
     noMatch: "No matching items",
     commandsAndSkills: "Commands and skills",
     mentionPlugin: "Mention a plugin",
-    turnsPluginOn: "Turns on in this project · {{description}}",
     list: {
       commands: "Commands and skills",
       mentions: "Plugins and skills",

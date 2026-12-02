@@ -37,6 +37,11 @@ export function pluginRoles({ adds, categories = [] }: PluginRoleFacts): PluginR
   return PLUGIN_ROLES.filter((role) => roles.has(role));
 }
 
+/** How many of each list a manifest's `contributes` adds, as the market counts them; a single value is one. */
+export function manifestAdds(contributes: Readonly<Record<string, unknown>> | undefined): Record<string, number> {
+  return Object.fromEntries(Object.entries(contributes ?? {}).map(([key, value]) => [key, Array.isArray(value) ? value.length : value ? 1 : 0]));
+}
+
 /**
  * A model service is a gateway when it serves many companies' models through
  * one key, as fal and SiliconFlow do; otherwise it serves a company's own
