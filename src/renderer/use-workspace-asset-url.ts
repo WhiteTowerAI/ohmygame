@@ -2,6 +2,7 @@ import { createContext, createElement, useCallback, useContext, useEffect, useMe
 import type { CanvasAssetCatalogEntry, UnavailableCanvasAsset } from "../shared/canvas-assets.js";
 import { getWorkspaceAsset } from "./api.js";
 import { t } from "./i18n.js";
+import type { AssetThumbnailCache } from "./asset-thumbnail-cache.js";
 import { useImagePreview } from "./image-preview.js";
 import { acquireModelFile } from "./model-file.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
@@ -31,12 +32,18 @@ export function useWorkspaceAssetSource(projectId: string | undefined, filePath:
     : { projectId: assetId ? undefined : projectId, filePath, local };
 }
 
-export function useWorkspaceImagePreview(project: string | undefined, path: string, revision: string | number = 0, assetId?: string) {
+export function useWorkspaceImagePreview(project: string | undefined, path: string, revision: string | number = 0, assetId?: string, thumbnails?: AssetThumbnailCache) {
   const { projectId, filePath, local } = useWorkspaceAssetSource(project, path, assetId);
   const runtime = useReadyRuntimeGeneration();
   const key = projectId ? JSON.stringify([projectId, filePath, local?.error]) : undefined;
-  const load = useCallback((signal: AbortSignal) => getWorkspaceAsset(projectId!, filePath, signal), [projectId, filePath]);
-  const preview = useImagePreview(key, JSON.stringify([revision, local?.revision, runtime]), load);
+  const version = JSON.stringify([revision, local?.revision, runtime]);
+  const thumbnailKey = thumbnails && key ? JSON.stringify([key, version]) : undefined;
+  const load = useCallback(async (signal: AbortSignal) => {
+    if (!thumbnails || !thumbnailKey) return getWorkspaceAsset(projectId!, filePath, signal);
+    const blob = await thumbnails.read(thumbnailKey, signal, () => getWorkspaceAsset(projectId!, filePath, signal, "tile"));
+    return blob.size ? blob : undefined;
+  }, [thumbnails, thumbnailKey, projectId, filePath]);
+  const preview = useImagePreview(key, version, load, thumbnails?.previews);
   return { ...preview, error: preview.error ?? (preview.url ? undefined : local?.error) };
 }
 
@@ -48,16 +55,19 @@ export function useWorkspaceAssetUrl(
   /** False waits to download the file, such as until its canvas node is on screen. */
   enabled = true,
   shareModel = false,
-): { url?: string; error?: string; loading: boolean; size?: number; retry(): void } {
+): { url?: string; source?: Blob; error?: string; loading: boolean; size?: number; retry(): void } {
   const { projectId, filePath, local } = useWorkspaceAssetSource(project, path, assetId);
   const revision = local?.revision ?? fileRevision;
   const resourceKey = JSON.stringify([projectId, filePath, revision, local?.error]);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
-  const [state, setState] = useState<{ key?: string; url?: string; error?: string; loading: boolean }>({ loading: false });
+  const [state, setState] = useState<{ key?: string; url?: string; source?: Blob; error?: string; loading: boolean }>({ loading: false });
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      setState((current) => current.url || current.loading ? { loading: false } : current);
+      return;
+    }
     if (!projectId) {
       setState({ key: resourceKey, loading: false });
       return;
@@ -66,22 +76,24 @@ export function useWorkspaceAssetUrl(
     let objectUrl: string | undefined;
     setState({ key: resourceKey, loading: true, error: local?.error });
     const model = shareModel ? acquireModelFile(projectId, filePath, revision) : undefined;
-    const read = model ? model.result : getWorkspaceAsset(projectId, filePath);
+    const controller = model ? undefined : new AbortController();
+    const read = model ? model.result : getWorkspaceAsset(projectId, filePath, controller?.signal);
     void read.then((blob) => {
       if (disposed) return;
       const url = typeof blob === "string" ? blob : (objectUrl = URL.createObjectURL(blob));
-      setState({ key: resourceKey, url, loading: false });
+      setState({ key: resourceKey, url, source: typeof blob === "string" ? undefined : blob, loading: false });
     }).catch((cause) => {
       if (!disposed) setState({ key: resourceKey, error: local?.error ?? errorMessage(cause), loading: false });
     });
     return () => {
       disposed = true;
+      controller?.abort();
       model?.release();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [projectId, filePath, revision, local?.error, resourceKey, attempt, enabled, shareModel]);
 
-  const current = state.key === resourceKey ? state : { error: local?.error, loading: enabled && !!projectId };
+  const current = enabled && state.key === resourceKey ? state : { error: local?.error, loading: enabled && !!projectId };
   return { ...current, size: local?.size, retry };
 }
 

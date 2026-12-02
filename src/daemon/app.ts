@@ -25,6 +25,7 @@ import { pluginAgentDefinitions, pluginAgentIconFile } from "./plugin-agents.js"
 import { setPluginAgentDefinitions } from "./agent-runtimes/definitions.js";
 import type { EffectiveMcpConfig, McpGuard } from "./plugin-mcp-host.js";
 import { sniffImageType } from "./image-format.js";
+import { workspaceImageThumbnail } from "./workspace-image-thumbnail.js";
 import { registerModelThumbnailRoutes } from "./model-thumbnail-routes.js";
 import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
@@ -4298,7 +4299,7 @@ export function createApp(options: AppOptions = {}) {
     },
   );
 
-  app.get<{ Params: { projectId: string }; Querystring: { path?: string } }>(
+  app.get<{ Params: { projectId: string }; Querystring: { path?: string; thumbnail?: string } }>(
     "/projects/:projectId/files/raw",
     async (request, reply) => {
       const project = projects.get(request.params.projectId);
@@ -4306,12 +4307,22 @@ export function createApp(options: AppOptions = {}) {
       if (!request.query.path) return reply.code(400).send({ error: "File path is required" });
       try {
         const media = await getWorkspaceMedia(project.workspacePath, request.query.path);
+        let thumbnail: Buffer | undefined;
+        if (request.query.thumbnail === "tile") {
+          if (media.mediaType === "video") {
+            if (media.size <= LIBRARY_UPLOAD_MAX_BYTES) {
+              const { workspaceVideoPoster } = await import("./media-tools.js");
+              thumbnail = await workspaceVideoPoster(media.absolutePath, media.contentType, request.signal);
+            }
+            if (!thumbnail) return reply.code(204).header("cache-control", "no-store").send();
+          } else thumbnail = await workspaceImageThumbnail(media.absolutePath, media.contentType, media.size, request.signal);
+        }
         return reply
-          .type(media.contentType)
-          .header("content-length", media.size)
+          .type(thumbnail ? (media.mediaType === "video" ? "image/jpeg" : "image/webp") : media.contentType)
+          .header("content-length", thumbnail?.length ?? media.size)
           .header("cache-control", "no-store")
           .header("x-content-type-options", "nosniff")
-          .send(createReadStream(media.absolutePath));
+          .send(thumbnail ?? createReadStream(media.absolutePath));
       } catch (cause) {
         if (cause instanceof WorkspaceError) return reply.code(400).send({ error: cause.message });
         throw cause;

@@ -1121,6 +1121,17 @@ are not repeated under the response; open a finished turn's work to see them.
 The files remain in the project's media (`.ohmygame/media/generated/`), and
 the conversation keeps their references.
 
+Project asset tiles and the media picker load previews within 160 pixels of the
+viewport. The daemon fits large still JPEG, PNG and WebP files into a 320-pixel
+WebP thumbnail. Still images already within that size are also compressed when
+their files exceed 32 KiB and a new encoding saves bytes. MP4, MOV and WebM
+tiles request a JPEG of the first frame. When the bounded decoder cannot
+provide one, the tile shows a video icon.
+Animated images and other image formats keep their original preview.
+Opening a tile reads the original file. Each gallery reuses up to 96 recent
+image previews (4 MiB total) and releases their display URLs when they leave
+view. The gallery drops its cache when it closes or changes project.
+
 In chat and project assets, a model tile shows a small cube
 until its rendered frame is ready. You can open the model at any time. On
 first view, up to two tiles at a time load their models and capture a frame.
