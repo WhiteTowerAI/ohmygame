@@ -31,7 +31,9 @@ export type SkillScope = "global" | "project";
 export type SkillSource =
   | { type: "github"; repository: string; commit: string; ref?: string; path?: string }
   | { type: "directory"; path: string }
-  | { type: "archive"; name?: string };
+  | { type: "archive"; name?: string }
+  /** The Skills market (WhiteTowerAI/ohmygame-skills), at a version that is a hash of its files. */
+  | { type: "market"; version: string };
 
 /** What to install from. A GitHub address may name a branch or tag and a folder: `…/tree/main/skills/pixel`. */
 export type SkillInstallSource =
@@ -99,4 +101,56 @@ export interface SkillFileEntry {
   size?: number;
   /** For a media file the app previews. */
   mediaType?: string;
+}
+
+/** A Skill the market lists, as the Discover page shows it. */
+export interface MarketSkill {
+  name: string;
+  description: string;
+  categories: string[];
+  /** The collection it belongs to. */
+  collection?: string;
+  /** The project types it is for; every type when absent. */
+  projectTypes?: string[];
+  /** Skills in its collection it links to, installed with it. */
+  links?: string[];
+  /** For `GET /skills/market/asset?path=`. */
+  cover?: string;
+  /** A GIF or video, played when its card is hovered. */
+  motion?: string;
+  scripts: boolean;
+  /** Bytes of its files. */
+  size: number;
+  version: string;
+}
+
+export interface MarketSkillCollection {
+  id: string;
+  title: string;
+  description: string;
+  cover?: string;
+  skills: string[];
+}
+
+export interface SkillMarketListing {
+  /** `off` without a market; `unavailable` when its index can't be read and none was read before. */
+  status: "ok" | "off" | "unavailable";
+  /** The last read failed, so this is from before it. */
+  stale?: true;
+  /** In the request's language. */
+  categories: { id: string; name: string }[];
+  collections: MarketSkillCollection[];
+  skills: MarketSkill[];
+}
+
+/** An installed market Skill the market has a newer version of. */
+export interface SkillUpdate {
+  name: string;
+  scope: SkillScope;
+  /** The project's id, for a project's own. */
+  project?: string;
+  version: string;
+  latest: string;
+  /** Its files changed since it was installed; updating replaces those changes. */
+  modified: boolean;
 }

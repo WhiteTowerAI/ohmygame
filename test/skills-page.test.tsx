@@ -5,10 +5,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectState } from "../src/shared/contracts.js";
 import type { StorePlugin } from "../src/shared/plugins.js";
-import type { InspectSkillsResult, InstalledSkill, SkillsView } from "../src/shared/skills.js";
+import type { InspectSkillsResult, InstalledSkill, MarketSkill, SkillMarketListing, SkillsView, SkillUpdate } from "../src/shared/skills.js";
 
 let view: SkillsView = { global: [] };
 let files: Record<string, string> = {};
+let market: SkillMarketListing = { status: "unavailable", categories: [], collections: [], skills: [] };
+let updates: SkillUpdate[] = [];
 const api = {
   waitForRuntime: vi.fn(async () => {}),
   listSkills: vi.fn(async () => view),
@@ -23,6 +25,11 @@ const api = {
   installSkills: vi.fn(async (_source: unknown, _target: unknown, _options: unknown) => ({ installed: [skill("hit-feel")], notes: [] })),
   moveSkill: vi.fn(async (moved: { name: string }) => skill(moved.name)),
   removeSkill: vi.fn(async () => {}),
+  listMarketSkills: vi.fn(async () => market),
+  listSkillUpdates: vi.fn(async () => updates),
+  readMarketAsset: vi.fn(async () => new Blob(["png"])),
+  installMarketSkill: vi.fn(async () => ({ installed: [skill("lead"), skill("helper")], notes: [] })),
+  updateMarketSkill: vi.fn(async () => ({ installed: [skill("hit-feel")], notes: [] })),
 };
 vi.doMock(path.resolve("src/renderer/api.ts"), async () => ({
   ...(await vi.importActual(path.resolve("src/renderer/api.ts"))),
@@ -66,6 +73,8 @@ describe("SkillsPage", () => {
       projects: [{ project: "p1", skills: [skill("pixel-16", { scope: "project" })] }],
     };
     files = {};
+    market = { status: "unavailable", categories: [], collections: [], skills: [] };
+    updates = [];
   });
 
   afterEach(async () => {
@@ -78,6 +87,7 @@ describe("SkillsPage", () => {
   const render = (route?: Parameters<typeof SkillsPage>[0]["skill"]) => act(async () => {
     root.render(<SkillsPage skill={route} onOpenSkill={onOpenSkill} onOpenPlugin={onOpenPlugin} onTryPlugin={async () => undefined} />);
   });
+  const marketSkill = (name: string, extra: Partial<MarketSkill> = {}): MarketSkill => ({ name, description: `${name} description`, categories: ["assets"], scripts: false, size: 2048, version: "a".repeat(16), ...extra });
   const groups = () => [...host.querySelectorAll(".skills-group")].map((group) => [
     group.querySelector("h2")!.firstChild!.textContent,
     ...[...group.querySelectorAll(".skills-row-title strong")].map((title) => title.textContent),
@@ -162,5 +172,71 @@ describe("SkillsPage", () => {
     await act(async () => button("Replace and install", dialog())!.click());
     expect(api.installSkills).toHaveBeenCalledWith({ type: "github", url: "https://github.com/acme/skills" }, { scope: "global" }, { names: ["hit-feel"], replace: true });
     expect(onOpenSkill).toHaveBeenCalledWith({ scope: "global", name: "hit-feel" });
+  });
+
+  it("opens on Discover once the market has Skills: collections, then single Skills by category, and installs one where it's chosen", async () => {
+    market = {
+      status: "ok",
+      categories: [{ id: "assets", name: "Assets" }, { id: "testing", name: "Testing" }, { id: "story", name: "Story" }],
+      collections: [{ id: "kit", title: "Kit", description: "Two Skills.", cover: "assets/kit.png", skills: ["helper", "lead"] }],
+      skills: [
+        marketSkill("palette-pick", { cover: "assets/palette.png" }),
+        marketSkill("hit-feel", { categories: ["testing"] }),
+        marketSkill("lead", { collection: "kit", links: ["helper"], categories: ["testing"] }),
+        marketSkill("helper", { collection: "kit" }),
+      ],
+    };
+    await render();
+    const cards = () => [...host.querySelectorAll(".skills-card strong")].map((title) => title.textContent);
+    expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Discover");
+    expect([...host.querySelectorAll(".skills-collection strong")].map((title) => title.textContent)).toEqual(["Kit"]);
+    // A collection's Skills are behind its card; Hit Feel is installed already.
+    expect(cards()).toEqual(["Palette Pick", "Hit Feel"]);
+    expect(host.querySelector(".skills-card")?.textContent).not.toContain("Installed");
+    expect([...host.querySelectorAll(".skills-card")][1]!.textContent).toContain("Installed");
+    // Only categories with Skills are offered.
+    expect([...host.querySelectorAll(".skills-chip")].map((chip) => chip.textContent)).toEqual(["All", "Assets", "Testing"]);
+    await act(async () => button("Testing", host)!.click());
+    expect(cards()).toEqual(["Hit Feel", "Lead"]);
+    await act(async () => button("All", host)!.click());
+
+    await act(async () => host.querySelector<HTMLButtonElement>(".skills-collection")!.click());
+    expect([...host.querySelectorAll(".skills-row-title strong")].map((title) => title.textContent)).toEqual(["Lead", "Helper"]);
+    await act(async () => host.querySelector<HTMLButtonElement>(".skills-row-open")!.click());
+    const dialog = () => document.querySelector('[role="dialog"]')!;
+    expect(dialog().textContent).toContain("Installs withHelper");
+    const where = dialog().querySelector<HTMLButtonElement>('button[aria-label="Use in"]')!;
+    await act(async () => where.click());
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === "Star Miner")!.click());
+    await act(async () => button("Install", dialog())!.click());
+    expect(api.installMarketSkill).toHaveBeenCalledWith("lead", { scope: "project", project: "p1" }, false);
+    expect(onOpenSkill).toHaveBeenCalledWith({ scope: "project", name: "lead", project: "p1" });
+  });
+
+  it("updates a market Skill from Installed, asking first when its files were changed", async () => {
+    view.global = [skill("hit-feel", { source: { type: "market", version: "a".repeat(16) } }), skill("difficulty-curve")];
+    updates = [{ name: "hit-feel", scope: "global", version: "a".repeat(16), latest: "b".repeat(16), modified: true }];
+    await render();
+    // The tab marks that an update is waiting.
+    expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("InstalledUpdates available");
+    expect(host.querySelector(".skills-row-source")?.textContent).toBe("Skills market");
+    const rows = [...host.querySelectorAll(".skills-row")];
+    expect(rows.map((row) => Boolean(button("Update", row)))).toEqual([true, false, false, false]);
+    await act(async () => button("Update", rows[0]!)!.click());
+    expect(api.updateMarketSkill).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Updating replaces those changes.");
+    await act(async () => button("Update", document.querySelector('[role="dialog"]')!)!.click());
+    expect(api.updateMarketSkill).toHaveBeenCalledWith("hit-feel", { scope: "global" }, true);
+  });
+
+  it("asks before updating a Skill whose files were changed since the page looked", async () => {
+    const { ApiError } = await vi.importActual<typeof import("../src/renderer/api.js")>(path.resolve("src/renderer/api.ts"));
+    view.global = [skill("hit-feel", { source: { type: "market", version: "a".repeat(16) } })];
+    updates = [{ name: "hit-feel", scope: "global", version: "a".repeat(16), latest: "b".repeat(16), modified: false }];
+    api.updateMarketSkill.mockRejectedValueOnce(new ApiError("Changed.", 409, "skill-changed"));
+    await render();
+    await act(async () => button("Update", host.querySelector(".skills-row")!)!.click());
+    expect(api.updateMarketSkill).toHaveBeenCalledWith("hit-feel", { scope: "global" }, false);
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Updating replaces those changes.");
   });
 });

@@ -1,20 +1,21 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import type { ProjectState } from "../shared/contracts.js";
 import type { StorePlugin } from "../shared/plugins.js";
-import type { InstalledSkill, SkillsView } from "../shared/skills.js";
-import { listProjects, listSkills, listStorePlugins, moveSkill, removeSkill, waitForRuntime, type SkillTarget } from "./api.js";
+import type { InstalledSkill, SkillMarketListing, SkillsView, SkillUpdate } from "../shared/skills.js";
+import { ApiError, listMarketSkills, listProjects, listSkills, listSkillUpdates, listStorePlugins, moveSkill, removeSkill, updateMarketSkill, waitForRuntime, type SkillTarget } from "./api.js";
 import { skillDisplayName } from "./composer-mentions.js";
 import { t } from "./i18n.js";
 import { CirclePlus, FolderOpen, Globe2, Monitor, MoreHorizontal, Trash2 } from "./icons.js";
 import { PluginIcon } from "./plugin-icons.js";
 import type { TryPlugin } from "./plugin-try.js";
-import type { SkillRoute } from "./routes.js";
+import type { SkillRoute, SkillsTab } from "./routes.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { SidebarPageHeader } from "./sidebar-page.js";
 import { SkillAddDialog, type SkillAddKind } from "./skill-add-dialog.js";
 import { SkillDetail } from "./skill-detail.js";
+import { SkillDiscover } from "./skill-discover.js";
 import { SkillCover, skillSourceLabel } from "./skill-media.js";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, SearchInput, Select, Spinner, type MenuEntry } from "./ui/index.js";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, SearchInput, Select, Spinner, Tabs, type MenuEntry } from "./ui/index.js";
 import "./skills.css";
 
 interface Loaded {
@@ -24,12 +25,15 @@ interface Loaded {
 }
 
 /**
- * The Skills page: Skills installed for every project, each project's own, and
- * the Skills plugins bring. See docs/skills.md.
+ * The Skills page: Discover, the Skills market's, and Installed: Skills for
+ * every project, each project's own, and the Skills plugins bring. See
+ * docs/skills.md.
  */
-export function SkillsPage({ skill, onOpenSkill, onOpenPlugin, onTryPlugin }: {
+export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onOpenPlugin, onTryPlugin }: {
   skill?: SkillRoute;
+  tab?: SkillsTab;
   onOpenSkill: (skill?: SkillRoute) => void;
+  onTabChange?: (tab: SkillsTab) => void;
   onOpenPlugin: (pluginId: string) => void;
   onTryPlugin: TryPlugin;
 }): ReactNode {
@@ -41,10 +45,18 @@ export function SkillsPage({ skill, onOpenSkill, onOpenPlugin, onTryPlugin }: {
   const [adding, setAdding] = useState<SkillAddKind>();
   const [moving, setMoving] = useState<{ skill: InstalledSkill; project?: string }>();
   const [removing, setRemoving] = useState<{ skill: InstalledSkill; project?: string }>();
+  const [updating, setUpdating] = useState<SkillUpdate>();
+  const [market, setMarket] = useState<SkillMarketListing>();
+  const [marketError, setMarketError] = useState<string>();
+  const [shownTab, showTab] = useState<SkillsTab>();
+  const [updates, setUpdates] = useState<SkillUpdate[]>([]);
 
   async function load(): Promise<void> {
     try {
       await waitForRuntime();
+      // The update check asks the market, which may be slow to answer: the Skills don't wait for it,
+      // and one that fails leaves them as they are.
+      void listSkillUpdates().then(setUpdates, () => undefined);
       const [view, projects, plugins] = await Promise.all([listSkills(), listProjects(), listStorePlugins()]);
       setLoaded({ view, projects, plugins });
       setError(undefined);
@@ -54,7 +66,27 @@ export function SkillsPage({ skill, onOpenSkill, onOpenPlugin, onTryPlugin }: {
       setPhase((current) => current === "ready" ? current : "error");
     }
   }
-  useEffect(() => { void load(); }, [generation]);
+  async function loadMarket(): Promise<void> {
+    setMarketError(undefined);
+    try {
+      await waitForRuntime();
+      setMarket(await listMarketSkills());
+    } catch (cause) {
+      setMarketError(errorMessage(cause));
+    }
+  }
+  useEffect(() => {
+    void load();
+    void loadMarket();
+  }, [generation]);
+  // The market's Skills first, once there are any; until then, what's installed.
+  const tab: SkillsTab | undefined = routeTab ?? shownTab ?? (market ? market.status === "ok" && market.skills.length ? "discover" : "installed" : marketError ? "installed" : undefined);
+  const changeTab = (next: SkillsTab) => {
+    showTab(next);
+    onTabChange?.(next);
+  };
+  const installedNames = useMemo(() => new Set([...(loaded?.view.global ?? []), ...(loaded?.view.projects ?? []).flatMap(({ skills }) => skills)].map(({ name }) => name)), [loaded]);
+  const updateFor = (target: InstalledSkill, project?: string) => updates.find((each) => each.name === target.name && each.scope === target.scope && each.project === project);
 
   const projectsById = useMemo(() => new Map((loaded?.projects ?? []).map((project) => [project.id, project])), [loaded]);
   // A plugin's Skills are listed with it, for reference: they're managed in Plugins.
@@ -83,6 +115,11 @@ export function SkillsPage({ skill, onOpenSkill, onOpenPlugin, onTryPlugin }: {
         await load();
         if (skill) onOpenSkill({ scope: target.scope, name: moving.skill.name, ...(target.scope === "project" ? { project: target.project } : {}) });
       }} /> : null}
+    {updating ? <Dialog open size="sm" onClose={() => setUpdating(undefined)} title={t("skills.updateTitle", { name: skillDisplayName(updating.name) })}
+      description={t("skills.updateChanged")} footer={<>
+        <Button onClick={() => setUpdating(undefined)}>{t("common.cancel")}</Button>
+        <Button variant="primary" onClick={() => { const chosen = updating; setUpdating(undefined); void update(chosen, true); }}>{t("skills.update")}</Button>
+      </>} /> : null}
     {removing ? <SkillRemoveDialog skill={removing.skill} project={removing.project ? projectsById.get(removing.project) : undefined}
       onClose={() => setRemoving(undefined)} onRemoved={() => {
         setRemoving(undefined);
@@ -106,6 +143,31 @@ export function SkillsPage({ skill, onOpenSkill, onOpenPlugin, onTryPlugin }: {
       setError(errorMessage(cause));
     }
   }
+
+  // A Skill whose files were changed here asks first: the update replaces them.
+  const [busyUpdate, setBusyUpdate] = useState<string>();
+  async function update(chosen: SkillUpdate, confirmed = false): Promise<void> {
+    if (chosen.modified && !confirmed) {
+      setUpdating(chosen);
+      return;
+    }
+    setBusyUpdate(`${chosen.scope}/${chosen.project ?? ""}/${chosen.name}`);
+    try {
+      await updateMarketSkill(chosen.name, chosen.scope === "global" ? { scope: "global" } : { scope: "project", project: chosen.project! }, confirmed);
+      await load();
+    } catch (cause) {
+      // Changed since the page looked: ask, as for one it knew was changed.
+      if (cause instanceof ApiError && cause.code === "skill-changed") setUpdating({ ...chosen, modified: true });
+      else setError(errorMessage(cause));
+    } finally {
+      setBusyUpdate(undefined);
+    }
+  }
+  const updateButton = (target: InstalledSkill, project?: string) => {
+    const found = updateFor(target, project);
+    return found ? <Button size="sm" disabled={busyUpdate !== undefined} icon={busyUpdate === `${found.scope}/${found.project ?? ""}/${found.name}` ? <Spinner size={14} /> : undefined}
+      onClick={() => void update(found)}>{t("skills.update")}</Button> : undefined;
+  };
 
   const actions = (target: InstalledSkill, project?: string): MenuEntry[] => [
     target.scope === "global"
@@ -144,13 +206,7 @@ export function SkillsPage({ skill, onOpenSkill, onOpenPlugin, onTryPlugin }: {
   const installedCount = (loaded?.view.global.length ?? 0) + (loaded?.view.projects ?? []).reduce((sum, { skills }) => sum + skills.length, 0);
   const nothing = !global.length && !projectGroups.length && !fromPlugins.length;
 
-  return <section className="skills-page">
-    <SidebarPageHeader title={t("skills.title")} actions={<div className="skills-toolbar">
-      <SearchInput value={query} onChange={setQuery} placeholder={t("skills.search")} label={t("skills.search")} />
-      <DropdownMenu placement="bottom-end" items={addItems} trigger={(props) => (
-        <Button {...props} variant="primary" disabled={!loaded} icon={<CirclePlus size="sm" />}>{t("skills.add")}</Button>
-      )} />
-    </div>} />
+  const installedTab = <>
     {phase === "ready" && error ? <Alert tone="danger" title={error} /> : null}
     {phase === "loading" ? <SkillsState /> : null}
     {phase === "error" ? <Alert tone="danger" title={error} action={<Button size="sm" onClick={() => void load()}>{t("common.retry")}</Button>} /> : null}
@@ -162,11 +218,11 @@ export function SkillsPage({ skill, onOpenSkill, onOpenPlugin, onTryPlugin }: {
       </div>} /> : null}
     {phase === "ready" && !nothing ? <div className="skills-groups">
       {global.length ? <SkillGroup title={t("skills.everyProject")}>
-        {global.map((each) => <SkillRow key={each.name} skill={each} menu={actions(each)}
+        {global.map((each) => <SkillRow key={each.name} skill={each} menu={actions(each)} update={updateButton(each)}
           onOpen={() => onOpenSkill({ scope: "global", name: each.name })} />)}
       </SkillGroup> : null}
       {projectGroups.map(({ project, skills }) => <SkillGroup key={project.id} title={project.name}>
-        {skills.map((each) => <SkillRow key={each.name} skill={each} project={project.id} menu={actions(each, project.id)}
+        {skills.map((each) => <SkillRow key={each.name} skill={each} project={project.id} menu={actions(each, project.id)} update={updateButton(each, project.id)}
           onOpen={() => onOpenSkill({ scope: "project", name: each.name, project: project.id })} />)}
       </SkillGroup>)}
       {fromPlugins.length ? <SkillGroup title={t("skills.fromPlugins")} hint={t("skills.fromPluginsHint")}>
@@ -174,6 +230,30 @@ export function SkillsPage({ skill, onOpenSkill, onOpenPlugin, onTryPlugin }: {
       </SkillGroup> : null}
       {!installedCount && !normalized ? <p className="skills-first-hint">{t("skills.noneHint")}</p> : null}
     </div> : null}
+  </>;
+
+  return <section className="skills-page">
+    <SidebarPageHeader title={t("skills.title")} actions={<div className="skills-toolbar">
+      <SearchInput value={query} onChange={setQuery} placeholder={t("skills.search")} label={t("skills.search")} />
+      <DropdownMenu placement="bottom-end" items={addItems} trigger={(props) => (
+        <Button {...props} variant="primary" disabled={!loaded} icon={<CirclePlus size="sm" />}>{t("skills.add")}</Button>
+      )} />
+    </div>} />
+    {tab ? <>
+      <Tabs<SkillsTab> variant="pills" label={t("skills.title")} value={tab} onChange={changeTab} tabs={[
+        { value: "discover", label: t("skills.discoverTab") },
+        { value: "installed", label: t("skills.installedTab"), attention: updates.length ? t("skills.updatesAvailable") : undefined },
+      ]} />
+      <div className="skills-panel" role="tabpanel" aria-label={t(tab === "discover" ? "skills.discoverTab" : "skills.installedTab")}>
+        {tab === "discover"
+          ? <SkillDiscover listing={market} error={marketError} installed={installedNames} projects={loaded?.projects ?? []} query={query}
+            onRetry={() => void loadMarket()} onInstalled={async (name, target) => {
+              await load();
+              onOpenSkill({ scope: target.scope, name, ...(target.scope === "project" ? { project: target.project } : {}) });
+            }} />
+          : installedTab}
+      </div>
+    </> : <SkillsState />}
     {dialogs}
   </section>;
 }
@@ -190,7 +270,7 @@ function SkillGroup({ title, hint, children }: { title: string; hint?: string; c
   </section>;
 }
 
-function SkillRow({ skill, project, menu, onOpen }: { skill: InstalledSkill; project?: string; menu: MenuEntry[]; onOpen: () => void }): ReactNode {
+function SkillRow({ skill, project, menu, update, onOpen }: { skill: InstalledSkill; project?: string; menu: MenuEntry[]; update?: ReactNode; onOpen: () => void }): ReactNode {
   const source = skillSourceLabel(skill.source);
   return <li className="skills-row">
     <button type="button" className="skills-row-open" onClick={onOpen}>
@@ -204,6 +284,7 @@ function SkillRow({ skill, project, menu, onOpen }: { skill: InstalledSkill; pro
       </span>
       {source ? <span className="skills-row-source" title={source}>{source}</span> : null}
     </button>
+    {update}
     <DropdownMenu placement="bottom-end" items={menu} trigger={(props) => (
       <IconButton {...props} size="sm" label={t("skills.more", { name: skillDisplayName(skill.name) })}><MoreHorizontal size="sm" /></IconButton>
     )} />

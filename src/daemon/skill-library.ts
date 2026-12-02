@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import type { Dirent } from "node:fs";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -33,7 +34,8 @@ import { parseSkillMetadata } from "./skill-metadata.js";
 // See docs/skills.md.
 
 export class SkillLibraryError extends Error {
-  constructor(message: string, readonly statusCode = 400) {
+  /** `code`: `skill-taken` when a Skill of the name is there, `skill-changed` when an update would replace changed files. */
+  constructor(message: string, readonly statusCode = 400, readonly code?: "skill-taken" | "skill-changed") {
     super(message);
   }
 }
@@ -51,6 +53,8 @@ interface SourceRecord {
   source?: SkillSource;
   collection?: string;
   installedAt: string;
+  /** For a market Skill: a hash of its files as installed, so a change to them shows before an update replaces it. */
+  hash?: string;
 }
 
 /** The shape of `sources.json`; project Skills by the project's real folder. */
@@ -65,8 +69,12 @@ interface Fetched {
   root: string;
   declared: string[];
   source: SkillSource;
+  /** Each Skill's own, where they differ, as the market's versions do. */
+  sources?: Record<string, SkillSource>;
   /** Named for a source that holds more than one Skill. */
   collection: string;
+  /** Recorded even for one Skill: the market's collection it belongs to. */
+  inCollection?: true;
   cleanup?: () => Promise<void>;
 }
 
@@ -117,6 +125,70 @@ export class SkillLibrary {
   /** The same, from a ZIP the person chose. */
   async installArchive(archive: Buffer, place: SkillPlace, options: { name?: string; names?: string[]; replace?: boolean } = {}): Promise<InstallSkillsResult> {
     return this.#installFetched(await this.#unpack(archive, options.name), place, options);
+  }
+
+  /**
+   * Skills from the market, each checked against its signed digest already,
+   * recorded at its version with a hash of its files. `replace` names the ones
+   * that may replace a Skill there. `update` replaces only a Skill from the
+   * market, and, unless `confirmed`, only one whose files are as installed.
+   */
+  async installMarket(downloads: readonly { name: string; version: string; archive: Buffer }[], place: SkillPlace, options: {
+    replace?: readonly string[];
+    collection?: string;
+    update?: { confirmed: boolean };
+  } = {}): Promise<InstallSkillsResult> {
+    const folder = await mkdtemp(path.join(tmpdir(), "ohmygame-skill-"));
+    const cleanup = () => rm(folder, { recursive: true, force: true });
+    try {
+      const unpacked = path.join(folder, "skills");
+      await mkdir(unpacked);
+      for (const [at, download] of downloads.entries()) {
+        const file = path.join(folder, `${at}.zip`);
+        await writeFile(file, download.archive, { flag: "wx" });
+        // Each archive holds its Skill's folder, so they unpack side by side.
+        await extractArchive(file, unpacked, {
+          maxEntries: SKILL_ARCHIVE_MAX_ENTRIES,
+          maxBytes: SKILL_ARCHIVE_MAX_BYTES,
+          error: (reason) => new SkillLibraryError(`${download.name} can't be unpacked (${reason}).`),
+        });
+      }
+      const sources = Object.fromEntries(downloads.map(({ name, version }): [string, SkillSource] => [name, { type: "market", version }]));
+      return await this.#installFetched({
+        root: unpacked,
+        declared: ["."],
+        source: sources[downloads[0]!.name]!,
+        sources,
+        collection: options.collection ?? downloads[0]!.name,
+        ...(options.collection ? { inCollection: true as const } : {}),
+      }, place, {
+        names: downloads.map(({ name }) => name),
+        ...(options.replace ? { replace: options.replace } : {}),
+        ...(options.update ? { update: options.update } : {}),
+      });
+    } finally {
+      await cleanup();
+    }
+  }
+
+  /**
+   * The market Skills installed in a place, at their versions, and whether
+   * their files changed since; one that can't be read counts as changed.
+   */
+  async marketInstalls(place: SkillPlace): Promise<{ name: string; version: string; modified: boolean }[]> {
+    const records = this.#recordsFor(await this.#loadRecords(), place.scope === "global" ? place : { scope: "project", folder: await projectFolderKey(place.folder) });
+    const root = await this.#root(place, false);
+    const installs: { name: string; version: string; modified: boolean }[] = [];
+    for (const [name, record] of Object.entries(records)) {
+      if (record.source?.type !== "market" || !isSkillName(name)) continue;
+      const folder = path.join(root, name);
+      // A folder that became a link elsewhere isn't the Skill that was installed.
+      if (!(await lstat(folder).catch(() => undefined))?.isDirectory()) continue;
+      if (!(await lstat(path.join(folder, "SKILL.md")).catch(() => undefined))?.isFile()) continue;
+      const hash = await folderHash(folder).catch(() => undefined);
+      installs.push({ name, version: record.source.version, modified: record.hash !== undefined && record.hash !== hash });
+    }
+    return installs.sort((a, b) => a.name.localeCompare(b.name));
   }
 
   /** The Skills a source holds, without installing them, and which of them `place` already has. */
@@ -233,7 +305,12 @@ export class SkillLibrary {
     return openPluginFile(await this.#skillFolder(name, place), relative);
   }
 
-  async #installFetched(fetched: Fetched, place: SkillPlace, { names, replace = false }: { names?: string[]; replace?: boolean }): Promise<InstallSkillsResult> {
+  async #installFetched(fetched: Fetched, place: SkillPlace, { names, replace = false, update }: {
+    names?: string[];
+    /** Every Skill there may be replaced, or only those named. */
+    replace?: boolean | readonly string[];
+    update?: { confirmed: boolean };
+  }): Promise<InstallSkillsResult> {
     try {
       const result = await this.#write(async (records, files) => {
         const root = await this.#root(place, true);
@@ -247,23 +324,44 @@ export class SkillLibrary {
         const found = Object.values(copied.skills);
         const missing = names?.filter((name) => !found.includes(name)) ?? [];
         if (missing.length) throw new SkillLibraryError(`There is no Skill named ${missing.join(", ")} here.`, 404);
+        // The market's archives install exactly the Skills its signatures name.
+        const unlisted = fetched.sources ? found.filter((name) => !names?.includes(name)) : [];
+        if (unlisted.length) throw new SkillLibraryError(`The market's download holds Skills it didn't list: ${unlisted.join(", ")}.`, 502);
         const chosen = names ? await withLinked(path.join(staging, "new"), found, names) : found;
         if (!chosen.length) throw new SkillLibraryError("There is no SKILL.md here.");
         const taken: string[] = [];
         for (const name of chosen) if (await exists(path.join(root, name))) taken.push(name);
-        if (taken.length && !replace)
-          throw new SkillLibraryError(`There is already a Skill named ${taken.join(", ")}. Replace it to install this one.`, 409);
+        const refused = taken.filter((name) => replace !== true && !(Array.isArray(replace) && replace.includes(name)));
+        if (refused.length)
+          throw new SkillLibraryError(`There is already a Skill named ${refused.join(", ")}. Replace it to install this one.`, 409, "skill-taken");
+        if (update) {
+          // Checked again here, where nothing else writes: the page's view of it may be old.
+          const current = this.#recordsFor(records, place);
+          for (const name of taken) {
+            const record = current[name];
+            if (record?.source?.type !== "market")
+              throw new SkillLibraryError(`${name} here didn't come from the market; it isn't updated.`, 409);
+            if (!update.confirmed && record.hash !== undefined && record.hash !== await folderHash(path.join(root, name)).catch(() => undefined))
+              throw new SkillLibraryError(`${name}'s files were changed here. Updating replaces those changes.`, 409, "skill-changed");
+          }
+        }
         await mkdir(path.join(staging, "old"));
         for (const name of chosen) {
           if (taken.includes(name)) await files.move(path.join(root, name), path.join(staging, "old", name));
           await files.move(path.join(staging, "new", name), path.join(root, name));
         }
         const installedAt = new Date().toISOString();
-        const collection = found.length > 1 ? fetched.collection : undefined;
+        const collection = fetched.inCollection || found.length > 1 ? fetched.collection : undefined;
         const into = this.#recordsFor(records, place);
         const installed: InstalledSkill[] = [];
         for (const name of chosen.sort((a, b) => a.localeCompare(b))) {
-          into[name] = { source: fetched.source, ...(collection ? { collection } : {}), installedAt };
+          const source = fetched.sources?.[name] ?? fetched.source;
+          into[name] = {
+            source,
+            ...(collection ? { collection } : {}),
+            installedAt,
+            ...(source.type === "market" ? { hash: await folderHash(path.join(root, name)) } : {}),
+          };
           const skill = await describe(path.join(root, name), name, place.scope, into[name]);
           if (skill) installed.push(skill);
         }
@@ -633,6 +731,27 @@ async function folderBytes(folder: string): Promise<number> {
   for (const entry of entries)
     if (entry.isFile()) bytes += (await lstat(path.join(entry.parentPath, entry.name)).catch(() => undefined))?.size ?? 0;
   return bytes;
+}
+
+/**
+ * A hash of a folder's files, by their paths, contents and whether they run,
+ * and of its links, by where they point: what replacing the folder would lose.
+ */
+async function folderHash(folder: string): Promise<string> {
+  const entries = await readdir(folder, { withFileTypes: true, recursive: true });
+  const relative = (entry: Dirent) => path.relative(folder, path.join(entry.parentPath, entry.name)).split(path.sep).join("/");
+  const kept = entries.filter((entry) => entry.isFile() || entry.isSymbolicLink()).map((entry) => ({ entry, file: relative(entry) }))
+    .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  const hash = createHash("sha256");
+  for (const { entry, file } of kept) {
+    const at = path.join(folder, file);
+    if (entry.isSymbolicLink()) hash.update(`${file}\0link\0${await readlink(at)}\n`);
+    else {
+      const runs = ((await lstat(at)).mode & 0o111) !== 0;
+      hash.update(`${file}\0${runs ? "x" : "-"}\0${createHash("sha256").update(await readFile(at)).digest("hex")}\n`);
+    }
+  }
+  return hash.digest("hex");
 }
 
 /** An archive's one top folder, as GitHub and many ZIPs wrap their files, or the folder itself. */

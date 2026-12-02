@@ -66,6 +66,7 @@ import { LimitContinuations } from "./limit-continuation.js";
 import { LIMIT_RESUME_PROMPT } from "../shared/limit-resume.js";
 import { skillFolders } from "./agent-runtimes/skills.js";
 import { loadProjectSkills } from "./agent-runtimes/project-skills.js";
+import { SkillMarket } from "./skill-market.js";
 import { appendSystemPromptForProject } from "./agent-prompts.js";
 import { AgentInstructionsError, AgentInstructionsStore, conversationInstructions } from "./agent-instructions.js";
 import { BrowserSettingsStore, BrowserStoreError, ProjectBrowserStore } from "./browser-store.js";
@@ -265,6 +266,8 @@ export interface AppOptions {
   pluginReleaseKeys?: PluginReleaseKeys;
   /** The market's `index.json`; without one Browse lists only what's installed. */
   pluginIndexUrl?: string;
+  /** The Skills market's `index.json`; none turns it off. */
+  skillIndexUrl?: string;
   /** Replaces the market's release keys, for tests. */
   pluginMarketKeys?: PluginMarketOptions["keys"];
   /** Replaces the network for adding plugins from the market and GitHub, in tests. */
@@ -1658,6 +1661,12 @@ export function createApp(options: AppOptions = {}) {
   registerConnectionRoutes(app, { connections, invalidate: invalidatePluginSessions });
   registerSkillRoutes(app, {
     library: skillLibrary,
+    market: new SkillMarket({
+      url: options.skillIndexUrl,
+      directory: path.join(dataDirectory, "skill-library"),
+      ...(options.pluginSourceNetwork ? { fetch: options.pluginSourceNetwork.fetch } : {}),
+      ...(options.pluginMarketKeys ? { keys: options.pluginMarketKeys } : {}),
+    }),
     project: (id) => {
       const found = projects.get(id);
       return found && {

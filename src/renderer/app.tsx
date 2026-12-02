@@ -3,7 +3,7 @@ import { ProjectAttentionProvider } from "./project-attention.js";
 import { Home } from "./home.js";
 // Only lazy routes use this; loading it eagerly keeps it ahead of styles.css as before code splitting.
 import "./plugin-builder.css";
-import { communityHash, createdProjectView, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginBuilderHash, pluginHash, pluginsTabHash, projectHash, projectsHash, settingsHash, sidebarHash, skillsHash, type AppNavigationTarget, type PluginListTab, type SettingsSection } from "./routes.js";
+import { communityHash, createdProjectView, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginBuilderHash, pluginHash, pluginsTabHash, projectHash, projectsHash, settingsHash, sidebarHash, skillsHash, skillsTabHash, type AppNavigationTarget, type PluginListTab, type SettingsSection } from "./routes.js";
 import { historyState, useAppNavigation } from "./app-navigation.js";
 import { PageFrame } from "./page-frame.js";
 import { SidebarPageLayout } from "./sidebar-page.js";
@@ -91,7 +91,8 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
     return <Suspense fallback={<PageFrame>{null}</PageFrame>}><SettingsPage section={route.section} agent={route.agent} providersLink={route} onSectionChange={navigateToSettingsSection} onLeave={navigation.leaveSettings} onOpenOnboarding={onboarding.open} /></Suspense>;
   }
   if (route.page === "skills") return <SidebarPageLayout active="skills" onNavigate={navigateToSidebarPage}>
-    <Suspense fallback={null}><SkillsPage skill={route.skill} onOpenSkill={(skill) => navigate(skillsHash(skill), { state: historyState() })}
+    <Suspense fallback={null}><SkillsPage skill={route.skill} tab={route.tab} onOpenSkill={(skill) => navigate(skillsHash(skill), { state: historyState() })}
+      onTabChange={(tab) => navigate(skillsTabHash(tab), { replace: true, state: historyState() })}
       onOpenPlugin={(pluginId) => navigate(pluginHash(pluginId, "installed"))} onTryPlugin={tryPlugin} /></Suspense>
   </SidebarPageLayout>;
   if (route.page === "plugins") return <SidebarPageLayout active="plugins" onNavigate={navigateToSidebarPage}>

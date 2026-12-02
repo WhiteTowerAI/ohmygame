@@ -1,5 +1,5 @@
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
-import type { InspectSkillsResult, InstalledSkill, InstallSkillsRequest, InstallSkillsResult, SkillFileEntry, SkillScope, SkillsView } from "../shared/skills.js";
+import type { InspectSkillsResult, InstalledSkill, InstallSkillsRequest, InstallSkillsResult, SkillFileEntry, SkillMarketListing, SkillScope, SkillsView, SkillUpdate } from "../shared/skills.js";
 import { mediaMigrationError } from "./media-migration-errors.js";
 import { modelFailureText } from "./agent-error-presentation.js";
 import { NO_TEXT_MODEL } from "../shared/contracts.js";
@@ -1179,6 +1179,33 @@ export async function readSkillFile(skill: Pick<InstalledSkill, "scope" | "name"
   });
   if (!response.ok) throw await responseError(response);
   return response.blob();
+}
+
+/** What the Skills market lists, in the UI's language. */
+export function listMarketSkills(): Promise<SkillMarketListing> {
+  return request(`/skills/market?locale=${encodeURIComponent(language)}`);
+}
+
+/** A cover or moving preview the market lists. */
+export async function readMarketAsset(file: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetch(apiUrl(`/skills/market/asset?path=${encodeURIComponent(file)}`), { headers: runtimeHeaders(), ...(signal ? { signal } : {}) });
+  if (!response.ok) throw await responseError(response);
+  return response.blob();
+}
+
+/** Installs a market Skill, with the Skills it links to that aren't there yet. */
+export function installMarketSkill(name: string, target: SkillTarget, replace = false): Promise<InstallSkillsResult> {
+  return request("/skills/market/install", { method: "POST", body: JSON.stringify({ name, ...target, ...(replace ? { replace } : {}) }) });
+}
+
+/** Updates a market Skill; one whose files were changed here only once `confirmed` (`skill-changed` otherwise). */
+export function updateMarketSkill(name: string, target: SkillTarget, confirmed = false): Promise<InstallSkillsResult> {
+  return request("/skills/market/update", { method: "POST", body: JSON.stringify({ name, ...target, ...(confirmed ? { confirmed } : {}) }) });
+}
+
+/** Installed market Skills the market has a newer version of. */
+export function listSkillUpdates(): Promise<SkillUpdate[]> {
+  return request("/skills/market/updates");
 }
 
 export async function publishProject(projectId: string, accessToken: string, metadata: Omit<PublishProjectRequest, "accessToken">): Promise<PublishResult> {

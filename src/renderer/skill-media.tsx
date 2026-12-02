@@ -92,5 +92,6 @@ export function skillSourceLabel(source: SkillSource | undefined): string | unde
   if (!source) return undefined;
   if (source.type === "github") return `GitHub · ${source.repository}`;
   if (source.type === "directory") return t("skills.sourceFolder", { name: source.path.split(/[\\/]/).filter(Boolean).pop() ?? source.path });
+  if (source.type === "market") return t("skills.sourceMarket");
   return source.name ? t("skills.sourceZipNamed", { name: source.name }) : t("skills.sourceZip");
 }

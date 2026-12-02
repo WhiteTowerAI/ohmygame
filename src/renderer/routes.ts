@@ -33,7 +33,7 @@ export type AppRoute =
   /** `kind` opens Providers filtered to providers that make it. */
   | { page: "settings"; section: SettingsSection; agent?: string; kind?: ProviderCapability }
   /** `skill` opens an installed Skill's page; `project` is the project a project's own Skill is in. */
-  | { page: "skills"; skill?: SkillRoute }
+  | { page: "skills"; skill?: SkillRoute; tab?: SkillsTab }
   | { page: "plugin-builder"; sessionId: string; conversationId?: string }
   | { page: "game"; gameId: string }
   | { page: "project"; projectId: string; conversationId?: string; view?: "design" };
@@ -60,6 +60,8 @@ export function parseAppRoute(hash: string): AppRoute {
       return { page: "plugins" };
     }
   }
+  const skillsTab = /^#\/skills\?tab=(discover|installed)$/.exec(hash)?.[1];
+  if (skillsTab) return { page: "skills", tab: skillsTab as SkillsTab };
   const skillsMatch = /^#\/skills(?:\/(global|project)\/([a-z0-9-]+))?(?:\?project=([^&#]+))?$/.exec(hash);
   if (skillsMatch) {
     const [, scope, name, project] = skillsMatch;
@@ -157,6 +159,13 @@ export interface SkillRoute {
 }
 
 /** The Skills page, or one installed Skill's page. */
+/** The Skills page's tabs: the market's Skills, and those installed. */
+export type SkillsTab = "discover" | "installed";
+
+export function skillsTabHash(tab: SkillsTab): string {
+  return `#/skills?tab=${tab}`;
+}
+
 export function skillsHash(skill?: SkillRoute): string {
   if (!skill) return "#/skills";
   return `#/skills/${skill.scope}/${skill.name}${skill.scope === "project" && skill.project ? `?project=${encodeURIComponent(skill.project)}` : ""}`;
