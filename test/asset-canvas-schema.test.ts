@@ -3,7 +3,7 @@ import { Check, Errors } from "typebox/value";
 import { ASSET_CANVAS_SCHEMA } from "../src/shared/asset-canvas-schema.js";
 
 const canvas = (node: object) => ({
-  version: 1,
+  version: 2,
   viewport: { width: 960, height: 640 },
   nodes: [node],
   edges: [],

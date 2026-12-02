@@ -19,6 +19,19 @@ export function gameDesignReference(detail: CanvasDocumentDetail): PromptContext
   };
 }
 
+/** A board's text without node positions and sizes: moving nodes is no reason for the agent to reread the board. */
+function withoutLayout(text: string): string {
+  try {
+    const board = JSON.parse(text) as { nodes?: unknown };
+    if (!Array.isArray(board.nodes)) return text;
+    return JSON.stringify({ ...board, nodes: board.nodes.map((node) => {
+      if (!node || typeof node !== "object") return node;
+      const { position: _position, width: _width, height: _height, ...rest } = node as Record<string, unknown>;
+      return rest;
+    }) });
+  } catch { return text; }
+}
+
 export async function gameDesignMetadata(project: ProjectState, hadDesign = false): Promise<string | undefined> {
   try {
     const index = await readCanvasIndex(project.workspacePath);
@@ -27,9 +40,8 @@ export async function gameDesignMetadata(project: ProjectState, hadDesign = fals
     const detail = project.type !== "asset-canvas" ? documents.find((document) => document.document.id === index.mainDocumentId) : undefined;
     const boards = await Promise.all(index.boards.map(async (board) => {
       const source = canvasBoardPath(board.id);
-      // The board file alone: moving nodes changes only the editor layout, which the agent rarely needs.
       const text = await readFile(path.join(project.workspacePath, source), "utf8").catch(() => undefined);
-      return { ...board, source, ...(text === undefined ? {} : { revision: revision(text) }) };
+      return { ...board, source, ...(text === undefined ? {} : { revision: revision(withoutLayout(text)) }) };
     }));
     return [
       detail ? `Game design: ${JSON.stringify(detail.document.title)}. Source: ${canvasDocumentPath(detail.document.id)}. Revision: ${detail.revision}.` : project.type === "asset-canvas" ? "Asset Canvas: documents are production references; this project has no game runtime or main game design document." : "No main design document is selected.",

@@ -125,7 +125,7 @@ describe("examples", () => {
     const layout = { version: 1, view: "canvas", nodes: { note: { x: 96, y: 576 } }, viewport: { x: -4805, y: 44, zoom: 1.14 } };
     for (const id of ["design", "art"]) {
       const { editorLayout: _editorLayout, ...board } = createCanvasBoard();
-      await writeFile(path.join(canvas, `boards/${id}.json`), JSON.stringify({ ...board, id, nodes: [{ id: "note", type: "text", data: { text: "Example", instruction: "" } }] }));
+      await writeFile(path.join(canvas, `boards/${id}.json`), JSON.stringify({ ...board, version: 1, id, nodes: [{ id: "note", type: "text", data: { text: "Example", instruction: "" } }] }));
       await writeFile(path.join(canvas, `editor/${id}.json`), JSON.stringify(layout));
     }
     const app = await startApp(directory);
@@ -135,6 +135,9 @@ describe("examples", () => {
       const detail = (await app.inject({ method: "GET", url })).json();
       expect(detail.board.nodes[0].position).toEqual({ x: 96, y: 576 });
       expect(detail.board.editorLayout).toEqual(layout);
+      // The remix moved the layout into the board file; the example keeps its own.
+      expect(JSON.parse(await readFile(path.join(project.workspacePath, `canvas/boards/${id}.json`), "utf8")).nodes[0].position).toEqual({ x: 96, y: 576 });
+      await expect(readFile(path.join(project.workspacePath, `canvas/editor/${id}.json`))).rejects.toMatchObject({ code: "ENOENT" });
       expect(JSON.parse(await readFile(path.join(canvas, `editor/${id}.json`), "utf8"))).toEqual(layout);
       detail.board.editorLayout.viewport = { x: 64, y: 32, zoom: 0.3 };
       const saved = await app.inject({ method: "PUT", url, payload: detail });

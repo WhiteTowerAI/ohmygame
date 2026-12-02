@@ -16,6 +16,9 @@ import { PIXEL_ART_LEVELS } from "./canvas-pixel-style.js";
 export const MAX_ASSET_CANVAS_NODES = 2_000;
 export const MAX_TEXT_NODE_REFERENCES = 14;
 
+const position = { type: "object", additionalProperties: false, required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } as const;
+const size = { type: "number", minimum: 100, maximum: 4096, description: "Text, document, table and group nodes only; other nodes size to their content." } as const;
+
 export const ASSET_CANVAS_EDITOR_LAYOUT_SCHEMA = {
   ...EDITOR_LAYOUT_SCHEMA,
   properties: {
@@ -26,8 +29,8 @@ export const ASSET_CANVAS_EDITOR_LAYOUT_SCHEMA = {
         ...EDITOR_LAYOUT_SCHEMA.properties.nodes.additionalProperties,
         properties: {
           ...EDITOR_LAYOUT_SCHEMA.properties.nodes.additionalProperties.properties,
-          width: { type: "number", minimum: 100, maximum: 4096, description: "Text, document, table and group nodes only; other nodes size to their content." },
-          height: { type: "number", minimum: 100, maximum: 4096, description: "Text, document, table and group nodes only; other nodes size to their content." },
+          width: size,
+          height: size,
         },
       },
     },
@@ -54,7 +57,7 @@ const node = (type: string, data: object) => ({
   type: "object",
   additionalProperties: false,
   required: ["id", "type", "data"],
-  properties: { id, type: { const: type }, parentId: id, title: { type: "string", maxLength: 200 }, description: { type: "string", maxLength: 2000 }, data },
+  properties: { id, type: { const: type }, position: { ...position, description: "Where the node sits; a node without one is placed beside the others." }, width: size, height: size, parentId: id, title: { type: "string", maxLength: 200 }, description: { type: "string", maxLength: 2000 }, data },
 });
 const model3DOptions = { type: "object", additionalProperties: false, properties: {
   pose: { enum: ["a-pose", "t-pose"] }, textureModel: id, textureQuality: { enum: ["fast", "standard", "detailed", "extreme"] },
@@ -190,7 +193,7 @@ export const ASSET_CANVAS_SCHEMA = {
   additionalProperties: false,
   required: ["version", "viewport", "nodes", "edges"],
   properties: {
-    version: { const: 1 },
+    version: { const: 2 },
     viewport: {
       type: "object",
       additionalProperties: false,

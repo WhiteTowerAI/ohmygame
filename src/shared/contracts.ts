@@ -630,7 +630,7 @@ export interface AssetCanvasEditorLayout {
   version: 1;
   nodes: Record<string, AssetCanvasNodeLayout>;
   viewport: { x: number; y: number; zoom: number };
-  /** Fit a remixed board once its nodes are measured, then save the new viewport. */
+  /** Fit a board this computer hasn't shown yet once its nodes are measured, then save the new viewport. */
   fitView?: boolean;
   view: "canvas";
 }
@@ -790,8 +790,8 @@ export interface AssetCanvasEdge {
 }
 
 export interface AssetCanvasDocument {
-  version: 1;
-  /** Hydrated editor state, persisted separately in canvas/editor/<board-id>.json. */
+  version: 2;
+  /** The editor's view of the nodes, built from their positions, and the view this computer last showed. */
   editorLayout: AssetCanvasEditorLayout;
   viewport: { width: number; height: number };
   nodes: AssetCanvasNode[];

@@ -2163,7 +2163,7 @@ describe("Asset Canvas projects", () => {
     const project = (await app.inject({ method: "POST", url: "/projects", payload: { type: "asset-canvas" } })).json();
 
     const created = await getCanvas(app, project.id);
-    expect(created.board).toMatchObject({ version: 1, nodes: [], edges: [] });
+    expect(created.board).toMatchObject({ version: 2, nodes: [], edges: [], editorLayout: { fitView: true } });
 
     const document = created.board;
     document.nodes = [{ id: "image", type: "image", position: { x: 96, y: 96 }, data: { prompt: "A lantern", resolution: "1K", aspectRatio: "1:1", images: [] } }];
@@ -2185,10 +2185,14 @@ describe("Asset Canvas projects", () => {
     expect(edited).toEqual(expect.any(String));
     const reordered = Object.fromEntries(Object.entries((await getCanvas(app, project.id)).board).reverse());
     expect((await saveCanvas(app, project.id, reordered as { id: string })).statusCode).toBe(200);
-    const panned = (await getCanvas(app, project.id)).board;
-    panned.editorLayout.viewport = { x: 300, y: 200, zoom: 2 };
+    const panned = (await getCanvas(app, project.id)).board, boardFile = path.join(project.workspacePath, `canvas/boards/${panned.id}.json`), bytes = await readFile(boardFile, "utf8");
+    delete panned.editorLayout.fitView; panned.editorLayout.viewport = { x: 300, y: 200, zoom: 2 };
     expect((await saveCanvas(app, project.id, panned)).statusCode).toBe(200);
     expect((await app.inject(`/projects/${project.id}`)).json().updatedAt).toBe(edited);
+    // The view is kept on this computer, not in the project.
+    expect(await readFile(boardFile, "utf8")).toBe(bytes);
+    expect((await getCanvas(app, project.id)).board.editorLayout).toMatchObject({ viewport: { x: 300, y: 200, zoom: 2 } });
+    expect((await getCanvas(app, project.id)).board.editorLayout).not.toHaveProperty("fitView");
   });
 
   it("rejects canvas documents with unknown node types", async () => {

@@ -6,6 +6,7 @@ import { inspectCanvasBoard, readCanvasIndex, readCanvasDocument } from "./canva
 import { canvasAssetCatalog } from "./canvas-assets.js";
 import { readProjectAssets } from "./project-assets.js";
 import { resolveWorkspaceEntry } from "./workspace.js";
+import { readCanvasFile } from "./canvas-files.js";
 
 export interface CanvasCheckIssue { file: string; message: string }
 export interface CanvasCheckResult { ok: boolean; issues: CanvasCheckIssue[] }
@@ -35,8 +36,10 @@ export async function checkCanvasWorkspace(workspace: string): Promise<CanvasChe
   for (const entry of index.boards) {
     const file = `canvas/boards/${entry.id}.json`, inspected = await inspect(file, () => inspectCanvasBoard(workspace, entry.id)), detail = inspected?.detail;
     if (!detail) { if (!issues.some((issue) => issue.file === file)) issues.push({ file, message: "Board file is missing" }); continue; }
-    for (const message of inspected.issues) issues.push({ file: `canvas/editor/${entry.id}.json`, message });
-    for (const message of inspected.boardIssues) issues.push({ file, message });
+    for (const message of inspected.issues) issues.push({ file, message });
+    // compat: since beta.5.13, remove from beta.7 and 2027-01-05. Instructions written before boards held their own layout.
+    if (!inspected.legacyView && await readCanvasFile(workspace, `editor/${entry.id}.json`).then((text) => text !== undefined, () => true))
+      issues.push({ file: `canvas/editor/${entry.id}.json`, message: `No longer read: set each node's position, and width/height for text, document, table and group nodes, in ${file}` });
     for (const node of detail.board.nodes) if (node.type === "document" && !documentIds.has(node.data.documentId)) issues.push({ file, message: `Node ${node.id}: unknown document ${node.data.documentId}` });
     for (const node of detail.board.nodes) if (node.type === "table" && !tableIds.has(node.data.tableId)) issues.push({ file, message: `Node ${node.id}: unknown table ${node.data.tableId}` });
     for (const node of detail.board.nodes) if (node.type === "file") await resolveWorkspaceEntry(workspace, node.data.path).catch((cause: unknown) => issues.push({ file, message: `Node ${node.id}: file ${node.data.path}: ${cause instanceof Error ? cause.message : String(cause)}` }));

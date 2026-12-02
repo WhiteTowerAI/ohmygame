@@ -1,5 +1,4 @@
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -82,18 +81,23 @@ describe("game design prompt context", () => {
     // Boards carry their file's revision so the agent can tell an unchanged board from an edited one.
     const index = JSON.parse(await readFile(path.join(project.workspacePath, "canvas", "index.json"), "utf8"));
     const boardFile = path.join(project.workspacePath, "canvas", "boards", `${index.boards[0].id}.json`);
-    const boardRevision = async () => createHash("sha256").update(await readFile(boardFile, "utf8")).digest("hex");
-    const unchanged = await boardRevision();
-    expect(prompt.mock.calls[1]![0]).toContain(unchanged);
-    await writeFile(boardFile, JSON.stringify({ ...JSON.parse(await readFile(boardFile, "utf8")), nodes: [] }, null, 1));
+    const boardRevision = (call: number) => /revision\\?":\\?"([0-9a-f]+)/.exec(prompt.mock.calls[call]![0].split("Boards: ")[1]!)![1];
+    const board = JSON.parse(await readFile(boardFile, "utf8"));
+    board.nodes.push({ id: "note", type: "text", position: { x: 0, y: 0 }, data: { text: "Seeds", instruction: "" } });
+    await writeFile(boardFile, JSON.stringify(board, null, 1));
     await app.inject({ method: "POST", url, payload: { prompt: "Check the board" } });
     await idle();
-    expect(prompt.mock.calls[2]![0]).toContain(await boardRevision());
-    expect(prompt.mock.calls[2]![0]).not.toContain(unchanged);
+    expect(boardRevision(2)).not.toBe(boardRevision(1));
+    // Moving nodes is no reason to reread the board.
+    board.nodes.at(-1).position = { x: 900, y: 600 };
+    await writeFile(boardFile, JSON.stringify(board, null, 1));
+    await app.inject({ method: "POST", url, payload: { prompt: "Check it again" } });
+    await idle();
+    expect(boardRevision(3)).toBe(boardRevision(2));
     await rm(path.join(project.workspacePath, "canvas", "index.json"));
     await app.inject({ method: "POST", url, payload: { prompt: "Discuss movement" } });
     await idle();
-    expect(prompt.mock.calls[3]![0]).toContain("currently has no saved main game design");
+    expect(prompt.mock.calls[4]![0]).toContain("currently has no saved main game design");
   });
 
   it("captures the saved document on submission instead of trusting a stale client context", async () => {
