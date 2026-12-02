@@ -31,7 +31,7 @@
 | 8 | 和工具配套的 Skill（Godot、Unity、TapTap 等）留在插件里。Skills 页列出来，但只读，在插件里管理 | 它们要和插件的工具、MCP 一起开关 |
 | 9 | 市场：新仓库 `WhiteTowerAI/ohmygame-skills`，签名索引和镜像沿用插件市场那一套。版本取内容哈希，内容变了就算有更新。社区通过 PR 投稿，合并就是审核 | 比插件简单：没有每个插件一个 release 和 tag |
 | 10 | 7 个只有 Skill 的插件迁到 Skills；web-game-studio 和 game-studio 改成预装的全局 Skill | 维护者确认（#1276） |
-| 11 | **待确认**：Skill 可以在 SKILL.md 里写 `metadata: { ohmygame-project-types: "web-game" }`（空格分隔），只在这些类型的项目里加载；不写就是所有类型 | 7 个插件都有 `appliesTo`（例如 web-game-studio 只用于 Web 游戏）。迁过来不保留这一点，Godot 项目里也会加载 Web 的 Skill。PR 5 开始前必须由维护者定下来 |
+| 11 | Skill 可以在 SKILL.md 里写 `metadata: { ohmygame-project-types: "web-game" }`（空格分隔），只在这些类型的项目里加载；不写就是所有类型。大多数 Skill 不用写，只装在需要的项目里就行；这个字段给预装和迁移来的官方 Skill 用（web-game-studio 只用于 Web 游戏，game-studio 用于通用和 Godot）。维护者 2026-12-02 确认 | 预装的 Skill 要按项目类型自动出现。逐个项目复制会有很多份、难更新、弄乱项目的 Git；全部加载又会让 Godot 项目带上 10 个 Web Skill，占上下文、容易用错 |
 
 ## 3. 不做的事
 
@@ -70,7 +70,6 @@
 
 **遇到下面的情况就停下，先和维护者确认：**
 
-- 决策 11 还没定，却要开始 PR 5；
 - 某条完成标准不改范围就做不到；
 - 需要改本文没有列出的对外契约（插件 API、`ohmygame.json` 的其他字段、项目导出格式）；
 - 需要新建 GitHub 仓库、R2 路径、签名 key 或 CI 密钥（这些由维护者创建）。
@@ -156,13 +155,11 @@
 
 ### PR 5 · `feat/skills-migration`：迁移 7 个插件（决策 10、11）
 
-**开始前**：决策 11 已由维护者确认。
-
 **做什么**
 
 - 应用（compat，标注移除时间）：加载时，装着这 7 个插件之一的人，改成从市场装对应的全局 Skill；在「所有项目」里关掉的，不装。项目 `ohmygame.json` 里 `plugins` 写了 `false` 的，在打开这个项目时改写成 `skills` 的 `false`。迁完后卸载这个插件。
 - 预装：`config/preinstalled-plugins.json` 去掉这 7 个；新增预装 Skill 的锁定文件，只放 web-game-studio 和 game-studio 的 Skill；`BUNDLED_PLUGINS_OFF` 去掉迁走的 id。
-- 按决策 11 的结果加载：只在对应类型的项目里加载。
+- 决策 11：`SkillLibrary.sessionSkills` 读 `metadata.ohmygame-project-types`，只在这些类型的项目里加载（类型和插件的 `appliesTo` 用同一套：`general`、`web-game`、`godot-game`、`asset-canvas` 等，按项目在应用里是什么来判断）；Skills 页显示「只用于 Web 游戏」。7 个 Skill 在 ohmygame-skills 里按原来的 `appliesTo` 写上。
 - `ohmygame-plugins`：这 7 个从插件市场下架（`blocked.json` 或删除目录，按该仓库的做法）。
 
 **测试**：每种旧状态各一个 fixture（全局开、全局关、项目关、没装）。
@@ -193,7 +190,7 @@
 
 ## 7. 进度
 
-进度在 #1276 跟踪。顺序：PR 1 → 2 → 2b → 4 → 5 → 6。PR 3 可以和 PR 2、2b 并行；PR 4 依赖 PR 3；PR 5 依赖 PR 3、PR 4 和决策 11。
+进度在 #1276 跟踪。顺序：PR 1 → 2 → 2b → 4 → 5 → 6。PR 3 可以和 PR 2、2b 并行；PR 4 依赖 PR 3；PR 5 依赖 PR 3 和 PR 4。
 
 | PR | 状态 |
 | --- | --- |
@@ -202,5 +199,5 @@
 | 2b | 未开始（先出草图） |
 | 3 | 未开始（等维护者建仓库） |
 | 4 | 未开始 |
-| 5 | 未开始（等决策 11） |
+| 5 | 未开始 |
 | 6 | 未开始 |
