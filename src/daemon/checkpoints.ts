@@ -26,6 +26,7 @@ import {
   DamagedObjectError,
   ObjectVerifier,
   SourceError,
+  type ObjectSignature,
   TREE_MODE,
   blobId,
   fileBlobId,
@@ -182,7 +183,13 @@ interface RecordedFile extends FileSignature {
 }
 
 type Signatures = Map<string, RecordedFile>;
-type StatCache = Map<string, FileSignature & FileEntry>;
+/**
+ * The files of the last snapshot, so that the next one reads only those that
+ * changed. `object` is what the object file of a blob looked like when it was
+ * last found whole, so that it is not read again while it still looks so and
+ * the system has not started again.
+ */
+type StatCache = Map<string, FileSignature & FileEntry & { object?: ObjectSignature }>;
 
 interface Snapshot extends Commit {
   commit: string;
@@ -1532,12 +1539,20 @@ export class CheckpointStore {
           ? "100755"
           : "100644";
       const cached = walk.cached.get(entryPath);
-      let oid =
-        cached && cached.mode === mode && sameFile(cached, stats)
-          ? cached.oid
-          : undefined;
-      if (oid && !(await walk.objects.has(walk.gitdir, oid, "blob")))
-        oid = undefined;
+      let oid: string | undefined;
+      let object: ObjectSignature | undefined;
+      if (cached && cached.mode === mode && sameFile(cached, stats)) {
+        const found = await walk.objects.verified(
+          walk.gitdir,
+          cached.oid,
+          "blob",
+          cached.object,
+        );
+        if (found) {
+          oid = cached.oid;
+          object = found.signature;
+        }
+      }
       if (!oid) {
         try {
           oid = stats.isSymbolicLink()
@@ -1574,7 +1589,12 @@ export class CheckpointStore {
         Math.max(stats.mtimeMs, stats.ctimeMs) > walk.started - UNSETTLED_MS;
       walk.seen.set(entryPath, { ...signature, unsettled });
       if (!unsettled)
-        walk.settled.set(entryPath, { ...signature, mode, oid: oid! });
+        walk.settled.set(entryPath, {
+          ...signature,
+          mode,
+          oid: oid!,
+          ...(object ? { object } : {}),
+        });
       return { mode, oid: oid! };
     }
   }
@@ -2051,31 +2071,48 @@ async function readStatCache(gitdir: string): Promise<StatCache> {
     const entries = Object.entries(
       JSON.parse(
         await readFile(path.join(gitdir, STAT_CACHE_FILE), "utf8"),
-      ) as Record<string, FileSignature & FileEntry>,
+      ) as Record<string, FileSignature & FileEntry & { object?: ObjectSignature }>,
     );
     return new Map(
-      entries.filter(
-        ([, entry]) =>
-          entry &&
-          typeof entry === "object" &&
-          [
-            entry.size,
-            entry.mtimeMs,
-            entry.ctimeMs,
-            entry.ino,
-            entry.dev,
-          ].every(Number.isFinite) &&
-          Number.isSafeInteger(entry.size) &&
-          entry.size >= 0 &&
-          ["100644", "100755", "120000"].includes(entry.mode) &&
-          typeof entry.oid === "string" &&
-          /^[0-9a-f]{40}$/.test(entry.oid),
-      ),
+      entries
+        .filter(
+          ([, entry]) =>
+            entry &&
+            typeof entry === "object" &&
+            validSignature(entry) &&
+            ["100644", "100755", "120000"].includes(entry.mode) &&
+            typeof entry.oid === "string" &&
+            /^[0-9a-f]{40}$/.test(entry.oid),
+        )
+        // An object signature that cannot be read only means the object is read again.
+        .map(([name, { object, ...entry }]) => [
+          name,
+          object &&
+          typeof object === "object" &&
+          validSignature(object) &&
+          Number.isFinite(object.boot)
+            ? { ...entry, object }
+            : entry,
+        ]),
     );
   } catch {
     // Without the cache every file is read again, which is only slower.
     return new Map();
   }
+}
+
+function validSignature(signature: FileSignature): boolean {
+  return (
+    [
+      signature.size,
+      signature.mtimeMs,
+      signature.ctimeMs,
+      signature.ino,
+      signature.dev,
+    ].every(Number.isFinite) &&
+    Number.isSafeInteger(signature.size) &&
+    signature.size >= 0
+  );
 }
 
 /** Runs at most `limit` operations at a time, however deeply the calls that start them are nested. */

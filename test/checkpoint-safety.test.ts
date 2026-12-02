@@ -22,6 +22,8 @@ import {
 } from "../src/daemon/checkpoints.js";
 import {
   DamagedObjectError,
+  ObjectVerifier,
+  type ObjectSignature,
   readCommitTree,
   readTree,
   verifyBlob,
@@ -404,6 +406,61 @@ it.each(["missing", "damaged"] as const)(
     expect(await new CheckpointStore().snapshot(project)).toBe(original);
   },
 );
+
+it("knows a blob it found whole again by its object file, also after a restart", async () => {
+  const project = await game();
+  const file = path.join(project.workspacePath, "src/a.ts");
+  const original = await new CheckpointStore().snapshot(project);
+  const gitdir = checkpointDirectory(project);
+  const oid = createHash("sha1").update("blob 3\0one").digest("hex");
+  // Both the file and its object have had time to settle. A snapshot notes the file, the next one the object it
+  // found whole, each in a store of its own as after a restart.
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now:
+      Math.max(
+        (await lstat(file)).ctimeMs,
+        (await lstat(objectFile(project, oid))).ctimeMs,
+      ) + 3_000,
+  });
+  for (let round = 0; round < 2; round += 1)
+    expect(await new CheckpointStore().snapshot(project)).toBe(original);
+  // The snapshot that found the object whole recorded what its file looked like, and when the system started.
+  const { "src/a.ts": cached } = JSON.parse(
+    await readFile(path.join(gitdir, "ohmygame-stat-cache.json"), "utf8"),
+  ) as Record<string, { object: ObjectSignature }>;
+  const signature = async () => {
+    const { dev, ino, size, mtimeMs, ctimeMs } = await lstat(
+      objectFile(project, oid),
+    );
+    return { dev, ino, size, mtimeMs, ctimeMs, boot: cached!.object.boot };
+  };
+  expect(cached!.object).toEqual(await signature());
+
+  // While the file looks as recorded it is not read again, so a damage that left it looking so goes unseen.
+  await writeFile(objectFile(project, oid), deflateSync("blob 3\0xxx"));
+  const damaged = await signature();
+  expect(
+    await new ObjectVerifier().verified(gitdir, oid, "blob", damaged),
+  ).toEqual({ signature: damaged });
+  // Once the system has started again, as after a power cut that could damage it so, it is read again.
+  expect(
+    await new ObjectVerifier().verified(gitdir, oid, "blob", {
+      ...damaged,
+      boot: damaged.boot - 60 * 60_000,
+    }),
+  ).toBeUndefined();
+  // So it is once it looks different, and the snapshot stores it again.
+  expect(
+    await new ObjectVerifier().verified(gitdir, oid, "blob", cached!.object),
+  ).toBeUndefined();
+  expect(await new CheckpointStore().snapshot(project)).toBe(original);
+  expect(
+    Buffer.from(
+      (await new CheckpointStore().read(project, original, "src/a.ts"))!,
+    ).toString(),
+  ).toBe("one");
+});
 
 it("repairs a damaged streamed asset without losing the readable source", async () => {
   const project = await game();
