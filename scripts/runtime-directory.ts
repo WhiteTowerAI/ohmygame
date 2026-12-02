@@ -54,10 +54,9 @@ export async function downloadWithRetry(
     try {
       return await download(url, file, maxBytes, signal);
     } catch (cause) {
-      // The download refuses to overwrite, so a partial file would fail the next attempt.
-      await rm(file, { force: true });
+      if ((cause as NodeJS.ErrnoException)?.code === "EEXIST") throw cause;
       if (attempt === DOWNLOAD_ATTEMPTS || signal?.aborted || (cause instanceof PluginReleaseError && !cause.retryable)) throw cause;
-      console.warn(`Download of ${url} failed (${cause instanceof Error ? cause.message : String(cause)}); trying again`);
+      console.warn(`Plugin download attempt ${attempt} of ${DOWNLOAD_ATTEMPTS} failed; trying again`);
       await pause(1_000 * 2 ** attempt);
     }
   }

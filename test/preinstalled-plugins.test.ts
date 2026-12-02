@@ -936,20 +936,37 @@ describe("prepare script downloads", () => {
 
   it("tries a refused download again, without the partial file", async () => {
     const file = path.join(await temporary("download-retry-"), "release.zip");
-    const seen: boolean[] = [];
-    const download = vi.fn(async (_url: string, target: string) => {
-      seen.push(await readFile(target).then(() => true, () => false));
-      const refused = download.mock.calls.length < 3;
-      await writeFile(target, refused ? "partial" : "whole");
-      if (refused) throw new Error("The download failed (618)");
+    const url = "https://example.test/release.zip";
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      const refused = fetch.mock.calls.length < 3;
+      const body = refused ? new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(new TextEncoder().encode("partial")); },
+        pull(controller) { controller.error(new Error("connection interrupted")); },
+      }) : "whole";
+      const response = new Response(body);
+      Object.defineProperty(response, "url", { value: url });
+      return response;
     });
-    const pause = vi.fn(async () => {});
+    const pause = vi.fn(async () => {
+      await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+    });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await downloadWithRetry("https://example.test/release.zip", file, 10, undefined, { download, pause });
-    expect(seen).toEqual([false, false, false]);
+    await downloadWithRetry(url, file, 10, undefined, { pause });
     expect(await readFile(file, "utf8")).toBe("whole");
     expect(pause.mock.calls).toEqual([[2_000], [4_000]]);
     expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects an existing destination before fetching or retrying", async () => {
+    const file = path.join(await temporary("download-existing-"), "release.zip");
+    await writeFile(file, "original");
+    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected download"));
+    const pause = vi.fn(async () => {});
+    await expect(downloadWithRetry("https://example.test/release.zip", file, 100, undefined, { pause }))
+      .rejects.toMatchObject({ code: "EEXIST" });
+    expect(await readFile(file, "utf8")).toBe("original");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
   });
 
   it("stops during backoff without retrying a cancelled download", async () => {
