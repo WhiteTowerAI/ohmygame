@@ -51,9 +51,13 @@ export async function pickProjectFolder(): Promise<{ owner: ProjectState } | { p
   const selectDirectory = window.ohMyGameDesktop?.selectProjectDirectory;
   if (!selectDirectory) throw new Error(t("createDialog.restartForFolders"));
   const selected = await selectDirectory();
-  if (!selected) return undefined;
-  const owner = (await listProjects()).find((project) => project.workspacePath === selected);
-  return owner ? { owner } : { path: selected };
+  return selected ? projectFolder(selected) : undefined;
+}
+
+/** A folder as the project that already uses it, or as a path for a new project. */
+export async function projectFolder(folder: string): Promise<{ owner: ProjectState } | { path: string }> {
+  const owner = (await listProjects()).find((project) => project.workspacePath === folder);
+  return owner ? { owner } : { path: folder };
 }
 
 /**

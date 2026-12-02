@@ -3999,7 +3999,17 @@ export function createApp(options: AppOptions = {}) {
         : undefined;
     if (!upload) return reply.code(400).send({ error: "Choose a project archive to import." });
     try {
-      const imported = await importProjectArchive(projects, upload, { name: request.query.name });
+      const imported = await importProjectArchive(projects, upload, {
+        name: request.query.name,
+        // A plain folder takes the one plugin type its files look like, as Import folder starts on it; a project
+        // it can't be sure of stays a web game.
+        recognize: async (workspace) => {
+          const recognized = await recognizeProjectTypes(workspace, pluginServices).catch(() => []);
+          if (recognized.length !== 1) return;
+          await adoptTypedProject({ folder: workspace, type: recognized[0]!.id, services: pluginServices })
+            .catch((err) => app.log.warn({ err }, "Could not take on the imported folder's type"));
+        },
+      });
       // A plugin's type previews as the version its `ohmygame.json` pins says.
       await syncPluginType(imported).catch((err) => app.log.warn({ err, projectId: imported.id }, "Could not update the project's plugin type"));
       return reply.code(201).send(projects.get(imported.id) ?? imported);
