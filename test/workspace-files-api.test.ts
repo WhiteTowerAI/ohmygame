@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -67,6 +68,42 @@ describe("project file management", () => {
     expect((await raw("movie.mp4")).statusCode).toBe(204);
     expect((await raw("movie.mp4", false)).rawPayload).toEqual(video);
     expect((await raw("../outside.png")).statusCode).toBe(400);
+  });
+
+  it("compresses byte-heavy tiles at their original dimensions and keeps smaller originals", async () => {
+    const { app, project, base } = await setup();
+    const raw = { width: 320, height: 240, channels: 3 as const };
+    const pixels = createHash("shake256", { outputLength: raw.width * raw.height * raw.channels }).update("gallery-test").digest();
+    const picture = sharp(pixels, { raw });
+    const lossless = await picture.clone().webp({ lossless: true }).toBuffer();
+    const file = path.join(project.workspacePath, "noise.webp");
+    const original = base + "/raw?path=noise.webp";
+    const tile = original + "&thumbnail=tile";
+    await writeFile(file, lossless);
+    const resized = await app.inject(tile);
+    expect(resized.statusCode).toBe(200);
+    expect(resized.rawPayload.length).toBeLessThan(lossless.length);
+    expect(await sharp(resized.rawPayload).metadata()).toMatchObject({ width: 320, height: 240, format: "webp" });
+    expect((await app.inject(original)).rawPayload.equals(lossless)).toBe(true);
+
+    // A compact but large image still needs a small decoded surface on the grid.
+    const solid = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: "black" } }).webp({ lossless: true }).toBuffer();
+    await writeFile(file, solid);
+    const solidTile = await app.inject(tile);
+    expect(solidTile.rawPayload.length).toBeGreaterThan(solid.length);
+    expect(await sharp(solidTile.rawPayload).metadata()).toMatchObject({ width: 320, height: 320 });
+    expect((await app.inject(original)).rawPayload.equals(solid)).toBe(true);
+
+    const compact = await picture.clone().webp({ quality: 45 }).toBuffer();
+    expect(compact.length).toBeGreaterThan(32 * 1024);
+    expect((await sharp(compact).webp({ quality: 80 }).toBuffer()).length).toBeGreaterThan(compact.length);
+    await writeFile(file, compact);
+    expect((await app.inject(tile)).rawPayload.equals(compact)).toBe(true);
+
+    const small = await picture.clone().resize(120, 90).png().toBuffer();
+    expect(small.length).toBeLessThan(32 * 1024);
+    await writeFile(path.join(project.workspacePath, "small.png"), small);
+    expect((await app.inject(base + "/raw?path=small.png&thumbnail=tile")).rawPayload.equals(small)).toBe(true);
   });
 
   it("serves a bounded video poster with independent original and decoder fallbacks", async () => {

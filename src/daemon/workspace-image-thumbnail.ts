@@ -2,6 +2,7 @@ import { open } from "node:fs/promises";
 import { sniffImageType } from "./image-format.js";
 
 const EDGE = 320;
+const SMALL_ORIGINAL_BYTES = 32 * 1024;
 
 // APNG declares its animation before IDAT. When the prefix ends before either
 // chunk, keep the original so an unusually long header cannot hide an animation.
@@ -19,6 +20,7 @@ function staticPng(prefix: Buffer): boolean {
 export async function workspaceImageThumbnail(
   file: string,
   contentType: string,
+  originalBytes: number,
   signal: AbortSignal,
 ): Promise<Buffer | undefined> {
   if (!["image/jpeg", "image/png", "image/webp"].includes(contentType)) return;
@@ -41,10 +43,11 @@ export async function workspaceImageThumbnail(
   const image = sharp(file, { limitInputPixels: 64 * 1024 * 1024 });
   try {
     const info = await image.metadata();
-    if ((info.pages ?? 1) > 1 || (info.width <= EDGE && info.height <= EDGE))
-      return;
+    if ((info.pages ?? 1) > 1) return;
+    const fitsTile = info.width <= EDGE && info.height <= EDGE;
+    if (fitsTile && originalBytes <= SMALL_ORIGINAL_BYTES) return;
     signal.throwIfAborted();
-    return await image
+    const thumbnail = await image
       .autoOrient()
       .resize({
         width: EDGE,
@@ -54,6 +57,7 @@ export async function workspaceImageThumbnail(
       })
       .webp({ quality: 80 })
       .toBuffer();
+    return fitsTile && thumbnail.length >= originalBytes ? undefined : thumbnail;
   } catch {
     // Chromium may still display an image the thumbnail decoder cannot handle.
     signal.throwIfAborted();

@@ -4301,7 +4301,7 @@ export function createApp(options: AppOptions = {}) {
               thumbnail = await workspaceVideoPoster(media.absolutePath, media.contentType, request.signal);
             }
             if (!thumbnail) return reply.code(204).header("cache-control", "no-store").send();
-          } else thumbnail = await workspaceImageThumbnail(media.absolutePath, media.contentType, request.signal);
+          } else thumbnail = await workspaceImageThumbnail(media.absolutePath, media.contentType, media.size, request.signal);
         }
         return reply
           .type(thumbnail ? (media.mediaType === "video" ? "image/jpeg" : "image/webp") : media.contentType)
