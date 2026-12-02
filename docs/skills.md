@@ -5,8 +5,8 @@ add hit feel, package a WeChat mini game. Besides the Skills that come with
 plugins, the person installs Skills of their own, for every project or for one
 project. They are lighter than plugins: a Skill runs nothing in the app, asks
 for no permissions and has no settings. Installing one copies a folder. The
-plan, with what comes next (the Skills page, a market, moving the plugins that
-only carry Skills), is [skills-plan.zh-CN.md](skills-plan.zh-CN.md), tracked in
+plan, with what comes next (moving the plugins that only carry Skills, saving
+work as a Skill), is [skills-plan.zh-CN.md](skills-plan.zh-CN.md), tracked in
 [#1276](https://github.com/WhiteTowerAI/ohmygame/issues/1276).
 
 ## A Skill's folder
@@ -88,8 +88,12 @@ doesn't move the Skills it links to, so those links break until they move too.
 
 ## The Skills page
 
-**Skills**, in the sidebar before Plugins (`#/skills`), lists the Skills for
-every project, then each project's own under the project's name, then the
+**Skills**, in the sidebar before Plugins (`#/skills`), has two tabs:
+**Discover** (`#/skills?tab=discover`), the market's Skills, and **Installed**
+(`?tab=installed`). Without a tab in the address it opens on Discover when the
+market lists Skills, and otherwise on Installed.
+
+**Installed** lists the Skills for every project, then each project's own under the project's name, then the
 plugins that are on and bring Skills, one row each, which open the plugin's
 page. A row's menu moves a Skill to one project or to every project, shows its
 folder (desktop app) and removes it.
@@ -114,6 +118,45 @@ project's own) shows:
   person picks; and where it is used, how to call it, its source, when it was
   installed, its size and whether it has scripts.
 
+## The Skills market
+
+The market is the [ohmygame-skills](https://github.com/WhiteTowerAI/ohmygame-skills)
+repository. Its index job packs each Skill as a ZIP, signs it with the plugin
+market's key, and publishes them to the plugin mirror:
+`https://plugins.ohmygame.ai/skills/v1/index.json` points to the index by its
+digest, and the index lists the categories, collections and Skills, with each
+Skill's cover, moving preview and release. `OHMYGAME_SKILL_INDEX_URL` replaces
+the address; set empty, it turns the market off. The index is read as the
+plugin market's is (`MarketSource` in `src/daemon/plugin-market.ts`): it is
+saved, shown from the saved copy first and read again every half hour, and a
+saved copy shown because the market can't be reached says so.
+
+A Skill's version is a hash of its files, so it changes only when they do. A
+release's signature covers
+`ohmygame-skill-release:1\n<name>\n<version>\n<sha256>` and must come from a
+key that signs for every publisher; a Skill whose signature doesn't check, or
+whose archive isn't on the index's own host, isn't listed. The index itself
+isn't signed, so archives are downloaded without following redirects, and an
+archive holding a Skill its release doesn't name is refused. Pictures come
+only by a name the index lists for a Skill that is listed, checked against the
+digest in it. Each market address keeps its own saved index.
+
+**Discover** shows the collections first, then the Skills that aren't in one,
+as covers whose moving preview plays on hover, with a filter for each category
+that has Skills. A collection opens to its Skills. A Skill opens to its cover,
+facts and where to install it: for every project or one project. Installing
+brings the Skills it links to (`links` in the index), and those they link to,
+except ones installed there already; it fails when the market lacks one.
+**Replace** replaces only the Skill that was opened. It records `{ type: "market", version }` as their source with
+a hash of the files as they were installed.
+
+**Updates:** when the market's version of an installed Skill changes, the
+Installed tab is marked and the Skill's row has **Update**, which asks first
+when the Skill's files (their contents, whether they run, and links) were
+changed since they were installed. The daemon checks again as it updates, and
+refuses changed files (`skill-changed`) unless the request is `confirmed`.
+Updating replaces one Skill alone, and only one that came from the market.
+
 ## Routes
 
 `project` is a project's id.
@@ -127,6 +170,11 @@ project's own) shows:
 | `POST /skills/archive/inspect?scope=&project=&name=` | What a ZIP holds, as `/skills/inspect` |
 | `DELETE /skills/:scope/:name?project=` | Removes a Skill |
 | `POST /skills/:scope/:name/move` | Moves a Skill to the other scope: `{ project }` is the project it goes to or comes from |
+| `GET /skills/market?locale=` | The market's `{ status: "ok" \| "unavailable" \| "off", stale?, categories, collections, skills }`, in the locale |
+| `GET /skills/market/asset?path=` | A cover or moving preview the index lists |
+| `POST /skills/market/install` | Installs `{ name, scope, project?, replace? }` from the market, with the Skills it links to |
+| `POST /skills/market/update` | Replaces `{ name, scope, project?, confirmed? }`, installed from the market, with its newest version |
+| `GET /skills/market/updates` | The market Skills installed anywhere that have a newer version: `{ name, scope, project?, version, latest, modified }` |
 | `PUT /projects/:id/skills/:name` | `{ on }` for a Skill for every project, in that project |
 | `GET /skills/:scope/:name/folder?project=` | The Skill's folder, for the desktop app to show it |
 | `GET /skills/:scope/:name/files?project=` | A Skill's files, without hidden ones |
@@ -138,8 +186,10 @@ for every project, the project's for its own.
 ## Code
 
 `src/daemon/skill-library.ts` (the library), `src/daemon/skill-routes.ts`,
-`src/shared/skills.ts` (the shapes), and in `src/daemon/app.ts`,
+`src/daemon/skill-market.ts` (the market), `src/shared/skills.ts` (the
+shapes), and in `src/daemon/app.ts`,
 `projectPluginSkills`, which gives agent sessions plugins' Skills and these.
-The page: `src/renderer/skills.tsx`, `skill-detail.tsx`, `skill-add-dialog.tsx`
-and `skill-media.tsx`. Tests: `test/skill-library.test.ts`,
+The page: `src/renderer/skills.tsx`, `skill-discover.tsx`, `skill-detail.tsx`,
+`skill-add-dialog.tsx` and `skill-media.tsx`. Tests:
+`test/skill-library.test.ts`, `test/skill-market.test.ts`,
 `test/skills-page.test.tsx`.

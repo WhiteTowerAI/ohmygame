@@ -6,10 +6,12 @@ import {
   SKILL_NAME_PATTERN,
   type InstallSkillsRequest,
   type SkillScope,
+  type SkillUpdate,
 } from "../shared/skills.js";
 import { PluginFileError } from "./plugin-files.js";
 import { projectFolderKey } from "./project-plugins.js";
 import { SkillLibraryError, type SkillLibrary, type SkillPlace } from "./skill-library.js";
+import { SkillMarketError, type SkillMarket } from "./skill-market.js";
 import { WorkspaceError } from "./workspace.js";
 
 /** Text a Skill's page shows as it is: Markdown, scripts and data. */
@@ -29,15 +31,18 @@ const skillParams = { type: "object", required: ["scope", "name"], properties: {
  * `/skills`: the Skills the person installs, for every project or one
  * project. `project` names the project by id. See docs/skills.md.
  */
-export function registerSkillRoutes(app: FastifyInstance, { library, project, projects }: {
+export function registerSkillRoutes(app: FastifyInstance, { library, market, project, projects }: {
   library: SkillLibrary;
+  /** The Skills market; without one, its routes say it is off. */
+  market?: SkillMarket;
   /** A project's folder, and the type to write in a new `ohmygame.json`. */
   project: (id: string) => { folder: string; initialType: string } | undefined;
   /** The ids of the person's projects, for `projects=all`. */
   projects: () => string[];
 }) {
   const failed = (reply: FastifyReply, cause: unknown) => {
-    if (cause instanceof SkillLibraryError || cause instanceof PluginFileError) return reply.code(cause.statusCode).send({ error: cause.message });
+    if (cause instanceof SkillLibraryError && cause.code) return reply.code(cause.statusCode).send({ error: cause.message, code: cause.code });
+    if (cause instanceof SkillLibraryError || cause instanceof PluginFileError || cause instanceof SkillMarketError) return reply.code(cause.statusCode).send({ error: cause.message });
     if (cause instanceof WorkspaceError) return reply.code(cause.code === "ENOENT" ? 404 : 400).send({ error: cause.message });
     // An `ohmygame.json` that can't be read is never written over.
     if (cause instanceof Error && /^ohmygame\.json (?:is invalid|does not exist)/.test(cause.message)) return reply.code(409).send({ error: cause.message });
@@ -243,6 +248,98 @@ export function registerSkillRoutes(app: FastifyInstance, { library, project, pr
         .header("x-content-type-options", "nosniff")
         .header("content-security-policy", "default-src 'none'; sandbox")
         .send(file.stream());
+    } catch (cause) {
+      return failed(reply, cause);
+    }
+  });
+
+  // The Skills market: what it lists, its pictures, installing and updating from it.
+  const marketBody = {
+    type: "object",
+    additionalProperties: false,
+    required: ["name", "scope"],
+    properties: { name, scope, project: { type: "string", maxLength: 200 }, replace: { type: "boolean" } },
+  } as const;
+  const installedNames = async (where: SkillPlace) => new Set((where.scope === "global"
+    ? (await library.list()).global
+    : await library.projectSkills(where.folder)).map((skill) => skill.name));
+
+  app.get<{ Querystring: { locale?: string } }>("/skills/market", async (request) =>
+    market ? market.listing(request.query.locale) : { status: "off", categories: [], collections: [], skills: [] });
+
+  app.get<{ Querystring: { path?: string } }>("/skills/market/asset", async (request, reply) => {
+    const asset = request.query.path ? await market?.asset(request.query.path).catch(() => undefined) : undefined;
+    if (!asset) return reply.code(404).send({ error: "There is no such picture." });
+    return reply
+      .type(asset.contentType)
+      // Named by its contents, so it never changes.
+      .header("cache-control", "private, max-age=31536000, immutable")
+      .header("x-content-type-options", "nosniff")
+      .header("content-security-policy", "default-src 'none'; sandbox")
+      .send(asset.bytes);
+  });
+
+  // Installs a Skill and those it links to that aren't there yet; a Skill of its name is replaced only with `replace`,
+  // and one of theirs never.
+  app.post<{ Body: { name: string; scope: SkillScope; project?: string; replace?: boolean } }>("/skills/market/install", {
+    schema: { body: marketBody },
+  }, async (request, reply) => {
+    if (!market) return reply.code(409).send({ error: "The Skills market is off." });
+    try {
+      const where = await place(request.body.scope, request.body.project);
+      const listed = (await market.listing(undefined)).skills.find((skill) => skill.name === request.body.name);
+      const downloads = await market.download(request.body.name, { skip: await installedNames(where) });
+      return reply.code(201).send(await library.installMarket(downloads, where, {
+        ...(request.body.replace ? { replace: [request.body.name] } : {}),
+        ...(listed?.collection ? { collection: listed.collection } : {}),
+      }));
+    } catch (cause) {
+      return failed(reply, cause);
+    }
+  });
+
+  // Replaces an installed market Skill with the market's version, alone: the Skills it links to update by themselves.
+  // Files changed since it was installed are replaced only when `confirmed`.
+  app.post<{ Body: { name: string; scope: SkillScope; project?: string; confirmed?: boolean } }>("/skills/market/update", {
+    schema: { body: { ...marketBody, properties: { name, scope, project: { type: "string", maxLength: 200 }, confirmed: { type: "boolean" } } } },
+  }, async (request, reply) => {
+    if (!market) return reply.code(409).send({ error: "The Skills market is off." });
+    try {
+      const where = await place(request.body.scope, request.body.project);
+      if (!(await library.marketInstalls(where)).some((skill) => skill.name === request.body.name))
+        return reply.code(404).send({ error: `There is no Skill named ${request.body.name} from the market here.` });
+      const listed = (await market.listing(undefined)).skills.find((skill) => skill.name === request.body.name);
+      const downloads = await market.download(request.body.name, { alone: true });
+      return await library.installMarket(downloads, where, {
+        replace: [request.body.name],
+        update: { confirmed: request.body.confirmed === true },
+        ...(listed?.collection ? { collection: listed.collection } : {}),
+      });
+    } catch (cause) {
+      return failed(reply, cause);
+    }
+  });
+
+  // The installed market Skills the market has a newer version of, everywhere.
+  app.get("/skills/market/updates", async (_request, reply): Promise<SkillUpdate[] | undefined> => {
+    if (!market) return [];
+    try {
+      const latest = await market.versions();
+      const updates: SkillUpdate[] = [];
+      const add = (installs: { name: string; version: string; modified: boolean }[], scope: SkillScope, id?: string) => {
+        for (const install of installs) {
+          const version = latest.get(install.name);
+          if (version && version !== install.version)
+            updates.push({ name: install.name, scope, ...(id ? { project: id } : {}), version: install.version, latest: version, modified: install.modified });
+        }
+      };
+      add(await library.marketInstalls({ scope: "global" }), "global");
+      for (const id of projects()) {
+        const found = project(id);
+        // A project whose folder is gone or unreadable has nothing to update.
+        if (found) add(await projectFolderKey(found.folder).then((folder) => library.marketInstalls({ scope: "project", folder })).catch(() => []), "project", id);
+      }
+      return updates;
     } catch (cause) {
       return failed(reply, cause);
     }

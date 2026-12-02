@@ -155,6 +155,227 @@
   font-size: var(--text-sm);
 }
 
+.skills-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+/* Discover: the market's collections, its categories and its Skills as covers. See skill-discover.tsx. */
+.skills-discover {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.skills-collections {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: var(--space-3);
+}
+
+.skills-collection {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.skills-collection:hover {
+  background: var(--color-hover);
+}
+
+.skills-collection:focus-visible,
+.skills-card-open:focus-visible,
+.skills-chip:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.skills-collection .skills-market-cover {
+  flex: none;
+  width: 132px;
+}
+
+.skills-collection-text {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.skills-collection-text strong {
+  color: var(--color-text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+
+.skills-collection-count {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.skills-collection-description,
+.skills-card-description {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.skills-collection-chosen {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.skills-collection-chosen > div {
+  display: grid;
+  flex: 1;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.skills-collection-chosen .skills-market-cover {
+  flex: none;
+  width: 160px;
+}
+
+.skills-collection-chosen strong {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+
+.skills-collection-chosen span {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.skills-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.skills-chip {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.skills-chip:hover {
+  background: var(--color-hover);
+}
+
+.skills-chip[aria-pressed="true"] {
+  border-color: transparent;
+  background: var(--color-selected);
+  color: var(--color-text);
+}
+
+.skills-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-6) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skills-card-open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.skills-card-open:hover .skills-market-cover {
+  box-shadow: var(--shadow-raised);
+}
+
+.skills-card-text {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.skills-card-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.skills-card-title strong {
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A market cover at 3:2, as the market's covers are made. */
+.skills-market-cover {
+  display: grid;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  overflow: hidden;
+  place-items: center;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-hairline);
+  transition: box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.skills-market-cover img,
+.skills-market-cover video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.skills-market-cover-large {
+  border-radius: var(--radius-lg);
+}
+
+.skills-market-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.skills-market-installed {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
 /* A cover at 16:10, as a Skill's pictures are mostly game screens. */
 .skill-cover {
   display: grid;
