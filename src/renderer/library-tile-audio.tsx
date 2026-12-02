@@ -20,6 +20,8 @@ interface TilePlayer {
   id: string;
   element: HTMLAudioElement;
   source?: TileAudioSource;
+  /** Takes the element's own listeners off, as it is let go. */
+  release(): void;
 }
 
 /**
@@ -37,7 +39,10 @@ export function useTileAudio() {
     player.current = undefined;
     if (current) {
       current.element.pause();
+      // Without this the element keeps its decoder and buffer for the file it was given.
       current.element.removeAttribute("src");
+      current.element.load();
+      current.release();
       if (current.source?.revoke) URL.revokeObjectURL(current.source.url);
     }
     setPlaying(undefined);
@@ -55,13 +60,19 @@ export function useTileAudio() {
       }
       stop();
       const element = new Audio();
-      const next: TilePlayer = { id, element };
+      const next: TilePlayer = { id, element, release: () => {} };
       player.current = next;
       const update = (state: TileAudioState) => {
         if (player.current === next) setPlaying({ id, state });
       };
-      element.addEventListener("play", () => update("playing"));
-      element.addEventListener("pause", () => update("paused"));
+      const onPlay = () => update("playing");
+      const onPause = () => update("paused");
+      element.addEventListener("play", onPlay);
+      element.addEventListener("pause", onPause);
+      next.release = () => {
+        element.removeEventListener("play", onPlay);
+        element.removeEventListener("pause", onPause);
+      };
       update("loading");
       void load()
         .then((source) => {

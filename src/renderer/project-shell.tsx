@@ -157,7 +157,7 @@ import type { PluginUiConfirm } from "../shared/plugin-ui-protocol.js";
 import type { PublishDetails } from "./publish-dialog.js";
 import { useRuntimeConnection } from "./runtime-connection.js";
 import { ErrorBoundary } from "./error-boundary.js";
-import { createPanelNodes, PanelLayout, PanelMount, place, showPanel, visiblePanels, areaOf, type Layout, type PanelNodes } from "./panel-layout.js";
+import { createPanelNodes, PanelLayout, PanelMount, place, releasePanelNodes, showPanel, visiblePanels, areaOf, type Layout, type PanelNodes } from "./panel-layout.js";
 import { PanelTool, PanelTools } from "./panel-tools.js";
 import { fitLayout, gamePanelAddable, homeOf, keepLayout, panelTitle, loadingLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, typeOnRequest, type OnRequestPanels, type PanelHomes, type PanelId, type SavedLayout, type WorkspacePanel } from "./workspace-layout.js";
 import { announceProjectPluginsChanged, commandPrompt, commandsForSlot, pageCommand, type PluginCommandTarget, pluginPanelId, PluginPanelToolbar, PluginSlotsContext, slashCommands, useProjectPluginContributions } from "./project-plugin-contributions.js";
@@ -493,6 +493,12 @@ export function ProjectShell({
     node.className = "chat-input";
     return node;
   });
+  // Another project gets new nodes; these leave the document with this one, rather than
+  // waiting in the parking lot for a project that is gone.
+  useEffect(() => () => {
+    chatInputNode.remove();
+    for (const target of [...Object.values(nodes), ...pluginNodes.values()]) releasePanelNodes(target);
+  }, [chatInputNode, nodes, pluginNodes]);
   useLayoutEffect(() => {
     if (chatShown && timeline.current) place(timeline.current, chatInputNode);
   }, [chatShown, chatInputNode]);

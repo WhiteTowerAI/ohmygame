@@ -40,6 +40,7 @@ import { BrowserViews } from "./browser-views.js";
 import { isBrowserMenuLabels, isBrowserUrl, type ProjectBrowser } from "../shared/browser.js";
 import { BackgroundRunning } from "./background-running.js";
 import { RendererCloseRequest } from "./renderer-close.js";
+import { RendererCrashRecovery } from "./renderer-crash.js";
 import { AgentNotifications, trayBadgeBitmap, waitingDotBitmap } from "./agent-notifications.js";
 import { NotificationPermission } from "./notification-permission.js";
 import type { AgentNoticesResponse } from "../shared/agent-notices.js";
@@ -336,7 +337,7 @@ async function editorShutdownRefusal(): Promise<string | undefined> {
 
 function prepareShutdown(forUpdate = false): Promise<void> {
   shutdown ??= (async () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isCrashed()) {
       try {
         await rendererClose?.request();
       } catch (cause) {
@@ -1098,7 +1099,41 @@ async function openMainWindow(): Promise<void> {
       window.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
         if (mainFrame && !inPlace) browserViews.dispose();
       });
-      window.webContents.on("render-process-gone", () => browserViews.dispose());
+      const crashRecovery = new RendererCrashRecovery();
+      let allowClose = false;
+      window.webContents.on("render-process-gone", (_event, details) => {
+        // The page is gone, so native views sitting over it have nothing left to anchor to.
+        browserViews.dispose();
+        webGamePlayers.close();
+        if (quitting || window.isDestroyed() || window.webContents.isDestroyed()) return;
+        const action = crashRecovery.record(details.reason);
+        if (action === "ignore") return;
+        mainLog.line(`Main window renderer stopped (${details.reason}, exit code ${details.exitCode}).`);
+        if (action === "reload") {
+          mainLog.line("Reloading main window after renderer exit.");
+          window.webContents.reload();
+          return;
+        }
+        mainLog.line("Main window renderer stopped repeatedly; asking before reloading.");
+        void dialog.showMessageBox(window, {
+          type: "error",
+          title: "OhMyGame",
+          message: "The OhMyGame window stopped unexpectedly.",
+          detail: `Reason: ${details.reason} (exit code ${details.exitCode}). Reload to try again, or close the window.`,
+          buttons: ["Reload", "Close"],
+          defaultId: 0,
+          cancelId: 1,
+        }).then(({ response }) => {
+          if (quitting || window.isDestroyed()) return;
+          if (response === 0 && !window.webContents.isDestroyed()) {
+            crashRecovery.reset();
+            window.webContents.reload();
+          } else {
+            allowClose = true;
+            window.close();
+          }
+        }).catch(() => {});
+      });
       // Electron shows no menu of its own, so text could not be copied or a link's address taken.
       window.webContents.on("context-menu", (_event, params) => {
         const items = windowContextMenuTemplate(params, menuLabels, {
@@ -1133,9 +1168,8 @@ async function openMainWindow(): Promise<void> {
         (id, error) => { if (!window.isDestroyed()) window.webContents.send("ohmygame:cancel-close", id, error); },
       );
       rendererClose = close;
-      let allowClose = false;
       window.on("close", (event) => {
-        if (quitting || allowClose) return;
+        if (quitting || allowClose || window.webContents.isCrashed()) return;
         event.preventDefault();
         if (backgroundRunning?.enabled && !quitPending) {
           // Hiding keeps the renderer and its workspace alive; do not enter its closing state.

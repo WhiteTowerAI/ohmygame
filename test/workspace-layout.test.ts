@@ -2,7 +2,7 @@
 import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { closePanel, createPanelNodes, movePanel, PanelLayout, PanelMount, PanelToolbar, showPanel, visiblePanels, type Layout, type PanelDef } from "../src/renderer/panel-layout.js";
+import { closePanel, createPanelNodes, movePanel, PanelLayout, PanelMount, park, PanelToolbar, releasePanelNodes, showPanel, visiblePanels, type Layout, type PanelDef } from "../src/renderer/panel-layout.js";
 import { PanelTool, PanelToolsMenu } from "../src/renderer/panel-tools.js";
 import { fitLayout, gamePanelAddable, keepLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, saveNewGameLayout, typeOnRequest, type WorkspacePanel } from "../src/renderer/workspace-layout.js";
 
@@ -206,6 +206,7 @@ describe("the panel layout", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    releasePanelNodes(game);
     container.remove();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -304,6 +305,80 @@ describe("the panel layout", () => {
     await resize(80);
     expect(shown()).toEqual(["Zoom", "Grid"]);
     expect(more()).toBeNull();
+  });
+
+  it("keeps the strip's observers while a folded tool's menu changes, and shows the new entries", async () => {
+    let width = 1000;
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("dock-toolbar") ? width : 1000;
+    });
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("dock-toolbar") ? Math.max(width, 40 * this.querySelectorAll(".tool").length) : this.clientWidth;
+    });
+    const resized = new Set<() => void>();
+    const observers = { made: 0 };
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: () => void) { observers.made += 1; }
+      observe() { resized.add(this.callback); }
+      disconnect() { resized.delete(this.callback); }
+    });
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 1; });
+    const grid = vi.fn();
+    let setChecked: (value: boolean) => void;
+    function GridTool() {
+      const [checked, setValue] = useState(false);
+      setChecked = setValue;
+      return createElement(PanelTool, { id: "grid", menu: [{ label: "Grid", checked, onSelect: grid }] },
+        createElement("button", { className: "tool", onClick: grid }, "Grid"));
+    }
+    const tools = createElement(PanelToolbar, null, createElement(GridTool));
+    const withTools = panels.map((panel) => panel.id === "code" ? { ...panel, content: tools } : panel);
+    const more = () => container.querySelector<HTMLButtonElement>(".dock-area-right .dock-tools-more");
+    const entries = async () => {
+      await act(async () => more()!.click());
+      const items = [...document.querySelectorAll('[role="menu"] button')].map((item) => `${item.textContent}${item.getAttribute("aria-checked") === "true" ? "*" : ""}`);
+      await act(async () => more()!.click());
+      return items;
+    };
+    await act(async () => root.render(createElement(PanelLayout, { layout, panels: withTools, onChange: () => {}, empty: null })));
+    // 40 of tools in 20: Grid folds, and the strip watches for it to fit again.
+    await act(async () => { width = 20; for (const callback of resized) callback(); });
+    expect(container.querySelectorAll(".dock-area-right .tool")).toHaveLength(0);
+    expect(await entries()).toEqual(["Grid"]);
+    const settled = observers.made;
+
+    // A new entry moves nothing in the strip, so none of its observers is made again.
+    await act(async () => setChecked(true));
+    expect(observers.made).toBe(settled);
+    expect(await entries()).toEqual(["Grid*"]);
+
+    // The toolbar's width still brings it back.
+    await act(async () => { width = 1000; for (const callback of resized) callback(); });
+    expect(container.querySelectorAll(".dock-area-right .tool")).toHaveLength(1);
+    expect(more()).toBeNull();
+  });
+
+  it("takes a released view out of the document, and the parking lot once it holds nothing", async () => {
+    const nodes = createPanelNodes();
+    const frame = document.createElement("iframe");
+    nodes.body.append(frame);
+    park(nodes.body);
+    const parking = document.querySelector(".dock-parking")!;
+    expect(parking.contains(frame)).toBe(true);
+
+    // A view still waiting there keeps the lot.
+    const other = createPanelNodes();
+    park(other.body);
+    releasePanelNodes(nodes);
+    expect(nodes.body.isConnected).toBe(false);
+    expect(nodes.toolbar.isConnected).toBe(false);
+    expect(parking.isConnected).toBe(true);
+    expect(parking.contains(other.body)).toBe(true);
+
+    // The last one out takes it.
+    releasePanelNodes(other);
+    expect(parking.isConnected).toBe(false);
+    expect(document.querySelector(".dock-parking")).toBeNull();
   });
 
   it("folds tools into the panel's own ··· when it has one", async () => {
