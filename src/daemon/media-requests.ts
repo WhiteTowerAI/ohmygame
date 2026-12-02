@@ -1,6 +1,7 @@
 import { preferredImageOption } from "../shared/asset-canvas.js";
 import type { ImageAspectRatio, ImageModel, ImageResolution, MediaModelCatalog, ModelRef, RunImageToolRequest, RunVideoToolRequest, VideoModel } from "../shared/contracts.js";
 import { videoReferenceAspectRatios } from "../shared/video-references.js";
+import { DEFAULT_IMAGE_NODE_CONFIG } from "../shared/generation-config.js";
 import { defaultSeedanceReferenceMode, isSeedanceProviderId } from "./seedance-models.js";
 import { ToolRunError } from "./tools.js";
 
@@ -91,7 +92,9 @@ export class MediaRequests {
 
   /** Undefined when no image model is chosen or connected. */
   async image(input: RunImageToolRequest, projectDefault?: ModelRef, signal?: AbortSignal): Promise<RunImageToolRequest | undefined> {
-    const partial = input.size === undefined && (input.resolution === undefined) !== (input.aspectRatio === undefined);
+    // Reference images need both dimensions, as a canvas node sends them.
+    const references = "images" in input && input.images !== undefined;
+    const partial = input.size === undefined && ((input.resolution === undefined) !== (input.aspectRatio === undefined) || references && input.resolution === undefined);
     let ref = preferredModel(input.imageModel, projectDefault, this.globalDefault?.("image"));
     let models: readonly ImageModel[] | undefined;
     if (!ref || partial) {
@@ -105,6 +108,8 @@ export class MediaRequests {
     if (!model) return request;
     const support = imageDimensionSupport(model);
     if (!support.resolution && !support.aspectRatio) {
+      // The model sets its own size; with references it is sent a node's default pair, which it ignores.
+      if (references) return { ...request, ...DEFAULT_IMAGE_NODE_CONFIG } as RunImageToolRequest;
       const { resolution: _resolution, aspectRatio: _aspectRatio, ...rest } = request;
       return rest as RunImageToolRequest;
     }

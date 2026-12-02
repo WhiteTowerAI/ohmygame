@@ -503,10 +503,10 @@ describe("plugin page files protocol", () => {
     });
     const added = await add("ricochet.png", png, "acme/art", "an impact that bounces");
     expect(added.statusCode, added.body).toBe(201);
-    expect(added.json()).toEqual({ path: ".ohmygame/media/imported/ricochet.png", name: "ricochet.png", mediaType: "image" });
+    expect(added.json()).toEqual({ path: ".ohmygame/media/generated/ricochet.png", name: "ricochet.png", mediaType: "image" });
     expect(await readFile(path.join(project.workspacePath, added.json<{ path: string }>().path))).toEqual(png);
     const files = (await app.inject({ method: "GET", url: `/projects/${project.id}/files` })).json<Array<{ path: string }>>();
-    expect(files).toContainEqual(expect.objectContaining({ path: ".ohmygame/media/imported/ricochet.png", origin: "generated", prompt: "an impact that bounces" }));
+    expect(files).toContainEqual(expect.objectContaining({ path: ".ohmygame/media/generated/ricochet.png", origin: "generated", prompt: "an impact that bounces" }));
     // Named with its type, which its data is.
     expect((await add("ricochet")).json().error).toContain("named with their type");
     expect((await add("notes.txt")).statusCode).toBe(400);

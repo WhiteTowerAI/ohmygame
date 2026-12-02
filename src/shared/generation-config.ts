@@ -1,4 +1,4 @@
-import { MODEL_3D_MIN_POLYCOUNT, type Model3DGenerationConfig, type Model3DModel, type Model3DModelRef, type Model3DOperation, type PromptImage, type Run3DToolRequest } from "./contracts.js";
+import { MODEL_3D_MIN_POLYCOUNT, type Model3DGenerationConfig, type Model3DModel, type Model3DModelRef, type Model3DOperation, type Run3DToolRequest } from "./contracts.js";
 import { MODEL3D_CONNECTION_ID, remeshPolycount, remeshPolycountFor } from "./model3d-operations.js";
 import { BUILTIN_CLOUD_CATALOG, cloudModelId } from "./cloud-models.js";
 import { model3DModel } from "./custom-models.js";
@@ -67,10 +67,10 @@ export function normalizeModel3DConfig(value: Partial<Model3DGenerationConfig> |
   };
 }
 
-export function buildModel3DToolRequest(configValue: Partial<Model3DGenerationConfig>, images: PromptImage[], operation: Model3DOperation = "image"): Run3DToolRequest {
+/** A 3D request's settings; its reference images are read in separately. */
+export function buildModel3DToolRequest(configValue: Partial<Model3DGenerationConfig>, operation: Model3DOperation = "image"): Omit<Run3DToolRequest, "images"> {
   const config = normalizeModel3DConfig(configValue, undefined, operation);
   return {
-    images,
     ...(config.model ? { model: config.model } : {}),
     targetPolycount: config.targetPolycount,
     texture: config.texture,

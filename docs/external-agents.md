@@ -227,7 +227,10 @@ same way: the call's model override, then the project default, the global
 default, and the first connected model.
 For `generate_image`, an aspect ratio or a resolution alone is enough. The app
 fills in the other from the model and rejects unsupported dimensions before
-submitting, listing the supported ones. A model that sets its own dimensions,
+submitting, listing the supported ones. `imagePaths` sends project images as
+references, read as an image node reads them (a GIF as its first frame).
+Generated files are saved and recorded as a canvas node's are, named after the
+prompt. A model that sets its own dimensions,
 such as Codex Image, generates at its own size. `generate_audio` uses signed integer percentages for speed
 (`0` is normal, `8` is 8% faster) and accepts formats from the selected
 model's catalog. Saved canvas nodes use their own model and settings.

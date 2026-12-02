@@ -2,7 +2,6 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { CanvasAssetCatalogEntry, UnavailableCanvasAsset } from "../shared/canvas-assets.js";
 import type { ProjectAsset, ProjectAssets } from "../shared/project-assets.js";
-import type { AudioAssetData } from "../shared/audio.js";
 import type { ProjectManager } from "./projects.js";
 import type { ProjectState } from "../shared/contracts.js";
 import { getWorkspaceMedia } from "./workspace.js";
@@ -37,13 +36,17 @@ export async function addCanvasAsset(
   projects: Pick<ProjectManager, "addMedia">,
   name: string,
   source: { file: string } | { bytes: Uint8Array },
-  details: Pick<ProjectAsset, "description" | "prompt" | "audio" | "model3d"> & { origin?: "generated" | "imported" } = {},
+  details: Pick<ProjectAsset, "description" | "prompt" | "audio" | "model3d"> & {
+    origin?: "generated" | "imported";
+    /** A smaller picture of the file, such as a 3D model's. */
+    preview?: { bytes: Uint8Array; extension: "png" | "jpg" };
+  } = {},
 ): Promise<{ id: string; asset: ProjectAsset }> {
-  const { origin, ...described } = details;
+  const { description, ...media } = details;
   // Records that can't be read would leave the file unrecorded, so nothing is copied in.
   await readProjectAssets(project.workspacePath);
-  const file = await projects.addMedia(project.id, name, source, { origin, ...(described.prompt ? { prompt: described.prompt } : {}), ...(described.audio ? { audio: described.audio as AudioAssetData } : {}) });
-  return registerProjectAsset(project.workspacePath, { ...described, name: path.basename(file), path: file });
+  const file = await projects.addMedia(project.id, name, source, media);
+  return registerProjectAsset(project.workspacePath, { name: path.basename(file), path: file, ...(description ? { description } : {}) });
 }
 
 export async function canvasAssetCatalog(workspace: string, registry: ProjectAssets, ids: readonly string[] = Object.keys(registry.assets)): Promise<CanvasAssetCatalogEntry[]> {
