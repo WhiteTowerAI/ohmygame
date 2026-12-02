@@ -198,9 +198,9 @@
 | PR | 状态 |
 | --- | --- |
 | 1 | #1277 已合并（2026-12-03） |
-| 2 | #1279 |
-| 2b | 进行中（`feat/project-plugins-sheet`，叠在 #1279 上） |
-| 3 | WhiteTowerAI/ohmygame-skills#1；发布要维护者配置签名 key 和 R2（见该仓库 README「Setting up publishing」） |
-| 4 | 进行中（`feat/skills-discover`，叠在 #1279 上） |
+| 2 | #1279 已合并（2026-12-03） |
+| 2b | #1285 |
+| 3 | WhiteTowerAI/ohmygame-skills#1 已合并（2026-12-03）；发布要维护者配置签名 key 和 R2（见该仓库 README「Setting up publishing」） |
+| 4 | #1283 |
 | 5 | 未开始 |
 | 6 | 未开始 |
