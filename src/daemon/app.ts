@@ -4293,11 +4293,18 @@ export function createApp(options: AppOptions = {}) {
       if (!request.query.path) return reply.code(400).send({ error: "File path is required" });
       try {
         const media = await getWorkspaceMedia(project.workspacePath, request.query.path);
-        const thumbnail = request.query.thumbnail === "tile"
-          ? await workspaceImageThumbnail(media.absolutePath, media.contentType, request.signal)
-          : undefined;
+        let thumbnail: Buffer | undefined;
+        if (request.query.thumbnail === "tile") {
+          if (media.mediaType === "video") {
+            if (media.size <= LIBRARY_UPLOAD_MAX_BYTES) {
+              const { workspaceVideoPoster } = await import("./media-tools.js");
+              thumbnail = await workspaceVideoPoster(media.absolutePath, media.contentType, request.signal);
+            }
+            if (!thumbnail) return reply.code(204).header("cache-control", "no-store").send();
+          } else thumbnail = await workspaceImageThumbnail(media.absolutePath, media.contentType, request.signal);
+        }
         return reply
-          .type(thumbnail ? "image/webp" : media.contentType)
+          .type(thumbnail ? (media.mediaType === "video" ? "image/jpeg" : "image/webp") : media.contentType)
           .header("content-length", thumbnail?.length ?? media.size)
           .header("cache-control", "no-store")
           .header("x-content-type-options", "nosniff")

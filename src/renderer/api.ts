@@ -1383,6 +1383,11 @@ export async function getWorkspaceAsset(projectId: string, filePath: string, sig
     ...(signal ? { signal } : {}),
   });
   if (!response.ok) throw await responseError(response);
+  // A tile consumes only pictures, even when a service answers with the original video.
+  if (thumbnail && response.headers.get("content-type")?.startsWith("video/")) {
+    await response.body?.cancel();
+    return new Blob();
+  }
   return response.blob();
 }
 

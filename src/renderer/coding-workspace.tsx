@@ -58,7 +58,7 @@ import { buildsWebPreview, projectEngaged, supportsWebPreview } from "../shared/
 import { isProjectDataPath, isProjectMediaPath } from "../shared/project-layout.js";
 import type { GameTuningState } from "../shared/game-tuning.js";
 import { GameTuningPanel } from "./game-tuning-panel.js";
-import { uploadProjectMedia, createWorkspaceEntry, deleteWorkspaceEntry, setPreviewInputMap, setPreviewPicking, getProjectCover, getProjectCoverState, getWorkspaceFile, listWorkspaceFiles, renameWorkspaceEntry, setProjectCover, listLibrarySources, getWorkspaceAsset } from "./api.js";
+import { uploadProjectMedia, createWorkspaceEntry, deleteWorkspaceEntry, setPreviewInputMap, setPreviewPicking, getProjectCover, getProjectCoverState, getWorkspaceFile, listWorkspaceFiles, renameWorkspaceEntry, setProjectCover, listLibrarySources } from "./api.js";
 import { captureElementImage } from "./page-capture.js";
 import { AssetThumbnailProvider } from "./asset-thumbnail-cache.js";
 import { AssetThumbnail, WorkspaceAssetDialog, assetSortDetail, fileExtension, fileName, filterAssets, hasMediaType, libraryAssetOriginLabel, mediaTypeLabel, type BrowsableAsset, type MediaFilter, type ProjectAssetFilters } from "./asset-browser.js";
@@ -1874,7 +1874,6 @@ function ProjectAssets({
         onShowInCode={() => { setSelectedPath(undefined); onShowInCode(selectedAsset.path); }}
         // A recording, or any video, is cut down here; the kept part is a new video beside it.
         trimmer={selectedAsset.mediaType === "video" && projectId ? {
-          loadSource: () => getWorkspaceAsset(projectId, selectedAsset.path),
           onSave: async (video) => {
             const { file, mediaType } = trimmedVideoFile(video, fileName(selectedAsset.path));
             const saved = await uploadProjectMedia(projectId, file, mediaType);

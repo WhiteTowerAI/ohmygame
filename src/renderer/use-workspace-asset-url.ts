@@ -38,9 +38,11 @@ export function useWorkspaceImagePreview(project: string | undefined, path: stri
   const key = projectId ? JSON.stringify([projectId, filePath, local?.error]) : undefined;
   const version = JSON.stringify([revision, local?.revision, runtime]);
   const thumbnailKey = thumbnails && key ? JSON.stringify([key, version]) : undefined;
-  const load = useCallback((signal: AbortSignal) => thumbnails && thumbnailKey
-    ? thumbnails.read(thumbnailKey, signal, () => getWorkspaceAsset(projectId!, filePath, signal, "tile"))
-    : getWorkspaceAsset(projectId!, filePath, signal), [thumbnails, thumbnailKey, projectId, filePath]);
+  const load = useCallback(async (signal: AbortSignal) => {
+    if (!thumbnails || !thumbnailKey) return getWorkspaceAsset(projectId!, filePath, signal);
+    const blob = await thumbnails.read(thumbnailKey, signal, () => getWorkspaceAsset(projectId!, filePath, signal, "tile"));
+    return blob.size ? blob : undefined;
+  }, [thumbnails, thumbnailKey, projectId, filePath]);
   const preview = useImagePreview(key, version, load, thumbnails?.previews);
   return { ...preview, error: preview.error ?? (preview.url ? undefined : local?.error) };
 }
@@ -53,16 +55,19 @@ export function useWorkspaceAssetUrl(
   /** False waits to download the file, such as until its canvas node is on screen. */
   enabled = true,
   shareModel = false,
-): { url?: string; error?: string; loading: boolean; size?: number; retry(): void } {
+): { url?: string; source?: Blob; error?: string; loading: boolean; size?: number; retry(): void } {
   const { projectId, filePath, local } = useWorkspaceAssetSource(project, path, assetId);
   const revision = local?.revision ?? fileRevision;
   const resourceKey = JSON.stringify([projectId, filePath, revision, local?.error]);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
-  const [state, setState] = useState<{ key?: string; url?: string; error?: string; loading: boolean }>({ loading: false });
+  const [state, setState] = useState<{ key?: string; url?: string; source?: Blob; error?: string; loading: boolean }>({ loading: false });
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      setState((current) => current.url || current.loading ? { loading: false } : current);
+      return;
+    }
     if (!projectId) {
       setState({ key: resourceKey, loading: false });
       return;
@@ -76,7 +81,7 @@ export function useWorkspaceAssetUrl(
     void read.then((blob) => {
       if (disposed) return;
       const url = typeof blob === "string" ? blob : (objectUrl = URL.createObjectURL(blob));
-      setState({ key: resourceKey, url, loading: false });
+      setState({ key: resourceKey, url, source: typeof blob === "string" ? undefined : blob, loading: false });
     }).catch((cause) => {
       if (!disposed) setState({ key: resourceKey, error: local?.error ?? errorMessage(cause), loading: false });
     });
@@ -88,7 +93,7 @@ export function useWorkspaceAssetUrl(
     };
   }, [projectId, filePath, revision, local?.error, resourceKey, attempt, enabled, shareModel]);
 
-  const current = state.key === resourceKey ? state : { error: local?.error, loading: enabled && !!projectId };
+  const current = enabled && state.key === resourceKey ? state : { error: local?.error, loading: enabled && !!projectId };
   return { ...current, size: local?.size, retry };
 }
 

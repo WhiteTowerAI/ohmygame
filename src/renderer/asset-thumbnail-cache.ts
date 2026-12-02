@@ -48,7 +48,7 @@ export class AssetThumbnailCache {
       const blob = await load();
       signal.throwIfAborted();
       // A large original can be returned for an animated/unsupported image.
-      if (blob.size <= 256 * 1024 && !this.#blobs.has(key)) {
+      if (blob.size > 0 && blob.size <= 256 * 1024 && !this.#blobs.has(key)) {
         this.#blobs.set(key, blob);
         this.#bytes += blob.size;
         while (this.#bytes > 4 * 1024 * 1024 || this.#blobs.size > 96) {
@@ -73,4 +73,8 @@ export function AssetThumbnailProvider({ children }: { children: ReactNode }) {
   const [cache] = useState(() => new AssetThumbnailCache());
   return createElement(Thumbnails.Provider, { value: cache }, children);
 }
-export const useAssetThumbnailCache = () => useContext(Thumbnails);
+export function useAssetThumbnailCache() {
+  const shared = useContext(Thumbnails);
+  const [cache] = useState(() => shared ?? new AssetThumbnailCache());
+  return shared ?? cache;
+}

@@ -1113,7 +1113,9 @@ the conversation keeps their references.
 
 Project asset tiles and the media picker load previews within 160 pixels of the
 viewport. The daemon fits large still JPEG, PNG and WebP files into a 320-pixel
-WebP thumbnail. Animations and other formats keep their original preview.
+WebP thumbnail. MP4, MOV and WebM tiles request a JPEG of the first frame;
+when the bounded decoder cannot provide one, the tile shows a video icon.
+Animated images and other image formats keep their original preview.
 Opening a tile reads the original file. Each gallery reuses up to 96 recent
 image previews (4 MiB total) and releases their display URLs when they leave
 view. The gallery drops its cache when it closes or changes project.
