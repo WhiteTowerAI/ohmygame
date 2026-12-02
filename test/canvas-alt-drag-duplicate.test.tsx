@@ -1310,24 +1310,9 @@ describe("canvas grouping interactions", () => {
         flowNode(group.id),
       ),
     );
-    const input = document.querySelector<HTMLInputElement>(
-      'input[maxlength="120"]',
-    )!;
-    expect(input).not.toBeNull();
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        "value",
-      )!.set!.call(input, "Characters");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () =>
-      input
-        .closest("form")!
-        .dispatchEvent(
-          new Event("submit", { bubbles: true, cancelable: true }),
-        ),
-    );
+    const rename = (flowNode(group.id).data as { nodeDetails?: { rename?: { value: string; maxLength: number; commit: (name: string) => void } } }).nodeDetails?.rename;
+    expect(rename).toMatchObject({ value: "Group", maxLength: 120 });
+    await act(async () => rename!.commit("Characters"));
     await settle();
     expect(flowNode(group.id).data.name).toBe("Characters");
     await shortcut("z");

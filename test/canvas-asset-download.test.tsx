@@ -313,10 +313,9 @@ it("downloads the current title after renaming a node and falls back when cleare
     ["FooBar-Cat_01", "FooBar-Cat_01.webp"],
     ["", "output.webp"],
   ]) {
-    await clickNodeAction("image-0", t("assetCanvas.nodeDetails"));
-    const input = document.querySelector<HTMLInputElement>(
-      "#canvas-node-details-form input",
-    )!;
+    await clickNodeAction("image-0", t("common.rename"));
+    const node = await renderNode("image-0");
+    const input = node.host.querySelector<HTMLInputElement>(".canvas-node-rename")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
@@ -324,11 +323,10 @@ it("downloads the current title after renaming a node and falls back when cleare
       )!.set!.call(input, title);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await act(async () =>
-      input.form!.dispatchEvent(
-        new Event("submit", { bubbles: true, cancelable: true }),
-      ),
-    );
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await node.unmount();
     await openViewer("image-0");
     expect(
       document.getElementById("canvas-asset-viewer-title")?.textContent,
@@ -346,6 +344,30 @@ it("downloads the current title after renaming a node and falls back when cleare
         .click(),
     );
   }
+});
+
+it("keeps the name when renaming is cancelled and copies the node ID", async () => {
+  const title = () => (props.nodes.find((item) => item.id === "image-0") as { title?: string }).title;
+  const before = title();
+  await clickNodeAction("image-0", t("common.rename"));
+  const node = await renderNode("image-0");
+  const input = node.host.querySelector<HTMLInputElement>(".canvas-node-rename")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Discarded");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  await node.unmount();
+  expect(title()).toBe(before);
+  expect((props.nodes.find((item) => item.id === "image-0")!.data as { nodeDetails?: { rename?: unknown } }).nodeDetails?.rename).toBeUndefined();
+
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  await clickNodeAction("image-0", t("assetCanvas.copyNodeId"));
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("image-0");
+  vi.unstubAllGlobals();
 });
 
 async function renderNode(nodeId: string, catalog = assets, data?: Record<string, unknown>, type?: string) {
