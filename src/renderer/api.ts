@@ -1377,8 +1377,8 @@ export async function getConversationImage(url: string, signal?: AbortSignal): P
   return response.blob();
 }
 
-export async function getWorkspaceAsset(projectId: string, filePath: string, signal?: AbortSignal): Promise<Blob> {
-  const response = await fetch(apiUrl(`/projects/${projectId}/files/raw?path=${encodeURIComponent(filePath)}`), {
+export async function getWorkspaceAsset(projectId: string, filePath: string, signal?: AbortSignal, thumbnail?: "tile"): Promise<Blob> {
+  const response = await fetch(apiUrl(`/projects/${projectId}/files/raw?path=${encodeURIComponent(filePath)}${thumbnail ? "&thumbnail=tile" : ""}`), {
     headers: runtimeHeaders(),
     ...(signal ? { signal } : {}),
   });

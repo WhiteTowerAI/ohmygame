@@ -2,6 +2,7 @@ import { createContext, createElement, useCallback, useContext, useEffect, useMe
 import type { CanvasAssetCatalogEntry, UnavailableCanvasAsset } from "../shared/canvas-assets.js";
 import { getWorkspaceAsset } from "./api.js";
 import { t } from "./i18n.js";
+import type { AssetThumbnailCache } from "./asset-thumbnail-cache.js";
 import { useImagePreview } from "./image-preview.js";
 import { acquireModelFile } from "./model-file.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
@@ -31,12 +32,16 @@ export function useWorkspaceAssetSource(projectId: string | undefined, filePath:
     : { projectId: assetId ? undefined : projectId, filePath, local };
 }
 
-export function useWorkspaceImagePreview(project: string | undefined, path: string, revision: string | number = 0, assetId?: string) {
+export function useWorkspaceImagePreview(project: string | undefined, path: string, revision: string | number = 0, assetId?: string, thumbnails?: AssetThumbnailCache) {
   const { projectId, filePath, local } = useWorkspaceAssetSource(project, path, assetId);
   const runtime = useReadyRuntimeGeneration();
   const key = projectId ? JSON.stringify([projectId, filePath, local?.error]) : undefined;
-  const load = useCallback((signal: AbortSignal) => getWorkspaceAsset(projectId!, filePath, signal), [projectId, filePath]);
-  const preview = useImagePreview(key, JSON.stringify([revision, local?.revision, runtime]), load);
+  const version = JSON.stringify([revision, local?.revision, runtime]);
+  const thumbnailKey = thumbnails && key ? JSON.stringify([key, version]) : undefined;
+  const load = useCallback((signal: AbortSignal) => thumbnails && thumbnailKey
+    ? thumbnails.read(thumbnailKey, signal, () => getWorkspaceAsset(projectId!, filePath, signal, "tile"))
+    : getWorkspaceAsset(projectId!, filePath, signal), [thumbnails, thumbnailKey, projectId, filePath]);
+  const preview = useImagePreview(thumbnailKey ?? key, version, load, thumbnails?.previews);
   return { ...preview, error: preview.error ?? (preview.url ? undefined : local?.error) };
 }
 
@@ -66,7 +71,8 @@ export function useWorkspaceAssetUrl(
     let objectUrl: string | undefined;
     setState({ key: resourceKey, loading: true, error: local?.error });
     const model = shareModel ? acquireModelFile(projectId, filePath, revision) : undefined;
-    const read = model ? model.result : getWorkspaceAsset(projectId, filePath);
+    const controller = model ? undefined : new AbortController();
+    const read = model ? model.result : getWorkspaceAsset(projectId, filePath, controller?.signal);
     void read.then((blob) => {
       if (disposed) return;
       const url = typeof blob === "string" ? blob : (objectUrl = URL.createObjectURL(blob));
@@ -76,6 +82,7 @@ export function useWorkspaceAssetUrl(
     });
     return () => {
       disposed = true;
+      controller?.abort();
       model?.release();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };

@@ -1,6 +1,7 @@
 import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/daemon/app.js";
 import { readAssetMetadata, writeAssetMetadata } from "../src/daemon/asset-metadata.js";
@@ -37,6 +38,32 @@ async function setup() {
 }
 
 describe("project file management", () => {
+  it("serves resized tiles while preserving originals, animations, format fallbacks and workspace access", async () => {
+    const { app, project, base } = await setup();
+    const frames = Buffer.concat([Buffer.alloc(640 * 360 * 3, 255), Buffer.alloc(640 * 360 * 3, 0)]);
+    const animation = await sharp(frames, { raw: { width: 640, height: 720, channels: 3, pageHeight: 360 } }).webp({ delay: [100, 100] }).toBuffer();
+    expect((await sharp(animation).metadata()).pages).toBe(2);
+    const picture = await sharp(frames.subarray(0, 640 * 360 * 3), { raw: { width: 640, height: 360, channels: 3 } }).png().toBuffer();
+    const raw = (name: string, thumbnail = true) => app.inject(base + "/raw?path=" + encodeURIComponent(name) + (thumbnail ? "&thumbnail=tile" : ""));
+    await writeFile(path.join(project.workspacePath, "landscape.png"), picture);
+    const tile = await raw("landscape.png");
+    expect(tile.statusCode, tile.body).toBe(200);
+    expect(tile.headers["content-type"]).toBe("image/webp");
+    expect(await sharp(tile.rawPayload).metadata()).toMatchObject({ width: 320, height: 180, format: "webp" });
+    expect((await raw("landscape.png", false)).rawPayload).toEqual(picture);
+    const portrait = await sharp(picture).rotate(90).png().toBuffer();
+    await writeFile(path.join(project.workspacePath, "landscape.png"), portrait);
+    expect(await sharp((await raw("landscape.png")).rawPayload).metadata()).toMatchObject({ width: 180, height: 320 });
+
+    // Two 360 × 2 APNG frames; PNG thumbnail decoders may expose only the first.
+    const apng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAWgAAAACCAYAAAB1/UZdAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAFoAAAAAgAAAAAAAAAAAAEAAgAAlbk3tgAAACFJREFUeJztzqEBAAAIA6D9//R8wK6BQCdNCsA/uQ4AsBvax5qs1TXfRAAAABpmY1RMAAAAAQAAAWgAAAACAAAAAAAAAAAAAQACAAAOyt1iAAAAJWZkQVQAAAACeJztzqEBAAAIA6D9//R8wK6BQCdJC8BH5wEANgNAHJqshPvx4wAAAABJRU5ErkJggg==", "base64");
+    for (const [name, source] of Object.entries({ "animation.png": apng, "animation.webp": animation, "drawing.svg": Buffer.from("<svg/>"), "unreadable.jpg": Buffer.from("invalid original"), "movie.mp4": Buffer.from("video") })) {
+      await writeFile(path.join(project.workspacePath, name), source);
+      expect((await raw(name)).rawPayload).toEqual(source);
+    }
+    expect((await raw("../outside.png")).statusCode).toBe(400);
+  });
+
   it("caches model frames separately from reference images and rejects captures of replaced models", async () => {
     const { app, project } = await setup();
     const file = path.join(project.workspacePath, "knight.glb");

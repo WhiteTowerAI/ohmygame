@@ -60,6 +60,7 @@ import type { GameTuningState } from "../shared/game-tuning.js";
 import { GameTuningPanel } from "./game-tuning-panel.js";
 import { uploadProjectMedia, createWorkspaceEntry, deleteWorkspaceEntry, setPreviewInputMap, setPreviewPicking, getProjectCover, getProjectCoverState, getWorkspaceFile, listWorkspaceFiles, renameWorkspaceEntry, setProjectCover, listLibrarySources, getWorkspaceAsset } from "./api.js";
 import { captureElementImage } from "./page-capture.js";
+import { AssetThumbnailProvider } from "./asset-thumbnail-cache.js";
 import { AssetThumbnail, WorkspaceAssetDialog, assetSortDetail, fileExtension, fileName, filterAssets, hasMediaType, libraryAssetOriginLabel, mediaTypeLabel, type BrowsableAsset, type MediaFilter, type ProjectAssetFilters } from "./asset-browser.js";
 import { sortAssets, type AssetSort } from "./asset-sort.js";
 import { useNearViewport } from "./asset-gallery.js";
@@ -1864,9 +1865,9 @@ function ProjectAssets({
         {filtered ? <Button size="sm" variant="ghost" onClick={resetFilters}>{t("libraryFilters.reset")}</Button> : null}
         <AssetSortSelect value={sort} onChange={setSort} />
       </div>
-      {visibleAssets.length ? <div className="library-tiles">{visibleAssets.map((asset) => (
+      {visibleAssets.length ? <AssetThumbnailProvider key={projectId}><div className="library-tiles">{visibleAssets.map((asset) => (
         <ProjectAssetTile key={asset.path} asset={asset} sort={sort} showKind={showKind} showOrigin={showOrigin} selected={selectedPath === asset.path} onOpen={() => setSelectedPath(asset.path)} />
-      ))}</div> : <Empty title={t("assets.noMatch")} action={filtered ? <Button size="sm" onClick={resetFilters}>{t("libraryFilters.reset")}</Button> : undefined} />}
+      ))}</div></AssetThumbnailProvider> : <Empty title={t("assets.noMatch")} action={filtered ? <Button size="sm" onClick={resetFilters}>{t("libraryFilters.reset")}</Button> : undefined} />}
       {selectedAsset ? <WorkspaceAssetDialog
         asset={selectedAsset}
         onClose={() => setSelectedPath(undefined)}
@@ -1894,7 +1895,7 @@ const ASSET_KINDS = ["image", "video", "audio", "model"] as const;
  * reference always says so.
  */
 function ProjectAssetTile({ asset, sort, showKind, showOrigin, selected, onOpen }: { asset: BrowsableAsset; sort: AssetSort; showKind: boolean; showOrigin: boolean; selected: boolean; onOpen: () => void }) {
-  const [tile, visible] = useNearViewport<HTMLButtonElement>(asset.mediaType !== "model");
+  const [tile, visible] = useNearViewport<HTMLButtonElement>(asset.mediaType !== "model", true);
   const extension = fileExtension(asset.path).slice(1).toUpperCase();
   const meta = [
     assetSortDetail(asset, sort),

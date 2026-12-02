@@ -3,6 +3,7 @@ import type { LibraryAssetOrigin, LibraryAssetPurpose, WorkspaceFile } from "../
 import { Box, Code2, ExternalLink, Film, Image as ImageIcon, Spinner, MoreHorizontal, Music2, Play, X } from "./icons.js";
 import { useWorkspaceAssetUrl, useWorkspaceImagePreview } from "./use-workspace-asset-url.js";
 import { AssetDialogShell, AssetMedia } from "./asset-gallery.js";
+import { useAssetThumbnailCache, type AssetThumbnailCache } from "./asset-thumbnail-cache.js";
 import { ModelThumbnail } from "./model-thumbnail.js";
 import { VideoTrimmer } from "./video-trimmer.js";
 import type { VideoTrim } from "./video-trim.js";
@@ -46,7 +47,8 @@ export function AssetThumbnail({ asset, visible, large = true }: { asset: Browsa
 
 function FileThumbnail({ asset, visible }: { asset: BrowsableAsset; visible: boolean }) {
   const [failedUrl, setFailedUrl] = useState<string>();
-  const preview = useAssetPreview(asset, visible && asset.mediaType !== "audio");
+  const thumbnails = useAssetThumbnailCache();
+  const preview = useAssetPreview(asset, visible && asset.mediaType !== "audio", thumbnails);
   const previewFailed = Boolean(preview.url && failedUrl === preview.url);
   const showPreview = Boolean(preview.url) && !previewFailed;
   const FallbackIcon = asset.mediaType === "video" ? Film : asset.mediaType === "audio" ? Music2 : preview.error || previewFailed ? X : ImageIcon;
@@ -57,12 +59,12 @@ function FileThumbnail({ asset, visible }: { asset: BrowsableAsset; visible: boo
   </>;
 }
 
-function useAssetPreview(asset: BrowsableAsset, enabled = true) {
+function useAssetPreview(asset: BrowsableAsset, enabled = true, thumbnails?: AssetThumbnailCache) {
   const image = asset.mediaType === "image";
   const projectId = enabled ? asset.projectId : undefined;
   const assetId = enabled ? asset.assetId : undefined;
   const revision = asset.modifiedAt ? `${asset.modifiedAt}:${asset.size}` : asset.revision;
-  const picture = useWorkspaceImagePreview(image ? projectId : undefined, asset.path, revision, image ? assetId : undefined);
+  const picture = useWorkspaceImagePreview(image ? projectId : undefined, asset.path, revision, image ? assetId : undefined, thumbnails);
   const other = useWorkspaceAssetUrl(image ? undefined : projectId, asset.path, asset.revision, image ? undefined : assetId, enabled && !image, asset.mediaType === "model");
   return image ? picture : other;
 }
