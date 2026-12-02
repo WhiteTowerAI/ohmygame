@@ -751,7 +751,7 @@ async function startGameRecording(projectId: string): Promise<void> {
 function publishGameRecording(state: GameRecordingState): void {
   if (state.status === "idle") gameRecordings.delete(state.projectId);
   else gameRecordings.set(state.projectId, state);
-  mainWindow?.webContents.send("ohmygame:game-recording-state", state);
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("ohmygame:game-recording-state", state);
 }
 
 /** A recording goes to the media of the project it was recorded in, where the trimmer can cut it down. */

@@ -72,6 +72,8 @@ export interface HttpBridgeHandlers {
   /** The signal a tool call runs under, when it is shorter than `signal`, such as the current turn's. */
   callSignal?(): AbortSignal | undefined;
   active(): boolean;
+  /** A tool call began; `observe` follows when it ends. */
+  onStart?(call: { name: string; args: unknown; callId: string }): void;
   observe(
     call: { name: string; args: unknown; callId: string },
     outcome: { result: NativeToolResult; isError: boolean },

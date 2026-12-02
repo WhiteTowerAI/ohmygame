@@ -7,6 +7,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -27,6 +28,42 @@ const {
 } = require("app-builder-lib/out/fileMatcher.js");
 
 describe("desktop runtime packaging", () => {
+  it("resolves the shipped dependency version after hoisting and rejects symbols for other code", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "ohmygame-dependency-symbols-"));
+    const command = path.resolve("scripts/desktop-dependency-maps.mjs");
+    const archive = path.join(root, "app.asar");
+    const symbols = path.join(root, "symbols");
+    const frame = "node_modules/@test/library/index.js";
+    const code = "throw new Error();\n//# sourceMappingURL=index.js.map\n";
+    const run = (...args: string[]) => execFileSync("node", [command, ...args], { cwd: root, encoding: "utf8", stdio: "pipe" });
+    // createPackage resolves after end() and before close. Wait for the writer process to finish.
+    const pack = (source: string, output: string) => execFileSync("node", [require.resolve("@electron/asar/bin/asar.js"), "pack", source, output]);
+    async function dependency(parent: string, version: string, original?: string) {
+      const dir = path.join(parent, "node_modules", "@test", "library");
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, "package.json"), JSON.stringify({ name: "@test/library", version }));
+      await writeFile(path.join(dir, "index.js"), code);
+      if (original) {
+        await writeFile(path.join(dir, "index.js.map"), JSON.stringify({ version: 3, sources: [original], names: [], mappings: "AAAA" }));
+      }
+    }
+    try {
+      await dependency(root, "1.0.0", "wrong.ts");
+      await dependency(path.join(root, "node_modules", "parent"), "2.0.0", "right.ts");
+      const app = path.join(root, "app");
+      await dependency(app, "2.0.0");
+      pack(app, archive);
+      run(archive, symbols);
+      expect(run(archive, symbols, frame, "1", "1").trim()).toBe("right.ts:1:1");
+      const other = path.join(root, "other.asar");
+      await writeFile(path.join(app, frame), "different executable");
+      pack(app, other);
+      expect(() => run(other, symbols, frame, "1", "1")).toThrow(/different generated code/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("does not resolve missing packaged dependencies from the build checkout", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-isolated-archive-"));
     try {

@@ -6666,7 +6666,7 @@ button {
   background: var(--color-surface-raised);
   color: var(--color-text);
   font-size: var(--text-chat);
-  line-height: 1.75;
+  line-height: 1.65;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -6906,7 +6906,7 @@ button {
   margin: 0;
   color: #e6e8eb;
   font-size: var(--text-chat);
-  line-height: 1.75;
+  line-height: 1.65;
   overflow-wrap: anywhere;
 }
 
@@ -7534,7 +7534,7 @@ summary.work-summary:hover {
   margin: 0;
   padding: 0;
   color: var(--text-muted);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: 1.5;
 }
 
@@ -7807,7 +7807,7 @@ summary.work-summary:hover {
 .tool-activity {
   margin: 0;
   color: var(--text-muted);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .timeline-activity {
@@ -8236,7 +8236,7 @@ summary.work-summary:hover {
   min-height: 28px;
   padding: 6px 0;
   color: var(--text-faint);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: 1.5;
 }
 
