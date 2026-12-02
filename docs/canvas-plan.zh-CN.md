@@ -102,26 +102,34 @@
 
 ### PR 3 · `refactor/media-generation`：一个生成服务（决策 2、3）
 
-**做什么**
+分两步合并：3a 先换任务存储，3b 再统一请求和保存。
 
-- 新增 `src/daemon/media-generation.ts`：输入配方（类型、模型、参数、prompt、输入素材）和目标（已有节点或新素材），返回任务；完成时经 `ProjectWrites` 写盘，产物登记为新条目，配方快照和产物 ID 记在任务上，节点的版本就是它的这些任务。
-- `CanvasStore.generateNode`、`regenerateFrom`、插件节点和 `agent-tools.ts` 的六个直接工具都改用它；拼请求的代码只留一份（参考图、视频引用、3D 源模型、动画源模型、音频设置）。
-- `generate_image` 补上参考图（`imagePaths`），和图片节点一致。
-- 任务一条一个文件，放在 `.ohmygame/jobs/`；加载时把 `canvas/jobs.json` 拆过去（只保留现有字段），旧文件不再读写。直接工具的任务也记在这里。
-- 「已过期」（`upstream`）和复用（`inputRevision`）的判断搬进服务，行为不变。
-- 生成记录现在最多 1000 条；超出时先去掉失败、取消和节点已不再用到的任务，留下节点的版本。
+**3a 做什么**（`refactor/media-jobs`）
 
-**测试**：`test/tools.test.ts`、`test/canvas-api.test.ts`（借助 `test/canvas-generation.ts`）、`test/agent-tools.test.ts`、`test/media-tools.test.ts`、`test/turn-checkpoints.test.ts`（生成中不占住检查点）；迁移 fixture：旧 `jobs.json`、读不懂的 `jobs.json`。
+- 任务一条一个文件，放在 `.ohmygame/jobs/`；加载时把 `canvas/jobs.json` 拆过去（去掉旧的重试 `input`），已有的任务文件不覆盖，旧文件随后删除。
+- 成功的任务全部保留（节点的版本来自它们）；失败和取消的只留最新 80 条。任务接口仍返回进行中的加最新 80 条已结束的。
+- 项目文件夹里的任务属于这个项目，复制、示例、导入不再改写 `projectId`。
 
-**文档**：`docs/canvas-agent.md`、`docs/media-tools.md`、`docs/checkpoints.md`（如有变化）。
+**3b 做什么**
 
-**完成**：画布生成和直接工具对同一组参数发出的请求相同（测试里比对）；重新生成后节点有两个版本（两条任务、两个条目），显示新的那个。
+- 新增 `src/daemon/media-generation.ts`：`mediaRequest` 把配方（工具、参数、输入素材的项目路径）拼成请求，`saveGeneratedMedia` 保存产物（按 prompt 命名，登记 prompt、音频和 3D 信息、3D 预览图）。
+- `CanvasStore.generateNode`、`regenerateFrom` 和 `agent-tools.ts` 的六个直接工具都改用它；拼请求的代码只留一份（参考图、视频引用、3D 源模型、动画源模型、音频设置）。
+- `generate_image` 补上参考图（`imagePaths`），和图片节点一致；直接工具的 3D 参考图也接受 WebP。
+- 「已过期」（`upstream`）和复用（`inputRevision`）的判断留在 `CanvasStore`，行为不变。
+- 直接工具的任务记录移到 PR 4：那时它们才有画板和节点，任务才有归属。
+
+**测试**：`test/game-design.test.ts`（任务文件、迁移、读不懂的文件）、`test/agent-tools.test.ts`（同样的参考图得到同样的请求、产物命名和登记）、`test/projects.test.ts`、`test/project-archive.test.ts`。
+
+**文档**：`docs/canvas-agent.md`、`docs/media-tools.md`、`docs/runtime.md`、`docs/checkpoints.md`、`docs/project-archives.md`。
+
+**完成**：画布生成和直接工具对同一组参数发出的请求相同（测试里比对），产物保存方式相同。
 
 ### PR 4 · `feat/agent-media-on-canvas`：Agent 的产物上画布（决策 4）· 关闭 #767
 
 **做什么**
 
 - 六个直接工具：产物放上画板（没有画布先建），参数加 `boardId`、`nodeId`；输入路径是已有节点的产物时引用那个节点；返回 `boardId`、`nodeId`、素材 ID、路径。新节点由自动布局放在画板上，标注由 Agent 生成。
+- 直接工具的任务和画布的一样记在 `.ohmygame/jobs/`，带画板和节点，作为节点的版本。
 - `inspect_media_models` 覆盖 3D 模型和动画动作（按模型和骨骼版本列出动作名和 ID）。
 - `canvas/AGENTS.md`（`CANVAS_INSTRUCTIONS`）补上 `model-3d`、`animate-3d` 节点；直接工具的描述各加一句会放上画板。
 - 外部 MCP（`external-mcp.ts`）同样生效；`integrations/skills/ohmygame-studio/SKILL.md` 和预装的 web-game-studio Skill 里「独立素材用 `generate_3d_asset`」改掉，补上动画和音频。

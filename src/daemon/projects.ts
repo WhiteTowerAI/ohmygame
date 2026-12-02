@@ -107,6 +107,9 @@ function assertEditableWorkspacePath(value: string): void {
   if (!plugin && parts[0] === "canvas") throw new ProjectAssetError("Manage Canvas documents and boards in Design", 409);
 }
 
+/** A smaller picture of a media file, such as a 3D model's. */
+type MediaPreview = { bytes: Uint8Array; extension: "png" | "jpg" };
+
 export class ProjectManager {
   readonly #projects = new Map<string, ProjectState>();
   readonly #metadataWrites = new Map<string, Promise<unknown>>();
@@ -649,7 +652,7 @@ export class ProjectManager {
     contents: Uint8Array,
     metadata: {
       prompt?: string;
-      preview?: { bytes: Uint8Array; extension: "png" | "jpg" };
+      preview?: MediaPreview;
       /** What is known of a 3D model, such as which way it faces, for processing it later. */
       model3d?: ProjectAsset["model3d"];
     } = {},
@@ -673,20 +676,7 @@ export class ProjectManager {
     }
     const assetPath = relativePath.split(path.sep).join("/");
     const normalizedPrompt = metadata.prompt?.trim();
-    let previewPath: string | undefined;
-    if (metadata.preview) {
-      await ensureDirectory(path.join(project.workspacePath, PROJECT_DATA_DIRECTORY), true);
-      await ensureDirectory(path.join(project.workspacePath, ...ASSET_PREVIEWS_DIRECTORY.split("/")), true);
-      previewPath = `${ASSET_PREVIEWS_DIRECTORY}/${path.parse(fileName).name}.${metadata.preview.extension}`;
-      const previewDestination = path.join(project.workspacePath, ...previewPath.split("/"));
-      const previewTemporary = `${previewDestination}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(previewTemporary, metadata.preview.bytes, { flag: "wx" });
-        await rename(previewTemporary, previewDestination);
-      } finally {
-        await rm(previewTemporary, { force: true });
-      }
-    }
+    const previewPath = metadata.preview && await this.#writePreview(project, assetPath, metadata.preview);
     await registerProjectAsset(project.workspacePath, {
       name: fileName,
       path: assetPath,
@@ -699,6 +689,23 @@ export class ProjectManager {
     await this.touch(id);
     if (!unchanged) this.#assetAdded(project, { path: assetPath, origin: "generated", ...(normalizedPrompt ? { prompt: normalizedPrompt } : {}) });
     return assetPath;
+  }
+
+  /** Saves a smaller picture of a media file, such as a 3D model's, returning its path. */
+  async #writePreview(project: ProjectState, assetPath: string, preview: MediaPreview): Promise<string> {
+    await ensureDirectory(path.join(project.workspacePath, PROJECT_DATA_DIRECTORY), true);
+    await ensureDirectory(path.join(project.workspacePath, ...ASSET_PREVIEWS_DIRECTORY.split("/")), true);
+    // Media names repeat once a file is renamed or removed; a preview's name never does, so it can't replace another's.
+    const previewPath = `${ASSET_PREVIEWS_DIRECTORY}/${path.posix.parse(assetPath).name}-${randomUUID().slice(0, 8)}.${preview.extension}`;
+    const destination = path.join(project.workspacePath, ...previewPath.split("/"));
+    const temporary = `${destination}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, preview.bytes, { flag: "wx" });
+      await rename(temporary, destination);
+    } finally {
+      await rm(temporary, { force: true });
+    }
+    return previewPath;
   }
 
   #assetAdded(project: ProjectState, asset: Parameters<NonNullable<ProjectManager["onAssetAdded"]>>[1]): void {
@@ -726,7 +733,10 @@ export class ProjectManager {
     id: string,
     name: string,
     source: { file: string } | { bytes: Uint8Array },
-    options: { origin?: "generated" | "imported"; placement?: "asset" | "reference"; prompt?: string; audio?: AudioAssetData; source?: string } = {},
+    options: {
+      origin?: "generated" | "imported"; placement?: "asset" | "reference"; prompt?: string; audio?: AudioAssetData; source?: string;
+      preview?: MediaPreview; model3d?: ProjectAsset["model3d"];
+    } = {},
   ): Promise<string> {
     const project = this.#projects.get(id);
     if (!project) throw new ProjectAssetError("Project not found", 404);
@@ -742,11 +752,12 @@ export class ProjectManager {
       const added = await this.#storeImportedAsset(id, name, (temporary) => "file" in source
         ? copyFile(source.file, temporary, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
         : writeFile(temporary, source.bytes, { flag: "wx" }),
-      placement === "reference" ? CONVERSATION_REFERENCES_DIRECTORY.split("/") : mediaFolder("imported"));
+      placement === "reference" ? CONVERSATION_REFERENCES_DIRECTORY.split("/") : mediaFolder(origin));
       if (options.audio) await writeAudioCompanions(path.join(project.workspacePath, added), options.audio);
       // A sound copied from another project keeps what its generation recorded beside it.
       else if ("file" in source && await lstat(`${source.file}.audio.json`).then((stats) => stats.isFile(), () => false))
         await copyFile(`${source.file}.audio.json`, path.join(project.workspacePath, `${added}.audio.json`), constants.COPYFILE_EXCL);
+      const preview = options.preview && await this.#writePreview(project, added, options.preview);
       await registerProjectAsset(project.workspacePath, {
         name: path.posix.basename(added),
         path: added,
@@ -754,6 +765,9 @@ export class ProjectManager {
         purpose: placement === "reference" ? "reference" : "asset",
         ...(prompt ? { prompt } : {}),
         ...(options.source ? { source: options.source } : {}),
+        ...(options.audio ? { audio: options.audio } : {}),
+        ...(preview ? { preview } : {}),
+        ...(options.model3d ? { model3d: options.model3d } : {}),
       }, true);
       return added;
     });

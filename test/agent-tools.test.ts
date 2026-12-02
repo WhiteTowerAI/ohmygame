@@ -20,6 +20,8 @@ import type { MediaAsset, LibrarySource, LibrarySourceResults, LibrarySourceSear
 import type { ImageGenerator } from "../src/daemon/openai-image.js";
 import { ProjectManager } from "../src/daemon/projects.js";
 import { ToolRunner } from "../src/daemon/tools.js";
+import { mediaRequest } from "../src/daemon/media-generation.js";
+import { readProjectAssets } from "../src/daemon/project-assets.js";
 import { listWorkspaceFiles } from "../src/daemon/workspace.js";
 import type { VideoGenerator } from "../src/daemon/video-generation.js";
 import { WEB_GAME_USE_CAPABILITIES, type GameRuntimeAdapter } from "../src/shared/playtest.js";
@@ -316,10 +318,45 @@ describe("agent tools", () => {
     const relativePath = text.replace("Generated image saved to ", "");
 
     expect(tool.name).toBe("generate_image");
-    expect(relativePath).toMatch(new RegExp(`^\\.ohmygame/media/generated/image-[0-9a-f-]+\\.${extension}$`));
+    expect(relativePath).toBe(`.ohmygame/media/generated/A-forest.${extension}`);
     expect(result.details).toEqual({ artifact: { type: "image", path: relativePath, mediaType } });
     expect(await readFile(path.join(project.workspacePath, relativePath), "utf8")).toBe("generated image");
     expect(await readdir(path.join(dataDirectory, "tools", "runs"))).toEqual([]);
+  });
+
+  it("sends project images the way a canvas node does", async () => {
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-agent-tool-"));
+    const projects = new ProjectManager(dataDirectory);
+    await projects.load();
+    const project = await projects.create("Game");
+    const png = await sharp({ create: { width: 2, height: 2, channels: 4, background: "#f00" } }).png().toBuffer();
+    const webp = await sharp(png).webp().toBuffer();
+    await mkdir(path.join(project.workspacePath, "art"));
+    await writeFile(path.join(project.workspacePath, "art/hero.webp"), webp);
+    await writeFile(path.join(project.workspacePath, "art/walk.gif"), await sharp(png).gif().toBuffer());
+    await writeFile(path.join(project.workspacePath, "art/notes.txt"), "not a picture");
+    const asPng = { mediaType: "image/png", data: expect.any(String) };
+    // A GIF is sent as its first frame; a 3D generator gets WebP as PNG.
+    expect(await mediaRequest(project.workspacePath, { toolId: "generate-image", request: { prompt: "Hero" }, images: ["art/hero.webp", "art/walk.gif"] }))
+      .toEqual({ toolId: "generate-image", request: { prompt: "Hero", images: [{ mediaType: "image/webp", data: webp.toString("base64") }, asPng] } });
+    expect(await mediaRequest(project.workspacePath, { toolId: "image-to-3d", request: {}, images: ["art/hero.webp"] })).toEqual({ toolId: "image-to-3d", request: { images: [asPng] } });
+    expect(await mediaRequest(project.workspacePath, { toolId: "generate-video", request: { prompt: "Run", references: [{ type: "image", path: "./art/hero.webp" }] } }))
+      .toEqual({ toolId: "generate-video", request: { prompt: "Run", references: [{ type: "image", path: "./art/hero.webp" }] } });
+    await expect(mediaRequest(project.workspacePath, { toolId: "generate-image", request: { prompt: "Hero" }, images: ["art/notes.txt"] })).rejects.toThrow();
+    await expect(mediaRequest(project.workspacePath, { toolId: "generate-video", request: { prompt: "Run", references: [{ type: "image", path: "art/gone.png" }] } })).rejects.toMatchObject({ statusCode: 400 });
+
+    const generate = vi.fn<ImageGenerator["generate"]>(async () => ({ bytes: Buffer.from("generated image"), mediaType: "image/png" }));
+    const runner = new ToolRunner(dataDirectory, { generate });
+    await runner.load();
+    const tool = createAgentTools(project, runner, projects).find(({ name }) => name === "generate_image")!;
+    const result = await tool.execute("call-1", { prompt: "Hero running", imagePaths: ["art/hero.webp"], resolution: "1K", aspectRatio: "1:1" }, undefined, undefined, {} as never);
+    expect(generate.mock.calls[0]![0]).toMatchObject({ images: [{ mediaType: "image/webp", data: webp.toString("base64") }] });
+    expect(result.details).toMatchObject({ artifact: { path: ".ohmygame/media/generated/Hero-running.png" } });
+    expect(Object.values((await readProjectAssets(project.workspacePath)).assets)).toEqual([expect.objectContaining({ path: ".ohmygame/media/generated/Hero-running.png", prompt: "Hero running", origin: "generated" })]);
+    // Records that can't be read would refuse the result, so the generator isn't paid.
+    await writeFile(path.join(project.workspacePath, ".ohmygame/assets.json"), "{ damaged");
+    await expect(tool.execute("call-2", { prompt: "Hero jumping" }, undefined, undefined, {} as never)).rejects.toThrow();
+    expect(generate).toHaveBeenCalledTimes(1);
   });
 
   it("uses the effective image catalog for portrait dimensions and rejects unsupported requests before submission", async () => {
@@ -364,6 +401,11 @@ describe("agent tools", () => {
     await expect(tool.execute("override", { prompt: "A forest", imageModel: square, aspectRatio: "9:16" }, undefined, undefined, {} as never))
       .rejects.toThrow("Supported dimensions: 1K (1:1).");
     expect(generate).not.toHaveBeenCalled();
+    // Reference images need both dimensions: one the model takes, or a node's default pair for a model that sets its own size.
+    const reference = { mediaType: "image/png" as const, data: "cG5n" };
+    expect(await requests.image({ prompt: "A forest", images: [reference] }, defaults.image)).toMatchObject({ resolution: "1K", aspectRatio: "1:1" });
+    expect(await requests.image({ prompt: "A forest", images: [reference], aspectRatio: "9:16" } as RunImageToolRequest, defaults.image)).toMatchObject({ resolution: "2K", aspectRatio: "9:16" });
+    expect(await requests.image({ prompt: "A forest", images: [reference], imageModel: codex })).toMatchObject({ resolution: "1K", aspectRatio: "1:1" });
     // A complete pair is left for the provider to check, as canvas nodes send it.
     expect(await requests.image({ prompt: "A forest", resolution: "1K", aspectRatio: "9:16" }, defaults.image))
       .toEqual({ prompt: "A forest", imageModel: defaults.image, resolution: "1K", aspectRatio: "9:16" });
@@ -542,10 +584,10 @@ describe("agent tools", () => {
     const text = result.content[0]?.type === "text" ? result.content[0].text : "";
     const relativePath = text.replace("Generated 3D model saved to ", "");
 
-    expect(relativePath).toMatch(/^\.ohmygame\/media\/generated\/model-[0-9a-f-]+\.glb$/);
+    expect(relativePath).toBe(".ohmygame/media/generated/model.glb");
     expect(await readFile(path.join(project.workspacePath, relativePath))).toEqual(TEST_GLB);
     const model = (await listWorkspaceFiles(project.workspacePath)).find((file) => file.path === relativePath);
-    expect(model?.previewPath).toMatch(/^\.ohmygame\/asset-previews\/model-[0-9a-f-]+\.png$/);
+    expect(model?.previewPath).toMatch(/^\.ohmygame\/asset-previews\/model-[0-9a-f]{8}\.png$/);
     expect(await readFile(path.join(project.workspacePath, model?.previewPath ?? ""), "utf8")).toBe("source image");
     expect(result.details).toEqual({ artifact: { type: "model", path: relativePath, mediaType: "model/gltf-binary" } });
     expect(await readdir(path.join(dataDirectory, "tools", "runs"))).toEqual([]);
@@ -578,7 +620,7 @@ describe("agent tools", () => {
     const text = result.content[0]?.type === "text" ? result.content[0].text : "";
     const relativePath = text.replace("Generated video saved to ", "");
 
-    expect(relativePath).toMatch(/^\.ohmygame\/media\/generated\/video-[0-9a-f-]+\.mp4$/);
+    expect(relativePath).toMatch(/^\.ohmygame\/media\/generated\/Slow-camera[^/]*\.mp4$/);
     expect(await readFile(path.join(project.workspacePath, relativePath), "utf8")).toBe("generated mp4");
     expect(result.details).toEqual({ artifact: { type: "video", path: relativePath, mediaType: "video/mp4" } });
     expect(await readdir(path.join(dataDirectory, "tools", "runs"))).toEqual([]);
@@ -602,7 +644,7 @@ describe("agent tools", () => {
     const text = result.content[0]?.type === "text" ? result.content[0].text : "";
     const relativePath = text.split("\n")[0]!.replace("Generated audio saved to ", "");
 
-    expect(relativePath).toMatch(/^\.ohmygame\/media\/generated\/speech-[0-9a-f-]+\.mp3$/);
+    expect(relativePath).toBe(".ohmygame/media/generated/Welcome.mp3");
     expect(await readFile(path.join(project.workspacePath, relativePath), "utf8")).toBe("generated mp3");
     expect(result.details).toEqual({ artifact: { type: "audio", path: relativePath, mediaType: "audio/mpeg" } });
     expect(generate).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Welcome", kind: "speech", voiceId: "narrator", model }), undefined, expect.objectContaining({ begin: expect.any(Function) }));

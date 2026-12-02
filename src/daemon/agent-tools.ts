@@ -6,17 +6,18 @@ import { PROJECT_GUIDES } from "./project-guides.js";
 import { supportsBrowserGameServices } from "./agent-prompts.js";
 import { createWebFetchTool } from "./web-fetch.js";
 import { randomUUID } from "node:crypto";
-import { readFile, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { defineTool, type ToolDefinition as PiToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { IMAGE_ASPECT_RATIOS, IMAGE_RESOLUTIONS, VIDEO_ASPECT_RATIOS, VIDEO_RESOLUTIONS, MODEL_3D_MIN_POLYCOUNT, type Model3DAnimationAction, type PlanState, type ProjectState, type PromptMode, type QuestionnaireResult, type QuestionnaireInput, type RunVideoToolRequest, type ToolId, type ToolJob, type ToolRun } from "../shared/contracts.js";
+import { IMAGE_ASPECT_RATIOS, IMAGE_MAX_REFERENCE_IMAGES, IMAGE_RESOLUTIONS, VIDEO_ASPECT_RATIOS, VIDEO_RESOLUTIONS, MODEL_3D_MIN_POLYCOUNT, type Model3DAnimationAction, type PlanState, type ProjectState, type PromptMode, type QuestionnaireResult, type QuestionnaireInput, type RunVideoToolRequest, type ToolId, type ToolJob, type ToolRun } from "../shared/contracts.js";
 import { DEFAULT_ANIMATION_ACTION_IDS, DEFAULT_CHARACTER_HEIGHT_METERS, MAX_ANIMATION_ACTIONS } from "../shared/generation-config.js";
 import { buildsWebPreview, supportsWebPreview } from "../shared/project-runtime.js";
 import { isAppWidePlugin } from "../shared/plugin-manifest.js";
 import type { ProjectManager } from "./projects.js";
 import type { ToolRunner } from "./tools.js";
 import { getWorkspaceMedia } from "./workspace.js";
+import { mediaRequest, saveGeneratedMedia, type MediaRecipe } from "./media-generation.js";
 import type { GameRuntimeAdapter, GameUseOpenTarget } from "../shared/playtest.js";
 import type { WebSearchExecution, WebSearchInput } from "../shared/web-search.js";
 import { createGameUseTool } from "./playtest-tools.js";
@@ -24,7 +25,7 @@ import { checkCanvasWorkspace } from "./canvas-check.js";
 import type { CanvasStore } from "./canvas-workspace.js";
 import { readProjectAssets } from "./project-assets.js";
 import { CanvasError } from "./canvas-files.js";
-import { AUDIO_KINDS, AUDIO_OUTPUT_FORMATS, AUDIO_PROMPT_MAX_LENGTH, AUDIO_SAMPLE_RATES, AUDIO_VOICE_ID_MAX_LENGTH, AUDIO_VOICE_ID_PATTERN, audioExtension, audioSettings, type AudioGenerationRequest } from "../shared/audio.js";
+import { AUDIO_KINDS, AUDIO_OUTPUT_FORMATS, AUDIO_PROMPT_MAX_LENGTH, AUDIO_SAMPLE_RATES, AUDIO_VOICE_ID_MAX_LENGTH, AUDIO_VOICE_ID_PATTERN, audioSettings, type AudioGenerationRequest } from "../shared/audio.js";
 import { inspectPluginDraft } from "./plugin-draft.js";
 import { composeGif, composeVideo, cropImage, extractGifFrames, extractVideoStrip, splitImageGrid, withMediaTask, zipMediaOutputs, type MediaOutput } from "./media-tools.js";
 import { MAX_MEDIA_FRAMES } from "../shared/media-tools.js";
@@ -141,36 +142,24 @@ export function createAgentTools(
   const sourcesFirst = searchAssets
     ? " For a game asset, call asset_search first unless you already searched for it in this conversation: the asset sources the person turned on may already have a suitable one, and asset_use adds it."
     : "";
-  const saveGeneratedAudio = async (
-    request: AudioGenerationRequest,
-    prompt: string,
-    prefix: string,
-    signal?: AbortSignal,
-  ) => {
-    const ignored = mediaModels ? mediaModels.ignored("audio", request, signal).catch(() => []) : Promise.resolve([]);
-    const run = await tools.run("generate-audio", request, signal, project.id);
+  /** Runs a generator the way a canvas node does and saves what it makes the same way. */
+  const generateMedia = async (recipe: MediaRecipe, signal?: AbortSignal, prompt?: string) => {
+    const { toolId, request } = await mediaRequest(project.workspacePath, recipe);
+    // Records that can't be read would refuse the result, so nothing is paid for, as on the canvas.
+    await readProjectAssets(project.workspacePath);
+    const run = await tools.run(toolId, request, signal, project.id);
     try {
-      const output = run.files.find((file) => file.role === "audio") ?? run.files[0];
-      if (!output) throw new Error("Audio generator returned no output");
-      const file = await tools.file(run.id, output.name);
-      if (!file) throw new Error("Generated audio could not be read");
-      signal?.throwIfAborted();
-      const extension = audioExtension(output.mediaType);
-      const relativePath = await projects.addGeneratedAsset(project.id, `${prefix}-${run.id}.${extension}`, file.bytes, {
-        prompt,
-      });
-      const companionPaths: string[] = [];
-      for (const companion of run.files.filter((file) => file.role === "metadata")) {
-        const file = await tools.file(run.id, companion.name);
-        if (!file) throw new Error("Audio companion could not be read");
-        companionPaths.push(await projects.addGeneratedAsset(project.id, `${prefix}-${run.id}.${extension}.${companion.name.slice(output.name.length + 1)}`, file.bytes));
-      }
-      const skipped = await ignored;
-      return {
-        content: [{ type: "text" as const, text: `Generated audio saved to ${relativePath}${companionPaths.length ? `\nCompanion files: ${companionPaths.join(", ")}` : ""}${ignoredNote(skipped)}` }],
-        details: { artifact: { type: "audio", path: relativePath, mediaType: output.mediaType }, ...(skipped.length ? { ignored: skipped } : {}) },
-      };
+      return { run, ...await saveGeneratedMedia(project, projects, tools, run, prompt ?? ("prompt" in request ? request.prompt : undefined), signal) };
     } finally { await tools.removeRun(run.id); }
+  };
+  const saveGeneratedAudio = async (request: AudioGenerationRequest, signal?: AbortSignal) => {
+    const ignored = mediaModels ? mediaModels.ignored("audio", request, signal).catch(() => []) : Promise.resolve([]);
+    const { path: relativePath, output } = await generateMedia({ toolId: "generate-audio", request }, signal);
+    const skipped = await ignored;
+    return {
+      content: [{ type: "text" as const, text: `Generated audio saved to ${relativePath}${output.audio ? `\nCompanion files: ${relativePath}.audio.json` : ""}${ignoredNote(skipped)}` }],
+      details: { artifact: { type: "audio", path: relativePath, mediaType: output.mediaType }, ...(skipped.length ? { ignored: skipped } : {}) },
+    };
   };
   const imageSource = async (sourcePath: string) => {
     const source = await getWorkspaceMedia(project.workspacePath, sourcePath);
@@ -449,6 +438,7 @@ export function createAgentTools(
       resolution: Type.Optional(Type.Union(IMAGE_RESOLUTIONS.map((value) => Type.Literal(value)), { description: "Output resolution. If omitted with an aspect ratio, OhMyGame picks a compatible resolution. Do not combine with size." })),
       aspectRatio: Type.Optional(Type.Union(IMAGE_ASPECT_RATIOS.map((value) => Type.Literal(value)), { description: "Output aspect ratio, for example 9:16 for portrait. If omitted with a resolution, OhMyGame picks a compatible ratio. Do not combine with size." })),
       params: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Number(), Type.Boolean()]), { description: "Values for the model's own settings, by key, such as a camera view. inspect_media_models lists a model's settings under params; leave out a setting to use its default. Only for a model that lists settings." })),
+      imagePaths: Type.Optional(Type.Array(Type.String(), { minItems: 1, maxItems: IMAGE_MAX_REFERENCE_IMAGES, description: "Project images to use as references, such as a character to keep consistent. PNG, JPEG, WebP or GIF (its first frame)." })),
     }),
     execute: async (_toolCallId, input, signal) => {
       signal?.throwIfAborted();
@@ -463,26 +453,12 @@ export function createAgentTools(
         ...(input.params && Object.keys(input.params).length ? { params: input.params } : {}),
       };
       const ignored = mediaModels ? mediaModels.ignored("image", request, signal).catch(() => []) : Promise.resolve([]);
-      const run = await tools.run("generate-image", request, signal, project.id);
-      try {
-        const output = run.files[0];
-        if (!output) throw new Error("Image generator returned no output");
-        const file = await tools.file(run.id, output.name);
-        if (!file) throw new Error("Generated image could not be read");
-        signal?.throwIfAborted();
-        // The run already named its output by type, such as output.gif.
-        const fileName = `image-${run.id}${path.extname(output.name)}`;
-        const relativePath = await projects.addGeneratedAsset(project.id, fileName, file.bytes, {
-          prompt: run.prompt ?? input.prompt,
-        });
-        const skipped = await ignored;
-        return {
-          content: [{ type: "text", text: `Generated image saved to ${relativePath}${pluginChangeNote(run)}${ignoredNote(skipped)}` }],
-          details: { artifact: { type: "image", path: relativePath, mediaType: output.mediaType }, ...(skipped.length ? { ignored: skipped } : {}) },
-        };
-      } finally {
-        await tools.removeRun(run.id);
-      }
+      const { run, path: relativePath, output } = await generateMedia({ toolId: "generate-image", request, ...(input.imagePaths ? { images: input.imagePaths } : {}) }, signal);
+      const skipped = await ignored;
+      return {
+        content: [{ type: "text", text: `Generated image saved to ${relativePath}${pluginChangeNote(run)}${ignoredNote(skipped)}` }],
+        details: { artifact: { type: "image", path: relativePath, mediaType: output.mediaType }, ...(skipped.length ? { ignored: skipped } : {}) },
+      };
     },
   }), defineTool({
     name: "list_background_removal_models",
@@ -500,20 +476,9 @@ export function createAgentTools(
     parameters: Type.Object({ sourcePath: imageSourceParameter, model: mediaModelParameter() }),
     execute: async (_toolCallId, input, signal) => {
       signal?.throwIfAborted();
-      const source = await getWorkspaceMedia(project.workspacePath, input.sourcePath);
-      if (!["image/png", "image/jpeg", "image/webp"].includes(source.contentType)) throw new Error("Choose a PNG, JPEG or WebP image");
-      const run = await tools.run("remove-image-background", { model: input.model, image: { mediaType: source.contentType as "image/png" | "image/jpeg" | "image/webp", data: (await readFile(source.absolutePath)).toString("base64") } }, signal, project.id);
-      try {
-        const output = run.files[0];
-        const file = output && await tools.file(run.id, output.name);
-        if (!file) throw new Error("Background removal returned no readable image");
-        signal?.throwIfAborted();
-        const relativePath = await projects.addGeneratedAsset(project.id, `cutout-${run.id}.png`, file.bytes, {
-          prompt: "Remove background",
-        });
-        return { content: [{ type: "text", text: `Background removed: ${relativePath}` }],
-          details: { artifact: { type: "image", path: relativePath, mediaType: "image/png" } } };
-      } finally { await tools.removeRun(run.id); }
+      const { path: relativePath, output } = await generateMedia({ toolId: "remove-image-background", request: { model: input.model }, images: [input.sourcePath] }, signal);
+      return { content: [{ type: "text", text: `Background removed: ${relativePath}` }],
+        details: { artifact: { type: "image", path: relativePath, mediaType: output.mediaType } } };
     },
   }), defineTool({
     name: PI_TOOL_NAMES["image-to-3d"],
@@ -521,7 +486,7 @@ export function createAgentTools(
     description: "Generate a GLB from images or text, retexture a source GLB, or remesh it with Meshy/Tripo. Choose an available 3D model connection. Hyper3D retexture requires a source model and one image; Meshy/Tripo accept one image or a texture prompt. Cloud supports image generation only." + sourcesFirst,
     parameters: Type.Object({
       operation: Type.Optional(Type.Union([Type.Literal("image"), Type.Literal("text"), Type.Literal("retexture"), Type.Literal("remesh")], { description: "Defaults to image" })),
-      imagePath: Type.Optional(Type.String({ description: "Path to a PNG/JPEG reference; required for image generation and Hyper3D retexture" })),
+      imagePath: Type.Optional(Type.String({ description: "Path to a PNG, JPEG or WebP reference; required for image generation and Hyper3D retexture" })),
       imagePaths: Type.Optional(Type.Array(Type.String(), { maxItems: 5, description: "Multiple generation views, instead of imagePath" })),
       prompt: Type.Optional(Type.String({ description: "Object description for text generation, or material/style description for retexture" })),
       sourcePath: Type.Optional(Type.String({ description: "Source GLB path for retexture/remesh" })),
@@ -534,40 +499,17 @@ export function createAgentTools(
       signal?.throwIfAborted();
       if (input.imagePath && input.imagePaths) throw new Error("Use imagePath or imagePaths, not both");
       const imagePaths = input.imagePaths ?? (input.imagePath ? [input.imagePath] : []);
-      const images = await Promise.all(imagePaths.map(async (file) => {
-        const source = await getWorkspaceMedia(project.workspacePath, file);
-        if (source.contentType !== "image/png" && source.contentType !== "image/jpeg") throw new Error("3D references require PNG or JPEG");
-        return { mediaType: source.contentType as "image/png" | "image/jpeg", data: (await readFile(source.absolutePath)).toString("base64") };
-      }));
-      const run = await tools.run("image-to-3d", {
+      // A model made from a picture is named and described by that picture's prompt.
+      const sourcePrompt = input.prompt ?? (imagePaths[0] ? await projects.generatedAssetPrompt(project.id, imagePaths[0]) : undefined);
+      const { path: relativePath, output } = await generateMedia({ toolId: "image-to-3d", request: {
         model: input.model, operation: input.operation, prompt: input.prompt,
         sourcePath: input.sourcePath,
-        targetPolycount: input.targetPolycount, texture: input.texture, pbr: input.pbr, options: input.options, images,
-      }, signal, project.id);
-      try {
-        const output = run.files[0];
-        if (!output) throw new Error("3D generator returned no output");
-        const file = await tools.file(run.id, output.name);
-        if (!file) throw new Error("Generated 3D model could not be read");
-        signal?.throwIfAborted();
-        const sourcePrompt = input.prompt ?? (imagePaths[0] ? await projects.generatedAssetPrompt(project.id, imagePaths[0]) : undefined);
-        const relativePath = await projects.addGeneratedAsset(project.id, `model-${run.id}.glb`, file.bytes, {
-          ...(sourcePrompt ? { prompt: sourcePrompt } : {}),
-          ...(output.model3d ? { model3d: output.model3d } : {}),
-          ...(file.preview ? {
-            preview: {
-              bytes: file.preview.bytes,
-              extension: file.preview.mediaType === "image/png" ? "png" : "jpg",
-            },
-          } : {}),
-        });
-        return {
-          content: [{ type: "text", text: `Generated 3D model saved to ${relativePath}` }],
-          details: { artifact: { type: "model", path: relativePath, mediaType: output.mediaType } },
-        };
-      } finally {
-        await tools.removeRun(run.id);
-      }
+        targetPolycount: input.targetPolycount, texture: input.texture, pbr: input.pbr, options: input.options,
+      }, images: imagePaths }, signal, sourcePrompt);
+      return {
+        content: [{ type: "text", text: `Generated 3D model saved to ${relativePath}` }],
+        details: { artifact: { type: "model", path: relativePath, mediaType: output.mediaType } },
+      };
     },
   }), defineTool({
     name: PI_TOOL_NAMES["animate-3d"],
@@ -596,26 +538,16 @@ export function createAgentTools(
         ? input.actions.map((name) => findAnimationAction(library, name))
         : library.some((action) => typeof action.id === "string") ? library.filter((action) => ["Idle", "Walk", "Run", "Jump", "Slash", "Hurt", "Fall", "March"].includes(action.name))
         : DEFAULT_ANIMATION_ACTION_IDS.flatMap((id) => library.filter((action) => action.id === id));
-      const run = await tools.run("animate-3d", {
+      const { path: relativePath, output } = await generateMedia({ toolId: "animate-3d", request: {
         path: source.relativePath,
         model: input.model, options,
         actionIds: [...new Set(actions.map((action) => action.id))],
         ...(input.heightMeters !== undefined ? { heightMeters: input.heightMeters } : {}),
-      }, signal, project.id);
-      try {
-        const output = run.files[0];
-        if (!output) throw new Error("3D animation returned no output");
-        const file = await tools.file(run.id, output.name);
-        if (!file) throw new Error("Animated 3D model could not be read");
-        signal?.throwIfAborted();
-        const relativePath = await projects.addGeneratedAsset(project.id, `model-animated-${run.id}.glb`, file.bytes, output.model3d ? { model3d: output.model3d } : {});
-        return {
-          content: [{ type: "text", text: `Animated 3D model saved to ${relativePath} with clips: ${actions.map((action) => action.name).join(", ")}` }],
-          details: { artifact: { type: "model", path: relativePath, mediaType: output.mediaType } },
-        };
-      } finally {
-        await tools.removeRun(run.id);
-      }
+      } }, signal);
+      return {
+        content: [{ type: "text", text: `Animated 3D model saved to ${relativePath} with clips: ${actions.map((action) => action.name).join(", ")}` }],
+        details: { artifact: { type: "model", path: relativePath, mediaType: output.mediaType } },
+      };
     },
   }), defineTool({
     name: PI_TOOL_NAMES["generate-video"],
@@ -631,35 +563,19 @@ export function createAgentTools(
     }),
     execute: async (_toolCallId, input, signal) => {
       signal?.throwIfAborted();
-      const source = input.imagePath ? await getWorkspaceMedia(project.workspacePath, input.imagePath) : undefined;
-      if (source && source.contentType !== "image/png" && source.contentType !== "image/jpeg" && source.contentType !== "image/webp") {
-        throw new Error("Video generation requires a PNG, JPEG, or WebP image");
-      }
       const request: RunVideoToolRequest = {
         prompt: input.prompt,
         model: input.model,
         duration: input.duration,
         aspectRatio: input.aspectRatio,
         resolution: input.resolution,
-        ...(source ? { references: [{ type: "image", path: source.relativePath }] } : {}),
+        ...(input.imagePath ? { references: [{ type: "image", path: input.imagePath }] } : {}),
       };
-      const run = await tools.run("generate-video", request, signal, project.id);
-      try {
-        const output = run.files[0];
-        if (!output) throw new Error("Video generator returned no output");
-        const file = await tools.file(run.id, output.name);
-        if (!file) throw new Error("Generated video could not be read");
-        signal?.throwIfAborted();
-        const relativePath = await projects.addGeneratedAsset(project.id, `video-${run.id}.mp4`, file.bytes, {
-          prompt: input.prompt,
-        });
-        return {
-          content: [{ type: "text", text: `Generated video saved to ${relativePath}` }],
-          details: { artifact: { type: "video", path: relativePath, mediaType: output.mediaType } },
-        };
-      } finally {
-        await tools.removeRun(run.id);
-      }
+      const { path: relativePath, output } = await generateMedia({ toolId: "generate-video", request }, signal);
+      return {
+        content: [{ type: "text", text: `Generated video saved to ${relativePath}` }],
+        details: { artifact: { type: "video", path: relativePath, mediaType: output.mediaType } },
+      };
     },
   }), defineTool({
     name: "crop_image",
@@ -810,7 +726,7 @@ export function createAgentTools(
     execute: async (_toolCallId, input, signal) => saveGeneratedAudio({
       ...audioSettings(input), prompt: input.prompt, kind: input.kind, model: input.model,
       durationSeconds: input.durationSeconds, loop: input.loop, instrumental: input.instrumental,
-    }, input.prompt, input.kind ?? "audio", signal),
+    }, signal),
   }), defineTool({
     name: "canvas_check",
     label: "Check Canvas",

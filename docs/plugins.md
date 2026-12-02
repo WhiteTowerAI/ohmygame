@@ -2350,7 +2350,7 @@ The file is a PNG, JPEG or WebP image, a sound, a video or a 3D model of at
 most 200 MB, named with its type; a `File` keeps its own name unless given
 one. Its data must be the type its name says, and SVG isn't taken, since it
 can hold a script. `prompt`, at most 1,000 characters, says what it was made
-from. It is copied into the project's `.ohmygame/media/imported/` as
+from. It is copied into the project's `.ohmygame/media/generated/` as
 generated; the person sees a toast as each one comes.
 Only a page that shows adds, at most 2 at once and 20 a minute; a Plugin
 Builder preview doesn't add to the person's projects

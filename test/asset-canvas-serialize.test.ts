@@ -208,7 +208,7 @@ describe("3D processing node serialization", () => {
     expect(normalizeModel3DConfig({ model, targetPolycount: 20000 }, model, "remesh").targetPolycount).toBe(20000);
     const saved = { model: { provider: model.provider, id: model.id }, targetPolycount: 1800000 };
     expect(normalizeModel3DConfig(saved, undefined, "remesh").targetPolycount).toBe(1800000);
-    expect(buildModel3DToolRequest(saved, [], "remesh").targetPolycount).toBe(1800000);
+    expect(buildModel3DToolRequest(saved, "remesh").targetPolycount).toBe(1800000);
   });
   it.each(["meshy", "tripo"])("uses %s remesh limits for a native connection saved without runtime catalog data", (provider) => {
     const node = toAssetCanvasNode({ id: "remesh", type: "model-3d", position: { x: 0, y: 0 }, data: {
@@ -217,7 +217,7 @@ describe("3D processing node serialization", () => {
     } });
     if (node.type !== "model-3d") throw new Error("Expected model node");
     expect(node.data.targetPolycount).toBe(provider === "meshy" ? 30_000 : 4_000);
-    expect(buildModel3DToolRequest(node.data, [], node.data.operation).targetPolycount).toBe(node.data.targetPolycount);
+    expect(buildModel3DToolRequest(node.data, node.data.operation).targetPolycount).toBe(node.data.targetPolycount);
   });
   it("keeps remesh face counts above the geometry model's generation limit in saved requests", () => {
     const node = toAssetCanvasNode({ id: "remesh", type: "model-3d", position: { x: 0, y: 0 }, data: {
@@ -227,7 +227,7 @@ describe("3D processing node serialization", () => {
     if (node.type !== "model-3d") throw new Error("Expected model node");
     const saved = JSON.parse(JSON.stringify(node.data));
     expect(saved.targetPolycount).toBe(300_000);
-    expect(buildModel3DToolRequest(saved, [], saved.operation).targetPolycount).toBe(300_000);
+    expect(buildModel3DToolRequest(saved, saved.operation).targetPolycount).toBe(300_000);
   });
   it("keeps source, prompt links and operation versions in history and clipboard", async () => {
     const { createCanvasClipboard, duplicateCanvasSelection, parseCanvasClipboard } = await import("../src/renderer/asset-canvas-clipboard.js");
