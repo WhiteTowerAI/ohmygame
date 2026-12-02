@@ -14,7 +14,7 @@ vi.doMock(path.resolve("src/renderer/auth.tsx"), () => ({ useAuth: () => ({ stat
 vi.doMock(path.resolve("src/renderer/provider-models.tsx"), () => ({ ProviderModels: ({ providerId }: { providerId: string }) => <div data-model-provider={providerId}>Models</div> }));
 vi.doMock(path.resolve("src/renderer/custom-provider-model-list.tsx"), () => ({ CustomProviderModels: ({ settings }: { settings: { id: string } }) => <div data-model-provider={settings.id}>Models</div> }));
 vi.doMock(path.resolve("src/renderer/plugin-media-models.tsx"), () => ({ PluginMediaModels: () => <div>Plugin models</div> }));
-vi.doMock(path.resolve("src/renderer/media-model-defaults.tsx"), () => ({ GlobalMediaModelDefaults: () => <section aria-label="Default models" />, ChatModelDefaultRow: () => null }));
+vi.doMock(path.resolve("src/renderer/media-model-defaults.tsx"), () => ({ GlobalMediaModelDefaults: () => <section aria-label="Default models" /> }));
 const { ModelsSettings } = await import("../src/renderer/models-settings.js");
 
 let container: HTMLDivElement;
@@ -287,22 +287,32 @@ it("leads with default models once something is connected, then every provider, 
   expect(catalogue.textContent).toContain("tripo");
   expect(catalogue.textContent).toContain("meshy");
 
-  // A link for one kind opens the list filtered to it.
+  // The kind from a link is used once.
   for (const [kind, shown] of [["audio", false], ["3d", true]] as const) {
-    await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} kind={kind} onViewChange={() => {}} onOpenAgents={() => {}} />));
+    await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} link={{ kind }} onViewChange={() => {}} onOpenAgents={() => {}} />));
     const filtered = container.querySelector('[aria-label="All providers"]')!;
     expect(filtered.querySelector('[aria-selected="true"]')?.textContent).toBe(kind === "3d" ? "3D" : "Audio");
     expect(filtered.textContent?.includes("tripo")).toBe(shown);
   }
+  await show();
+  const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  const selectedTab = () => tabs().find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent;
+  expect(selectedTab()).toBe("All");
+  await act(async () => tabs().find((tab) => tab.textContent === "3D")!.click());
+  await act(async () => root.render(<ModelsSettings view={{ page: "provider", provider: provider("meshy") }} onViewChange={() => {}} onOpenAgents={() => {}} />));
+  await show();
+  expect(selectedTab()).toBe("3D");
+
+  // Clicking Providers in Settings resets even when the visit had no kind in its URL.
+  await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} link={{}} onViewChange={() => {}} onOpenAgents={() => {}} />));
+  expect(selectedTab()).toBe("All");
 
   // Added goes with the last provider in it, and the list shows them all again.
-  await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={() => {}} />));
-  const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
   await act(async () => tabs().find((tab) => tab.textContent === "Added 1")!.click());
   api.providers.mockResolvedValue([idle("meshy"), idle("tripo")]);
   await act(async () => { window.dispatchEvent(new Event("ohmygame-models-changed")); });
   await vi.waitFor(() => expect(tabs().map((tab) => tab.textContent)).not.toContain("Added 1"));
-  expect(tabs().find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent).toBe("All");
+  expect(selectedTab()).toBe("All");
   expect(container.querySelector('[aria-label="All providers"]')!.textContent).toContain("tripo");
 });
 

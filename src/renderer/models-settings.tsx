@@ -74,6 +74,9 @@ import "./settings.css";
 
 export type ModelsView = { page: "providers" } | { page: "provider"; provider: ProviderSummary };
 
+/** Each navigation supplies a new link; opening a detail keeps the current one. */
+export interface ProvidersLink { kind?: ProviderCapability }
+
 const SEEDANCE_PROVIDER_IDS = new Set(["volcengine-ark", "byteplus-modelark"]);
 const MINIMAX_PROVIDER_IDS = new Set(["minimax-video-cn", "minimax-video-global"]);
 type ProviderFilter = "all" | "added" | ProviderCapability;
@@ -93,14 +96,19 @@ const PROVIDER_CAPABILITY_LABELS: Record<ProviderCapability, string> = {
   audio: t("capability.audio"),
 };
 
-export function ModelsSettings({ view, kind, onViewChange, onOpenAgents }: { view: ModelsView; kind?: ProviderCapability; onViewChange: (view: ModelsView) => void; onOpenAgents: () => void }) {
+export function ModelsSettings({ view, link, onViewChange, onOpenAgents }: { view: ModelsView; link?: ProvidersLink; onViewChange: (view: ModelsView) => void; onOpenAgents: () => void }) {
+  const [pickedFilter, setFilter] = useState<ProviderFilter>(link?.kind ?? "all");
+  useEffect(() => { setFilter(link?.kind ?? "all"); }, [link]);
   const openProvider = (provider: ProviderSummary): void => onViewChange({ page: "provider", provider });
-  if (view.page === "providers") return <ProviderList kind={kind} onProvider={openProvider} />;
+  if (view.page === "providers") return <ProviderList pickedFilter={pickedFilter} onFilterChange={setFilter} onProvider={openProvider} />;
   return <ProviderAuthView provider={view.provider} onBack={() => onViewChange({ page: "providers" })} onCompleted={() => onViewChange({ page: "providers" })} onOpenAgents={onOpenAgents} />;
 }
 
-/** `kind` filters the catalogue to the providers that make it. */
-function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvider: (provider: ProviderSummary) => void }) {
+function ProviderList({ pickedFilter, onFilterChange, onProvider }: {
+  pickedFilter: ProviderFilter;
+  onFilterChange: (filter: ProviderFilter) => void;
+  onProvider: (provider: ProviderSummary) => void;
+}) {
   const auth = useAuth();
   const userId = auth.state.status === "signed-in" ? auth.state.user.id : undefined;
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
@@ -110,8 +118,6 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
   const [moreOpen, setMoreOpen] = useState(false);
   const [adding, setAdding] = useState<"custom" | LocalModelProviderId>();
   const [pending, setPending] = useState<Set<string>>(new Set());
-  const [pickedFilter, setCapability] = useState<ProviderFilter>(kind ?? "all");
-  useEffect(() => { if (kind) setCapability(kind); }, [kind]);
   // The market says which vendors' plugins can be installed; without it the built-in connections stay.
   const [market, setMarket] = useState<readonly MarketPlugin[]>();
   useEffect(() => {
@@ -225,7 +231,7 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
       {adding ? <CustomProviderDialog initialProvider={adding === "custom" ? undefined : LOCAL_MODEL_PROVIDERS[adding]} onClose={() => setAdding(undefined)} onSaved={(saved) => {
         setAdding(undefined);
         setQuery("");
-        setCapability("all");
+        onFilterChange("all");
         // The new provider's page follows, where its models are managed.
         void listProviders().then((list) => {
           setProviders(list);
@@ -250,7 +256,7 @@ function ProviderList({ kind, onProvider }: { kind?: ProviderCapability; onProvi
         </header>
         <div className="settings-catalogue-filters">
           <SearchInput value={query} onChange={setQuery} placeholder={t("providers.search")} label={t("providers.search")} />
-          <Tabs variant="pills" label={t("providers.filterLabel")} tabs={filters} value={capability} onChange={setCapability} />
+          <Tabs variant="pills" label={t("providers.filterLabel")} tabs={filters} value={capability} onChange={onFilterChange} />
         </div>
         {loading ? <div className="settings-loading-row"><Spinner size="md" />{t("providers.loadingProviders")}</div> : null}
         {!loading && catalogue.length === 0 ? <SettingsNote>{t("providers.noMatch")}</SettingsNote> : null}
