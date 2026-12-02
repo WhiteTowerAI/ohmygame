@@ -11,15 +11,15 @@ import {
   DEFAULT_MODEL_3D_CONFIG,
   DEFAULT_VIDEO_NODE_CONFIG,
 } from "./generation-config.js";
-import { boardContentValidator, layoutValidator, positionValidator } from "./canvas-validators.js";
-import { canvasNodeContent, canvasNodeLayout, contentNodeSizeIssue, isResizableCanvasNodeType, withoutContentNodeSize } from "./canvas-node-layout.js";
+import { boardContentValidator, layoutValidator } from "./canvas-validators.js";
+import { contentNodeSizeIssue, isResizableCanvasNodeType, withoutContentNodeSize } from "./canvas-node-layout.js";
 import { withPixelArtStyle } from "./canvas-pixel-style.js";
 
 export type AssetCanvasStarter = "image" | "video" | "model-3d" | "audio";
 
 export function createAssetCanvasDocument(): AssetCanvasDocument {
   return {
-    version: 1,
+    version: 2,
     editorLayout: { version: 1, nodes: {}, viewport: { x: 64, y: 32, zoom: 1 }, view: "canvas" },
     viewport: { width: 1280, height: 720 },
     nodes: [],
@@ -84,6 +84,7 @@ export function validateAssetCanvasDocument(document: AssetCanvasDocument): void
     throw new Error("Editor layout Node IDs must exactly match board Nodes");
   }
   for (const node of document.nodes) {
+    if (!node.position) throw new Error(`Node ${node.id} has no position`);
     const layout = document.editorLayout.nodes[node.id]!;
     if (!isResizableCanvasNodeType(node.type) && [node.width, node.height, layout.width, layout.height].some((value) => value !== undefined)) {
       throw new Error(contentNodeSizeIssue(node));
@@ -165,10 +166,8 @@ export function isAssetCanvasDocument(value: unknown): value is AssetCanvasDocum
   if (!value || typeof value !== "object") return false;
   const document = value as AssetCanvasDocument;
   try {
-    const { editorLayout, ...rest } = document;
-    const persisted = { ...rest, nodes: rest.nodes.map(canvasNodeContent) };
-    if (!boardContentValidator.Check(persisted) || !layoutValidator.Check(editorLayout)) return false;
-    if (!document.nodes.every((node) => positionValidator.Check(canvasNodeLayout(node)))) return false;
+    const { editorLayout, ...content } = document;
+    if (!boardContentValidator.Check(content) || !layoutValidator.Check(editorLayout)) return false;
     validateAssetCanvasDocument(document);
     return true;
   } catch {

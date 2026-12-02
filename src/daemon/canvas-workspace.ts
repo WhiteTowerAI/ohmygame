@@ -4,10 +4,10 @@ import { canvasChainHasCycle, canvasChainTextStep, canvasDownstream, canvasNodeS
 import { tableValidator, layoutValidator } from "../shared/canvas-validators.js";
 import { CANVAS_TABLE_SCHEMA, createCanvasTable, isCanvasTable, canvasTablePath, type CanvasTable, type CanvasTableDetail } from "../shared/canvas-table.js";
 import { createHash, randomUUID } from "node:crypto";
-import { applyCanvasNodeLayout, canvasNodeContent, canvasNodeLayout, contentNodeSizeIssue, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
-import { lstat, readFile, rm, stat } from "node:fs/promises";
+import { applyCanvasNodeLayout, canvasNodeLayout, contentNodeSizeIssue, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
+import { lstat, readFile, rm, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
-import type { AssetCanvasNode, AssetCanvasReference, ProjectState, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
+import type { AssetCanvasNode, AssetCanvasNodeLayout, AssetCanvasReference, ProjectState, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
 import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
 import { canvasNodeAssetIds } from "../shared/canvas-assets.js";
 import { migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
@@ -24,6 +24,7 @@ import { mediaRequest, nodeRecipe, saveGeneratedMedia, type CanvasTarget, type M
 import { readProjectAssets, registerProjectAsset } from "./project-assets.js";
 import { pruneMediaJobs, readMediaJobs, writeMediaJob, type StoredJob } from "./media-jobs.js";
 import { sameJson } from "../shared/same-json.js";
+import { canvasViewStorage, readCanvasView, saveCanvasView } from "./canvas-views.js";
 import type { ProjectWrites } from "./project-writes.js";
 export { CanvasError } from "./canvas-files.js";
 
@@ -38,6 +39,17 @@ export function withCanvasLock<T>(workspace: string, operation: () => Promise<T>
 const validId = (id: string) => { if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id)) throw new CanvasError("Invalid canvas ID"); return id; };
 /** A canvas file's revision, as the editor and the agent compare it. */
 export const revision = (value: unknown) => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
+const LAYOUT_INSTRUCTIONS = "- Each node in boards/<id>.json has its position, and text, document, table and group nodes also their width/height; media and generation nodes size to their content. A node without a position is placed beside the others, so set positions only when the user asks to arrange the canvas.";
+const GROUP_INSTRUCTIONS = "- Group nodes have data.name and a required width/height. A node may have parentId pointing at a group; its position is relative to that group. Parents must exist and cannot form cycles. Removing a group in the editor removes its descendants; ungrouping preserves them.";
+const BOARD_FILE_ROW = "| boards/<id>.json | Node IDs, positions, text/document/table/group sizes, optional titles/descriptions, content and references; a node without a position is placed automatically |";
+// compat: since beta.5.13, remove from beta.7 and 2027-01-05. Generated lines from before boards held their own layout.
+// Only these lines are replaced, so whatever else a project added to its AGENTS.md or README.md stays.
+const LEGACY_LAYOUT_LINES: readonly (readonly [string, string])[] = [
+  ["- editor/<board-id>.json stores positions, zoom, and width/height for text, document, table, and group nodes only; media and generation nodes size to their content. fitView requests a one-time fit when a remixed board is first opened; the editor clears it after saving the new viewport. New nodes are placed automatically; layout edits are only needed when the user asks to arrange the canvas.\n", `${LAYOUT_INSTRUCTIONS}\n`],
+  ["- Group nodes have data.name and a required width/height in editor layout. A node may have parentId pointing at a group; its position is relative to that group. Parents must exist and cannot form cycles. Removing a group in the editor removes its descendants; ungrouping preserves them.\n", `${GROUP_INSTRUCTIONS}\n`],
+  ["| boards/<id>.json | Node IDs, optional titles/descriptions, content and references |\n", `${BOARD_FILE_ROW}\n`],
+  ["| editor/<id>.json | Positions, text/document/table node dimensions and canvas viewport; missing node positions are filled automatically |\n", ""],
+];
 const CANVAS_INSTRUCTIONS = `# Canvas workspace
 
 Canvas files are the source of truth in both Design and Asset Canvas. Use normal read, edit, and write tools to create and change boards, nodes, documents, and references.
@@ -47,8 +59,8 @@ Canvas files are the source of truth in both Design and Asset Canvas. Use normal
 - boards/<id>.json contains nodes and their content. Every node may have a title and a description of its purpose. Document bodies live in documents/<id>.md, referenced by documentId. Table data lives in tables/<id>.json, referenced by tableId; register tables in index.json. Keep row/column IDs stable and match cells to their column types.
 - Give nodes meaningful titles. Descriptions explain their intended role; do not describe unseen image pixels as verified facts.
 - For game work, identify reference mockups and production assets in node titles/descriptions. Record production assets' intended gameplay use in the design document; reference mockups do not fulfill those requirements.
-- editor/<board-id>.json stores positions, zoom, and width/height for text, document, table, and group nodes only; media and generation nodes size to their content. fitView requests a one-time fit when a remixed board is first opened; the editor clears it after saving the new viewport. New nodes are placed automatically; layout edits are only needed when the user asks to arrange the canvas.
-- Group nodes have data.name and a required width/height in editor layout. A node may have parentId pointing at a group; its position is relative to that group. Parents must exist and cannot form cycles. Removing a group in the editor removes its descendants; ungrouping preserves them.
+${LAYOUT_INSTRUCTIONS}
+${GROUP_INSTRUCTIONS}
 - The project's media are recorded in .ohmygame/assets.json (outside canvas/): asset IDs mapped to names, workspace-relative paths, optional descriptions and generation prompts. Use the same ID for the same asset across boards. References with type "library" resolve through these records.
 - Read actual image files with read when judging their appearance. A name, description, or generation prompt is not proof of what the image shows.
 - promptSource references a text or document node. Text and document nodes accept references to text, document, image, or image asset nodes as AI source material. images, references, and source declare dependencies; their canvas lines are derived. Do not duplicate these relationships in edges.
@@ -70,20 +82,26 @@ The canvas edits ordinary project files. Documents are Markdown, and media files
 | File | Content |
 | --- | --- |
 | index.json | Board IDs/names, document and table IDs/titles, and mainDocumentId |
-| boards/<id>.json | Node IDs, optional titles/descriptions, content and references |
+${BOARD_FILE_ROW}
 | documents/<id>.md | Canonical document body |
 | tables/<id>.json | Typed columns and rows with stable IDs; cells keyed by column ID |
-| editor/<id>.json | Positions, text/document/table node dimensions and canvas viewport; missing node positions are filled automatically |
 | schemas/ | Exact persisted file contracts |
 
 Read AGENTS.md for editing conventions. Asset IDs and their project-relative paths are recorded in .ohmygame/assets.json; Markdown image links are relative to the document file. Node IDs need only be unique within their board; asset, document and table IDs are shared across the canvas workspace.
 `;
 export async function ensureCanvasContract(workspace: string, replaceReadme = false): Promise<void> {
-  for (const [name, value] of [["index", CANVAS_INDEX_SCHEMA], ["board", CANVAS_BOARD_SCHEMA], ["layout", CANVAS_LAYOUT_SCHEMA], ["table", CANVAS_TABLE_SCHEMA]] as const) {
+  for (const [name, value] of [["index", CANVAS_INDEX_SCHEMA], ["board", CANVAS_BOARD_SCHEMA], ["table", CANVAS_TABLE_SCHEMA]] as const) {
     const file = `schemas/${name}.schema.json`, text = `${JSON.stringify(value, null, 2)}\n`;
     if (await readCanvasFile(workspace, file) !== text) await writeAtomic(workspace, file, text);
   }
-  for (const [name, text] of [["AGENTS.md", CANVAS_INSTRUCTIONS], ["README.md", CANVAS_README]] as const) if ((replaceReadme && name === "README.md") || await readCanvasFile(workspace, name) === undefined) await writeAtomic(workspace, name, text);
+  // compat: since beta.5.13, remove from beta.7 and 2027-01-05. The layout files it described are gone.
+  await removeCanvasFile(workspace, "schemas/layout.schema.json");
+  for (const [name, text] of [["AGENTS.md", CANVAS_INSTRUCTIONS], ["README.md", CANVAS_README]] as const) {
+    const current = await readCanvasFile(workspace, name);
+    if ((replaceReadme && name === "README.md") || current === undefined) { await writeAtomic(workspace, name, text); continue; }
+    const upgraded = LEGACY_LAYOUT_LINES.reduce((value, [before, after]) => value.replace(before, after), current);
+    if (upgraded !== current) await writeAtomic(workspace, name, upgraded);
+  }
 }
 export async function readCanvasIndex(workspace: string): Promise<CanvasWorkspaceIndex | undefined> {
   const text = await readCanvasFile(workspace, "index.json", 512_000);
@@ -176,50 +194,95 @@ async function writeCanvasTable(workspace: string, table: CanvasTable): Promise<
 export async function readCanvasBoard(workspace: string, id: string): Promise<CanvasBoardDetail | undefined> {
   return (await inspectCanvasBoard(workspace, id))?.detail;
 }
-/** Reads a board and lists tolerated problems that canvas_check reports but the editor ignores: in its layout, and in the board file. */
-export async function inspectCanvasBoard(workspace: string, id: string): Promise<{ detail: CanvasBoardDetail; issues: string[]; boardIssues: string[] } | undefined> {
+/** Reads a board and lists tolerated problems in it that canvas_check reports but the editor ignores. */
+export async function inspectCanvasBoard(workspace: string, id: string): Promise<InspectedBoard | undefined> {
   const name = `boards/${validId(id)}.json`, text = await readCanvasFile(workspace, name);
   if (text === undefined) return undefined;
   return inspectCanvasBoardText(workspace, id, text);
 }
-async function inspectCanvasBoardText(workspace: string, id: string, text: string): Promise<{ detail: CanvasBoardDetail; issues: string[]; boardIssues: string[] }> {
+type InspectedBoard = {
+  detail: CanvasBoardDetail; issues: string[];
+  /** The view a version 1 board kept in its layout file, which this computer now keeps. */
+  legacyView?: Pick<CanvasBoard["editorLayout"], "viewport" | "fitView">;
+};
+// compat: since beta.5.13, remove from beta.7 and 2027-01-05. Version 1 kept positions, sizes and the view in editor/<id>.json.
+const legacyLayoutName = (id: string) => `editor/${validId(id)}.json`;
+/** Removes a file Design no longer writes, and its folder once that is empty. */
+async function removeCanvasFile(workspace: string, name: string): Promise<void> {
+  let file: string;
+  try { file = await canvasPath(workspace, name); }
+  catch (cause) { if ((cause as NodeJS.ErrnoException).code === "ENOENT") return; throw cause; }
+  await rm(file, { force: true });
+  await rmdir(path.dirname(file)).catch(() => undefined);
+}
+/**
+ * Writes a version 1 board as one file, keeping the view its layout file held on this computer unless it was
+ * waiting to be fitted. Callers hold the canvas lock.
+ */
+async function migrateLegacyBoard(workspace: string, storage: string, { detail, legacyView }: InspectedBoard): Promise<CanvasBoardDetail> {
+  if (!legacyView) return detail;
+  const { id } = detail.board;
+  if (!legacyView.fitView && !(await readCanvasView(storage, id))) await saveCanvasView(storage, id, legacyView.viewport);
+  // An agent may have changed either file since they were read.
+  if ((await inspectCanvasBoard(workspace, id))?.detail.revision !== detail.revision) throw new CanvasError("The board changed while it was being updated. Open it again.", 409);
+  const written = await writeCanvasBoard(workspace, detail.board);
+  await removeCanvasFile(workspace, legacyLayoutName(id));
+  return written;
+}
+function withLegacyLayout(value: unknown, layout: CanvasBoard["editorLayout"]): unknown {
+  const board = value as { version?: unknown; nodes?: unknown };
+  if (board?.version !== 1 || !Array.isArray(board.nodes) || !board.nodes.every((node) => typeof node?.id === "string")) return value;
+  const fitted = fitCanvasLayout(board.nodes as AssetCanvasNode[], layout);
+  return { ...board, version: 2, nodes: (board.nodes as AssetCanvasNode[]).map((node) => placedNode(node, fitted.nodes[node.id]!)) };
+}
+/** A node with its place and size written after its type, where a reader of the file looks for them. */
+function placedNode(node: AssetCanvasNode, { x, y, width, height }: AssetCanvasNodeLayout): AssetCanvasNode {
+  const { id, type, position: _position, width: _width, height: _height, ...rest } = node;
+  return { id, type, position: { x, y }, ...(width !== undefined ? { width } : {}), ...(height !== undefined ? { height } : {}), ...rest } as AssetCanvasNode;
+}
+async function inspectCanvasBoardText(workspace: string, id: string, text: string): Promise<InspectedBoard> {
   const name = `boards/${validId(id)}.json`;
   let legacyAudio: string[] = [];
+  // Only a version 1 board reads it, so a leftover beside a version 2 board can't stop it opening.
+  const layoutFile = await readCanvasFile(workspace, legacyLayoutName(id)).then((text) => ({ text }), (error: unknown) => ({ error, text: undefined }));
+  const layoutText = layoutFile.text;
+  let legacy: CanvasBoard["editorLayout"] | undefined;
   const raw = parseCanvasJson<Omit<CanvasBoard, "editorLayout">>(text, name, CANVAS_BOARD_SCHEMA, boardFileValidator, (value) => {
+    if ((value as { version?: unknown })?.version === 1) {
+      if ("error" in layoutFile) throw layoutFile.error;
+      legacy = layoutText === undefined ? createAssetCanvasDocument().editorLayout : parseCanvasJson<CanvasBoard["editorLayout"]>(layoutText, legacyLayoutName(id), CANVAS_LAYOUT_SCHEMA, layoutValidator);
+      value = withLegacyLayout(value, legacy);
+    }
     const migrated = migrateLegacyAudioNodes(value);
     legacyAudio = migrated.migrated;
     return migrated.value;
   });
-  const layoutName = `editor/${id}.json`, layoutText = await readCanvasFile(workspace, layoutName);
-  const layout = layoutText === undefined ? createAssetCanvasDocument().editorLayout : parseCanvasJson<CanvasBoard["editorLayout"]>(layoutText, layoutName, CANVAS_LAYOUT_SCHEMA, layoutValidator);
-  const editorLayout = fitCanvasLayout(raw.nodes, layout), issues: string[] = [];
-  const boardIssues = legacyAudio.map((nodeId) => `Node ${nodeId}: saved in an older audio shape. It opens as type "audio" with its text in prompt, without audioReferences, audioReferenceSerial or subtitles, and with any legacy Seed Audio reference moved to its current provider. Save it that way.`);
+  const placed = fitCanvasLayout(raw.nodes, { ...createAssetCanvasDocument().editorLayout, nodes: Object.fromEntries(raw.nodes.flatMap((node) => node.position ? [[node.id, node.position]] : [])) });
+  const editorLayout = { ...placed, nodes: Object.fromEntries(raw.nodes.map((node) => [node.id, canvasNodeLayout({ ...node, position: placed.nodes[node.id]! })])) };
+  const issues = legacyAudio.map((nodeId) => `Node ${nodeId}: saved in an older audio shape. It opens as type "audio" with its text in prompt, without audioReferences, audioReferenceSerial or subtitles, and with any legacy Seed Audio reference moved to its current provider. Save it that way.`);
   for (const node of raw.nodes) {
     const { width, height, ...position } = editorLayout.nodes[node.id]!;
     if (isResizableCanvasNodeType(node.type) || (width === undefined && height === undefined)) continue;
-    // Older agent edits could size content-sized nodes; ignore the size so those boards still open.
+    // Older edits could size content-sized nodes; ignore the size so those boards still open.
     editorLayout.nodes[node.id] = position;
     issues.push(contentNodeSizeIssue(node));
   }
-  const board = { ...raw, editorLayout, nodes: raw.nodes.map((node) => applyCanvasNodeLayout(node, editorLayout.nodes[node.id]!)) };
+  const board = { ...raw, editorLayout, nodes: raw.nodes.map((node) => placedNode(node, editorLayout.nodes[node.id]!)) };
   // The file schemas were checked above; validate cross-node rules once.
   try { validateAssetCanvasDocument(board); }
   catch (cause) { throw new CanvasError(`canvas/${name}: ${cause instanceof Error ? cause.message : String(cause)}`); }
   if (board.id !== id) throw new CanvasError(`canvas/${name}: board ID does not match its file name`);
-  return { detail: { board, revision: revision([text, layoutText ?? ""]) }, issues, boardIssues };
+  return { detail: { board, revision: revision([text, legacy ? layoutText ?? "" : ""]) }, issues, ...(legacy ? { legacyView: { viewport: legacy.viewport, fitView: legacy.fitView } } : {}) };
 }
-/** A board as its file stores it, without the editor's layout and view. */
-function canvasBoardContent({ editorLayout: _editorLayout, ...content }: CanvasBoard) {
-  return { ...content, nodes: content.nodes.map(canvasNodeContent) };
+/** A board as its file stores it: each node with its place, without the view. */
+function canvasBoardContent({ editorLayout, ...content }: CanvasBoard) {
+  return { ...content, nodes: content.nodes.map((node) => placedNode(node, editorLayout.nodes[node.id]!)) };
 }
 async function writeCanvasBoard(workspace: string, board: CanvasBoard): Promise<CanvasBoardDetail> {
   if (!isCanvasBoard(board)) throw new CanvasError("Invalid canvas board");
-  const { editorLayout } = board;
-  const persisted = canvasBoardContent(board);
-  const text = `${JSON.stringify(persisted, null, 2)}\n`;
+  const text = `${JSON.stringify(canvasBoardContent(board), null, 2)}\n`;
   if (Buffer.byteLength(text) > 4 * 1024 * 1024) throw new CanvasError("Canvas board is too large");
   await writeAtomic(workspace, `boards/${validId(board.id)}.json`, text);
-  await writeJson(workspace, `editor/${board.id}.json`, editorLayout);
   return (await readCanvasBoard(workspace, board.id))!;
 }
 const documentLink = (file: string) => `../../${file.split("/").map(encodeURIComponent).join("/")}`;
@@ -238,16 +301,16 @@ export async function renameCanvasDocumentLinks(workspace: string, from: string,
 }
 
 /** Takes assets off the boards and their pictures out of the documents; their records are the project's to forget. */
-export async function removeCanvasAssetReferences(workspace: string, assetIds: string | readonly string[]): Promise<void> {
+export async function removeCanvasAssetReferences(workspace: string, storage: string, assetIds: string | readonly string[]): Promise<void> {
   const ids = new Set(typeof assetIds === "string" ? [assetIds] : assetIds);
   if (!ids.size) return;
   const { assets } = await readProjectAssets(workspace);
   await withCanvasLock(workspace, async () => {
     const index = await readCanvasIndex(workspace);
     const boards = await Promise.all((index?.boards ?? []).map(async (entry) => {
-      const detail = await readCanvasBoard(workspace, entry.id);
-      if (!detail) throw new CanvasError("Canvas board data is missing", 409);
-      return detail;
+      const inspected = await inspectCanvasBoard(workspace, entry.id);
+      if (!inspected) throw new CanvasError("Canvas board data is missing", 409);
+      return inspected;
     }));
     const removedLinks = new Set([...ids].flatMap((assetId) => assets[assetId] ? [documentLink(assets[assetId]!.path)] : []));
     if (index && removedLinks.size) {
@@ -257,8 +320,10 @@ export async function removeCanvasAssetReferences(workspace: string, assetIds: s
         if (markdown !== detail.document.markdown) await writeAtomic(workspace, `documents/${detail.document.id}.md`, markdown);
       }
     }
-    for (const detail of boards) {
-      if (!canvasNodeAssetIds(detail.board.nodes).some((assetId) => ids.has(assetId))) continue;
+    for (const inspected of boards) {
+      if (!canvasNodeAssetIds(inspected.detail.board.nodes).some((assetId) => ids.has(assetId))) continue;
+      // compat: since beta.5.13, remove from beta.7 and 2027-01-05. Keep a version 1 board's view before changing it.
+      const detail = await migrateLegacyBoard(workspace, storage, inspected);
       const removed = new Set(detail.board.nodes.filter((node) => node.type === "asset" && ids.has(node.data.assetId)).map((node) => node.id));
       detail.board.nodes = detail.board.nodes.filter((node) => !removed.has(node.id)).map((node) => {
         const data = { ...node.data };
@@ -419,11 +484,19 @@ export class CanvasStore {
   async #board(id: string, boardId: string): Promise<CanvasBoardDetail> {
     const workspace = this.#project(id).workspacePath;
     if (!(await readCanvasIndex(workspace))?.boards.some((board) => board.id === boardId)) throw new CanvasError("Canvas board not found", 404);
-    const detail = this.mediaMigrations.doubao || this.mediaMigrations.elevenlabs || this.mediaMigrations.minimax || this.mediaMigrations.seedance || this.mediaMigrations.model3D?.length
-      ? await this.#migrateMediaBoard(workspace, boardId)
-      : await readCanvasBoard(workspace, boardId);
+    const inspected = await inspectCanvasBoard(workspace, boardId);
+    if (!inspected) throw new CanvasError("Canvas board data is missing", 409);
+    // compat: since beta.5.13, remove from beta.7 and 2027-01-05. A version 1 board is written as one file the first time it opens.
+    let detail: CanvasBoardDetail | undefined = await migrateLegacyBoard(workspace, canvasViewStorage(this.#project(id)), inspected);
+    if (this.mediaMigrations.doubao || this.mediaMigrations.elevenlabs || this.mediaMigrations.minimax || this.mediaMigrations.seedance || this.mediaMigrations.model3D?.length) detail = await this.#migrateMediaBoard(workspace, boardId);
     if (!detail) throw new CanvasError("Canvas board data is missing", 409);
-    return detail;
+    return this.#withView(id, detail);
+  }
+  /** The board as this computer last showed it, or fitted to its nodes when it hasn't. */
+  async #withView(id: string, detail: CanvasBoardDetail): Promise<CanvasBoardDetail> {
+    const view = await readCanvasView(canvasViewStorage(this.#project(id)), detail.board.id);
+    const { fitView: _fitView, ...layout } = detail.board.editorLayout;
+    return { ...detail, board: { ...detail.board, editorLayout: view ? { ...layout, viewport: view } : { ...layout, fitView: true } } };
   }
   // compat: since beta.5.8, remove from beta.7 and 2026-12-18. Only future
   // selections move; historical jobs and output provenance retain their owner.
@@ -458,9 +531,11 @@ export class CanvasStore {
       if (board.nodes.some((node) => node.type === "document" && !existingDocuments.has(node.data.documentId) && !documents.some((document) => document.id === node.data.documentId))) throw new CanvasError("Document reference not found", 404);
       requireCanvasAssets(await readProjectAssets(workspace), canvasNodeAssetIds(board.nodes), canvasNodeAssetIds(current.board.nodes));
       const detail = await writeCanvasBoard(workspace, board);
+      // The view stays on this computer, once the editor has fitted a board it hadn't shown.
+      if (!board.editorLayout.fitView) await saveCanvasView(canvasViewStorage(this.#project(id)), board.id, board.editorLayout.viewport);
       // Moving the view is not editing the project.
       if (!sameJson(canvasBoardContent(current.board), canvasBoardContent(board))) await this.projects.touch(id);
-      return detail;
+      return this.#withView(id, detail);
     });
   }
   async changeBoards(id: string, action: { type: "create"; name: string } | { type: "rename" | "delete" | "move"; boardId: string; name?: string; direction?: number }) {
@@ -480,7 +555,9 @@ export class CanvasStore {
       await writeJson(workspace, "index.json", index);
       if (action.type === "delete") {
         await rm(await canvasPath(workspace, `boards/${validId(action.boardId)}.json`), { force: true });
-        await rm(await canvasPath(workspace, `editor/${action.boardId}.json`), { force: true });
+        // compat: since beta.5.13, remove from beta.7 and 2027-01-05. A version 1 board's layout file.
+        await removeCanvasFile(workspace, legacyLayoutName(action.boardId));
+        await saveCanvasView(canvasViewStorage(this.#project(id)), action.boardId, undefined);
       }
       return index;
     });

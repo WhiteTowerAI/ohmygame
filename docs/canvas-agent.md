@@ -137,8 +137,7 @@ canvas/
   boards/<board-id>.json
   documents/<document-id>.md
   tables/<table-id>.json
-  editor/<board-id>.json
-  schemas/{index,board,layout,table}.schema.json
+  schemas/{index,board,table}.schema.json
 .ohmygame/assets.json   the project's media records, which the canvas refers to by ID
 .ohmygame/jobs/         generation history, one file per job
 .ohmygame/media/        media the canvas generates or copies in
@@ -153,7 +152,7 @@ Boards may also contain `group` nodes with `data.name` and the optional pixel
 density marker `data.pixelStyle`. A grouped node stores
 `parentId` pointing to a group on the same board, and its layout position is
 relative to that parent. Groups can be nested, but parent chains cannot form a
-cycle. Group frames have width and height in `editor/<board-id>.json`. The editor
+cycle. Group frames have width and height in the board file. The editor
 supports grouping selected nodes, ungrouping, dragging nodes between groups,
 copying group trees, and undo/redo. Deleting a group deletes its descendants.
 Copied nodes go on the system clipboard in the canvas's own format
@@ -238,10 +237,14 @@ on the board don't stop it, so parallel chains don't stop each other. Image
 references require a language model that accepts images. A node cannot reference
 itself or, for Document nodes, another node pointing to the same document.
 
-Positions, zoom and the width/height of text, document, table and group nodes live in
-`editor/`. Media and generation nodes size to their content: the editor ignores
-a width/height on them and canvas_check reports it. New nodes get positions
-automatically.
+Each node's `position`, and the width/height of text, document, table and group
+nodes, live in its board file. Media and generation nodes size to their content:
+the editor ignores a width/height on them and canvas_check reports it. A node
+without a position is placed automatically. Pan and zoom are not part of the
+project: the app keeps each board's view in `canvas-views.json` with the
+project's app data, and fits a board it hasn't shown to its nodes. A version 1
+board, whose layout lived in `editor/<board-id>.json`, is rewritten as one file
+the first time it opens, and its view is kept on that computer.
 The agent usually edits only the semantic files. Deleting a board or node
 keeps its documents, tables and media.
 

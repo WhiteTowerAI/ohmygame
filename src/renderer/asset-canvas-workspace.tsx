@@ -3613,7 +3613,7 @@ function assetCanvasDocument(
   model3DModels: readonly Model3DModel[],
 ): AssetCanvasDocument {
   return {
-    version: 1,
+    version: 2,
     editorLayout,
     viewport,
     nodes: orderedCanvasNodes(nodes).map((node) => toAssetCanvasNode(node, model3DModels)),

@@ -17,6 +17,7 @@ import { getWorkspaceMedia, resolveWorkspaceDirectory, resolveWorkspaceEntry } f
 import { legacyLibrary, type LegacyLibrary } from "./legacy-story-assets.js";
 import { isProjectPackageManager } from "./package-manager.js";
 import { removeCanvasAssetReferences, renameCanvasDocumentLinks } from "./canvas-workspace.js";
+import { canvasViewStorage } from "./canvas-views.js";
 import { writeAudioCompanions } from "./audio-files.js";
 import type { AudioAssetData } from "../shared/audio.js";
 import { ProjectCovers } from "./project-covers.js";
@@ -939,7 +940,7 @@ export class ProjectManager {
       await rename(source.absolutePath, removed);
       let previewPaths: string[];
       try {
-        await removeCanvasAssetReferences(project.workspacePath, assetIds);
+        await removeCanvasAssetReferences(project.workspacePath, canvasViewStorage(project), assetIds);
         previewPaths = (await removeProjectAssets(project.workspacePath, source.relativePath)).previews;
       } catch (cause) {
         await rename(removed, source.absolutePath);

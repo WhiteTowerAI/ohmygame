@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/daemon/app.js";
 import { CanvasStore, readCanvasDocument, removeCanvasAssetReferences } from "../src/daemon/canvas-workspace.js";
+import { canvasViewStorage } from "../src/daemon/canvas-views.js";
 import { inspectMediaJobs, pruneMediaJobs, readMediaJobs, writeMediaJob, type StoredJob } from "../src/daemon/media-jobs.js";
 import { ProjectManager } from "../src/daemon/projects.js";
 import { ProjectWrites } from "../src/daemon/project-writes.js";
@@ -109,7 +110,7 @@ describe("Markdown design workspace", () => {
     expect(info).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectId: project.id, toolId: "generate-image" }), "Generation succeeded");
     expect(warn).toHaveBeenCalledOnce();
   });
-  it("persists node sizes in layout files and merges resizing with content edits", async () => {
+  it("persists node sizes in the board file and merges resizing with content edits", async () => {
     const { store, project, boardId } = await runtime();
     const detail = await store.board(project.id, boardId);
     const node: AssetCanvasNode = { id: "notes", type: "text", position: { x: 10, y: 20 }, width: 700, height: 500, data: { text: "Rules", instruction: "" } };
@@ -117,7 +118,7 @@ describe("Markdown design workspace", () => {
     const saved = await store.saveBoard(project.id, detail.board, detail.revision);
     expect(saved.board.nodes.find((node) => node.id === "notes")).toMatchObject({ width: 700, height: 500 });
     const file = JSON.parse(await readFile(path.join(project.workspacePath, `canvas/boards/${boardId}.json`), "utf8"));
-    expect(file.nodes.find((node: AssetCanvasNode) => node.id === "notes")).not.toHaveProperty("width");
+    expect(file.nodes.find((node: AssetCanvasNode) => node.id === "notes")).toMatchObject({ position: { x: 10, y: 20 }, width: 700, height: 500 });
     const local = structuredClone(saved.board), remote = structuredClone(saved.board);
     local.nodes.at(-1)!.width = 900;
     if (remote.nodes.at(-1)!.type === "text") (remote.nodes.at(-1)!.data as { text: string }).text = "Edited elsewhere";
@@ -128,6 +129,10 @@ describe("Markdown design workspace", () => {
     local.editorLayout.nodes.notes = node.position;
     const reset = await store.saveBoard(project.id, local, saved.revision);
     expect(reset.board.nodes.at(-1)).not.toHaveProperty("width");
+    // A group an agent sized but didn't place keeps its size.
+    const boardFile = path.join(project.workspacePath, `canvas/boards/${boardId}.json`), raw = JSON.parse(await readFile(boardFile, "utf8"));
+    raw.nodes.push({ id: "area", type: "group", width: 400, height: 300, data: { name: "Area" } }); await writeFile(boardFile, JSON.stringify(raw));
+    expect((await store.board(project.id, boardId)).board.editorLayout.nodes.area).toMatchObject({ x: expect.any(Number), y: expect.any(Number), width: 400, height: 300 });
   });
 
   it("shares canonical table files across boards and reports damaged files without breaking the canvas", async () => {
@@ -361,17 +366,35 @@ describe("Markdown design workspace", () => {
     expect(generate.mock.calls[1]?.[0].images).toEqual([{ mediaType: "image/png", data: Buffer.from("image").toString("base64") }]);
     expect((await readProjectAssets(project.workspacePath)).assets[reference.id]).toBeDefined();
   });
-  it("opens boards with a legacy size on a content-sized node and reports it", async () => {
+  it("moves a version 1 board's layout into its file and keeps the view on this computer", async () => {
     const { store, project, boardId } = await runtime(fakeGenerator, "asset-canvas");
-    const canvas = path.join(project.workspacePath, "canvas");
-    await writeFile(path.join(canvas, `boards/${boardId}.json`), JSON.stringify({ version: 1, id: boardId, viewport: { width: 1280, height: 720 }, edges: [],
-      nodes: [{ id: "boat", type: "image", data: { prompt: "", resolution: "1K", aspectRatio: "1:1", images: [] } }] }));
-    await writeFile(path.join(canvas, `editor/${boardId}.json`), JSON.stringify({ version: 1, nodes: { boat: { x: 0, y: 0, width: 330, height: 320 } }, viewport: { x: 0, y: 0, zoom: 1 }, view: "canvas" }));
+    const canvas = path.join(project.workspacePath, "canvas"), boardFile = path.join(canvas, `boards/${boardId}.json`), layoutFile = path.join(canvas, `editor/${boardId}.json`);
+    await writeFile(boardFile, JSON.stringify({ version: 1, id: boardId, viewport: { width: 1280, height: 720 }, edges: [],
+      nodes: [{ id: "boat", type: "image", data: { prompt: "", resolution: "1K", aspectRatio: "1:1", images: [] } }, { id: "note", type: "text", data: { text: "", instruction: "" } }] }));
+    await mkdir(path.dirname(layoutFile), { recursive: true });
+    await writeFile(layoutFile, JSON.stringify({ version: 1, nodes: { boat: { x: 40, y: 50, width: 330, height: 320 } }, viewport: { x: 5, y: 6, zoom: 2 }, view: "canvas" }));
+    expect((await checkCanvasWorkspace(project.workspacePath)).issues).toEqual([{ file: `canvas/boards/${boardId}.json`, message: expect.stringContaining("Node boat: image nodes size to their content") }]);
+    // The generated line about layout files is replaced; the project's own lines stay.
+    const agents = path.join(canvas, "AGENTS.md");
+    await writeFile(agents, "# Mine\n- editor/<board-id>.json stores positions, zoom, and width/height for text, document, table, and group nodes only; media and generation nodes size to their content. fitView requests a one-time fit when a remixed board is first opened; the editor clears it after saving the new viewport. New nodes are placed automatically; layout edits are only needed when the user asks to arrange the canvas.\n- Keep my rule.\n");
+    await store.workspace(project.id);
+    expect(await readFile(agents, "utf8")).toMatch(/^# Mine\n- Each node in boards\/<id>\.json has its position[^\n]*\n- Keep my rule\.\n$/);
     const { board } = await store.board(project.id, boardId);
     expect(board.nodes[0]).not.toHaveProperty("width");
-    expect(board.editorLayout.nodes.boat).toEqual({ x: 0, y: 0 });
-    const result = await checkCanvasWorkspace(project.workspacePath);
-    expect(result.issues).toEqual([{ file: `canvas/editor/${boardId}.json`, message: expect.stringContaining("Node boat: image nodes size to their content") }]);
+    expect(board.editorLayout.nodes.boat).toEqual({ x: 40, y: 50 });
+    expect(board.editorLayout.nodes.note).toEqual(expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }));
+    expect(board.editorLayout.viewport).toEqual({ x: 5, y: 6, zoom: 2 }); expect(board.editorLayout).not.toHaveProperty("fitView");
+    const file = JSON.parse(await readFile(boardFile, "utf8"));
+    expect(file).toMatchObject({ version: 2, nodes: [{ id: "boat", type: "image", position: { x: 40, y: 50 } }, { id: "note", position: board.editorLayout.nodes.note }] });
+    expect(file.nodes[0]).not.toHaveProperty("width");
+    await expect(readdir(path.dirname(layoutFile))).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await checkCanvasWorkspace(project.workspacePath)).issues).toEqual([]);
+    // A layout file left beside a version 2 board is no longer read.
+    await mkdir(path.dirname(layoutFile)); await writeFile(layoutFile, "x".repeat(5 * 1024 * 1024));
+    expect((await checkCanvasWorkspace(project.workspacePath)).issues).toEqual([{ file: `canvas/editor/${boardId}.json`, message: expect.stringContaining("No longer read") }]);
+    const opened = await store.board(project.id, boardId);
+    await store.saveBoard(project.id, opened.board, opened.revision);
+    expect((await readFile(layoutFile)).byteLength).toBe(5 * 1024 * 1024);
   });
   it("keeps Markdown canonical and rejects stale saves after disk edits", async () => {
     const { store, project } = await runtime();
@@ -410,9 +433,8 @@ describe("Markdown design workspace", () => {
   it("persists layout once and validates document references", async () => {
     const { store, project, boardId } = await runtime();
     const file = JSON.parse(await readFile(path.join(project.workspacePath, `canvas/boards/${boardId}.json`), "utf8"));
-    expect(file.nodes[0]).not.toHaveProperty("position"); expect(file).not.toHaveProperty("editorLayout");
-    const layout = JSON.parse(await readFile(path.join(project.workspacePath, `canvas/editor/${boardId}.json`), "utf8"));
-    expect(layout.nodes[file.nodes[0].id]).toEqual({ x: 96, y: 96 });
+    expect(file.nodes[0].position).toEqual({ x: 96, y: 96 }); expect(file).not.toHaveProperty("editorLayout");
+    await expect(readFile(path.join(project.workspacePath, `canvas/editor/${boardId}.json`))).rejects.toMatchObject({ code: "ENOENT" });
     const detail = await store.board(project.id, boardId);
     detail.board.nodes.push({ id: "missing", type: "document", position: { x: 0, y: 0 }, data: { documentId: "missing" } }); detail.board.editorLayout.nodes.missing = { x: 0, y: 0 };
     await expect(store.saveBoard(project.id, detail.board, detail.revision)).rejects.toMatchObject({ statusCode: 404 });
@@ -1107,8 +1129,18 @@ describe("Markdown design workspace", () => {
     const { store, project, boardId, node, assets } = await runtime(), asset = await assets.add("garden.png", Buffer.from("image")), board = await store.board(project.id, boardId);
     const image = board.board.nodes[0]!; if (image.type === "image") { image.data.assetId = asset.id; image.data.images = [{ type: "library", assetId: asset.id }]; }
     await store.saveBoard(project.id, board.board, board.revision); expect(await boardNames(store, project.id, boardId, asset.id)).toBe(true);
-    await removeCanvasAssetReferences(project.workspacePath, asset.id); expect(await boardNames(store, project.id, boardId, asset.id)).toBe(false);
+    await removeCanvasAssetReferences(project.workspacePath, canvasViewStorage(project), asset.id); expect(await boardNames(store, project.id, boardId, asset.id)).toBe(false);
     expect((await store.board(project.id, boardId)).board.nodes[0]!.id).toBe(node.id);
+    // A version 1 board that the removal rewrites before it is opened keeps its layout and view.
+    const other = await assets.add("pond.png", Buffer.from("image")), file = path.join(project.workspacePath, `canvas/boards/${boardId}.json`), layoutFile = path.join(project.workspacePath, `canvas/editor/${boardId}.json`);
+    const legacy = JSON.parse(await readFile(file, "utf8"));
+    legacy.version = 1; legacy.nodes = legacy.nodes.map(({ position: _position, ...rest }: AssetCanvasNode) => rest); legacy.nodes[0].data.assetId = other.id;
+    await writeFile(file, JSON.stringify(legacy)); await mkdir(path.dirname(layoutFile), { recursive: true });
+    await writeFile(layoutFile, JSON.stringify({ version: 1, nodes: { [node.id]: { x: 40, y: 50 } }, viewport: { x: 5, y: 6, zoom: 2 }, view: "canvas" }));
+    await removeCanvasAssetReferences(project.workspacePath, canvasViewStorage(project), other.id);
+    const written = JSON.parse(await readFile(file, "utf8")).nodes[0];
+    expect(written.position).toEqual({ x: 40, y: 50 }); expect(written.data).not.toHaveProperty("assetId");
+    expect((await store.board(project.id, boardId)).board.editorLayout.viewport).toEqual({ x: 5, y: 6, zoom: 2 });
   });
   it("protects and clears an animation's Library model reference", async () => {
     const { store, project, boardId, assets } = await runtime(), asset = await assets.add("character.glb", Buffer.from("model")), board = await store.board(project.id, boardId);
@@ -1116,7 +1148,7 @@ describe("Markdown design workspace", () => {
     board.board.editorLayout.nodes.animation = { x: 0, y: 0 };
     await store.saveBoard(project.id, board.board, board.revision);
     expect(await boardNames(store, project.id, boardId, asset.id)).toBe(true);
-    await removeCanvasAssetReferences(project.workspacePath, asset.id);
+    await removeCanvasAssetReferences(project.workspacePath, canvasViewStorage(project), asset.id);
     expect(await boardNames(store, project.id, boardId, asset.id)).toBe(false);
     expect((await store.board(project.id, boardId)).board.nodes.find((node) => node.id === "animation")!.data).not.toHaveProperty("source");
   });
@@ -1337,7 +1369,6 @@ describe("prepared 3D canvas model migration", () => {
   it("migrates on owned load, rejects a stale save and preserves layout, history and native receipts", async () => {
     const { store, migrating, project, boardId, directory, folder, file, before, generation, animation } = await fixture();
     const raw = JSON.parse(await readFile(file, "utf8"));
-    const layoutFile = path.join(folder, "editor", `${boardId}.json`), layout = await readFile(layoutFile, "utf8");
     const history = JSON.stringify([{ input: { model: { provider: "meshy", id: "custom-version" } }, recoveryId: "original" }]);
     await writeFile(path.join(folder, "jobs.json"), history);
     const receipt = path.join(directory, "tools/model3d-tasks/original.json");
@@ -1351,7 +1382,6 @@ describe("prepared 3D canvas model migration", () => {
     expected.nodes.find((node: { id: string }) => node.id === generation.id).data.model.provider = "plugin.ohmygame.meshy.meshy";
     expected.nodes.find((node: { id: string }) => node.id === animation.id).data.model = { provider: "plugin.ohmygame.meshy.meshy", id: "connection" };
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual(expected);
-    expect(await readFile(layoutFile, "utf8")).toBe(layout);
     expect(await readFile(path.join(folder, "jobs.json"), "utf8")).toBe(history);
     expect(await readFile(receipt, "utf8")).toBe(paid);
     const after = await readFile(file, "utf8");
@@ -1429,8 +1459,7 @@ describe("MiniMax canvas model migration", () => {
   it("moves saved selections on owned load while keeping layout, history and other node data", async () => {
     const { store, migrating, project, boardId, folder, file, before } = await fixture();
     const raw = JSON.parse(await readFile(file, "utf8"));
-    const layoutFile = path.join(folder, "editor", `${boardId}.json`);
-    const layout = await readFile(layoutFile, "utf8"), index = await readFile(path.join(folder, "index.json"), "utf8");
+    const index = await readFile(path.join(folder, "index.json"), "utf8");
     const jobs = "opaque historical inputs, task IDs and recovery ownership";
     await writeFile(path.join(folder, "jobs.json"), jobs);
     expect((await store.board(project.id, boardId)).revision).toBe(before.revision);
@@ -1441,7 +1470,6 @@ describe("MiniMax canvas model migration", () => {
     expected.nodes[1].data.model.provider = "plugin.ohmygame.minimax.cn";
     expected.nodes[2].data.model.provider = "plugin.ohmygame.minimax.global";
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual(expected);
-    expect(await readFile(layoutFile, "utf8")).toBe(layout);
     expect(await readFile(path.join(folder, "index.json"), "utf8")).toBe(index);
     expect(await readFile(path.join(folder, "jobs.json"), "utf8")).toBe(jobs);
     const bytes = await readFile(file, "utf8");
@@ -1463,18 +1491,16 @@ describe("MiniMax canvas model migration", () => {
     expect(await readFile(file, "utf8")).toBe(text);
   });
 
-  it.each(["future-version", "unknown-data", "malformed", "wrong-id"])("refuses %s without replacing the board or its layout", async (kind) => {
-    const { migrating, project, boardId, folder, file } = await fixture();
+  it.each(["future-version", "unknown-data", "malformed", "wrong-id"])("refuses %s without replacing the board", async (kind) => {
+    const { migrating, project, boardId, file } = await fixture();
     const raw = JSON.parse(await readFile(file, "utf8"));
-    if (kind === "future-version") raw.version = 2;
+    if (kind === "future-version") raw.version = 99;
     if (kind === "unknown-data") raw.nodes[1].data.future = { preserve: true };
     if (kind === "wrong-id") raw.id = "another-board";
     const bytes = kind === "malformed" ? "{invalid" : JSON.stringify(raw);
     await writeFile(file, bytes);
-    const layoutFile = path.join(folder, "editor", `${boardId}.json`), layout = await readFile(layoutFile, "utf8");
     await expect(migrating.board(project.id, boardId)).rejects.toThrow();
     expect(await readFile(file, "utf8")).toBe(bytes);
-    expect(await readFile(layoutFile, "utf8")).toBe(layout);
   });
 });
 
@@ -1517,14 +1543,12 @@ describe("Seedance canvas model migration", () => {
     ] as const;
     for (const [i, [kind, provider, id]] of cases.entries()) raw.nodes.push({ id: `legacy-${i}`, type: kind, title: "Keep creative direction", data: { ...createAssetGenerationNode(kind, { x: 0, y: 0 }).data, prompt: "A quiet garden", model: { provider, id } } });
     const bytes = JSON.stringify(raw); await writeFile(file, bytes);
-    const layoutFile = path.join(folder, "editor", `${boardId}.json`), layout = await readFile(layoutFile, "utf8");
     const historyFile = path.join(folder, "jobs.json"), history = "opaque paid task IDs and original inputs"; await writeFile(historyFile, history);
     const response = await app.inject(`${base}/boards/${boardId}`);
     expect(response.statusCode, response.body).toBe(200);
     const expected = structuredClone(raw);
     if (committed) for (const [i, [, , , provider]] of cases.entries()) expected.nodes[i].data.model.provider = provider;
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual(expected);
-    expect(await readFile(layoutFile, "utf8")).toBe(layout);
     expect(await readFile(historyFile, "utf8")).toBe(history);
     if (!committed) expect(await readFile(file, "utf8")).toBe(bytes);
     const after = await readFile(file, "utf8");
