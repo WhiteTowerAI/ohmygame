@@ -36,6 +36,8 @@ describe("desktop runtime packaging", () => {
     const frame = "node_modules/@test/library/index.js";
     const code = "throw new Error();\n//# sourceMappingURL=index.js.map\n";
     const run = (...args: string[]) => execFileSync("node", [command, ...args], { cwd: root, encoding: "utf8", stdio: "pipe" });
+    // createPackage resolves after end() and before close. Wait for the writer process to finish.
+    const pack = (source: string, output: string) => execFileSync("node", [require.resolve("@electron/asar/bin/asar.js"), "pack", source, output]);
     async function dependency(parent: string, version: string, original?: string) {
       const dir = path.join(parent, "node_modules", "@test", "library");
       await mkdir(dir, { recursive: true });
@@ -50,12 +52,12 @@ describe("desktop runtime packaging", () => {
       await dependency(path.join(root, "node_modules", "parent"), "2.0.0", "right.ts");
       const app = path.join(root, "app");
       await dependency(app, "2.0.0");
-      await createPackage(app, archive);
+      pack(app, archive);
       run(archive, symbols);
       expect(run(archive, symbols, frame, "1", "1").trim()).toBe("right.ts:1:1");
       const other = path.join(root, "other.asar");
       await writeFile(path.join(app, frame), "different executable");
-      await createPackage(app, other);
+      pack(app, other);
       expect(() => run(other, symbols, frame, "1", "1")).toThrow(/different generated code/);
     } finally {
       await rm(root, { recursive: true, force: true });
