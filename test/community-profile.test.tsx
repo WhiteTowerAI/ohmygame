@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     state: { status: "signed-in", user: { id: "creator", name: "creator" } },
     requestAccessToken: vi.fn(async () => "token"),
     currentAccessToken: vi.fn(async () => undefined),
+    openSignIn: vi.fn(),
   },
   own: vi.fn(),
   projects: vi.fn<() => Promise<ProjectState[]>>(),
@@ -541,18 +542,15 @@ describe("creator profile", () => {
     ).not.toBeNull();
   });
 
-  it("likes public profile cards anonymously without opening sign-in", async () => {
+  it("asks a signed-out visitor to sign in from a profile card instead of liking", async () => {
     mocks.auth.state = { status: "signed-out", user: { id: "viewer", name: "viewer" } };
     await render();
     await click("Like Public game");
-    expect(mocks.like).toHaveBeenCalledWith("listed", undefined, true);
-    expect(mocks.auth.requestAccessToken).not.toHaveBeenCalled();
+    expect(mocks.auth.openSignIn).toHaveBeenCalledOnce();
+    expect(mocks.like).not.toHaveBeenCalled();
     expect(
       container.querySelector(".community-profile-summary")?.textContent,
-    ).toContain("2 likes");
-    expect(
-      container.querySelector('[aria-label="Unlike Public game"]'),
-    ).not.toBeNull();
+    ).toContain("1 like");
   });
 });
 
@@ -609,8 +607,8 @@ describe("Community card interactions", () => {
     expect(displayedGames()).toEqual(["Public game", "Hidden game"]);
   });
 
-  it("preserves an anonymous like against a delayed list refresh", async () => {
-    mocks.auth.state = { status: "signed-out", user: { id: "viewer", name: "viewer" } };
+  it("preserves a like against a delayed list refresh", async () => {
+    mocks.auth.state = { status: "signed-in", user: { id: "viewer", name: "viewer" } };
     await renderGames();
     let resolveLoad!: (value: CommunityProfile["games"]) => void;
     let resolveLike!: (value: {
@@ -630,7 +628,7 @@ describe("Community card interactions", () => {
     );
     await returnAfter(COMMUNITY_REFRESH_AFTER_MS);
     await click("Like Public game");
-    expect(mocks.like).toHaveBeenCalledWith("listed", undefined, true);
+    expect(mocks.like).toHaveBeenCalledWith("listed", "token", true);
     await act(async () =>
       resolveLike({ viewCount: 3, likeCount: 2, liked: true }),
     );
