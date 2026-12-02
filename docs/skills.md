@@ -6,7 +6,8 @@ plugins, the person installs Skills of their own, for every project or for one
 project. They are lighter than plugins: a Skill runs nothing in the app, asks
 for no permissions and has no settings. Installing one copies a folder. The
 plan, with what comes next (the Skills page, a market, moving the plugins that
-only carry Skills), is [#1276](https://github.com/WhiteTowerAI/ohmygame/issues/1276).
+only carry Skills), is [skills-plan.zh-CN.md](skills-plan.zh-CN.md), tracked in
+[#1276](https://github.com/WhiteTowerAI/ohmygame/issues/1276).
 
 ## A Skill's folder
 
