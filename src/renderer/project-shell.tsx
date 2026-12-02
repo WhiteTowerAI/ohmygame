@@ -68,7 +68,6 @@ import {
   getConversation,
   getConversationContextUsage,
   getConversationCapabilities,
-  turnOnProjectPlugin,
   setProjectPlugin,
   getCheckpointChanges,
   getCheckpointFile,
@@ -160,7 +159,7 @@ import { useRuntimeConnection } from "./runtime-connection.js";
 import { ErrorBoundary } from "./error-boundary.js";
 import { createPanelNodes, PanelLayout, PanelMount, place, showPanel, visiblePanels, areaOf, type Layout, type PanelNodes } from "./panel-layout.js";
 import { PanelTool, PanelTools } from "./panel-tools.js";
-import { fitLayout, gamePanelAddable, homeOf, keepLayout, panelTitle, loadingLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, type OnRequestPanels, type PanelHomes, type PanelId, type SavedLayout, type WorkspacePanel } from "./workspace-layout.js";
+import { fitLayout, gamePanelAddable, homeOf, keepLayout, panelTitle, loadingLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, typeOnRequest, type OnRequestPanels, type PanelHomes, type PanelId, type SavedLayout, type WorkspacePanel } from "./workspace-layout.js";
 import { announceProjectPluginsChanged, commandPrompt, commandsForSlot, pageCommand, type PluginCommandTarget, pluginPanelId, PluginPanelToolbar, PluginSlotsContext, slashCommands, useProjectPluginContributions } from "./project-plugin-contributions.js";
 import { currentTheme, PluginFrame, PLUGIN_TOAST_LIMIT, PLUGIN_TOAST_WINDOW_MS, rateLimit, type CommandProgress, type PageToolHost, type PluginToolbarRun } from "./plugin-frame.js";
 import { draftSetupId, PANEL_SCREENSHOT_CAPTURE_MS, type PanelCapture } from "../shared/plugin-setup.js";
@@ -317,7 +316,10 @@ export function ProjectShell({
   useEffect(() => { if (capabilitiesRevision) announceProjectPluginsChanged(); }, [capabilitiesRevision]);
   const pluginPanels = new Map(plugins.panels.map((panel) => [pluginPanelId(panel), panel]));
   const homes: PanelHomes = Object.fromEntries(plugins.panels.map((panel) => [pluginPanelId(panel), panel.area]));
-  const onRequest: OnRequestPanels = new Set(plugins.panels.filter((panel) => panel.opens === "onRequest").map(pluginPanelId));
+  const onRequest: OnRequestPanels = new Set([
+    ...(state.project ? typeOnRequest(state.project) : []),
+    ...plugins.panels.filter((panel) => panel.opens === "onRequest").map(pluginPanelId),
+  ]);
   // A General project without Web preview leaves the Game panel out until the
   // person adds it, here and only for this project.
   const [gameAddedTo, setGameAddedTo] = useState<string>();
@@ -521,7 +523,7 @@ export function ProjectShell({
   const coding = offered.includes("code") && !codeBeside;
   const panelled = offered.includes("code") && !codeBeside;
   const designShown = visible.includes("canvas");
-  useEffect(() => { if (view === "design" && panelled) revealPanel("canvas"); }, [view, panelled]);
+  useEffect(() => { if (view === "design" && panelled && !designShown) revealPanel("canvas"); }, [view, panelled]);
   useEffect(() => {
     if (layout && panelled && designShown !== (view === "design")) onViewChange?.(designShown ? "design" : "workspace", { replace: true });
   }, [designShown, panelled]);
@@ -541,15 +543,6 @@ export function ProjectShell({
     return () => { disposed = true; };
     // Each agent lists the project's own Skills it reads, so another model may list others.
   }, [projectId, state.conversation?.id, state.connection, capabilitiesRevision, state.settings.model?.provider]);
-
-  // A plugin mentioned while it is off here is turned on first; mentioning it is turning it on, which allows it.
-  async function turnOnMentionedPlugin(plugin: ConversationCapabilities["plugins"][number]): Promise<boolean> {
-    if (agentBusy) throw new Error(t("projectPlugins.busy"));
-    const blocked = await turnOnProjectPlugin(projectId, plugin.id);
-    if (blocked) throw new Error(blocked === "not-offered" ? t("pluginStore.doesNotSuitProject") : t(`projectPlugins.status.${blocked}`));
-    setCapabilitiesRevision((value) => value + 1);
-    return true;
-  }
 
   function subscribe(detail: ConversationDetail): void {
     unsubscribeEvents.current?.();
@@ -1890,7 +1883,6 @@ export function ProjectShell({
       canPublish={Boolean(project && isWebRuntimeProjectType(project.type) && !publishing && !agentBusy)}
       onPublish={project ? () => setPublishDialog({ projectId: project.id, status: "open" }) : undefined}
       pluginCommands={{ slash: slashCommands(plugins.commands, plugins.when), add: commandsForSlot(plugins.commands, "composer.add", plugins.when) }}
-      onTurnOnPlugin={turnOnMentionedPlugin}
       onPluginCommand={(command) => void runProjectPluginCommand(command)}
     /> : null}
   </>, chatInputNode);

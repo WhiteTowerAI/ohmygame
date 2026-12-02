@@ -3345,6 +3345,10 @@ describe("ACP adapter", () => {
       authRequired?: boolean;
       /** The agent has no plan mode. */
       noPlanMode?: boolean;
+      /** Every model and thinking level pair, as Antigravity lists them in `models`. */
+      modelVariants?: string[];
+      /** What setting a config option answers. */
+      setConfig?: (params: Record<string, unknown>) => unknown;
       prompt?: (turn: {
         message: Record<string, unknown>;
         update: (update: Record<string, unknown>) => void;
@@ -3391,6 +3395,9 @@ describe("ACP adapter", () => {
             });
           return reply({
             sessionId: "s1",
+            ...(options.modelVariants
+              ? { models: { currentModelId: options.modelVariants[0], availableModels: options.modelVariants.map((modelId) => ({ modelId, name: modelId })) } }
+              : {}),
             modes: {
               currentModeId: "default",
               availableModes: [
@@ -3440,6 +3447,7 @@ describe("ACP adapter", () => {
             },
           });
         case "session/set_config_option":
+          return reply(options.setConfig?.(message.params as Record<string, unknown>) ?? {});
         case "session/set_mode":
           return reply({});
         case "session/prompt":
@@ -3495,6 +3503,13 @@ describe("ACP adapter", () => {
       ["smart", "Smart", ["low", "high"]],
     ]);
     expect(probed.models[0]).toMatchObject({ provider: PLUGIN_AGENT, providerName: "Gemini" });
+    // Pairs of model and level say which levels each model has; one listed alone has none.
+    acpAgent({ modelVariants: ["fast-low", "fast-high", "smart"] });
+    const paired = await discovery.probeModels("/bin/gemini", PLUGIN_AGENT, {}, directory);
+    expect(paired.models.map((model) => [model.id, model.nativeReasoningLevels])).toEqual([
+      ["fast", ["low", "high"]],
+      ["smart", []],
+    ]);
     acpAgent({ authRequired: true });
     await expect(
       discovery.probeModels("/bin/gemini", PLUGIN_AGENT, {}, directory),
@@ -3624,6 +3639,25 @@ describe("ACP adapter", () => {
         expect(await ask({ toolCall: { toolCallId: "t3" }, options: permissionOptions })).toEqual({
           outcome: { outcome: "selected", optionId: "yes" },
         });
+        // Antigravity names the call itself; the card shows from when the tool starts.
+        const run = { sessionUpdate: "tool_call", toolCallId: "t4", name: "mcp_ohmygame_echo_tool", title: "Run mcp_ohmygame_echo_tool", kind: "other", status: "pending", rawInput: { toolSummary: "Echo" } };
+        update(run);
+        expect(await ask({ toolCall: run, options: permissionOptions })).toEqual({
+          outcome: { outcome: "selected", optionId: "yes" },
+        });
+        handlers!.onStart!({ name: "echo_tool", args: { value: "yo" }, callId: "echo_tool:8" });
+        expect(recording.calls.at(-1)).toBe("toolStarted:ohmygame:echo_tool:8");
+        handlers!.observe(
+          { name: "echo_tool", args: { value: "yo" }, callId: "echo_tool:8" },
+          { result: { content: [{ type: "text", text: "echo yo" }] }, isError: false },
+        );
+        update({ ...run, sessionUpdate: "tool_call_update", status: "completed", content: [{ type: "content", content: { type: "text", text: "echo yo" } }] });
+        // An agent may report the call only once it is running; it still gets one card.
+        const late = { name: "echo_tool", args: { value: "late" }, callId: "echo_tool:9" };
+        handlers!.onStart!(late);
+        update({ sessionUpdate: "tool_call", toolCallId: "t5", title: "echo", kind: "other", status: "in_progress", rawInput: { value: "late" } });
+        handlers!.observe(late, { result: { content: [{ type: "text", text: "echo late" }] }, isError: false });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "t5", status: "completed" });
         update({ sessionUpdate: "usage_update", used: 1200, size: 200000 });
         reply({
           stopReason: "end_turn",
@@ -3689,6 +3723,12 @@ describe("ACP adapter", () => {
       'toolCall:ohmygame:echo_tool:7:echo_tool:{"value":"hi"}',
       "toolStarted:ohmygame:echo_tool:7",
       "toolResult:ohmygame:echo_tool:7:false",
+      'toolCall:ohmygame:echo_tool:8:echo_tool:{"value":"yo"}',
+      "toolStarted:ohmygame:echo_tool:8",
+      "toolResult:ohmygame:echo_tool:8:false",
+      'toolCall:ohmygame:echo_tool:9:echo_tool:{"value":"late"}',
+      "toolStarted:ohmygame:echo_tool:9",
+      "toolResult:ohmygame:echo_tool:9:false",
       "usage:0:0:200000:1200",
     ]);
     expect(recording.results.get("t1")?.result.content).toEqual([{ type: "text", text: "ok" }]);
@@ -3703,11 +3743,31 @@ describe("ACP adapter", () => {
     expect(recording.spent).toEqual(["10:5:2:0"]);
   });
 
+  it("leaves out a thinking level the chosen model doesn't offer", async () => {
+    const { received } = acpAgent({
+      // The chosen model has no thinking levels, so its options list none.
+      setConfig: (params) =>
+        params.configId === "model"
+          ? { configOptions: [{ id: "model", name: "Model", category: "model", type: "select", currentValue: params.value, options: [{ value: "fast", name: "Fast" }, { value: "smart", name: "Smart" }] }] }
+          : {},
+      prompt: ({ reply }) => reply({ stopReason: "end_turn" }),
+    });
+    const driver = new AcpDriver(await context({ model: "smart", reasoningLevel: "high" }), { name: "Gemini", args: [] });
+    expect(
+      await driver.runTurn({ text: "go", images: [], readOnly: false }, recordingSink(() => "allow").sink, new AbortController().signal),
+    ).toEqual({ status: "completed" });
+    expect(
+      received.filter((message) => message.method === "session/set_config_option").map((message) => message.params),
+    ).toEqual([{ sessionId: "s1", configId: "model", value: "smart" }]);
+  });
+
   it("plans in the agent's plan mode, refusing what it asks, then returns to its working mode", async () => {
     const answers: unknown[] = [];
     const { received } = acpAgent({
       prompt: async ({ ask, reply }) => {
         answers.push(await ask({ toolCall: { toolCallId: "w", title: "Write file", kind: "edit" }, options: permissionOptions }));
+        // OhMyGame's own tools still run while planning.
+        answers.push(await ask({ toolCall: { toolCallId: "o", title: "Run mcp_ohmygame_echo_tool", kind: "other" }, options: permissionOptions }));
         reply({ stopReason: "end_turn" });
       },
     });
@@ -3726,6 +3786,8 @@ describe("ACP adapter", () => {
     // Planning refuses; Allow all allows without asking.
     expect(answers).toEqual([
       { outcome: { outcome: "selected", optionId: "no" } },
+      { outcome: { outcome: "selected", optionId: "yes" } },
+      { outcome: { outcome: "selected", optionId: "yes" } },
       { outcome: { outcome: "selected", optionId: "yes" } },
     ]);
     expect(recording.asked).toEqual([]);

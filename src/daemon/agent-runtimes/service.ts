@@ -1094,6 +1094,10 @@ export class AgentRuntimeService {
         },
         entry.handlers.callSignal?.() ?? entry.handlers.signal,
         entry.handlers.listAll ? "all" : "active",
+        (call) => {
+          if (!entry.handlers.signal.aborted && entry.handlers.active())
+            entry.handlers.onStart?.(call);
+        },
       );
       if (answer) answers.push(answer);
     }

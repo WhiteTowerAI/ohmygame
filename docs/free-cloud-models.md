@@ -6,7 +6,7 @@ and the paid account wallet. Hyper3D is the first integration (`cloud-hyper3d`),
 with all ten Rodin tiers. Existing default models and provider preferences are kept.
 
 The desktop offers free access before sign-in. Hyper3D has one settings entry,
-listed in **Free cloud** until it connects and then under **Connected
+listed in **Free cloud** until it connects and then under **Added
 providers**, with account sign-in, daily credits, and an optional API key on one page. A verified Supabase
 session activates the connection automatically. Its access token stays in daemon
 memory, is refreshed from product auth, and is removed on sign-out. Local debug
