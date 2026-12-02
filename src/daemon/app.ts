@@ -1195,8 +1195,8 @@ export function createApp(options: AppOptions = {}) {
   });
   const librarySources = new LibrarySources(pluginServices, projects);
   const assetSearch = new AssetSearch(librarySources);
-  /** Whether a plugin the person turned on offers assets; agents get `asset_search` only then. */
-  const hasAssetSources = async () => (await librarySources.list("en")).length > 0;
+  /** Whether a plugin on in the project offers assets; its agents get `asset_search` only then. */
+  const hasAssetSources = async (project: ProjectState) => (await librarySources.list(project.workspacePath, "en")).length > 0;
   /** Screenshots of a project's plugin panels for its agents, which its open desktop window takes. */
   const panelScreenshots = new PanelScreenshots({
     publish: (projectId, type, data) => events.publish(projectId, type, data),
@@ -1209,7 +1209,7 @@ export function createApp(options: AppOptions = {}) {
   /** OhMyGame's own tools for a conversation, the same for Pi and for a coding agent. */
   const projectAgentTools = async (project: ProjectState, conversation: StoredConversation) => {
     const playtest = await ownedPlaytest(project, `${project.id}:${conversation.summary.id}`);
-    const sources = await hasAssetSources();
+    const sources = await hasAssetSources(project);
     return [...createAgentTools(
       project,
       tools,
@@ -1233,7 +1233,7 @@ export function createApp(options: AppOptions = {}) {
       () => localMultiplayer.gameServices(project.id),
       options.browserDriver,
       mediaModelsFor(project.id),
-      sources ? (input, signal) => assetSearch.search(conversation.summary.id, input, signal) : undefined,
+      sources ? (input, signal) => assetSearch.search(project.workspacePath, conversation.summary.id, input, signal) : undefined,
       sources ? (input, toolCallId, signal) => assetSearch.use(input, {
         conversation: conversation.summary.id,
         projectId: project.id,
@@ -1264,7 +1264,7 @@ export function createApp(options: AppOptions = {}) {
       project, tools, projects, undefined, undefined,
       await ownedPlaytest(project, `${project.id}:external:${sessionId}`),
       undefined, canvasStore, undefined, undefined, options.browserDriver, mediaModelsFor(project.id),
-      await hasAssetSources() ? (input, signal) => assetSearch.search(`external:${sessionId}`, input, signal) : undefined,
+      await hasAssetSources(project) ? (input, signal) => assetSearch.search(project.workspacePath, `external:${sessionId}`, input, signal) : undefined,
       // An outside agent has no OhMyGame conversation to ask the person in, so it can't add a source's result.
       undefined,
       panelScreenshots,
@@ -1286,7 +1286,7 @@ export function createApp(options: AppOptions = {}) {
       // project's own accepts a subset.
       const placeholder: ProjectState = { id: "", name: "", type: "web-game", updatedAt: "", workspacePath: "", preview: { status: "stopped" } };
       return [
-        ...createAgentTools(placeholder, tools, projects, undefined, undefined, undefined, undefined, canvasStore, undefined, undefined, options.browserDriver, mediaModelsFor(placeholder.id), (input, signal) => assetSearch.search("catalog", input, signal), undefined, panelScreenshots, () => Promise.reject(new Error("No project"))),
+        ...createAgentTools(placeholder, tools, projects, undefined, undefined, undefined, undefined, canvasStore, undefined, undefined, options.browserDriver, mediaModelsFor(placeholder.id), (input, signal) => assetSearch.search(placeholder.workspacePath, "catalog", input, signal), undefined, panelScreenshots, () => Promise.reject(new Error("No project"))),
         createGameUseTool(options.playtestDriver ?? UNAVAILABLE_GAME_RUNTIME, () => playtestTarget(placeholder), { catalog: true }),
       ];
     },

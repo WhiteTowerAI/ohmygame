@@ -40,7 +40,7 @@ import {
   X,
   type IconComponent,
 } from "./icons.js";
-import { usePluginSlot } from "./project-plugin-contributions.js";
+import { usePluginSlot, useProjectPluginsRevision } from "./project-plugin-contributions.js";
 import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Tree, type NodeRendererProps, type TreeApi } from "react-arborist";
@@ -1750,6 +1750,8 @@ export function AssetsView(props: {
   onFilesChanged?: () => void;
 }) {
   const generation = useReadyRuntimeGeneration();
+  // Turning a plugin on or off in the project adds or takes away its sources.
+  const pluginsRevision = useProjectPluginsRevision();
   const [sources, setSources] = useState<LibrarySource[]>([]);
   const [tab, setTab] = useState(PROJECT_ASSETS);
   const [query, setQuery] = useState("");
@@ -1758,15 +1760,17 @@ export function AssetsView(props: {
   const [shown, setShown] = useState<{ path: string }>();
   // A source that fails to list is left out; the project's own tab still works.
   useEffect(() => {
+    const projectId = props.projectId;
+    if (!projectId) { setSources([]); return; }
     let current = true;
-    listLibrarySources().then((next) => {
+    listLibrarySources(projectId).then((next) => {
       if (!current) return;
       setSources(next);
       // A source whose plugin went off, or away, searches afresh when it comes back.
-      forgetSourceSearches((id) => next.some((candidate) => candidate.id === id));
+      forgetSourceSearches(projectId, (id) => next.some((candidate) => candidate.id === id));
     }, () => { if (current) setSources([]); });
     return () => { current = false; };
-  }, [generation]);
+  }, [generation, pluginsRevision, props.projectId]);
   // A source whose plugin is turned off or removed takes the panel back to the project.
   const source = props.projectId ? sources.find((candidate) => candidate.id === tab) : undefined;
   const tabs = sources.length && props.projectId ? <Tabs label={t("assetSources.tabs")} value={source ? source.id : PROJECT_ASSETS} onChange={setTab} tabs={[

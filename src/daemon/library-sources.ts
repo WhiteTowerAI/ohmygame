@@ -66,15 +66,16 @@ export class LibrarySources {
     private readonly projects: Pick<ProjectManager, "addMedia" | "sourcedMedia">,
   ) {}
 
-  list(locale?: PluginLocale): Promise<LibrarySource[]> {
-    return this.plugins.assetSources(locale);
+  /** The sources of the plugins on in the project in `folder`. */
+  list(folder: string, locale?: PluginLocale): Promise<LibrarySource[]> {
+    return this.plugins.assetSources(folder, locale);
   }
 
-  async search(request: LibrarySourceSearchRequest, signal?: AbortSignal): Promise<LibrarySourceResults> {
-    const source = await this.#source(request.source);
+  async search(folder: string, request: LibrarySourceSearchRequest, signal?: AbortSignal): Promise<LibrarySourceResults> {
+    const source = await this.#source(folder, request.source);
     if (request.media && !source.media.includes(request.media)) throw new AssetSourceError(`${source.title} has no ${request.media}`, 400);
     if (request.collection && !source.collections?.some((collection) => collection.id === request.collection)) throw new AssetSourceError(`${source.title} has no collection ${request.collection}`, 400);
-    const value = await this.#run(source.id, "search", {
+    const value = await this.#run(folder, source.id, "search", {
       query: request.query,
       ...(request.media ? { media: request.media } : {}),
       ...(request.cursor ? { cursor: request.cursor } : {}),
@@ -92,23 +93,23 @@ export class LibrarySources {
    * Downloads a result into the project's media. Its credit is what the
    * source's `fetch` gives, and otherwise what the result showed when searched.
    */
-  async add(sourceId: string, item: SourceItemToAdd, projectId: string, signal?: AbortSignal): Promise<SourcedAsset> {
-    const source = await this.#source(sourceId);
+  async add(project: SourceProject, sourceId: string, item: SourceItemToAdd, signal?: AbortSignal): Promise<SourcedAsset> {
+    const source = await this.#source(project.workspacePath, sourceId);
     const before = this.#adding.get(source.plugin) ?? Promise.resolve();
-    const added = before.then(() => this.#add(source, item, projectId, signal));
+    const added = before.then(() => this.#add(project, source, item, signal));
     const settled = added.catch(() => undefined);
     this.#adding.set(source.plugin, settled);
     void settled.then(() => { if (this.#adding.get(source.plugin) === settled) this.#adding.delete(source.plugin); });
     return added;
   }
 
-  async #add(source: LibrarySource, item: SourceItemToAdd, projectId: string, signal?: AbortSignal): Promise<SourcedAsset> {
+  async #add({ projectId, workspacePath }: SourceProject, source: LibrarySource, item: SourceItemToAdd, signal?: AbortSignal): Promise<SourcedAsset> {
     if (!source.media.includes(item.mediaType)) throw new AssetSourceError(`${source.title} has no ${item.mediaType}`, 400);
     // A result added before is the file it became, with no second download.
     const key = `${source.id}#${item.id}`;
     const kept = await this.projects.sourcedMedia(projectId, key);
     if (kept) return { path: kept, name: path.basename(kept), sourcedFrom: { source: source.id, item: item.id, ...credit({}, item) } };
-    const value = await this.#run(source.id, "fetch", { id: item.id, mediaType: item.mediaType }, signal);
+    const value = await this.#run(workspacePath, source.id, "fetch", { id: item.id, mediaType: item.mediaType }, signal);
     if (!Check(FetchResult, value)) throw new AssetSourceError(`${source.title} returned a file OhMyGame can't read`, 502);
     const fetched = value as Static<typeof FetchResult>;
     const file = await this.#fileInDataFolder(source, fetched.file);
@@ -132,15 +133,15 @@ export class LibrarySources {
     }
   }
 
-  async #source(id: string): Promise<LibrarySource> {
-    const source = (await this.plugins.assetSources()).find((candidate) => candidate.id === id);
-    if (!source) throw new AssetSourceError("This source isn't available: its plugin is off, removed or not allowed what it asks for", 404);
+  async #source(folder: string, id: string): Promise<LibrarySource> {
+    const source = (await this.plugins.assetSources(folder)).find((candidate) => candidate.id === id);
+    if (!source) throw new AssetSourceError("This source isn't available: its plugin is off in this project, removed or not allowed what it asks for", 404);
     return source;
   }
 
-  async #run(source: string, handler: "search" | "fetch", input: unknown, signal?: AbortSignal): Promise<unknown> {
+  async #run(folder: string, source: string, handler: "search" | "fetch", input: unknown, signal?: AbortSignal): Promise<unknown> {
     try {
-      return await this.plugins.runAssetSource(source, handler, { input, ...(signal ? { signal } : {}) });
+      return await this.plugins.runAssetSource(folder, source, handler, { input, ...(signal ? { signal } : {}) });
     } catch (cause) {
       if (cause instanceof AssetSourceError) throw cause;
       throw new AssetSourceError(cause instanceof Error ? cause.message : String(cause), 502);
@@ -155,6 +156,12 @@ export class LibrarySources {
     if (!(await stat(resolved)).isFile()) throw new AssetSourceError(`${source.title} returned something that isn't a file`, 502);
     return resolved;
   }
+}
+
+/** The project a source's result is added to, whose plugins the source must be on in. */
+export interface SourceProject {
+  projectId: string;
+  workspacePath: string;
 }
 
 /** A source's result, added to a project. */

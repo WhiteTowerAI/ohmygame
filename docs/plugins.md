@@ -1316,7 +1316,10 @@ Assets panel next to **This project**, for media a plugin can find: a stock or
 CC0 library, a team's asset server, sounds made on request. The person
 searches it there and adds what they pick to the project; nothing else is
 downloaded. `src/daemon/library-sources.ts` checks what the plugin returns,
-and `src/renderer/asset-source-browser.tsx` shows it.
+and `src/renderer/asset-source-browser.tsx` shows it. A project lists the
+sources of the plugins on in it, and each call runs in that project, at the
+plugin version it uses, so `context.project` is set; `context.dataFolder` is
+the same for every project.
 
 ```json
 "entrypoints": { "native": "./dist/index.mjs" },
@@ -1363,7 +1366,7 @@ and `src/renderer/asset-source-browser.tsx` shows it.
   thumbnail (`SourceEmbed` in `asset-source-browser.tsx`). It is kept only
   when it is https, carries no user name, password or port, and its host is
   one the plugin's `capabilities.network` lists (as `host` or `host:443`),
-  which the person saw when allowing the plugin; `GET /asset-sources` gives
+  which the person saw when allowing the plugin; `GET /projects/:projectId/asset-sources` gives
   them as the source's `embedHosts` (`src/shared/library-embeds.ts`). Any
   other `embed` is dropped and the item still shows. Nothing reaches the site
   until the person chooses **Load interactive preview**, which says the host.
@@ -1386,11 +1389,12 @@ and `src/renderer/asset-source-browser.tsx` shows it.
   search showed it, so a source may name them in its results alone.
 - Adding the same item again, to this project or another, uses the file
   already downloaded.
-- These calls run outside any project, in an app-wide extension host, so a
-  project's own plugin choices don't apply. A source is offered only while
-  its plugin is installed, runs in this app, is on (its switch on the Plugins
-  page) and has been allowed everything it asks for; the host stops when that
-  ends.
+- These calls run in the project's extension host, so the plugin registers
+  its `search` and `fetch` commands when it activates in a project. A source
+  is offered in a project only while its plugin is on there (on in every
+  project, or turned on in that project) and has been allowed everything it
+  asks for; a project's Assets lists its sources again when its plugins
+  change.
 - Agents search a source too, with
   [`asset_search`](runtime.md#assets-and-their-sources): the same `search` call, whose words
   an agent writes, so a source's description should say when its queries

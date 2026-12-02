@@ -294,7 +294,7 @@ visible with diagnostics. External node changes enter the canvas undo history.
 
 Asset Canvas has **Canvas**, **Code** and **Assets** panels. Code shows the workspace
 files and stays accessible when canvas loading or saving fails. Assets lists the
-project's media and, as in a game, the asset sources of turned-on plugins; a
+project's media and, as in a game, the asset sources of the plugins on in it; a
 result added there goes in the project's media, ready for **From assets** on
 the canvas. Switching
 views keeps the canvas session, document generation state and local drafts.

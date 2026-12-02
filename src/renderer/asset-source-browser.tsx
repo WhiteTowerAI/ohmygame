@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { LibrarySource, LibrarySourceItem } from "../shared/contracts.js";
 import { addSourceItemToProject, searchLibrarySource } from "./api.js";
-import { cachedSourceBrowse, runSourceSearch, sourceMedia, updateSourceBrowse } from "./library-source-searches.js";
+import { cachedSourceBrowse, runSourceSearch, sourceMedia, sourceMediaKey, updateSourceBrowse } from "./library-source-searches.js";
 import { isPixelArt } from "./media-assets.js";
 import { mediaTypeLabel } from "./asset-browser.js";
 import { Box, Check, ExternalLink, Layers3, Spinner, Plus, RefreshCw } from "./icons.js";
@@ -29,15 +29,17 @@ export function AssetSourceBrowser({ source, query, search, projectId, added, on
 }) {
   // A source with its own collections is browsed by them, in place of media kinds.
   const collections = source.collections;
+  const mediaKey = sourceMediaKey(projectId, source.id);
   const [media, setMedia] = useState<Media | "all">(() => {
-    const chosen = sourceMedia.get(source.id);
+    const chosen = sourceMedia.get(mediaKey);
     return source.media.length === 1 ? source.media[0]! : (source.media as string[]).includes(chosen ?? "") ? chosen as Media : "all";
   });
   const [collection, setCollection] = useState<string | undefined>(() => {
-    const chosen = sourceMedia.get(source.id);
+    const chosen = sourceMedia.get(mediaKey);
     return collections?.some((candidate) => candidate.id === chosen) ? chosen : collections?.[0]?.id;
   });
   const request = {
+    projectId,
     source: source.id,
     query: query.trim(),
     ...(collection ? { collection } : media === "all" ? {} : { media }),
@@ -95,12 +97,13 @@ export function AssetSourceBrowser({ source, query, search, projectId, added, on
     return () => { live = false; window.clearTimeout(timer); };
   }, [key, attempt]);
 
-  // The page's scroll position goes with a kept browse, for when the tab comes back.
-  useEffect(() => {
+  // Read scrollTop before React detaches the scroller on a tab or project switch.
+  useLayoutEffect(() => {
     const scroller = panel.current?.closest(".assets-view");
-    const kept = cachedSourceBrowse(current.current);
-    if (scroller && kept?.scrollTop) scroller.scrollTop = kept.scrollTop;
-    return () => { if (scroller) updateSourceBrowse(current.current, { scrollTop: scroller.scrollTop }); };
+    if (!scroller) return;
+    const asked = current.current;
+    scroller.scrollTop = cachedSourceBrowse(asked)?.scrollTop ?? 0;
+    return () => updateSourceBrowse(asked, { scrollTop: scroller.scrollTop });
   }, [key]);
 
   function searchAgain(): void {
@@ -109,12 +112,12 @@ export function AssetSourceBrowser({ source, query, search, projectId, added, on
   }
 
   function chooseMedia(kind: Media | "all"): void {
-    sourceMedia.set(source.id, kind);
+    sourceMedia.set(mediaKey, kind);
     setMedia(kind);
   }
 
   function chooseCollection(id: string): void {
-    sourceMedia.set(source.id, id);
+    sourceMedia.set(mediaKey, id);
     setCollection(id);
   }
 
@@ -124,7 +127,8 @@ export function AssetSourceBrowser({ source, query, search, projectId, added, on
     setMore(true);
     setError(undefined);
     try {
-      const results = await searchLibrarySource({ ...asked, cursor: next });
+      const { projectId: project, ...rest } = asked;
+      const results = await searchLibrarySource(project, { ...rest, cursor: next });
       if (JSON.stringify(asked) !== JSON.stringify(current.current)) return;
       setItems((shownItems) => {
         const added = results.items.filter((item) => !shownItems.some((existing) => existing.id === item.id));

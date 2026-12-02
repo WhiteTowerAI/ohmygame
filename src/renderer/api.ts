@@ -1347,13 +1347,13 @@ export async function saveModelThumbnail(query: string, version: string, image: 
   if (!response.ok) throw await responseError(response);
 }
 
-/** Plugins' asset sources, shown as tabs in a project's Assets. */
-export async function listLibrarySources(): Promise<LibrarySource[]> {
-  return request(`/asset-sources?locale=${encodeURIComponent(language)}`);
+/** The asset sources of the plugins on in a project, shown as tabs in its Assets. */
+export async function listLibrarySources(projectId: string): Promise<LibrarySource[]> {
+  return request(`/projects/${encodeURIComponent(projectId)}/asset-sources?locale=${encodeURIComponent(language)}`);
 }
 
-export async function searchLibrarySource(search: LibrarySourceSearchRequest, signal?: AbortSignal): Promise<LibrarySourceResults> {
-  return request("/asset-sources/search", { method: "POST", body: JSON.stringify(search), ...(signal ? { signal } : {}) });
+export async function searchLibrarySource(projectId: string, search: LibrarySourceSearchRequest, signal?: AbortSignal): Promise<LibrarySourceResults> {
+  return request(`/projects/${encodeURIComponent(projectId)}/asset-sources/search`, { method: "POST", body: JSON.stringify(search), ...(signal ? { signal } : {}) });
 }
 
 /**
