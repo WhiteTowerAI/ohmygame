@@ -1,6 +1,6 @@
 import { AgentMediaModels } from "../src/daemon/agent-media-models.js";
 import { MediaRequests } from "../src/daemon/media-requests.js";
-import type { ImageModel, ProjectState, RunImageToolRequest, VideoModel } from "../src/shared/contracts.js";
+import type { ImageModel, Model3DModel, ProjectState, RunImageToolRequest, VideoModel } from "../src/shared/contracts.js";
 import type { AudioModel } from "../src/shared/audio.js";
 import { ToolBridge } from "../src/daemon/agent-runtimes/tool-bridge.js";
 import { appendSystemPromptForProject } from "../src/daemon/agent-prompts.js";
@@ -472,6 +472,52 @@ describe("agent tools", () => {
     expect(await new MediaRequests({ video: videoCatalog }).video({ prompt: "Waves" })).toEqual({
       prompt: "Waves", model: expect.objectContaining({ provider: video.provider, id: video.id }), duration: 4, resolution: "720p", aspectRatio: "16:9",
     });
+  });
+
+  it("describes 3D models by operation and lists a provider's moves for a rig", async () => {
+    const tripo: Model3DModel = { provider: "tripo", id: "v3", name: "Tripo v3", providerName: "Tripo", operations: ["image", "text"], maxReferenceImages: 4,
+      polycount: { min: 500, max: 20_000, default: 4_000, presets: [] }, supportsTexture: true, supportsPbr: false };
+    const meshy: Model3DModel = { ...tripo, provider: "meshy", id: "connection", name: "Meshy", operations: ["remesh", "animate"], protocol: "meshy" };
+    const moves = Array.from({ length: 70 }, (_, index) => ({ id: index, name: index === 65 ? "Sword Slash" : `Move ${index}`, category: index === 65 ? "Fighting" : "Daily", subCategory: "" }));
+    const actions = vi.fn(async () => moves);
+    const models = new AgentMediaModels(new MediaRequests({}), undefined, () => undefined, {
+      models: async (operation) => [tripo, meshy].filter((model) => model.operations!.includes(operation)),
+      // Image has a default; remesh has none; a named model resolves as generation resolves it.
+      resolve: async (operation, model) => model ? { ref: model, model: [tripo, meshy].find((candidate) => candidate.provider === model.provider) }
+        : operation === "image" ? { ref: tripo, model: tripo } : operation === "animate" ? { model: meshy } : {},
+      actions,
+    });
+    expect(await models.inspect3D("image", { alternatives: true })).toEqual({
+      effective: { provider: "tripo", id: "v3", name: "Tripo v3", operations: ["image", "text"], maxReferenceImages: 4,
+        polycount: { min: 500, max: 20_000, default: 4_000 }, supportsTexture: true, supportsPbr: false },
+      models: [expect.objectContaining({ id: "v3" })],
+    });
+    // Remeshing has its own face count range.
+    expect(await models.inspect3D("remesh", {})).toEqual({ effective: null });
+    expect(await models.inspect3D("remesh", { model: { provider: "meshy", id: "connection" } })).toMatchObject({ model: { polycount: { min: 100, max: 300_000 } } });
+    // Moves come a page at a time, for the model and rig the call names, and can be searched.
+    const animation = await models.inspect3D("animate", {});
+    expect(animation).toMatchObject({ effective: { provider: "meshy" }, actionCount: 70, nextOffset: 60 });
+    expect(animation).not.toHaveProperty("effective.polycount");
+    expect((animation as { actions: unknown[] }).actions).toHaveLength(60);
+    expect(await models.inspect3D("animate", { search: "fighting", rig: { rigType: "biped" } })).toMatchObject({ actionCount: 1, actions: [{ id: 65, name: "Sword Slash", category: "Fighting" }] });
+    expect(actions).toHaveBeenLastCalledWith(undefined, { rigType: "biped" }, undefined);
+    // A named model that isn't connected lists no moves.
+    expect(await models.inspect3D("animate", { model: { provider: "hyper3d", id: "rodin" } })).toEqual({ effective: expect.anything(), model: { provider: "hyper3d", id: "rodin", unavailable: true } });
+    expect(actions).toHaveBeenCalledTimes(2);
+    expect(await models.inspect3D("text", { search: "tripo" })).toMatchObject({ models: [{ id: "v3" }] });
+    await expect(new AgentMediaModels(new MediaRequests({}), undefined, () => undefined).inspect3D("image", {})).rejects.toThrow("can't be inspected");
+
+    // The runner reports what generation runs on: the request's default, migrated, then resolved for the operation.
+    const resolveOperationModel = vi.fn(async (ref?: { provider: string; id: string }, operation?: string) => operation === "animate" ? { ...meshy, ...ref } : undefined);
+    const runner = new ToolRunner(await mkdtemp(path.join(tmpdir(), "ohmygame-3d-models-")), { generate: async () => { throw new Error("unused"); } },
+      { generate: async () => { throw new Error("unused"); }, resolveOperationModel }, undefined, undefined,
+      async (_toolId, input) => ({ ...input, model: (input as { model?: object }).model ?? { provider: "tripo", id: "v3" } }) as never, undefined,
+      { model3D: [{ source: "meshy", target: "plugin.meshy", models: [], processing: { id: "connection", operations: ["animate"] } }] });
+    expect(await runner.model3D("animate", undefined)).toEqual({ model: expect.objectContaining({ provider: "plugin.meshy" }) });
+    expect(resolveOperationModel).toHaveBeenLastCalledWith({ provider: "plugin.meshy", id: "connection" }, "animate");
+    // Text generation that the default can't do reports the default, not another model.
+    expect(await runner.model3D("text", undefined)).toEqual({ ref: { provider: "tripo", id: "v3" } });
   });
 
   it("lists processing models without submission and saves a dedicated cutout through the shared runner", async () => {

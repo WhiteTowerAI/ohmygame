@@ -208,7 +208,7 @@ bound project does not have returns an error that says why.
 | --------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | `list_projects`, `open_project`, `get_project`                              | Project ID, name, type and workspace folder; `open_project` by ID or folder |
 | `get_job`, `wait_job`, `cancel_job`                                         | Generation jobs, see below                                                  |
-| `inspect_media_models` | Read the effective image, audio or video model and its capabilities. Pass `alternatives: true` or `search` to discover other connected models. For audio, pass the intended `kind`. |
+| `inspect_media_models` | Read the effective image, audio, video, `3d` or `animation` model and its capabilities. Pass `alternatives: true` or `search` to discover other connected models. For audio, pass the intended `kind`; for `3d`, the `operation` (its face count range and texture support); for `animation`, the moves its library offers, 60 at a time, for the `rigModel` and `rigType` given, searchable by name or category. |
 | `list_background_removal_models` | Read available processing models without submitting an image |
 | `generate_image`, `remove_image_background`, `generate_video`, `generate_3d_asset`, `animate_3d_asset` | Run as jobs                                                                 |
 | `generate_audio`                                                            | Run as jobs                                                                 |
@@ -224,7 +224,8 @@ bound project does not have returns an error that says why.
 OhMyGame and external agents can call `inspect_media_models` when they need
 the current model or its capabilities. It and generation choose the model the
 same way: the call's model override, then the project default, the global
-default, and the first connected model.
+default, and the first connected model. Animation uses Meshy unless the call
+names another model.
 For `generate_image`, an aspect ratio or a resolution alone is enough. The app
 fills in the other from the model and rejects unsupported dimensions before
 submitting, listing the supported ones. `imagePaths` sends project images as
