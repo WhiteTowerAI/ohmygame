@@ -37,9 +37,10 @@ pixel-16/
 | Scope | Folder | Who reads it |
 | --- | --- | --- |
 | Every project | `<data>/skill-library/skills/<name>/` | Every project's agents, through OhMyGame, as plugins' Skills are |
-| One project | `<project>/.agents/skills/<name>/` | Pi, Codex and OpenCode by themselves; OhMyGame stages them for Claude Code |
+| One project | `<project>/.agents/skills/<name>/` | Pi, Codex and OpenCode by themselves; OhMyGame stages them for Claude Code and agents provided by plugins |
 
-A project's Skills travel with it in Git and in project archives. Publishing a
+A project's installed Skills travel with it in Git and in project archives. Archives
+exclude temporary copies made while installing or moving a Skill. Publishing a
 game leaves them out, as it leaves out every folder whose name starts with a
 dot.
 

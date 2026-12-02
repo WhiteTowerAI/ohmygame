@@ -5,6 +5,7 @@ import {
   type AgentRuntimeId,
   type BuiltInAgentRuntimeId,
 } from "../../shared/agent-runtimes.js";
+import { SKILL_COVER_FILE } from "../../shared/skills.js";
 import { skillMentionRanges } from "../../shared/skill-mentions.js";
 
 const STAGED_SKILLS: Record<BuiltInAgentRuntimeId, string> = {
@@ -51,21 +52,17 @@ export async function stageSkills(
     await cp(real, path.join(target, name), {
       recursive: true,
       dereference: false,
-      filter: async (source) => !forPeopleOnly(path.relative(real, source)) && !(await lstat(source)).isSymbolicLink(),
+      filter: async (source) => {
+        const info = await lstat(source);
+        const relative = path.relative(real, source);
+        return !info.isSymbolicLink() && !(info.isDirectory() && relative === "preview")
+          && !(info.isFile() && SKILL_COVER_FILE.test(relative));
+      },
       force: true,
     });
     staged.push(name);
   }
   return staged;
-}
-
-/**
- * A Skill's cover image and `preview/` folder, which its page shows and its
- * agent never reads, so they aren't copied for it. See docs/skills.md.
- */
-function forPeopleOnly(relative: string): boolean {
-  const parts = relative.split(path.sep);
-  return parts[0] === "preview" || (parts.length === 1 && /^cover\.[a-z0-9]+$/i.test(parts[0]!));
 }
 
 /** The Skill folders inside a folder of Skills, such as OhMyGame's own in the Pi agent folder. */

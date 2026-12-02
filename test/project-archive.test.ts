@@ -58,6 +58,9 @@ describe("project archive export", () => {
       "src/main.js": "start()",
       "levels/build/keep.txt": "level build data",
       ".gitignore": "dist\n",
+      ".agents/skills/pixel/SKILL.md": "Draw pixels.",
+      ".agents/skills/.ohmygame-staging-ab1234/old/pixel/SKILL.md": "Previous copy.",
+      ".agents/skills/.ohmygame-staging-ab1234/new/unused/SKILL.md": "Unselected.",
       ".ohmygame/assets.json": "{}",
       ".ohmygame/asset-previews/hero.png": "preview",
       "canvas/board.json": "{}",
@@ -103,6 +106,7 @@ describe("project archive export", () => {
     const archive = await readArchive(await exportProjectArchive(project));
 
     expect(Object.keys(archive).sort()).toEqual([
+      ".agents/skills/pixel/SKILL.md",
       ".gitignore",
       ".ohmygame/asset-previews/hero.png",
       ".ohmygame/assets.json",

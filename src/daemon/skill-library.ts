@@ -6,6 +6,8 @@ import {
   isSkillName,
   PROJECT_SKILLS_FOLDER,
   SKILL_ARCHIVE_MAX_BYTES,
+  SKILL_COVER_FILE,
+  SKILL_STAGING_PREFIX,
   SKILL_ARCHIVE_MAX_ENTRIES,
   type InstalledSkill,
   type InstallSkillsResult,
@@ -67,14 +69,11 @@ interface Fetched {
   cleanup?: () => Promise<void>;
 }
 
-const COVER = /^cover\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 const IMAGE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 /** A README's first image, Markdown or HTML, by a path inside the Skill. */
 const README_IMAGES = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)|<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi;
-const STAGING = ".ohmygame-staging-";
 
 export class SkillLibrary {
-  #records: Promise<Records> | undefined;
   #writes: Promise<unknown> = Promise.resolve();
   readonly #listeners = new Set<(folder?: string) => void>();
 
@@ -144,10 +143,10 @@ export class SkillLibrary {
   }
 
   async remove(name: string, place: SkillPlace): Promise<void> {
-    await this.#loadRecords();
-    const at = await this.#skillFolder(name, place);
-    await rm(at, { recursive: true, force: true });
-    await this.#updateRecords((records) => {
+    await this.#write(async (records, files) => {
+      const at = await this.#skillFolder(name, place);
+      const staging = await files.stage(path.dirname(at));
+      await files.move(at, path.join(staging, name));
       delete this.#recordsFor(records, place)[name];
     });
     this.#changed(place);
@@ -157,26 +156,28 @@ export class SkillLibrary {
   async move(name: string, from: SkillPlace, to: SkillPlace): Promise<InstalledSkill> {
     if (from.scope === to.scope && (from.scope === "global" || from.folder === (to as { folder: string }).folder))
       throw new SkillLibraryError("The Skill is already there.");
-    await this.#loadRecords();
-    const source = await this.#skillFolder(name, from);
-    const root = await this.#root(to, true);
-    const target = path.join(root, name);
-    if (await exists(target)) throw new SkillLibraryError(`There is already a Skill named ${name} there.`, 409);
-    try {
-      await rename(source, target);
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== "EXDEV") throw cause;
-      await cp(source, target, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
-      await rm(source, { recursive: true, force: true });
-    }
-    await this.#updateRecords((records) => {
+    const moved = await this.#write(async (records, files) => {
+      const source = await this.#skillFolder(name, from);
+      const root = await this.#root(to, true);
+      const target = path.join(root, name);
+      if (await exists(target)) throw new SkillLibraryError(`There is already a Skill named ${name} there.`, 409);
+      try {
+        await files.move(source, target);
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code !== "EXDEV") throw cause;
+        const copy = path.join(await files.stage(root), name);
+        await cp(source, copy, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+        await files.move(source, path.join(await files.stage(path.dirname(source)), name));
+        await files.move(copy, target);
+      }
       const record = this.#recordsFor(records, from)[name];
       delete this.#recordsFor(records, from)[name];
       if (record) this.#recordsFor(records, to)[name] = record;
+      return (await describe(target, name, to.scope, record))!;
     });
     this.#changed(from);
     this.#changed(to);
-    return (await this.#read(to)).find((skill) => skill.name === name)!;
+    return moved;
   }
 
   /**
@@ -186,10 +187,11 @@ export class SkillLibrary {
   async setOn(projectFolder: string, name: string, on: boolean, initialType: string): Promise<void> {
     if (!isSkillName(name)) throw new SkillLibraryError("Not a Skill name.");
     const folder = await projectFolderKey(projectFolder);
-    if (!on && !(await this.#read({ scope: "global" })).some((skill) => skill.name === name))
-      throw new SkillLibraryError(`${name} isn't installed for every project.`, 404);
+    await this.#writes;
+    if (!on) await this.#skillFolder(name, { scope: "global" });
     const current = await readProjectFile(folder);
-    if (on && !current?.ok) return;
+    if (on && !current) return;
+    if (current && !current.ok) throw new SkillLibraryError(`ohmygame.json is invalid: ${current.issues.join("; ")}`, 409);
     await writeProjectFile(folder, (file) => {
       const { [name]: _previous, ...rest } = file.skills ?? {};
       const skills = on ? rest : { ...rest, [name]: false };
@@ -199,31 +201,25 @@ export class SkillLibrary {
     this.#changed({ scope: "project", folder });
   }
 
-  /**
-   * The all-projects Skills a project's agents load: those it hasn't turned
-   * off, unless it has its own Skill of that name. Without a folder, all of them.
-   */
-  async sessionSkills(projectFolder?: string): Promise<PluginSkillRegistration[]> {
-    const global = await this.#read({ scope: "global" }).catch(() => []);
-    let skip = new Set<string>();
-    if (projectFolder) {
-      const folder = await projectFolderKey(projectFolder).catch(() => projectFolder);
-      const own = await this.#read({ scope: "project", folder }).catch(() => []);
-      skip = new Set([...await offIn(folder).catch(() => new Set<string>()), ...own.map((skill) => skill.name)]);
-    }
-    return global.filter((skill) => !skip.has(skill.name))
-      .map((skill) => ({ path: path.join(this.globalRoot, skill.name, "SKILL.md") }));
-  }
-
-  /** A project's own Skill folders, for an agent that doesn't read `.agents/skills` by itself. */
-  async projectSkillFolders(projectFolder: string): Promise<string[]> {
+  /** Registrations to hand an agent, including project Skills when it cannot discover them itself. */
+  async sessionSkills(projectFolder?: string, includeProject = false): Promise<PluginSkillRegistration[]> {
+    await this.#writes;
+    const global = await this.#folders({ scope: "global" }).catch(() => []);
+    if (!projectFolder) return global.map((folder) => ({ path: path.join(folder, "SKILL.md") }));
     const folder = await projectFolderKey(projectFolder).catch(() => projectFolder);
-    const root = path.join(folder, PROJECT_SKILLS_FOLDER);
-    return (await this.#read({ scope: "project", folder }).catch(() => [])).map((skill) => path.join(root, skill.name));
+    const [own, off] = await Promise.all([
+      this.#folders({ scope: "project", folder }).catch(() => []),
+      offIn(folder),
+    ]);
+    for (const local of own) off.add(path.basename(local));
+    const folders = global.filter((entry) => !off.has(path.basename(entry)));
+    if (includeProject) folders.push(...own);
+    return folders.map((entry) => ({ path: path.join(entry, "SKILL.md") }));
   }
 
   /** A Skill's files, for its page. Hidden files are left out. */
   async files(name: string, place: SkillPlace): Promise<{ entries: SkillFileEntry[]; truncated: boolean }> {
+    await this.#writes;
     const folder = await this.#skillFolder(name, place);
     const listed = await listPluginFiles(folder, { recursive: true });
     return {
@@ -236,51 +232,49 @@ export class SkillLibrary {
 
   /** One of a Skill's files, opened so that what is read is what was checked. */
   async open(name: string, place: SkillPlace, relative: string) {
+    await this.#writes;
     return openPluginFile(await this.#skillFolder(name, place), relative);
   }
 
   async #installFetched(fetched: Fetched, place: SkillPlace, { names, replace = false }: { names?: string[]; replace?: boolean }): Promise<InstallSkillsResult> {
-    let staging: string | undefined;
     try {
-      // Sources that can't be read refuse the change before anything moves.
-      await this.#loadRecords();
-      const root = await this.#root(place, true);
-      staging = path.join(root, `${STAGING}${randomUUID()}`);
-      await mkdir(staging);
-      const copied = await copySkills(fetched.root, fetched.declared, path.join(staging, "new"), {
-        label: fetched.collection,
-      }).catch((cause: unknown) => {
-        if (cause instanceof PluginConversionError) throw new SkillLibraryError(cause.message);
-        throw cause;
-      });
-      const found = Object.values(copied.skills);
-      const missing = names?.filter((name) => !found.includes(name)) ?? [];
-      if (missing.length) throw new SkillLibraryError(`There is no Skill named ${missing.join(", ")} here.`, 404);
-      const chosen = names ? await withLinked(path.join(staging, "new"), found, names) : found;
-      if (!chosen.length) throw new SkillLibraryError("There is no SKILL.md here.");
-      const taken: string[] = [];
-      for (const name of chosen) if (await exists(path.join(root, name))) taken.push(name);
-      if (taken.length && !replace)
-        throw new SkillLibraryError(`There is already a Skill named ${taken.join(", ")}. Replace it to install this one.`, 409);
-      await mkdir(path.join(staging, "old"));
-      for (const name of chosen) {
-        if (taken.includes(name)) await rename(path.join(root, name), path.join(staging, "old", name));
-        await rename(path.join(staging, "new", name), path.join(root, name));
-      }
-      const installedAt = new Date().toISOString();
-      const collection = found.length > 1 ? fetched.collection : undefined;
-      await this.#updateRecords((records) => {
+      const result = await this.#write(async (records, files) => {
+        const root = await this.#root(place, true);
+        const staging = await files.stage(root);
+        const copied = await copySkills(fetched.root, fetched.declared, path.join(staging, "new"), {
+          label: fetched.collection,
+        }).catch((cause: unknown) => {
+          if (cause instanceof PluginConversionError) throw new SkillLibraryError(cause.message);
+          throw cause;
+        });
+        const found = Object.values(copied.skills);
+        const missing = names?.filter((name) => !found.includes(name)) ?? [];
+        if (missing.length) throw new SkillLibraryError(`There is no Skill named ${missing.join(", ")} here.`, 404);
+        const chosen = names ? await withLinked(path.join(staging, "new"), found, names) : found;
+        if (!chosen.length) throw new SkillLibraryError("There is no SKILL.md here.");
+        const taken: string[] = [];
+        for (const name of chosen) if (await exists(path.join(root, name))) taken.push(name);
+        if (taken.length && !replace)
+          throw new SkillLibraryError(`There is already a Skill named ${taken.join(", ")}. Replace it to install this one.`, 409);
+        await mkdir(path.join(staging, "old"));
+        for (const name of chosen) {
+          if (taken.includes(name)) await files.move(path.join(root, name), path.join(staging, "old", name));
+          await files.move(path.join(staging, "new", name), path.join(root, name));
+        }
+        const installedAt = new Date().toISOString();
+        const collection = found.length > 1 ? fetched.collection : undefined;
         const into = this.#recordsFor(records, place);
-        for (const name of chosen) into[name] = { source: fetched.source, ...(collection ? { collection } : {}), installedAt };
+        const installed: InstalledSkill[] = [];
+        for (const name of chosen.sort((a, b) => a.localeCompare(b))) {
+          into[name] = { source: fetched.source, ...(collection ? { collection } : {}), installedAt };
+          const skill = await describe(path.join(root, name), name, place.scope, into[name]);
+          if (skill) installed.push(skill);
+        }
+        return { installed, notes: copied.notes };
       });
       this.#changed(place);
-      const listed = await this.#read(place);
-      return {
-        installed: listed.filter((skill) => chosen.includes(skill.name)),
-        notes: copied.notes,
-      };
+      return result;
     } finally {
-      if (staging) await rm(staging, { recursive: true, force: true });
       await fetched.cleanup?.();
     }
   }
@@ -358,10 +352,21 @@ export class SkillLibrary {
   }
 
   async #read(place: SkillPlace): Promise<InstalledSkill[]> {
-    const root = await this.#root(place, false);
+    await this.#writes;
     // Sources a newer OhMyGame wrote don't hide the Skills; they only can't be shown.
     const records = await this.#loadRecords().then((loaded) => this.#recordsFor(loaded, place), () => ({} as Record<string, SourceRecord>));
     const skills: InstalledSkill[] = [];
+    for (const folder of await this.#folders(place)) {
+      const name = path.basename(folder);
+      const skill = await describe(folder, name, place.scope, records[name]);
+      if (skill) skills.push(skill);
+    }
+    return skills;
+  }
+
+  /** Agent startup needs only the SKILL.md paths, not covers or sizes for the library page. */
+  async #folders(place: SkillPlace): Promise<string[]> {
+    const root = await this.#root(place, false);
     let entries;
     try {
       entries = await readdir(root, { withFileTypes: true });
@@ -369,12 +374,13 @@ export class SkillLibrary {
       if ((cause as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw cause;
     }
+    const folders: string[] = [];
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       if (!entry.isDirectory() || !isSkillName(entry.name)) continue;
-      const skill = await describe(path.join(root, entry.name), entry.name, place.scope, records[entry.name]);
-      if (skill) skills.push(skill);
+      const folder = path.join(root, entry.name);
+      if ((await lstat(path.join(folder, "SKILL.md")).catch(() => undefined))?.isFile()) folders.push(folder);
     }
-    return skills;
+    return folders;
   }
 
   /** The folder a place's Skills are in; `create` makes it, refusing a link on the way. */
@@ -410,33 +416,54 @@ export class SkillLibrary {
   }
 
   #loadRecords(): Promise<Records> {
-    return this.#records ??= readFile(path.join(this.directory, "sources.json"), "utf8")
+    return readFile(path.join(this.directory, "sources.json"), "utf8")
       .then((text) => {
-        const value = JSON.parse(text) as Partial<Records>;
-        // A newer app's file is left as it is: nothing here writes over it.
+        const value: unknown = JSON.parse(text);
+        if (!isObject(value)) throw new SkillLibraryError("The Skills' sources file can't be read.", 409);
         if (value.version !== 1) throw new SkillLibraryError("The Skills' sources were written by a newer OhMyGame.", 409);
-        return { version: 1 as const, global: value.global ?? {}, projects: value.projects ?? {} };
+        if (!isObject(value.global) || !isObject(value.projects) || !Object.values(value.projects).every(isObject))
+          throw new SkillLibraryError("The Skills' sources file can't be read.", 409);
+        // Keep unknown fields when rewriting a supported version.
+        return value as unknown as Records;
       })
       .catch((cause: NodeJS.ErrnoException) => {
         if (cause.code === "ENOENT") return { version: 1 as const, global: {}, projects: {} };
-        this.#records = undefined;
-        // A damaged file is kept for the person, as a newer one is.
         if (cause instanceof SyntaxError) throw new SkillLibraryError("The Skills' sources file can't be read.", 409);
         throw cause;
       });
   }
 
-  #updateRecords(change: (records: Records) => void): Promise<void> {
+  /** Changes the folders and their receipt together; competing requests see the last completed change. */
+  #write<T>(change: (records: Records, files: SkillFolderChanges) => Promise<T>): Promise<T> {
     const run = this.#writes.then(async () => {
-      const records = structuredClone(await this.#loadRecords());
-      change(records);
-      for (const [folder, skills] of Object.entries(records.projects)) if (!Object.keys(skills).length) delete records.projects[folder];
-      await mkdir(this.directory, { recursive: true });
-      const file = path.join(this.directory, "sources.json");
-      const temporary = `${file}.${randomUUID()}.tmp`;
-      await writeFile(temporary, `${JSON.stringify(records, null, 2)}\n`, { flag: "wx" });
-      await rename(temporary, file);
-      this.#records = Promise.resolve(records);
+      const records = await this.#loadRecords();
+      const files = new SkillFolderChanges();
+      let keepBackups = false;
+      try {
+        const result = await change(records, files);
+        for (const [folder, skills] of Object.entries(records.projects)) if (!Object.keys(skills).length) delete records.projects[folder];
+        await mkdir(this.directory, { recursive: true });
+        const file = path.join(this.directory, "sources.json");
+        const temporary = `${file}.${randomUUID()}.tmp`;
+        try {
+          await writeFile(temporary, `${JSON.stringify(records, null, 2)}\n`, { flag: "wx" });
+          await rename(temporary, file);
+        } catch (cause) {
+          await rm(temporary, { force: true });
+          throw cause;
+        }
+        return result;
+      } catch (cause) {
+        try {
+          await files.restore();
+        } catch (rollback) {
+          keepBackups = true;
+          throw new AggregateError([cause, rollback], "Could not restore the Skill folders. Their staging folders were kept.");
+        }
+        throw cause;
+      } finally {
+        if (!keepBackups) await files.cleanup();
+      }
     });
     this.#writes = run.catch(() => {});
     return run;
@@ -445,6 +472,35 @@ export class SkillLibrary {
   #changed(place: SkillPlace): void {
     for (const listener of this.#listeners) listener(place.scope === "project" ? place.folder : undefined);
   }
+}
+
+/** Backups stay on the same filesystem as their originals so each rename can be undone. */
+class SkillFolderChanges {
+  readonly #temporary: string[] = [];
+  readonly #moves: Array<[from: string, to: string]> = [];
+
+  async stage(root: string): Promise<string> {
+    const folder = await mkdtemp(path.join(root, SKILL_STAGING_PREFIX));
+    this.#temporary.push(folder);
+    return folder;
+  }
+
+  async move(from: string, to: string): Promise<void> {
+    await rename(from, to);
+    this.#moves.push([from, to]);
+  }
+
+  async restore(): Promise<void> {
+    for (const [from, to] of this.#moves.reverse()) await rename(to, from);
+  }
+
+  async cleanup(): Promise<void> {
+    await Promise.all(this.#temporary.map((folder) => rm(folder, { recursive: true, force: true })));
+  }
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -475,7 +531,6 @@ async function offIn(folder: string): Promise<Set<string>> {
 async function describe(folder: string, name: string, scope: SkillScope, record: SourceRecord | undefined): Promise<InstalledSkill | undefined> {
   let text: string;
   try {
-    if (!(await lstat(path.join(folder, "SKILL.md"))).isFile()) return undefined;
     text = await readFile(path.join(folder, "SKILL.md"), "utf8");
   } catch {
     return undefined;
@@ -488,7 +543,7 @@ async function describe(folder: string, name: string, scope: SkillScope, record:
   }
   const entries = await readdir(folder, { withFileTypes: true });
   const readme = entries.find((entry) => entry.isFile() && entry.name.toLowerCase() === "readme.md");
-  const cover = entries.find((entry) => entry.isFile() && COVER.test(entry.name))?.name
+  const cover = entries.find((entry) => entry.isFile() && SKILL_COVER_FILE.test(entry.name))?.name
     ?? (readme ? await readmeImage(folder, readme.name) : undefined);
   return {
     name,
@@ -538,5 +593,8 @@ async function singleFolder(folder: string): Promise<string> {
 }
 
 function exists(target: string): Promise<boolean> {
-  return lstat(target).then(() => true, () => false);
+  return lstat(target).then(() => true, (cause: NodeJS.ErrnoException) => {
+    if (cause.code === "ENOENT") return false;
+    throw cause;
+  });
 }

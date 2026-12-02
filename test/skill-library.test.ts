@@ -1,14 +1,19 @@
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import Fastify from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ZipFile } from "yazl";
 import { stageSkills } from "../src/daemon/agent-runtimes/skills.js";
 import { SkillLibrary, SkillLibraryError, type SkillGitHub } from "../src/daemon/skill-library.js";
 import { registerSkillRoutes } from "../src/daemon/skill-routes.js";
 import { validateProjectFile } from "../src/shared/project-file.js";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, rename: vi.fn(fs.rename) };
+});
 
 const cleanup: string[] = [];
 afterEach(async () => {
@@ -95,6 +100,43 @@ describe("SkillLibrary", () => {
       .rejects.toMatchObject({ statusCode: 404 });
   });
 
+  it.each(["replace", "move", "move across disks", "remove"] as const)("preserves the installed files and receipt if %s cannot save the receipt", async (action) => {
+    const directory = await temporary();
+    const library = new SkillLibrary(directory);
+    const source = { type: "directory", path: await skillsRepository() } as const;
+    const global = { scope: "global" } as const;
+    const local = { scope: "project", folder: await project() } as const;
+    await library.install(source, global, { names: ["pixel-16"] });
+    const before = await library.list(local.folder);
+    const receipt = path.join(directory, "sources.json");
+    const original = await readFile(receipt, "utf8");
+    await write(source.path, { "skills/pixel-16/SKILL.md": skill("pixel-16", "Updated.") });
+    const { rename: realRename } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    await vi.mocked(rename).withImplementation(async (from, to) => {
+      if (action === "move across disks" && from === path.join(library.globalRoot, "pixel-16") && to === path.join(local.folder, ".agents", "skills", "pixel-16"))
+        throw Object.assign(new Error("different disks"), { code: "EXDEV" });
+      if (to === receipt) throw Object.assign(new Error("receipt unavailable"), { code: "EIO" });
+      return realRename(from, to);
+    }, async () => {
+      const change = action === "replace" ? library.install(source, global, { replace: true })
+        : action !== "remove" ? library.move("pixel-16", global, local) : library.remove("pixel-16", global);
+      await expect(change).rejects.toThrow("receipt unavailable");
+    });
+    expect(await library.list(local.folder)).toEqual(before);
+    expect(await readFile(receipt, "utf8")).toBe(original);
+    expect((await readdir(directory)).sort()).toEqual(["skills", "sources.json"]);
+  });
+
+  it("serializes two installs into a new project and reports a name conflict", async () => {
+    const library = new SkillLibrary(await temporary());
+    const source = { type: "directory", path: await skillsRepository() } as const;
+    const place = { scope: "project", folder: await project() } as const;
+    const results = await Promise.allSettled([library.install(source, place), library.install(source, place)]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toMatchObject([{ reason: { statusCode: 409 } }]);
+    expect((await library.list(place.folder)).project?.map(({ name }) => name)).toEqual(["hit-feel", "pixel-16"]);
+  });
+
   it("keeps a project's Skills in its .agents/skills, and lets it turn off one for every project", async () => {
     const library = new SkillLibrary(await temporary());
     const source = await skillsRepository();
@@ -106,7 +148,9 @@ describe("SkillLibrary", () => {
     // The project's own pixel-16 shadows the one for every project.
     expect((await library.sessionSkills(folder)).map((item) => item.path))
       .toEqual([path.join(library.globalRoot, "hit-feel", "SKILL.md")]);
-    expect(await library.projectSkillFolders(folder)).toEqual([path.join(folder, ".agents", "skills", "pixel-16")]);
+    expect((await library.sessionSkills(folder, true)).map((item) => item.path)).toEqual([
+      path.join(library.globalRoot, "hit-feel", "SKILL.md"), path.join(folder, ".agents", "skills", "pixel-16", "SKILL.md"),
+    ]);
 
     await library.setOn(folder, "hit-feel", false, "general");
     const file = JSON.parse(await readFile(path.join(folder, "ohmygame.json"), "utf8"));
@@ -121,6 +165,9 @@ describe("SkillLibrary", () => {
     await library.setOn(folder, "hit-feel", true, "general");
     expect(JSON.parse(await readFile(path.join(folder, "ohmygame.json"), "utf8")).skills).toBeUndefined();
     await expect(library.setOn(folder, "pixel-16-x", false, "general")).rejects.toMatchObject({ statusCode: 404 });
+    await writeFile(path.join(folder, "ohmygame.json"), "broken");
+    await expect(library.setOn(folder, "hit-feel", true, "general")).rejects.toMatchObject({ statusCode: 409 });
+    expect(await readFile(path.join(folder, "ohmygame.json"), "utf8")).toBe("broken");
   });
 
   it("moves a Skill between every project and one, keeping its source, and removes it", async () => {
@@ -227,15 +274,31 @@ describe("SkillLibrary", () => {
     await library.install({ type: "directory", path: await skillsRepository() }, { scope: "global" }, { names: ["hit-feel"] });
     const newer = `${JSON.stringify({ version: 2, global: {} })}\n`;
     await writeFile(path.join(directory, "sources.json"), newer);
-    const fresh = new SkillLibrary(directory);
 
-    expect((await fresh.list()).global).toMatchObject([{ name: "hit-feel" }]);
-    expect((await fresh.list()).global[0]!.source).toBeUndefined();
-    await expect(fresh.install({ type: "directory", path: await skillsRepository() }, { scope: "global" }, { names: ["pixel-16"] }))
+    expect((await library.list()).global).toMatchObject([{ name: "hit-feel" }]);
+    expect((await library.list()).global[0]!.source).toBeUndefined();
+    await expect(library.install({ type: "directory", path: await skillsRepository() }, { scope: "global" }, { names: ["pixel-16"] }))
       .rejects.toMatchObject({ statusCode: 409 });
-    await expect(fresh.remove("hit-feel", { scope: "global" })).rejects.toMatchObject({ statusCode: 409 });
-    expect((await fresh.list()).global.map((item) => item.name)).toEqual(["hit-feel"]);
+    await expect(library.remove("hit-feel", { scope: "global" })).rejects.toMatchObject({ statusCode: 409 });
+    expect((await library.list()).global.map((item) => item.name)).toEqual(["hit-feel"]);
     expect(await readFile(path.join(directory, "sources.json"), "utf8")).toBe(newer);
+  });
+
+  it("preserves unknown receipt fields and refuses malformed scope maps", async () => {
+    const directory = await temporary();
+    const library = new SkillLibrary(directory);
+    const receipt = path.join(directory, "sources.json");
+    const source = { type: "directory", path: await skillsRepository() } as const;
+    const scope = { scope: "global" } as const;
+    const original = { version: 1, global: {}, projects: {}, extra: { updated: true } };
+    await writeFile(receipt, JSON.stringify(original));
+    await library.install(source, scope, { names: ["hit-feel"] });
+    expect(JSON.parse(await readFile(receipt, "utf8"))).toMatchObject({ extra: original.extra });
+    const damaged = JSON.stringify({ ...original, global: [] });
+    await writeFile(receipt, damaged);
+    await expect(library.remove("hit-feel", scope)).rejects.toMatchObject({ statusCode: 409 });
+    expect((await library.list()).global.map((item) => item.name)).toEqual(["hit-feel"]);
+    expect(await readFile(receipt, "utf8")).toBe(damaged);
   });
 
   it("lists a Skill's files and opens one", async () => {
@@ -290,11 +353,12 @@ describe("stageSkills", () => {
   it("leaves out what a Skill keeps for people", async () => {
     const library = new SkillLibrary(await temporary());
     await library.install({ type: "directory", path: await skillsRepository() }, { scope: "global" });
+    await write(path.join(library.globalRoot, "hit-feel"), { "cover.py": "print(1)", preview: "helper", "SKILL.md": skill("hit-feel") + "Run cover.py and preview." });
     const target = await temporary();
 
     await stageSkills([path.join(library.globalRoot, "hit-feel"), path.join(library.globalRoot, "pixel-16")], target);
 
-    expect(await readdir(path.join(target, "hit-feel"))).toEqual(["SKILL.md"]);
+    expect((await readdir(path.join(target, "hit-feel"))).sort()).toEqual(["SKILL.md", "cover.py", "preview"]);
     expect((await readdir(path.join(target, "pixel-16"))).sort()).toEqual(["README.md", "SKILL.md", "scripts"]);
   });
 });

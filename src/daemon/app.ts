@@ -1309,15 +1309,13 @@ export function createApp(options: AppOptions = {}) {
   });
   /**
    * Skills from the plugins on in the project, then those installed for every
-   * project that it hasn't turned off. Claude Code also gets the project's
-   * `.agents/skills`, which the other agents read by themselves.
+   * project that it hasn't turned off. Claude Code and plugin agents also get
+   * the project's `.agents/skills`, which Pi, Codex and OpenCode discover.
    */
   const projectPluginSkills = async (project: ProjectState, runtime?: AgentRuntimeId) => [
     ...await pluginServices.skills(project.workspacePath).catch(() => []),
-    ...await skillLibrary.sessionSkills(project.workspacePath).catch(() => []),
-    ...runtime === "claude-code-cli"
-      ? (await skillLibrary.projectSkillFolders(project.workspacePath).catch(() => [])).map((folder) => ({ path: path.join(folder, "SKILL.md") }))
-      : [],
+    ...await skillLibrary.sessionSkills(project.workspacePath,
+      runtime !== undefined && (runtime === "claude-code-cli" || !isBuiltInAgentRuntimeId(runtime))).catch(() => []),
   ];
   /** The MCP servers a project's sessions start: the person's connections, then its plugins'. */
   const projectMcp = async (project: ProjectState): Promise<EffectiveMcpConfig> => ({
@@ -1359,11 +1357,11 @@ export function createApp(options: AppOptions = {}) {
   };
   /** A conversation run by a coding agent CLI, kept in the same session file and checkpoints as Pi's. */
   const createNativeSession = async (project: ProjectState, conversation: StoredConversation, runtime: AgentRuntimeId, modelId: string) => {
-    const resolvePlugins = () => projectPluginSkills(project, runtime);
+    const registrations = projectPluginSkills(project, runtime);
     const [pluginSkills, ownSkills, skills, effectiveMcp, reasoningLevel, fastMode] = await Promise.all([
-      resolvePlugins(),
+      registrations,
       skillFolders(path.join(piAgentDirectory, "skills")),
-      nativeSkills(project, runtime, resolvePlugins).catch(() => ({ catalog: [], projectSkills: [] })),
+      nativeSkills(project, runtime, () => registrations).catch(() => ({ catalog: [], projectSkills: [] })),
       projectMcp(project),
       conversations.nativeReasoningLevel(project, conversation, { provider: runtime, id: modelId }),
       conversations.nativeFastMode(project, conversation, { provider: runtime, id: modelId }),

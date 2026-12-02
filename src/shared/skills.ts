@@ -12,8 +12,13 @@ export function isSkillName(value: unknown): value is string {
   return typeof value === "string" && value.length <= SKILL_NAME_MAX_LENGTH && new RegExp(SKILL_NAME_PATTERN).test(value);
 }
 
+/** Image formats the Skill page displays as a cover. */
+export const SKILL_COVER_FILE = /^cover\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
+
 /** Where a project keeps the Skills installed for it alone. Pi, Codex and OpenCode read it by themselves. */
 export const PROJECT_SKILLS_FOLDER = ".agents/skills";
+/** Temporary installation and rollback folders beside the installed Skills. */
+export const SKILL_STAGING_PREFIX = ".ohmygame-staging-";
 
 /** The largest download or upload a Skill is installed from, and the most files in it. */
 export const SKILL_ARCHIVE_MAX_BYTES = 50 * 1024 * 1024;
