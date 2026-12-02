@@ -50,6 +50,8 @@ export function inventory(archive) {
 }
 
 const hash = (data) => createHash("sha256").update(data).digest("hex");
+// The manifest uses portable keys. ASAR's reader splits directory names on the host separator.
+const readEntry = (archive, name) => extractFile(archive, path.normalize(name));
 
 function saveMaps(archive, scripts, destination) {
   // The directory must be new: a retry cannot retain stale symbols.
@@ -85,9 +87,9 @@ function saveMaps(archive, scripts, destination) {
     if (!versions.has(metadata))
       versions.set(
         metadata,
-        JSON.parse(extractFile(archive, metadata)).version,
+        JSON.parse(readEntry(archive, metadata)).version,
       );
-    const shipped = extractFile(archive, name);
+    const shipped = readEntry(archive, name);
     const matches = candidates.filter((file) => {
       const candidateMetadata =
         file.slice(0, -withinPackage.length - 4) + "package.json";
@@ -144,7 +146,7 @@ function locate(archive, symbols, name, line, column) {
     "This frame has no archived dependency map",
   );
   assert.equal(
-    hash(extractFile(archive, name)),
+    hash(readEntry(archive, name)),
     frames[name],
     "Symbols belong to different generated code",
   );
