@@ -809,6 +809,11 @@ describe("workspace checkpoints", () => {
     expect(await store.snapshot(game)).toBe(first);
     const cached = await cache();
     expect(Object.keys(cached).sort()).toEqual(["index.html", "src/game.ts"]);
+    // A cache that would not change is not written again, once it notes the objects that were found whole.
+    expect(await store.snapshot(game)).toBe(first);
+    const kept = await lstat(cacheFile);
+    expect(await store.snapshot(game)).toBe(first);
+    expect((await lstat(cacheFile)).ino).toBe(kept.ino);
 
     // A cached file is not read again: the snapshot takes what the cache says is in it.
     await writeFile(
@@ -1493,13 +1498,10 @@ describe("workspace checkpoints", () => {
     const untouched = (await lstat(file("b.ts"))).ino;
 
     // Another writer saves a.ts right after the restore has recorded the workspace. The file keeps its size.
-    interception.before = async (operation, target) => {
-      if (
-        operation !== "rename" ||
-        path.basename(target) !== "ohmygame-stat-cache.json"
-      )
-        return;
-      interception.before = undefined;
+    // A snapshot reads its branch once it has gone through the workspace.
+    interception.afterRead = async (target) => {
+      if (!target.endsWith(path.join("refs", "heads", "checkpoints"))) return;
+      interception.afterRead = undefined;
       await writeFile(file("a.ts"), "TWO");
     };
     const refused = await store
@@ -1611,13 +1613,10 @@ describe("workspace checkpoints", () => {
     await write(game.workspacePath, { "a.ts": "two" });
 
     // The file is saved again right after the restore has recorded it, and looks no different for it.
-    interception.before = async (operation, target) => {
-      if (
-        operation !== "rename" ||
-        path.basename(target) !== "ohmygame-stat-cache.json"
-      )
-        return;
-      interception.before = undefined;
+    // A snapshot reads its branch once it has gone through the workspace.
+    interception.afterRead = async (target) => {
+      if (!target.endsWith(path.join("refs", "heads", "checkpoints"))) return;
+      interception.afterRead = undefined;
       interception.frozen.set(file, await lstat(file));
       await writeFile(file, "TWO");
     };
@@ -1643,13 +1642,10 @@ describe("workspace checkpoints", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
 
     // Another writer saves a.ts right after the restore has recorded the workspace. The file keeps its size.
-    interception.before = async (operation, target) => {
-      if (
-        operation !== "rename" ||
-        path.basename(target) !== "ohmygame-stat-cache.json"
-      )
-        return;
-      interception.before = undefined;
+    // A snapshot reads its branch once it has gone through the workspace.
+    interception.afterRead = async (target) => {
+      if (!target.endsWith(path.join("refs", "heads", "checkpoints"))) return;
+      interception.afterRead = undefined;
       await writeFile(file("a.ts"), "TWO");
     };
     await expect(store.restore(game, before)).rejects.toBeInstanceOf(

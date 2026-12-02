@@ -174,9 +174,10 @@ it.skipIf(process.platform === "win32")(
     const store = new CheckpointStore();
     const original = await store.snapshot(project);
     await writeFile(path.join(project.workspacePath, "src/a.ts"), "two");
-    hooks.afterRename = async (target) => {
-      if (path.basename(target) !== "ohmygame-stat-cache.json") return;
-      hooks.afterRename = undefined;
+    // A snapshot reads its branch once it has gone through the workspace.
+    hooks.beforeRead = async (target) => {
+      if (!target.endsWith(path.join("refs", "heads", "checkpoints"))) return;
+      hooks.beforeRead = undefined;
       await rename(project.workspacePath, outside);
       await symlink(outside, project.workspacePath);
     };
@@ -254,9 +255,10 @@ it.skipIf(process.platform === "win32")(
     const before = await store.snapshot(project);
     await writeFile(file, "two");
     const after = await store.snapshot(project);
-    hooks.afterRename = async (target) => {
-      if (path.basename(target) !== "ohmygame-stat-cache.json") return;
-      hooks.afterRename = undefined;
+    // A snapshot reads its branch once it has gone through the workspace.
+    hooks.beforeRead = async (target) => {
+      if (!target.endsWith(path.join("refs", "heads", "checkpoints"))) return;
+      hooks.beforeRead = undefined;
       await rename(path.join(project.workspacePath, "src"), outside);
       await symlink(outside, path.join(project.workspacePath, "src"));
     };
@@ -674,9 +676,10 @@ it.skipIf(process.platform === "win32")(
     const store = new CheckpointStore();
     const before = await store.snapshot(project);
     await writeFile(file, "two");
-    hooks.afterRename = async (target) => {
-      if (path.basename(target) !== "ohmygame-stat-cache.json") return;
-      hooks.afterRename = undefined;
+    // A snapshot reads its branch once it has gone through the workspace.
+    hooks.beforeRead = async (target) => {
+      if (!target.endsWith(path.join("refs", "heads", "checkpoints"))) return;
+      hooks.beforeRead = undefined;
       await rename(path.join(project.workspacePath, "src"), outside);
       await symlink(outside, path.join(project.workspacePath, "src"));
     };
