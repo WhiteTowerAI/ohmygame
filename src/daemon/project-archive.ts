@@ -409,18 +409,18 @@ export async function importProjectArchive(
  * file made from a folder has. That folder names the project.
  */
 async function archiveRoot(extracted: string): Promise<{ root: string; folder?: string }> {
-  const entries = (await readdir(extracted, { withFileTypes: true })).filter((entry) => !IGNORED_AT_ROOT.has(entry.name));
-  if (!entries.length) throw new ProjectArchiveError("The ZIP archive is empty.");
-  const [only] = entries;
-  if (entries.length > 1 || !only!.isDirectory() || only!.name.startsWith(".") || only!.name === PROJECT_ARCHIVE_WORKSPACE) {
-    return { root: extracted };
-  }
-  return { root: path.join(extracted, only!.name), folder: only!.name };
+  const entries = async (folder: string) => (await readdir(folder, { withFileTypes: true })).filter((entry) => !IGNORED_AT_ROOT.has(entry.name));
+  const top = await entries(extracted);
+  const [only] = top;
+  const unwrapped = top.length === 1 && only!.isDirectory() && !only!.name.startsWith(".") && only!.name !== PROJECT_ARCHIVE_WORKSPACE
+    ? { root: path.join(extracted, only!.name), folder: only!.name } : { root: extracted };
+  if (!(await entries(unwrapped.root)).length) throw new ProjectArchiveError("The ZIP archive is empty.");
+  return unwrapped;
 }
 
 /**
- * Any other archive holds a project's files as they are: a web game, unless
- * its `ohmygame.json` or a plugin's type says otherwise.
+ * Any other archive holds a project's files as they are: the type its
+ * `ohmygame.json` names, or a web game when it has none.
  */
 function plainManifest(name: string | undefined): ArchiveManifest {
   return {
@@ -428,10 +428,7 @@ function plainManifest(name: string | undefined): ArchiveManifest {
     version: PROJECT_ARCHIVE_VERSION,
     // compat: since beta.4.14, kept for archives until a major version (docs/compatibility.md). An Interactive Story's
     // project file from earlier versions has no settings, so the renderer passes its name; see also renderer/api.ts.
-    project: {
-      name: name?.trim() || defaultProjectName("web-game"),
-      type: "web-game",
-    },
+    project: { name: name?.trim() || defaultProjectName("web-game") },
     rootIsWorkspace: true,
     plain: true,
   };

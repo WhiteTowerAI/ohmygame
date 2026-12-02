@@ -656,6 +656,7 @@ describe("project archive import", () => {
   it.each([
     ["not a ZIP file", Buffer.from("not a zip"), "not a valid ZIP archive"],
     ["an empty archive", { "__MACOSX/._x": "", ".DS_Store": "" }, "The ZIP archive is empty."],
+    ["an archive of an empty folder", { "Empty/.DS_Store": "" }, "The ZIP archive is empty."],
     [
       "another format",
       {
@@ -764,10 +765,11 @@ describe("project archive import", () => {
     });
     expect(loose).toMatchObject({ name: "Platformer", type: "general", pluginType: { id: "acme/engine:level" } });
     expect(recognized).toHaveLength(2);
-    // A folder that names its type, or an archive OhMyGame made, isn't asked about.
-    await importProjectArchive(projects, await zipArchive({ "Game/ohmygame.json": JSON.stringify({ type: "general" }) }), {
+    // A folder that names its type is that type, and isn't asked about.
+    const general = await importProjectArchive(projects, await zipArchive({ "Game/ohmygame.json": JSON.stringify({ type: "general" }) }), {
       recognize: async (workspace) => { recognized.push(workspace); },
     });
+    expect(general.type).toBe("general");
     expect(recognized).toHaveLength(2);
   });
 
