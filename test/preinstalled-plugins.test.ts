@@ -937,6 +937,30 @@ describe("prepare script downloads", () => {
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
+  it("fails a missing release immediately", async () => {
+    const file = path.join(await temporary("download-missing-"), "release.zip");
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 404 }));
+    const pause = vi.fn(async () => {});
+    await expect(downloadWithRetry("https://example.test/release.zip", file, 10, undefined, { pause }))
+      .rejects.toThrow("The download failed (404)");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(pause).not.toHaveBeenCalled();
+  });
+
+  it.each([200, 404])("keeps an existing destination if the server would return %i", async (status) => {
+    const file = path.join(await temporary("download-existing-"), "release.zip");
+    await writeFile(file, "original");
+    const response = new Response("replacement", { status });
+    Object.defineProperty(response, "url", { value: "https://example.test/release.zip" });
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(response);
+    const pause = vi.fn(async () => {});
+    await expect(downloadWithRetry(response.url, file, 100, undefined, { pause }))
+      .rejects.toMatchObject({ code: "EEXIST" });
+    expect(await readFile(file, "utf8")).toBe("original");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
+  });
+
   it("gives up after four attempts with the last error", async () => {
     const file = path.join(await temporary("download-retry-"), "release.zip");
     const download = vi.fn(async () => { throw new Error(`refused ${download.mock.calls.length}`); });

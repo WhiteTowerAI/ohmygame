@@ -78,6 +78,9 @@ export class PluginReleaseError extends Error {
   readonly statusCode = 400;
 }
 
+/** A different attempt at the same URL cannot satisfy this download constraint. */
+export class PermanentPluginDownloadError extends PluginReleaseError {}
+
 /** The bytes a release's signature covers. */
 export function releaseMessage(release: Pick<PluginRelease, "id" | "version" | "sha256">): Buffer {
   return Buffer.from(`ohmygame-plugin-release:1\n${release.id}\n${release.version}\n${release.sha256}`);
@@ -251,15 +254,19 @@ export async function unpackRelease(release: Pick<PluginRelease, "id" | "version
 
 /** Downloads over HTTPS with a size limit; used by the app, replaced in tests. */
 export async function downloadRelease(url: string, file: string, maxBytes: number, signal?: AbortSignal): Promise<void> {
-  if (!url.startsWith("https://")) throw new PluginReleaseError("Releases download over HTTPS only");
+  if (!url.startsWith("https://")) throw new PermanentPluginDownloadError("Releases download over HTTPS only");
   const response = await fetch(url, { redirect: "follow", ...(signal ? { signal } : {}) });
-  if (!response.ok || !response.body) throw new PluginReleaseError(`The download failed (${response.status})`);
-  if (!response.url.startsWith("https://")) throw new PluginReleaseError("The download left HTTPS");
+  if (!response.ok || !response.body) {
+    const message = `The download failed (${response.status})`;
+    if ([400, 401, 404, 410].includes(response.status)) throw new PermanentPluginDownloadError(message);
+    throw new PluginReleaseError(message);
+  }
+  if (!response.url.startsWith("https://")) throw new PermanentPluginDownloadError("The download left HTTPS");
   let received = 0;
   const limit = new Transform({
     transform(chunk: Buffer, _encoding, done) {
       received += chunk.byteLength;
-      if (received > maxBytes) done(new PluginReleaseError("The download is larger than allowed"));
+      if (received > maxBytes) done(new PermanentPluginDownloadError("The download is larger than allowed"));
       else done(null, chunk);
     },
   });

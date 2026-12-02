@@ -26,12 +26,7 @@ jobs:
         with:
           bun-version: 1.4.5
       # Retried because install scripts download from GitHub releases, which refuses some requests.
-      - run: |
-          for attempt in 1 2 3; do
-            bun install --frozen-lockfile && exit 0
-            sleep $((attempt * 5))
-          done
-          bun install --frozen-lockfile
+      - run: bash .github/actions/setup-platform/install-dependencies.sh
       - run: bun run changelog:check
       - run: bun run prepare:preinstalled-plugins
       - run: bun run typecheck
