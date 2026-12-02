@@ -1,6 +1,6 @@
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { mkdir, open, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -76,10 +76,11 @@ export const MARKET_RELEASE_KEYS: PluginReleaseKeys = {
 
 export class PluginReleaseError extends Error {
   readonly statusCode = 400;
-}
 
-/** A different attempt at the same URL cannot satisfy this download constraint. */
-export class PermanentPluginDownloadError extends PluginReleaseError {}
+  constructor(message: string, readonly retryable = false) {
+    super(message);
+  }
+}
 
 /** The bytes a release's signature covers. */
 export function releaseMessage(release: Pick<PluginRelease, "id" | "version" | "sha256">): Buffer {
@@ -254,26 +255,36 @@ export async function unpackRelease(release: Pick<PluginRelease, "id" | "version
 
 /** Downloads over HTTPS with a size limit; used by the app, replaced in tests. */
 export async function downloadRelease(url: string, file: string, maxBytes: number, signal?: AbortSignal): Promise<void> {
-  if (!url.startsWith("https://")) throw new PermanentPluginDownloadError("Releases download over HTTPS only");
-  const response = await fetch(url, { redirect: "follow", ...(signal ? { signal } : {}) });
-  if (!response.ok || !response.body) {
-    const message = `The download failed (${response.status})`;
-    if ([400, 401, 404, 410].includes(response.status)) throw new PermanentPluginDownloadError(message);
-    throw new PluginReleaseError(message);
+  if (!url.startsWith("https://")) throw new PluginReleaseError("Releases download over HTTPS only");
+  // Reserve the destination before fetching so a failed attempt only removes its own file.
+  const destination = await open(file, "wx");
+  try {
+    const response = await fetch(url, { redirect: "follow", ...(signal ? { signal } : {}) });
+    if (!response.ok || !response.body) {
+      const { status, headers } = response;
+      const throttled = status === 403 && (headers.has("retry-after") || headers.get("x-ratelimit-remaining") === "0");
+      // GitHub's release CDN also uses 618 for temporary refusals.
+      const retryable = throttled || [408, 425, 429, 500, 502, 503, 504, 618].includes(status);
+      throw new PluginReleaseError(`The download failed (${status})`, retryable);
+    }
+    if (!response.url.startsWith("https://")) throw new PluginReleaseError("The download left HTTPS");
+    let received = 0;
+    const limit = new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+        received += chunk.byteLength;
+        if (received > maxBytes) done(new PluginReleaseError("The download is larger than allowed"));
+        else done(null, chunk);
+      },
+    });
+    await pipeline(
+      Readable.fromWeb(response.body as import("node:stream/web").ReadableStream),
+      limit,
+      destination.createWriteStream(),
+      ...(signal ? [{ signal }] : []),
+    );
+  } catch (error) {
+    await destination.close();
+    await rm(file, { force: true });
+    throw error;
   }
-  if (!response.url.startsWith("https://")) throw new PermanentPluginDownloadError("The download left HTTPS");
-  let received = 0;
-  const limit = new Transform({
-    transform(chunk: Buffer, _encoding, done) {
-      received += chunk.byteLength;
-      if (received > maxBytes) done(new PermanentPluginDownloadError("The download is larger than allowed"));
-      else done(null, chunk);
-    },
-  });
-  await pipeline(
-    Readable.fromWeb(response.body as import("node:stream/web").ReadableStream),
-    limit,
-    createWriteStream(file, { flags: "wx" }),
-    ...(signal ? [{ signal }] : []),
-  );
 }

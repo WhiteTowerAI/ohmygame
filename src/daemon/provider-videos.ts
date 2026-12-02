@@ -26,6 +26,8 @@ import type { PluginMediaProviders } from "./plugin-media-providers.js";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const POLL_INTERVAL_MS = 5_000;
+const POLL_REQUEST_TIMEOUT_MS = 60_000;
+const MAX_POLL_FAILURES = 3;
 
 export class ProviderVideos implements VideoGenerator {
   constructor(
@@ -201,9 +203,33 @@ export class ProviderVideos implements VideoGenerator {
     if (!requestId || !pollingUrl) throw new VideoGenerationError("OpenRouter returned no video job ID");
 
     const deadline = Date.now() + MAX_WAIT_MS;
+    const statusError = "OpenRouter video status request failed";
+    let failures = 0;
     while (Date.now() < deadline) {
       signal?.throwIfAborted();
-      const status = await json(await this.request(pollingUrl, { headers: new URL(pollingUrl).origin === new URL(source.baseUrl).origin ? openRouterHeaders(source) : {}, signal }), "OpenRouter video status request failed");
+      let response: Response | undefined;
+      let status: Record<string, unknown>;
+      try {
+        const timeout = AbortSignal.timeout(POLL_REQUEST_TIMEOUT_MS);
+        response = await this.request(pollingUrl, {
+          headers: new URL(pollingUrl).origin === new URL(source.baseUrl).origin ? openRouterHeaders(source) : {},
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        });
+        // Reading the body is part of the check: headers can arrive before the connection drops.
+        const body: unknown = response.ok ? await response.json() : await json(response, statusError);
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new VideoGenerationError(statusError, 502);
+        status = body as Record<string, unknown>;
+        failures = 0;
+      } catch (cause) {
+        signal?.throwIfAborted();
+        if (response && !response.ok && response.status !== 429 && response.status < 500) throw cause;
+        if (++failures >= MAX_POLL_FAILURES) {
+          if (cause instanceof VideoGenerationError) throw cause;
+          throw new VideoGenerationError(statusError, 502);
+        }
+        await delay(POLL_INTERVAL_MS, signal);
+        continue;
+      }
       const state = string(status.status)?.toLowerCase();
       if (state === "completed" || state === "succeeded" || state === "success") {
         const contentUrl = firstHttpUrl(status.unsigned_urls) ?? httpUrl(status.content_url) ?? `${source.baseUrl}/videos/${encodeURIComponent(requestId)}/content`;
@@ -235,10 +261,9 @@ async function referenceItem(reference: VideoReferenceAsset) {
 async function json(response: Response, message: string): Promise<Record<string, unknown>> {
   const body = await response.json().catch(() => ({})) as Record<string, unknown>;
   if (response.ok) return body;
-  const detail = errorMessage(body.error);
   if (response.status === 401 || response.status === 403) throw new VideoGenerationError("OpenRouter credentials were rejected", 503);
   if (response.status === 429) throw new VideoGenerationError("OpenRouter video generation is temporarily rate limited", 429);
-  throw new VideoGenerationError(detail ?? message, response.status >= 500 ? 502 : 400);
+  throw new VideoGenerationError(errorMessage(body?.error) ?? message, response.status >= 500 ? 502 : 400);
 }
 
 function errorMessage(value: unknown): string | undefined {
