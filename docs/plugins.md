@@ -1073,6 +1073,10 @@ Subsequent updates come from the market's signed releases under the normal
 update policy, not the app lock.
 
 The version-1 receipt keeps its existing shape and preserves unknown fields.
+The receipt can also keep the SHA-256 of the checked archive. On restart the
+daemon checks the shipped archive and the installed package digest, version,
+release and origin. When they match the receipt, it skips unpacking and indexing
+the archive again. An older receipt gains the archive digest after a full check.
 Removal writes serialize; the last-version uninstall records the removal under
 the package mutation lock before deleting files. Failure to save the receipt
 leaves the installed copy intact. Removed packages stay removed across restart
