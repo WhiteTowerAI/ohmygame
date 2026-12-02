@@ -3017,7 +3017,7 @@ function toolPlan(result: unknown): PlanState | undefined {
     if (status !== "pending" && status !== "in_progress" && status !== "completed") return [];
     return [{ step: item.step, status }];
   });
-  if (steps.length !== candidate.steps.length || steps.length === 0) return undefined;
+  if (steps.length !== candidate.steps.length) return undefined;
   return {
     ...(typeof candidate.explanation === "string" && candidate.explanation ? { explanation: candidate.explanation } : {}),
     steps,

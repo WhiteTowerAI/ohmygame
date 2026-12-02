@@ -361,7 +361,7 @@ describe("conversationItems", () => {
     }));
   });
 
-  it("restores the latest structured plan without a visible plan tool", () => {
+  it.each([false, true])("restores the latest structured plan without a visible plan tool (cleared: %s)", (cleared) => {
     const items = conversationItems([
       sessionMessage("user", { role: "user", content: "Build", timestamp: 1 }),
       sessionMessage("assistant-1", {
@@ -392,17 +392,33 @@ describe("conversationItems", () => {
         isError: false,
         timestamp: 3,
       }),
+      ...(cleared ? [
+        sessionMessage("assistant-3", {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "plan-3", name: "update_plan", arguments: {} }],
+          stopReason: "toolUse",
+        }),
+        sessionMessage("plan-result-3", {
+          role: "toolResult",
+          toolCallId: "plan-3",
+          toolName: "update_plan",
+          content: [{ type: "text", text: "Plan cleared." }],
+          details: { plan: { steps: [] } },
+          isError: false,
+          timestamp: 4,
+        }),
+      ] : []),
     ] as never, false);
 
     expect(items.filter((item) => item.type === "plan")).toEqual([{
       id: "user:plan",
       turnId: "user",
       type: "plan",
-      plan: {
+      plan: cleared ? { steps: [] } : {
         explanation: "Progress",
         steps: [{ step: "Inspect", status: "completed" }, { step: "Implement", status: "in_progress" }],
       },
-      timestamp: 3,
+      timestamp: cleared ? 4 : 3,
     }]);
     expect(items.some((item) => item.type === "dynamicToolCall")).toBe(false);
   });

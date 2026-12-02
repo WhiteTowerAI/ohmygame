@@ -3640,6 +3640,12 @@ describe("ACP adapter", () => {
             sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working" } });
             sendUpdate(plan("completed"));
             sendUpdate({ sessionUpdate: "plan_update", plan: { type: "items", entries: [{ content: "", status: "pending" }] } });
+            sendUpdate({ sessionUpdate: "plan_removed", planId: "proposed-markdown-plan" });
+            sendUpdate(plan("completed"));
+            sendUpdate({ sessionUpdate: "plan_update", plan: { type: "items", planId: "codex-structured-plan", entries: [] } });
+            sendUpdate({ sessionUpdate: "plan_removed", planId: "codex-structured-plan" });
+            sendUpdate(plan("completed"));
+            sendUpdate({ sessionUpdate: "plan_removed", planId: "codex-structured-plan" });
           }
           return sendUpdate({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
         }
@@ -3663,6 +3669,9 @@ describe("ACP adapter", () => {
       expect([...automatic.results.values()].map(({ result }) => result.details)).toEqual([
         { plan: { steps: [{ step: "Read the scene", status: "completed" }, { step: "Add the jump", status: "in_progress" }] } },
         { plan: { steps: [{ step: "Read the scene", status: "completed" }, { step: "Add the jump", status: "completed" }] } },
+        { plan: { steps: [] } },
+        { plan: { steps: [{ step: "Read the scene", status: "completed" }, { step: "Add the jump", status: "completed" }] } },
+        { plan: { steps: [] } },
       ]);
       expect(automatic.calls.filter((call) => call.startsWith("toolCall:")).every((call) => call.includes(":update_plan:"))).toBe(true);
       expect(automatic.calls).toContain("textDone:text-1");

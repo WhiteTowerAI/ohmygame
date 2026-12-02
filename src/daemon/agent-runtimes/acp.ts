@@ -317,6 +317,7 @@ interface AcpTurn {
   compactions?: Map<string, boolean>;
   /** The steps of the agent's own plan last shown, so an unchanged one is not shown again. */
   shownPlan?: string;
+  structuredPlanId?: string;
 }
 
 interface AcpState {
@@ -898,7 +899,13 @@ export class AcpDriver implements NativeDriver {
         if (!isRoot) return;
         const plan = record(update.plan);
         const entries = update.sessionUpdate === "plan" ? update.entries : plan?.type === "items" ? plan.entries : undefined;
-        if (Array.isArray(entries)) this.#plan(turn, entries);
+        if (Array.isArray(entries)) this.#plan(turn, entries, typeof plan?.planId === "string" ? plan.planId : undefined);
+        return;
+      }
+      case "plan_removed": {
+        const id = update.planId;
+        if (isRoot && typeof id === "string" && turn.structuredPlanId === id)
+          this.#plan(turn, [], id);
         return;
       }
       case "usage_update": {
@@ -919,7 +926,7 @@ export class AcpDriver implements NativeDriver {
    * The agent's own task list, shown as the conversation's plan: Codex keeps
    * it with its built-in update_plan rather than OhMyGame's tool of that name.
    */
-  #plan(turn: AcpTurn, entries: unknown[]): void {
+  #plan(turn: AcpTurn, entries: unknown[], planId?: string): void {
     const steps = entries.flatMap((raw) => {
       const entry = record(raw);
       const step = typeof entry?.content === "string" ? entry.content.trim().slice(0, 500) : "";
@@ -928,7 +935,8 @@ export class AcpDriver implements NativeDriver {
         ? [{ step, status }]
         : [];
     });
-    if (!steps.length || steps.length !== entries.length) return;
+    if (steps.length !== entries.length || (!steps.length && turn.shownPlan === undefined)) return;
+    turn.structuredPlanId = planId;
     const shown = JSON.stringify(steps);
     if (shown === turn.shownPlan) return;
     turn.shownPlan = shown;
@@ -938,7 +946,7 @@ export class AcpDriver implements NativeDriver {
     const completed = steps.filter(({ status }) => status === "completed").length;
     turn.sink.toolCall(id, "update_plan", { plan: steps });
     turn.sink.toolResult(id, {
-      content: [{ type: "text", text: `Plan updated: ${completed}/${steps.length} steps completed.` }],
+      content: [{ type: "text", text: steps.length ? `Plan updated: ${completed}/${steps.length} steps completed.` : "Plan cleared." }],
       details: { plan: { steps } },
     }, false);
   }
