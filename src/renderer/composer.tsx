@@ -145,7 +145,6 @@ export function Composer({
   const contextPercent = runtimeUsage?.percent == null ? undefined : Math.round(Math.max(0, Math.min(100, runtimeUsage.percent)));
   const [mentionCursor, setMentionCursor] = useState(0);
   const input = useRef<PromptInput>(null);
-  // The text now, for a mention that goes in once its plugin is on.
   useEffect(() => {
     // compat: since beta.5.1, remove from beta.7 and 2026-12-03. Drafts with selectedPlugin.
     // A draft saved when a plugin sat in a slot before the text gets it back in the text, after its Skill as it was sent.
