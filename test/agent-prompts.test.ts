@@ -15,6 +15,7 @@ describe("OhMyGame system prompt", () => {
       expect(text).toContain("Do not create or change files for casual conversation");
       expect(text).toContain("do not revert changes you did not make");
       expect(text).toContain("relevant boards/documents before canvas, design or asset work");
+      expect(text).toContain("a board or document also when its revision changed");
       expect(text).toContain("For game implementation, also read the main document if one is selected");
       expect(text).not.toContain("may be empty");
     }
