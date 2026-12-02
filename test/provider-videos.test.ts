@@ -91,13 +91,18 @@ describe("ProviderVideos", () => {
     expect(request.mock.calls[2]?.[1]?.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it("stops waiting for an OpenRouter video after three status checks fail in a row", async () => {
+  it.each([
+    ["bad gateway", () => new Response("Bad gateway", { status: 502 })],
+    ["interrupted status body", () => new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError("terminated")); },
+    }))],
+  ])("stops after three consecutive status failures: %s", async (_name, answer) => {
     vi.useFakeTimers();
-    const request = acceptedVideo().mockImplementation(async () => new Response("Bad gateway", { status: 502 }));
+    const request = acceptedVideo().mockImplementation(async () => answer());
     const video = new ProviderVideos(async () => runtime(), request).generate(videoInput());
-    const settled = expect(video).rejects.toMatchObject({ statusCode: 502 });
-    await vi.advanceTimersByTimeAsync(60_000);
-    await settled;
+    const settled = video.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(await settled).toMatchObject({ statusCode: 502 });
 
     expect(request).toHaveBeenCalledTimes(5);
   });
@@ -112,14 +117,20 @@ describe("ProviderVideos", () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
-  it("does not repeat an OpenRouter status check the caller cancelled", async () => {
+  it.each(["before headers", "during the response body"])("stops immediately when cancelled %s", async (phase) => {
     const controller = new AbortController();
+    const stopped = new Error("Stopped");
     const request = acceptedVideo().mockImplementation(async () => {
-      controller.abort(new Error("Stopped"));
-      throw controller.signal.reason;
+      if (phase === "before headers") {
+        controller.abort(stopped);
+        throw stopped;
+      }
+      return new Response(new ReadableStream({
+        pull(stream) { controller.abort(stopped); stream.error(stopped); },
+      }), { status: 401 });
     });
 
-    await expect(new ProviderVideos(async () => runtime(), request).generate(videoInput(), controller.signal)).rejects.toThrow("Stopped");
+    await expect(new ProviderVideos(async () => runtime(), request).generate(videoInput(), controller.signal)).rejects.toBe(stopped);
     expect(request).toHaveBeenCalledTimes(3);
   });
 
