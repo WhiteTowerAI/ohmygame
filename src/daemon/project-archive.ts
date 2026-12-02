@@ -25,6 +25,7 @@ import {
   type ProjectSettings,
 } from "../shared/project-archive.js";
 import { PROJECT_FILE_NAME } from "../shared/project-file.js";
+import { PROJECT_SKILLS_FOLDER, SKILL_STAGING_PREFIX } from "../shared/skills.js";
 import { defaultProjectName } from "../shared/project-names.js";
 import { isProjectType } from "../shared/project-runtime.js";
 import {
@@ -120,7 +121,7 @@ export class ProjectArchiveError extends Error {
 
 /** Whether a workspace-relative path stays out of project archives. */
 export function excludedFromProjectArchive(relativePath: string): boolean {
-  return matchesPath(relativePath, EXCLUDED_AT_ROOT, true);
+  return relativePath.startsWith(`${PROJECT_SKILLS_FOLDER}/${SKILL_STAGING_PREFIX}`) || matchesPath(relativePath, EXCLUDED_AT_ROOT, true);
 }
 
 /**

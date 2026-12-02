@@ -2,10 +2,13 @@ import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { PLUGIN_SKILL_CONTENT_MAX_BYTES } from "../shared/plugins.js";
 
+/** A Skill agent sessions load beside their own: a plugin's, or one the person installed for every project. */
 export interface PluginSkillRegistration {
+  /** Its `SKILL.md`. */
   path: string;
-  pluginDisplayName: string;
-  marketplaceDisplayName: string;
+  /** The plugin it comes with; none for a Skill the person installed. */
+  pluginDisplayName?: string;
+  marketplaceDisplayName?: string;
 }
 
 export class PluginSkillContentError extends Error {

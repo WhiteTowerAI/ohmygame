@@ -195,6 +195,8 @@ import { ConnectionService } from "./connections.js";
 import { PluginConfigurationStore } from "./plugin-configuration.js";
 import { PluginMcpHost } from "./plugin-mcp-host.js";
 import { registerConnectionRoutes } from "./connection-routes.js";
+import { SkillLibrary } from "./skill-library.js";
+import { registerSkillRoutes } from "./skill-routes.js";
 import type { PluginMention } from "../shared/contracts.js";
 import { hasPluginMentionToken, PLUGIN_ARCHIVE_MAX_BYTES, PLUGIN_DOWNLOAD_SOURCES, pluginMentionToken, type PluginAddSource, type PluginDownloadSource, type PluginLogView, type PluginMcpResult, type PluginSourceUpdate, type PluginTheme, type PluginUninstallPreview, type ProjectPluginItem, type ProjectPluginsView, type StorePlugin } from "../shared/plugins.js";
 import { manifestAdds, pluginRoles } from "../shared/plugin-roles.js";
@@ -1304,8 +1306,21 @@ export function createApp(options: AppOptions = {}) {
     skillDirectory: options.externalAgentSkillDirectory ?? path.join(repositoryRoot, "integrations", "skills", "ohmygame-studio"),
     recent: externalMcp.recentClients(),
   });
-  /** Skills from the plugins on in the project. */
-  const projectPluginSkills = async (project: ProjectState) => pluginServices.skills(project.workspacePath).catch(() => []);
+  /** The Skills the person installs: for every project in the data folder, for one in its `.agents/skills`. */
+  const skillLibrary = new SkillLibrary(path.join(dataDirectory, "skill-library"), {
+    gitHubCommit: (repository, ref) => pluginSources.gitHubCommit(repository, ref),
+    downloadGitHub: (repository, commit, file, maxBytes) => pluginSources.downloadGitHub(repository, commit, file, maxBytes),
+  });
+  /**
+   * Skills from the plugins on in the project, then those installed for every
+   * project that it hasn't turned off. Claude Code and plugin agents also get
+   * the project's `.agents/skills`, which Pi, Codex and OpenCode discover.
+   */
+  const projectPluginSkills = async (project: ProjectState, runtime?: AgentRuntimeId) => [
+    ...await pluginServices.skills(project.workspacePath).catch(() => []),
+    ...await skillLibrary.sessionSkills(project.workspacePath,
+      runtime !== undefined && (runtime === "claude-code-cli" || !isBuiltInAgentRuntimeId(runtime))).catch(() => []),
+  ];
   /** The MCP servers a project's sessions start: the person's connections, then its plugins'. */
   const projectMcp = async (project: ProjectState): Promise<EffectiveMcpConfig> => ({
     mcpServers: { ...connections.effective(project.type).mcpServers, ...await pluginServices.mcpServers(project.workspacePath).catch(() => ({})) },
@@ -1330,7 +1345,7 @@ export function createApp(options: AppOptions = {}) {
    * project's own that this agent reads by itself. An agent from a plugin gets
    * what Pi finds, as its project folders are not known.
    */
-  const nativeSkills = async (project: ProjectState, runtime: AgentRuntimeId, resolvePlugins = () => projectPluginSkills(project)) => {
+  const nativeSkills = async (project: ProjectState, runtime: AgentRuntimeId, resolvePlugins = () => projectPluginSkills(project, runtime)) => {
     if (!isBuiltInAgentRuntimeId(runtime))
       return { catalog: await loadPiSkills(project.workspacePath, piAgentDirectory, resolvePlugins), projectSkills: [] };
     const [ohmygame, own] = await Promise.all([
@@ -1346,11 +1361,11 @@ export function createApp(options: AppOptions = {}) {
   };
   /** A conversation run by a coding agent CLI, kept in the same session file and checkpoints as Pi's. */
   const createNativeSession = async (project: ProjectState, conversation: StoredConversation, runtime: AgentRuntimeId, modelId: string) => {
-    const resolvePlugins = () => projectPluginSkills(project);
+    const registrations = projectPluginSkills(project, runtime);
     const [pluginSkills, ownSkills, skills, effectiveMcp, reasoningLevel, fastMode] = await Promise.all([
-      resolvePlugins(),
+      registrations,
       skillFolders(path.join(piAgentDirectory, "skills")),
-      nativeSkills(project, runtime, resolvePlugins).catch(() => ({ catalog: [], projectSkills: [] })),
+      nativeSkills(project, runtime, () => registrations).catch(() => ({ catalog: [], projectSkills: [] })),
       projectMcp(project),
       conversations.nativeReasoningLevel(project, conversation, { provider: runtime, id: modelId }),
       conversations.nativeFastMode(project, conversation, { provider: runtime, id: modelId }),
@@ -1497,6 +1512,11 @@ export function createApp(options: AppOptions = {}) {
   };
   // A session's plugin tools are fixed when it starts; a change to them starts fresh sessions.
   pluginServices.onChange(invalidatePluginSessions);
+  // So are its Skills: a change for every project restarts every project's sessions, one for a project its own.
+  skillLibrary.onChange((folder) => {
+    if (!folder) return invalidatePluginSessions();
+    void projectAtFolder(folder).then((project) => project && agents.invalidateProjectSessions(project.id));
+  });
   // Model providers from installed plugins join the model runtime and follow
   // their plugins and keys; a project's file doesn't change them.
   const pluginModelProviders = new PluginModelProviders(pluginServices, options.modelDiscoveryFetch);
@@ -1636,6 +1656,16 @@ export function createApp(options: AppOptions = {}) {
   projectWrites.install(app);
   const canvasStore = registerCanvasRoutes(app, { projects, tools, mediaMigrations, writes: projectWrites, audio: options.audioGenerator ?? providerAudio, plugins: canvasPluginRunner({ native: pluginServices.native, projects }) });
   registerConnectionRoutes(app, { connections, invalidate: invalidatePluginSessions });
+  registerSkillRoutes(app, {
+    library: skillLibrary,
+    project: (id) => {
+      const found = projects.get(id);
+      return found && {
+        folder: found.workspacePath,
+        initialType: (CORE_PROJECT_TYPES as readonly string[]).includes(found.type) ? found.type : "general",
+      };
+    },
+  });
   const pluginSetup = new PluginSetupManager(dataDirectory, piAgentDirectory, pluginMcpHost, pluginServices, invalidatePluginSessions, {
     create: (name, workspacePath) => projects.create(name, "plugin", workspacePath),
     get: (projectId) => projects.get(projectId),
@@ -3613,7 +3643,10 @@ export function createApp(options: AppOptions = {}) {
       loadPiSkillCatalog(
         path.join(dataDirectory, "home-composer"),
         piAgentDirectory,
-        () => pluginServices.everyProjectSkills().catch(() => []),
+        async () => [
+          ...await pluginServices.everyProjectSkills().catch(() => []),
+          ...await skillLibrary.sessionSkills().catch(() => []),
+        ],
       ),
     ]);
     return { plugins, skills } satisfies ConversationCapabilities;
