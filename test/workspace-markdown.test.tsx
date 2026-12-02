@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cachedSourceBrowse, runSourceSearch, updateSourceBrowse } from "../src/renderer/library-source-searches.js";
 import * as api from "../src/renderer/api.js";
 import { AssetsView, WorkspaceCodeView, WorkspaceFileBrowser } from "../src/renderer/coding-workspace.js";
 import { announceProjectPluginsChanged } from "../src/renderer/project-plugin-contributions.js";
@@ -196,6 +197,67 @@ describe("workspace Markdown preview", () => {
     vi.mocked(api.listLibrarySources).mockResolvedValue([]);
     await act(async () => announceProjectPluginsChanged());
     expect(container.querySelector("[role=tab]")).toBeNull();
+  });
+
+  it("keeps another project's source pages and scroll when refreshing the available sources", async () => {
+    const source = "shapes:catalog";
+    const item = { id: "circle", name: "Circle", mediaType: "image" as const };
+    const request = { projectId: "first", source, query: "" };
+    vi.spyOn(api, "searchLibrarySource").mockResolvedValue({ items: [item] });
+    await runSourceSearch(request);
+    const saved = { items: [item, { ...item, id: "square" }], scrollTop: 842 };
+    updateSourceBrowse(request, saved);
+
+    const openProject = (id: string) => act(async () => root.render(
+      <AssetsView key={id} projectId={id} files={[]} revision={0} loading={false} onShowInCode={() => {}} />,
+    ));
+    await openProject("second");
+    expect(api.listLibrarySources).toHaveBeenCalledWith("second");
+    expect(cachedSourceBrowse(request)).toMatchObject(saved);
+    await openProject("first");
+    expect(cachedSourceBrowse(request)).toBeUndefined();
+  });
+
+  it("restores the scroll position of each filter in a project source", async () => {
+    const source = { id: "acme/shapes:filters", plugin: "acme/shapes", pluginName: "Shapes", title: "Shapes", media: ["image" as const, "audio" as const], embedHosts: [] };
+    const all = { projectId: "filters-project", source: source.id, query: "" };
+    const images = { ...all, media: "image" as const };
+    vi.mocked(api.listLibrarySources).mockResolvedValue([source]);
+    vi.spyOn(api, "searchLibrarySource").mockResolvedValue({ items: [] });
+    await Promise.all([runSourceSearch(all), runSourceSearch(images)]);
+    updateSourceBrowse(images, { scrollTop: 120 });
+    await act(async () => root.render(
+      <AssetsView projectId={all.projectId} files={[]} revision={0} loading={false} onShowInCode={() => {}} />,
+    ));
+    const clickTab = (name: string) => act(async () => {
+      const tab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((button) => button.textContent === name);
+      expect(tab).toBeDefined();
+      tab!.click();
+    });
+    await clickTab("Shapes");
+    const scroller = container.querySelector<HTMLElement>(".assets-view")!;
+    scroller.scrollTop = 480;
+    await clickTab("Images");
+    expect(scroller.scrollTop).toBe(120);
+    await clickTab("All assets");
+    expect(scroller.scrollTop).toBe(480);
+  });
+
+  it("keeps a disabled source's pending search from replacing its new browse", async () => {
+    const request = { projectId: "project", source: "shapes:catalog", query: "" };
+    const old = deferred<Awaited<ReturnType<typeof api.searchLibrarySource>>>();
+    const current = { items: [{ id: "current", name: "Current", mediaType: "image" as const }] };
+    vi.spyOn(api, "searchLibrarySource").mockReturnValueOnce(old.promise).mockResolvedValueOnce(current);
+    const first = runSourceSearch(request);
+    await act(async () => root.render(
+      <AssetsView projectId={request.projectId} files={[]} revision={0} loading={false} onShowInCode={() => {}} />,
+    ));
+    const second = runSourceSearch(request);
+    expect(second).not.toBe(first);
+    await second;
+    old.resolve({ items: [] });
+    await first;
+    expect(cachedSourceBrowse(request)?.items).toEqual(current.items);
   });
 
   it("refreshes Assets thumbnails by their own file metadata", async () => {

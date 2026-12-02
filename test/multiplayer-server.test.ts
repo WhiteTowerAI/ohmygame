@@ -1513,6 +1513,12 @@ export default defineRealtimeGame({
     service.registerLocalDeployment(manifest);
     return manifest;
   }
+  /** The owner hosts and has seen both: a start sent on an older room state is refused. */
+  const ownerReady = (owner: Pick<MultiplayerClient, "hosting" | "snapshot" | "playerId">) =>
+    wait(() => {
+      expect(owner.hosting).toBe(true);
+      expect(owner.snapshot?.state).toMatchObject({ hostPlayerId: owner.playerId, players: [{}, {}] });
+    });
 
   it("runs turn-based rules on the owner's browser, hides hands from others and moves hosting when the host leaves", async () => {
     const rules = defineGame({
@@ -1536,8 +1542,7 @@ export default defineRealtimeGame({
       await owner.createRoom();
       await wait(() => expect(owner.roomCode).toMatch(/^[A-F0-9]{16}$/));
       await guest.joinRoom({ roomCode: owner.roomCode });
-      await wait(() => expect(owner.snapshot?.state.players).toHaveLength(2));
-      await wait(() => expect(owner.hosting).toBe(true));
+      await ownerReady(owner);
       owner.sendCommand("start");
       await wait(() => expect(guest.snapshot?.state.phase).toBe("playing"));
       // Each player sees only their own hand; the host runs the rules but others never get its view.
@@ -1603,7 +1608,7 @@ export default defineRealtimeGame({
       await owner.createRoom();
       await wait(() => expect(owner.roomCode).toMatch(/^[A-F0-9]{16}$/));
       await guest.joinRoom({ roomCode: owner.roomCode });
-      await wait(() => expect(owner.hosting).toBe(true));
+      await ownerReady(owner);
       owner.sendCommand("start");
       await wait(() => expect(guest.snapshot?.state.phase).toBe("playing"));
       await wait(() => expect(owner.snapshot?.state.currentPlayerId).toBe(owner.playerId));
@@ -1685,7 +1690,7 @@ export default defineRealtimeGame({
       await owner.createRoom();
       await wait(() => expect(owner.roomCode).toMatch(/^[A-F0-9]{16}$/));
       await guest.joinRoom({ roomCode: owner.roomCode });
-      await wait(() => expect(owner.hosting).toBe(true));
+      await ownerReady(owner);
       owner.sendCommand("start");
       await wait(() => expect(guest.snapshot?.state.phase).toBe("playing"));
       const first = guest.snapshot!.state.currentPlayerId;

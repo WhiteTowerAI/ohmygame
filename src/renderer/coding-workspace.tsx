@@ -1759,13 +1759,14 @@ export function AssetsView(props: {
   const [shown, setShown] = useState<{ path: string }>();
   // A source that fails to list is left out; the project's own tab still works.
   useEffect(() => {
-    if (!props.projectId) { setSources([]); return; }
+    const projectId = props.projectId;
+    if (!projectId) { setSources([]); return; }
     let current = true;
-    listLibrarySources(props.projectId).then((next) => {
+    listLibrarySources(projectId).then((next) => {
       if (!current) return;
       setSources(next);
       // A source whose plugin went off, or away, searches afresh when it comes back.
-      forgetSourceSearches((id) => next.some((candidate) => candidate.id === id));
+      forgetSourceSearches(projectId, (id) => next.some((candidate) => candidate.id === id));
     }, () => { if (current) setSources([]); });
     return () => { current = false; };
   }, [generation, pluginsRevision, props.projectId]);

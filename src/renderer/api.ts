@@ -13,6 +13,7 @@ import { PROJECT_ARCHIVE_CONTENT_TYPE } from "../shared/project-archive.js";
 import type { CommunityCommentPage, CommunityGameStats, CommunityGamesQuery, CommunityProfile, CreateCommunityCommentResult, GameNameAvailability, PublishContents } from "../shared/publish-v1.js";
 import { runtimeConnection, subscribeRuntimeConnection } from "./runtime-connection.js";
 import { assertWorkspaceVersion, observeWorkspaceVersion, workspaceVersion, type WorkspaceRequestInit } from "./workspace-version.js";
+import { saveNewGameLayout } from "./workspace-layout.js";
 import { forgetLastProject } from "./general-preferences.js";
 import { syncPluginTheme } from "./appearance.js";
 import type { DesktopRuntimeService, ServiceDownloadResult } from "../shared/desktop-runtime.js";
@@ -152,6 +153,7 @@ declare global {
         onChange: (listener: (gameId: string, open: boolean) => void) => () => void;
       };
       setAppearance: (appearance: "system" | "light" | "dark") => Promise<void>;
+      zoom?: { get: () => number; set: (factor: number) => void };
       readUsageData?: () => Promise<boolean>;
       onUsageDataChanged?: (listener: (enabled: boolean) => void) => void;
       updateUsageData?: (enabled: boolean, initialize: boolean) => Promise<boolean>;
@@ -192,6 +194,8 @@ declare global {
       revealPluginSkill: (pluginId: string, skillId: string) => Promise<void>;
       selectPluginDirectory: () => Promise<string | undefined>;
       selectProjectDirectory: () => Promise<string | undefined>;
+      /** Where a dropped file or folder is on disk, or "" for one made in the page. Older desktop builds lack it. */
+      pathForFile?: (file: File) => string;
       /** Older desktop builds do not write log files. */
       openLogsDirectory?: () => Promise<void>;
       removeProject?: (projectId: string) => Promise<void>;
@@ -249,7 +253,9 @@ declare global {
 }
 
 export async function createProject(input: CreateProjectRequest = {}): Promise<ProjectState> {
-  return request("/projects", { method: "POST", body: JSON.stringify(input) });
+  const project = await request<ProjectState>("/projects", { method: "POST", body: JSON.stringify(input) });
+  saveNewGameLayout(project);
+  return project;
 }
 
 /** The type a folder chosen to open names, as the new-project dialog lists types; none when it doesn't say. */

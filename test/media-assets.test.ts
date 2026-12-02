@@ -1,6 +1,20 @@
 import { describe, expect, it } from "vitest";
+import { canvasNodeTitle } from "../src/shared/canvas-assets.js";
+import type { AssetCanvasNode } from "../src/shared/contracts.js";
 import { canvasAssetDownloadName } from "../src/renderer/media-assets.js";
 import { inAssetPeriod, sortAssets } from "../src/renderer/asset-sort.js";
+
+describe("canvas asset titles", () => {
+  it("uses the same name, custom title and missing fallback for arrays and indexes", () => {
+    const node: AssetCanvasNode = { id: "n", type: "asset", position: { x: 0, y: 0 }, data: { assetId: "a", mediaType: "image" } };
+    const asset = { id: "a", name: "sprite.png" };
+    for (const catalog of [[asset], new Map([[asset.id, asset]])]) {
+      expect(canvasNodeTitle(node, [], catalog)).toBe("sprite.png");
+      expect(canvasNodeTitle({ ...node, title: "Hero" }, [], catalog)).toBe("Hero");
+      expect(canvasNodeTitle({ ...node, data: { ...node.data, assetId: "missing" } }, [], catalog)).toBe("Asset");
+    }
+  });
+});
 
 describe("canvas download names", () => {
   it.each([

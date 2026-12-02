@@ -315,4 +315,3 @@ function stringHeaders(headers: Record<string, string | null>): Record<string, s
 function sameRef(a: AgentModelRef, b: AgentModelRef): boolean {
   return a.provider === b.provider && a.id === b.id;
 }
-

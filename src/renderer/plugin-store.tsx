@@ -7,7 +7,7 @@ import { PERSONAL_PUBLISHER } from "../shared/plugin-manifest.js";
 import { openPluginBuilder } from "./plugin-builder-navigation.js";
 import { exportStorePlugin, readPluginScreenshotImage, readPluginUninstall, readStorePluginConfiguration, restartStorePlugin, saveStorePluginConfiguration, setStorePluginEveryProject, uninstallStorePlugin } from "./api.js";
 import { appliesToLabels, categoryLabel, isOfficialPlugin, PluginKeywords, pluginPublisherName, PluginScreenshots, repositoryLabel } from "./plugin-catalog.js";
-import { OfficialMark, PluginMarks } from "./plugin-marks.js";
+import { PluginMarks } from "./plugin-marks.js";
 import { formatBytes } from "./format-bytes.js";
 import { t } from "./i18n.js";
 import { PluginAddsList, pluginAddRows, PluginHead } from "./plugin-summary.js";
@@ -209,8 +209,9 @@ export function StorePluginRow({ group, market, updates, selected, showEveryProj
   const { plugin } = group;
   const nameId = useId();
   const metadataId = useId();
-  // The seal already says OhMyGame's, and the person's own need no name.
+  // As in Discover: whose it is when it isn't OhMyGame's or the person's own, otherwise what it does.
   const publisher = isOfficialStorePlugin(plugin) || plugin.id.startsWith(`${PERSONAL_PUBLISHER}/`) ? undefined : pluginPublisherName(plugin.id);
+  const fact = publisher ? `${t("pluginCatalog.community")} · ${publisher}` : undefined;
   const enabled = storePluginEnabled(plugin);
   const listed = marketUpdate(plugin, market);
   const fromSource = listed ? undefined : sourceUpdate(plugin, market, updates);
@@ -232,23 +233,16 @@ export function StorePluginRow({ group, market, updates, selected, showEveryProj
         <span id={nameId} className="installed-plugin-title">
           <span className="installed-plugin-identity">
             <span className="installed-plugin-name" title={plugin.displayName}>{plugin.displayName}</span>
-            {isOfficialStorePlugin(plugin) ? <OfficialMark /> : null}
           </span>
           <PluginMarks marks={[
+            showEveryProject && enabled && "every-project",
             marketBlocks(group.versions, market).length > 0 && "blocked",
             enabled && plugin.quarantined && "stopped",
             Boolean(plugin.developmentError) && "development-error",
             !enabled && "off",
           ]} />
         </span>
-        <span id={metadataId} className="installed-plugin-meta">
-          <span className="installed-plugin-version" title={plugin.version}>{plugin.version}</span>
-          {publisher ? <>{" "}<span className="installed-plugin-publisher" title={publisher}>{publisher}</span></> : null}
-          {showEveryProject ? <>{" "}<span className="installed-plugin-scope" title={t("plugins.scopeEveryProject")}>
-            <span aria-hidden="true">{t("plugins.scopeEveryProjectShort")}</span>
-            <span className="visually-hidden">{t("plugins.scopeEveryProject")}</span>
-          </span></> : null}
-        </span>
+        <span id={metadataId} className="installed-plugin-meta"><span className="discover-row-text">{fact ?? plugin.description}</span></span>
       </span>
     </button>
     {hasUpdate ? <Button size="sm" variant="ghost" disabled={updating || updateDisabled} aria-busy={updating || undefined}
