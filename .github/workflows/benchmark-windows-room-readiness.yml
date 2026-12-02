@@ -1,0 +1,24 @@
+name: Windows room readiness benchmark
+on:
+  push:
+    branches: [chore/benchmark-windows-room-readiness]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-platform
+      - name: Compare five paired repetitions on this runner
+        run: python .github/benchmark-windows-room-readiness.py
+      - name: Run the production Windows test shard on the clean dev sources
+        if: ${{ !cancelled() }}
+        run: |
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          bun run test -- --shard=2/3
