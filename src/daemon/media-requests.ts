@@ -92,9 +92,9 @@ export class MediaRequests {
 
   /** Undefined when no image model is chosen or connected. */
   async image(input: RunImageToolRequest, projectDefault?: ModelRef, signal?: AbortSignal): Promise<RunImageToolRequest | undefined> {
-    // Reference images need both dimensions, as a canvas node sends them.
+    // A request without a size gets both dimensions, as a canvas node sends them: reference images need them.
     const references = "images" in input && input.images !== undefined;
-    const partial = input.size === undefined && ((input.resolution === undefined) !== (input.aspectRatio === undefined) || references && input.resolution === undefined);
+    const partial = input.size === undefined && (input.resolution === undefined || input.aspectRatio === undefined);
     let ref = preferredModel(input.imageModel, projectDefault, this.globalDefault?.("image"));
     let models: readonly ImageModel[] | undefined;
     if (!ref || partial) {
@@ -113,6 +113,8 @@ export class MediaRequests {
       const { resolution: _resolution, aspectRatio: _aspectRatio, ...rest } = request;
       return rest as RunImageToolRequest;
     }
+    // A model that lists only sizes keeps the default size when nothing was asked for.
+    if (input.resolution === undefined && input.aspectRatio === undefined && !references && !model.generationOptions.length) return request;
     return { ...request, ...completeImageDimensions(model, input) } as RunImageToolRequest;
   }
 

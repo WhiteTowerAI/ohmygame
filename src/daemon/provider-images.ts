@@ -1,7 +1,7 @@
 import { SEEDANCE_RETIRED_PROVIDER } from "../shared/media-migration-errors.js";
 import type { MediaTaskJournal } from "./media-task-journal.js";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { CUSTOM_IMAGE_MODEL_APIS, type CustomProviderDetails, type ImageAspectRatio, type ImageModel, type ImageModelCatalog, type ImageModelRef, type ImageResolution, type ImageSize, type MediaProviderStatus } from "../shared/contracts.js";
+import { CUSTOM_IMAGE_MODEL_APIS, IMAGE_SIZE_ASPECT_RATIOS, type CustomProviderDetails, type ImageModel, type ImageModelCatalog, type ImageModelRef, type ImageResolution, type MediaProviderStatus } from "../shared/contracts.js";
 import { customImageModel } from "../shared/custom-models.js";
 import { imageModelsForProvider } from "./image-models.js";
 import { createImageProtocolAdapters, type ImageSource } from "./image-adapters.js";
@@ -15,12 +15,6 @@ import { SEEDREAM_BASE_URL, SEEDREAM_PROVIDER_ID, SEEDREAM_PROVIDER_NAME, seedre
 
 const CAPABILITY_TTL_MS = 10 * 60_000;
 
-// Models without fixed pixel sizes (Seedream) take resolution + aspect ratio instead.
-const LEGACY_SIZE_ASPECT_RATIOS: Record<ImageSize, ImageAspectRatio> = {
-  "1024x1024": "1:1",
-  "1536x1024": "3:2",
-  "1024x1536": "2:3",
-};
 // Legacy sizes are about 1K; use the nearest resolution a model offers, preferring larger output.
 const LEGACY_SIZE_RESOLUTIONS: readonly ImageResolution[] = ["1K", "2K", "4K", "512"];
 
@@ -189,7 +183,7 @@ export class ProviderImages implements ImageGenerator {
     if (workflowRatio) aspectRatio = undefined;
     if (workflowResolution && workflowRatio) size = undefined;
     if (size !== undefined && definition.sizes.length === 0 && resolution === undefined && aspectRatio === undefined) {
-      const ratio = LEGACY_SIZE_ASPECT_RATIOS[size];
+      const ratio = IMAGE_SIZE_ASPECT_RATIOS[size];
       const mapped = LEGACY_SIZE_RESOLUTIONS
         .map((candidate) => definition.generationOptions.find((option) => option.resolution === candidate && option.aspectRatio === ratio))
         .find((option) => option !== undefined);

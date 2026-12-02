@@ -8,8 +8,19 @@ resource returns its current contents and revision, including external edits.
 
 The agent can initialize a canvas when design or asset work needs it, without
 requiring the user to open Design first.
-The agent shows final media deliverables on the relevant board, reusing existing
-nodes and asset IDs. Local media can reference existing project-relative paths.
+The agent's media tools (`generate_image`, `remove_image_background`,
+`generate_3d_asset`, `animate_3d_asset`, `generate_video`, `generate_audio`)
+put what they make on the canvas, making it first when there is none. Each call
+adds a generation node with its settings to the first board, or to `boardId`,
+laid out beside the others, with `title` as its label. The node is then
+generated as its own button would, so the run is in the canvas history and can
+be retried there. With `nodeId`, the call makes a new version of that node:
+the settings it gives replace the node's and the rest stay. An input file
+that a node on the board made is referenced through that node, so the
+connection shows. Any other file is recorded in `.ohmygame/assets.json` and
+referenced by its ID. The result gives the path and the board, node and asset
+IDs. A plugin's workspace keeps no canvas, so there the same settings make the
+file directly. Local media can reference existing project-relative paths.
 
 New Asset Canvas boards start empty. Asset presets come from the bottom-toolbar
 picker, grouped into preset packs. A pack is one style from one source; search

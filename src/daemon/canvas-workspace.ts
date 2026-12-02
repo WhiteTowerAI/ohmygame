@@ -2,21 +2,16 @@ import { mediaJobNotice, migratedMediaBoard, type MediaMigrationState } from "./
 import { Compile } from "typebox/schema";
 import { canvasChainHasCycle, canvasChainTextStep, canvasDownstream, canvasNodeSourceIds, canvasUpstreamKeys } from "../shared/canvas-chains.js";
 import { tableValidator, layoutValidator } from "../shared/canvas-validators.js";
-import { audioSettings } from "../shared/audio.js";
 import { CANVAS_TABLE_SCHEMA, createCanvasTable, isCanvasTable, canvasTablePath, type CanvasTable, type CanvasTableDetail } from "../shared/canvas-table.js";
 import { createHash, randomUUID } from "node:crypto";
 import { applyCanvasNodeLayout, canvasNodeContent, canvasNodeLayout, contentNodeSizeIssue, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
-import { resolveVideoMentions } from "../shared/video-references.js";
 import { lstat, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import type { AssetCanvasNode, ProjectState, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
+import type { AssetCanvasNode, AssetCanvasReference, ProjectState, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
 import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
 import { canvasNodeAssetIds } from "../shared/canvas-assets.js";
 import { migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
-import { combineAssetCanvasPrompt, createAssetCanvasDocument, effectLibraryPrompt, resolveAssetCanvasAssetId, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
-import { canvasImagePresetPrompt } from "../shared/canvas-image-presets.js";
-import { resolveContinuousActionPrompt } from "../shared/canvas-character-tools.js";
-import { buildModel3DToolRequest } from "../shared/generation-config.js";
+import { createAssetCanvasDocument, resolveAssetCanvasAssetId, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
 import { getWorkspaceMedia } from "./workspace.js";
 import { createCanvasDocument, canvasDocumentPath, type CanvasDocumentDetail, type CanvasMarkdownDocument } from "../shared/canvas-document.js";
 import { isCanvasDocument } from "../shared/canvas-document-schema.js";
@@ -25,7 +20,7 @@ import { GenerationShutdown } from "./media-task-journal.js";
 import type { ToolRunner } from "./tools.js";
 import { CanvasError, canvasPath, parseCanvasJson, readCanvasFile, writeCanvasFile as writeAtomic, writeCanvasJson as writeJson } from "./canvas-files.js";
 import { addCanvasAsset, canvasAssetCatalog, inspectCanvasAssets, requireCanvasAssets } from "./canvas-assets.js";
-import { mediaRequest, saveGeneratedMedia, type MediaRecipe } from "./media-generation.js";
+import { mediaRequest, nodeRecipe, saveGeneratedMedia, type CanvasTarget, type MediaNode, type MediaNodeData, type MediaNodeSettings, type MediaNodeType } from "./media-generation.js";
 import { readProjectAssets, registerProjectAsset } from "./project-assets.js";
 import { pruneMediaJobs, readMediaJobs, writeMediaJob, type StoredJob } from "./media-jobs.js";
 import { sameJson } from "../shared/same-json.js";
@@ -537,7 +532,8 @@ export class CanvasStore {
       return job && publicJob(mediaJobNotice(job, this.mediaMigrations));
     });
   }
-  async start(id: string, boardId: string, nodeId: string, toolId: ToolId, input: RunToolRequest, expectedReads?: string, reuse = false): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
+  /** `signal`: the caller stopped waiting, so no run starts once it has; a run already going is followed as usual. */
+  async start(id: string, boardId: string, nodeId: string, toolId: ToolId, input: RunToolRequest, expectedReads?: string, reuse = false, signal?: AbortSignal): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
     const workspace = this.#project(id).workspacePath;
     const read = await this.board(id, boardId), reading = read.board.nodes.find((node) => node.id === nodeId);
     const upstream = reading ? await this.#upstream(id, read.board, reading) : {};
@@ -556,6 +552,7 @@ export class CanvasStore {
       if (running && reuse) return { reused: "running" as const, job: running };
       if (running) throw new CanvasError("This node is already generating", 409);
       const resolved = await this.tools.prepare(toolId, input, id);
+      signal?.throwIfAborted();
       const inputRevision = revision(resolved), latest = nodeJobs.find((job) => job.status !== "cancelled");
       const currentAssetId = (node.data as { assetId?: string }).assetId;
       if (reuse && latest?.status === "succeeded" && latest.inputRevision === inputRevision && currentAssetId && latest.run?.files[0]?.assetId === currentAssetId) return { reused: "output" as const, job: await this.#reused(id, latest, upstream) };
@@ -571,13 +568,67 @@ export class CanvasStore {
     this.#track(id, this.#execute(id, job, prepared, controller));
     return publicJob(job);
   }
+  /** A node on a board, the first when none is named; undefined when there is no such node or canvas. */
+  async node(id: string, boardId: string | undefined, nodeId: string): Promise<AssetCanvasNode | undefined> {
+    const workspace = this.#project(id).workspacePath;
+    return withCanvasLock(workspace, async () => {
+      const index = await readCanvasIndex(workspace), board = boardId ?? index?.boards[0]?.id;
+      if (!board || !index?.boards.some((entry) => entry.id === board)) return undefined;
+      return (await this.#board(id, board)).board.nodes.find((node) => node.id === nodeId);
+    });
+  }
+  /**
+   * Puts a generation node on a board for the agent's media tools, making the
+   * canvas when there is none: a new node, laid out beside the others, or new
+   * settings for an existing one, whose output stays current until it
+   * generates again. `settings` gets a reference for each input file: the
+   * node it came from when the board has one, so the connection shows.
+   */
+  async placeGeneration<T extends MediaNodeType>(id: string, target: CanvasTarget, type: T, settings: MediaNodeSettings<T>): Promise<{ boardId: string; nodeId: string; reads: string }> {
+    const workspace = this.#project(id).workspacePath;
+    return withCanvasLock(workspace, async () => {
+      const index = await ensureCanvasIndex(workspace);
+      await ensureCanvasContract(workspace);
+      const boardId = target.boardId ?? index.boards[0]?.id;
+      if (!boardId) throw new CanvasError("The canvas has no board. Create one first.", 409);
+      const { board } = await this.#board(id, boardId);
+      const reference = async (file: string): Promise<AssetCanvasReference> => {
+        const media = await getWorkspaceMedia(workspace, file).catch((cause: unknown) => { throw new CanvasError(`${file}: ${cause instanceof Error ? cause.message : String(cause)}`); });
+        const { id: assetId } = await registerProjectAsset(workspace, { name: path.basename(media.relativePath), path: media.relativePath });
+        // A node can't read itself, and media nodes don't read plugin nodes; those inputs are named by asset ID.
+        const source = board.nodes.find((node) => node.id !== target.nodeId && node.type !== "plugin" && (node.data as { assetId?: string }).assetId === assetId);
+        return source ? { type: "node", nodeId: source.id } : { type: "library", assetId };
+      };
+      const existing = target.nodeId === undefined ? undefined : board.nodes.find((node) => node.id === target.nodeId);
+      if (target.nodeId !== undefined && !existing) throw new CanvasError(`Node ${target.nodeId} is not on board ${boardId}`, 404);
+      if (existing && existing.type !== type) throw new CanvasError(`Node ${existing.id} is a ${existing.type} node; this tool makes ${type} nodes`, 409);
+      if (existing && (await this.#loadJobs(id)).some((job) => job.status === "running" && job.context?.boardId === boardId && job.context.nodeId === existing.id))
+        throw new CanvasError("This node is already generating", 409);
+      const current = existing?.data as MediaNodeData<T> | undefined;
+      const data = await settings(reference, current);
+      const assetId = (current as { assetId?: string } | undefined)?.assetId;
+      const node: AssetCanvasNode = Object.assign({}, existing ?? { id: randomUUID(), type, position: { x: 0, y: 0 } },
+        target.title?.trim() ? { title: target.title.trim() } : {}, { data: { ...data, ...(assetId ? { assetId } : {}) } }) as AssetCanvasNode;
+      board.nodes = existing ? board.nodes.map((candidate) => candidate.id === node.id ? node : candidate) : [...board.nodes, node];
+      board.editorLayout = fitCanvasLayout(board.nodes, board.editorLayout);
+      board.nodes = board.nodes.map((candidate) => applyCanvasNodeLayout(candidate, board.editorLayout.nodes[candidate.id]!));
+      const written = await writeCanvasBoard(workspace, board);
+      await this.projects.touch(id);
+      return { boardId, nodeId: node.id, reads: nodeReads(written.board, node.id)! };
+    });
+  }
   /** With `reuse`, an agent request follows a run already in progress, or returns the node's current output when it came from identical settings, instead of paying for another generation. */
-  async generateNode(id: string, boardId: string, nodeId: string, reuse = false): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
+  /**
+   * `reads`: the node's settings as the caller placed them; another change since fails the call instead of
+   * generating what someone else asked for. `signal` is passed to `start`.
+   */
+  async generateNode(id: string, boardId: string, nodeId: string, reuse = false, options: { reads?: string; signal?: AbortSignal } = {}): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
     const project = this.#project(id), { board } = await this.board(id, boardId);
     const node = board.nodes.find((node) => node.id === nodeId);
     if (node?.type === "plugin") return this.#startPlugin(id, boardId, nodeId, reuse);
     // The request is built from this read; edits elsewhere on the board, such as another node's output, don't stop it.
     const revision = nodeReads(board, nodeId);
+    if (options.reads !== undefined && revision !== options.reads) throw new CanvasError(`Node ${nodeId} was changed by another call before it started. Read the board and call again.`, 409);
     if (!node || !["image", "video", "model-3d", "animate-3d", "audio"].includes(node.type)) throw new CanvasError("Choose a media generation node");
     const manifest = await readProjectAssets(project.workspacePath);
     const assetId = (reference: Parameters<typeof resolveAssetCanvasAssetId>[1]): string => {
@@ -586,66 +637,12 @@ export class CanvasStore {
       return id;
     };
     const assetPath = (reference: Parameters<typeof assetId>[0]): string => manifest.assets[assetId(reference)]!.path;
-    const generate = async (recipe: MediaRecipe) => {
-      const { toolId, request } = await mediaRequest(project.workspacePath, recipe);
-      return this.start(id, boardId, nodeId, toolId, request, revision, reuse);
-    };
-    if (node.type === "image" && node.data.backgroundRemoval) {
-      if (node.data.images.length !== 1 || !node.data.model) throw new CanvasError("Choose one source image and a background removal provider");
-      return generate({ toolId: "remove-image-background", request: { model: node.data.model }, images: [assetPath(node.data.images[0]!)] });
-    }
-    if (node.type === "animate-3d") {
-      if (!node.data.source || !node.data.actionIds.length) throw new CanvasError("Choose a source model and animation actions first");
-      return generate({ toolId: "animate-3d", request: { model: node.data.model, options: node.data.options, path: assetPath(node.data.source), actionIds: node.data.actionIds, heightMeters: node.data.heightMeters } });
-    }
-    if (node.type === "model-3d") {
-      const operation = node.data.operation ?? "image";
-      if (operation === "image" && !node.data.images.length) throw new CanvasError("Add a reference image before generating");
-      const linked = board.nodes.find((candidate) => candidate.id === node.data.promptSource?.nodeId);
-      const text = linked?.type === "text" ? linked.data.text : linked?.type === "document" ? (await this.read(id, linked.data.documentId))?.document.markdown : undefined;
-      const prompt = combineAssetCanvasPrompt(text, node.data.prompt ?? "");
-      return generate({ toolId: "image-to-3d", request: { ...buildModel3DToolRequest(node.data, operation), operation, ...(prompt ? { prompt } : {}), ...(node.data.source ? { sourcePath: assetPath(node.data.source) } : {}), ...(node.data.options ? { options: node.data.options } : {}) }, images: node.data.images.map(assetPath) });
-    }
-    if (node.type === "audio") {
-      const linked = board.nodes.find((candidate) => candidate.id === node.data.promptSource?.nodeId);
-      const linkedText = linked?.type === "text" ? linked.data.text : linked?.type === "document" ? (await this.read(id, linked.data.documentId))?.document.markdown : undefined;
-      const prompt = combineAssetCanvasPrompt(linkedText, node.data.prompt);
-      if (!prompt) throw new CanvasError("Add a prompt before generating audio");
-      return generate({ toolId: "generate-audio", request: {
-        ...audioSettings(node.data), prompt,
-        ...(node.data.kind ? { kind: node.data.kind } : {}),
-        ...(node.data.model ? { model: node.data.model } : {}),
-        ...(node.data.durationSeconds !== undefined ? { durationSeconds: node.data.durationSeconds } : {}),
-        ...(node.data.loop !== undefined ? { loop: node.data.loop } : {}),
-        ...(node.data.instrumental !== undefined ? { instrumental: node.data.instrumental } : {}),
-      } });
-    }
-    if (node.type !== "image" && node.type !== "video") throw new CanvasError("Unsupported generation node");
-    const linked = board.nodes.find((candidate) => candidate.id === node.data.promptSource?.nodeId);
-    const text = linked?.type === "text" ? linked.data.text : linked?.type === "document" ? (await this.read(id, linked.data.documentId))?.document.markdown : undefined;
-    const effect = node.type === "image" && node.data.effectBasePrompt !== undefined;
-    const localPrompt = node.type === "image"
-      ? effectLibraryPrompt(node.data.effectBasePrompt, node.data.effectColor, node.data.effectRhythm, node.data.prompt)
-      : node.data.prompt;
-    const prompt = combineAssetCanvasPrompt(text, localPrompt);
-    if (!prompt && (node.type !== "image" || !node.data.images.length)) throw new CanvasError("Add a prompt or reference image before generating");
-    if (node.type === "image") {
-      let imagePrompt = prompt;
-      if (node.data.presetId === "continuous-sequence" && node.data.actionDescription !== undefined) {
-        try { imagePrompt = resolveContinuousActionPrompt(prompt, node.data.actionDescription); }
-        catch (cause) { throw new CanvasError(cause instanceof Error ? cause.message : String(cause)); }
-      }
-      if (node.data.presetId === "continuous-sequence" && imagePrompt.includes("{USER_ACTION}")) throw new CanvasError("Enter an action description before generating");
-      if (node.data.quickReskinMode === "person-clothing" && node.data.images.length !== 2) throw new CanvasError("Quick reskin requires a person image and a clothing image");
-      if (node.data.presetId === "quick-reskin" && !node.data.quickReskinMode && node.data.images.length !== 1) throw new CanvasError("Quick reskin requires one source image");
-      const generatedPrompt = imagePrompt ? ((effect || node.data.promptExpanded) ? imagePrompt : canvasImagePresetPrompt(node.data.presetId, imagePrompt, node.data.materialStyle, node.data.images.length)) : "";
-      return generate({ toolId: "generate-image", request: { prompt: generatedPrompt, resolution: node.data.resolution, aspectRatio: node.data.aspectRatio, ...(node.data.model ? { imageModel: node.data.model } : {}), ...(node.data.model && node.data.modelParams && Object.keys(node.data.modelParams).length ? { params: node.data.modelParams } : {}), ...(effect ? { transparentBackground: true } : {}) }, images: node.data.images.map(assetPath) });
-    }
-    const references = node.data.references.map((reference) => ({ type: "image" as const, path: assetPath(reference) }));
-    let resolvedPrompt: string;
-    try { resolvedPrompt = resolveVideoMentions(prompt, node.data.references, node.data.referenceMentions); }
-    catch (cause) { throw new CanvasError(cause instanceof Error ? cause.message : String(cause)); }
-    return generate({ toolId: "generate-video", request: { prompt: resolvedPrompt, model: node.data.model, resolution: node.data.resolution, aspectRatio: node.data.aspectRatio, duration: node.data.duration, references, ...(node.data.referenceMode ? { referenceMode: node.data.referenceMode } : {}) } });
+    const recipe = await nodeRecipe(node as MediaNode, assetPath, async (source) => {
+      const linked = board.nodes.find((candidate) => candidate.id === source?.nodeId);
+      return linked?.type === "text" ? linked.data.text : linked?.type === "document" ? (await this.read(id, linked.data.documentId))?.document.markdown : undefined;
+    });
+    const { toolId, request } = await mediaRequest(project.workspacePath, recipe);
+    return this.start(id, boardId, nodeId, toolId, request, revision, reuse, options.signal);
   }
   /**
    * Runs a node again, then each node after it that makes something, in

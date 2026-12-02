@@ -126,17 +126,24 @@
 
 ### PR 4 · `feat/agent-media-on-canvas`：Agent 的产物上画布（决策 4）· 关闭 #767
 
-**做什么**
+分两步合并：4a 让产物上画板，4b 补齐 3D 的查询、说明和评测。
 
-- 六个直接工具：产物放上画板（没有画布先建），参数加 `boardId`、`nodeId`；输入路径是已有节点的产物时引用那个节点；返回 `boardId`、`nodeId`、素材 ID、路径。新节点由自动布局放在画板上，标注由 Agent 生成。
-- 直接工具的任务和画布的一样记在 `.ohmygame/jobs/`，带画板和节点，作为节点的版本。
+**4a 做什么**
+
+- 六个直接工具：产物放上画板（没有画布先建），参数加 `boardId`、`nodeId`、`title`（节点标注，由 Agent 给）；输入路径是已有节点的产物时引用那个节点；返回 `boardId`、`nodeId`、素材 ID、路径。新节点由自动布局放在画板上。
+- 做法：工具把参数写成节点的设置（`CanvasStore.placeGeneration`），再像节点自己的按钮一样生成（`generateNode`），所以任务、版本、复用、恢复都和画布一致。给了 `nodeId` 时，给出的设置替换节点的，没给的保留。
+- 节点设置到请求的转换从 `generateNode` 移到 `nodeRecipe`（`media-generation.ts`），插件工作区没有画布，用同一份设置直接生成。
+- 系统提示词里「Show final media deliverables on the relevant canvas board」改成工具自己放。
+
+**4b 做什么**
+
 - `inspect_media_models` 覆盖 3D 模型和动画动作（按模型和骨骼版本列出动作名和 ID）。
-- `canvas/AGENTS.md`（`CANVAS_INSTRUCTIONS`）补上 `model-3d`、`animate-3d` 节点；直接工具的描述各加一句会放上画板。
+- `canvas/AGENTS.md`（`CANVAS_INSTRUCTIONS`）补上 `model-3d`、`animate-3d` 节点。
 - 外部 MCP（`external-mcp.ts`）同样生效；`integrations/skills/ohmygame-studio/SKILL.md` 和预装的 web-game-studio Skill 里「独立素材用 `generate_3d_asset`」改掉，补上动画和音频。
 
-**测试**：`test/agent-tools.test.ts`（放上画板、`nodeId` 加版本、来源连线、没有画布时先建）、`test/external-mcp.test.ts`。
+**测试**：`test/game-design.test.ts`（放上画板、`nodeId` 加版本、来源连线、没有画布时先建、插件工作区不建画布）、`test/agent-tools.test.ts`、`test/external-mcp.test.ts`。
 
-**评测**：在本机用 OhMyGame 内置 Agent 和通过 MCP 的 Claude Code，各跑一遍 #767 的场景（3D 角色 + 重新生成 + 动画 + 音效 + 音乐）。在 PR 里写明放上画板的比例、调用错误数和步数，和 `dev` 对比。
+**评测**（4b）：在本机用 OhMyGame 内置 Agent 和通过 MCP 的 Claude Code，各跑一遍 #767 的场景（3D 角色 + 重新生成 + 动画 + 音效 + 音乐）。在 PR 里写明放上画板的比例、调用错误数和步数，和 `dev` 对比。
 
 **完成**：评测场景里所有产物都在画板上，动画节点连着模型节点；#767 关闭。
 

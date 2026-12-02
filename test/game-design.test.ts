@@ -510,6 +510,58 @@ describe("Markdown design workspace", () => {
     await expect.poll(async () => (await store.jobs(project.id)).find((job) => job.id === again.id)?.status).toBe("succeeded");
     expect(generate).toHaveBeenCalledTimes(2);
   });
+  it("puts the agent's media on the canvas, connects its inputs and makes new versions of a node it names", async () => {
+    let gate = Promise.resolve(), release!: () => void;
+    const generate = vi.fn(async () => { await gate; return { bytes: Buffer.from("image"), mediaType: "image/png" as const }; });
+    const { store, project, boardId, tools, projects } = await runtime({ generate });
+    const named = (name: string) => createAgentTools(project, tools, projects, undefined, undefined, undefined, undefined, store).find((tool) => tool.name === name)!;
+    type Made = { artifact: { path: string }; canvas: { boardId: string; nodeId: string; assetId: string } };
+    const hero = (await named("generate_image").execute("hero", { prompt: "A hero", aspectRatio: "16:9", title: "Hero" }, undefined, undefined, {} as never));
+    const placed = (hero.details as Made).canvas;
+    expect(placed.boardId).toBe(boardId);
+    expect(hero.content[0]).toMatchObject({ text: expect.stringContaining(`On the canvas: board ${boardId}, node ${placed.nodeId}, asset ${placed.assetId}.`) });
+    const board = async () => (await store.board(project.id, boardId)).board;
+    expect((await board()).nodes.find((node) => node.id === placed.nodeId)).toMatchObject({
+      type: "image", title: "Hero", data: { prompt: "A hero", promptExpanded: true, aspectRatio: "16:9", resolution: "1K", images: [], assetId: placed.assetId },
+    });
+    // A file a node made is read through that node, so the board shows where the next one came from.
+    const walk = await named("generate_image").execute("walk", { prompt: "The hero walking", imagePaths: [(hero.details as Made).artifact.path] }, undefined, undefined, {} as never);
+    const walking = (await board()).nodes.find((node) => node.id === (walk.details as Made).canvas.nodeId)!;
+    expect(walking.data).toMatchObject({ images: [{ type: "node", nodeId: placed.nodeId }] });
+    expect(walking.id).not.toBe(placed.nodeId);
+    // Naming the node makes a new version of it: settings left out stay, and both runs are its history.
+    // Its own earlier output is read as a file, since a node can't take itself as input.
+    const again = await named("generate_image").execute("again", { prompt: "A braver hero", nodeId: placed.nodeId, imagePaths: [(hero.details as Made).artifact.path] }, undefined, undefined, {} as never);
+    expect((again.details as Made).canvas).toMatchObject({ nodeId: placed.nodeId, assetId: expect.not.stringMatching(placed.assetId) });
+    expect((await board()).nodes.find((node) => node.id === placed.nodeId)).toMatchObject({
+      title: "Hero", data: { prompt: "A braver hero", aspectRatio: "16:9", images: [{ type: "library", assetId: placed.assetId }], assetId: (again.details as Made).canvas.assetId },
+    });
+    expect((await store.jobs(project.id)).filter((job) => job.context?.nodeId === placed.nodeId).map((job) => job.status)).toEqual(["succeeded", "succeeded"]);
+    // A second call can't change a node while it generates.
+    gate = new Promise<void>((resolve) => { release = resolve; });
+    const slow = named("generate_image").execute("slow", { prompt: "A tired hero", nodeId: placed.nodeId }, undefined, undefined, {} as never);
+    await expect.poll(() => generate.mock.calls.length).toBe(4);
+    await expect(named("generate_image").execute("racing", { prompt: "A happy hero", nodeId: placed.nodeId }, undefined, undefined, {} as never)).rejects.toThrow("already generating");
+    release();
+    await slow;
+    gate = Promise.resolve();
+    await expect(named("remove_image_background").execute("cutout", { sourcePath: (hero.details as Made).artifact.path, model: { provider: "test", id: "cutout" }, nodeId: placed.nodeId }, undefined, undefined, {} as never))
+      .rejects.toThrow("generates images; use generate_image");
+    await expect(named("generate_video").execute("video", { prompt: "Run", nodeId: placed.nodeId }, undefined, undefined, {} as never)).rejects.toThrow("is a image node");
+    expect(generate).toHaveBeenCalledTimes(4);
+
+    // A project without a canvas gets one; a plugin's workspace keeps none and names no board.
+    const fresh = await projects.create("Fresh");
+    const freshTool = createAgentTools(fresh, tools, projects, undefined, undefined, undefined, undefined, store).find((tool) => tool.name === "generate_image")!;
+    expect((await freshTool.execute("fresh", { prompt: "A tree" }, undefined, undefined, {} as never)).details).toMatchObject({ canvas: { nodeId: expect.any(String) } });
+    expect((await store.workspace(fresh.id)).boards).toHaveLength(1);
+    const plugin = await projects.create("Tiles", "plugin");
+    const pluginTool = createAgentTools(plugin, tools, projects, undefined, undefined, undefined, undefined, store).find((tool) => tool.name === "generate_image")!;
+    const icon = await pluginTool.execute("icon", { prompt: "An icon" }, undefined, undefined, {} as never);
+    expect(icon.details).not.toHaveProperty("canvas");
+    await expect(lstat(path.join(plugin.workspacePath, "canvas"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(pluginTool.execute("board", { prompt: "An icon", boardId }, undefined, undefined, {} as never)).rejects.toThrow("This project has no canvas");
+  });
   it("lets agent generation follow a running job and reuse output from unchanged settings", async () => {
     let release!: () => void;
     let gate = new Promise<void>((resolve) => { release = resolve; });

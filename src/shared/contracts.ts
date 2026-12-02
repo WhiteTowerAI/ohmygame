@@ -1417,6 +1417,8 @@ export const IMAGE_RESOLUTIONS = ["512", "1K", "2K", "4K"] as const;
 export type ImageResolution = (typeof IMAGE_RESOLUTIONS)[number];
 export const IMAGE_ASPECT_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"] as const;
 export type ImageAspectRatio = (typeof IMAGE_ASPECT_RATIOS)[number];
+/** The aspect ratio of each legacy size, for models that take a resolution and an aspect ratio instead, such as Seedream. */
+export const IMAGE_SIZE_ASPECT_RATIOS: Record<ImageSize, ImageAspectRatio> = { "1024x1024": "1:1", "1536x1024": "3:2", "1024x1536": "2:3" };
 export const IMAGE_OUTPUT_COUNTS = [1, 2, 3, 4] as const;
 export type ImageOutputCount = (typeof IMAGE_OUTPUT_COUNTS)[number];
 

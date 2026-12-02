@@ -47,7 +47,10 @@ async function changeProjectAssets<T>(workspace: string, change: (assets: Record
     }
     const before = JSON.stringify(loaded.registry);
     const result = change(loaded.registry.assets);
-    if (JSON.stringify(loaded.registry) !== before) await save(workspace, loaded.registry);
+    if (JSON.stringify(loaded.registry) === before) return result;
+    // A change it couldn't read back, such as one asset too many, is refused rather than saved.
+    if (!Check(PROJECT_ASSETS_SCHEMA, loaded.registry)) throw new CanvasError(`${ASSET_METADATA_FILE} can't take this change, so it isn't saved: ${[...Errors(PROJECT_ASSETS_SCHEMA, loaded.registry)][0]?.message ?? "invalid"}`, 409);
+    await save(workspace, loaded.registry);
     return result;
   });
 }
