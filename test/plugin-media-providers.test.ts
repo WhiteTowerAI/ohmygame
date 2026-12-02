@@ -26,7 +26,8 @@ import { ProviderAudio } from "../src/daemon/audio-generation.js";
 import { audioResponseEncoding, readEncodedAudio } from "../src/daemon/plugin-audio-response.js";
 import { PluginValues } from "../src/daemon/plugin-values.js";
 import { TEST_GLB, model3DFixture } from "./model3d-fixture.js";
-import { projectToolMedia, readCanvasAssets } from "../src/daemon/canvas-assets.js";
+import { projectToolMedia } from "../src/daemon/canvas-assets.js";
+import { readProjectAssets } from "../src/daemon/project-assets.js";
 import { projectMedia } from "./project-media.js";
 import { ToolRunner } from "../src/daemon/tools.js";
 import { ProviderModels3D } from "../src/daemon/provider-models3d.js";
@@ -559,7 +560,7 @@ describe("opted-in image recovery", () => {
       await store.saveBoard(project.id, detail.board, detail.revision);
       await store.generateNode(project.id, boardId, first.id);
       await expect.poll(async () => (await store.jobs(project.id))[0]?.status).toBe("succeeded");
-      const assets = JSON.parse(await readFile(path.join(project.workspacePath, "canvas/assets.json"), "utf8")).assets as Record<string, { path: string }>;
+      const { assets } = await readProjectAssets(project.workspacePath);
       expect(Object.values(assets).map(asset => path.extname(asset.path))).toEqual([".gif"]);
       expect(requests.find(request => request.url.endsWith(".gif"))?.headers.authorization).toBe("Bearer sk-test");
       await store.generateNode(project.id, boardId, second.id);
@@ -1292,12 +1293,12 @@ describe("plugin media providers: audio", () => {
     const app = Fastify();
     const store = registerCanvasRoutes(app, { projects, tools: new ToolRunner(root, { generate: async () => { throw new Error("Unexpected generation"); } }, undefined, undefined, projectToolMedia(projects)), audio });
     const id = (await store.addAsset(project.id, "line.wav", { bytes: WAV })).id;
-    const count = Object.keys((await readCanvasAssets(project.workspacePath)).assets).length;
+    const count = Object.keys((await readProjectAssets(project.workspacePath)).assets).length;
     try {
       const response = await app.inject({ method: "POST", url: `/projects/${project.id}/canvas/media`, payload: { operation: "transcribe-audio", assetIds: [id], options: { language: "zh-CN" } } });
       expect(response.statusCode, response.body).toBe(200);
       expect(response.json()).toEqual({ kind: "text", text: "你好世界" });
-      expect(Object.keys((await readCanvasAssets(project.workspacePath)).assets)).toHaveLength(count);
+      expect(Object.keys((await readProjectAssets(project.workspacePath)).assets)).toHaveLength(count);
       expect(requests).toHaveLength(2);
     } finally { await app.close(); await store.close(); }
   }, 15_000);

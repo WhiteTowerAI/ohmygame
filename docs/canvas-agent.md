@@ -123,11 +123,11 @@ canvas/
   boards/<board-id>.json
   documents/<document-id>.md
   tables/<table-id>.json
-  assets.json
   editor/<board-id>.json
-  schemas/{index,board,layout,assets,table}.schema.json
+  schemas/{index,board,layout,table}.schema.json
   jobs.json
-.ohmygame/media/   media the canvas generates or copies in
+.ohmygame/assets.json   the project's media records, which the canvas refers to by ID
+.ohmygame/media/        media the canvas generates or copies in
 ```
 
 `index.json` names boards, documents and optional tables. A board contains stable node IDs,
@@ -273,12 +273,17 @@ Enter confirms an active input-method composition or a video `@` reference
 suggestion before it can generate. Text and document content keep ordinary
 multiline editing.
 
-`assets.json` maps asset IDs to readable names and project-relative paths.
+`.ohmygame/assets.json` maps asset IDs to readable names and project-relative
+paths, with how each file was made. It is the project's one record of its
+media: files the agent generates outside the canvas and files added in the
+Assets panel are there too, and a board refers to any of them by ID.
 Descriptions describe purpose; prompts record generation instructions.
 Neither is a verified description of image pixels. The agent reads local
 images when it needs to inspect appearance. The shared canvas reference type
-`library` resolves through this project manifest. `libraryAssetId`, which
-versions before the Library was removed recorded, is kept and not used.
+`library` resolves through these records. Projects from before beta.5.13 kept
+the canvas's entries in `canvas/assets.json`; they move into
+`.ohmygame/assets.json` under the same IDs when the project loads, and a file
+that can't be read stops the move and is left as it is.
 
 Canvas media downloads use the node's custom `title` as the filename, falling
 back to the original asset name when the title is blank or unusable. The preview

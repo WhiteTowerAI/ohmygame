@@ -319,10 +319,13 @@ describe("Web Game project codebase", () => {
       expect(await read(".ohmygame/local/thumbnails/menu.webp")).toBe("thumbnail");
       expect(await read(".ohmygame/local/story-runtime/1/story/runtime.js")).toBe("runtime");
       expect((await readdir(path.join(workspace, ".ohmygame"))).sort()).toEqual([".gitignore", "asset-previews", "assets.json", "local", "settings.json"]);
-      expect(JSON.parse(await read(".ohmygame/assets.json"))).toMatchObject({
-        prompts: { "art/hero.png": "New prompt", "art/tree.png": "A tree", "art/rock.png": "A rock" },
-        previews: { "art/hero.png": ".ohmygame/asset-previews/hero.jpg" },
-      });
+      const { version, assets } = JSON.parse(await read(".ohmygame/assets.json"));
+      expect(version).toBe(2);
+      expect(Object.values(assets)).toEqual(expect.arrayContaining([
+        { name: "hero.png", path: "art/hero.png", prompt: "New prompt", preview: ".ohmygame/asset-previews/hero.jpg" },
+        { name: "tree.png", path: "art/tree.png", prompt: "A tree" },
+        { name: "rock.png", path: "art/rock.png", prompt: "A rock" },
+      ]));
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 

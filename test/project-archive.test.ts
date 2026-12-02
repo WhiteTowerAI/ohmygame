@@ -531,9 +531,10 @@ describe("project archive import", () => {
       "canvas/jobs.json",
       "ohmygame.json",
     ]);
-    expect(
-      JSON.parse(await readFile(path.join(project.workspacePath, ".ohmygame/assets.json"), "utf8")),
-    ).toMatchObject({ previews: { "art/hero.png": ".ohmygame/asset-previews/hero.jpg" } });
+    const records = JSON.parse(await readFile(path.join(project.workspacePath, ".ohmygame/assets.json"), "utf8"));
+    expect(Object.values(records.assets)).toEqual([
+      { name: "hero.png", path: "art/hero.png", prompt: "A hero", preview: ".ohmygame/asset-previews/hero.jpg" },
+    ]);
     const restored = new ProjectManager(dataDirectory);
     await restored.load();
     expect(restored.get(project.id)).toMatchObject({

@@ -9,7 +9,8 @@ import { ProjectWrites } from "../src/daemon/project-writes.js";
 import { ToolRunner } from "../src/daemon/tools.js";
 import { createCanvasWatches } from "../src/daemon/canvas-watch.js";
 import { checkCanvasWorkspace } from "../src/daemon/canvas-check.js";
-import { projectToolMedia, readCanvasAssets } from "../src/daemon/canvas-assets.js";
+import { projectToolMedia } from "../src/daemon/canvas-assets.js";
+import { readProjectAssets } from "../src/daemon/project-assets.js";
 import { CANCEL_GENERATION, createAgentTools } from "../src/daemon/agent-tools.js";
 import { ImageGenerationError, type ImageGenerator } from "../src/daemon/openai-image.js";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -358,7 +359,7 @@ describe("Markdown design workspace", () => {
     await store.generateNode(project.id, boardId, action.id);
     await waitForJob(store, project.id);
     expect(generate.mock.calls[1]?.[0].images).toEqual([{ mediaType: "image/png", data: Buffer.from("image").toString("base64") }]);
-    expect((await readCanvasAssets(project.workspacePath)).assets[reference.id]).toBeDefined();
+    expect((await readProjectAssets(project.workspacePath)).assets[reference.id]).toBeDefined();
   });
   it("opens boards with a legacy size on a content-sized node and reports it", async () => {
     const { store, project, boardId } = await runtime(fakeGenerator, "asset-canvas");
@@ -458,7 +459,7 @@ describe("Markdown design workspace", () => {
     await store.save(project.id, { ...doc.document, markdown: "A bright garden" }, doc.revision, doc.document.id);
     await mkdir(path.join(project.workspacePath, "assets"), { recursive: true });
     await writeFile(path.join(project.workspacePath, "assets/reference.png"), "local reference");
-    await writeFile(path.join(project.workspacePath, "canvas/assets.json"), JSON.stringify({ version: 1, assets: { gardener: { name: "Gardener reference", description: "Character direction", path: "assets/reference.png" } } }));
+    await writeFile(path.join(project.workspacePath, ".ohmygame/assets.json"), JSON.stringify({ version: 2, assets: { gardener: { name: "Gardener reference", description: "Character direction", path: "assets/reference.png" } } }));
     const detail = await store.board(project.id, boardId), image = detail.board.nodes[0]!;
     if (image.type !== "image") throw new Error("Expected image node");
     image.title = "Gardener sprite"; image.data.prompt = "Pixel art";
@@ -477,7 +478,7 @@ describe("Markdown design workspace", () => {
     expect(generate.mock.calls[0]![0]).toMatchObject({ prompt: expect.stringContaining("A bright garden"), images: [{ mediaType: "image/png", data: Buffer.from("local reference").toString("base64") }] });
     expect(generate.mock.calls[0]![0].prompt).toContain("Pixel art");
     const job = (await store.jobs(project.id))[0]!, assetId = job.run!.files[0]!.assetId!;
-    const manifest = await readCanvasAssets(project.workspacePath);
+    const manifest = await readProjectAssets(project.workspacePath);
     expect(await readFile(path.join(project.workspacePath, manifest.assets[assetId]!.path), "utf8")).toBe("image");
     expect((await store.workspace(project.id)).assets.map((asset) => asset.id)).toContain("gardener");
     expect((await store.board(project.id, boardId)).board.nodes[0]).toMatchObject({ title: "Gardener sprite", data: { assetId } });
@@ -639,7 +640,7 @@ describe("Markdown design workspace", () => {
     const { store, project, boardId, tools } = await runtime();
     await mkdir(path.join(project.workspacePath, "assets"), { recursive: true });
     await writeFile(path.join(project.workspacePath, "assets/reference.png"), "first");
-    await writeFile(path.join(project.workspacePath, "canvas/assets.json"), JSON.stringify({ version: 1, assets: { localImage: { name: "Local reference", path: "assets/reference.png" } } }));
+    await writeFile(path.join(project.workspacePath, ".ohmygame/assets.json"), JSON.stringify({ version: 2, assets: { localImage: { name: "Local reference", path: "assets/reference.png" } } }));
     const detail = await store.board(project.id, boardId), video = createAssetGenerationNode("video", { x: 560, y: 0 });
     if (video.type !== "video") throw new Error("Expected video node");
     video.data.prompt = "Walk"; video.data.references = [{ type: "library", assetId: "localImage" }];
@@ -667,16 +668,21 @@ describe("Markdown design workspace", () => {
   });
   it("keeps a missing asset registered without blocking workspace loading or unrelated board saves", async () => {
     const { store, project, boardId } = await runtime();
-    const manifest = JSON.stringify({ version: 1, assets: { missing: { name: "Deleted image", path: "assets/deleted.png" } } });
-    await writeFile(path.join(project.workspacePath, "canvas/assets.json"), manifest);
+    const manifest = JSON.stringify({ version: 2, assets: { missing: { name: "Deleted image", path: "assets/deleted.png" } } });
+    await writeFile(path.join(project.workspacePath, ".ohmygame/assets.json"), manifest);
     const workspace = await store.workspace(project.id);
     expect(workspace.assets).toEqual([]);
     expect(workspace.unavailableAssets).toEqual([{ id: "missing", name: "Deleted image", path: "assets/deleted.png", status: "missing", message: "File not found" }]);
     const board = await store.board(project.id, boardId);
     board.board.nodes[0]!.title = "Still editable";
     await expect(store.saveBoard(project.id, board.board, board.revision)).resolves.toMatchObject({ board: { nodes: [expect.objectContaining({ title: "Still editable" })] } });
-    expect(await readFile(path.join(project.workspacePath, "canvas/assets.json"), "utf8")).toBe(manifest);
-    expect((await checkCanvasWorkspace(project.workspacePath)).ok).toBe(false);
+    expect(await readFile(path.join(project.workspacePath, ".ohmygame/assets.json"), "utf8")).toBe(manifest);
+    // Only a missing file a board uses is a problem with the canvas.
+    expect((await checkCanvasWorkspace(project.workspacePath)).ok).toBe(true);
+    const saved = await store.board(project.id, boardId);
+    if (saved.board.nodes[0]!.type === "image") saved.board.nodes[0]!.data.images = [{ type: "library", assetId: "missing" }];
+    await store.saveBoard(project.id, saved.board, saved.revision);
+    expect((await checkCanvasWorkspace(project.workspacePath)).issues).toContainEqual(expect.objectContaining({ message: expect.stringContaining("File not found") }));
     await mkdir(path.join(project.workspacePath, "assets"), { recursive: true });
     await writeFile(path.join(project.workspacePath, "assets/deleted.png"), "restored");
     const restored = await store.workspace(project.id);
@@ -689,7 +695,7 @@ describe("Markdown design workspace", () => {
     await mkdir(path.join(project.workspacePath, "assets"), { recursive: true });
     const file = path.join(project.workspacePath, "assets/reference.png");
     await writeFile(file, "reference");
-    await writeFile(path.join(project.workspacePath, "canvas/assets.json"), JSON.stringify({ version: 1, assets: { image: { name: "Reference", path: "assets/reference.png" } } }));
+    await writeFile(path.join(project.workspacePath, ".ohmygame/assets.json"), JSON.stringify({ version: 2, assets: { image: { name: "Reference", path: "assets/reference.png" } } }));
     let board = await store.board(project.id, boardId);
     board.board.nodes.push({ id: "reference", type: "asset", position: { x: 0, y: 0 }, data: { assetId: "image", mediaType: "image" } });
     board.board.editorLayout.nodes.reference = { x: 0, y: 0 };
@@ -715,7 +721,7 @@ describe("Markdown design workspace", () => {
     await store.saveBoard(project.id, board.board, board.revision);
     board = await store.board(project.id, boardId);
     if (board.board.nodes[0]!.type === "image") board.board.nodes[0]!.data.images = [{ type: "library", assetId: "new-unknown" }];
-    await expect(store.saveBoard(project.id, board.board, board.revision)).rejects.toThrow("new-unknown is not registered");
+    await expect(store.saveBoard(project.id, board.board, board.revision)).rejects.toThrow("new-unknown is not recorded in .ohmygame/assets.json");
   });
 
   it("loads healthy documents and assets when one document file is missing", async () => {
@@ -736,7 +742,7 @@ describe("Markdown design workspace", () => {
     const document = await store.createDocument(project.id, "References");
     await mkdir(path.join(project.workspacePath, "assets"), { recursive: true });
     await writeFile(path.join(project.workspacePath, "assets/healthy.png"), "healthy");
-    await writeFile(path.join(project.workspacePath, "canvas/assets.json"), JSON.stringify({ version: 1, assets: {
+    await writeFile(path.join(project.workspacePath, ".ohmygame/assets.json"), JSON.stringify({ version: 2, assets: {
       healthy: { name: "Healthy", path: "assets/healthy.png" }, missing: { name: "Missing", path: "assets/missing.png" },
     } }));
     expect((await store.insertAsset(project.id, document.document.id, "healthy")).document.markdown).toContain("../../assets/healthy.png");
@@ -745,7 +751,7 @@ describe("Markdown design workspace", () => {
 
   it("generates video without requiring unrelated missing assets", async () => {
     const { store, project, boardId, tools } = await runtime();
-    await writeFile(path.join(project.workspacePath, "canvas/assets.json"), JSON.stringify({ version: 1, assets: { missing: { name: "Missing", path: "assets/missing.png" } } }));
+    await writeFile(path.join(project.workspacePath, ".ohmygame/assets.json"), JSON.stringify({ version: 2, assets: { missing: { name: "Missing", path: "assets/missing.png" } } }));
     const board = await store.board(project.id, boardId), video = createAssetGenerationNode("video", { x: 560, y: 0 });
     if (video.type !== "video") throw new Error("Expected video node");
     video.data.prompt = "A garden";
@@ -762,8 +768,8 @@ describe("Markdown design workspace", () => {
     expect(layout.nodes.__proto__).toMatchObject({ x: expect.any(Number), y: expect.any(Number) });
     const detail = await store.board(project.id, boardId);
     if (detail.board.nodes[0]!.type === "image") detail.board.nodes[0]!.data.images = [{ type: "library", assetId: "constructor" }];
-    await expect(store.saveBoard(project.id, detail.board, detail.revision)).rejects.toThrow("asset constructor is not registered");
-    await writeFile(path.join(project.workspacePath, "canvas/assets.json"), JSON.stringify({ version: 1, assets: { invalid: { name: "Outside", path: "../outside.png" } } }));
+    await expect(store.saveBoard(project.id, detail.board, detail.revision)).rejects.toThrow("Asset constructor is not recorded in .ohmygame/assets.json");
+    await writeFile(path.join(project.workspacePath, ".ohmygame/assets.json"), JSON.stringify({ version: 2, assets: { invalid: { name: "Outside", path: "../outside.png" } } }));
     const result = await checkCanvasWorkspace(project.workspacePath);
     expect(result.ok).toBe(false); expect(result.issues[0]!.message).toContain("/assets/invalid/path");
   });
@@ -787,7 +793,7 @@ describe("Markdown design workspace", () => {
     finish({ bytes: Buffer.from("image"), mediaType: "image/png" });
     const job = await waitForJob(store, project.id), saved = (await store.board(project.id, boardId)).board.nodes[0]!;
     expect(job.status).toBe("succeeded"); expect(saved).toMatchObject({ position: image.position, data: { prompt: "New prompt", assetId: job.run!.files[0]!.assetId } });
-    expect((await readCanvasAssets(project.workspacePath)).assets[job.run!.files[0]!.assetId!]).toBeDefined();
+    expect((await readProjectAssets(project.workspacePath)).assets[job.run!.files[0]!.assetId!]).toBeDefined();
   });
   it("lets a checkpoint wait for a finished run's save, not for the run", async () => {
     let finish!: (value: Awaited<ReturnType<ImageGenerator["generate"]>>) => void;
@@ -828,7 +834,7 @@ describe("Markdown design workspace", () => {
     if (remove === "board") { await store.changeBoards(project.id, { type: "create", name: "Other" }); await store.changeBoards(project.id, { type: "delete", boardId }); }
     else { const board = await store.board(project.id, boardId); board.board.nodes = []; board.board.editorLayout.nodes = {}; await store.saveBoard(project.id, board.board, board.revision); }
     finish({ bytes: Buffer.from("image"), mediaType: "image/png" });
-    const job = await waitForJob(store, project.id); expect(job.status).toBe("succeeded"); expect((await readCanvasAssets(project.workspacePath)).assets[job.run!.files[0]!.assetId!]).toBeDefined();
+    const job = await waitForJob(store, project.id); expect(job.status).toBe("succeeded"); expect((await readProjectAssets(project.workspacePath)).assets[job.run!.files[0]!.assetId!]).toBeDefined();
   });
   it("rejects duplicate generation and supports cancellation and generating again", async () => {
     let calls = 0;
@@ -979,11 +985,11 @@ describe("Markdown design workspace", () => {
     const run = stubRun(tools, { id: "animation-run", toolId: "animate-3d", files: [{ name: "model.glb", mediaType: "model/gltf-binary" }] });
     await store.generateNode(project.id, boardId, animation.id);
     expect((await waitForJob(store, project.id)).status).toBe("succeeded");
-    expect(run).toHaveBeenCalledWith("animate-3d", expect.objectContaining({ path: (await readCanvasAssets(project.workspacePath)).assets[source.id]!.path, actionIds: [0], heightMeters: 1.7 }), expect.any(AbortSignal), { recoveryId: expect.any(String), projectId: project.id });
-    const manifest = await readCanvasAssets(project.workspacePath);
+    expect(run).toHaveBeenCalledWith("animate-3d", expect.objectContaining({ path: (await readProjectAssets(project.workspacePath)).assets[source.id]!.path, actionIds: [0], heightMeters: 1.7 }), expect.any(AbortSignal), { recoveryId: expect.any(String), projectId: project.id });
+    const manifest = await readProjectAssets(project.workspacePath);
     await writeFile(path.join(project.workspacePath, ".ohmygame/media/wrong.png"), "image");
     manifest.assets[source.id]!.path = ".ohmygame/media/wrong.png";
-    await writeFile(path.join(project.workspacePath, "canvas/assets.json"), JSON.stringify(manifest));
+    await writeFile(path.join(project.workspacePath, ".ohmygame/assets.json"), JSON.stringify(manifest));
     const issues = (await checkCanvasWorkspace(project.workspacePath)).issues;
     expect(issues.some((issue) => issue.message.includes(`Node animation: reference ${source.id}`))).toBe(true);
   });
@@ -1004,7 +1010,7 @@ describe("Markdown design workspace", () => {
     expect(run.mock.calls[0]![0]).toBe("image-to-3d");
     expect(input.images![0]!.mediaType).toBe("image/png");
     expect(Buffer.from(input.images![0]!.data, "base64").subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
-    const manifest = await readCanvasAssets(project.workspacePath);
+    const manifest = await readProjectAssets(project.workspacePath);
     expect(await readFile(path.join(project.workspacePath, manifest.assets[reference.id]!.path))).toEqual(bytes);
   });
   it("rejects an undecodable WebP before starting a provider job", async () => {
@@ -1220,7 +1226,7 @@ it("sends an audio node's settings and keeps no subtitles a provider returns", a
   expect(generate.mock.calls[0]![0]).not.toHaveProperty("subtitles");
   expect(generate.mock.calls[0]![0]).not.toHaveProperty("references");
   const output = job.run!.files.find((file) => file.role === "audio")!;
-  const manifest = await readCanvasAssets(project.workspacePath), asset = manifest.assets[output.assetId!]!;
+  const manifest = await readProjectAssets(project.workspacePath), asset = manifest.assets[output.assetId!]!;
   expect(asset.audio).not.toHaveProperty("subtitles");
   await expect(readFile(path.join(project.workspacePath, `${asset.path}.srt`))).rejects.toMatchObject({ code: "ENOENT" });
   await expect(readFile(path.join(project.workspacePath, `${asset.path}.vtt`))).rejects.toMatchObject({ code: "ENOENT" });

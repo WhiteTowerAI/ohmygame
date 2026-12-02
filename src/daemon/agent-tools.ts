@@ -22,7 +22,7 @@ import type { WebSearchExecution, WebSearchInput } from "../shared/web-search.js
 import { createGameUseTool } from "./playtest-tools.js";
 import { checkCanvasWorkspace } from "./canvas-check.js";
 import type { CanvasStore } from "./canvas-workspace.js";
-import { readCanvasAssets } from "./canvas-assets.js";
+import { readProjectAssets } from "./project-assets.js";
 import { CanvasError } from "./canvas-files.js";
 import { AUDIO_KINDS, AUDIO_OUTPUT_FORMATS, AUDIO_PROMPT_MAX_LENGTH, AUDIO_SAMPLE_RATES, AUDIO_VOICE_ID_MAX_LENGTH, AUDIO_VOICE_ID_PATTERN, audioExtension, audioSettings, type AudioGenerationRequest } from "../shared/audio.js";
 import { inspectPluginDraft } from "./plugin-draft.js";
@@ -553,7 +553,7 @@ export function createAgentTools(
         const sourcePrompt = input.prompt ?? (imagePaths[0] ? await projects.generatedAssetPrompt(project.id, imagePaths[0]) : undefined);
         const relativePath = await projects.addGeneratedAsset(project.id, `model-${run.id}.glb`, file.bytes, {
           ...(sourcePrompt ? { prompt: sourcePrompt } : {}),
-          ...(output.model3d?.forwardAxis ? { forwardAxis: output.model3d.forwardAxis } : {}),
+          ...(output.model3d ? { model3d: output.model3d } : {}),
           ...(file.preview ? {
             preview: {
               bytes: file.preview.bytes,
@@ -608,7 +608,7 @@ export function createAgentTools(
         const file = await tools.file(run.id, output.name);
         if (!file) throw new Error("Animated 3D model could not be read");
         signal?.throwIfAborted();
-        const relativePath = await projects.addGeneratedAsset(project.id, `model-animated-${run.id}.glb`, file.bytes, output.model3d?.forwardAxis ? { forwardAxis: output.model3d.forwardAxis } : {});
+        const relativePath = await projects.addGeneratedAsset(project.id, `model-animated-${run.id}.glb`, file.bytes, output.model3d ? { model3d: output.model3d } : {});
         return {
           content: [{ type: "text", text: `Animated 3D model saved to ${relativePath} with clips: ${actions.map((action) => action.name).join(", ")}` }],
           details: { artifact: { type: "model", path: relativePath, mediaType: output.mediaType } },
@@ -886,8 +886,8 @@ export function createAgentTools(
           }
           signal?.throwIfAborted();
           if (current.status !== "succeeded") throw new Error(current.error || "Generation failed");
-          const manifest = await readCanvasAssets(project.workspacePath);
-          const paths = current.run?.files.map((file) => file.assetId && manifest.assets[file.assetId]?.path).filter(Boolean) ?? [];
+          const { assets } = await readProjectAssets(project.workspacePath);
+          const paths = current.run?.files.map((file) => file.assetId && assets[file.assetId]?.path).filter(Boolean) ?? [];
           const text = job.reused === "output"
             ? `Node ${nodeId} already has output from these settings, so nothing new was generated. Existing: ${paths.join(", ")}. Pass regenerate: true only when another variation is wanted.`
             : `${job.reused === "running" ? `Node ${nodeId} was already generating, so this waited for that run instead of starting another.` : `Generated media for node ${nodeId}.`} Saved: ${paths.join(", ")}.`;
