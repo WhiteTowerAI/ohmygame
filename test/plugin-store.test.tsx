@@ -767,7 +767,8 @@ it("offers an in-place Update button on rows with available updates and shows it
   };
   await act(async () => root.render(<StorePluginRow group={group!} market={market} selected={false} onUpdate={onUpdate} onOpen={onOpen} />));
   expect(host.querySelector(".installed-plugin-title")?.textContent).toBe("Maker");
-  expect(host.querySelector(".installed-plugin-meta")?.textContent).toBe("1.0.0 @acme");
+  // As in Discover: a community plugin says whose it is.
+  expect(host.querySelector(".installed-plugin-meta")?.textContent).toBe("Community · @acme");
   const updateButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="Update Maker"]');
   expect(updateButton()?.title).toBe("Update to 1.2.0");
   expect(updateButton()?.disabled).toBe(false);

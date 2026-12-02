@@ -224,10 +224,14 @@ const CANVAS_NODE_TYPES: NodeTypes = {
 };
 
 function CanvasGroupNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
+  // Earlier Home templates name density groups by their pixel style until the person gives one a title.
+  const automaticName = data.pixelStyle ? pixelArtLevelLabel(data.pixelStyle) : localizedTemplateText(data.name) || t("assetCanvas.groupName");
+  const name = localizedTemplateText(data.nodeDetails?.title) || automaticName;
   return <div className={`canvas-group-node${selected ? " is-selected" : ""}`}>
     <CanvasNodeResizer selected={selected} runtime={data.resizeRuntime} />
-    {/* A density group from an earlier Home template is named by its density. */}
-    <div className="canvas-group-heading"><Layers3 size="sm" />{data.nodeDetails?.rename ? <CanvasNodeRenameInput rename={data.nodeDetails.rename} label={data.nodeDetails.label} /> : <strong>{data.pixelStyle ? pixelArtLevelLabel(data.pixelStyle) : localizedTemplateText(data.name)}</strong>}</div>
+    <div className="canvas-group-heading"><Layers3 size="sm" />{data.nodeDetails?.rename
+      ? <CanvasNodeRenameInput name={name} placeholder={data.pixelStyle || data.nodeDetails.title ? automaticName : t("assetCanvas.groupName")} maxLength={120} onFinish={data.nodeDetails.rename} />
+      : <strong>{name}</strong>}</div>
   </div>;
 }
 
@@ -310,6 +314,13 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     return () => { disposed = true; };
   }, [projectId, runtimeGeneration, pluginsRevision]);
   const canvasAssets = useMemo(() => localAssets.map(canvasMedia), [localAssets]);
+  const mediaById = useMemo(() => {
+    const index = new Map<string, CanvasMedia>();
+    for (const asset of canvasAssets) {
+      if (!index.has(asset.id)) index.set(asset.id, asset);
+    }
+    return index;
+  }, [canvasAssets]);
   const assetPaths = useCanvasAssetSources();
   const [renamingId, setRenamingId] = useState<string>();
   const [batchSourceId, setBatchSourceId] = useState<string>();
@@ -2022,11 +2033,11 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     return {
       references: (node.data.references ?? []).flatMap((reference) => {
         if (reference.type !== "node") return [];
-        const source = nodes.find((candidate) => candidate.id === reference.nodeId);
+        const source = nodesById.get(reference.nodeId);
         const doc = source?.type === "document" ? documents.documents.find((document) => document.id === source.data.documentId) : undefined;
         return [{
           nodeId: reference.nodeId,
-          name: source ? canvasNodeTitle(toAssetCanvasNode(source), documents.documents, canvasAssets) : t("assetCanvas.missingNode"),
+          name: source ? canvasNodeTitle(toAssetCanvasNode(source), documents.documents, mediaById) : t("assetCanvas.missingNode"),
           type: source?.type === "text" ? "text" as const : source?.type === "document" ? "document" as const : "image" as const,
           text: source?.type === "text" ? source.data.text : doc?.markdown,
           assetId: source?.data.assetId,
@@ -2042,32 +2053,30 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
   const expandedNode = nodes.find((node) => node.id === expandedDocument?.nodeId && node.type === "document");
 
   const tableContents = [...tables.storage.sessions.values()].map((session) => session.local);
-  const nodesById = new Map(nodes.map((node) => [node.id, node]));
-  /** An empty name falls back to the automatic one; a group always keeps a name. */
-  const renameNode = (id: string, name: string) => setNodes((current) => current.map((node) => {
-    if (node.id !== id) return node;
-    if (node.type === "group") {
-      const groupName = name.trim().slice(0, 120) || t("assetCanvas.groupName");
-      return groupName === node.data.name ? node : { ...node, data: { ...node.data, name: groupName } };
-    }
-    const title = name.trim() || undefined;
-    return title === node.title ? node : { ...node, title };
-  }));
+  const nodesById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  function finishRename(id: string, name?: string): void {
+    setRenamingId(undefined);
+    if (name === undefined) return;
+    setNodes((current) => current.map((node) => {
+      if (node.id !== id) return node;
+      if (node.type === "group" && !node.data.pixelStyle && !node.title)
+        return { ...node, data: { ...node.data, name: name || t("assetCanvas.groupName") } };
+      return { ...node, title: name || undefined };
+    }));
+  }
   const boardNodes = useMemo(() => nodes.map((node) => toAssetCanvasNode(node, model3DModels)), [nodes, model3DModels]);
   const staleIds = useMemo(() => staleCanvasNodes(boardNodes, jobUpstream, (id) => documents.documents.find((doc) => doc.id === id)?.markdown), [boardNodes, jobUpstream, documents.documents]);
   const pixelStyleGroupIds = new Set(nodes.filter((node) => node.type === "group" && node.data.pixelStyle).map((node) => node.id));
   const linkedSources = new Set(referenceTargetId ? assetEdges.filter((edge) => edge.target === referenceTargetId).map((edge) => edge.source) : []);
   const renderedNodes = orderedCanvasNodes(nodes).map((original) => {
+    const asset = original.data.assetId === undefined ? undefined : mediaById.get(original.data.assetId);
     const size = isResizableCanvasNodeType(original.type) ? RESIZABLE_CANVAS_NODE_SIZES[original.type] : undefined;
     const isTemplateGuide = original.type === "text" && Boolean(pixelAssetTemplateGuideCategory(original.data.instruction) || original.data.instruction === PIXEL_ASSET_TEMPLATE_NOTE);
     const parent = original.parentId ? nodesById.get(original.parentId) : undefined;
     const isPixelWorkflow = Boolean(parent?.parentId && pixelStyleGroupIds.has(parent.parentId));
     // A render can arrive before React Flow publishes its first dimensions.
     // An empty measurement keeps it from clearing freshly measured handle bounds.
-    const nodeLabel = canvasNodeTitle(toAssetCanvasNode(original, model3DModels), documents.documents, canvasAssets, tableContents);
-    // Renaming starts from the name shown; an empty name falls back to the automatic one.
-    const automaticName = renamingId === original.id ? original.type === "group" ? t("assetCanvas.groupName") : canvasNodeTitle({ ...toAssetCanvasNode(original, model3DModels), title: undefined }, documents.documents, canvasAssets, tableContents) : "";
-    const renameValue = localizedTemplateText(original.type === "group" ? original.data.name ?? "" : original.title ?? "") || automaticName;
+    const nodeLabel = referenceTarget ? canvasNodeTitle(toAssetCanvasNode(original, model3DModels), documents.documents, mediaById, tableContents) : "";
     const isReferenceTarget = original.id === referenceTargetId;
     const linked = linkedSources.has(original.id);
     const eligible = referenceTarget && !isReferenceTarget && !linked && connectionRelation(original, referenceTarget, OUTPUT_HANDLE, nodes, canvasAssets, imageModels, model3DModels, audioModels, pluginNodes);
@@ -2075,23 +2084,16 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
       className: isReferenceTarget ? "canvas-reference-target" : linked ? "canvas-reference-selected" : eligible ? "canvas-reference-candidate" : "canvas-reference-unavailable",
       ariaLabel: isReferenceTarget ? nodeLabel : t(linked ? "canvasInteraction.removeReference" : eligible ? "canvasInteraction.selectReference" : "canvasInteraction.unavailableReference", { name: nodeLabel }),
     } : {}), measured: original.measured ?? {}, ...(isTemplateGuide ? { height: undefined } : {}), ...(size ? { style: { ...original.style, width: original.width ?? size.width, height: isTemplateGuide ? "auto" : original.height ?? size.height } } : {}), data: { ...original.data,
-      audioAsset: canvasAssets.find((asset) => asset.id === original.data.assetId)?.audio,
+      audioAsset: asset?.audio,
       ...(size ? { resizeRuntime: {
         start: beginHistoryGesture,
         end: finishHistoryGesture,
         reset: () => { beginHistoryGesture(); setNodes((current) => current.map((node) => { if (node.id !== original.id || node.type === "group") return node; const { width: _width, height: _height, ...rest } = node; return rest; })); finishHistoryGesture(); },
         ...(original.type === "text" ? { open: () => setExpandedTextId(original.id) } : {}),
-    } } : {}), assetAspectRatio: mediaAspectRatio(canvasAssets.find((asset) => asset.id === original.data.assetId)), panelOpen: original.selected === true && !marqueeActive && !marqueeSelectedIds.has(original.id), nodeDetails: {
-      title: original.title?.trim(), label: nodeLabel, description: original.description,
+    } } : {}), assetAspectRatio: mediaAspectRatio(asset), panelOpen: original.selected === true && !marqueeActive && !marqueeSelectedIds.has(original.id), nodeDetails: {
+      title: original.title?.trim(), description: original.description,
       edit: () => setRenamingId(original.id),
-      ...(renamingId === original.id ? { rename: {
-        value: renameValue,
-        placeholder: automaticName,
-        maxLength: original.type === "group" ? 120 : 200,
-        // An unchanged name stays automatic, or keeps a template's localized name.
-        commit: (name: string) => { if (name !== renameValue) renameNode(original.id, name); setRenamingId(undefined); },
-        cancel: () => setRenamingId(undefined),
-      } } : {}),
+      ...(renamingId === original.id ? { rename: (name?: string) => finishRename(original.id, name) } : {}),
       ...(staleIds.has(original.id) ? { stale: { ...(nodeBusy(original.id) || hidden || conflicted || !canRegenerateFrom(boardNodes, original.id) ? {} : { regenerate: () => setRegenerateConfirm(original.id) }) } } : {}),
     } } };
     if (node.type === "group") return { ...node, dragHandle: ".canvas-group-heading" };
@@ -2107,7 +2109,6 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     if (node.type === "asset") return {
       ...node,
       data: (() => {
-        const asset = canvasAssets.find((candidate) => candidate.id === node.data.assetId);
         const local = assetPaths.get(node.data.assetId ?? "");
         return {
           ...node.data,
@@ -2256,12 +2257,12 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
       const nodeJob = canvasJobs[node.id];
       return { ...node, data: { ...node.data, pluginRuntime: {
         definition: pluginNodes.find((candidate) => candidate.id === node.data.node),
-        output: canvasAssets.find((asset) => asset.id === node.data.assetId)?.mediaType,
+        output: asset?.mediaType,
         sources: Object.fromEntries(Object.entries(node.data.inputs ?? {}).map(([input, references]) => [input, references.map((reference) => {
-          if (reference.type === "library") return { name: canvasAssets.find((asset) => asset.id === reference.assetId)?.name ?? t("assetCanvas.missingAsset") };
+          if (reference.type === "library") return { name: mediaById.get(reference.assetId)?.name ?? t("assetCanvas.missingAsset") };
           const source = nodesById.get(reference.nodeId);
           const name = source?.type === "plugin" ? source.title?.trim() || pluginNodes.find((candidate) => candidate.id === source.data.node)?.title : undefined;
-          return { nodeId: reference.nodeId, name: name ?? (source ? canvasNodeTitle(toAssetCanvasNode(source, model3DModels), documents.documents, canvasAssets, tableContents) : t("assetCanvas.missingNode")) };
+          return { nodeId: reference.nodeId, name: name ?? (source ? canvasNodeTitle(toAssetCanvasNode(source, model3DModels), documents.documents, mediaById, tableContents) : t("assetCanvas.missingNode")) };
         })])),
         generating: nodeJob?.status === "running",
         busy: nodeJob?.status === "running" || startingCanvasNodes.has(node.id),

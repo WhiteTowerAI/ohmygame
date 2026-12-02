@@ -7,9 +7,12 @@ project's name menu uses the same archive format and export service, after
 saving the editors' changes. Selecting several projects on the Projects page
 (a cover's checkbox, or ⌘/Ctrl- or Shift-click) offers **Export** and
 **Remove** for all of them; Export saves one archive per project.
-**Import project ZIP** in the Projects page's **New project** menu creates a
-new project from it. You can also drag one ZIP archive onto the Projects page. Both entry points use the
-same import checks. Import one archive at a time.
+**Import ZIP** in the Projects page's **New project** menu creates a
+new project from it, or from [any other ZIP file](#other-zip-files). You can
+also drag one ZIP file onto the Projects page. Both entry points use the same
+import checks. Import one archive at a time. A folder dragged onto the page
+opens like **Import folder** (desktop app): as the project that already uses
+it, or in the new-project dialog, which keeps the files where they are.
 
 Start with `src/daemon/project-archive.ts`, `src/shared/project-archive.ts`
 and `src/renderer/project-card.tsx`. The focused suites are
@@ -127,12 +130,20 @@ and symbolic links, and creates every file exclusively. An archive
 may hold up to 200,000 entries and 10 GB, counted for the upload and for the
 extracted files. Version control and dependencies inside an archive are
 skipped, as are `.ohmygame/local` and `.ohmygame/build` apart from the
-automatic cover. Other files, such as a hand-made archive's
+automatic cover, at the root or in the one folder it holds, and Finder's
+`__MACOSX/`. Other files, such as a hand-made archive's
 `canvas/jobs.json` or `.env`, are imported as they are.
 
-### Interactive Story project files
+### Other ZIP files
 
-Earlier versions export only Interactive Stories, from Story settings →
-**Export project**. Those ZIP files have neither a manifest nor
-`.ohmygame/settings.json`, and hold `graph.json` at their root. They import as a web game named after the file; the
-renderer passes the name as `?name=`.
+A ZIP file OhMyGame didn't make imports too. When its root holds only one
+folder, as the ZIP file a file manager makes of a folder does, that folder is
+the workspace and names the project; otherwise the root is, and the project is
+named after the file, which the renderer passes as `?name=`. Finder's
+`__MACOSX/` and `.DS_Store` don't count. The type is the one its
+`ohmygame.json` names; without one, the plugin type that recognizes the files,
+when exactly one does, as for **Import folder** (a Godot project is a Godot
+project); otherwise a web game. An archive with no files is refused.
+
+Earlier versions exported Interactive Stories this way, with `graph.json` at
+the root; they import as web games.

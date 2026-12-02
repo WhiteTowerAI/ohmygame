@@ -37,6 +37,7 @@ import { createPortal } from "react-dom";
 import { Button, Dialog } from "./ui/index.js";
 import { MediaPicker } from "./media-picker.js";
 import type { CanvasMedia } from "./media-assets.js";
+import { leave } from "./app-navigation.js";
 import { providersHash } from "./routes.js";
 import { PixelAssetTemplateGuide } from "./asset-canvas-template-guide.js";
 import { PIXEL_ASSET_TEMPLATE_NOTE, pixelAssetTemplateGuideCategory } from "./asset-canvas-pixel-workflows.js";
@@ -1175,7 +1176,7 @@ function fitMediaNode(aspectRatio = 16 / 10): { width: number; height: number } 
 }
 
 /** The chip menus' way to Providers, filtered to the providers that make the node's kind. */
-const manageProviders = (kind: ProviderCapability) => ({ label: t("modelSelector.manage"), onSelect: () => { window.location.hash = providersHash(kind); } });
+const manageProviders = (kind: ProviderCapability) => ({ label: t("modelSelector.manage"), onSelect: () => leave(() => { window.location.hash = providersHash(kind); }) });
 
 /** OpenRouter names start with the vendor ("ByteDance: Seedance 2.5"); the provider heading already says where it runs. */
 function mediaModelName(model: { provider: string; name: string }): string {

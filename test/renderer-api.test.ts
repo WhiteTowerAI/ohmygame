@@ -787,15 +787,15 @@ describe("renderer project API", () => {
       .mockResolvedValueOnce(Response.json({ path: ".ohmygame/media/imported/star.png", name: "star.png" }, { status: 201 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(listLibrarySources()).resolves.toEqual([]);
-    await expect(searchLibrarySource({ source: "acme/shapes:shapes", query: "star", cursor: "2" })).resolves.toEqual({ items: [] });
+    await expect(listLibrarySources("p 1")).resolves.toEqual([]);
+    await expect(searchLibrarySource("p 1", { source: "acme/shapes:shapes", query: "star", cursor: "2" })).resolves.toEqual({ items: [] });
     await expect(addSourceItemToProject("p 1", "acme/shapes:shapes", { id: "star", mediaType: "image" })).resolves.toEqual({ path: ".ohmygame/media/imported/star.png", name: "star.png" });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      "/api/asset-sources?locale=en",
-      "/api/asset-sources/search",
+      "/api/projects/p%201/asset-sources?locale=en",
+      "/api/projects/p%201/asset-sources/search",
       "/api/projects/p%201/assets/source",
     ]);
-    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/asset-sources/search", expect.objectContaining({ method: "POST", body: JSON.stringify({ source: "acme/shapes:shapes", query: "star", cursor: "2" }) }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/projects/p%201/asset-sources/search", expect.objectContaining({ method: "POST", body: JSON.stringify({ source: "acme/shapes:shapes", query: "star", cursor: "2" }) }));
     expect(fetchMock).toHaveBeenNthCalledWith(3, "/api/projects/p%201/assets/source", expect.objectContaining({ method: "POST", body: JSON.stringify({ source: "acme/shapes:shapes", id: "star", mediaType: "image" }) }));
   });
 

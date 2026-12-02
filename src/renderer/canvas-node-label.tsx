@@ -1,48 +1,50 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Pencil, RefreshCw, type IconComponent } from "./icons.js";
 import { t } from "./i18n.js";
 import { localizedTemplateText } from "./template-text.js";
 
 export interface CanvasNodeDetails {
   title?: string;
-  label: string;
   description?: string;
   edit(): void;
   /** Present while the name is being edited in place. */
-  rename?: CanvasNodeRename;
+  rename?: (name?: string) => void;
   /** Its output came from inputs that have changed since; the button runs it and what follows again. */
   stale?: { regenerate?: () => void };
 }
 
-export interface CanvasNodeRename {
-  value: string;
-  /** The name the node falls back to when this is left empty. */
+/** A missing result leaves the stored title, including an automatic or localized one, untouched. */
+export function CanvasNodeRenameInput({ name, placeholder, maxLength = 200, onFinish }: {
+  name: string;
   placeholder: string;
-  maxLength: number;
-  commit(name: string): void;
-  cancel(): void;
-}
-
-/** Edits a node's name in place: Enter or leaving the field saves, Escape cancels. */
-export function CanvasNodeRenameInput({ rename, label }: { rename: CanvasNodeRename; label: string }) {
-  const [value, setValue] = useState(rename.value);
-  // Escape removes the field, which can also blur it; the blur must not save.
-  const cancelled = useRef(false);
+  maxLength?: number;
+  onFinish(name?: string): void;
+}) {
+  // Compare against what the person opened. An agent or a new document title can update the header while typing.
+  const [initialName] = useState(name);
   return <input
     className="canvas-node-rename nodrag nopan nokey"
-    aria-label={t("canvasNode.renameNode", { label })}
-    placeholder={rename.placeholder}
+    aria-label={t("canvasNode.renameNode", { label: initialName })}
+    placeholder={placeholder}
     autoFocus
-    maxLength={rename.maxLength}
-    value={value}
+    maxLength={maxLength}
+    defaultValue={initialName}
     onFocus={(event) => event.currentTarget.select()}
-    onChange={(event) => setValue(event.target.value)}
-    onBlur={() => { if (!cancelled.current) rename.commit(value); }}
+    onBlur={(event) => {
+      const value = event.currentTarget.value.trim();
+      // A file name used as the initial label can already exceed the input limit.
+      onFinish(value === initialName.trim() ? undefined : [...value].slice(0, maxLength).join(""));
+    }}
     onKeyDown={(event) => {
       event.stopPropagation();
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-      if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
-      else if (event.key === "Escape") { event.preventDefault(); cancelled.current = true; rename.cancel(); }
+      if (event.key !== "Enter" && event.key !== "Escape") return;
+      event.preventDefault();
+      const input = event.currentTarget;
+      if (event.key === "Escape") input.value = initialName;
+      const node = input.closest<HTMLElement>(".react-flow__node");
+      input.blur();
+      node?.focus({ preventScroll: true });
     }}
   />;
 }
@@ -58,9 +60,9 @@ export function CanvasNodeLabel({ icon: Icon, label, details, titleEditor, trail
   const title = localizedTemplateText(details?.title);
   return <header className={`canvas-media-node-label canvas-node-label ${className}`} title={localizedTemplateText(details?.description)}>
     <Icon size={14} />
-    {details?.rename ? <CanvasNodeRenameInput rename={details.rename} label={details.label} /> : title ? <span title={title}>{title}</span> : titleEditor ?? <span title={label}>{label}</span>}
+    {details?.rename ? <CanvasNodeRenameInput name={title || label} placeholder={label} onFinish={details.rename} /> : title ? <span title={title}>{title}</span> : titleEditor ?? <span title={label}>{label}</span>}
     {trailing ? <div className="canvas-node-meta">{trailing}</div> : null}
     {details?.stale ? <button className="canvas-node-stale nodrag" type="button" disabled={!details.stale.regenerate} title={t("assetCanvas.staleHint")} onClick={details.stale.regenerate}><RefreshCw size="xs" /><span>{t("assetCanvas.stale")}</span></button> : null}
-    {details && !details.rename ? <button className="canvas-node-details nodrag" type="button" title={t("common.rename")} aria-label={t("canvasNode.renameNode", { label: details.label })} onClick={details.edit}><Pencil size="xs" /></button> : null}
+    {details && !details.rename ? <button className="canvas-node-details nodrag" type="button" title={t("common.rename")} aria-label={t("canvasNode.renameNode", { label: title || label })} onClick={details.edit}><Pencil size="xs" /></button> : null}
   </header>;
 }

@@ -263,6 +263,11 @@ The hand tool also pans with a left drag. Right-click opens the context menu.
 Space in fields, editors, buttons and media controls keeps its normal behavior.
 Wheel panning and trackpad pinch zoom are available in either tool.
 
+Use the pencil in a node header, or **Rename** in its context menu, to edit
+its name in place. Double-click a group heading to rename it. Enter or leaving
+the field saves, and Escape cancels. Leaving an automatic name unchanged lets it keep
+following its source. **Copy node ID** in the context menu copies the stable ID.
+
 Canvas generation prompts use Enter to generate and Shift+Enter for a new line.
 Enter confirms an active input-method composition or a video `@` reference
 suggestion before it can generate. Text and document content keep ordinary
@@ -294,7 +299,7 @@ visible with diagnostics. External node changes enter the canvas undo history.
 
 Asset Canvas has **Canvas**, **Code** and **Assets** panels. Code shows the workspace
 files and stays accessible when canvas loading or saving fails. Assets lists the
-project's media and, as in a game, the asset sources of turned-on plugins; a
+project's media and, as in a game, the asset sources of the plugins on in it; a
 result added there goes in the project's media, ready for **From assets** on
 the canvas. Switching
 views keeps the canvas session, document generation state and local drafts.

@@ -11,6 +11,22 @@ const POPULAR_PROVIDER_IDS = [
   "tripo",
 ];
 
+/** Built-in providers that serve many companies' models through one key, OpenRouter first. */
+const GATEWAY_PROVIDER_IDS = ["openrouter", "vercel-ai-gateway", "cloudflare-ai-gateway", "opencode", "opencode-go"];
+
+/** A gateway: a built-in one, a custom gateway connection, or a plugin's with the `gateway` category. */
+export const isGatewayProvider = (provider: Pick<ProviderSummary, "id" | "preset" | "plugin">): boolean =>
+  GATEWAY_PROVIDER_IDS.includes(provider.id) || provider.preset === "gateway" || Boolean(provider.plugin?.gateway);
+
+/** Gateways in their order: the built-in ones as listed, then the rest as they came. */
+export function sortGateways<T extends Pick<ProviderSummary, "id">>(providers: readonly T[]): T[] {
+  const rank = (provider: T) => {
+    const index = GATEWAY_PROVIDER_IDS.indexOf(provider.id);
+    return index < 0 ? GATEWAY_PROVIDER_IDS.length : index;
+  };
+  return [...providers].sort((first, second) => rank(first) - rank(second));
+}
+
 export interface ProviderGroups {
   /** Every working connection, including free cloud and local services. */
   connected: ProviderSummary[];

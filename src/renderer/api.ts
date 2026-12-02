@@ -194,6 +194,8 @@ declare global {
       revealPluginSkill: (pluginId: string, skillId: string) => Promise<void>;
       selectPluginDirectory: () => Promise<string | undefined>;
       selectProjectDirectory: () => Promise<string | undefined>;
+      /** Where a dropped file or folder is on disk, or "" for one made in the page. Older desktop builds lack it. */
+      pathForFile?: (file: File) => string;
       /** Older desktop builds do not write log files. */
       openLogsDirectory?: () => Promise<void>;
       removeProject?: (projectId: string) => Promise<void>;
@@ -1345,13 +1347,13 @@ export async function saveModelThumbnail(query: string, version: string, image: 
   if (!response.ok) throw await responseError(response);
 }
 
-/** Plugins' asset sources, shown as tabs in a project's Assets. */
-export async function listLibrarySources(): Promise<LibrarySource[]> {
-  return request(`/asset-sources?locale=${encodeURIComponent(language)}`);
+/** The asset sources of the plugins on in a project, shown as tabs in its Assets. */
+export async function listLibrarySources(projectId: string): Promise<LibrarySource[]> {
+  return request(`/projects/${encodeURIComponent(projectId)}/asset-sources?locale=${encodeURIComponent(language)}`);
 }
 
-export async function searchLibrarySource(search: LibrarySourceSearchRequest, signal?: AbortSignal): Promise<LibrarySourceResults> {
-  return request("/asset-sources/search", { method: "POST", body: JSON.stringify(search), ...(signal ? { signal } : {}) });
+export async function searchLibrarySource(projectId: string, search: LibrarySourceSearchRequest, signal?: AbortSignal): Promise<LibrarySourceResults> {
+  return request(`/projects/${encodeURIComponent(projectId)}/asset-sources/search`, { method: "POST", body: JSON.stringify(search), ...(signal ? { signal } : {}) });
 }
 
 /**
@@ -1377,12 +1379,17 @@ export async function getConversationImage(url: string, signal?: AbortSignal): P
   return response.blob();
 }
 
-export async function getWorkspaceAsset(projectId: string, filePath: string, signal?: AbortSignal): Promise<Blob> {
-  const response = await fetch(apiUrl(`/projects/${projectId}/files/raw?path=${encodeURIComponent(filePath)}`), {
+export async function getWorkspaceAsset(projectId: string, filePath: string, signal?: AbortSignal, thumbnail?: "tile"): Promise<Blob> {
+  const response = await fetch(apiUrl(`/projects/${projectId}/files/raw?path=${encodeURIComponent(filePath)}${thumbnail ? "&thumbnail=tile" : ""}`), {
     headers: runtimeHeaders(),
     ...(signal ? { signal } : {}),
   });
   if (!response.ok) throw await responseError(response);
+  // A tile consumes only pictures, even when a service answers with the original video.
+  if (thumbnail && response.headers.get("content-type")?.startsWith("video/")) {
+    await response.body?.cancel();
+    return new Blob();
+  }
   return response.blob();
 }
 

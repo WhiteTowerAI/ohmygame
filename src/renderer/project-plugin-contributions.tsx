@@ -111,8 +111,9 @@ export function announceProjectPluginsChanged(): void {
   pluginsRevision += 1;
   for (const listener of pluginsListeners) listener();
 }
+const readPluginsRevision = () => pluginsRevision;
 export function useProjectPluginsRevision(): number {
-  return useSyncExternalStore((listener) => { pluginsListeners.add(listener); return () => pluginsListeners.delete(listener); }, () => pluginsRevision);
+  return useSyncExternalStore((listener) => { pluginsListeners.add(listener); return () => pluginsListeners.delete(listener); }, readPluginsRevision, readPluginsRevision);
 }
 
 /**

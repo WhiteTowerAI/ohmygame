@@ -1,9 +1,14 @@
-import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/daemon/app.js";
+import { ffmpegExecutable } from "../src/daemon/media-tools.js";
 import { readAssetMetadata, writeAssetMetadata } from "../src/daemon/asset-metadata.js";
+import { LIBRARY_UPLOAD_MAX_BYTES } from "../src/shared/media-files.js";
 import type { CanvasBoardDetail } from "../src/shared/canvas-workspace.js";
 import type { ProjectState, WorkspaceFile } from "../src/shared/contracts.js";
 
@@ -37,6 +42,106 @@ async function setup() {
 }
 
 describe("project file management", () => {
+  it("serves resized tiles while preserving originals, animations, format fallbacks and workspace access", async () => {
+    const { app, project, base } = await setup();
+    const frames = Buffer.concat([Buffer.alloc(640 * 360 * 3, 255), Buffer.alloc(640 * 360 * 3, 0)]);
+    const animation = await sharp(frames, { raw: { width: 640, height: 720, channels: 3, pageHeight: 360 } }).webp({ delay: [100, 100] }).toBuffer();
+    expect((await sharp(animation).metadata()).pages).toBe(2);
+    const picture = await sharp(frames.subarray(0, 640 * 360 * 3), { raw: { width: 640, height: 360, channels: 3 } }).png().toBuffer();
+    const raw = (name: string, thumbnail = true) => app.inject(base + "/raw?path=" + encodeURIComponent(name) + (thumbnail ? "&thumbnail=tile" : ""));
+    await writeFile(path.join(project.workspacePath, "landscape.png"), picture);
+    const tile = await raw("landscape.png");
+    expect(tile.statusCode, tile.body).toBe(200);
+    expect(tile.headers["content-type"]).toBe("image/webp");
+    expect(await sharp(tile.rawPayload).metadata()).toMatchObject({ width: 320, height: 180, format: "webp" });
+    expect((await raw("landscape.png", false)).rawPayload).toEqual(picture);
+    const portrait = await sharp(picture).rotate(90).png().toBuffer();
+    await writeFile(path.join(project.workspacePath, "landscape.png"), portrait);
+    expect(await sharp((await raw("landscape.png")).rawPayload).metadata()).toMatchObject({ width: 180, height: 320 });
+
+    // Two 360 × 2 APNG frames; PNG thumbnail decoders may expose only the first.
+    const apng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAWgAAAACCAYAAAB1/UZdAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAFoAAAAAgAAAAAAAAAAAAEAAgAAlbk3tgAAACFJREFUeJztzqEBAAAIA6D9//R8wK6BQCdNCsA/uQ4AsBvax5qs1TXfRAAAABpmY1RMAAAAAQAAAWgAAAACAAAAAAAAAAAAAQACAAAOyt1iAAAAJWZkQVQAAAACeJztzqEBAAAIA6D9//R8wK6BQCdJC8BH5wEANgNAHJqshPvx4wAAAABJRU5ErkJggg==", "base64");
+    for (const [name, source] of Object.entries({ "animation.png": apng, "animation.webp": animation, "drawing.svg": Buffer.from("<svg/>"), "unreadable.jpg": Buffer.from("invalid original") })) {
+      await writeFile(path.join(project.workspacePath, name), source);
+      expect((await raw(name)).rawPayload).toEqual(source);
+    }
+    const video = Buffer.from("unsupported movie");
+    await writeFile(path.join(project.workspacePath, "movie.mp4"), video);
+    expect((await raw("movie.mp4")).statusCode).toBe(204);
+    expect((await raw("movie.mp4", false)).rawPayload).toEqual(video);
+    expect((await raw("../outside.png")).statusCode).toBe(400);
+  });
+
+  it("compresses byte-heavy tiles at their original dimensions and keeps smaller originals", async () => {
+    const { app, project, base } = await setup();
+    const raw = { width: 320, height: 240, channels: 3 as const };
+    const pixels = createHash("shake256", { outputLength: raw.width * raw.height * raw.channels }).update("gallery-test").digest();
+    const picture = sharp(pixels, { raw });
+    const lossless = await picture.clone().webp({ lossless: true }).toBuffer();
+    const file = path.join(project.workspacePath, "noise.webp");
+    const original = base + "/raw?path=noise.webp";
+    const tile = original + "&thumbnail=tile";
+    await writeFile(file, lossless);
+    const resized = await app.inject(tile);
+    expect(resized.statusCode).toBe(200);
+    expect(resized.rawPayload.length).toBeLessThan(lossless.length);
+    expect(await sharp(resized.rawPayload).metadata()).toMatchObject({ width: 320, height: 240, format: "webp" });
+    expect((await app.inject(original)).rawPayload.equals(lossless)).toBe(true);
+
+    // A compact but large image still needs a small decoded surface on the grid.
+    const solid = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: "black" } }).webp({ lossless: true }).toBuffer();
+    await writeFile(file, solid);
+    const solidTile = await app.inject(tile);
+    expect(solidTile.rawPayload.length).toBeGreaterThan(solid.length);
+    expect(await sharp(solidTile.rawPayload).metadata()).toMatchObject({ width: 320, height: 320 });
+    expect((await app.inject(original)).rawPayload.equals(solid)).toBe(true);
+
+    const compact = await picture.clone().webp({ quality: 45 }).toBuffer();
+    expect(compact.length).toBeGreaterThan(32 * 1024);
+    expect((await sharp(compact).webp({ quality: 80 }).toBuffer()).length).toBeGreaterThan(compact.length);
+    await writeFile(file, compact);
+    expect((await app.inject(tile)).rawPayload.equals(compact)).toBe(true);
+
+    const small = await picture.clone().resize(120, 90).png().toBuffer();
+    expect(small.length).toBeLessThan(32 * 1024);
+    await writeFile(path.join(project.workspacePath, "small.png"), small);
+    expect((await app.inject(base + "/raw?path=small.png&thumbnail=tile")).rawPayload.equals(small)).toBe(true);
+  });
+
+  it("serves a bounded video poster with independent original and decoder fallbacks", async () => {
+    const { app, project, base } = await setup();
+    const frame = path.join(project.workspacePath, "frame.png");
+    await sharp({ create: { width: 640, height: 360, channels: 3, background: "red" } }).png().toFile(frame);
+    const { composeVideo } = await import("../src/daemon/media-tools.js");
+    const clip = await composeVideo({ framePaths: [frame, frame], format: "mp4" });
+    const file = path.join(project.workspacePath, "movie.mp4");
+    await writeFile(file, clip.bytes);
+    const raw = base + "/raw?path=movie.mp4";
+    const poster = await app.inject(raw + "&thumbnail=tile");
+    expect(poster.statusCode, poster.body).toBe(200);
+    expect(poster.headers["content-type"]).toBe("image/jpeg");
+    expect(poster.rawPayload.byteLength).toBeLessThanOrEqual(256 * 1024);
+    expect(await sharp(poster.rawPayload).metadata()).toMatchObject({ width: 320, height: 180 });
+    // 720 by 576 samples displayed as widescreen PAL (16:9).
+    const widescreen = path.join(project.workspacePath, "widescreen.mp4");
+    execFileSync(ffmpegExecutable(), [
+      "-nostdin", "-hide_banner", "-loglevel", "error", "-i", frame,
+      "-vf", "scale=720:576,setsar=64/45", "-frames:v", "1", "-c:v", "libx264", widescreen,
+    ]);
+    const widescreenPoster = await app.inject(base + "/raw?path=widescreen.mp4&thumbnail=tile");
+    expect(widescreenPoster.statusCode).toBe(200);
+    expect(await sharp(widescreenPoster.rawPayload).metadata()).toMatchObject({ width: 320, height: 180 });
+    vi.stubEnv("OHMYGAME_FFMPEG_PATH", path.join(project.workspacePath, "unavailable"));
+    try {
+      expect((await app.inject(raw + "&thumbnail=tile")).statusCode).toBe(204);
+      expect((await app.inject(raw)).rawPayload).toEqual(clip.bytes);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    await truncate(file, LIBRARY_UPLOAD_MAX_BYTES + 1);
+    expect((await app.inject(raw + "&thumbnail=tile")).statusCode).toBe(204);
+  });
+
   it("caches model frames separately from reference images and rejects captures of replaced models", async () => {
     const { app, project } = await setup();
     const file = path.join(project.workspacePath, "knight.glb");

@@ -110,8 +110,10 @@ async function setup() {
   return { app, dataDirectory };
 }
 
-const search = (app: ReturnType<typeof createApp>, query: string, cursor?: string) =>
-  app.inject({ method: "POST", url: "/asset-sources/search", payload: { source: "acme/shapes:shapes", query, ...(cursor ? { cursor } : {}) } });
+const search = (app: ReturnType<typeof createApp>, projectId: string, query: string, cursor?: string) =>
+  app.inject({ method: "POST", url: `/projects/${projectId}/asset-sources/search`, payload: { source: "acme/shapes:shapes", query, ...(cursor ? { cursor } : {}) } });
+const sources = async (app: ReturnType<typeof createApp>, projectId: string, locale = "en") =>
+  (await app.inject({ method: "GET", url: `/projects/${projectId}/asset-sources?locale=${locale}` })).json<LibrarySource[]>();
 const add = (app: ReturnType<typeof createApp>, projectId: string, id: string, credit: { author?: string; license?: string; url?: string } = {}) =>
   app.inject({ method: "POST", url: `/projects/${projectId}/assets/source`, payload: { source: "acme/shapes:shapes", id, mediaType: "image", ...credit } });
 const newProject = async (app: ReturnType<typeof createApp>) =>
@@ -137,46 +139,62 @@ it("takes the sites a source may embed from the hosts its plugin connects to, on
   expect(libraryEmbedHosts(undefined)).toEqual([]);
 });
 
-it("offers a plugin's source once it is added, and not while it is off", async () => {
-  // Adding it allowed what it asks for, so its native code may run outside projects.
+it("offers the sources of the plugins on in the project", async () => {
+  // Adding it allowed what it asks for and turned it on in every project.
   const { app } = await setup();
-  expect((await app.inject({ method: "GET", url: "/asset-sources?locale=zh-CN" })).json<LibrarySource[]>()).toEqual([
+  const [one, two] = [await newProject(app), await newProject(app)];
+  expect(await sources(app, one.id, "zh-CN")).toEqual([
     { id: "acme/shapes:shapes", plugin: "acme/shapes", pluginName: "形状", title: "形状库", description: "Simple shapes.", media: ["image", "audio"], cacheSeconds: 3600, collections: [{ id: "round", title: "Round" }, { id: "angular", title: "Angular" }], embedHosts: ["viewer.example"] },
   ]);
+  // A project may turn off a plugin that is on in every project.
+  const turn = (projectId: string, on: boolean) => app.inject({ method: "PUT", url: `/projects/${projectId}/plugins/acme/shapes`, payload: { on } });
+  expect((await turn(two.id, false)).statusCode).toBe(204);
+  expect(await sources(app, two.id)).toEqual([]);
+  expect((await search(app, two.id, "")).statusCode).toBe(404);
 
+  // On in one project only, it is that project's source alone.
   expect((await app.inject({ method: "PUT", url: "/plugin-store/acme/shapes/every-project", payload: { on: false } })).statusCode).toBe(204);
-  expect((await app.inject({ method: "GET", url: "/asset-sources" })).json()).toEqual([]);
-  expect((await search(app, "")).statusCode).toBe(404);
+  expect(await sources(app, one.id)).toEqual([]);
+  expect((await turn(one.id, true)).statusCode).toBe(204);
+  expect((await sources(app, one.id)).map((source) => source.id)).toEqual(["acme/shapes:shapes"]);
+  expect((await search(app, one.id, "")).statusCode).toBe(200);
+  expect((await add(app, one.id, "circle")).statusCode).toBe(201);
+  expect(await sources(app, two.id)).toEqual([]);
+  expect((await search(app, two.id, "")).statusCode).toBe(404);
+  expect((await add(app, two.id, "circle")).statusCode).toBe(404);
+  expect((await app.inject({ method: "GET", url: "/projects/missing/asset-sources" })).statusCode).toBe(404);
+  expect((await search(app, "missing", "")).statusCode).toBe(404);
 });
 
 it("pages through a source's results, keeping only what the app reads", async () => {
   const { app } = await setup();
-  const first = await search(app, "");
+  const { id } = await newProject(app);
+  const first = await search(app, id, "");
   expect(first.statusCode, first.body).toBe(200);
   const page = first.json<LibrarySourceResults>();
   expect(page.items.map((item) => item.id)).toEqual(["circle", "square"]);
   expect(page.items[0]).toEqual({ id: "circle", name: "circle.png", mediaType: "image", thumbnail: `data:image/png;base64,${PNG}`, author: "Acme", license: "CC0", url: "https://shapes.example/circle" });
-  expect((await search(app, "", page.next)).json<LibrarySourceResults>()).toEqual({ items: [expect.objectContaining({ id: "star" })] });
-  expect((await search(app, "sq")).json<LibrarySourceResults>().items.map((item) => item.id)).toEqual(["square"]);
+  expect((await search(app, id, "", page.next)).json<LibrarySourceResults>()).toEqual({ items: [expect.objectContaining({ id: "star" })] });
+  expect((await search(app, id, "sq")).json<LibrarySourceResults>().items.map((item) => item.id)).toEqual(["square"]);
 
-  expect((await search(app, "chime")).json<LibrarySourceResults>().items).toEqual([
+  expect((await search(app, id, "chime")).json<LibrarySourceResults>().items).toEqual([
     { id: "chime", name: "chime.wav", mediaType: "audio", duration: 0.5, preview: "data:audio/wav;base64,UklGRg==" },
     { id: "dot", name: "dot.png", mediaType: "image" },
   ]);
-  expect((await search(app, "unplayable")).statusCode).toBe(502);
-  expect((await search(app, "viewer")).json<LibrarySourceResults>().items).toEqual([
+  expect((await search(app, id, "unplayable")).statusCode).toBe(502);
+  expect((await search(app, id, "viewer")).json<LibrarySourceResults>().items).toEqual([
     { id: "v1", name: "v1.png", mediaType: "image", embed: "https://viewer.example/models/v1/embed?autostart=1" },
     ...["v2", "v3", "v4", "v5", "v6"].map((id) => ({ id, name: `${id}.png`, mediaType: "image" })),
   ]);
-  const which = (collection?: string) => app.inject({ method: "POST", url: "/asset-sources/search", payload: { source: "acme/shapes:shapes", query: "which", ...(collection ? { collection } : {}) } });
+  const which = (collection?: string) => app.inject({ method: "POST", url: `/projects/${id}/asset-sources/search`, payload: { source: "acme/shapes:shapes", query: "which", ...(collection ? { collection } : {}) } });
   expect((await which("angular")).json<LibrarySourceResults>().items[0]?.id).toBe("angular");
   expect((await which()).json<LibrarySourceResults>().items[0]?.id).toBe("none");
   expect((await which("square")).statusCode).toBe(400);
 
-  const broken = await search(app, "broken");
+  const broken = await search(app, id, "broken");
   expect(broken.statusCode).toBe(502);
   expect(broken.json().error).toContain("returned results OhMyGame can't read");
-  expect((await app.inject({ method: "POST", url: "/asset-sources/search", payload: { source: "acme/shapes:shapes", query: "", media: "video" } })).statusCode).toBe(400);
+  expect((await app.inject({ method: "POST", url: `/projects/${id}/asset-sources/search`, payload: { source: "acme/shapes:shapes", query: "", media: "video" } })).statusCode).toBe(400);
 });
 
 it("keeps the credit a result showed when the source's download gives none, and the download's when it does", async () => {

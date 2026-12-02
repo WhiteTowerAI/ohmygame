@@ -144,7 +144,7 @@ describe("game recorder", () => {
     for (const frame of [{ contents: { id: 9999 } }, undefined]) {
       const refused = vi.fn();
       state.displayHandler!({ frame }, refused);
-      expect(refused).toHaveBeenCalledWith({});
+      expect(refused).toHaveBeenCalledWith(null);
     }
     game.stop("project");
     await outcome;
@@ -346,6 +346,49 @@ describe("game recorder", () => {
     closed.destroyed = true;
     await expect(recorder().start("project", closed as never, options)).rejects.toThrow("no longer running");
     expect(state.hosts).toHaveLength(0);
+  });
+
+  it("abandons a recording still starting when the game closes", async () => {
+    state.onStart = () => new Promise(() => {});
+    const onSaving = vi.fn();
+    const game = recorder(undefined, onSaving);
+    const played = target();
+    const starting = game.start("project", played as never, options);
+    await vi.waitFor(() => expect(state.hosts).toHaveLength(1));
+    played.destroyed = true;
+    played.fire("destroyed");
+    await expect(starting).rejects.toThrow("no longer running");
+    expect(onSaving).not.toHaveBeenCalled();
+    expect(state.hosts[0]!.destroyed).toBe(true);
+    expect(game.isRecording("project")).toBe(false);
+  });
+
+  it("cancels display capture with null and aborts start when the target frame is gone", async () => {
+    state.onStart = () => new Promise(() => {});
+    const game = recorder();
+    const played = target();
+    (played.mainFrame as { isDestroyed?: () => boolean }).isDestroyed = () => true;
+    const starting = game.start("project", played as never, options);
+    await vi.waitFor(() => expect(state.hosts).toHaveLength(1));
+    const callback = vi.fn();
+    state.displayHandler!({ frame: { contents: state.hosts[0]!.webContents } }, callback);
+    expect(callback).toHaveBeenCalledWith(null);
+    await expect(starting).rejects.toThrow("no longer running");
+    expect(state.hosts[0]!.destroyed).toBe(true);
+    expect(game.isRecording("project")).toBe(false);
+  });
+
+  it("catches a synchronous display capture callback error and aborts start", async () => {
+    state.onStart = () => new Promise(() => {});
+    const game = recorder();
+    const played = target();
+    const starting = game.start("project", played as never, options);
+    await vi.waitFor(() => expect(state.hosts).toHaveLength(1));
+    const throwing = vi.fn(() => { throw new TypeError("video refers to a frame that has been destroyed"); });
+    expect(() => state.displayHandler!({ frame: { contents: state.hosts[0]!.webContents } }, throwing)).not.toThrow();
+    await expect(starting).rejects.toThrow("no longer running");
+    expect(state.hosts[0]!.destroyed).toBe(true);
+    expect(game.isRecording("project")).toBe(false);
   });
 
   it("keeps the file and says where when the Library can't take it", async () => {

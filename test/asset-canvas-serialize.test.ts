@@ -156,7 +156,7 @@ describe("Asset Canvas node serialization", () => {
     expect(isAssetCanvasDocument(canvas)).toBe(false);
   });
   it.each(["text", "image", "video", "audio", "model-3d", "animate-3d", "asset", "document"] as const)("preserves %s node metadata without runtime fields", (type) => {
-    const node = toAssetCanvasNode({ id: "node", type, position: { x: 0, y: 0 }, title: "Player", description: "Main character", data: { documentId: "rules", assetId: "reference", text: "Rules", nodeDetails: { title: "Runtime name", label: "Runtime label", edit: () => {} } } });
+    const node = toAssetCanvasNode({ id: "node", type, position: { x: 0, y: 0 }, title: "Player", description: "Main character", data: { documentId: "rules", assetId: "reference", text: "Rules", nodeDetails: { title: "Runtime name", edit: () => {} } } });
     expect(node).toMatchObject({ title: "Player", description: "Main character" });
     expect(node.data).not.toHaveProperty("nodeDetails");
   });
