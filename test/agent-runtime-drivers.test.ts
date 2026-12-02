@@ -3596,7 +3596,7 @@ describe("ACP adapter", () => {
     }
   });
 
-  it("shows the compactions Codex ACP reports as the conversation's, once each", async () => {
+  it("shows the compactions and task list Codex ACP reports as the conversation's, once each", async () => {
     let sendUpdate!: (update: Record<string, unknown>) => void;
     let initialize: Record<string, unknown> | undefined;
     const clis = fakeCli((message, process) => {
@@ -3628,6 +3628,18 @@ describe("ACP adapter", () => {
             sendUpdate({ sessionUpdate: "compaction_update", compactionId: "auto", status: "completed" });
             sendUpdate({ sessionUpdate: "compaction_update", compactionId: "auto", status: "completed" });
             sendUpdate({ sessionUpdate: "compaction_update", compactionId: "late", status: "failed", error: "Too large" });
+            const plan = (status: string) => ({
+              sessionUpdate: "plan_update",
+              plan: { type: "items", planId: "codex-structured-plan", entries: [
+                { content: "Read the scene", priority: "medium", status: "completed" },
+                { content: "Add the jump", priority: "medium", status },
+              ] },
+            });
+            sendUpdate(plan("in_progress"));
+            sendUpdate(plan("in_progress"));
+            sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working" } });
+            sendUpdate(plan("completed"));
+            sendUpdate({ sessionUpdate: "plan_update", plan: { type: "items", entries: [{ content: "", status: "pending" }] } });
           }
           return sendUpdate({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
         }
@@ -3647,7 +3659,13 @@ describe("ACP adapter", () => {
       expect(automatic.calls.filter((call) => call.startsWith("compaction:"))).toEqual([
         "compaction:start", "compaction:end", "compaction:start", "compaction:end",
       ]);
-      expect(automatic.results.size).toBe(0);
+      // Codex's built-in update_plan becomes the conversation's plan; an unchanged or unreadable one is skipped.
+      expect([...automatic.results.values()].map(({ result }) => result.details)).toEqual([
+        { plan: { steps: [{ step: "Read the scene", status: "completed" }, { step: "Add the jump", status: "in_progress" }] } },
+        { plan: { steps: [{ step: "Read the scene", status: "completed" }, { step: "Add the jump", status: "completed" }] } },
+      ]);
+      expect(automatic.calls.filter((call) => call.startsWith("toolCall:")).every((call) => call.includes(":update_plan:"))).toBe(true);
+      expect(automatic.calls).toContain("textDone:text-1");
 
       const asked = recordingSink(() => "allow");
       await driver.compact(asked.sink, new AbortController().signal);

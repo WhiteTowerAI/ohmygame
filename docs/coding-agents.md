@@ -402,6 +402,8 @@ when the next message starts a turn; their results stay in the conversation.
 the foreground turn ends while the subagent is still working. Planning and
 the conversation's permission mode still apply. A compaction Codex starts by
 itself shows in the timeline like any other compaction, not as a tool call.
+The task list Codex keeps with its built-in `update_plan` shows as the
+conversation's plan above the composer.
 The daemon logs once each ACP session update kind it does not read, so a
 Codex upgrade that adds one is visible.
 

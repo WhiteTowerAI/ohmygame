@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { AcpActivity } from "./acp-activity.js";
 import { importCodexImage } from "./codex-images.js";
@@ -314,6 +315,8 @@ interface AcpTurn {
   compacting?: boolean;
   /** Compactions Codex started by itself: whether each is still open. */
   compactions?: Map<string, boolean>;
+  /** The steps of the agent's own plan last shown, so an unchanged one is not shown again. */
+  shownPlan?: string;
 }
 
 interface AcpState {
@@ -346,11 +349,11 @@ const KNOWN_UPDATES = new Set([
   "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update",
   "terminal_update", "terminal_output_chunk", "usage_update", "state_update",
   "subagent_update", "plan_update", "config_option_update", "current_mode_update",
-  "compaction_update",
+  "compaction_update", "plan",
   // OhMyGame keeps its own copy, title and commands of the conversation.
   "user_message", "user_message_chunk", "agent_message", "agent_thought",
   "session_message", "session_message_chunk", "session_info_update",
-  "available_commands_update", "plan", "plan_removed", "replay_complete",
+  "available_commands_update", "plan_removed", "replay_complete",
   "compaction_summary_chunk", "cursor_update", "prompt_suggestions_update",
 ]);
 const unhandledUpdates = new Set<string>();
@@ -890,6 +893,14 @@ export class AcpDriver implements NativeDriver {
       case "compaction_update":
         if (isRoot && !turn.compacting) this.#compaction(turn, update);
         return;
+      case "plan_update":
+      case "plan": {
+        if (!isRoot) return;
+        const plan = record(update.plan);
+        const entries = update.sessionUpdate === "plan" ? update.entries : plan?.type === "items" ? plan.entries : undefined;
+        if (Array.isArray(entries)) this.#plan(turn, entries);
+        return;
+      }
       case "usage_update": {
         if (!isRoot) return;
         const used = count(update.used);
@@ -902,6 +913,34 @@ export class AcpDriver implements NativeDriver {
         return;
       }
     }
+  }
+
+  /**
+   * The agent's own task list, shown as the conversation's plan: Codex keeps
+   * it with its built-in update_plan rather than OhMyGame's tool of that name.
+   */
+  #plan(turn: AcpTurn, entries: unknown[]): void {
+    const steps = entries.flatMap((raw) => {
+      const entry = record(raw);
+      const step = typeof entry?.content === "string" ? entry.content.trim().slice(0, 500) : "";
+      const status = entry?.status;
+      return step && (status === "pending" || status === "in_progress" || status === "completed")
+        ? [{ step, status }]
+        : [];
+    });
+    if (!steps.length || steps.length !== entries.length) return;
+    const shown = JSON.stringify(steps);
+    if (shown === turn.shownPlan) return;
+    turn.shownPlan = shown;
+    this.#closeText(turn);
+    turn.segment++;
+    const id = `native-plan:${randomUUID()}`;
+    const completed = steps.filter(({ status }) => status === "completed").length;
+    turn.sink.toolCall(id, "update_plan", { plan: steps });
+    turn.sink.toolResult(id, {
+      content: [{ type: "text", text: `Plan updated: ${completed}/${steps.length} steps completed.` }],
+      details: { plan: { steps } },
+    }, false);
   }
 
   /** A compaction Codex started by itself, shown as the conversation's own. */
