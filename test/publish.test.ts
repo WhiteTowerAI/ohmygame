@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -32,6 +32,31 @@ const createPublishApp = existsSync(publishServerModule) && existsSync(publishSe
   : undefined;
 const describePublishContract = createPublishApp ? describe : describe.skip;
 afterEach(async () => { await Promise.all(apps.splice(0).map((app) => app.close())); });
+
+it("releases the profile's build ZIP when a download disconnects", async () => {
+  const dataDirectory = await temporary("ohmygame-build-disconnect-");
+  const daemon = createApp({ dataDirectory });
+  apps.push(daemon);
+  const url = await daemon.listen({ host: "127.0.0.1", port: 0 });
+  const project = await createProject(daemon, "Download");
+  await writeFile(path.join(project.workspacePath, "index.html"), "game");
+  const media = await open(path.join(project.workspacePath, "clip.mp4"), "wx");
+  try {
+    await media.truncate(16 * 1024 * 1024);
+  } finally {
+    await media.close();
+  }
+  const cache = path.join(dataDirectory, "cache", "game-archives");
+  const download = await fetch(`${url}/projects/${project.id}/build`, { method: "POST" });
+  try {
+    expect(download.status).toBe(200);
+    expect(Number(download.headers.get("content-length"))).toBeGreaterThan(16 * 1024 * 1024);
+    expect(await readdir(cache)).toHaveLength(1);
+  } finally {
+    await download.body?.cancel();
+  }
+  await vi.waitFor(async () => expect(await readdir(cache)).toEqual([]));
+});
 
 describePublishContract("remote publish", () => {
   it("does not expose the removed Plugin marketplace", async () => {
@@ -556,7 +581,13 @@ describePublishContract("remote publish", () => {
 
     expect(metadata).not.toContain(token);
     expect(artifact).not.toContain(token);
-    expect(await readdir(project.workspacePath)).toEqual(["index.html"]);
+    const files = await readdir(project.workspacePath, { recursive: true, withFileTypes: true });
+    const projectFiles = files.filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name));
+    expect(projectFiles.map((file) => path.relative(project.workspacePath, file)).sort())
+      .toEqual([path.join(".ohmygame", "settings.json"), "index.html", "ohmygame.json"]);
+    for (const file of projectFiles) expect(await readFile(file, "utf8")).not.toContain(token);
+    const shipped = path.join(runtime.publishData, "artifacts", response.json().deployment.id);
+    expect(await readdir(shipped)).toEqual(["index.html"]);
   });
 });
 

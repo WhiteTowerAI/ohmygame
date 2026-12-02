@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getGlobalDispatcher, type Dispatcher } from "undici/index.js";
 import { RemotePublisher, RemotePublishError } from "../src/daemon/publish/client.js";
 import { ProjectManager } from "../src/daemon/projects.js";
@@ -29,7 +29,7 @@ describe("Publish v1 client contract", () => {
     });
     const publisher = new RemotePublisher({ apiUrl: "https://publish.ohmygame.test/", fetch: fetcher });
 
-    await expect(publisher.publish(project(), artifact, "access-token", { title: "Game", description: "Description" }))
+    await expect(publisher.publish(project(), await uploadFixture(artifact), "access-token", { title: "Game", description: "Description" }))
       .resolves.toMatchObject({ game: { id: "game-1", deploymentId: "deployment-1" }, deployment: { id: "deployment-1" } });
 
     expect(requests.map((request) => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
@@ -57,6 +57,25 @@ describe("Publish v1 client contract", () => {
     } finally { dispatch.mockRestore(); }
   });
 
+  it("replays the same file and idempotency key when a deployment upload is retried", async () => {
+    const original = Buffer.from("replay this ZIP");
+    const archive = await uploadFixture(original);
+    const keys: string[] = [];
+    const fetcher: typeof fetch = async (url, init) => {
+      if (!String(url).endsWith("/deployments")) return Response.json(game());
+      const request = new Request(url, init);
+      keys.push(request.headers.get("idempotency-key")!);
+      const form = await request.formData();
+      const file = form.get("artifact") as File;
+      expect(Buffer.from(await file.arrayBuffer())).toEqual(original);
+      expect(JSON.parse(String(form.get("metadata")))).toEqual({ artifactBytes: original.length, artifactSha256: archive.sha256 });
+      return keys.length === 1 ? new Response("", { status: 503 }) : Response.json({ game: game(), deployment: deployment() });
+    };
+    const publisher = new RemotePublisher({ apiUrl: "https://publish.ohmygame.test", fetch: fetcher });
+    await publisher.publish(project(), archive, "token", { title: "Game" });
+    expect(keys).toEqual(Array(2).fill(`publish-project-1-initial-${archive.sha256}`));
+  });
+
   it("creates the game before building, so the build can name it", async () => {
     const requests: string[] = [];
     const fetcher: typeof fetch = async (input, init) => {
@@ -71,7 +90,7 @@ describe("Publish v1 client contract", () => {
     await publisher.publish(project(), async (gameId) => {
       built.push(gameId);
       requests.push("build");
-      return Buffer.from("zip");
+      return uploadFixture(Buffer.from("zip"));
     }, "token", { title: "Game" });
     expect(built).toEqual(["game-1"]);
     expect(requests.indexOf("build")).toBe(requests.indexOf("PUT /v1/games/game-1") + 1);
@@ -94,7 +113,7 @@ describe("Publish v1 client contract", () => {
       return Response.json({ ...game(), currentDeploymentId: "deployment-old" });
     };
     const publisher = new RemotePublisher({ apiUrl: "https://publish.ohmygame.test", fetch: fetcher });
-    await publisher.publish({ ...project(), publication: { gameId: "game-1", deploymentId: "deployment-old", playUrl: "https://play.example", publishedAt: new Date(0).toISOString() } }, Buffer.from("zip"), "token", { title: "Updated" });
+    await publisher.publish({ ...project(), publication: { gameId: "game-1", deploymentId: "deployment-old", playUrl: "https://play.example", publishedAt: new Date(0).toISOString() } }, await uploadFixture(Buffer.from("zip")), "token", { title: "Updated" });
     expect(requests.some(request => request.url.endsWith("/listing"))).toBe(false);
     expect(requests.map(request => request.method)).toEqual(["GET", "PUT", "POST"]);
   });
@@ -213,7 +232,7 @@ describe("Publish v1 client contract", () => {
       "PUT /v1/games/game-1/name",
     ]);
     expect(await requests[1]!.json()).toEqual({ name: "zombie-run" });
-    const published = await publisher.publish({ ...project(), publication: { gameId: "game-1", deploymentId: "old", playUrl: named.playUrl, publishedAt: "" } }, Buffer.from("zip"), "access-token", { title: "Game" });
+    const published = await publisher.publish({ ...project(), publication: { gameId: "game-1", deploymentId: "old", playUrl: named.playUrl, publishedAt: "" } }, await uploadFixture(Buffer.from("zip")), "access-token", { title: "Game" });
     expect(published.game).toMatchObject({ name: "zombie-run", pageUrl: named.pageUrl, playUrl: named.playUrl });
   });
 
@@ -289,6 +308,15 @@ describe("Publish v1 client contract", () => {
     }));
   });
 });
+
+async function uploadFixture(bytes: Buffer) {
+  const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-publish-fixture-"));
+  const dispose = () => rm(directory, { recursive: true, force: true });
+  onTestFinished(dispose);
+  const file = path.join(directory, "game.zip");
+  await writeFile(file, bytes);
+  return { file, byteLength: bytes.byteLength, sha256: createHash("sha256").update(bytes).digest("hex"), dispose };
+}
 
 function project(): ProjectState {
   return {

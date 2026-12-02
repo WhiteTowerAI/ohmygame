@@ -97,7 +97,7 @@ import { registerProviderSettingsRoutes } from "./provider-settings-routes.js";
 import { CanvasError } from "./canvas-workspace.js";
 import { projectToolMedia } from "./canvas-assets.js";
 import { gameDesignReference } from "./game-design-context.js";
-import { ArtifactBuilder, assertBuildable, PublishError, publishContents } from "./publish/archive.js";
+import { ArtifactBuilder, assertBuildable, PublishError, publishContents, type GameArchive } from "./publish/archive.js";
 import { gameServiceUrlFor } from "./publish/game-service.js";
 import { isGameAccountConfig, type GameAccountConfig } from "@ohmygame/game-sdk/account-protocol";
 import { isCloudConfig } from "@ohmygame/game-sdk/cloud-protocol";
@@ -643,6 +643,7 @@ export function createApp(options: AppOptions = {}) {
   // Projects whose web build is being exported; a build and a publish share the build output.
   const building = new Set<string>();
   const artifacts = new ArtifactBuilder({
+    dataDirectory,
     account: publishedGameAccount(process.env.OHMYGAME_ACCOUNT_ISSUER ?? options.publishApiUrl ?? process.env.CLOUD_API_URL ?? process.env.PUBLISH_API_URL),
     gameServiceUrl: publishedGameService(gameServiceUrlFor(process.env, options.publishApiUrl ?? process.env.CLOUD_API_URL ?? process.env.PUBLISH_API_URL)),
   });
@@ -1593,7 +1594,7 @@ export function createApp(options: AppOptions = {}) {
     void pluginHooks.notify(project.workspacePath, "build.started", { purpose });
     let ended = false;
     return {
-      succeeded(artifact: Buffer): Buffer {
+      succeeded(artifact: GameArchive): GameArchive {
         if (!ended) void pluginHooks.notify(project.workspacePath, "build.completed", { purpose, status: "succeeded", bytes: artifact.byteLength });
         ended = true;
         return artifact;
@@ -1604,7 +1605,7 @@ export function createApp(options: AppOptions = {}) {
       },
     };
   };
-  const buildArtifact = async (project: ProjectState, purpose: "export" | "publish", build: () => Promise<Buffer>): Promise<Buffer> => {
+  const buildArtifact = async (project: ProjectState, purpose: "export" | "publish", build: () => Promise<GameArchive>): Promise<GameArchive> => {
     const report = startBuild(project, purpose);
     try {
       return report.succeeded(await build());
@@ -5560,12 +5561,20 @@ export function createApp(options: AppOptions = {}) {
         // The game is built and checked first, then packaged once its record exists, so a
         // published build can name the game for cloud saves.
         const prepared = localDebug ? undefined : await artifacts.prepare(project, cover, request.body.multiplayer);
+        let archive: GameArchive | undefined;
         const result = await publisher.publish(
           project,
-          prepared ? async (gameId) => build.succeeded(await prepared.package(gameId, { accessToken: request.body.accessToken })) : build.succeeded(await artifacts.createLocal(project, cover, request.body.multiplayer)),
+          async (gameId) => {
+            archive = prepared
+              ? await prepared.package(gameId, { accessToken: request.body.accessToken })
+              : await artifacts.createLocal(project, cover, request.body.multiplayer);
+            return build.succeeded(archive);
+          },
           request.body.accessToken,
           { title: request.body.title.trim(), description: request.body.description?.trim() },
-        ).finally(() => prepared?.dispose());
+        ).finally(() => Promise.all([archive, prepared].map((resource) =>
+          resource?.dispose().catch((error) => request.log.warn({ err: error }, "Could not remove publish temporary files")),
+        )));
         await projects.setPublication(project.id, publicationOf(result.game));
         events.publish(project.id, "publish.completed", { game: result.game });
         return reply.code(201).send(result);
@@ -5601,10 +5610,19 @@ export function createApp(options: AppOptions = {}) {
     building.add(project.id);
     try {
       const artifact = await buildArtifact(project, "export", () => artifacts.build(project));
+      const download = createReadStream(artifact.file);
+      download.once("close", () => {
+        void artifact.dispose().catch((error) => request.log.warn({ err: error }, "Could not remove game archive"));
+      });
+      if (reply.raw.destroyed) {
+        download.destroy();
+        return reply;
+      }
       return reply
         .header("content-type", "application/zip")
+        .header("content-length", artifact.byteLength)
         .header("content-disposition", `attachment; filename="${encodeURIComponent(project.name)}.zip"`)
-        .send(artifact);
+        .send(download);
     } catch (cause) {
       const statusCode = cause instanceof PublishError ? cause.statusCode : 500;
       return reply.code(statusCode).send({ error: cause instanceof Error ? cause.message : String(cause) });
