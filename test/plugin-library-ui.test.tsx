@@ -165,6 +165,13 @@ describe("Plugin library", () => {
     // Its next step is back into the Builder.
     await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".installed-plugin-editor button")].find(button => button.textContent === "Keep making")!.click());
     expect(window.location.hash).toBe(`#/plugins/builder/${DRAFT}`);
+    // Installed doesn't show the draft Mine had open, nor Mine a plugin Installed had open.
+    const current = () => [...container.querySelectorAll<HTMLElement>(".installed-plugin-row")].find((item) => item.querySelector("[aria-current]"))?.querySelector(".installed-plugin-name")?.textContent;
+    await act(async () => root.render(<PluginsSettings tab="installed" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
+    expect(current()).toBe(groups()[0]![1]![0]);
+    await act(async () => root.render(<PluginsSettings tab="installed" pluginId={official.id} onPluginChange={() => {}} onTryPlugin={async () => {}} />));
+    await act(async () => root.render(<PluginsSettings tab="mine" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
+    expect(current()).toBe("Level Tools");
   });
 
   it("finds drafts by name, and lists the plugins when workspaces can't be read", async () => {

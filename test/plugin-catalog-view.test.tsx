@@ -425,6 +425,8 @@ describe("plugin catalog browsing", () => {
         // An engine's tools and Skills are part of it, whatever else it says it is.
         listed("engine", { adds: { projectTypes: 1, tools: 3, skills: 1 }, categories: ["engine", "publishing"] }),
         listed("look", { adds: { themes: 1 }, categories: ["theme"] }),
+        // A model service whose kinds the market doesn't say is in Other, not lost.
+        listed("bare", { adds: { providers: 1 }, categories: ["provider"] }),
       ] };
       await renderCatalog(undefined, "discover");
       const card = (name: string) => [...container.querySelectorAll(".plugin-card")].find((item) => item.textContent?.includes(name))!;
@@ -432,12 +434,12 @@ describe("plugin catalog browsing", () => {
       const nav = container.querySelector(".plugins-rail")!;
       const rail = () => [...nav.querySelectorAll("button")].map((item) => item.getAttribute("data-nested") ? `- ${item.textContent}` : item.textContent);
       // The side list has the groups the market has something in; one with more than one section opens to them.
-      expect(rail()).toEqual(["All9", "Engines & platforms1", "Agents1", "AI models6", "Creation2", "Other1"]);
+      expect(rail()).toEqual(["All10", "Engines & platforms1", "Agents1", "AI models6", "Creation2", "Other2"]);
       expect(await listedIn("Engines & platforms")).toEqual(["Market engine"]);
       expect(await listedIn("Agents")).toEqual(["Market coder"]);
       await click("AI models");
-      expect(rail()).toEqual(["All9", "Engines & platforms1", "Agents1", "AI models6",
-        "- Gateways1", "- Language3", "- Image3", "- Video2", "- Audio1", "Creation2", "Other1"]);
+      expect(rail()).toEqual(["All10", "Engines & platforms1", "Agents1", "AI models6",
+        "- Gateways1", "- Language3", "- Image3", "- Video2", "- Audio1", "Creation2", "Other2"]);
       // A group lists each plugin once, in the first section it's in, so a gateway only under Gateways.
       expect([...container.querySelectorAll(".plugins-section h2")].map((item) => item.textContent)).toEqual(["Gateways", "Language", "Image", "Audio"]);
       expect(cards(section("AI models · Language"))).toEqual(["Market chat", "Market coder"]);
@@ -448,10 +450,11 @@ describe("plugin catalog browsing", () => {
       expect(await listedIn("Audio", "AI models · Audio")).toEqual(["Market voices"]);
       // Picking another group closes it.
       await click("Agents");
-      expect(rail()).toEqual(["All9", "Engines & platforms1", "Agents1", "AI models6", "Creation2", "Other1"]);
+      expect(rail()).toEqual(["All10", "Engines & platforms1", "Agents1", "AI models6", "Creation2", "Other2"]);
       // A group with one section is shown as itself.
       expect(await listedIn("Creation")).toEqual(["Market pixels", "Market sprites"]);
-      expect(await listedIn("Other")).toEqual(["Market look"]);
+      expect(await listedIn("Other", "Other · Appearance")).toEqual(["Market look"]);
+      expect(cards(section("Other · Uncategorized"))).toEqual(["Market bare"]);
       await click("All");
       expect([...container.querySelectorAll(".plugins-section")].map((item) => item.getAttribute("aria-label"))).toEqual(["Engines & platforms", "Agents", "AI models", "Creation", "Other"]);
       // A gateway says so, with what it makes; a service that makes one kind needs neither.

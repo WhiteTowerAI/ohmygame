@@ -77,7 +77,6 @@ const GROUPS: readonly Group[] = [
   ] },
 ];
 
-const SECTIONS = GROUPS.flatMap((group) => group.sections.map((section) => ({ group, section })));
 const groupOf = (id: DiscoverShelf): Group | undefined =>
   GROUPS.find((group) => group.id === id || group.sections.some((section) => section.id === id));
 
@@ -98,25 +97,20 @@ export function discoverGroupOf(facts: PluginRoleFacts): GroupId {
     && (role !== "tools" || group.sections.some((section) => section.category && facts.categories?.includes(section.category))))?.id ?? "more";
 }
 
-/** A tool's categories put it in a section; one they don't is Uncategorized. */
-const categorized = (plugin: MarketPlugin) =>
-  SECTIONS.some(({ section }) => section.category && plugin.categories?.includes(section.category));
-
 /**
  * Whether a plugin is in a group's section: a model service in Gateways when it
  * is one and under each kind it makes, a tool under each category it names.
  */
 function inSection(plugin: MarketPlugin, group: Group, section: Section): boolean {
+  // Other takes what nothing else does, as a tool without a category or a model service whose kinds the market doesn't say.
+  if (section.uncategorized) return !GROUPS.some((other) => other.sections.length
+    ? other.sections.some((item) => !item.uncategorized && inSection(plugin, other, item))
+    : pluginRoles(plugin).includes(other.role));
   if (!pluginRoles(plugin).includes(group.role)) return false;
   if (section.gateway) return isGatewayPlugin(plugin.categories);
   if (section.kinds) return section.kinds.some((kind) => plugin.providerKinds?.includes(kind));
-  if (section.category) return Boolean(plugin.categories?.includes(section.category));
-  return !categorized(plugin);
+  return Boolean(section.category && plugin.categories?.includes(section.category));
 }
-
-const inGroup = (plugin: MarketPlugin, group: Group) => group.sections.length
-  ? group.sections.some((section) => inSection(plugin, group, section))
-  : pluginRoles(plugin).includes(group.role);
 
 /** A search names a group or section by one of its words, or the start of one. */
 const names = (query: string, words: readonly string[]) =>
@@ -146,7 +140,7 @@ export function discoverGroups(plugins: readonly MarketPlugin[], query: string):
       plugins: ordered(plugins.filter((plugin) => inSection(plugin, group, section) && matches(plugin, section)), Boolean(section.kinds)),
     }));
     const all = group.sections.length ? [...new Set(sections.flatMap((section) => section.plugins))]
-      : plugins.filter((plugin) => inGroup(plugin, group) && matches(plugin));
+      : plugins.filter((plugin) => pluginRoles(plugin).includes(group.role) && matches(plugin));
     return { id: group.id, plugins: ordered(all), sections };
   });
 }

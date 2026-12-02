@@ -198,6 +198,10 @@ describe("project return navigation", () => {
     await mount(hash);
     expect(window.location.hash).toBe(hash);
     expect(navigation.route).toEqual({ page: "plugins", pluginId: "acme/maker", tab: "installed" });
+    // One opened from Mine keeps that tab too.
+    await navigate("#/plugins/personal%2Fnotes?tab=mine");
+    expect(window.location.hash).toBe("#/plugins/personal%2Fnotes?tab=mine");
+    await navigate(hash);
     await navigate(projectHash("project"));
     expect(navigation.projectReturnTo).toBe(hash);
   });

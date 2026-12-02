@@ -159,7 +159,7 @@ export const PLUGINS_SECTIONS = [
 ] as const;
 export type PluginsSection = (typeof PLUGINS_SECTIONS)[number];
 
-/** Sections Discover had before its groups, and where they went. Remove after 2027-06-01. */
+// compat: since beta.5.13, remove from beta.7 and 2027-01-02. Sections Discover had before its groups, and where they went.
 const OLD_PLUGINS_SECTIONS: Readonly<Record<string, PluginsSection>> = {
   image: "models-image", audio: "models-audio", "3d": "models-3d", video: "models-video", design: "create-design",
 };

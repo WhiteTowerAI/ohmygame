@@ -261,8 +261,8 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
   const page = pluginId;
 
   // A draft that isn't installed has its own page in Installed, under the plugin id it runs as.
-  // Back on Installed with nothing picked, the draft open there last comes back while it's still listed.
-  const rememberedDraft = !pluginId && lastInstalledId ? draftSetupId(lastInstalledId) : undefined;
+  // Back on Mine with nothing picked, the draft open there last comes back while it's still listed.
+  const rememberedDraft = !pluginId && tab === "mine" && lastInstalledId ? draftSetupId(lastInstalledId) : undefined;
   const draftId = pluginId && !detail ? draftSetupId(pluginId)
     : rememberedDraft && workspaces.sessions?.some((session) => session.id === rememberedDraft) ? rememberedDraft : undefined;
   const inInstalled = tab !== "discover" && (!pluginId || Boolean(detail) || Boolean(draftId));
@@ -281,7 +281,7 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
     document.addEventListener("keydown", close);
     return () => document.removeEventListener("keydown", close);
   }, [split, tab]);
-  const installedSelection = inInstalled && !draftId ? detail ?? groups.find(({ plugin }) => plugin.id === lastInstalledId) ?? shownInstalled[0] : undefined;
+  const installedSelection = inInstalled && !draftId ? detail ?? shownInstalled.find(({ plugin }) => plugin.id === lastInstalledId) ?? shownInstalled[0] : undefined;
   const selectedId = installedSelection?.plugin.id;
   const selectedDraft = inInstalled && draftId ? workspaces.sessions?.find(session => session.id === draftId) : undefined;
   const showInstalledDetail = Boolean((selectedId || selectedDraft) && (!compact || pluginId));
