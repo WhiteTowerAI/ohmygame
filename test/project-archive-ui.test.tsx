@@ -128,7 +128,7 @@ describe("project import", () => {
     return [
       ...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
     ].find((item) =>
-      ["Import project ZIP", "Importing…"].includes(
+      ["Import ZIP", "Importing…"].includes(
         item.querySelector(".ui-menu-label")?.firstChild?.textContent ?? "",
       ),
     );
@@ -171,7 +171,7 @@ describe("project import", () => {
   it("imports a chosen archive and shows the new project", async () => {
     const input = await renderPage();
     expect((await importItem())?.textContent).toContain(
-      "Import project ZIP",
+      "Import ZIP",
     );
     importProject.mockImplementation(async () => {
       listProjects.mockResolvedValue([project]);
@@ -199,7 +199,7 @@ describe("project import", () => {
     await drag("dragenter", [file], child);
     await drag("dragleave", [file], child);
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      "Drop a project ZIP here to import",
+      "Drop a folder or ZIP to import it",
     );
     const over = await drag("dragover", [file]);
     expect(over.defaultPrevented).toBe(true);
@@ -233,20 +233,38 @@ describe("project import", () => {
   });
 
   it.each([
-    ["a non-ZIP file", [new File(["image"], "cover.png")], false],
-    [
-      "several ZIPs",
-      [new File(["zip"], "one.zip"), new File(["zip"], "two.zip")],
-      false,
-    ],
-    ["a folder named like a ZIP", [new File([], "folder.zip")], true],
-  ])("rejects a drop containing %s", async (_label, files, directory) => {
+    ["a file that is no ZIP", [new File(["image"], "cover.png")]],
+    ["several ZIPs", [new File(["zip"], "one.zip"), new File(["zip"], "two.zip")]],
+  ])("rejects a drop of %s", async (_label, files) => {
     await renderPage();
-    await drag("drop", files, undefined, directory);
+    await drag("drop", files);
     expect(importProject).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-      "Choose one ZIP project archive",
+      "Drop one folder or ZIP file",
     );
+  });
+
+  it("opens a dropped folder as Import folder does: its project, or a new one there", async () => {
+    const opened: string[] = [];
+    const pathForFile = vi.fn((file: File) => `/work/${file.name}`);
+    listProjects.mockResolvedValue([{ ...project, workspacePath: "/work/moon.zip" }]);
+    await act(async () => root.render(<ProjectsPage onNavigate={() => {}} onOpenProject={(id) => opened.push(id)} onFiltersChange={() => {}} />));
+    // Without the desktop app there is no path to a dropped folder.
+    await drag("drop", [new File([], "moon.zip")], undefined, true);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("Drop folders in the OhMyGame desktop app");
+    vi.stubGlobal("ohMyGameDesktop", { pathForFile });
+    // What the new-project dialog reads about the folder.
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
+      url.includes("/project-types") ? [] : url.includes("/composer/capabilities") ? { plugins: [] } : {},
+    )));
+    // A folder named like a ZIP is still a folder, here one a project uses.
+    await drag("drop", [new File([], "moon.zip")], undefined, true);
+    expect(opened).toEqual([project.id]);
+    expect(importProject).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await drag("drop", [new File([], "Platformer")], undefined, true);
+    expect(pathForFile).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("/work/Platformer");
   });
 
   it("blocks further drops and file choices until an import finishes", async () => {
@@ -310,7 +328,7 @@ describe("project import", () => {
 
       expect(importProject).not.toHaveBeenCalled();
       expect(container.querySelector(".projects-notice")?.textContent).toBe(
-        "Choose a project archive up to 10 GB",
+        "ZIP files can be up to 10 GB",
       );
     },
   );

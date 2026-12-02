@@ -2204,7 +2204,7 @@ describe("AgentManager", () => {
     const session = new FakeSession();
     const manager = new AgentManager(new RuntimeEventBus(), {
       createSession: async () => session,
-      activeToolNames: (_project, mode) => mode === "planning" ? ["read"] : ["read", "write", "edit", "bash", "update_plan"],
+      activeToolNames: (mode) => mode === "planning" ? ["read"] : ["read", "write", "edit", "bash", "update_plan"],
     });
     const project = createProject();
     const conversation = createConversation(project);
@@ -2232,7 +2232,7 @@ describe("AgentManager", () => {
     const session = new FakeSession();
     const manager = new AgentManager(new RuntimeEventBus(), {
       createSession: async () => session,
-      activeToolNames: (_project, mode) => mode === "planning" ? ["read"] : ["read", "write", "edit", "bash"],
+      activeToolNames: (mode) => mode === "planning" ? ["read"] : ["read", "write", "edit", "bash"],
     });
 
     await (await manager.reviseLast(project, conversation, "Plan a smaller refactor", async (reference) => reference, "planning")).result;

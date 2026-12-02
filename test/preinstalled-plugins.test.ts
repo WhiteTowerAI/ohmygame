@@ -534,6 +534,45 @@ describe("npm preinstalled migration", () => {
     expect(await listed(second)).toBeUndefined();
   });
 
+  it.each([{ npm: true }, { signed: true }])("reuses a checked seed for an unchanged package from %o", async (kind) => {
+    const data = await temporary("preinstalled-repeat-");
+    const prepared = await preparedPlugin(kind);
+    const directory = path.join(data, "plugin-store");
+    const services = new PluginServices({ directory });
+    const sources = new PluginSources(services, path.join(directory, "origins.json"));
+    const seed = () => new PreinstalledPluginManager(prepared.directory, data).seed(services, sources);
+    const install = vi.spyOn(sources, "installPreinstalled");
+    try {
+      expect(await seed()).toEqual([]);
+      expect(await seed()).toEqual([]);
+      expect(install).toHaveBeenCalledTimes(1);
+
+      // An older receipt is filled in after its archive has been unpacked once.
+      const file = path.join(data, "plugins", "preinstalled-plugins.json");
+      const previous = JSON.parse(await readFile(file, "utf8"));
+      delete previous.plugins[prepared.pluginId].artifactSha256;
+      previous.plugins[prepared.pluginId].future = true;
+      await writeFile(file, JSON.stringify(previous));
+      expect(await seed()).toEqual([]);
+      expect(await seed()).toEqual([]);
+      expect(install).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(await readFile(file, "utf8")).plugins[prepared.pluginId])
+        .toMatchObject({ artifactSha256: prepared.artifactSha256, future: true });
+
+      const skill = path.join(services.index.get(ID)!.root, "skills", "reference", "SKILL.md");
+      await writeFile(skill, "local changes");
+      expect(await seed()).toEqual([]);
+      expect(install).toHaveBeenCalledTimes(3);
+      expect(await readFile(skill, "utf8")).toBe("local changes");
+
+      // A damaged shipped archive is reported even when the installed copy is intact.
+      await writeFile(skill, prepared.skillContent);
+      await writeFile(path.join(prepared.directory, prepared.releaseId + ".zip"), "damaged");
+      expect(await seed()).toEqual([expect.stringContaining("archive failed integrity verification")]);
+      expect(install).toHaveBeenCalledTimes(3);
+    } finally { await services.close(); }
+  });
+
   it("refuses mismatched archive identity without touching an installed plugin", async () => {
     const data = await temporary("npm-wrong-identity-");
     const prepared = await preparedPlugin({ npm: true });

@@ -237,14 +237,15 @@ describe("Web Game project codebase", () => {
     await mkdir(gameDirectory, { recursive: true });
     await writeFile(path.join(gameDirectory, "package.json"), JSON.stringify({ scripts: { dev: "vite", start: "vite" } }));
 
-    const updated = await manager.setRunSettings(project.id, {
+    const runSettings = {
       startupDirectory: "apps/game",
       startupScript: "start",
-      packageManager: "pnpm",
+      packageManager: "pnpm" as const,
       previewPath: "/play",
       previewViewport,
       ...(type === "general" ? { webPreviewEnabled: true } : {}),
-    });
+    };
+    const updated = await manager.setRunSettings(project.id, runSettings);
     expect(updated).toMatchObject({
       startupDirectory: "apps/game",
       startupScript: "start",
@@ -274,8 +275,10 @@ describe("Web Game project codebase", () => {
       preview: { status: "stopped" },
     });
     expect(await restored.duplicate(project.id)).toMatchObject({ previewViewport });
-    await expect(manager.setStartupDirectory(project.id, "../outside")).rejects.toThrow("Startup directory must be a relative path");
-    await expect(manager.setStartupDirectory(project.id, "missing")).rejects.toThrow("Startup directory does not exist");
+    await expect(manager.setRunSettings(project.id, { ...runSettings, startupDirectory: "../outside" }))
+      .rejects.toThrow("Startup directory must be a relative path");
+    await expect(manager.setRunSettings(project.id, { ...runSettings, startupDirectory: "missing" }))
+      .rejects.toThrow("Startup directory does not exist");
   });
 
   it("moves OhMyGame's files from an older layout into .ohmygame/ on load, keeping what is there", async () => {

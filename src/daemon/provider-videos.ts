@@ -46,10 +46,6 @@ export class ProviderVideos implements VideoGenerator {
     } = {},
   ) {}
 
-  async models(signal?: AbortSignal): Promise<VideoModel[]> {
-    return (await this.catalog(signal)).models;
-  }
-
   /** Every connected video provider with its models, or the reason it has none. */
   async catalog(signal?: AbortSignal): Promise<MediaModelCatalog<VideoModel>> {
     const custom = await this.options.customProviders?.() ?? [];

@@ -91,7 +91,7 @@ describe("ProviderImages", () => {
       : Response.json({ data: [{ b64_json: Buffer.from("image").toString("base64"), media_type: "image/png" }] }));
     const images = new ProviderImages(async () => openRouterRuntime(), request);
 
-    await expect(images.models()).resolves.toEqual([
+    await expect((await images.catalog()).models).toEqual([
       expect.objectContaining({ provider: "openrouter", id: "openai/gpt-image-2.5-flare", protocol: "openrouter-images" }),
     ]);
     await expect(images.generate({
@@ -109,7 +109,7 @@ describe("ProviderImages", () => {
       vi.fn(async () => Response.json({ data: [{ id: "gpt-image-2.5-flare" }, { id: "text-only" }] })),
     );
 
-    const models = await images.models();
+    const models = (await images.catalog()).models;
     expect(models).toEqual([
       expect.objectContaining({ provider: "openai", providerName: "OpenAI", id: "gpt-image-2.5-flare" }),
     ]);

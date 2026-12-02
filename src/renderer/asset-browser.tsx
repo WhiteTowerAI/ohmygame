@@ -163,12 +163,6 @@ export function fileExtension(filePath: string): string {
   return index > 0 ? name.slice(index) : "";
 }
 
-export function fileStem(filePath: string): string {
-  const name = fileName(filePath);
-  const extension = fileExtension(filePath);
-  return extension ? name.slice(0, -extension.length) : name;
-}
-
 export function mediaTypeLabel(mediaType: BrowsableAsset["mediaType"]): string {
   return t(`assets.mediaType.${mediaType}`);
 }

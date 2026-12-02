@@ -123,7 +123,7 @@ function setup(
   };
   manager = new AgentManager(events, {
     createSession,
-    activeToolNames: (_project, mode, session) =>
+    activeToolNames: (mode, session) =>
       projectPiToolNames(
         mode,
         [],

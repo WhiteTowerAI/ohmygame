@@ -89,7 +89,10 @@ export class GameRecorder {
     host.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     host.webContents.on("will-navigate", (event) => event.preventDefault());
     host.webContents.on("render-process-gone", () => recording.hostFinished.reject(new Error("The recorder stopped unexpectedly.")));
-    const stopWithGame = () => this.stop(id);
+    const stopWithGame = () => {
+      if (recording.started) this.stop(id);
+      else recording.hostFinished.reject(new Error("The game is no longer running."));
+    };
     target.once("destroyed", stopWithGame);
     let startLimit: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -101,7 +104,7 @@ export class GameRecorder {
       ]);
     } catch (cause) {
       clearTimeout(startLimit);
-      target.removeListener("destroyed", stopWithGame);
+      if (!target.isDestroyed()) target.removeListener("destroyed", stopWithGame);
       await this.#discard(recording);
       throw cause;
     }
@@ -207,13 +210,20 @@ export class GameRecorder {
     session.fromPartition(PARTITION).setDisplayMediaRequestHandler((request, callback) => {
       const contents = request.frame ? webContents.fromFrame(request.frame) : undefined;
       const recording = contents ? this.#hosts.get(contents.id) : undefined;
-      if (!recording || recording.target.isDestroyed()) {
-        callback({});
+      const frame = recording && !recording.target.isDestroyed() ? recording.target.mainFrame : undefined;
+      if (!recording || !frame || frame.isDestroyed?.()) {
+        // Electron cancels the request on null; `{}` throws inside its async wrapper when video was requested.
+        callback(null as never);
+        if (recording && !recording.started) recording.hostFinished.reject(new Error("The game is no longer running."));
         return;
       }
-      const frame = recording.target.mainFrame;
       // The game keeps playing through the speakers while it is captured.
-      callback({ video: frame, audio: frame, enableLocalEcho: true });
+      try {
+        callback({ video: frame, audio: frame, enableLocalEcho: true });
+      } catch {
+        // Electron already rejected getDisplayMedia() if the frame vanished mid-call.
+        if (!recording.started) recording.hostFinished.reject(new Error("The game is no longer running."));
+      }
     });
     ipcMain.handle("ohmygame:game-recorder-chunk", async (event, bytes: unknown) => {
       const recording = this.#hosts.get(event.sender.id);

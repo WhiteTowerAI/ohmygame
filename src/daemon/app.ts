@@ -196,6 +196,7 @@ import { PluginMcpHost } from "./plugin-mcp-host.js";
 import { registerConnectionRoutes } from "./connection-routes.js";
 import type { PluginMention } from "../shared/contracts.js";
 import { hasPluginMentionToken, PLUGIN_ARCHIVE_MAX_BYTES, PLUGIN_DOWNLOAD_SOURCES, pluginMentionToken, type PluginAddSource, type PluginDownloadSource, type PluginLogView, type PluginMcpResult, type PluginSourceUpdate, type PluginTheme, type PluginUninstallPreview, type ProjectPluginItem, type ProjectPluginsView, type StorePlugin } from "../shared/plugins.js";
+import { manifestAdds, pluginRoles } from "../shared/plugin-roles.js";
 import { pluginSettingsView } from "../shared/plugin-settings.js";
 import { CORE_PROJECT_TYPES, projectTypePlugin } from "../shared/project-file.js";
 import { getWorkspaceMedia, listWorkspaceFiles, workspaceMediaInfo, locateWorkspaceEntry, readWorkspaceFile, validateWorkspaceFile, WorkspaceError } from "./workspace.js";
@@ -317,15 +318,6 @@ const projectAppearanceSchema = {
       tone: { type: "integer", minimum: 0, maximum: PROJECT_TONES - 1 },
       cover: { type: "string", enum: ["template"] },
     },
-  },
-} as const;
-
-const startupDirectorySchema = {
-  body: {
-    type: "object",
-    additionalProperties: false,
-    required: ["startupDirectory"],
-    properties: { startupDirectory: { type: "string", minLength: 1, maxLength: 1_000 } },
   },
 } as const;
 
@@ -1473,7 +1465,7 @@ export function createApp(options: AppOptions = {}) {
         { hooks: toolHooks, mcpTools },
       );
     }),
-    activeToolNames: (project, mode, session) => {
+    activeToolNames: (mode, session) => {
       const registered = session.getAllTools?.().map((tool) => tool.name) ?? [];
       return projectPiToolNames(mode, TOOL_IDS, registered, webSearch.enabled());
     },
@@ -2148,12 +2140,15 @@ export function createApp(options: AppOptions = {}) {
       if (kind ? !state?.providesType && !appWidePluginSuits(entry.manifest.appliesTo, kind) : entry.manifest.contributes?.projectTypes?.length) return [];
       const missing = missingGrants(capabilityGrants(entry.manifest), grant?.allowed ?? []);
       const on = project ? state?.status === "active" : pluginServices.onInEveryProject(id) && !missing.length;
+      // A project offers what's on in it; Home also offers what a new project would turn on.
+      if (project && !on) return [];
       const text = (value: string) => localizePluginString(entry, value, locale === "zh-CN" ? "zh-CN" : "en");
       const [publisher, name] = id.split("/") as [string, string];
-      const { appliesTo, icon } = entry.manifest;
+      const { appliesTo, icon, categories, contributes } = entry.manifest;
       return [{
         id,
         name,
+        roles: pluginRoles({ adds: manifestAdds(contributes), categories }),
         displayName: text(entry.manifest.displayName),
         description: text(entry.manifest.description),
         marketplaceId: publisher,
@@ -3951,23 +3946,6 @@ export function createApp(options: AppOptions = {}) {
     return project;
   };
 
-  app.put<{ Params: { projectId: string }; Body: { startupDirectory: string } }>(
-    "/projects/:projectId/settings/startup-directory",
-    { schema: startupDirectorySchema },
-    async (request, reply) => {
-      const existing = projects.get(request.params.projectId);
-      if (!existing) return reply.code(404).send({ error: "Project not found" });
-      const before = { ...existing };
-      try {
-        const project = await projects.setStartupDirectory(request.params.projectId, request.body.startupDirectory);
-        return await syncRunSettings(before, project);
-      } catch (cause) {
-        const statusCode = (cause as Error).message.startsWith("Project not found") ? 404 : 400;
-        return reply.code(statusCode).send({ error: cause instanceof Error ? cause.message : String(cause) });
-      }
-    },
-  );
-
   app.put<{
     Params: { projectId: string };
     Body: ProjectRunSettings;
@@ -4025,7 +4003,17 @@ export function createApp(options: AppOptions = {}) {
         : undefined;
     if (!upload) return reply.code(400).send({ error: "Choose a project archive to import." });
     try {
-      const imported = await importProjectArchive(projects, upload, { name: request.query.name });
+      const imported = await importProjectArchive(projects, upload, {
+        name: request.query.name,
+        // A plain folder takes the one plugin type its files look like, as Import folder starts on it; a project
+        // it can't be sure of stays a web game.
+        recognize: async (workspace) => {
+          const recognized = await recognizeProjectTypes(workspace, pluginServices).catch(() => []);
+          if (recognized.length !== 1) return;
+          await adoptTypedProject({ folder: workspace, type: recognized[0]!.id, services: pluginServices })
+            .catch((err) => app.log.warn({ err }, "Could not take on the imported folder's type"));
+        },
+      });
       // A plugin's type previews as the version its `ohmygame.json` pins says.
       await syncPluginType(imported).catch((err) => app.log.warn({ err, projectId: imported.id }, "Could not update the project's plugin type"));
       return reply.code(201).send(projects.get(imported.id) ?? imported);
@@ -4623,8 +4611,6 @@ export function createApp(options: AppOptions = {}) {
     pluginModelProviders,
   });
 
-  app.get<{ Querystring: { locale?: string } }>("/image-models", async (request) => providerImages.models(undefined, request.query.locale === "zh-CN" ? "zh-CN" : "en"));
-  app.get("/video-models", async () => providerVideos.models());
   app.get("/audio-models/catalog", async () => providerAudio.catalog());
   for (const kind of AUDIO_KINDS) {
     app.put<{ Body: AgentModelRef }>(`/audio-models/${kind}/default`, { schema: { body: modelRefSchema } }, async (request, reply) => {
