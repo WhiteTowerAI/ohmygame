@@ -1441,6 +1441,15 @@ export class CheckpointStore {
    * Writes one folder as a tree and returns its id, or undefined when nothing
    * in it is kept. An entry that may not be read is noted, a folder once and
    * under its own path, and left out. So is what a `.gitignore` ignores.
+   *
+   * The folder and every folder above it are checked before it is listed and
+   * again after everything in it was read, before its tree is written. A
+   * folder swapped for a link meanwhile, which would have had files read from
+   * outside the workspace, so fails the snapshot before any tree holds them,
+   * as checking each file before and after it is read would. Checking each
+   * file would only narrow the time in which a folder that is swapped and
+   * then put back goes unnoticed, and it cost most of the time of a snapshot
+   * of a workspace whose files had not changed.
    */
   async #writeDirectory(
     walk: Walk,
@@ -1499,7 +1508,6 @@ export class CheckpointStore {
     }
     try {
       const file = await this.#limit(async () => {
-        await walk.paths.check(entryPath);
         const stats = await fromSource(
           lstat(path.join(walk.workspace, entryPath)),
         );
@@ -1583,7 +1591,6 @@ export class CheckpointStore {
           continue;
         }
       }
-      await walk.paths.check(entryPath);
       const signature = signatureOf(stats);
       const unsettled =
         Math.max(stats.mtimeMs, stats.ctimeMs) > walk.started - UNSETTLED_MS;
