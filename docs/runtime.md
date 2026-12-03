@@ -953,7 +953,6 @@ keep their own workspace copies.
 cards, the week's most played first and then the most played ever, with **Go
 to Community** beside the heading. It reads Community's list (and its cache),
 and shows nothing while offline or when there are no games.
-Asset presets are available in the canvas.
 
 ![New project dialog showing Web Game and the available project types](assets/new-project-dialog.webp)
 

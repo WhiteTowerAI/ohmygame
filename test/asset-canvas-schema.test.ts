@@ -12,10 +12,8 @@ const canvas = (node: object) => ({
 describe("Asset Canvas schema diagnostics", () => {
   it.each([
     [{ name: "Legacy group" }, true],
-    [{ name: "Coarse pixels", pixelStyle: "coarse" }, true],
-    [{ name: "Classic pixels", pixelStyle: "classic" }, true],
-    [{ name: "Fine pixels", pixelStyle: "detailed" }, true],
-    [{ name: "Invalid group", pixelStyle: "smooth" }, false],
+    // Pixel density groups open migrated, so a saved group no longer has one.
+    [{ name: "Classic pixels", pixelStyle: "classic" }, false],
   ] as const)("validates group metadata %j", (data, accepted) => {
     expect(Check(ASSET_CANVAS_SCHEMA, canvas({ id: "group", type: "group", data }))).toBe(accepted);
   });

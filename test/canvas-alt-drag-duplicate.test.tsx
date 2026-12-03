@@ -1319,23 +1319,6 @@ describe("canvas grouping interactions", () => {
     expect(flowNode(group.id).data.name).toBe("Group");
   });
 
-  it("renames a legacy density group without discarding its automatic name or style", async () => {
-    const board = createAssetCanvasDocument();
-    board.nodes = [{ id: "density", type: "group", position: { x: 0, y: 0 }, data: { name: "detailed", pixelStyle: "detailed" } }];
-    await mount(board);
-    const rename = async (name: string) => {
-      await act(async () => captured.props!.onNodeDoubleClick!({ target: document.body } as never, flowNode("density")));
-      const details = flowNode("density").data.nodeDetails as CanvasNodeDetails;
-      await act(async () => details.rename!(name));
-      await settle();
-    };
-    await rename("角色😀");
-    expect(lastSaved().nodes[0]).toMatchObject({ title: "角色😀", data: { name: "detailed", pixelStyle: "detailed" } });
-    await rename("");
-    expect(lastSaved().nodes[0]).not.toHaveProperty("title");
-    expect(lastSaved().nodes[0]?.data).toMatchObject({ name: "detailed", pixelStyle: "detailed" });
-  });
-
   it("clamps a group at its children and still expands when the same resize reverses", async () => {
     const group = await groupPair();
     const resize = flowNode(group.id).data.resizeRuntime as { start: () => void; end: () => void };

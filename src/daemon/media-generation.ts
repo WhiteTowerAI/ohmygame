@@ -81,7 +81,6 @@ export async function nodeRecipe(
   if (node.type === "image") {
     // A sequence template leaves this for the action it draws.
     if (prompt.includes("{USER_ACTION}")) throw new CanvasError("Replace {USER_ACTION} in the prompt with the action before generating");
-    if (node.data.quickReskinMode === "person-clothing" && node.data.images.length !== 2) throw new CanvasError("Quick reskin requires a person image and a clothing image");
     const own = imageModelParams(node.data.params);
     return { toolId: "generate-image", request: { prompt, resolution: node.data.params.resolution, aspectRatio: node.data.params.aspectRatio, ...(node.data.model ? { imageModel: node.data.model } : {}), ...(node.data.model && Object.keys(own).length ? { params: own } : {}), ...(node.data.transparentBackground ? { transparentBackground: true } : {}) }, images: node.data.images.map(path) };
   }
