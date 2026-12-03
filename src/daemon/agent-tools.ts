@@ -502,8 +502,8 @@ export function createAgentTools(
         if (reserved) throw new Error(`${reserved} is its own argument, not one of params`);
         const own = input.params ?? (input.imageModel || !current ? undefined : imageModelParams(current.params));
         // A prompt of its own replaces the text the node read its prompt from; the node's other settings, such as
-        // a preset or an effect, stay. A new node's prompt is sent as written.
-        const { promptSource: _linked, model: _model, params: _params, ...kept } = current ?? { promptExpanded: true };
+        // a transparent background, stay.
+        const { promptSource: _linked, model: _model, params: _params, ...kept } = current ?? {};
         return {
           ...kept, prompt: input.prompt, images,
           ...(resolved.imageModel ? { model: resolved.imageModel } : {}),

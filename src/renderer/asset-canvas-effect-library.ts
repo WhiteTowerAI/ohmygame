@@ -1,6 +1,6 @@
 import type { AssetCanvasNode, ImageModel } from "../shared/contracts.js";
 import { withPixelArtStyle } from "../shared/canvas-pixel-style.js";
-import { createAssetGenerationNode, preferredImageOption } from "../shared/asset-canvas.js";
+import { createAssetGenerationNode, effectLibraryPrompt, preferredImageOption } from "../shared/asset-canvas.js";
 import { effectPresetExampleId, effectPresetPreviewExampleId } from "./asset-canvas-effect-examples.js";
 import { effectPresetFrames } from "./asset-canvas-effect-presets.js";
 import { PRESET_COLUMN, PRESET_NOTE_WIDTH, presetTextNode } from "./asset-canvas-pixel-workflows.js";
@@ -64,7 +64,7 @@ export function effectLibraryNodes(imageModels: readonly ImageModel[]): AssetCan
     title,
     description,
     position: { x, y: GROUP_TOP },
-    data: { prompt, ...(prompt ? { promptExpanded: true } : {}), images: [], params: { resolution: "1K", aspectRatio: "1:1" }, exampleImage },
+    data: { prompt, images: [], params: { resolution: "1K", aspectRatio: "1:1" }, exampleImage },
   });
   // The example's prompt is the one that made its sheet, with the pixel style it was drawn in.
   const prompt = withPixelArtStyle(EFFECT_LIBRARY_EXAMPLE_PROMPT, "sprite", { assetType: "effect", grid: { columns: 4, rows: 3, unit: "frame" } });
@@ -93,10 +93,7 @@ export function effectLibraryNodes(imageModels: readonly ImageModel[]): AssetCan
   // Titled for any effect: the prompt starts as a fire hit until the person describes theirs.
   generator.title = t("effectLibrary.effectSheet");
   generator.description = effectPresetFrames("fire-hit");
-  generator.data.effectBasePrompt = EFFECT_LIBRARY_STARTER_PROMPT;
-  generator.data.effectColor = "original";
-  generator.data.effectRhythm = "sample";
-  generator.data.prompt = "";
-  generator.data.promptExpanded = true;
+  generator.data.prompt = effectLibraryPrompt(EFFECT_LIBRARY_STARTER_PROMPT, "original", "sample", "");
+  generator.data.transparentBackground = true;
   return [guide, exampleGroup, ...examples, workGroup, ...steps, generator];
 }

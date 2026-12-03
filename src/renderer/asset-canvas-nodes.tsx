@@ -42,7 +42,6 @@ import { providersHash } from "./routes.js";
 import { PixelAssetTemplateGuide } from "./asset-canvas-template-guide.js";
 import { PIXEL_ASSET_TEMPLATE_NOTE, pixelAssetTemplateGuideCategory } from "./asset-canvas-pixel-workflows.js";
 import { pixelExampleImageUrl } from "./asset-canvas-pixel-examples.js";
-import { preferredCharacterSheetOption, resolveContinuousActionPrompt } from "../shared/canvas-character-tools.js";
 
 export function canvasHistoryKey(canvas: AssetCanvasDocument): string {
   return JSON.stringify({ viewport: canvas.viewport, nodes: canvas.nodes, edges: canvas.edges }, (_key, value) =>
@@ -126,8 +125,6 @@ function BackgroundRemovalNode({ data, selected }: Pick<NodeProps<AssetCanvasFlo
 
 function GenerativeImageNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
   const runtime = data.imageRuntime;
-  const sequence = data.presetId === "continuous-sequence" || data.presetId === "consistent-sequence";
-  const sequenceMode = data.presetId === "consistent-sequence" ? "consistent-sequence" : "continuous-sequence";
   const sourceInput = useRef<HTMLInputElement>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const selectedModel = runtime?.models.find((model) => sameImageModel(model, data.model));
@@ -151,14 +148,12 @@ function GenerativeImageNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowN
 
   const referencesNeeded = Math.max(0, (selectedModel?.minReferenceImages ?? 0) - (data.images?.length ?? 0));
   const promptOrReference = effectivePrompt(data, runtime).trim() || (selectedModel?.promptOptionalWithReference && data.images?.length);
-  const canGenerate = !runtime?.busy && !runtime?.generating && Boolean(promptOrReference && selectedModel && !referenceUnavailable && !referencesNeeded && (data.quickReskinMode === "person-clothing" ? data.images?.length === 2 : data.presetId !== "quick-reskin" || data.images?.length === 1));
+  const canGenerate = !runtime?.busy && !runtime?.generating && Boolean(promptOrReference && selectedModel && !referenceUnavailable && !referencesNeeded && (data.quickReskinMode !== "person-clothing" || data.images?.length === 2));
 
   function selectModel(key: string): void {
     const model = runtime?.models.find((candidate) => modelRefKey(candidate) === key);
-    const option = data.presetId === "character-sheet"
-      ? preferredCharacterSheetOption(model, data.resolution)
-      : model?.generationOptions.find((candidate) => candidate.resolution === data.resolution && candidate.aspectRatio === data.aspectRatio)
-        ?? preferredImageOption(model, data.aspectRatio);
+    const option = model?.generationOptions.find((candidate) => candidate.resolution === data.resolution && candidate.aspectRatio === data.aspectRatio)
+      ?? preferredImageOption(model, data.aspectRatio);
     if (!model || !runtime) return;
     const modelParams = imageModelParamsFor(model, data.modelParams);
     runtime.onChange({ ...data, imageRuntime: undefined, model: { provider: model.provider, id: model.id }, modelParams, ...(option ? { resolution: option.resolution, aspectRatio: option.aspectRatio } : {}) });
@@ -197,19 +192,14 @@ function GenerativeImageNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowN
   return (
     <MediaNodeShell kind="image" selected={selected} panelOpen={data.panelOpen} assetId={data.assetId} assetAspectRatio={data.assetAspectRatio} aspectRatio={data.aspectRatio} runtime={runtime} details={data.nodeDetails} previewUrl={pixelExampleImageUrl(data.exampleImage)}>
       <MediaReferenceStrip runtime={runtime && selectedModel?.referenceImageLabels ? { ...runtime, slotLabels: selectedModel.referenceImageLabels } : runtime} />
-      {data.effectBasePrompt !== undefined ? <EffectPromptEditor data={data} disabled={runtime?.busy} onSubmit={canGenerate ? runtime?.onGenerate : undefined} onChange={(prompt) => runtime?.onChange({
-        ...data,
-        imageRuntime: undefined,
-        ...(data.prompt ? { prompt } : { effectBasePrompt: prompt }),
-      })} /> : <MediaPrompt
+      <MediaPrompt
         kind="image"
-        value={data.presetId === "continuous-sequence" && data.actionDescription?.trim() ? resolveContinuousActionPrompt(data.prompt ?? "", data.actionDescription) : data.prompt ?? ""}
+        value={data.prompt ?? ""}
         runtime={runtime}
-        label={sequence ? t("assetCanvasTemplates.free-sequence.promptLabel") : undefined}
-        placeholder={sequence ? t(`assetCanvasTemplates.free-sequence.${sequenceMode}.placeholder`) : data.presetId === "character-sheet" ? t("assetCanvas.characterTools.characterPlaceholder") : data.presetId === "quick-reskin" ? t("assetCanvasTemplates.quickReskinPlaceholder") : selectedModel?.promptOptionalWithReference && data.images?.length ? t("assetCanvas.media.image.referenceOptionalPlaceholder") : undefined}
+        placeholder={selectedModel?.promptOptionalWithReference && data.images?.length ? t("assetCanvas.media.image.referenceOptionalPlaceholder") : undefined}
         onSubmit={canGenerate ? runtime?.onGenerate : undefined}
-        onChange={(prompt) => runtime?.onChange({ ...data, imageRuntime: undefined, actionDescription: undefined, prompt })}
-      />}
+        onChange={(prompt) => runtime?.onChange({ ...data, imageRuntime: undefined, prompt })}
+      />
       {runtime?.error ? <p role="alert">{runtime.error}</p> : null}
       {referencesNeeded ? <p role="status">{t("assetCanvas.imageReferencesRequired", { count: selectedModel!.minReferenceImages! })}</p> : null}
       {fieldParams.length ? <div className="canvas-plugin-params nodrag" role="group" aria-label={t("assetCanvas.modelSettings")}>
@@ -269,9 +259,6 @@ function GenerativeImageNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowN
   );
 }
 
-function EffectPromptEditor({ data, disabled, onChange, onSubmit }: { data: Pick<AssetCanvasFlowData, "prompt" | "effectBasePrompt">; disabled?: boolean; onChange: (prompt: string) => void; onSubmit?: () => void }) {
-  return <div className="effect-prompt-editor nodrag"><CanvasTextarea aria-label={t("effectLibrary.effectPrompt")} rows={8} value={data.prompt || data.effectBasePrompt || ""} disabled={disabled} onChange={onChange} onSubmit={onSubmit} /></div>;
-}
 export function VideoNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
   const runtime = data.videoRuntime;
   const selectedModel = runtime?.models.find((model) => sameModel(model, data.videoModel));

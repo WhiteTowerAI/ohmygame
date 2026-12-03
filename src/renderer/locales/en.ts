@@ -1471,10 +1471,8 @@ const en = {
     styleReference: "Style reference",
     uploadReference: "Upload image",
     libraryReference: "Choose from assets",
-    quickReskinSource: "Person reference image",
     quickReskinPerson: "Person image",
     quickReskinClothing: "Clothing image",
-    quickReskinPlaceholder: "Add clothing details or other changes (optional)",
     "pixel-art": {
       title: "Pixel game assets",
       categories: { characters: "Characters", creatures: "Creatures", environments: "Environments", items: "Items" },
@@ -1508,18 +1506,15 @@ const en = {
       title: "Character sequences",
       guide: "Use or replace the character reference. Fill in the requested action or nine scenes at the top of the existing prompt. Generate the grids separately.",
       catalog: "Sequence type previews",
-      promptLabel: "Action or scene description",
       actionLabel: "Requested action",
       actionHint: "Describe the action here before generating. The same character stays in place across 12 frames.",
       instructions: "Generation instructions",
       "continuous-sequence": {
         short: "12 continuous action frames",
-        placeholder: "For example: the character moves from standing to swinging a sword, with smooth motion and a fixed camera",
         output: "Generates one 4-column by 3-row sheet of 12 continuous frames for later splitting. It does not generate an animated image.",
       },
       "consistent-sequence": {
         short: "9 consistent scene panels",
-        placeholder: "Describe scenes in order: entering a forest, finding ruins, lighting a torch… Keep the same character",
         output: "Generates one 3-column by 3-row image of 9 pixel art game scenes with consistent subject identity, outfit, proportions, colors, and pixel scale.",
       },
     },
@@ -1538,7 +1533,6 @@ const en = {
     },
   },
   effectLibrary: {
-    effectPrompt: "Effect prompt",
     title: "Effects",
     effectSheet: "Effect sheet",
     cardDescription: "Hits, bursts, slashes, and trails",
@@ -3817,9 +3811,6 @@ const en = {
         "quick-reskin": "Trying outfits and skins on a character. It makes one image, not an animation set.",
       },
       nodeCount: "{{count}} nodes",
-    },
-    characterTools: {
-      characterPlaceholder: "Describe the character, outfit, colors, and art style",
     },
     mediaTools: {
       "cropConfirm": "Apply crop",

@@ -6,7 +6,6 @@ import type { DocumentNodeRuntime } from "./canvas-document-node.js";
 import type { AssetCanvasTextReference, AgentModelRef, AgentReasoningLevel, TextEffort, ImageModelRef, ImageModelParams, ModelRef, ImageResolution, ImageAspectRatio, VideoModelRef, VideoResolution, VideoAspectRatio, AssetCanvasReference, Model3DGenerationConfig, Model3DActionId, Model3DOperation, Model3DOptions, AssetCanvasNodeType, ImageModel, BackgroundRemovalModel, MediaProviderStatus, VideoModel, Model3DModel, VideoGenerationReference } from "../shared/contracts.js";
 import type { CanvasTextModels } from "./canvas-text-composer.js";
 import type { Node } from "@xyflow/react";
-import type { CanvasImagePreset, CanvasMaterialStyle } from "../shared/canvas-image-presets.js";
 import type { PixelArtLevel } from "../shared/canvas-pixel-style.js";
 import type { CanvasNodeReferencesRuntime } from "./canvas-node-references.js";
 import type { ProjectMedia } from "./media-picker.js";
@@ -15,7 +14,7 @@ import type { ProjectCanvasNode } from "../shared/plugins.js";
 import { t } from "./i18n.js";
 import { Maximize } from "./icons.js";
 import { resolveModel3DConnection, resolveModel3D, DEFAULT_MODEL_3D_CONFIG, normalizeModel3DConfig } from "../shared/generation-config.js";
-import { combineAssetCanvasPrompt, effectLibraryPrompt } from "../shared/asset-canvas.js";
+import { combineAssetCanvasPrompt } from "../shared/asset-canvas.js";
 
 export const OUTPUT_HANDLE = "out";
 
@@ -40,14 +39,8 @@ export type AssetCanvasFlowData = AudioSettings & Record<string, unknown> & {
   documentId?: string;
   documentRuntime?: DocumentNodeRuntime;
   backgroundRemoval?: true;
+  transparentBackground?: true;
   prompt?: string;
-  effectBasePrompt?: string;
-  effectColor?: "original" | "ice-blue" | "electric-purple" | "toxic-green" | "gold";
-  effectRhythm?: "sample" | "quick" | "extended";
-  presetId?: CanvasImagePreset;
-  promptExpanded?: boolean;
-  actionDescription?: string;
-  materialStyle?: CanvasMaterialStyle;
   sourceInput?: boolean;
   pixelStyle?: PixelArtLevel;
   generationMode?: "character-asset" | "continuous-actions" | "all-actions";
@@ -252,7 +245,7 @@ export function nodeModel3DConfig(node: Pick<AssetCanvasFlowNode, "type" | "data
 }
 
 export function effectivePrompt(data: AssetCanvasFlowData, runtime?: MediaNodeRuntime): string {
-  return combineAssetCanvasPrompt(runtime?.linkedPrompt, effectLibraryPrompt(data.effectBasePrompt, data.effectColor, data.effectRhythm, data.prompt ?? ""));
+  return combineAssetCanvasPrompt(runtime?.linkedPrompt, data.prompt ?? "");
 }
 
 export function titleCase(value: string): string {

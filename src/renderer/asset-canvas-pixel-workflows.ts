@@ -229,15 +229,11 @@ export function createPixelAssetWorkflowNodes(
     if (parentId) node.parentId = parentId;
     node.title = title;
     node.data.prompt = prompt;
-    node.data.promptExpanded = true;
     if (referenceNodeId)
       node.data.images = [{ type: "node", nodeId: referenceNodeId }];
-    if (preset.imagePreset && preset.imagePreset !== "quick-reskin")
-      node.data.presetId = preset.imagePreset;
     const exampleImage = pixelPresetExampleId(presetId);
     if (exampleImage) node.data.exampleImage = exampleImage;
     if (preset.imagePreset === "quick-reskin") {
-      node.data.presetId = "quick-reskin";
       node.data.quickReskinMode = "person-clothing";
       node.data.images = images.map((source) => ({
         type: "node",
