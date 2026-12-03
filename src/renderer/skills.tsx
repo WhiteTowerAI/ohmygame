@@ -246,27 +246,24 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
   </>;
 
   return <section className="skills-page">
-    <SidebarPageHeader title={t("skills.title")} actions={<div className="skills-toolbar">
+    <SidebarPageHeader title={t("skills.title")} lead={tab ? <Tabs<SkillsTab> variant="pills" label={t("skills.title")} value={tab} onChange={changeTab} tabs={[
+      { value: "discover", label: t("skills.discoverTab") },
+      { value: "installed", label: t("skills.installedTab"), attention: updates.length ? t("skills.updatesAvailable") : undefined },
+    ]} /> : undefined} actions={<div className="skills-toolbar">
       <SearchInput value={query} onChange={setQuery} placeholder={t("skills.search")} label={t("skills.search")} />
       <DropdownMenu placement="bottom-end" items={addItems} trigger={(props) => (
         <Button {...props} variant="primary" disabled={!loaded} icon={<CirclePlus size="sm" />}>{t("skills.add")}</Button>
       )} />
     </div>} />
-    {tab ? <>
-      <Tabs<SkillsTab> variant="pills" label={t("skills.title")} value={tab} onChange={changeTab} tabs={[
-        { value: "discover", label: t("skills.discoverTab") },
-        { value: "installed", label: t("skills.installedTab"), attention: updates.length ? t("skills.updatesAvailable") : undefined },
-      ]} />
-      <div className="skills-panel" role="tabpanel" aria-label={t(tab === "discover" ? "skills.discoverTab" : "skills.installedTab")}>
-        {tab === "discover"
-          ? <SkillDiscover listing={market} error={marketError} installed={installedNames} projects={loaded?.projects ?? []} query={query}
-            onRetry={() => void loadMarket()} onInstalled={async (name, target) => {
-              await load();
-              onOpenSkill({ scope: target.scope, name, ...(target.scope === "project" ? { project: target.project } : {}) });
-            }} />
-          : installedTab}
-      </div>
-    </> : <SkillsState />}
+    {tab ? <div className="skills-panel" role="tabpanel" aria-label={t(tab === "discover" ? "skills.discoverTab" : "skills.installedTab")}>
+      {tab === "discover"
+        ? <SkillDiscover listing={market} error={marketError} installed={installedNames} projects={loaded?.projects ?? []} query={query}
+          onRetry={() => void loadMarket()} onInstalled={async (name, target) => {
+            await load();
+            onOpenSkill({ scope: target.scope, name, ...(target.scope === "project" ? { project: target.project } : {}) });
+          }} />
+        : installedTab}
+    </div> : <SkillsState />}
     {dialogs}
   </section>;
 }

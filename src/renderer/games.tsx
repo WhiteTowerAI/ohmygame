@@ -139,21 +139,21 @@ export function GamesPage({
   }
 
   return (
-    <CommunityPage onNavigate={onNavigate} scrollKey="games" wide title={t("community.title")} actions={(
-      <>
-        <CommunitySearch value={filters} onChange={changeFilters} />
-        <Button icon={<Gamepad2 size="sm" />} disabled={openingProfile || auth.state.status === "loading"} onClick={() => {
-          if (auth.state.status === "signed-in") window.location.hash = communityProfileHash(auth.state.user.id);
-          else {
-            setOpeningProfile(true);
-            void auth.requestAccessToken().then(token => { if (!token) setOpeningProfile(false); });
-          }
-        }}>{t("community.myGames")}</Button>
-      </>
-    )}>
-      <section className="community-section" aria-label={t("community.title")}>
+    <CommunityPage onNavigate={onNavigate} scrollKey="games" wide>
+      <section className="community-section community-list" aria-labelledby="community-heading">
+        {/* The sidebar names the page; the filters start it. */}
+        <h1 id="community-heading" className="visually-hidden">{t("community.title")}</h1>
         <div className="community-section-head is-sticky">
-          <CommunityToolbar value={filters} onChange={changeFilters} count={phase === "ready" ? visibleGames.length : undefined} />
+          <CommunityToolbar value={filters} onChange={changeFilters} count={phase === "ready" ? visibleGames.length : undefined}>
+            <CommunitySearch size="sm" value={filters} onChange={changeFilters} />
+            <Button size="sm" icon={<Gamepad2 size="sm" />} disabled={openingProfile || auth.state.status === "loading"} onClick={() => {
+              if (auth.state.status === "signed-in") window.location.hash = communityProfileHash(auth.state.user.id);
+              else {
+                setOpeningProfile(true);
+                void auth.requestAccessToken().then(token => { if (!token) setOpeningProfile(false); });
+              }
+            }}>{t("community.myGames")}</Button>
+          </CommunityToolbar>
         </div>
         {phase === "loading" && !games.length ? <GameGridSkeleton label={t("community.loading")} /> : null}
         {phase === "error" ? <CommunityState tone="error" action={<Button onClick={() => void load()}>{t("common.retry")}</Button>}>{error}</CommunityState> : null}

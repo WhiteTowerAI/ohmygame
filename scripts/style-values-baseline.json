@@ -83,7 +83,7 @@
   },
   "src/renderer/styles.css": {
     "color": 126,
-    "fontSize": 17,
+    "fontSize": 16,
     "fontWeight": 8,
     "radius": 66,
     "shadow": 19,

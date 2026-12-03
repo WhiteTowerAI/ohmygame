@@ -1328,84 +1328,17 @@ select.settings-search-input {
 }
 
 .sidebar-page-header {
-  display: grid;
-  gap: 20px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-6);
+  min-height: 34px;
   padding: 40px 0 20px;
 }
 
-.sidebar-page-header-breadcrumb {
-  --breadcrumb-bleed: max(
-    0px,
-    calc((100vw - var(--sidebar-width, 232px) - 72px - 1100px) / 2)
-  );
-  margin: 0 calc(-1 * var(--breadcrumb-bleed) - 12px);
-  padding: 18px 0 10px;
-}
-
-.sidebar-page-title-row {
-  display: flex;
-  min-width: 0;
-  min-height: 34px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-}
-
-.sidebar-page-header h1 {
-  margin: 0;
-  color: var(--text);
-  font-size: 22px;
-  font-weight: var(--weight-semibold);
-  line-height: 1.2;
-}
-
-/* A page's title keeps its line; its controls wrap beside or under it instead. */
-.sidebar-page-title-row > h1 {
-  flex: none;
-  white-space: nowrap;
-}
-
-.sidebar-page-breadcrumb {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-}
-
-.sidebar-page-breadcrumb button {
-  padding: 2px 0;
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  line-height: 16px;
-}
-
-.sidebar-page-breadcrumb button:hover {
-  color: var(--text);
-}
-
-.sidebar-page-breadcrumb > svg {
-  width: 12px;
-  height: 12px;
-  flex: 0 0 auto;
-  color: var(--text-faint);
-}
-
-.sidebar-page-breadcrumb h1 {
-  overflow: hidden;
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sidebar-page-toolbar {
-  min-width: 0;
+/* The page's actions, last after the heading or a way back, keep to the right. */
+.sidebar-page-header > :nth-child(n + 2):last-child {
+  margin-inline-start: auto;
 }
 
 /* A type's icon where it is chosen, plain like the menus' other icons. */
@@ -10984,15 +10917,7 @@ summary.work-summary:hover {
     padding: 0 18px 30px;
   }
   .sidebar-page-header {
-    gap: 16px;
     padding: 30px 0 16px;
-  }
-  .sidebar-page-header-breadcrumb {
-    margin: 0;
-  }
-  .sidebar-page-title-row {
-    flex-wrap: wrap;
-    gap: 14px;
   }
 
   .home-whats-new-item {

@@ -38,8 +38,8 @@
   overflow-wrap: anywhere;
 }
 
-/* Four across at most, as Home's shelves (home.css): a wider page makes
-   the cards bigger, so a card is the same size on every page. */
+/* Four across, five on a wide page, three and two as it narrows: the cards
+   grow with the page between steps. */
 .projects-grid {
   --project-columns: 4;
   display: grid;
@@ -90,9 +90,21 @@
   font-size: var(--text-sm);
 }
 
+@container projects (min-width: 1200px) {
+  .projects-grid {
+    --project-columns: 5;
+  }
+}
+
+/* Where the search and the controls no longer fit one row, the search takes
+   the first row and the controls the next. */
 @container projects (max-width: 760px) {
   .projects-grid {
     --project-columns: 3;
+  }
+
+  .projects-search {
+    width: 100%;
   }
 }
 
@@ -113,10 +125,6 @@
   .project-row-type,
   .project-row-time {
     display: none;
-  }
-
-  .projects-search {
-    width: 100%;
   }
 }
 

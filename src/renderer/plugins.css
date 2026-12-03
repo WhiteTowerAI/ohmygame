@@ -1249,10 +1249,6 @@
 }
 
 @media (max-width: 760px) {
-  .plugins-page .sidebar-page-title-row {
-    flex-wrap: wrap;
-  }
-
   .plugins-toolbar {
     width: 100%;
   }

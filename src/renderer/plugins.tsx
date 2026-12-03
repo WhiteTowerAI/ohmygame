@@ -445,18 +445,17 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
       </div>
       {pluginPage()}
     </> : <>
-      <SidebarPageHeader title={t("plugins.title")} actions={<div className="plugins-toolbar">
+      <SidebarPageHeader title={t("plugins.title")} lead={<Tabs<PluginsTab> variant="pills" label={t("plugins.title")} value={tab} onChange={setTab} tabs={[
+        { value: "discover", label: t("plugins.discoverTab") },
+        { value: "installed", label: t("plugins.installedTab"), attention: toUpdate.length ? t("plugins.updatesAvailable") : undefined },
+        { value: "mine", label: t("plugins.mineTab"), attention: toUpdate.some(({ plugin }) => isMine(plugin)) ? t("plugins.updatesAvailable") : undefined },
+      ]} />} actions={<div className="plugins-toolbar">
         {/* One search for whichever tab is open. */}
         <SearchInput value={query} onChange={search} placeholder={t(tab === "installed" ? "plugins.searchInstalled" : tab === "mine" ? "plugins.searchMine" : "plugins.search")} label={t("plugins.searchLabel")} />
         <DropdownMenu placement="bottom-end" items={addItems} trigger={(props) => (
           <Button {...props} variant="primary" icon={<CirclePlus size="sm" />}>{t("plugins.add")}</Button>
         )} />
       </div>} />
-      <Tabs<PluginsTab> variant="pills" label={t("plugins.title")} value={tab} onChange={setTab} tabs={[
-        { value: "discover", label: t("plugins.discoverTab") },
-        { value: "installed", label: t("plugins.installedTab"), attention: toUpdate.length ? t("plugins.updatesAvailable") : undefined },
-        { value: "mine", label: t("plugins.mineTab"), attention: toUpdate.some(({ plugin }) => isMine(plugin)) ? t("plugins.updatesAvailable") : undefined },
-      ]} />
       <div className="plugins-panel" role="tabpanel" aria-label={t(`plugins.${tab}Tab`)}>
         {/* An open plugin's page says itself when it's loading, and keeps what's typed in it while the service reconnects. */}
         {split ? discoverTab : <>

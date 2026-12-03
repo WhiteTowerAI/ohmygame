@@ -210,13 +210,15 @@ export function ProjectsPage({ projectType = "all", query = "", sort = "updated"
       >
         <SidebarPageHeader
           title={t("projects.title")}
+          lead={(
+            <div className="projects-search">
+              {/* The sidebar's Search focuses this field by its id. */}
+              <SearchInput id="projects-search-input" value={query} label={t("projects.search")} placeholder={t("projects.search")}
+                onChange={(value) => onFiltersChange({ ...filters, query: value }, true)} />
+            </div>
+          )}
           actions={(
             <div className="projects-controls">
-              <div className="projects-search">
-                {/* The sidebar's Search focuses this field by its id. */}
-                <SearchInput id="projects-search-input" value={query} label={t("projects.search")} placeholder={t("projects.search")}
-                  onChange={(value) => onFiltersChange({ ...filters, query: value }, true)} />
-              </div>
               <Select<ProjectType | "all"> label={t("creator.projectType")} value={projectType}
                 onChange={(type) => onFiltersChange({ ...filters, projectType: type === "all" ? undefined : type })}
                 options={[{ value: "all", label: t("projects.allTypes") }, ...PROJECT_TYPES.map(({ value, label }) => ({ value, label }))]} />
