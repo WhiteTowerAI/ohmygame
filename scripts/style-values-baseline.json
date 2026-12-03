@@ -38,10 +38,6 @@
     "zIndex": 1
   },
   "src/renderer/onboarding.css": {
-    "color": 4,
-    "fontSize": 4,
-    "radius": 4,
-    "shadow": 3,
     "zIndex": 1
   },
   "src/renderer/panel-layout.css": {

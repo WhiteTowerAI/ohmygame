@@ -24,6 +24,21 @@ export function readLanguagePreference(): LanguagePreference {
   }
 }
 
+/** Saves and applies the UI language in place without reloading the page. */
+export function applyLanguagePreference(preference: LanguagePreference): UiLanguage {
+  try {
+    if (preference === "system") localStorage.removeItem(LANGUAGE_STORAGE_KEY);
+    else localStorage.setItem(LANGUAGE_STORAGE_KEY, preference);
+  } catch {
+    // Still switch the active session language when storage is unavailable.
+  }
+  const next = resolveLanguage(preference, systemLanguages());
+  language = next;
+  void i18next.changeLanguage(next);
+  if (typeof document !== "undefined") document.documentElement.lang = next;
+  return next;
+}
+
 /** Saves the preference and reloads, so every screen renders in the new language. */
 export function setLanguagePreference(preference: LanguagePreference): void {
   try {
@@ -50,8 +65,8 @@ function systemLanguages(): readonly string[] {
     : (navigator.languages ?? [navigator.language]);
 }
 
-/** Fixed for the page lifetime; module-level labels may call `t` at import time. */
-export const language = resolveLanguage(
+/** Updated in place during setup; Settings reloads when changing it later. */
+export let language: UiLanguage = resolveLanguage(
   readLanguagePreference(),
   systemLanguages(),
 );

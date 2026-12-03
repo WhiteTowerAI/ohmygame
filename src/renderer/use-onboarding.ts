@@ -52,12 +52,18 @@ export function useOnboarding(eligible: boolean) {
     setReplaying(true);
   }
 
+  function close() {
+    setReplaying(false);
+    setRetry((value) => value + 1);
+  }
+
   return {
     state,
     error,
     replaying,
     save,
     open,
+    close,
     retry: () => setRetry((value) => value + 1),
   };
 }
