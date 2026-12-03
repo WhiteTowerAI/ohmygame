@@ -1,6 +1,6 @@
 import { AgentMediaModels } from "../src/daemon/agent-media-models.js";
 import { MediaRequests } from "../src/daemon/media-requests.js";
-import type { ImageModel, Model3DModel, ProjectState, RunImageToolRequest, VideoModel } from "../src/shared/contracts.js";
+import type { ImageModel, MediaModelUsage, Model3DModel, ProjectState, RunImageToolRequest, VideoModel } from "../src/shared/contracts.js";
 import type { AudioModel } from "../src/shared/audio.js";
 import { ToolBridge } from "../src/daemon/agent-runtimes/tool-bridge.js";
 import { appendSystemPromptForProject } from "../src/daemon/agent-prompts.js";
@@ -382,7 +382,8 @@ describe("agent tools", () => {
     const requests = new MediaRequests({
       image: async () => ({ models: [square, portrait, codex], defaultModel: square, providers: [] }),
     });
-    const models = new AgentMediaModels(requests, undefined, () => defaults);
+    let off: MediaModelUsage[] = [];
+    const models = new AgentMediaModels(requests, undefined, () => defaults, undefined, (usage) => off.includes(usage));
     const generate = vi.fn<ImageGenerator["generate"]>().mockResolvedValue({ bytes: Buffer.from("generated image"), mediaType: "image/webp" });
     const runner = new ToolRunner(directory, { generate }, undefined, undefined, undefined,
       async (toolId, input) => toolId === "generate-image" ? await requests.image(input as RunImageToolRequest, defaults?.image) ?? input : input);
@@ -437,6 +438,12 @@ describe("agent tools", () => {
     defaults = undefined;
     const refreshed = await inspect.execute("refreshed", { media: "image" }, undefined, undefined, {} as never);
     expect(refreshed.details).toMatchObject({ effective: { id: square.id } });
+    // A kind the person turned off is refused before anything is generated, even with a model named.
+    off = ["image"];
+    const calls = generate.mock.calls.length;
+    await expect(tool.execute("off", { prompt: "A forest", imageModel: square }, undefined, undefined, {} as never)).rejects.toThrow("Generating images is turned off");
+    expect(generate).toHaveBeenCalledTimes(calls);
+    expect((await inspect.execute("off", { media: "image" }, undefined, undefined, {} as never)).details).toMatchObject({ effective: null, generationOff: true });
   });
 
   it("reports audio defaults by kind and describes the current video", async () => {
@@ -468,6 +475,12 @@ describe("agent tools", () => {
     });
     expect(audioCatalog).toHaveBeenCalledTimes(3);
     expect(videoCatalog).toHaveBeenCalledOnce();
+    // Audio without a kind counts as what its model makes; naming the kind gets past another kind being off.
+    const noMusic = new AgentMediaModels(new MediaRequests({}), audioCatalog, () => undefined, undefined, (usage) => usage === "music");
+    await expect(noMusic.assertOn({ model: music })).rejects.toThrow("Generating music is turned off");
+    await expect(noMusic.assertOn({ model: voice })).resolves.toBeUndefined();
+    await expect(noMusic.assertOn({ kind: "speech", model: music })).resolves.toBeUndefined();
+    expect(await noMusic.inspect("audio", { kind: "music" })).toMatchObject({ effective: null, generationOff: true });
     // Options the selected model doesn't declare are reported, using generation's own choice of model.
     expect(await models.ignored("audio", { prompt: "Rain", kind: "music", loop: true, pitch: 2, speed: 10 })).toEqual(["loop", "pitch", "speed"]);
     expect(await models.ignored("audio", { prompt: "Hello", kind: "speech", speed: 10, dialect: "en-GB" })).toEqual(["dialect"]);

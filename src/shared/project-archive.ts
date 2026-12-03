@@ -42,6 +42,7 @@ export const PROJECT_SETTING_KEYS = [
   "previewPath",
   "previewViewport",
   "mediaModelDefaults",
+  "mediaGenerationOff",
   "appearance",
   ...PREVIEW_SETTING_KEYS,
 ] as const satisfies readonly (keyof ProjectState)[];

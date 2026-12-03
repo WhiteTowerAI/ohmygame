@@ -10,7 +10,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { defineTool, type ToolDefinition as PiToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { IMAGE_ASPECT_RATIOS, IMAGE_MAX_REFERENCE_IMAGES, IMAGE_RESOLUTIONS, IMAGE_SIZE_ASPECT_RATIOS, VIDEO_ASPECT_RATIOS, VIDEO_RESOLUTIONS, MODEL_3D_MIN_POLYCOUNT, type Model3DAnimationAction, type PlanState, type ProjectState, type PromptMode, type QuestionnaireResult, type QuestionnaireInput, type RunImageToolRequest, type RunVideoToolRequest, type ToolId, type ToolJob, type ToolRun } from "../shared/contracts.js";
+import { IMAGE_ASPECT_RATIOS, IMAGE_MAX_REFERENCE_IMAGES, IMAGE_RESOLUTIONS, IMAGE_SIZE_ASPECT_RATIOS, VIDEO_ASPECT_RATIOS, VIDEO_RESOLUTIONS, MODEL_3D_MIN_POLYCOUNT, type ModelRef, type Model3DAnimationAction, type PlanState, type ProjectState, type PromptMode, type QuestionnaireResult, type QuestionnaireInput, type RunImageToolRequest, type RunVideoToolRequest, type ToolId, type ToolJob, type ToolRun } from "../shared/contracts.js";
 import { DEFAULT_ANIMATION_ACTION_IDS, DEFAULT_CHARACTER_HEIGHT_METERS, DEFAULT_IMAGE_NODE_CONFIG, DEFAULT_VIDEO_NODE_CONFIG, MAX_ANIMATION_ACTIONS, normalizeModel3DConfig } from "../shared/generation-config.js";
 import { IMAGE_NODE_PARAM_NAMES, imageModelParams, model3DOptions } from "../shared/canvas-node-params.js";
 import { buildsWebPreview, supportsWebPreview } from "../shared/project-runtime.js";
@@ -26,7 +26,7 @@ import { checkCanvasWorkspace } from "./canvas-check.js";
 import type { CanvasGenerationReuse, CanvasStore } from "./canvas-workspace.js";
 import { readProjectAssets, registerProjectAsset } from "./project-assets.js";
 import { CanvasError } from "./canvas-files.js";
-import { AUDIO_KINDS, AUDIO_OUTPUT_FORMATS, AUDIO_PROMPT_MAX_LENGTH, AUDIO_SAMPLE_RATES, AUDIO_VOICE_ID_MAX_LENGTH, AUDIO_VOICE_ID_PATTERN, audioSettings, type AudioGenerationRequest } from "../shared/audio.js";
+import { AUDIO_KINDS, AUDIO_OUTPUT_FORMATS, AUDIO_PROMPT_MAX_LENGTH, AUDIO_SAMPLE_RATES, AUDIO_VOICE_ID_MAX_LENGTH, AUDIO_VOICE_ID_PATTERN, audioSettings, type AudioGenerationRequest, type AudioKind } from "../shared/audio.js";
 import { inspectPluginDraft } from "./plugin-draft.js";
 import { composeGif, composeVideo, cropImage, extractGifFrames, extractVideoStrip, splitImageGrid, withMediaTask, zipMediaOutputs, type MediaOutput } from "./media-tools.js";
 import { MAX_MEDIA_FRAMES } from "../shared/media-tools.js";
@@ -145,6 +145,8 @@ export function createAgentTools(
   panelScreenshots?: PanelScreenshots,
   forkPlugin?: ForkPlugin,
 ): PiToolDefinition[] {
+  // The person can turn a kind of media off for the agent; their own canvas nodes still generate.
+  const assertOn = async (usage: Parameters<AgentMediaModels["assertOn"]>[0]) => { await mediaModels?.assertOn(usage); };
   const sourcesFirst = searchAssets
     ? " For a game asset, call asset_search first unless you already searched for it in this conversation: the asset sources the person turned on may already have a suitable one, and asset_use adds it."
     : "";
@@ -476,6 +478,7 @@ export function createAgentTools(
     }),
     execute: async (_toolCallId, input, signal) => {
       signal?.throwIfAborted();
+      await assertOn("image");
       if (input.size !== undefined && (input.resolution !== undefined || input.aspectRatio !== undefined)) throw new Error("Image size cannot be combined with resolution or aspect ratio");
       // What the call asked for, to report the options the model won't apply.
       const request = {
@@ -559,6 +562,7 @@ export function createAgentTools(
     }),
     execute: async (_toolCallId, input, signal) => {
       signal?.throwIfAborted();
+      await assertOn("3d");
       if (input.imagePath && input.imagePaths) throw new Error("Use imagePath or imagePaths, not both");
       const imagePaths = input.imagePaths ?? (input.imagePath ? [input.imagePath] : undefined);
       const made = await makeMedia("model-3d", input, async (reference, current) => {
@@ -604,6 +608,7 @@ export function createAgentTools(
     }),
     execute: async (_toolCallId, input, signal) => {
       signal?.throwIfAborted();
+      await assertOn("3d");
       const source = await getWorkspaceMedia(project.workspacePath, input.modelPath);
       if (source.contentType !== "model/gltf-binary") throw new Error("Only GLB models can be animated");
       // Actions belong to the provider and rig version, so they are looked up for the ones the node will use,
@@ -648,6 +653,7 @@ export function createAgentTools(
     }),
     execute: async (_toolCallId, input, signal) => {
       signal?.throwIfAborted();
+      await assertOn("video");
       const made = await makeMedia("video", input, async (reference, current) => {
         const model = input.model ?? current?.model;
         // The node keeps the options generation would choose, as a node made on the canvas does.
@@ -828,6 +834,7 @@ export function createAgentTools(
         ...audioSettings(input), prompt: input.prompt, kind: input.kind, model: input.model,
         durationSeconds: input.durationSeconds, loop: input.loop, instrumental: input.instrumental,
       };
+      await assertOn({ kind: input.kind, model: input.model });
       const ignored = mediaModels ? mediaModels.ignored("audio", request, signal).catch(() => []) : Promise.resolve([]);
       const made = await makeMedia("audio", input, async (_reference, current) => {
         // A prompt of its own replaces the text the node read its prompt from; other settings left out stay.
@@ -885,6 +892,9 @@ export function createAgentTools(
       };
       for (const nodeId of input.nodeIds) visit(nodeId, []);
       const generate = async (nodeId: string): Promise<{ job: ToolJob; text: string }> => {
+        const node = board.nodes.find((item) => item.id === nodeId);
+        const usage = node && nodeUsage(node);
+        if (usage) await assertOn(usage);
         const { job, reused } = await runCanvasNode(canvasStore, project.id, input.boardId, nodeId, { reuse: !input.regenerate }, signal);
         const { assets } = await readProjectAssets(project.workspacePath);
         const paths = job.run?.files.map((file) => file.assetId && assets[file.assetId]?.path).filter(Boolean) ?? [];
@@ -1041,4 +1051,14 @@ export function pluginChangeNote(run: Pick<ToolRun, "prompt" | "pluginChanges">)
   if (!run.pluginChanges?.length) return "";
   const who = run.pluginChanges.map((change) => `${change.plugin} ${change.version} (${change.fields.join(", ")})`).join("; ");
   return `\nPlugins in this project changed the request before it was generated: ${who}.${run.pluginChanges.some((change) => change.fields.includes("prompt")) ? ` The prompt used was: ${run.prompt}` : ""}`;
+}
+
+/** Which kind of media a node makes, for the person's setting turning a kind off for the agent. */
+function nodeUsage(node: { type: string; data?: unknown }): Parameters<AgentMediaModels["assertOn"]>[0] | undefined {
+  const data = (node.data ?? {}) as { backgroundRemoval?: boolean; kind?: AudioKind; model?: ModelRef };
+  if (node.type === "image") return data.backgroundRemoval ? undefined : "image";
+  if (node.type === "video") return "video";
+  if (node.type === "model-3d" || node.type === "animate-3d") return "3d";
+  if (node.type === "audio") return { kind: data.kind, model: data.model };
+  return undefined;
 }

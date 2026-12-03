@@ -46,8 +46,8 @@ The settings file looks like this:
 }
 ```
 
-It holds the name, preview and run settings, media model defaults and
-appearance: the keys listed in `PROJECT_SETTING_KEYS`. A key is present only
+It holds the name, preview and run settings, media model defaults, the media
+kinds turned off for the agent (`mediaGenerationOff`) and appearance: the keys listed in `PROJECT_SETTING_KEYS`. A key is present only
 when the project sets it. The type is the one `ohmygame.json` names. `kind`
 names the app's type where that file doesn't tell it: `web-game` or
 `asset-canvas`, which it calls `general` (no `kind` is a General project), and
