@@ -50,7 +50,8 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
   const [marketError, setMarketError] = useState<string>();
   const [shownTab, showTab] = useState<SkillsTab>();
   const [updates, setUpdates] = useState<SkillUpdate[]>([]);
-  const [pluginsOpen, setPluginsOpen] = useState(false);
+  // Plugins' Skills follow the search until the section is opened or folded by hand.
+  const [pluginsOpen, setPluginsOpen] = useState<boolean>();
   const pluginsId = useId();
 
   async function load(): Promise<void> {
@@ -207,7 +208,7 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
     plugin.skills.map(({ name, description }) => `${name} ${description}`).join(" ")));
   const nothing = !global.length && !projectGroups.length;
   // Plugins' Skills are managed in Plugins: folded away until asked for, or found by a search.
-  const pluginsShown = pluginsOpen || (!!normalized && fromPlugins.length > 0);
+  const pluginsShown = pluginsOpen ?? (!!normalized && fromPlugins.length > 0);
 
   const installedTab = <>
     {phase === "ready" && error ? <Alert tone="danger" title={error} /> : null}

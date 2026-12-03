@@ -118,10 +118,14 @@ describe("SkillsPage", () => {
     expect(groups()).toEqual([]);
     expect(host.querySelector(".skills-plugin-row")?.textContent).toBe("GodotGodot Flow");
     expect(host.querySelector(".ui-empty")).toBeNull();
+    // Folding it by hand wins over the search.
+    await act(async () => host.querySelector<HTMLButtonElement>(".skills-from-plugins-toggle")!.click());
+    expect(host.querySelector(".skills-plugin-row")).toBeNull();
 
     await type(host.querySelector<HTMLInputElement>('input[type="search"]')!, "");
     expect(host.querySelector(".skills-plugin-row")).toBeNull();
     await act(async () => host.querySelector<HTMLButtonElement>(".skills-from-plugins-toggle")!.click());
+    expect(host.querySelector(".skills-from-plugins-toggle")!.getAttribute("aria-expanded")).toBe("true");
     await act(async () => host.querySelector<HTMLButtonElement>(".skills-plugin-row")!.click());
     expect(onOpenPlugin).toHaveBeenCalledWith("acme/godot");
     await act(async () => host.querySelector<HTMLButtonElement>(".skills-row-open")!.click());
