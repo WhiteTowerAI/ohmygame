@@ -39,6 +39,14 @@ that mix pixel sizes, such as a large portrait beside small sprites, have no
 single grid; the detected size can change with small differences in the input,
 and the larger pixels come out uneven.
 
+Fixing and checking pixel art decode and encode with sharp on the daemon's
+main thread, and do their own pixel loops (`src/daemon/pixel-art-grid.ts` and
+`src/daemon/pixel-art-measure.ts`) on one worker thread, which on a large
+image takes 100 ms or more and would otherwise hold up every other request.
+`src/daemon/pixel-art-thread.ts` starts the worker on first use and stops it
+after a minute without work; a job whose worker fails returns an error, and
+the next job starts a new worker.
+
 GIF extraction runs immediately and creates a node for each extracted frame.
 Crop enters selection mode directly on the original canvas image. Drag anywhere
 on the image to draw a selection, or drag its border and eight handles to move
@@ -142,7 +150,8 @@ The Canvas media API operation `check-pixel-art` returns
 `{ kind: "pixel-check", checks }` and accepts optional settings to compare
 against: `width` and `height`, `colors`, `baseline` (feet row), and `outline`
 (`#rrggbb`, which then counts the share of the outer ring in that colour and
-requires 80%). The implementation is `src/daemon/pixel-art-check.ts`.
+requires 80%). The implementation is `src/daemon/pixel-art-check.ts`, with
+the measurements in `src/daemon/pixel-art-measure.ts`.
 
 ## Character image generation
 
