@@ -40,7 +40,7 @@ describe("OhMyGame Pi environment", () => {
     const files = await pluginCreatorSkill(path.resolve("packages/plugin-ui"));
     expect(Object.keys(files)).toEqual(expect.arrayContaining(["references/page-api.d.ts", "references/page-components.d.ts"]));
     for (const [file, contents] of Object.entries(files)) {
-      for (const [, target] of contents.matchAll(/\]\(([^)#\s]+)\)/g)) {
+      for (const [, target] of contents.matchAll(/\]\(([^)#\s]+)(?:#[^)\s]*)?\)/g)) {
         if (/^[a-z]+:/.test(target)) continue;
         expect(files, `${file} links ${target}`).toHaveProperty([path.posix.join(path.posix.dirname(file), target)]);
       }
