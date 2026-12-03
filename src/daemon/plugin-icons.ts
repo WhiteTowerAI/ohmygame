@@ -176,7 +176,7 @@ export function registerPluginIconRoutes(
   );
 }
 
-export function sendImage(
+function sendImage(
   ifNoneMatch: string | undefined,
   reply: FastifyReply,
   image: { bytes: Buffer; mediaType: string; revision: string },
