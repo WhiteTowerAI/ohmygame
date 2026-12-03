@@ -957,6 +957,7 @@ const en = {
     importFolder: "Choose project",
     allProjects: "All projects",
     toCommunity: "Go to Community",
+    communityPopular: "Popular in Community",
     projectType: "Project type",
     firstTitle: "What game do you want to make?",
     firstHint: "Pick one to start. You can change anything as you go.",

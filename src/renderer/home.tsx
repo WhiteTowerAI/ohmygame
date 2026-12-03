@@ -1,6 +1,6 @@
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { CircleHelp, Plus, RefreshCw } from "./icons.js";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import type { ProjectState } from "../shared/contracts.js";
 import { listPluginStarters, listProjects, waitForRuntime } from "./api.js";
 import type { ProjectPluginCommand } from "../shared/plugins.js";
@@ -21,6 +21,9 @@ import { Button, IconButton, Tooltip } from "./ui/index.js";
 import "./home.css";
 import type { OnboardingStart } from "./onboarding.js";
 import { t } from "./i18n.js";
+
+// Community's cards and styles load with the section, not with Home.
+const HomeCommunity = lazy(() => import("./home-community.js").then((module) => ({ default: module.HomeCommunity })));
 
 interface HomeProps {
   inert?: boolean;
@@ -159,10 +162,14 @@ export function Home({ onNavigate, onOpen, inert = false, start, onStartHandled 
           {visibleExamples.length > 0 ? <section className="home-section home-explore" aria-labelledby="home-examples-heading">
             <header className="home-section-head">
               <h2 id="home-examples-heading">{t("home.startFromTemplate")}</h2>
-              <Button size="sm" variant="ghost" onClick={() => onNavigate("community")}>{t("home.toCommunity")}</Button>
             </header>
             <ExampleShelf examples={visibleExamples} covers={exampleCovers} onOpenProject={onOpen} />
           </section> : null}
+
+          {/* Last, as a feed ends: what others are playing, with the way to the rest. */}
+          <Suspense fallback={null}>
+            <HomeCommunity columns={columns} onCommunity={() => onNavigate("community")} />
+          </Suspense>
         </div>
       </main>
       {projectActions.dialogs}
