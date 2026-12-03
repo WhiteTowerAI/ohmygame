@@ -48,7 +48,7 @@ import { moveSidebarProject, PROJECT_COUNTS, PROJECTS_CHANGED_EVENT, publishSide
 import type { ConversationSummary, ProjectState } from "../shared/contracts.js";
 import { language, t } from "./i18n.js";
 import { SKILLS_ENTRY_VISIBLE } from "./skills-entry.js";
-import { openCommandMenu, shortcut, shortcutKeys } from "./command-menu.js";
+import { openCommandMenu, shortcut } from "./command-menu.js";
 import "./app-sidebar.css";
 
 export type SidebarActive = SidebarPage | "settings";
