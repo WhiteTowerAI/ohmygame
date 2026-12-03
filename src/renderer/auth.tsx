@@ -147,7 +147,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<CommunityAuthor>();
   const signedInId = state.status === "signed-in" ? state.user.id : undefined;
   useEffect(() => {
-    setProfile(undefined);
+    // Another account's profile goes; the same account keeps its own while the daemon restarts.
+    setProfile((current) => current?.id === signedInId ? current : undefined);
     if (!signedInId) return;
     let active = true;
     const token = localDebug ? Promise.resolve(LOCAL_DEBUG_ACCESS_TOKEN) : supabase ? getAccessToken(supabase) : Promise.resolve(undefined);
@@ -189,7 +190,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     rename: profile ? async (displayName) => {
       const accessToken = localDebug ? LOCAL_DEBUG_ACCESS_TOKEN : supabase ? await getAccessToken(supabase) : undefined;
       if (!accessToken) throw new Error(t("auth.expired"));
-      setProfile(await renameAccount(accessToken, displayName));
+      const renamed = await renameAccount(accessToken, displayName);
+      // An answer that arrives after a switch to another account leaves that account's profile.
+      setProfile((current) => current?.id === renamed.id ? renamed : current);
     } : undefined,
   }), [state, profile]);
 
