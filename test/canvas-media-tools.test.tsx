@@ -297,7 +297,7 @@ it("shows only categories until opened, including GIF and frame actions on gener
     "Extract GIF frames", "Compose GIF", "Compose video",
   ]);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Image tools"]')!.click());
-  expect([...container.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Remove background", "Crop image", "Fix pixel art", "Check pixel art"]);
+  expect([...container.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Remove background", "Crop image"]);
   await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(container.querySelector('[role="menuitem"]')).toBeNull();
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Frame Animation"]')!.click());
@@ -305,60 +305,11 @@ it("shows only categories until opened, including GIF and frame actions on gener
   expect(container.querySelector('[role="menuitem"]')).toBeNull();
 });
 
-it("runs pixel-art fixing immediately and creates a derived asset", async () => {
-  runMedia.mockResolvedValue({ kind: "asset", asset: {
-    id: "fixed", name: "pixel-art-fixed.png", path: "pixel-art-fixed.png", size: 1,
-    mediaType: "image", contentType: "image/png", createdAt: "2026-01-01T00:00:00.000Z",
-  } });
+it("shows a direct media processing error", async () => {
+  runMedia.mockRejectedValue(new Error("Grid split failed"));
   await select("first");
-  await chooseTool("Image tools", "Fix pixel art");
-  await vi.waitFor(() => expect(runMedia).toHaveBeenCalledWith("p", {
-    boardId: "b", operation: "fix-pixel-art", assetIds: ["first"], options: {},
-  }));
-  // What it made shows on the board, with no notice on top of it.
-  await vi.waitFor(() => expect(captured.props?.nodes.some((node) => node.data.assetId === "fixed")).toBe(true));
-  expect(container.querySelector(".canvas-notice")).toBeNull();
-});
-
-it("checks pixel art without creating nodes and lists failed rules", async () => {
-  runMedia.mockResolvedValue({ kind: "pixel-check", checks: {
-    reports: [{ width: 64, height: 64, scale: 1, passed: false, items: [{ id: "colors", status: "fail", value: "40", expected: "≤ 16" }] }],
-  } });
-  await select("second");
-  await chooseTool("Image tools", "Check pixel art");
-  await vi.waitFor(() => expect(runMedia).toHaveBeenCalledWith("p", {
-    boardId: "b", operation: "check-pixel-art", assetIds: ["second"], options: { colors: 16 },
-  }));
-  const dialog = await vi.waitFor(() => container.querySelector('[role="dialog"][aria-label="Pixel art check"]')!);
-  expect(dialog.textContent).toContain("1 image has failed checks.");
-  expect(dialog.querySelector("tr.is-fail")!.textContent).toContain("Colors");
-  expect(captured.props!.nodes).toHaveLength(2);
-});
-
-it.each([
-  { selected: "first", pixelStyle: undefined, options: {} },
-  { selected: "second", pixelStyle: "coarse" as const, options: { colors: 8 } },
-  { selected: "second", pixelStyle: "detailed" as const, options: { colors: 48 } },
-])("checks $selected with the relevant saved palette $pixelStyle", async ({ selected, pixelStyle, options }) => {
-  if (pixelStyle) {
-    const image = captured.props!.nodes.find((node) => node.id === selected)!;
-    await act(async () => captured.props!.onNodesChange!([
-      { type: "replace", id: selected, item: { ...image, data: { ...image.data, pixelStyle } } },
-    ]));
-  }
-  runMedia.mockResolvedValue({ kind: "pixel-check", checks: { reports: [] } });
-  await select(selected);
-  await chooseTool("Image tools", "Check pixel art");
-  await vi.waitFor(() => expect(runMedia).toHaveBeenCalledWith("p", {
-    boardId: "b", operation: "check-pixel-art", assetIds: [selected], options,
-  }));
-});
-
-it("shows a direct pixel-art processing error", async () => {
-  runMedia.mockRejectedValue(new Error("Pixel-art processing failed"));
-  await select("first");
-  await chooseTool("Image tools", "Fix pixel art");
-  await vi.waitFor(() => expect(container.textContent).toContain("Pixel-art processing failed"));
+  await chooseTool("Grid split", "4 cells (2 × 2)");
+  await vi.waitFor(() => expect(container.textContent).toContain("Grid split failed"));
 });
 
 it("opens categories on hover and disables every multi-image tool for one image", async () => {

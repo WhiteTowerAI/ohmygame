@@ -80,10 +80,6 @@ Environment and object prompts do not receive human facial rules. References
 supply subject design and essential colors, even when the source is already
 pixel art; the pixel style determines rendering complexity. Portraits and
 reference-sheet close-ups keep the same pixel scale and detail budget.
-Check pixel art uses the color budget a node's prompt states ("Use no more than
-16 colors"). Earlier presets keep their saved coarse, classic, or detailed
-budget. For other images and selections with different budgets, the check
-reports color counts without a shared palette limit.
 
 Subject consistency means retaining the hairstyle or head silhouette, body
 proportions, main costume shapes, primary color blocks, essential equipment,
