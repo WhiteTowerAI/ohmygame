@@ -27,9 +27,6 @@
     "shadow": 2,
     "zIndex": 9
   },
-  "src/renderer/home.css": {
-    "radius": 1
-  },
   "src/renderer/library.css": {
     "shadow": 1
   },

@@ -145,9 +145,9 @@
   outline-offset: 4px;
 }
 
+/* The same cover as a project card's and a game's, so the shelves line up. */
 .home-explore .home-whats-new-icon {
-  aspect-ratio: 16 / 10;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
   transition: filter var(--duration-fast);
 }
