@@ -155,11 +155,9 @@ export function createAgentTools(
     signal?.throwIfAborted();
     if (board) {
       const { reads, ...placed } = await board.placeGeneration(project.id, target, type, settings);
-      const { job } = await runCanvasNode(board, project.id, placed.boardId, placed.nodeId, { reuse: false, reads }, signal).catch((cause: unknown) => {
-        // The node this call added stays with its settings, so trying again on it doesn't leave a second one.
-        if (target.nodeId === undefined && cause instanceof Error && !signal?.aborted) cause.message += `\nThe node stays on the canvas: board ${placed.boardId}, node ${placed.nodeId}. Pass that nodeId to try again on it.`;
-        throw cause;
-      });
+      // A node this call added stays when its generation fails, so trying again on it doesn't leave a second one.
+      const failed = target.nodeId === undefined ? `The node stays on the canvas: board ${placed.boardId}, node ${placed.nodeId}. Pass that nodeId to try again on it.` : undefined;
+      const { job } = await runCanvasNode(board, project.id, placed.boardId, placed.nodeId, { reuse: false, reads, ...(failed ? { failed } : {}) }, signal);
       const output = job.run?.files.find((file) => file.role === "audio") ?? job.run?.files[0];
       const asset = output?.assetId ? (await readProjectAssets(project.workspacePath)).assets[output.assetId] : undefined;
       if (!job.run || !output?.assetId || !asset) throw new Error("Generation saved no file");
@@ -566,11 +564,13 @@ export function createAgentTools(
       if (input.imagePath && input.imagePaths) throw new Error("Use imagePath or imagePaths, not both");
       const imagePaths = input.imagePaths ?? (input.imagePath ? [input.imagePath] : undefined);
       const made = await makeMedia("model-3d", input, async (reference, current) => {
-        const operation = input.operation ?? current?.operation ?? "image", source = input.sourcePath ? await reference(input.sourcePath) : current?.source;
-        // A node's prompt is what its operation reads, so a call that changes the operation doesn't keep it.
-        const described = (current?.operation ?? "image") === operation ? current : undefined, prompt = input.prompt ?? described?.prompt;
+        const operation = input.operation ?? current?.operation ?? "image";
+        // The prompt, pictures, source model and options are what an operation reads, so a call that changes the
+        // operation keeps none of the node's; its model and face count still apply.
+        const same = (current?.operation ?? "image") === operation ? current : undefined;
+        const prompt = input.prompt ?? same?.prompt, source = input.sourcePath ? await reference(input.sourcePath) : same?.source;
         // Only the options themselves; the face count and texture settings are checked on their own.
-        const options = input.options ? model3DOptions(input.options) : current && model3DOptions(current.params);
+        const options = input.options ? model3DOptions(input.options) : same && model3DOptions(same.params);
         const asked = input.model ?? current?.model;
         // The node keeps the model generation would choose, with face count and texture settings in that model's range.
         const { ref: model, model: connected } = await tools.model3D(operation, asked, project.id);
@@ -580,10 +580,10 @@ export function createAgentTools(
           operation,
           ...(prompt ? { prompt } : {}),
           // A prompt of its own replaces the text the node read its prompt from.
-          ...(input.prompt === undefined && described?.promptSource ? { promptSource: described.promptSource } : {}),
+          ...(input.prompt === undefined && same?.promptSource ? { promptSource: same.promptSource } : {}),
           ...(source ? { source } : {}), ...(model ? { model } : {}),
           params: { targetPolycount: config.targetPolycount, texture: config.texture, pbr: config.pbr, ...options },
-          images: imagePaths ? await Promise.all(imagePaths.map(reference)) : current?.images ?? [],
+          images: imagePaths ? await Promise.all(imagePaths.map(reference)) : same?.images ?? [],
         };
       }, signal);
       return {
@@ -993,7 +993,8 @@ export const CANCEL_GENERATION = Symbol("cancel generation");
  * node's own button can cancel it. Cancelling the call itself cancels a run it
  * started.
  */
-async function runCanvasNode(canvasStore: CanvasStore, projectId: string, boardId: string, nodeId: string, options: { reuse: boolean; reads?: string }, signal?: AbortSignal, retried = false): Promise<{ job: ToolJob; reused?: CanvasGenerationReuse }> {
+/** `failed`: said after the error when the job failed, not when it was stopped and may still be running. */
+async function runCanvasNode(canvasStore: CanvasStore, projectId: string, boardId: string, nodeId: string, options: { reuse: boolean; reads?: string; failed?: string }, signal?: AbortSignal, retried = false): Promise<{ job: ToolJob; reused?: CanvasGenerationReuse }> {
   signal?.throwIfAborted();
   let job: Awaited<ReturnType<typeof canvasStore.generateNode>>;
   try {
@@ -1018,7 +1019,7 @@ async function runCanvasNode(canvasStore: CanvasStore, projectId: string, boardI
       current = next;
     }
     signal?.throwIfAborted();
-    if (current.status !== "succeeded") throw new Error(current.error || "Generation failed");
+    if (current.status !== "succeeded") throw new Error(`${current.error || "Generation failed"}${current.status === "failed" && options.failed ? `\n${options.failed}` : ""}`);
     return { job: current, ...(job.reused ? { reused: job.reused } : {}) };
   } finally { signal?.removeEventListener("abort", cancel); }
 }
