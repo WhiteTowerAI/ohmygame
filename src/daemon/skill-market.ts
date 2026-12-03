@@ -5,10 +5,10 @@ import { Check } from "typebox/value";
 import { MEDIA_FILE_TYPES, mediaFileInfo } from "../shared/media-files.js";
 import { isSkillName, SKILL_ARCHIVE_MAX_BYTES, type MarketSkill, type SkillMarketListing } from "../shared/skills.js";
 import { indexImage, isIndexUrl, MarketSource, readLimited } from "./plugin-market.js";
-import { MARKET_RELEASE_KEYS, type PluginReleaseKeys } from "./plugin-releases.js";
+import type { PluginReleaseKeys } from "./plugin-releases.js";
 
 // The Skills market: the index built by WhiteTowerAI/ohmygame-skills. Each
-// Skill there is one archive, signed with the plugin market's key over a
+// Skill there is one archive, signed with the Skills market's own key over a
 // message of its own, so a Skill's signature can't pass for a plugin's. The
 // index lists, the signature vouches: an archive is installed only when the
 // signature checks and the download matches its digest. See docs/skills.md.
@@ -71,6 +71,14 @@ export class SkillMarketError extends Error {
   }
 }
 
+/**
+ * The Skills market's key (WhiteTowerAI/ohmygame-skills), kept apart from the
+ * plugin market's so neither repository's key can sign for the other.
+ */
+export const SKILL_RELEASE_KEYS: PluginReleaseKeys = {
+  "ohmygame-skills-1": { publicKey: "MCowBQYDK2VwAyEAUpEcRV7qtO5SMuLibqxMY/c/qpEzswqXmmk75EJhKDs=", publishers: "*" },
+};
+
 /** The bytes a Skill release's signature covers. */
 export function skillReleaseMessage(release: Pick<SkillRelease, "name" | "version" | "sha256">): Buffer {
   return Buffer.from(`ohmygame-skill-release:1\n${release.name}\n${release.version}\n${release.sha256}`);
@@ -113,7 +121,7 @@ export class SkillMarket {
 
   constructor(options: SkillMarketOptions) {
     this.#fetch = options.fetch ?? ((...request) => fetch(...request));
-    this.#keys = options.keys ?? MARKET_RELEASE_KEYS;
+    this.#keys = options.keys ?? SKILL_RELEASE_KEYS;
     const now = options.now ?? Date.now;
     this.#source = options.url && isIndexUrl(options.url)
       // Saved by address, so a different market never shows or installs this one's Skills.
