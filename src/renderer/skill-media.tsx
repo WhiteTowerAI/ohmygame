@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import { mediaFileInfo } from "../shared/media-files.js";
 import type { InstalledSkill, SkillSource } from "../shared/skills.js";
 import { readSkillFile } from "./api.js";
-import { skillDisplayName } from "./composer-mentions.js";
 import { t } from "./i18n.js";
 import { Lightbulb } from "./icons.js";
 import { ModelPreview } from "./model-preview.js";
@@ -79,12 +78,9 @@ export function SkillMedia({ refTo, path, alt, compact = false }: { refTo: Skill
   return <div className="skill-media skill-media-model"><ModelPreview source={url} label={alt || path} minHeight={compact ? 120 : 320} interactive={!compact} controls={!compact} /></div>;
 }
 
-/** A Skill's cover, or its initial on a tile when it has none. */
-export function SkillCover({ refTo, cover, name }: { refTo: SkillRef; cover?: string; name: string }): ReactNode {
-  const { url } = useSkillFileUrl(refTo, cover);
-  return <span className="skill-cover" aria-hidden="true">
-    {url ? <img src={url} alt="" /> : <span className="skill-cover-blank"><Lightbulb size="lg" /><span>{skillDisplayName(name).slice(0, 1)}</span></span>}
-  </span>;
+/** An installed Skill's mark in a list: the same small tile for every Skill, its pictures stay on its page. */
+export function SkillIcon(): ReactNode {
+  return <span className="skill-icon" aria-hidden="true"><Lightbulb size="md" /></span>;
 }
 
 /** Where an installed Skill came from, in a few words. */
