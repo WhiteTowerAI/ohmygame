@@ -95,8 +95,8 @@ const mediaModelParameter = (description = "Override the project or global defau
 const imageSourceParameter = Type.String({ minLength: 1 });
 /** Tripo's rig version and body type; an animation library depends on them. */
 const rigParameters = {
-  rigModel: Type.Optional(Type.Union([Type.Literal("v1.0-20240301"), Type.Literal("v2.5-20260210"), Type.Literal("v3.0-20260909")])),
-  rigType: Type.Optional(Type.Union([Type.Literal("biped"), Type.Literal("quadruped"), Type.Literal("hexapod"), Type.Literal("octopod"), Type.Literal("serpentine"), Type.Literal("aquatic")])),
+  rigModel: Type.Optional(Type.Union([Type.Literal("v1.0-20240301"), Type.Literal("v2.5-20260210"), Type.Literal("v3.0-20260909")], { description: "Tripo only" })),
+  rigType: Type.Optional(Type.Union([Type.Literal("biped"), Type.Literal("quadruped"), Type.Literal("hexapod"), Type.Literal("octopod"), Type.Literal("serpentine"), Type.Literal("aquatic")], { description: "Tripo only" })),
 };
 const imageParameters = {
   sourcePath: imageSourceParameter,
@@ -155,7 +155,11 @@ export function createAgentTools(
     signal?.throwIfAborted();
     if (board) {
       const { reads, ...placed } = await board.placeGeneration(project.id, target, type, settings);
-      const { job } = await runCanvasNode(board, project.id, placed.boardId, placed.nodeId, { reuse: false, reads }, signal);
+      const { job } = await runCanvasNode(board, project.id, placed.boardId, placed.nodeId, { reuse: false, reads }, signal).catch((cause: unknown) => {
+        // The node this call added stays with its settings, so trying again on it doesn't leave a second one.
+        if (target.nodeId === undefined && cause instanceof Error && !signal?.aborted) cause.message += `\nThe node stays on the canvas: board ${placed.boardId}, node ${placed.nodeId}. Pass that nodeId to try again on it.`;
+        throw cause;
+      });
       const output = job.run?.files.find((file) => file.role === "audio") ?? job.run?.files[0];
       const asset = output?.assetId ? (await readProjectAssets(project.workspacePath)).assets[output.assetId] : undefined;
       if (!job.run || !output?.assetId || !asset) throw new Error("Generation saved no file");
@@ -562,9 +566,11 @@ export function createAgentTools(
       if (input.imagePath && input.imagePaths) throw new Error("Use imagePath or imagePaths, not both");
       const imagePaths = input.imagePaths ?? (input.imagePath ? [input.imagePath] : undefined);
       const made = await makeMedia("model-3d", input, async (reference, current) => {
-        const prompt = input.prompt ?? current?.prompt, source = input.sourcePath ? await reference(input.sourcePath) : current?.source;
+        const operation = input.operation ?? current?.operation ?? "image", source = input.sourcePath ? await reference(input.sourcePath) : current?.source;
+        // A node's prompt is what its operation reads, so a call that changes the operation doesn't keep it.
+        const described = (current?.operation ?? "image") === operation ? current : undefined, prompt = input.prompt ?? described?.prompt;
         // Only the options themselves; the face count and texture settings are checked on their own.
-        const options = input.options ? model3DOptions(input.options) : current && model3DOptions(current.params), operation = input.operation ?? current?.operation ?? "image";
+        const options = input.options ? model3DOptions(input.options) : current && model3DOptions(current.params);
         const asked = input.model ?? current?.model;
         // The node keeps the model generation would choose, with face count and texture settings in that model's range.
         const { ref: model, model: connected } = await tools.model3D(operation, asked, project.id);
@@ -574,7 +580,7 @@ export function createAgentTools(
           operation,
           ...(prompt ? { prompt } : {}),
           // A prompt of its own replaces the text the node read its prompt from.
-          ...(input.prompt === undefined && current?.promptSource ? { promptSource: current.promptSource } : {}),
+          ...(input.prompt === undefined && described?.promptSource ? { promptSource: described.promptSource } : {}),
           ...(source ? { source } : {}), ...(model ? { model } : {}),
           params: { targetPolycount: config.targetPolycount, texture: config.texture, pbr: config.pbr, ...options },
           images: imagePaths ? await Promise.all(imagePaths.map(reference)) : current?.images ?? [],
@@ -593,7 +599,7 @@ export function createAgentTools(
       modelPath: Type.String({ description: "Path to a GLB model in the current project workspace" }),
       model: Type.Optional(mediaModelParameter()),
       ...rigParameters,
-      animateInPlace: Type.Optional(Type.Boolean()),
+      animateInPlace: Type.Optional(Type.Boolean({ description: "Tripo only" })),
       actions: Type.Optional(Type.Array(Type.String({ minLength: 1 }), {
         minItems: 1,
         maxItems: MAX_ANIMATION_ACTIONS,
