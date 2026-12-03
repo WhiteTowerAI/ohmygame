@@ -52,8 +52,9 @@ notes each node that changed:
   into the prompt and drops `promptSource`, and canvas_check says which ones
   lost a link. An effect sheet keeps `transparentBackground: true`.
 - Fields only the preset editor read go: an upload slot (`sourceInput`) that
-  holds a picture opens as an asset node of it, an empty one as an image node,
-  each titled with its `sourceInputLabel`; `exampleImage`, `quickReskinMode`
+  holds a picture opens as an asset node of it and an empty one as an empty
+  text note, each titled with its `sourceInputLabel`, and nodes that read an
+  empty slot read nothing in its place; `exampleImage`, `quickReskinMode`
   and an image's `pixelStyle` are dropped; a density group (`pixelStyle`) is
   titled after its density; a guide (`instruction` starting with
   `pixel-asset-template`, `asset-canvas-template` or `effect-library`) opens as

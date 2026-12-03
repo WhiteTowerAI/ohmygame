@@ -276,7 +276,7 @@ async function inspectCanvasBoardText(workspace: string, id: string, text: strin
   const issues = legacyAudio.map((nodeId) => `Node ${nodeId}: saved in an older audio shape. It opens as type "audio" with its text in prompt, without audioReferences, audioReferenceSerial or subtitles, and with any legacy Seed Audio reference moved to its current provider. Save it that way.`)
     .concat(legacyParams.map((nodeId) => `Node ${nodeId}: settings saved at the top of data. They open in data.params; save them there.`))
     .concat(legacyPresets.map((nodeId) => `Node ${nodeId}: saved with preset settings. It opens with them written into its prompt${bakedLinks.includes(nodeId) ? ", which now also holds the text it linked to, and without promptSource" : ""}; save it that way.`))
-    .concat(legacyTemplates.map((nodeId) => `Node ${nodeId}: saved with fields from an Asset preset or Home template (sourceInput, exampleImage, quickReskinMode, pixelStyle, a guide instruction or examplePrompt). It opens as an ordinary node without them; a filled upload slot opens as an asset node. Save it that way.`));
+    .concat(legacyTemplates.map((nodeId) => `Node ${nodeId}: saved with fields from an Asset preset or Home template (sourceInput, exampleImage, quickReskinMode, pixelStyle, a guide instruction or examplePrompt). It opens as an ordinary node without them; a filled upload slot opens as an asset node, an empty one as an empty text note, and nodes that read an empty slot no longer reference it. Save it that way.`));
   for (const node of raw.nodes) {
     const { width, height, ...position } = editorLayout.nodes[node.id]!;
     if (isResizableCanvasNodeType(node.type) || (width === undefined && height === undefined)) continue;

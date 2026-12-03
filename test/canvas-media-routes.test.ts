@@ -75,7 +75,7 @@ it("opens the upload slots, density groups and guides of an earlier template as 
     { id: "guide", type: "text", parentId: "density", position: { x: 0, y: 0 }, data: { text: "Add a reference, then generate.", instruction: "pixel-asset-template:characters" } },
     { id: "filled", type: "image", parentId: "density", position: { x: 0, y: 200 }, data: { prompt: "", params, images: [], assetId, sourceInput: true, sourceInputLabel: "Reference", exampleImage: "reference/character" } },
     { id: "empty", type: "image", parentId: "density", position: { x: 300, y: 200 }, data: { prompt: "", params, images: [], sourceInput: true, sourceInputLabel: "Clothing", exampleImage: "reference/clothing" } },
-    { id: "sheet", type: "image", parentId: "density", position: { x: 600, y: 200 }, data: { prompt: "Knight", params, images: [{ type: "node", nodeId: "filled" }], quickReskinMode: "person-clothing", pixelStyle: "classic", exampleImage: "classic/character-sheet" } },
+    { id: "sheet", type: "image", parentId: "density", position: { x: 600, y: 200 }, data: { prompt: "Knight", params, images: [{ type: "node", nodeId: "filled" }, { type: "node", nodeId: "empty" }], quickReskinMode: "person-clothing", pixelStyle: "classic", exampleImage: "classic/character-sheet" } },
     { id: "example", type: "asset", position: { x: 0, y: 800 }, data: { assetId, mediaType: "image", examplePrompt: "Fire burst" } },
   ]);
   const nodes = (await store.board(project.id, boardId)).board.nodes;
@@ -84,7 +84,8 @@ it("opens the upload slots, density groups and guides of an earlier template as 
   expect(byId("density")!.data).not.toHaveProperty("pixelStyle");
   expect(byId("guide")!.data).toEqual({ text: "Add a reference, then generate.", instruction: "" });
   expect(byId("filled")).toMatchObject({ type: "asset", title: "Reference", parentId: "density", data: { assetId, mediaType: "image" } });
-  expect(byId("empty")).toMatchObject({ type: "image", title: "Clothing", data: { prompt: "", params, images: [] } });
+  // An empty slot would generate from an empty prompt and fail the sheet that reads it.
+  expect(byId("empty")).toMatchObject({ type: "text", title: "Clothing", parentId: "density", data: { text: "", instruction: "" } });
   expect(byId("sheet")!.data).toEqual({ prompt: "Knight", params, images: [{ type: "node", nodeId: "filled" }] });
   expect(byId("example")!.data).toEqual({ assetId, mediaType: "image" });
   const start = startImage();
