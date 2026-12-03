@@ -2,17 +2,32 @@ import { decodeAudioBase64, MAX_AUDIO_BYTES } from "./audio-media.js";
 
 type Field = string | string[];
 
-/** Audio in one JSON object or a stream of JSON lines; existing adapters default to Base64. */
-export interface AudioResponseEncoding {
+interface EncodingBase {
   format: "json" | "jsonl";
   encoding?: "base64" | "hex";
   audioField: Field;
-  statusField: Field;
   messageField?: Field;
+}
+/** Each object carries an integer status that must be one of `successCodes`. */
+interface StatusEncoding extends EncodingBase {
+  statusField: Field;
   successCodes: number[];
   /** Some single-object APIs include a status only when they return an error. */
   statusOnlyOnError?: boolean;
 }
+/** API 2.39: JSON lines typed by an event name instead of a status code. */
+interface EventEncoding extends EncodingBase {
+  format: "jsonl";
+  eventField: Field;
+  /** Lines of this type carry audio; other types are metadata. */
+  audioEvent: string;
+  /** A line of this type fails the response with its message. */
+  errorEvent: string;
+  /** When given, the stream must include this type, or it was cut short. */
+  finalEvent?: string;
+}
+/** Audio in one JSON object or a stream of JSON lines; existing adapters default to Base64. */
+export type AudioResponseEncoding = StatusEncoding | EventEncoding;
 
 const METADATA_BYTES = 8 * 1024;
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -67,38 +82,52 @@ function withoutField(
   return result;
 }
 
+const validEvent = (value: unknown): value is string =>
+  typeof value === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(value);
+
 /** Adapter input is untrusted; paths are bounded lists of own field names, never expressions. */
 export function audioResponseEncoding(value: unknown): AudioResponseEncoding {
+  const common = (keys: string[]) =>
+    object(value) &&
+    Object.keys(value).every((key) =>
+      ["format", "encoding", "audioField", "messageField", ...keys].includes(key),
+    ) &&
+    (value.format === "json" || value.format === "jsonl") &&
+    (value.encoding === undefined ||
+      value.encoding === "base64" ||
+      value.encoding === "hex") &&
+    validField(value.audioField) &&
+    (value.messageField === undefined || validField(value.messageField));
+  if (object(value) && Object.hasOwn(value, "eventField")) {
+    const events = [value.audioEvent, value.errorEvent, value.finalEvent].filter(
+      (event) => event !== undefined,
+    );
+    if (
+      !common(["eventField", "audioEvent", "errorEvent", "finalEvent"]) ||
+      value.format !== "jsonl" ||
+      !validField(value.eventField) ||
+      overlaps(value.audioField as Field, value.eventField) ||
+      !validEvent(value.audioEvent) ||
+      !validEvent(value.errorEvent) ||
+      (value.finalEvent !== undefined && !validEvent(value.finalEvent)) ||
+      new Set(events).size !== events.length
+    )
+      throw new Error("Invalid audio response encoding");
+    return value as unknown as EventEncoding;
+  }
   if (
+    !common(["statusField", "successCodes", "statusOnlyOnError"]) ||
     !object(value) ||
-    Object.keys(value).some(
-      (key) =>
-        ![
-          "format",
-          "encoding",
-          "audioField",
-          "statusField",
-          "messageField",
-          "successCodes",
-          "statusOnlyOnError",
-        ].includes(key),
-    ) ||
-    (value.format !== "json" && value.format !== "jsonl") ||
-    (value.encoding !== undefined &&
-      value.encoding !== "base64" &&
-      value.encoding !== "hex") ||
-    !validField(value.audioField) ||
     !validField(value.statusField) ||
     (value.statusOnlyOnError !== undefined && (value.statusOnlyOnError !== true || value.format !== "json" || typeof value.statusField !== "string")) ||
-    (value.messageField !== undefined && !validField(value.messageField)) ||
-    overlaps(value.audioField, value.statusField) ||
+    overlaps(value.audioField as Field, value.statusField) ||
     !Array.isArray(value.successCodes) ||
     !value.successCodes.length ||
     value.successCodes.length > 8 ||
     value.successCodes.some((code) => !Number.isSafeInteger(code))
   )
     throw new Error("Invalid audio response encoding");
-  return value as unknown as AudioResponseEncoding;
+  return value as unknown as StatusEncoding;
 }
 
 /** Decode outside the VM, retaining only bounded non-audio metadata in the receipt. */
@@ -122,6 +151,30 @@ export async function readEncodedAudio(
     received = 0,
     pending = "";
   let metadata: Record<string, unknown> = {};
+  let finished = false;
+  const failure = (event: unknown) => {
+    const detail = fieldValue(event, encoding.messageField ?? "message");
+    return typeof detail === "string" ? `: ${detail.slice(0, 1000)}` : "";
+  };
+  // Whether this line may carry audio; throws for an error line.
+  const accept = (event: unknown): boolean => {
+    if ("eventField" in encoding) {
+      const type = fieldValue(event, encoding.eventField);
+      if (!object(event) || typeof type !== "string")
+        throw new Error("Encoded audio response has no valid event");
+      if (type === encoding.errorEvent)
+        throw new Error(`Audio response failed${failure(event)}`);
+      if (type === encoding.finalEvent) finished = true;
+      return type === encoding.audioEvent;
+    }
+    const status = fieldValue(event, encoding.statusField);
+    const omitted = encoding.statusOnlyOnError === true && status === undefined;
+    if (!object(event) || (!omitted && !Number.isSafeInteger(status)))
+      throw new Error("Encoded audio response has no valid status");
+    if (!omitted && !encoding.successCodes.includes(status as number))
+      throw new Error(`Audio response failed with code ${status}${failure(event)}`);
+    return true;
+  };
   const consume = (text: string) => {
     if (!text.trim()) return;
     let event: unknown;
@@ -130,17 +183,8 @@ export async function readEncodedAudio(
     } catch {
       throw new Error("Invalid encoded audio JSON");
     }
-    const status = fieldValue(event, encoding.statusField);
-    const omitted = encoding.statusOnlyOnError === true && status === undefined;
-    if (!object(event) || (!omitted && !Number.isSafeInteger(status)))
-      throw new Error("Encoded audio response has no valid status");
-    if (!omitted && !encoding.successCodes.includes(status as number)) {
-      const detail = fieldValue(event, encoding.messageField ?? "message");
-      const message =
-        typeof detail === "string" ? `: ${detail.slice(0, 1000)}` : "";
-      throw new Error(`Audio response failed with code ${status}${message}`);
-    }
-    const audio = fieldValue(event, encoding.audioField);
+    const audio = accept(event) ? fieldValue(event, encoding.audioField) : undefined;
+    if (!object(event)) return;
     const rest = withoutField(event, encoding.audioField);
     // Successful JSONL metadata and completion events can carry a null audio field.
     if (audio !== undefined && audio !== "" && !(encoding.format === "jsonl" && audio === null)) {
@@ -182,6 +226,8 @@ export async function readEncodedAudio(
     }
     pending += decoder.decode();
     consume(pending);
+    if ("eventField" in encoding && encoding.finalEvent && !finished)
+      throw new Error("Audio response ended before it finished");
     if (!size) throw new Error("Encoded audio response contains no audio");
     return { bytes: Buffer.concat(chunks, size), metadata };
   } finally {
