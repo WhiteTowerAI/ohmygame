@@ -21,7 +21,7 @@
 
 | # | 决策 | 原因 |
 | --- | --- | --- |
-| 1 | 导航名叫 **Skills**，中英文都一样，放在「插件」前面 | [UI 语言](ui-languages.md) 规定 Skills 保持英文；和 Claude Code 等工具一致 |
+| 1 | 导航名英文叫 **Skills**，中文叫**技能**（2026-12-03 由 Skills 改），放在「插件」前面 | 和首页、项目、社区、插件一样用中文；输入框菜单里本来就叫技能 |
 | 2 | Skill 就是标准 [Agent Skills](https://agentskills.io) 文件夹，不另起格式。OhMyGame 只多读三样，都是可选的：`README.md`（给人看的页面）、`cover.*`（封面）、`preview/`（README 用的媒体） | 同一个文件夹在 Claude Code、Codex 里也能用；会写 README 就会做 Skill 页面 |
 | 3 | **不加 `preview.json`**。分类和标签由市场仓库维护；适用的项目类型写在 SKILL.md 标准的 `metadata` 里（见决策 11） | 少一种格式；GitHub 上已有的 Skill 装上就能看 |
 | 4 | 封面：文件夹根目录的 `cover.*`，没有就用 README 里第一张本地图片。README 只加载 Skill 文件夹里的文件，外链图片不加载 | 不能借图片追踪谁打开了页面 |
@@ -30,7 +30,7 @@
 | 7 | 交给编程 Agent 时，不复制 `cover.*` 和 `preview/`；`README.md` 照带 | 媒体不占复制时间；SKILL.md 可能引用 README |
 | 8 | 和工具配套的 Skill（Godot、Unity、TapTap 等）留在插件里。Skills 页列出来，但只读，在插件里管理 | 它们要和插件的工具、MCP 一起开关 |
 | 9 | 市场：新仓库 `WhiteTowerAI/ohmygame-skills`，签名索引和镜像沿用插件市场那一套。版本取内容哈希，内容变了就算有更新。社区通过 PR 投稿，合并就是审核 | 比插件简单：没有每个插件一个 release 和 tag |
-| 10 | 7 个只有 Skill 的插件迁到 Skills；web-game-studio 和 game-studio 改成预装的全局 Skill | 维护者确认（#1276） |
+| 10 | 只迁 web-game-studio 和 game-studio，改成预装的全局 Skill。aseprite、blender、tiled、微信小游戏、抖音小游戏继续做插件，它们的 Skill 不进 Skills 市场 | 维护者 2026-12-03 确认（#1276）：这 5 个以后要加工具，避免迁两次 |
 | 11 | Skill 可以在 SKILL.md 里写 `metadata: { ohmygame-project-types: "web-game" }`（空格分隔），只在这些类型的项目里加载；不写就是所有类型。大多数 Skill 不用写，只装在需要的项目里就行；这个字段给预装和迁移来的官方 Skill 用（web-game-studio 只用于 Web 游戏，game-studio 用于通用和 Godot）。维护者 2026-12-02 确认 | 预装的 Skill 要按项目类型自动出现。逐个项目复制会有很多份、难更新、弄乱项目的 Git；全部加载又会让 Godot 项目带上 10 个 Web Skill，占上下文、容易用错 |
 
 ## 3. 不做的事
@@ -53,7 +53,7 @@
 - **界面先出草图**：PR 2、2b、4、6 动手前，先把界面在真实页面里渲染出来给维护者看（见下面「本机环境」），确认后再写代码。2026-12-02 维护者认可的草图方向：
   - 发现：合集用宽卡片（标「N 个 Skill」），下面是四列大封面网格，分类用一排圆角标签，悬停播放动图；
   - 详情：左边大预览和缩略图条，下面「介绍 / 文件」；右边名称、一句描述、「安装到这个项目 ▾」（这个项目 / 所有项目 / 选择其他项目）、信息行、「试试」示例、标签；
-  - 已安装：按「所有项目 / 项目名 / 来自插件」分组的列表，每行有 16:10 封面缩略图；
+  - 已安装：按「所有项目 / 项目名」分组的列表，每行一个小图标（不放封面）；插件带的 Skill 折叠在最下面，默认收起；
   - 项目里：面板的 Skills 页签，分「这个项目 / 所有项目（开关）/ 来自插件」，底部「Agent 能用 N 个 Skill」和「添加 Skill」。
 - **文案**：短、自然，事实放成一行一行的，不写实现细节（文件名、格式名）。同时写进 `src/renderer/locales/en.ts` 和 `zh-CN.ts`；发给 Agent 的文字用英文。
 - **README**：改动主导航或对外功能时，`README.md`、`README.zh-CN.md`、`README.ja.md` 在同一个 PR 里一起改。
@@ -99,7 +99,7 @@
 
 - 导航：`src/renderer/routes.ts` 的 `SidebarPage` 加 `skills`，地址 `#/skills`（PR 4 之前只有已安装的列表，不显示页签；PR 4 加 `?tab=discover`）和 `#/skills/<scope>/<name>?project=`；`src/renderer/app-sidebar.tsx` 的 `SECTIONS` 在「插件」前加一项。
 - 新文件 `src/renderer/skills.tsx`（页面）和 `src/renderer/skill-detail.tsx`（详情），`src/renderer/api.ts` 加 `/skills` 的调用。
-- **已安装**：按「所有项目 / 每个项目 / 来自插件」分组。每行有封面缩略图、名称、描述、来源；「⋯」菜单：改范围、在文件夹中显示、删除（「试试」在详情页）。来自插件的 Skill 从 `/plugin-store/plugins` 的 Skill 列表来，每个插件一行，点开跳到插件页。
+- **已安装**：按「所有项目 / 每个项目」分组，插件带的 Skill 折叠在最下面（2026-12-03 改：默认收起，避免和自己装的混在一起）。每行有小图标、名称、描述、来源；「⋯」菜单：改范围、在文件夹中显示、删除（「试试」在详情页）。来自插件的 Skill 从 `/plugin-store/plugins` 的 Skill 列表来，每个插件一行，点开跳到插件页。
 - daemon 补充：`GET /skills?projects=all`（所有项目各自的 Skill）、`POST /skills/inspect` 和 `/skills/archive/inspect`（安装前先读来源，供选择）、`GET /skills/:scope/:name/folder`（桌面版「在文件夹中显示」）。
 - **详情**：左边大预览加缩略图条（封面和 README 里的媒体），下面「介绍 / 文件」两个页签；右边名称、描述、安装范围按钮、信息行（来源、更新时间、大小、包含脚本）、标签。
   - README 用 `src/renderer/markdown-content.tsx` 渲染，图片、视频、音频指向 `/skills/:scope/:name/file`；`.glb` 用 `src/renderer/model-preview.tsx`；外链图片不加载，只显示链接。
@@ -158,16 +158,18 @@
 
 **实现说明**：来源记成 `{ type: "market", version }`（名称就是 Skill 名，不另存 id），并在安装记录里存文件哈希，用来判断「本地改过」。Skill 只从镜像下载（索引里的 `url`），不走 GitHub 和代理：签名和 sha256 已经保证内容。索引沿用插件市场的 `MarketSource`（保存一份，先显示保存的，半小时刷新一次）。合集里的 Skill 只在合集页里显示，浏览时不重复出现在网格里。
 
-### PR 5 · `feat/skills-migration`：迁移 7 个插件（决策 10、11）
+### PR 5 · `feat/skills-migration`：预装 Studio Skill（决策 10、11）
 
 **做什么**
 
-- 应用（compat，标注移除时间）：加载时，装着这 7 个插件之一的人，改成从市场装对应的全局 Skill；在「所有项目」里关掉的，不装。项目 `ohmygame.json` 里 `plugins` 写了 `false` 的，在打开这个项目时改写成 `skills` 的 `false`。迁完后卸载这个插件。
-- 预装：`config/preinstalled-plugins.json` 去掉这 7 个；新增预装 Skill 的锁定文件，只放 web-game-studio 和 game-studio 的 Skill；`BUNDLED_PLUGINS_OFF` 去掉迁走的 id。
-- 决策 11：`SkillLibrary.sessionSkills` 读 `metadata.ohmygame-project-types`，只在这些类型的项目里加载（类型和插件的 `appliesTo` 用同一套：`general`、`web-game`、`godot-game`、`asset-canvas` 等，按项目在应用里是什么来判断）；Skills 页显示「只用于 Web 游戏」。7 个 Skill 在 ohmygame-skills 里按原来的 `appliesTo` 写上。
-- `ohmygame-plugins`：这 7 个从插件市场下架（`blocked.json` 或删除目录，按该仓库的做法）。
+- 预装：`config/preinstalled-skills.json` 锁定 web-game-studio、game-studio 两个合集的签名 release（`bun run pin:preinstalled-skills` 更新）；`prepare:preinstalled-plugins` 下载校验到 `.runtime/preinstalled-plugins/skills/`，随应用发布。启动时缺的装到所有项目；只更新自己装的、没改过的那份；删掉或移到项目里的不再装回。
+- 迁移（compat，beta.9 和 2027-03-01 后删）：第一次启动时，原来删掉或在所有项目里关掉插件的人，不装对应 Skill；装好后卸载这两个插件；Skill 装不上时保留插件，下次再试。项目 `ohmygame.json` 里插件写了 `false` 的，读的时候当作它的 Skill 关掉，项目里打开某个 Skill 写 `skills` 的 `true`。
+- `config/preinstalled-plugins.json` 去掉这两个插件。
+- 决策 11：`sessionSkills` 按项目在应用里是什么读 `metadata.ohmygame-project-types`；Skill 详情和发现页显示「项目类型」。
+- `ohmygame-skills`：去掉 aseprite、blender、tiled、两个小游戏的 Skill（skills#4）。
+- `ohmygame-plugins`：两个插件从插件市场下架，等带预装 Skill 的版本发布之后再做。
 
-**测试**：每种旧状态各一个 fixture（全局开、全局关、项目关、没装）。
+**测试**：`test/skill-library.test.ts` 的 preinstalled Skills（全新安装、插件原来关掉、删掉后不装回、只更新没改过的、装不上保留插件、项目开关）；`test/preinstalled-plugins.test.ts` 全新安装时装好 Skill。
 
 **完成**：从上一个版本升级后，原来能用的 Skill 照样能用，原来关掉的照样关着；新装的应用里，Web 游戏项目能用 web-game-studio 的 Skill。
 
@@ -189,7 +191,7 @@
 - 第 3 节的内容都没有实现；
 - 在桌面版里截图：发现页、详情页（图片、视频、音频、3D）、已安装、项目里的 Skills 页签；
 - 一个项目关掉某个全局 Skill 后，Pi、Claude Code、Codex 的新对话里都不再有它；项目自己的 Skill 四种 Agent 都能用；
-- 从上一个版本升级后，7 个插件原来的开关状态保持不变。
+- 从上一个版本升级后，web-game-studio 和 game-studio 原来的开关状态保持不变（见 PR 5）。
 
 全部完成后：本文状态改为「已完成」，删除 `AGENTS.md` 里指向本文的那一行。
 
@@ -204,5 +206,5 @@
 | 2b | #1285 |
 | 3 | WhiteTowerAI/ohmygame-skills#1 已合并（2026-12-03）；#3 改用独立签名 key 并在构建时核对，2026-12-03 已发布到 `skills.ohmygame.ai`（18 个 Skill）；应用改地址和 key 见 #1297 |
 | 4 | #1283 |
-| 5 | 未开始 |
+| 5 | #1301 和 skills#4 已合并（2026-12-03）；新版本发布后从插件市场下架 web-game-studio、game-studio |
 | 6 | 未开始 |

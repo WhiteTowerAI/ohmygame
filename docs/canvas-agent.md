@@ -80,10 +80,6 @@ Environment and object prompts do not receive human facial rules. References
 supply subject design and essential colors, even when the source is already
 pixel art; the pixel style determines rendering complexity. Portraits and
 reference-sheet close-ups keep the same pixel scale and detail budget.
-Check pixel art uses this 16-color budget for the new pixel presets. Earlier
-presets keep their saved coarse, classic, or detailed budget. For other images
-and selections with different budgets, the check reports color counts without
-a shared palette limit.
 
 Subject consistency means retaining the hairstyle or head silhouette, body
 proportions, main costume shapes, primary color blocks, essential equipment,
@@ -104,13 +100,22 @@ tile sizes and atlas layouts override these defaults. Visible pixel block size
 comes from the complete logical canvas and actual output dimensions, with plain
 margins if needed to preserve square pixels, rather than fixed output-width hints.
 
-New preset image nodes store their expanded prompt. The Effects generator keeps
-its base prompt editable and adds the sprite-sheet and transparency instructions
-when it generates. Other unexpanded presets use the same pixel style. Images
-that earlier versions saved with `data.pixelStyle` keep it for palette checks.
-Saved, expanded prompts stay as edited; create a new preset node to use the
-updated defaults. Empty optional requests use reference-based instructions instead of unresolved placeholders;
-custom continuous actions still require an action description before generation.
+A preset writes its whole request into the image node's prompt when it adds the
+node, and generation sends the prompt as it is: a node holds what its model is
+asked. The Effects generator's prompt includes the sprite-sheet and
+transparency instructions, and the node sets `transparentBackground: true`.
+Images that earlier versions saved with `data.pixelStyle` keep it for palette
+checks. Saved prompts stay as edited; add the preset again to use the updated
+defaults. Empty optional requests use reference-based instructions instead of
+unresolved placeholders; a continuous-action prompt can't generate until its
+`{USER_ACTION}` is replaced with the action.
+
+Boards saved before this kept a preset's settings on the node (`presetId`,
+`promptExpanded`, `materialStyle`, `effectBasePrompt`, `effectColor`,
+`effectRhythm`, `actionDescription`) and expanded them when generating. They
+open with the prompt generation would have sent. A preset that wrapped the text
+a node linked to takes that text into the prompt and drops `promptSource`.
+canvas_check notes each node, and which ones lost a link.
 These are prompt targets:
 image generation does not enforce palette limits or guarantee logical dimensions.
 The animation presets include idle, walk, run, attack, hurt, and down. Walk and
@@ -486,7 +491,8 @@ size controls and preserves its model if that provider becomes unavailable.
 Its stored image data adds `backgroundRemoval: true`, keeps `prompt` empty and
 uses one `images` reference. Required `params.resolution` and `params.aspectRatio` stay
 in the file but do not resize processing output. Prompt sources and presets are
-rejected. Ordinary image nodes and **AI image cutout** retain their behavior.
+rejected. Ordinary image nodes retain their behavior. The item is disabled when
+no connected provider offers a background removal model.
 
 Agents use `list_background_removal_models` to discover available selections,
 then `generate_canvas_media` for saved nodes and shared recovery, or

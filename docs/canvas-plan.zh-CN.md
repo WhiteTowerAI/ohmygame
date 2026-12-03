@@ -166,7 +166,8 @@
 
 - 5c `refactor/canvas-board-v2`（决策 8）：画板 v2 一个文件带位置和尺寸；v1 画板第一次打开时合并 `editor/<id>.json` 并删掉它；视口存在本机 `canvas-views.json`，没打开过的画板按节点适配；canvas_check 提示残留的 `editor/` 文件。
 - 5b（决策 7）：生成节点和文本节点改为 `model` + `params`。每种节点的固定设置（图片的 `resolution`/`aspectRatio`，视频、音频、3D 的现有字段）和模型自己声明的设置平铺在同一个 `params` 里；插件图片模型不能用 `resolution`、`aspectRatio` 命名自己的设置。视频、音频、3D 的模型能声明自己的设置以前，它们的 `params` 仍按固定字段校验。旧画板加载时把顶层设置移进 `params`，请求逐字节不变，canvas_check 提示保存成新格式。
-- 5a（决策 6）：预设字段展开成 prompt，内置包改成预设画板文件。
+- 5a（决策 6）：预设字段展开成 prompt。`presetId`、`promptExpanded`、`materialStyle`、`effect*`、`actionDescription` 不再存在节点上，生成时不再展开；旧节点加载时按原来生成时的规则写进 prompt，预设包着的关联文本一起写进去并去掉 `promptSource`，canvas_check 提示。特效节点的透明背景改为节点上的 `transparentBackground: true`。上传位和示例图字段（`sourceInput`、`sourceInputLabel`、`exampleImage`、`quickReskinMode`）以及 `pixelStyle` 是旧编辑器的行为，不是 prompt，留给 PR 8 的新编辑器决定（2026-12-03 确认）。
+- 5a-2：内置像素包和特效包改成预设画板文件，和插件的 `canvasPresets` 走同一个插入函数。
 
 ### PR 6 · `feat/canvas-core`：共享核心和操作同步（决策 9）
 

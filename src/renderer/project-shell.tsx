@@ -157,7 +157,7 @@ import type { PluginUiConfirm } from "../shared/plugin-ui-protocol.js";
 import type { PublishDetails } from "./publish-dialog.js";
 import { useRuntimeConnection } from "./runtime-connection.js";
 import { ErrorBoundary } from "./error-boundary.js";
-import { createPanelNodes, PanelLayout, PanelMount, place, showPanel, visiblePanels, areaOf, type Layout, type PanelNodes } from "./panel-layout.js";
+import { createPanelNodes, PanelLayout, PanelMount, place, releasePanelNodes, showPanel, visiblePanels, areaOf, type Layout, type PanelNodes } from "./panel-layout.js";
 import { PanelTool, PanelTools } from "./panel-tools.js";
 import { fitLayout, gamePanelAddable, homeOf, keepLayout, panelTitle, loadingLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, typeOnRequest, type OnRequestPanels, type PanelHomes, type PanelId, type SavedLayout, type WorkspacePanel } from "./workspace-layout.js";
 import { announceProjectPluginsChanged, commandPrompt, commandsForSlot, pageCommand, type PluginCommandTarget, pluginPanelId, PluginPanelToolbar, PluginSlotsContext, slashCommands, useProjectPluginContributions } from "./project-plugin-contributions.js";
@@ -181,6 +181,7 @@ import type { IconComponent } from "./icons.js";
 import { BrowserPanel, type BrowserOpenRequest } from "./browser-panel.js";
 import type { AppNavigationTarget } from "./routes.js";
 import { language, t } from "./i18n.js";
+import { SKILLS_ENTRY_VISIBLE } from "./skills-entry.js";
 
 /** How long a plugin panel gets to draw after it is shown, before an agent's capture of it. */
 const PANEL_CAPTURE_SETTLE_MS = 600;
@@ -493,6 +494,12 @@ export function ProjectShell({
     node.className = "chat-input";
     return node;
   });
+  // Another project gets new nodes; these leave the document with this one, rather than
+  // waiting in the parking lot for a project that is gone.
+  useEffect(() => () => {
+    chatInputNode.remove();
+    for (const target of [...Object.values(nodes), ...pluginNodes.values()]) releasePanelNodes(target);
+  }, [chatInputNode, nodes, pluginNodes]);
   useLayoutEffect(() => {
     if (chatShown && timeline.current) place(timeline.current, chatInputNode);
   }, [chatShown, chatInputNode]);
@@ -1554,7 +1561,7 @@ export function ProjectShell({
   const workspaceSettingsTab = project && coding && project.pluginType?.preview !== "native" && isWebRuntimeProjectType(project.type) ? t("projectSettings.tab.preview") : undefined;
   const projectMenu: MenuEntry[] = [
     { label: t("projectShell.settings"), icon: <Settings size="sm" />, disabled: !project, onSelect: () => setSettingsTab("general") },
-    { label: t("projectPlugins.menu"), icon: <Plug size="sm" />, disabled: !project, onSelect: () => setPluginsOpen(true) },
+    { label: t(SKILLS_ENTRY_VISIBLE ? "projectPlugins.menu" : "projectPlugins.pluginsTab"), icon: <Plug size="sm" />, disabled: !project, onSelect: () => setPluginsOpen(true) },
     "separator",
     ...(openProjectFile && project ? [{ label: t("projectCard.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => {
       void openProjectFile(project.id, ".", "default").catch((cause: unknown) => dispatch({ type: "notice", message: errorMessage(cause) }));
@@ -2032,7 +2039,7 @@ export function ProjectShell({
       }}>
           <div className="timeline" aria-live="polite">
             {state.phase === "loading" ? <TimelineSkeleton /> : null}
-            {project && state.phase !== "loading" && state.turns.length === 0 && state.pendingPrompts.length === 0 ? <ChatStart type={project.type} /> : null}
+            {project && state.phase !== "loading" && state.turns.length === 0 && state.pendingPrompts.length === 0 ? <ChatStart type={project.type} description={workspace?.placeholder} /> : null}
             <Activity mode={chatShown ? "visible" : "hidden"}>
               <ErrorBoundary label={t("errorBoundary.label.conversation")} resetKey={conversation?.id}>
               <AgentTimeline
@@ -2234,7 +2241,7 @@ export function mergeFileChanges(
 }
 
 /** A conversation with nothing in it yet asks what to make, with a line on what happens for the project's type. */
-function ChatStart({ type }: { type: string }) {
+function ChatStart({ type, description }: { type: string; description?: string }) {
   const key = isAppProjectType(type) ? type : "other";
-  return <div className="chat-start"><Empty fill title={t("projectShell.start.title")} description={t(`projectShell.start.${key}`)} /></div>;
+  return <div className="chat-start"><Empty fill title={t("projectShell.start.title")} description={description ?? t(`projectShell.start.${key}`)} /></div>;
 }

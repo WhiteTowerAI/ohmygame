@@ -11,6 +11,7 @@ import type { CommunityGame, ProjectState, PublishResult } from "../../shared/co
 import { LOCAL_DEBUG_ACCESS_TOKEN, LOCAL_DEBUG_USER } from "../../shared/local-debug.js";
 import {
   COMMUNITY_COMMENT_MAX_LENGTH,
+  type CommunityAuthor,
   type CommunityComment,
   type CommunityCommentPage,
   type CommunityGameStats,
@@ -38,6 +39,7 @@ export class LocalPublisher {
   readonly #files = new LoopbackFileServer();
   readonly #games = new Map<string, LocalPublishedGame>();
   readonly #directories = new Map<string, { gameId: string; directory: string; token: string }>();
+  #name = LOCAL_DEBUG_USER.name;
 
   /** Takes the artifact, or a function that builds it for the game's ID, as RemotePublisher does. */
   async publish(
@@ -73,7 +75,7 @@ export class LocalPublisher {
       };
       const previous = this.#games.get(gameId);
       this.#games.set(gameId, {
-        game: { ...game, author: { id: LOCAL_DEBUG_USER.id, displayName: LOCAL_DEBUG_USER.name } },
+        game: { ...game, author: this.#author() },
         firstListedAt: previous?.firstListedAt ?? publishedAt,
         updatedAt: publishedAt,
         viewCount: previous?.viewCount ?? 0,
@@ -117,6 +119,23 @@ export class LocalPublisher {
     const records = [...this.#games.values()].reverse();
     if (authorId !== LOCAL_DEBUG_USER.id || !records.length) throw new RemotePublishError("Creator has no public games", 404);
     return this.#profile(records);
+  }
+
+  async accountProfile(accessToken: string): Promise<CommunityAuthor> {
+    this.#authorize(accessToken);
+    return this.#author();
+  }
+
+  /** Renames the debug account and its games here; the name lasts while the daemon runs. */
+  async renameAccount(accessToken: string, displayName: string): Promise<CommunityAuthor> {
+    this.#authorize(accessToken);
+    this.#name = displayName;
+    for (const record of this.#games.values()) record.game.author = this.#author();
+    return this.#author();
+  }
+
+  #author(): CommunityAuthor {
+    return { id: LOCAL_DEBUG_USER.id, displayName: this.#name };
   }
 
   async myGames(accessToken: string): Promise<CommunityProfile> {
@@ -173,7 +192,7 @@ export class LocalPublisher {
       throw new RemotePublishError(`A comment must have 1 to ${COMMUNITY_COMMENT_MAX_LENGTH} characters`, 400, "validation_failed");
     const comment: CommunityComment = {
       id: randomUUID(), body: text, createdAt: new Date().toISOString(),
-      author: { id: LOCAL_DEBUG_USER.id, displayName: LOCAL_DEBUG_USER.name },
+      author: this.#author(),
     };
     record.comments.unshift(comment);
     return { comment: structuredClone(comment), commentCount: record.comments.length };
@@ -207,7 +226,7 @@ export class LocalPublisher {
     const games: ManagedCommunityGame[] = records.map(record => ({
       ...this.#publicGame(record, true), listingStatus: "listed", updatedAt: record.updatedAt,
     }));
-    return { author: { id: LOCAL_DEBUG_USER.id, displayName: LOCAL_DEBUG_USER.name },
+    return { author: this.#author(),
       totalLikes: games.reduce((sum, game) => sum + (game.stats?.likeCount ?? 0), 0),
       games };
   }

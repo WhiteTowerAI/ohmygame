@@ -1,28 +1,5 @@
-import type {
-  AssetCanvasDocument,
-  ImageModel,
-  ImageResolution,
-} from "./contracts.js";
+import type { AssetCanvasDocument } from "./contracts.js";
 import { PIXEL_SPRITE_SEQUENCE_REQUIREMENTS, pixelPromptWithRequest, withGlobalPixelStyle, withPixelArtStyle, withCharacterPixelArtStyle } from "./canvas-pixel-style.js";
-
-export function preferredCharacterSheetOption(
-  model?: ImageModel,
-  resolution?: ImageResolution,
-): ImageModel["generationOptions"][number] | undefined {
-  return model?.generationOptions.slice().sort((a, b) => {
-    const aspect = (ratio: string) => {
-      const [width, height] = ratio.split(":").map(Number);
-      return width! / height!;
-    };
-    return (
-      Math.abs(Math.log(aspect(a.aspectRatio) / (16 / 9))) -
-      Math.abs(Math.log(aspect(b.aspectRatio) / (16 / 9))) ||
-      Number(b.resolution === resolution) -
-        Number(a.resolution === resolution) ||
-      Number(b.resolution === "1K") - Number(a.resolution === "1K")
-    );
-  })[0];
-}
 
 export function characterAssetPrompt(description: string): string {
   const prompt = description.trim();
@@ -377,7 +354,7 @@ export function normalizeLegacyCharacterModes(
           : generationMode === "continuous-actions"
             ? continuousActionsPrompt(data.prompt)
             : allActionsPrompt(data.prompt);
-      return { ...node, data: { ...data, prompt, promptExpanded: true } };
+      return { ...node, data: { ...data, prompt } };
     }),
   };
 }

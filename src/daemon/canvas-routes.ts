@@ -14,9 +14,6 @@ import { MEDIA_CONTENT_TYPES } from "../shared/media-files.js";
 import type { LibraryUploadMediaType } from "../shared/contracts.js";
 import { ToolRunError, type ToolRunner } from "./tools.js";
 import { composeGif, composeImageLayers, composeVideo, cropImage, extractGifFrames, extractVideoStrip, splitImageGrid, MediaLimitError, withMediaTask, type ImageLayer } from "./media-tools.js";
-import { fixPixelArt, PixelArtFixerError } from "./pixel-art-fixer.js";
-import { checkPixelArtImages, PixelArtCheckError } from "./pixel-art-check.js";
-import type { PixelArtCheckBatch, PixelArtCheckExpectations } from "../shared/pixel-art-check.js";
 import { MAX_MEDIA_FRAMES, type CanvasMediaOperation } from "../shared/media-tools.js";
 import { canvasAssetCatalog } from "./canvas-assets.js";
 import { readProjectAssets } from "./project-assets.js";
@@ -29,7 +26,7 @@ export function registerCanvasRoutes(app: FastifyInstance, options: {
   projects: ProjectManager; tools: ToolRunner; plugins?: CanvasPluginRunner; audio?: AudioGenerator; mediaMigrations?: MediaMigrationState; writes?: ProjectWrites;
 }): CanvasStore {
   const store = new CanvasStore(options.projects, options.tools, options.plugins, options.mediaMigrations, options.writes);
-  const failure = (cause: unknown, reply: FastifyReply) => reply.code(cause instanceof CanvasError || cause instanceof ToolRunError || cause instanceof MediaLimitError || cause instanceof PixelArtFixerError || cause instanceof PixelArtCheckError ? cause.statusCode : 500).send({ error: cause instanceof Error ? cause.message : String(cause) });
+  const failure = (cause: unknown, reply: FastifyReply) => reply.code(cause instanceof CanvasError || cause instanceof ToolRunError || cause instanceof MediaLimitError ? cause.statusCode : 500).send({ error: cause instanceof Error ? cause.message : String(cause) });
   const base = "/projects/:projectId/canvas";
   const documentId = (query: unknown): string | undefined => {
     const value = (query as { documentId?: unknown })?.documentId;
@@ -191,10 +188,6 @@ interface CanvasMediaRequest {
     format?: "png" | "jpg" | "jpeg" | "webp" | "mp4" | "gif";
     /** The spoken language for transcribe-audio, as an ISO 639 code; detected when absent. */
     language?: string;
-    /** check-pixel-art: settings to compare against (`width` and `height` above give the size). */
-    colors?: number;
-    baseline?: number;
-    outline?: string;
   };
 }
 
@@ -202,8 +195,7 @@ type CanvasMediaResult =
   | { kind: "asset"; asset: CanvasAssetCatalogEntry }
   | { kind: "assets"; assets: CanvasAssetCatalogEntry[] }
   | { kind: "download"; path: string; name: string; mediaType: string; frameCount?: number }
-  | { kind: "text"; text: string }
-  | { kind: "pixel-check"; checks: PixelArtCheckBatch };
+  | { kind: "text"; text: string };
 
 async function runCanvasMedia(
   options: { projects: ProjectManager; tools: ToolRunner; store: CanvasStore; audio?: AudioGenerator },
@@ -230,15 +222,11 @@ async function runCanvasMedia(
       ? input.selectedFrames?.length ?? (input.columns ?? 2) * (input.rows ?? 2)
       : request.operation === "video-frame-strip" && input.selectedFrames
         ? input.selectedFrames.length
-        : request.operation === "check-pixel-art" ? 0 : 1;
+        : 1;
     if (expectedNodes > await availableNodes()) throw new CanvasError("Canvas is full", 409);
   }
   const first = sources[0]!;
   if (request.operation === "transcribe-audio") return { kind: "text", text: await transcribe(options.audio, first, input.language) };
-  if (request.operation === "check-pixel-art") {
-    for (const source of sources) requireMedia(source.contentType, "image");
-    return { kind: "pixel-check", checks: await checkPixelArtImages(await Promise.all(sources.map((source) => readFile(source.absolutePath))), pixelArtExpectations(input)) };
-  }
   let output: { name: string; bytes: Buffer; mediaType: string } | undefined;
   let outputs: Awaited<ReturnType<typeof splitImageGrid>> | undefined;
   if (request.operation === "split-image-grid") {
@@ -260,10 +248,6 @@ async function runCanvasMedia(
   } else if (request.operation === "compose-video") {
     if (sources.some((source) => !source.contentType.startsWith("image/"))) throw new CanvasError("Video composition requires image frame assets", 400);
     output = await composeVideo({ framePaths: sources.map((source) => source.absolutePath), fps: input.fps, format: input.format === "gif" ? "gif" : "mp4" });
-  } else if (request.operation === "fix-pixel-art") {
-    requireMedia(first.contentType, "image");
-    const fixed = await fixPixelArt(await readFile(first.absolutePath));
-    output = { name: "pixel-art-fixed.png", bytes: fixed.bytes, mediaType: fixed.mediaType };
   } else if (request.operation === "crop-image" || request.operation === "extract-gif-frames") {
     requireMedia(first.contentType, "image");
     const imageInput = { inputPath: first.absolutePath, format: input.format === "jpg" ? "jpeg" as const : input.format as "png" | "jpeg" | "webp" | undefined };
@@ -292,21 +276,6 @@ async function runCanvasMedia(
   if (project.type === "asset-canvas" && await availableNodes() < 1) throw new CanvasError("Canvas is full", 409);
   const { id } = await options.store.addAsset(projectId, output.name, { bytes: output.bytes }, { origin: "generated" });
   return { kind: "asset", asset: (await canvasAssetCatalog(project.workspacePath, await readProjectAssets(project.workspacePath), [id]))[0]! };
-}
-
-/** What a pixel-art check compares against: only valid settings the request names. */
-function pixelArtExpectations(input: { width?: unknown; height?: unknown; colors?: unknown; baseline?: unknown; outline?: unknown }): PixelArtCheckExpectations {
-  const whole = (value: unknown, min: number) => typeof value === "number" && Number.isInteger(value) && value >= min ? value : undefined;
-  const width = whole(input.width, 1);
-  const height = whole(input.height, 1);
-  const colors = whole(input.colors, 1);
-  const baseline = whole(input.baseline, 0);
-  return {
-    ...(width && height ? { width, height } : {}),
-    ...(colors ? { colors } : {}),
-    ...(baseline === undefined ? {} : { baseline }),
-    ...(typeof input.outline === "string" && /^#[0-9a-f]{6}$/i.test(input.outline) ? { outline: input.outline } : {}),
-  };
 }
 
 /** The words spoken in an audio asset, for a Text node beside it. */

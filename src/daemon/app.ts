@@ -1,7 +1,7 @@
 import { isBrowserUrl } from "../shared/browser.js";
 import { QuestionnaireSettingsStore } from "./questionnaire-settings.js";
 import { FILE_HISTORY_AUTO_CLEAR_DAYS, FileHistorySettingsStore } from "./file-history-settings.js";
-import { migratedMediaModel, type MediaMigrationState } from "./media-model-migration.js";
+import { migratedAudioSelection, migratedMediaModel, type MediaMigrationState } from "./media-model-migration.js";
 import { SettingsWrites } from "./settings-writes.js";
 import { PluginSessions } from "./plugin-sessions.js";
 import type { BrowserDriver } from "../shared/browser-use.js";
@@ -121,7 +121,7 @@ import type { NetworkSettings } from "../shared/network-settings.js";
 import { migrateAzureProviderId } from "./azure-provider-migration.js";
 import { ProviderModelSettingsStore } from "./provider-model-settings.js";
 import { customModelCatalog } from "./custom-model-capabilities.js";
-import { CUSTOM_IMAGE_MODEL_APIS, MEDIA_MODEL_USAGES, NO_TEXT_MODEL } from "../shared/contracts.js";
+import { CUSTOM_IMAGE_MODEL_APIS, isMediaGenerationOff, MEDIA_MODEL_USAGES, NO_TEXT_MODEL, type MediaModelUsage } from "../shared/contracts.js";
 import { Model3DGenerationError, type Model3DGenerator } from "./model3d.js";
 import { CloudModelsClient } from "./cloud-models.js";
 import { MeshyProvider } from "./meshy-provider.js";
@@ -150,6 +150,7 @@ import { SeedanceSettingsStore } from "./seedance-settings.js";
 import { MINIMAX_PROVIDER_IDS, MINIMAX_PROVIDERS } from "./minimax-models.js";
 import { MinimaxSettingsStore } from "./minimax-settings.js";
 import { PreinstalledPluginManager } from "./preinstalled-plugins.js";
+import { PreinstalledSkillManager } from "./preinstalled-skills.js";
 import { PluginSkillContentError, pluginSkillFolders, readPluginSkillContent, resolvePluginSkillFile } from "./plugin-runtime.js";
 import { BUNDLED_PLUGINS_OFF, PluginCommandInputError, PluginServices, PluginToolSchemaError, entryCommands, entryPanels, type DraftRunTarget, type ProjectPanel } from "./plugin-services.js";
 import { PluginHooks } from "./plugin-hooks.js";
@@ -914,6 +915,8 @@ export function createApp(options: AppOptions = {}) {
       }),
       actions: (model, rig) => tools.animationActions(model, rig),
     },
+    (usage) => isMediaGenerationOff(usage, projects.get(projectId), providerModelSettings.mediaGenerationOff()),
+    (model, kind) => migratedAudioSelection(model, kind, mediaMigrations),
   );
   const tools = new ToolRunner(
     dataDirectory,
@@ -994,10 +997,10 @@ export function createApp(options: AppOptions = {}) {
     const project = await projectAtFolder(folder);
     return project ? projectKindOf(project) : undefined;
   };
-  const preinstalledPlugins = new PreinstalledPluginManager(
-    options.preinstalledPluginsDirectory ?? (bundledPlugins ? undefined : path.join(repositoryRoot, ".runtime", "preinstalled-plugins")),
-    dataDirectory,
-  );
+  const preinstalledDirectory = options.preinstalledPluginsDirectory ?? (bundledPlugins ? undefined : path.join(repositoryRoot, ".runtime", "preinstalled-plugins"));
+  const preinstalledPlugins = new PreinstalledPluginManager(preinstalledDirectory, dataDirectory);
+  /** Built into the same folder, under `skills/`. */
+  const preinstalledSkills = new PreinstalledSkillManager(preinstalledDirectory && path.join(preinstalledDirectory, "skills"), dataDirectory);
   const pluginServices = new PluginServices({
     settingsWrites,
     directory: path.join(dataDirectory, "plugin-store"),
@@ -1332,7 +1335,7 @@ export function createApp(options: AppOptions = {}) {
   const projectPluginSkills = async (project: ProjectState, runtime?: AgentRuntimeId) => [
     ...await pluginServices.skills(project.workspacePath).catch(() => []),
     ...await skillLibrary.sessionSkills(project.workspacePath,
-      runtime !== undefined && (runtime === "claude-code-cli" || !isBuiltInAgentRuntimeId(runtime))).catch(() => []),
+      runtime !== undefined && (runtime === "claude-code-cli" || !isBuiltInAgentRuntimeId(runtime)), projectKindOf(project)).catch(() => []),
   ];
   /** The MCP servers a project's sessions start: the person's connections, then its plugins'. */
   const projectMcp = async (project: ProjectState): Promise<EffectiveMcpConfig> => ({
@@ -1671,6 +1674,7 @@ export function createApp(options: AppOptions = {}) {
   registerConnectionRoutes(app, { connections, invalidate: invalidatePluginSessions });
   registerSkillRoutes(app, {
     library: skillLibrary,
+    leavingEveryProject: (name) => preinstalledSkills.markRemoved(name),
     market: new SkillMarket({
       url: options.skillIndexUrl,
       directory: path.join(dataDirectory, "skill-library"),
@@ -1848,6 +1852,19 @@ export function createApp(options: AppOptions = {}) {
     void fileHistorySettings.get().then(({ autoClearDays }) => autoClearDays ? pruneAllCheckpoints() : undefined);
     await Promise.all(projects.list().map((project) => syncPluginType(project).catch((err) => app.log.warn({ err, projectId: project.id }, "Could not update the project's plugin type"))));
     for (const error of await preinstalledPlugins.seed(pluginServices, pluginSources)) app.log.warn(error);
+    for (const error of await preinstalledSkills.seed(skillLibrary, {
+      // Removed and not added back, or off everywhere and not turned on in any project.
+      off: async (id) => {
+        if (!pluginServices.index.versions(id).length) return await preinstalledPlugins.wasRemoved(id.split("/")[1]!);
+        if (pluginServices.grants.plugin(id)?.everyProject !== false) return false;
+        for (const project of projects.list()) {
+          const read = await readProjectFile(project.workspacePath).catch(() => undefined);
+          if (read?.ok && read.file.plugins?.[id] !== undefined && read.file.plugins[id] !== false) return false;
+        }
+        return true;
+      },
+      uninstall: (id) => pluginServices.uninstall(id),
+    })) app.log.warn(error);
     await moveVendorsToPlugins();
     // Plugins are checked for updates once at startup and when the Plugins page opens. Those from the market
     // that run no code of their own and ask for nothing new update now; the rest wait for the person.
@@ -4023,15 +4040,18 @@ export function createApp(options: AppOptions = {}) {
     },
   );
 
-  app.put<{ Params: { projectId: string }; Body: MediaModelDefaults }>(
+  // Each kind is a model, "off" for the agent not to generate it, or left out to follow the global setting.
+  app.put<{ Params: { projectId: string }; Body: Partial<Record<MediaModelUsage, AgentModelRef | "off">> }>(
     "/projects/:projectId/settings/generation-models",
-    { schema: { body: { type: "object", additionalProperties: true, properties: Object.fromEntries(MEDIA_MODEL_USAGES.map((usage) => [usage, modelRefSchema])) } } },
+    { schema: { body: { type: "object", additionalProperties: true, properties: Object.fromEntries(MEDIA_MODEL_USAGES.map((usage) => [usage, { anyOf: [modelRefSchema, { const: "off" }] }])) } } },
     async (request, reply) => {
       const project = projects.get(request.params.projectId);
       if (!project) return reply.code(404).send({ error: "Project not found" });
       if (Object.keys(request.body).some((key) => !(MEDIA_MODEL_USAGES as readonly string[]).includes(key))) return reply.code(400).send({ error: "Unknown generation model setting" });
+      const off = MEDIA_MODEL_USAGES.filter((usage) => request.body[usage] === "off");
+      const models = Object.fromEntries(Object.entries(request.body).filter(([, value]) => value !== "off")) as MediaModelDefaults;
       for (const [usage, generator] of [["image", providerImages], ["video", providerVideos], ["3d", providerModels3D]] as const) {
-        const ref = request.body[usage];
+        const ref = models[usage];
         const previous = project.mediaModelDefaults?.[usage];
         if (!ref || (ref.provider === previous?.provider && ref.id === previous.id)) continue;
         const catalog = await generator.catalog();
@@ -4040,14 +4060,14 @@ export function createApp(options: AppOptions = {}) {
         }
       }
       for (const kind of AUDIO_KINDS) {
-        const ref = request.body[kind];
+        const ref = models[kind];
         const previous = project.mediaModelDefaults?.[kind];
         if (!ref || (ref.provider === previous?.provider && ref.id === previous.id)) continue;
         if (!(await providerAudio.catalog()).models.some((model) => model.provider === ref.provider && model.id === ref.id && model.capabilities.produces.includes(kind))) {
           return reply.code(400).send({ error: `The selected ${kind.replace("-", " ")} model is not available` });
         }
       }
-      return projects.setMediaModelDefaults(project.id, request.body);
+      return projects.setMediaModelDefaults(project.id, models, off);
     },
   );
 
@@ -4680,6 +4700,14 @@ export function createApp(options: AppOptions = {}) {
   });
 
   app.get("/audio-models/catalog", async () => providerAudio.catalog());
+  // Kinds the agent doesn't generate. Setting a default model, or automatic, turns a kind back on.
+  app.get("/media-models/off", async () => ({ usages: providerModelSettings.mediaGenerationOff() }));
+  for (const usage of MEDIA_MODEL_USAGES) {
+    app.put(`/media-models/${usage}/off`, async (_request, reply) => {
+      await providerModelSettings.setMediaGenerationOff(usage);
+      return reply.code(204).send();
+    });
+  }
   for (const kind of AUDIO_KINDS) {
     app.put<{ Body: AgentModelRef }>(`/audio-models/${kind}/default`, { schema: { body: modelRefSchema } }, async (request, reply) => {
       const selected = migratedMediaModel(request.body, kind, mediaMigrations);

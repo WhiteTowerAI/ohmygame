@@ -35,13 +35,7 @@ type PixelArtGrid = {
 };
 
 /** The most colours one pixel-art output uses, besides its background. */
-export const PIXEL_ART_COLORS = 16;
-
-export const legacyPixelArtColors: Record<PixelArtLevel, number> = {
-  coarse: 8,
-  classic: PIXEL_ART_COLORS,
-  detailed: 48,
-};
+const PIXEL_ART_COLORS = 16;
 
 /** Pixel art uses one grid: logical sizes in pixels and the colour budget. */
 const PIXEL_ART = {

@@ -140,6 +140,20 @@ export type MediaModelUsage = (typeof MEDIA_MODEL_USAGES)[number];
 /** Missing entries inherit the global default for that kind of generation. */
 export type MediaModelDefaults = Partial<Record<MediaModelUsage, ModelRef>>;
 
+/**
+ * Whether the agent may generate this kind of media. A project's own model or "off" wins; otherwise
+ * the global setting applies. The person's own canvas nodes still generate either way.
+ */
+export function isMediaGenerationOff(
+  usage: MediaModelUsage,
+  project: { mediaModelDefaults?: MediaModelDefaults; mediaGenerationOff?: readonly MediaModelUsage[] } | undefined,
+  globalOff: readonly MediaModelUsage[],
+): boolean {
+  if (project?.mediaGenerationOff?.includes(usage)) return true;
+  if (project?.mediaModelDefaults?.[usage]) return false;
+  return globalOff.includes(usage);
+}
+
 export interface ProviderSummary extends ModelProviderSummary {
   /** Saved sign-in status for a local CLI provider. */
   authStatus?: AgentRuntimeAuthStatus;
@@ -580,6 +594,8 @@ export interface ProjectState extends ProjectPreviewSettings {
   /** Device preset selected when a Web Game preview starts. */
   previewViewport?: PreviewViewport;
   mediaModelDefaults?: MediaModelDefaults;
+  /** Kinds of media the agent doesn't generate in this project, whatever the global setting. */
+  mediaGenerationOff?: MediaModelUsage[];
   /** Internal OhMyGame data kept separately from a user-selected workspace. */
   storagePath?: string;
   /** Whether OhMyGame owns the workspace directory or only references it. */
@@ -696,17 +712,10 @@ export type AssetCanvasNode = (
     prompt: string;
     /** Dedicated processing: use one source and a background-removal model. */
     backgroundRemoval?: true;
-    presetId?: import("./canvas-image-presets.js").CanvasImagePreset;
-    promptExpanded?: boolean;
+    /** Asks the model for a transparent background, as effect sprite sheets do. */
+    transparentBackground?: true;
     /** Palette expectation saved by earlier pixel presets. */
     pixelStyle?: import("./canvas-pixel-style.js").PixelArtLevel;
-    /** Prompt parts managed by the Effect Library template. */
-    effectBasePrompt?: string;
-    effectColor?: "original" | "ice-blue" | "electric-purple" | "toxic-green" | "gold";
-    effectRhythm?: "sample" | "quick" | "extended";
-    /** User action substituted into an editable continuous-action template. */
-    actionDescription?: string;
-    materialStyle?: import("./canvas-image-presets.js").CanvasMaterialStyle;
     sourceInput?: boolean;
     sourceInputLabel?: string;
     quickReskinMode?: "person-clothing";

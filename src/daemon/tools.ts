@@ -722,7 +722,8 @@ function validateOperationOptions(options: Run3DToolRequest["options"], operatio
     : operation === "retexture" && protocol === "tripo" ? ["textureModel", "textureQuality"]
     : operation === "retexture" && protocol === "meshy" ? ["textureModel"]
     : (operation === "image" || operation === "text") && (protocol === "meshy" || protocol === "hyper3d") ? ["pose"] : [];
-  if (options && Object.entries(options).some(([key, value]) => value !== undefined && !allowed.includes(key))) throw new ToolRunError("These options are not supported by the selected 3D operation", 400);
+  const refused = Object.entries(options ?? {}).flatMap(([key, value]) => value !== undefined && !allowed.includes(key) ? [key] : []);
+  if (refused.length) throw new ToolRunError(`This model's ${operation} doesn't take ${refused.join(", ")}; ${allowed.length ? `it takes ${allowed.join(", ")}` : "leave its options out"}`, 400);
 }
 
 function model3DToolError(cause: unknown): never {

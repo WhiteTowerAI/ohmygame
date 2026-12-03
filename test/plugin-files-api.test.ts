@@ -249,8 +249,9 @@ describe("plugin page files API", () => {
     fixtures.push({ app: restarted, directories: [] });
     await restarted.ready();
     await expect.poll(() => readFile(workspace("levels/one.json"), "utf8").catch(() => "missing"), { timeout: 10_000 }).toBe("1");
-    const history = (await restarted.inject({ method: "GET", url: `/projects/${project.id}/plugin-changes` })).json<Array<{ title: string }>>();
-    expect(history[0]!.title).toBe("Write levels/one.json");
+    // The change is recorded once the files it wrote are snapshotted, and the history leaves it out until then.
+    const history = async () => (await restarted.inject({ method: "GET", url: `/projects/${project.id}/plugin-changes` })).json<Array<{ title: string; changed: string[] }>>();
+    await expect.poll(async () => (await history())[0], { timeout: 10_000 }).toMatchObject({ title: "Write levels/one.json", changed: ["levels/one.json"] });
   });
 
   it("keeps pages away from hidden files, links, the project file and an agent's instructions", async () => {

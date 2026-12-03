@@ -98,20 +98,35 @@ describe("SkillsPage", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
-  it("lists Skills for every project, each project's own and those plugins that are on bring", async () => {
+  it("lists Skills for every project and each project's own, with plugins' Skills folded away", async () => {
     await render();
     expect(groups()).toEqual([
       ["All projects", "Hit Feel", "Difficulty Curve"],
       ["Star Miner", "Pixel 16"],
-      ["From plugins", "Godot"],
     ]);
     expect(host.querySelector(".skills-row-source")?.textContent).toBe("GitHub · acme/skills");
+    const toggle = host.querySelector<HTMLButtonElement>(".skills-from-plugins-toggle")!;
+    expect(toggle.textContent).toBe("From plugins1");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector(".skills-plugin-row")).toBeNull();
 
+    // A search opens it to what matches.
     await type(host.querySelector<HTMLInputElement>('input[type="search"]')!, "pixel");
     expect(groups()).toEqual([["Star Miner", "Pixel 16"]]);
+    expect(host.querySelector(".skills-from-plugins")).toBeNull();
+    await type(host.querySelector<HTMLInputElement>('input[type="search"]')!, "godot");
+    expect(groups()).toEqual([]);
+    expect(host.querySelector(".skills-plugin-row")?.textContent).toBe("GodotGodot Flow");
+    expect(host.querySelector(".ui-empty")).toBeNull();
+    // Folding it by hand wins over the search.
+    await act(async () => host.querySelector<HTMLButtonElement>(".skills-from-plugins-toggle")!.click());
+    expect(host.querySelector(".skills-plugin-row")).toBeNull();
 
     await type(host.querySelector<HTMLInputElement>('input[type="search"]')!, "");
-    await act(async () => [...host.querySelectorAll<HTMLButtonElement>(".skills-row-open")].at(-1)!.click());
+    expect(host.querySelector(".skills-plugin-row")).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>(".skills-from-plugins-toggle")!.click());
+    expect(host.querySelector(".skills-from-plugins-toggle")!.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => host.querySelector<HTMLButtonElement>(".skills-plugin-row")!.click());
     expect(onOpenPlugin).toHaveBeenCalledWith("acme/godot");
     await act(async () => host.querySelector<HTMLButtonElement>(".skills-row-open")!.click());
     expect(onOpenSkill).toHaveBeenCalledWith({ scope: "global", name: "hit-feel" });
@@ -221,7 +236,7 @@ describe("SkillsPage", () => {
     expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("InstalledUpdates available");
     expect(host.querySelector(".skills-row-source")?.textContent).toBe("Skills market");
     const rows = [...host.querySelectorAll(".skills-row")];
-    expect(rows.map((row) => Boolean(button("Update", row)))).toEqual([true, false, false, false]);
+    expect(rows.map((row) => Boolean(button("Update", row)))).toEqual([true, false, false]);
     await act(async () => button("Update", rows[0]!)!.click());
     expect(api.updateMarketSkill).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Updating replaces those changes.");

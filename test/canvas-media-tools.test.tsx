@@ -123,7 +123,7 @@ beforeEach(async () => {
   const canvas = createAssetCanvasDocument();
   canvas.nodes = [
     { id: "first", type: "asset" as const, position: { x: 0, y: 0 }, data: { assetId: "first", mediaType: "image" as const } },
-    { id: "second", type: "image" as const, position: { x: 600, y: 300 }, data: { assetId: "second", presetId: "tileset" as const, prompt: "second", params: { resolution: "1K" as const, aspectRatio: "1:1" as const }, images: [] } },
+    { id: "second", type: "image" as const, position: { x: 600, y: 300 }, data: { assetId: "second", prompt: "Snow tiles. Use no more than 16 colors across all artwork.", params: { resolution: "1K" as const, aspectRatio: "1:1" as const }, images: [] } },
   ];
   canvas.editorLayout.nodes = Object.fromEntries(
     canvas.nodes.map((node) => [node.id, node.position]),
@@ -182,10 +182,6 @@ async function select(id: string) {
       })),
     ),
   );
-}
-async function openTool() {
-  await select("first");
-  await chooseTool("Image tools", "AI image cutout");
 }
 async function chooseTool(category: string, label: string) {
   await act(async () => container.querySelector<HTMLButtonElement>(`.asset-media-toolbar > .asset-media-toolbar-group > [aria-label="${category}"]`)!.click());
@@ -301,7 +297,7 @@ it("shows only categories until opened, including GIF and frame actions on gener
     "Extract GIF frames", "Compose GIF", "Compose video",
   ]);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Image tools"]')!.click());
-  expect([...container.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Remove background", "AI image cutout", "Crop image", "Fix pixel art", "Check pixel art"]);
+  expect([...container.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Remove background", "Crop image"]);
   await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(container.querySelector('[role="menuitem"]')).toBeNull();
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Frame Animation"]')!.click());
@@ -309,60 +305,11 @@ it("shows only categories until opened, including GIF and frame actions on gener
   expect(container.querySelector('[role="menuitem"]')).toBeNull();
 });
 
-it("runs pixel-art fixing immediately and creates a derived asset", async () => {
-  runMedia.mockResolvedValue({ kind: "asset", asset: {
-    id: "fixed", name: "pixel-art-fixed.png", path: "pixel-art-fixed.png", size: 1,
-    mediaType: "image", contentType: "image/png", createdAt: "2026-01-01T00:00:00.000Z",
-  } });
+it("shows a direct media processing error", async () => {
+  runMedia.mockRejectedValue(new Error("Grid split failed"));
   await select("first");
-  await chooseTool("Image tools", "Fix pixel art");
-  await vi.waitFor(() => expect(runMedia).toHaveBeenCalledWith("p", {
-    boardId: "b", operation: "fix-pixel-art", assetIds: ["first"], options: {},
-  }));
-  // What it made shows on the board, with no notice on top of it.
-  await vi.waitFor(() => expect(captured.props?.nodes.some((node) => node.data.assetId === "fixed")).toBe(true));
-  expect(container.querySelector(".canvas-notice")).toBeNull();
-});
-
-it("checks pixel art without creating nodes and lists failed rules", async () => {
-  runMedia.mockResolvedValue({ kind: "pixel-check", checks: {
-    reports: [{ width: 64, height: 64, scale: 1, passed: false, items: [{ id: "colors", status: "fail", value: "40", expected: "≤ 16" }] }],
-  } });
-  await select("second");
-  await chooseTool("Image tools", "Check pixel art");
-  await vi.waitFor(() => expect(runMedia).toHaveBeenCalledWith("p", {
-    boardId: "b", operation: "check-pixel-art", assetIds: ["second"], options: { colors: 16 },
-  }));
-  const dialog = await vi.waitFor(() => container.querySelector('[role="dialog"][aria-label="Pixel art check"]')!);
-  expect(dialog.textContent).toContain("1 image has failed checks.");
-  expect(dialog.querySelector("tr.is-fail")!.textContent).toContain("Colors");
-  expect(captured.props!.nodes).toHaveLength(2);
-});
-
-it.each([
-  { selected: "first", pixelStyle: undefined, options: {} },
-  { selected: "second", pixelStyle: "coarse" as const, options: { colors: 8 } },
-  { selected: "second", pixelStyle: "detailed" as const, options: { colors: 48 } },
-])("checks $selected with the relevant saved palette $pixelStyle", async ({ selected, pixelStyle, options }) => {
-  if (pixelStyle) {
-    const image = captured.props!.nodes.find((node) => node.id === selected)!;
-    await act(async () => captured.props!.onNodesChange!([
-      { type: "replace", id: selected, item: { ...image, data: { ...image.data, pixelStyle } } },
-    ]));
-  }
-  runMedia.mockResolvedValue({ kind: "pixel-check", checks: { reports: [] } });
-  await select(selected);
-  await chooseTool("Image tools", "Check pixel art");
-  await vi.waitFor(() => expect(runMedia).toHaveBeenCalledWith("p", {
-    boardId: "b", operation: "check-pixel-art", assetIds: [selected], options,
-  }));
-});
-
-it("shows a direct pixel-art processing error", async () => {
-  runMedia.mockRejectedValue(new Error("Pixel-art processing failed"));
-  await select("first");
-  await chooseTool("Image tools", "Fix pixel art");
-  await vi.waitFor(() => expect(container.textContent).toContain("Pixel-art processing failed"));
+  await chooseTool("Grid split", "4 cells (2 × 2)");
+  await vi.waitFor(() => expect(container.textContent).toContain("Grid split failed"));
 });
 
 it("opens categories on hover and disables every multi-image tool for one image", async () => {
@@ -553,23 +500,17 @@ it("omits layer composition when multiple images are selected", async () => {
   expect(items.find((item) => item.textContent === "Compose video")?.disabled).toBe(false);
 });
 
-it("creates and submits an image generation node for AI cutout", async () => {
-  await openTool();
-  const node = captured.props!.nodes.find((candidate) => candidate.type === "image" && (candidate.data as { images?: Array<{ nodeId?: string }> }).images?.[0]?.nodeId === "first");
-  expect(node).toMatchObject({
-    type: "image",
-    selected: true,
-    data: {
-      prompt: expect.stringContaining("Remove the background"),
-      images: [{ type: "node", nodeId: "first" }],
-    },
-  });
-  expect(runMedia).not.toHaveBeenCalled();
-  await act(async () => {
-    await Promise.resolve();
-  });
-  expect(generate).toHaveBeenCalledWith(node!.id);
-  expect(setCenter).toHaveBeenCalledOnce();
+it("disables Remove background and says why when no provider removes backgrounds", async () => {
+  await select("first");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Image tools"]')!.click());
+  const item = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === "Remove background")!;
+  expect(item.disabled).toBe(true);
+  expect(item.title).toContain("Settings → Providers");
+  backgroundRemovalModels.push({ provider: "plugin.fal", id: "birefnet", name: "BiRefNet", providerName: "fal" });
+  await act(async () => window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)));
+  const enabled = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === "Remove background")!;
+  expect(enabled.disabled).toBe(false);
+  expect(enabled.title).toBe("");
 });
 
 it.each([

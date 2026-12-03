@@ -11,7 +11,7 @@ export { MODELS_CHANGED_EVENT, notifyAgentModelsChanged } from "./model-settings
 import type { GameTuningScalar, GameTuningState } from "../shared/game-tuning.js";
 import { diagnosticsFileName } from "../shared/diagnostics.js";
 import { PROJECT_ARCHIVE_CONTENT_TYPE } from "../shared/project-archive.js";
-import type { CommunityCommentPage, CommunityGameStats, CommunityGamesQuery, CommunityProfile, CreateCommunityCommentResult, GameNameAvailability, PublishContents } from "../shared/publish-v1.js";
+import type { CommunityAuthor, CommunityCommentPage, CommunityGameStats, CommunityGamesQuery, CommunityProfile, CreateCommunityCommentResult, GameNameAvailability, PublishContents } from "../shared/publish-v1.js";
 import { runtimeConnection, subscribeRuntimeConnection } from "./runtime-connection.js";
 import { assertWorkspaceVersion, observeWorkspaceVersion, workspaceVersion, type WorkspaceRequestInit } from "./workspace-version.js";
 import { saveNewGameLayout } from "./workspace-layout.js";
@@ -725,8 +725,21 @@ export async function setDefaultMediaModel(usage: MediaModelUsage, model?: Agent
   notifyAgentModelsChanged();
 }
 
-export async function updateProjectMediaModelDefaults(projectId: string, defaults: MediaModelDefaults): Promise<ProjectState> {
-  return request(`/projects/${encodeURIComponent(projectId)}/settings/generation-models`, { method: "PUT", body: JSON.stringify(defaults) });
+/** Kinds the agent doesn't generate unless a project sets a model for them. */
+export async function listMediaGenerationOff(): Promise<MediaModelUsage[]> {
+  return (await request<{ usages: MediaModelUsage[] }>("/media-models/off")).usages;
+}
+
+/** Turns a kind off for the agent; setting a default model or automatic turns it back on. */
+export async function setMediaGenerationOff(usage: MediaModelUsage): Promise<void> {
+  await request(`/media-models/${usage}/off`, { method: "PUT" });
+  notifyAgentModelsChanged();
+}
+
+/** Each kind is a model, "off" for the agent not to generate it, or left out to follow the global setting. */
+export async function updateProjectMediaModelDefaults(projectId: string, defaults: MediaModelDefaults, off: readonly MediaModelUsage[] = []): Promise<ProjectState> {
+  const body = { ...defaults, ...Object.fromEntries(off.map((usage) => [usage, "off"])) };
+  return request(`/projects/${encodeURIComponent(projectId)}/settings/generation-models`, { method: "PUT", body: JSON.stringify(body) });
 }
 
 export async function listVideoModelCatalog(): Promise<MediaModelCatalog<VideoModel>> {
@@ -857,6 +870,14 @@ export async function getExploreGameCover(gameId: string, deploymentId: string, 
 
 export function getCommunityProfile(authorId: string, accessToken?: string): Promise<CommunityProfile> {
   return request(`/community/authors/${encodeURIComponent(authorId)}`, { headers: communityHeaders(accessToken) });
+}
+
+export function getAccountProfile(accessToken: string): Promise<CommunityAuthor> {
+  return request("/account/profile", { headers: communityHeaders(accessToken) });
+}
+
+export function renameAccount(accessToken: string, displayName: string): Promise<CommunityAuthor> {
+  return request("/account/profile", { method: "PATCH", headers: communityHeaders(accessToken), body: JSON.stringify({ displayName }) });
 }
 
 export function getMyCommunityGames(accessToken: string): Promise<CommunityProfile> {

@@ -5,8 +5,9 @@ import type { MarketSkill, SkillMarketListing } from "../shared/skills.js";
 import { ApiError, installMarketSkill, readMarketAsset, type SkillTarget } from "./api.js";
 import { formatBytes } from "./format-bytes.js";
 import { skillDisplayName } from "./composer-mentions.js";
+import { appliesToLabels } from "./plugin-catalog.js";
 import { t } from "./i18n.js";
-import { Lightbulb } from "./icons.js";
+import { Skill } from "./icons.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { Alert, Button, Dialog, Empty, Field, Select, Spinner } from "./ui/index.js";
 
@@ -147,6 +148,7 @@ function MarketSkillDialog({ skill, listing, projects, installed, onClose, onIns
     ...(collection ? [[t("skillDiscover.collection"), collection.title] as [string, ReactNode]] : []),
     ...(categories.length ? [[t("skillDiscover.categories"), categories.join(" · ")] as [string, ReactNode]] : []),
     ...(skill.links?.length ? [[t("skillDiscover.installsWith"), skill.links.map(skillDisplayName).join(" · ")] as [string, ReactNode]] : []),
+    ...(skill.projectTypes ? [[t("skills.worksWith"), appliesToLabels(skill.projectTypes).join(" · ")] as [string, ReactNode]] : []),
     [t("skills.call"), <code>${skill.name}</code>],
     [t("skills.size"), formatBytes(skill.size)],
     ...(skill.scripts ? [[t("skills.scripts"), t("skills.scriptsHint")] as [string, ReactNode]] : []),
@@ -185,7 +187,7 @@ function MarketCover({ cover, motion, name, large = false }: { cover?: string; m
     {moving && video ? <video src={moving} muted loop autoPlay playsInline />
       : moving ? <img src={moving} alt="" />
       : still ? <img src={still} alt="" />
-      : <span className="skill-cover-blank"><Lightbulb size="lg" /><span>{skillDisplayName(name).slice(0, 1)}</span></span>}
+      : <span className="skill-cover-blank"><Skill size="lg" /><span>{skillDisplayName(name).slice(0, 1)}</span></span>}
   </span>;
 }
 

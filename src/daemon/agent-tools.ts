@@ -10,7 +10,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { defineTool, type ToolDefinition as PiToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { IMAGE_ASPECT_RATIOS, IMAGE_MAX_REFERENCE_IMAGES, IMAGE_RESOLUTIONS, IMAGE_SIZE_ASPECT_RATIOS, VIDEO_ASPECT_RATIOS, VIDEO_RESOLUTIONS, MODEL_3D_MIN_POLYCOUNT, type Model3DAnimationAction, type PlanState, type ProjectState, type PromptMode, type QuestionnaireResult, type QuestionnaireInput, type RunImageToolRequest, type RunVideoToolRequest, type ToolId, type ToolJob, type ToolRun } from "../shared/contracts.js";
+import { IMAGE_ASPECT_RATIOS, IMAGE_MAX_REFERENCE_IMAGES, IMAGE_RESOLUTIONS, IMAGE_SIZE_ASPECT_RATIOS, VIDEO_ASPECT_RATIOS, VIDEO_RESOLUTIONS, MODEL_3D_MIN_POLYCOUNT, type ModelRef, type Model3DAnimationAction, type PlanState, type ProjectState, type PromptMode, type QuestionnaireResult, type QuestionnaireInput, type RunImageToolRequest, type RunVideoToolRequest, type ToolId, type ToolJob, type ToolRun } from "../shared/contracts.js";
 import { DEFAULT_ANIMATION_ACTION_IDS, DEFAULT_CHARACTER_HEIGHT_METERS, DEFAULT_IMAGE_NODE_CONFIG, DEFAULT_VIDEO_NODE_CONFIG, MAX_ANIMATION_ACTIONS, normalizeModel3DConfig } from "../shared/generation-config.js";
 import { IMAGE_NODE_PARAM_NAMES, imageModelParams, model3DOptions } from "../shared/canvas-node-params.js";
 import { buildsWebPreview, supportsWebPreview } from "../shared/project-runtime.js";
@@ -26,7 +26,7 @@ import { checkCanvasWorkspace } from "./canvas-check.js";
 import type { CanvasGenerationReuse, CanvasStore } from "./canvas-workspace.js";
 import { readProjectAssets, registerProjectAsset } from "./project-assets.js";
 import { CanvasError } from "./canvas-files.js";
-import { AUDIO_KINDS, AUDIO_OUTPUT_FORMATS, AUDIO_PROMPT_MAX_LENGTH, AUDIO_SAMPLE_RATES, AUDIO_VOICE_ID_MAX_LENGTH, AUDIO_VOICE_ID_PATTERN, audioSettings, type AudioGenerationRequest } from "../shared/audio.js";
+import { AUDIO_KINDS, AUDIO_OUTPUT_FORMATS, AUDIO_PROMPT_MAX_LENGTH, AUDIO_SAMPLE_RATES, AUDIO_VOICE_ID_MAX_LENGTH, AUDIO_VOICE_ID_PATTERN, audioSettings, type AudioGenerationRequest, type AudioKind } from "../shared/audio.js";
 import { inspectPluginDraft } from "./plugin-draft.js";
 import { composeGif, composeVideo, cropImage, extractGifFrames, extractVideoStrip, splitImageGrid, withMediaTask, zipMediaOutputs, type MediaOutput } from "./media-tools.js";
 import { MAX_MEDIA_FRAMES } from "../shared/media-tools.js";
@@ -95,8 +95,8 @@ const mediaModelParameter = (description = "Override the project or global defau
 const imageSourceParameter = Type.String({ minLength: 1 });
 /** Tripo's rig version and body type; an animation library depends on them. */
 const rigParameters = {
-  rigModel: Type.Optional(Type.Union([Type.Literal("v1.0-20240301"), Type.Literal("v2.5-20260210"), Type.Literal("v3.0-20260909")])),
-  rigType: Type.Optional(Type.Union([Type.Literal("biped"), Type.Literal("quadruped"), Type.Literal("hexapod"), Type.Literal("octopod"), Type.Literal("serpentine"), Type.Literal("aquatic")])),
+  rigModel: Type.Optional(Type.Union([Type.Literal("v1.0-20240301"), Type.Literal("v2.5-20260210"), Type.Literal("v3.0-20260909")], { description: "Tripo only" })),
+  rigType: Type.Optional(Type.Union([Type.Literal("biped"), Type.Literal("quadruped"), Type.Literal("hexapod"), Type.Literal("octopod"), Type.Literal("serpentine"), Type.Literal("aquatic")], { description: "Tripo only" })),
 };
 const imageParameters = {
   sourcePath: imageSourceParameter,
@@ -145,17 +145,28 @@ export function createAgentTools(
   panelScreenshots?: PanelScreenshots,
   forkPlugin?: ForkPlugin,
 ): PiToolDefinition[] {
+  // The person can turn a kind of media off for the agent; their own canvas nodes still generate.
+  const assertOn = async (usage: Parameters<AgentMediaModels["assertOn"]>[0]) => { await mediaModels?.assertOn(usage); };
   const sourcesFirst = searchAssets
     ? " For a game asset, call asset_search first unless you already searched for it in this conversation: the asset sources the person turned on may already have a suitable one, and asset_use adds it."
     : "";
   // Media lands on the canvas as a node and is generated as the node's own button would. A plugin's
   // workspace keeps no canvas, so there the same node settings make the file directly.
   const board = canvasStore && project.type !== "plugin" ? canvasStore : undefined;
-  const makeMedia = async <T extends MediaNodeType>(type: T, target: CanvasTarget, settings: MediaNodeSettings<T>, signal?: AbortSignal) => {
+  const makeMedia = async <T extends MediaNodeType>(type: T, target: CanvasTarget, given: MediaNodeSettings<T>, signal?: AbortSignal) => {
     signal?.throwIfAborted();
+    // Checked on the node's settings once a call's are merged in, as a node being redone keeps its own kind and model.
+    const settings: MediaNodeSettings<T> = async (reference, current) => {
+      const data = await given(reference, current);
+      const usage = nodeUsage({ type, data });
+      if (usage) await assertOn(usage);
+      return data;
+    };
     if (board) {
       const { reads, ...placed } = await board.placeGeneration(project.id, target, type, settings);
-      const { job } = await runCanvasNode(board, project.id, placed.boardId, placed.nodeId, { reuse: false, reads }, signal);
+      // A node this call added stays when its generation fails, so trying again on it doesn't leave a second one.
+      const failed = target.nodeId === undefined ? `The node stays on the canvas: board ${placed.boardId}, node ${placed.nodeId}. Pass that nodeId to try again on it.` : undefined;
+      const { job } = await runCanvasNode(board, project.id, placed.boardId, placed.nodeId, { reuse: false, reads, ...(failed ? { failed } : {}) }, signal);
       const output = job.run?.files.find((file) => file.role === "audio") ?? job.run?.files[0];
       const asset = output?.assetId ? (await readProjectAssets(project.workspacePath)).assets[output.assetId] : undefined;
       if (!job.run || !output?.assetId || !asset) throw new Error("Generation saved no file");
@@ -476,6 +487,7 @@ export function createAgentTools(
     }),
     execute: async (_toolCallId, input, signal) => {
       signal?.throwIfAborted();
+      await assertOn("image");
       if (input.size !== undefined && (input.resolution !== undefined || input.aspectRatio !== undefined)) throw new Error("Image size cannot be combined with resolution or aspect ratio");
       // What the call asked for, to report the options the model won't apply.
       const request = {
@@ -502,8 +514,8 @@ export function createAgentTools(
         if (reserved) throw new Error(`${reserved} is its own argument, not one of params`);
         const own = input.params ?? (input.imageModel || !current ? undefined : imageModelParams(current.params));
         // A prompt of its own replaces the text the node read its prompt from; the node's other settings, such as
-        // a preset or an effect, stay. A new node's prompt is sent as written.
-        const { promptSource: _linked, model: _model, params: _params, ...kept } = current ?? { promptExpanded: true };
+        // a transparent background, stay.
+        const { promptSource: _linked, model: _model, params: _params, ...kept } = current ?? {};
         return {
           ...kept, prompt: input.prompt, images,
           ...(resolved.imageModel ? { model: resolved.imageModel } : {}),
@@ -559,12 +571,17 @@ export function createAgentTools(
     }),
     execute: async (_toolCallId, input, signal) => {
       signal?.throwIfAborted();
+      await assertOn("3d");
       if (input.imagePath && input.imagePaths) throw new Error("Use imagePath or imagePaths, not both");
       const imagePaths = input.imagePaths ?? (input.imagePath ? [input.imagePath] : undefined);
       const made = await makeMedia("model-3d", input, async (reference, current) => {
-        const prompt = input.prompt ?? current?.prompt, source = input.sourcePath ? await reference(input.sourcePath) : current?.source;
+        const operation = input.operation ?? current?.operation ?? "image";
+        // The prompt, pictures, source model and options are what an operation reads, so a call that changes the
+        // operation keeps none of the node's; its model and face count still apply.
+        const same = (current?.operation ?? "image") === operation ? current : undefined;
+        const prompt = input.prompt ?? same?.prompt, source = input.sourcePath ? await reference(input.sourcePath) : same?.source;
         // Only the options themselves; the face count and texture settings are checked on their own.
-        const options = input.options ? model3DOptions(input.options) : current && model3DOptions(current.params), operation = input.operation ?? current?.operation ?? "image";
+        const options = input.options ? model3DOptions(input.options) : same && model3DOptions(same.params);
         const asked = input.model ?? current?.model;
         // The node keeps the model generation would choose, with face count and texture settings in that model's range.
         const { ref: model, model: connected } = await tools.model3D(operation, asked, project.id);
@@ -574,10 +591,10 @@ export function createAgentTools(
           operation,
           ...(prompt ? { prompt } : {}),
           // A prompt of its own replaces the text the node read its prompt from.
-          ...(input.prompt === undefined && current?.promptSource ? { promptSource: current.promptSource } : {}),
+          ...(input.prompt === undefined && same?.promptSource ? { promptSource: same.promptSource } : {}),
           ...(source ? { source } : {}), ...(model ? { model } : {}),
           params: { targetPolycount: config.targetPolycount, texture: config.texture, pbr: config.pbr, ...options },
-          images: imagePaths ? await Promise.all(imagePaths.map(reference)) : current?.images ?? [],
+          images: imagePaths ? await Promise.all(imagePaths.map(reference)) : same?.images ?? [],
         };
       }, signal);
       return {
@@ -593,7 +610,7 @@ export function createAgentTools(
       modelPath: Type.String({ description: "Path to a GLB model in the current project workspace" }),
       model: Type.Optional(mediaModelParameter()),
       ...rigParameters,
-      animateInPlace: Type.Optional(Type.Boolean()),
+      animateInPlace: Type.Optional(Type.Boolean({ description: "Tripo only" })),
       actions: Type.Optional(Type.Array(Type.String({ minLength: 1 }), {
         minItems: 1,
         maxItems: MAX_ANIMATION_ACTIONS,
@@ -604,6 +621,7 @@ export function createAgentTools(
     }),
     execute: async (_toolCallId, input, signal) => {
       signal?.throwIfAborted();
+      await assertOn("3d");
       const source = await getWorkspaceMedia(project.workspacePath, input.modelPath);
       if (source.contentType !== "model/gltf-binary") throw new Error("Only GLB models can be animated");
       // Actions belong to the provider and rig version, so they are looked up for the ones the node will use,
@@ -648,6 +666,7 @@ export function createAgentTools(
     }),
     execute: async (_toolCallId, input, signal) => {
       signal?.throwIfAborted();
+      await assertOn("video");
       const made = await makeMedia("video", input, async (reference, current) => {
         const model = input.model ?? current?.model;
         // The node keeps the options generation would choose, as a node made on the canvas does.
@@ -885,6 +904,9 @@ export function createAgentTools(
       };
       for (const nodeId of input.nodeIds) visit(nodeId, []);
       const generate = async (nodeId: string): Promise<{ job: ToolJob; text: string }> => {
+        const node = board.nodes.find((item) => item.id === nodeId);
+        const usage = node && nodeUsage(node);
+        if (usage) await assertOn(usage);
         const { job, reused } = await runCanvasNode(canvasStore, project.id, input.boardId, nodeId, { reuse: !input.regenerate }, signal);
         const { assets } = await readProjectAssets(project.workspacePath);
         const paths = job.run?.files.map((file) => file.assetId && assets[file.assetId]?.path).filter(Boolean) ?? [];
@@ -987,7 +1009,8 @@ export const CANCEL_GENERATION = Symbol("cancel generation");
  * node's own button can cancel it. Cancelling the call itself cancels a run it
  * started.
  */
-async function runCanvasNode(canvasStore: CanvasStore, projectId: string, boardId: string, nodeId: string, options: { reuse: boolean; reads?: string }, signal?: AbortSignal, retried = false): Promise<{ job: ToolJob; reused?: CanvasGenerationReuse }> {
+/** `failed`: said after the error when the job failed, not when it was stopped and may still be running. */
+async function runCanvasNode(canvasStore: CanvasStore, projectId: string, boardId: string, nodeId: string, options: { reuse: boolean; reads?: string; failed?: string }, signal?: AbortSignal, retried = false): Promise<{ job: ToolJob; reused?: CanvasGenerationReuse }> {
   signal?.throwIfAborted();
   let job: Awaited<ReturnType<typeof canvasStore.generateNode>>;
   try {
@@ -1012,7 +1035,7 @@ async function runCanvasNode(canvasStore: CanvasStore, projectId: string, boardI
       current = next;
     }
     signal?.throwIfAborted();
-    if (current.status !== "succeeded") throw new Error(current.error || "Generation failed");
+    if (current.status !== "succeeded") throw new Error(`${current.error || "Generation failed"}${current.status === "failed" && options.failed ? `\n${options.failed}` : ""}`);
     return { job: current, ...(job.reused ? { reused: job.reused } : {}) };
   } finally { signal?.removeEventListener("abort", cancel); }
 }
@@ -1041,4 +1064,14 @@ export function pluginChangeNote(run: Pick<ToolRun, "prompt" | "pluginChanges">)
   if (!run.pluginChanges?.length) return "";
   const who = run.pluginChanges.map((change) => `${change.plugin} ${change.version} (${change.fields.join(", ")})`).join("; ");
   return `\nPlugins in this project changed the request before it was generated: ${who}.${run.pluginChanges.some((change) => change.fields.includes("prompt")) ? ` The prompt used was: ${run.prompt}` : ""}`;
+}
+
+/** Which kind of media a node makes, for the person's setting turning a kind off for the agent. */
+function nodeUsage(node: { type: string; data?: unknown }): Parameters<AgentMediaModels["assertOn"]>[0] | undefined {
+  const data = (node.data ?? {}) as { backgroundRemoval?: boolean; kind?: AudioKind; model?: ModelRef };
+  if (node.type === "image") return data.backgroundRemoval ? undefined : "image";
+  if (node.type === "video") return "video";
+  if (node.type === "model-3d" || node.type === "animate-3d") return "3d";
+  if (node.type === "audio") return { kind: data.kind, model: data.model };
+  return undefined;
 }

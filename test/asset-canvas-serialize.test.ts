@@ -14,7 +14,7 @@ describe("Asset Canvas node serialization", () => {
     canvas.nodes = [node]; canvas.editorLayout.nodes[node.id] = node.position;
     expect(isAssetCanvasDocument(canvas)).toBe(true);
     expect(node.data).toMatchObject({ backgroundRemoval: true, model: { provider: "plugin.fal", id: "cutout" } });
-    for (const patch of [{ prompt: "Redraw" }, { images: [{ type: "library", assetId: "a" }, { type: "library", assetId: "b" }] }, { presetId: "character-sheet" }, { sourceInput: true }, { effectBasePrompt: "Redraw" }, { generationMode: "all-actions" }]) {
+    for (const patch of [{ prompt: "Redraw" }, { images: [{ type: "library", assetId: "a" }, { type: "library", assetId: "b" }] }, { sourceInput: true }, { transparentBackground: true }, { generationMode: "all-actions" }]) {
       const changed = structuredClone(canvas); Object.assign(changed.nodes[0]!.data, patch);
       expect(() => validateAssetCanvasDocument(changed)).toThrow();
     }
@@ -52,23 +52,13 @@ describe("Asset Canvas node serialization", () => {
     expect(isAssetCanvasDocument(canvas)).toBe(true);
   });
 
-  it("persists Effects settings as editable data", () => {
-    const data = { effectBasePrompt: "A blue impact", effectColor: "ice-blue" as const, effectRhythm: "quick" as const, prompt: "One stationary viewpoint" };
-    const node = toAssetCanvasNode({ id: "effect", type: "image", position: { x: 0, y: 0 }, data });
-    expect(node.data).toMatchObject(data);
+  it("keeps an image node's request for a transparent background", () => {
+    const node = toAssetCanvasNode({ id: "effect", type: "image", position: { x: 0, y: 0 }, data: { prompt: "A blue impact", transparentBackground: true } });
+    expect(node.data).toMatchObject({ prompt: "A blue impact", transparentBackground: true });
     const canvas = createAssetCanvasDocument();
     canvas.nodes = [node];
     canvas.editorLayout.nodes.effect = node.position;
     expect(isAssetCanvasDocument(canvas)).toBe(true);
-  });
-
-  it("omits inferred material styles for older daemons but preserves nondefault styles", () => {
-    for (const [presetId, materialStyle] of [["building", "pixel"], ["character-sheet", "general"], ["building", "general"]] as const) {
-      const node = toAssetCanvasNode({ id: materialStyle, type: "image", position: { x: 0, y: 0 }, data: { presetId, materialStyle, prompt: "Castle", resolution: "1K", aspectRatio: "1:1", images: [] } });
-      if (node.type !== "image") throw new Error("Expected an image node");
-      expect(node.data.presetId).toBe(presetId);
-      expect(node.data.materialStyle).toBe(presetId === "building" && materialStyle === "general" ? "general" : undefined);
-    }
   });
   it("keeps resize history and serialization while rejecting invalid node dimensions", () => {
     const canvas = createAssetCanvasDocument();

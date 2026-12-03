@@ -5501,7 +5501,7 @@ button {
 .asset-grid-picker { padding: 6px; }
 .asset-grid-picker > span { display: block; margin-top: 8px; text-align: center; color: var(--text-secondary); font-size: var(--text-sm); }
 .asset-grid-picker-cells { display: grid; grid-template-columns: repeat(8, 18px); gap: 3px; }
-.asset-grid-picker-cells button { width: 18px; height: 18px; padding: 0; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); }
+.asset-grid-picker-cells button { width: 18px; height: 18px; min-height: 0; padding: 0; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); }
 .asset-grid-picker-cells button.is-active { border-color: var(--theme-accent); background: color-mix(in srgb, var(--theme-accent) 24%, transparent); }
 .asset-grid-picker-cells button:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 1px; }
 
@@ -5726,24 +5726,6 @@ button {
 .asset-media-tool-segmented label.is-active { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px color-mix(in srgb, var(--text) 12%, transparent); }
 .asset-media-tool-segmented input { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 .asset-media-tool-segmented label:has(input:focus-visible) { outline: 2px solid color-mix(in srgb, var(--theme-accent) 55%, transparent); outline-offset: 1px; }
-.asset-pixel-check-summary { margin: 0 0 12px; color: var(--success, var(--text)); font-size: var(--text-md); font-weight: var(--weight-semibold); }
-.asset-pixel-check-summary.is-failed { color: var(--danger); }
-.asset-pixel-check-shared { display: grid; gap: 4px; margin: 0 0 14px; padding: 0; list-style: none; color: var(--text-secondary); font-size: var(--text-sm); }
-.asset-pixel-check-shared li { display: flex; align-items: center; gap: 6px; }
-.asset-pixel-check-report { margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
-.asset-pixel-check-report.is-failed { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
-.asset-pixel-check-report h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--text); font-size: var(--text-sm); font-weight: 650; }
-.asset-pixel-check-report h3 span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.asset-pixel-check-report h3 small { margin-left: auto; color: var(--text-muted); font-size: var(--text-xs); font-weight: var(--weight-medium); white-space: nowrap; }
-.asset-pixel-check-report table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
-.asset-pixel-check-report th, .asset-pixel-check-report td { padding: 4px 6px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); text-align: left; }
-.asset-pixel-check-report thead th { border-top: 0; color: var(--text-muted); font-size: var(--text-xs); font-weight: 550; }
-.asset-pixel-check-report tbody th { color: var(--text-secondary); font-weight: var(--weight-medium); }
-.asset-pixel-check-report td:last-child { width: 24px; }
-.asset-pixel-check-report .is-pass svg, .asset-pixel-check-shared svg[aria-label] { color: var(--text-muted); }
-.asset-pixel-check-report .is-fail, .asset-pixel-check-report .is-fail th { color: var(--danger); }
-.asset-pixel-check-report h3 svg, .asset-pixel-check-report .is-pass td:last-child svg { color: var(--success, var(--theme-accent)); }
-.asset-pixel-check-report.is-failed h3 svg { color: var(--danger); }
 .asset-media-tool-frame-mode { margin-top: 10px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 72%, transparent); }
 .asset-video-frame-actions, .asset-video-frame-pages { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin: 8px 0; }
 .asset-video-frame-actions span { margin-right: auto; color: var(--text-secondary); font-size: var(--text-sm); }
@@ -9491,6 +9473,7 @@ summary.work-summary:hover {
 .prompt-box-input {
   display: flex;
   min-width: 0;
+  min-height: 64px;
   align-items: flex-start;
 }
 
@@ -9613,6 +9596,17 @@ summary.work-summary:hover {
 
 .prompt-box-actions {
   margin-left: auto;
+  max-width: 100%;
+}
+
+.prompt-box-actions .model-selector {
+  max-width: min(100%, 280px);
+}
+
+@container prompt-toolbar (max-width: 430px) {
+  .prompt-box-actions .model-selector {
+    max-width: 180px;
+  }
 }
 
 /* the kit's small icon button, as the type and model buttons beside it */
@@ -11202,6 +11196,7 @@ summary.work-summary:hover {
 .custom-model-usage-badges > small { padding: 2px 5px; border-radius: 4px; background: var(--control-surface); color: var(--text-muted); font-size: var(--text-xs); }
 .media-default-audio-label { padding: var(--space-2) var(--space-4) var(--space-1); color: var(--color-text-tertiary); font-size: var(--text-xs); }
 .project-media-defaults .media-default-audio-label { padding-left: var(--space-2); }
+.media-default-hint { margin: var(--space-2) 0 0; padding: 0 var(--space-2); color: var(--color-text-tertiary); font-size: var(--text-xs); line-height: 1.4; }
 .media-default-field { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 16px; color: var(--text-secondary); font-size: var(--text-sm); }
 .media-default-field > span { flex: 0 0 auto; }
 /* The project's models, over its canvas: a popover in the app's design. */
@@ -11677,10 +11672,6 @@ button.project-skill,
 button.project-skill:hover strong,
 .project-skill-open:hover strong {
   text-decoration: underline;
-}
-
-.project-skill .skill-cover {
-  width: 48px;
 }
 
 .project-plugin {

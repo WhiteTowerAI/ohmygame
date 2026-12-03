@@ -14,6 +14,7 @@ import { CHECKPOINT_ENTRY, TURN_END_ENTRY } from "../src/daemon/checkpoint-exten
 import { ConversationManager } from "../src/daemon/conversations.js";
 import { MODEL_3D_MODELS } from "../src/shared/generation-config.js";
 import { generateOnCanvas } from "./canvas-generation.js";
+import { bundledWithStudios } from "./studio-plugins.js";
 
 const apps: ReturnType<typeof createApp>[] = [];
 afterEach(async () => { await Promise.all(apps.splice(0).map((app) => app.close())); });
@@ -697,6 +698,7 @@ describe("daemon", () => {
     const prompt = vi.fn<CodingSession["prompt"]>(async () => {});
     const app = createApp({
       dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-plugin-mention-api-")),
+      bundledPluginsDirectory: await bundledWithStudios(),
       createSession: async () => ({
         messages: [],
         prompt,
@@ -1573,6 +1575,16 @@ describe("daemon", () => {
     expect(await run({ kind: "speech" })).toEqual(tts);
     expect((await app.inject({ method: "DELETE", url: "/audio-models/speech/default" })).statusCode).toBe(204);
     expect((await app.inject({ method: "GET", url: "/audio-models/catalog" })).json().defaultModels).toBeUndefined();
+
+    // Off is for the agent: the person's own canvas run still generates. Automatic turns the kind back on.
+    expect((await app.inject({ method: "PUT", url: "/media-models/music/off" })).statusCode).toBe(204);
+    expect((await app.inject({ method: "GET", url: "/media-models/off" })).json()).toEqual({ usages: ["music"] });
+    expect(await run({ kind: "music" })).toEqual(seed);
+    expect((await app.inject({ method: "PUT", url: settingsUrl, payload: { speech: seed, "sound-effect": "off" } })).json())
+      .toMatchObject({ mediaModelDefaults: { speech: seed }, mediaGenerationOff: ["sound-effect"] });
+    expect((await app.inject({ method: "PUT", url: settingsUrl, payload: { music: "maybe" } })).statusCode).toBe(400);
+    expect((await app.inject({ method: "DELETE", url: "/audio-models/music/default" })).statusCode).toBe(204);
+    expect((await app.inject({ method: "GET", url: "/media-models/off" })).json()).toEqual({ usages: [] });
   });
 
   it("removes unified audio settings and companion downloads, and rejects removed generation options", async () => {

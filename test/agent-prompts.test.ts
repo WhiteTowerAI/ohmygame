@@ -58,6 +58,13 @@ describe("OhMyGame system prompt", () => {
     expect(text).toContain("use game-studio when available");
     expect(text).toContain("multiplayer_setup");
     expect(text).toContain("Applications, tools, and content");
+    // Media rules come once, then how this project's type uses a file.
+    expect(text.match(/asset_search/g)).toHaveLength(1);
+    expect(text.match(/\.ohmygame\/media\/generated\//g)).toHaveLength(1);
+    expect(text).toContain("Add a fitting one with asset_use");
+    expect(text).toContain(".ohmygame/local/references/");
+    expect(text).toContain("actual import and build pipeline, reference that copy");
+    expect(text).not.toContain("public/ for a fixed URL");
     expect(text).toContain("Web preview is enabled by the user");
     expect(text).toContain("the client/ folder of the workspace, run with pnpm");
     expect(text).toContain('a "start" script');

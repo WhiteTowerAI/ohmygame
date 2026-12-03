@@ -13,6 +13,9 @@ export function sameModel(left: ModelRef, right: ModelRef): boolean {
   return left.provider === right.provider && left.id === right.id;
 }
 
+/** Just the model's name, for a request or a node; a catalog entry chosen as the fallback carries its whole description. */
+const modelRef = ({ provider, id }: ModelRef): ModelRef => ({ provider, id });
+
 /** A request's own model, else the project's default, else the global default. Callers then fall back to the first connected model. */
 export function preferredModel(explicit?: ModelRef, projectDefault?: ModelRef, globalDefault?: ModelRef): ModelRef | undefined {
   return explicit ?? projectDefault ?? globalDefault;
@@ -103,7 +106,7 @@ export class MediaRequests {
       ref ??= catalog?.defaultModel ?? models[0];
     }
     if (!ref) return undefined;
-    const request: RunImageToolRequest = { ...input, imageModel: { ...ref } };
+    const request: RunImageToolRequest = { ...input, imageModel: modelRef(ref) };
     const model = partial ? models?.find((candidate) => sameModel(candidate, ref)) : undefined;
     if (!model) return request;
     const support = imageDimensionSupport(model);
@@ -124,6 +127,6 @@ export class MediaRequests {
     const ref = preferredModel(input.model, projectDefault, this.globalDefault?.("video") ?? catalog?.defaultModel) ?? catalog?.models[0];
     if (!ref) return undefined;
     const model = catalog?.models.find((candidate) => sameModel(candidate, ref));
-    return model ? completeVideoOptions(model, { ...input, model: ref }) : { ...input, model: { ...ref } };
+    return model ? completeVideoOptions(model, { ...input, model: modelRef(ref) }) : { ...input, model: modelRef(ref) };
   }
 }

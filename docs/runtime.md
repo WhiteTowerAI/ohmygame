@@ -170,6 +170,15 @@ Right-clicking a connection offers **Manage**, **Enabled** and, except for
 OhMyGame's free models, Codex and plugins' providers, **Delete**, which asks
 what its page's delete asks and removes it from the list.
 
+Settings → Providers also lists the coding agent CLIs, under **Agents**
+ahead of every provider group, because the model picker shows them beside
+providers and many people work through one. They appear under All, Language,
+a matching search and, when on and not signed out, Added, which counts them.
+A row has a provider's switch, the same one Agents shows, and its settings
+button opens the agent's page under Agents, where the rest is set up, since
+agents bring their own accounts. An agent that isn't installed has
+**Installation guide** instead.
+
 Settings → Providers leads with **Default models** once something is
 connected: the chat model (chosen in Agents; the row opens them), which also
 writes Canvas text, ideas, project names and plugins' answers, and one compact
@@ -179,6 +188,15 @@ a search box, filters (**All**, **Added** with how many, then each
 capability) that turn the groups into one list, and a **Custom** button for a
 custom provider. With nothing connected, that list is the whole page, headed
 **Connect a provider to start**, without Added.
+
+Each media use can also be **Off**, globally there or per project under
+Canvas's **Default models**. Off is for the agent: its generation tools,
+`generate_canvas_media` and `inspect_media_models` refuse that kind and tell it
+to use project files, asset sources or placeholders made in code. The person's
+own canvas nodes still generate. A project's own model or Off wins over the
+global setting; choosing a model or automatic turns a kind back on. It is stored
+as `mediaGenerationOff`, a list of uses, in the provider preferences and in a
+project's settings (`isMediaGenerationOff` in `src/shared/contracts.ts`).
 
 Vendors that now come as official plugins (Meshy, Tripo, MiniMax, Seedream and
 Seedance, Doubao Speech, ElevenLabs; `src/shared/vendor-plugins.ts`) are
@@ -797,8 +815,9 @@ project link opened without an entry page returns to Projects. The Projects URL
 preserves its type filter, search (`q`), and name sorting (`sort=name`) when
 returning or refreshing.
 
-Pages outside a project share one sidebar: Search, Home, Projects,
-Community, Skills, Plugins, **Quick access**, and the account. Skills lists the
+Pages outside a project share one sidebar: the brand with a Search icon at
+its end, Home, Projects, Community, Skills, Plugins, **Quick access**, and the
+account. Collapsed, Search heads the icons. Skills lists the
 Skills installed for every project and for each project, and those plugins
 bring ([skills.md](skills.md#the-skills-page)). A link to the Library
 page, which was removed, opens Home.
@@ -1459,6 +1478,21 @@ before the Cloud named games) gets it from the owner's games when the
 publication details open, and loading the owner's games
 (`GET /community/me/games`) brings every publication up to date. The name can
 only be changed once `pageUrl` is a `/g/<name>` page. The Cloud's rules are in its `docs/publish-v1.md`.
+
+### Account name
+
+The name and picture an account shows in Community, on its games and in games
+it signs in to come from the Cloud's account profile, not from the sign-in's
+own metadata (see `docs/accounts.md` in ohmygame-cloud). The daemon forwards
+`GET /account/profile` and `PATCH /account/profile` `{ displayName }` to the
+Cloud's `/api/profile` with the token in `x-publish-access-token`; the local
+debug account keeps its name in the daemon while it runs. Settings › Account
+shows the profile and has **Change name**, which checks the name with
+`src/shared/account-names.ts`, a copy of the Cloud's rules (1–24 characters,
+nothing invisible, nothing that reads as OhMyGame, 5 changes a day). Until the
+profile loads, or with a Cloud that predates profiles, the app shows the
+GitHub or Google name, else "OhMyGame Creator"; it never shows the email
+address as a name.
 
 ### Community and creator profiles
 

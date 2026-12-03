@@ -1,3 +1,4 @@
+import { canvasImagePresetPrompt } from "../src/shared/canvas-image-presets.js";
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -337,19 +338,33 @@ describe("Markdown design workspace", () => {
     await expect(store.setMainDocument(project.id, doc.document.id)).rejects.toMatchObject({ statusCode: 409 });
     expect((await checkCanvasWorkspace(project.workspacePath)).ok).toBe(true);
   });
-  it("expands image presets and sends a linked character reference", async () => {
+  it("opens a saved preset with its linked text written into the prompt, and sends a linked character reference", async () => {
     const generate = vi.fn<ImageGenerator["generate"]>().mockResolvedValue({ bytes: Buffer.from("image"), mediaType: "image/png" });
     const { store, project, boardId, assets } = await runtime({ generate }, "asset-canvas");
-    const original = await store.board(project.id, boardId);
-    const freeImage = original.board.nodes[0]!;
-    if (freeImage.type !== "image") throw new Error("Expected image node");
-    freeImage.data.prompt = "forest guardian";
-    freeImage.data.presetId = "monster";
-    await store.saveBoard(project.id, original.board, original.revision);
-    await store.generateNode(project.id, boardId, freeImage.id);
+    const lore = await store.createDocument(project.id, "Lore");
+    await store.save(project.id, { ...lore.document, markdown: "Guards the old orchard" }, lore.revision, lore.document.id);
+    // An earlier version expanded a preset around the text a node linked to when it generated.
+    const file = path.join(project.workspacePath, `canvas/boards/${boardId}.json`);
+    const params = { resolution: "1K", aspectRatio: "1:1" };
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), edges: [], nodes: [
+      { id: "notes", type: "text", position: { x: 0, y: 0 }, data: { text: "An ancient tree spirit", instruction: "" } },
+      { id: "doc", type: "document", position: { x: 0, y: 300 }, data: { documentId: lore.document.id } },
+      { id: "guardian", type: "image", position: { x: 500, y: 0 }, data: { prompt: "forest guardian", presetId: "monster", promptSource: { type: "node", nodeId: "notes" }, params, images: [] } },
+      { id: "keeper", type: "image", position: { x: 500, y: 300 }, data: { prompt: "", presetId: "monster", promptSource: { type: "node", nodeId: "doc" }, params, images: [] } },
+    ] }));
+    const prompts = [canvasImagePresetPrompt("monster", "An ancient tree spirit\n\nforest guardian"), canvasImagePresetPrompt("monster", "Guards the old orchard")];
+    expect((await store.board(project.id, boardId)).board.nodes.slice(2).map((node) => node.data)).toEqual(prompts.map((prompt) => ({ prompt, params, images: [] })));
+    expect((await checkCanvasWorkspace(project.workspacePath)).issues.map((issue) => issue.message)).toEqual(["guardian", "keeper"].map((id) =>
+      `Node ${id}: saved with preset settings. It opens with them written into its prompt, which now also holds the text it linked to, and without promptSource; save it that way.`));
+    // The prompt holds the document's text, so changing the document changes the board.
+    const before = (await store.board(project.id, boardId)).revision;
+    const saved = await store.read(project.id, lore.document.id);
+    await store.save(project.id, { ...saved!.document, markdown: "Guards the new orchard" }, saved!.revision, lore.document.id);
+    expect((await store.board(project.id, boardId)).revision).not.toBe(before);
+    await store.generateNode(project.id, boardId, "guardian");
     await waitForJob(store, project.id);
+    expect(generate.mock.calls[0]?.[0].prompt).toBe(prompts[0]);
     expect(generate.mock.calls[0]?.[0].prompt).toContain("MANDATORY ASSET TYPE: MONSTER");
-    expect(generate.mock.calls[0]?.[0].prompt).toContain("forest guardian");
 
     const reference = await assets.add("character.png", Buffer.from("image"));
     const actionBoard = await store.board(project.id, boardId);
@@ -548,7 +563,7 @@ describe("Markdown design workspace", () => {
     expect(hero.content[0]).toMatchObject({ text: expect.stringContaining(`On the canvas: board ${boardId}, node ${placed.nodeId}, asset ${placed.assetId}.`) });
     const board = async () => (await store.board(project.id, boardId)).board;
     expect((await board()).nodes.find((node) => node.id === placed.nodeId)).toMatchObject({
-      type: "image", title: "Hero", data: { prompt: "A hero", promptExpanded: true, params: { aspectRatio: "16:9", resolution: "1K" }, images: [], assetId: placed.assetId },
+      type: "image", title: "Hero", data: { prompt: "A hero", params: { aspectRatio: "16:9", resolution: "1K" }, images: [], assetId: placed.assetId },
     });
     // A file a node made is read through that node, so the board shows where the next one came from.
     const walk = await named("generate_image").execute("walk", { prompt: "The hero walking", imagePaths: [(hero.details as Made).artifact.path] }, undefined, undefined, {} as never);
@@ -587,6 +602,27 @@ describe("Markdown design workspace", () => {
     expect(icon.details).not.toHaveProperty("canvas");
     await expect(lstat(path.join(plugin.workspacePath, "canvas"))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(pluginTool.execute("board", { prompt: "An icon", boardId }, undefined, undefined, {} as never)).rejects.toThrow("This project has no canvas");
+  });
+  it("starts a 3D node's new operation without the inputs of the last, and names a new node whose run failed", async () => {
+    const { store, project, boardId, tools, projects, assets } = await runtime();
+    const run = stubRun(tools, { id: "mesh", toolId: "image-to-3d", files: [{ name: "model.glb", mediaType: "model/gltf-binary" }] });
+    const tool = createAgentTools(project, tools, projects, undefined, undefined, undefined, undefined, store).find((tool) => tool.name === "generate_3d_asset")!;
+    const knight = (await tool.execute("text", { operation: "text", prompt: "A knight" }, undefined, undefined, {} as never)).details as { canvas: { nodeId: string } };
+    const { id } = await assets.add("knight.png", Buffer.from("png"));
+    // Made from a picture now: the text the node was made from would be refused with it.
+    await tool.execute("pose", { nodeId: knight.canvas.nodeId, operation: "image", imagePath: (await readProjectAssets(project.workspacePath)).assets[id]!.path }, undefined, undefined, {} as never);
+    const node = (await store.board(project.id, boardId)).board.nodes.find((candidate) => candidate.id === knight.canvas.nodeId)!;
+    expect(node.data).toMatchObject({ operation: "image", images: [{ type: "library" }] });
+    expect(node.data).not.toHaveProperty("prompt");
+    expect(run.mock.calls.at(-1)![1]).not.toHaveProperty("prompt");
+    // Back to text: the pictures stay with the image operation. A model passed with its description is stored by name.
+    await tool.execute("squire", { nodeId: knight.canvas.nodeId, operation: "text", prompt: "A squire", model: { provider: "test", id: "mesh", name: "Mesh" } }, undefined, undefined, {} as never);
+    expect((await store.board(project.id, boardId)).board.nodes.find((candidate) => candidate.id === knight.canvas.nodeId)!.data)
+      .toMatchObject({ operation: "text", prompt: "A squire", images: [], model: { provider: "test", id: "mesh" } });
+    expect(JSON.stringify((await store.board(project.id, boardId)).board)).not.toContain('"name":"Mesh"');
+    run.mockRejectedValueOnce(new Error("Provider refused"));
+    await expect(tool.execute("refused", { operation: "text", prompt: "A squire" }, undefined, undefined, {} as never))
+      .rejects.toThrow(/^Provider refused\nThe node stays on the canvas: board [^,]+, node [^.]+\. Pass that nodeId/);
   });
   it("lets agent generation follow a running job and reuse output from unchanged settings", async () => {
     let release!: () => void;

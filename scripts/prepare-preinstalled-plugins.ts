@@ -17,6 +17,8 @@ import { SEEDANCE_MIGRATION_PACKAGES } from "../src/daemon/seedance-migration-pa
 import { MODEL3D_MIGRATION_PACKAGES } from "../src/daemon/model3d-migration-package.js";
 import { MINIMAX_MIGRATION_PACKAGES } from "../src/daemon/minimax-migration-package.js";
 import { downloadWithRetry, git, replaceDirectory } from "./runtime-directory.js";
+import { isPreinstalledSkillsLock, preinstalledSkillFile } from "../src/daemon/preinstalled-skills.js";
+import { SKILL_RELEASE_KEYS, verifySkillRelease } from "../src/daemon/skill-market.js";
 
 interface LockedSkillsPlugin {
   type?: "skills";
@@ -74,6 +76,9 @@ if (await isCurrentOutput(output, lockSha256)) {
 } else {
   await preparePlugins(output, lockSha256);
 }
+
+// The preinstalled Skills, under `skills/` in the same folder, which ships with the app.
+await prepareSkills(path.join(output, "skills"));
 
 // Disposable test and panel-regression inputs, never shipped as a second copy.
 // Re-extract even on cache hits so local edits cannot alter the test baseline.
@@ -212,6 +217,52 @@ async function prepareRelease(entry: LockedReleasePlugin, directory: string): Pr
   if (!checked.ok || checked.entry.id !== release.id || checked.entry.version !== release.version)
     throw new Error(`${entry.releaseId} doesn't hold ${release.id} ${release.version}`);
   return readFile(archive);
+}
+
+/**
+ * Downloads the Skills `config/preinstalled-skills.json` pins from the
+ * Skills market's mirror, and checks each is the archive the market signed.
+ */
+async function prepareSkills(destination: string): Promise<void> {
+  const text = await readFile(path.join(repositoryRoot, "config", "preinstalled-skills.json"), "utf8");
+  const skillLock: unknown = JSON.parse(text);
+  if (!isPreinstalledSkillsLock(skillLock)) throw new Error("Invalid preinstalled Skills lock file");
+  const expected = createHash("sha256").update(text).digest("hex");
+  const isCurrent = async () => {
+    try {
+      if ((await readFile(path.join(destination, "lock.sha256"), "utf8")).trim() !== expected) return false;
+      for (const { release } of skillLock.skills) {
+        const archive = await readFile(path.join(destination, preinstalledSkillFile(release)));
+        if (archive.length !== release.size || createHash("sha256").update(archive).digest("hex") !== release.sha256) return false;
+      }
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  };
+  if (await isCurrent()) {
+    console.log(`Reusing ${skillLock.skills.length} prepared preinstalled Skills`);
+    return;
+  }
+  await mkdir(path.dirname(destination), { recursive: true });
+  const temporary = await mkdtemp(path.join(path.dirname(destination), "preinstalled-skills-build-"));
+  try {
+    for (const { release } of skillLock.skills) {
+      if (!verifySkillRelease(release, SKILL_RELEASE_KEYS)) throw new Error(`${release.name}'s pinned release isn't signed with the app's key`);
+      const file = path.join(temporary, preinstalledSkillFile(release));
+      await downloadWithRetry(release.url, file, release.size, AbortSignal.timeout(300_000));
+      const archive = await readFile(file);
+      if (archive.length !== release.size || createHash("sha256").update(archive).digest("hex") !== release.sha256)
+        throw new Error(`${release.name}'s download isn't the archive the market signed`);
+    }
+    await writeFile(path.join(temporary, "index.json"), `${JSON.stringify(skillLock, null, 2)}\n`);
+    await writeFile(path.join(temporary, "lock.sha256"), `${expected}\n`);
+    await replaceDirectory(temporary, destination);
+    console.log(`Prepared ${skillLock.skills.length} preinstalled Skills`);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
 }
 
 async function isCurrentOutput(directory: string, expectedLockSha256: string): Promise<boolean> {

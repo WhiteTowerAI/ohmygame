@@ -100,11 +100,11 @@ function ImagePreview({ image, alt, menu, onClose }: { image: GalleryImage; alt:
   // Nothing in it takes focus, so the preview does, and Esc reaches it.
   useEffect(() => { panel.current?.focus(); }, [panel]);
   return createPortal(
-    <div className="image-preview-backdrop" onClick={(event) => {
+    <div className="image-preview-backdrop" role="dialog" aria-modal="true" aria-label={alt} onClick={(event) => {
       // A choice in the image's menu, which renders elsewhere, leaves the preview open.
       if (event.currentTarget.contains(event.target as Node)) onClose();
     }}>
-      <div ref={panel} className="image-preview" role="dialog" aria-modal="true" aria-label={alt} tabIndex={-1}>
+      <div ref={panel} className="image-preview" tabIndex={-1}>
         {url ? <ContextMenu items={menu} menuClassName="image-preview-menu"><img src={url} alt={alt} /></ContextMenu> : null}
       </div>
     </div>,

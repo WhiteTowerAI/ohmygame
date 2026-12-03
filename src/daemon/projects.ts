@@ -8,7 +8,7 @@ import path from "node:path";
 import { isPreviewViewport, MEDIA_MODEL_USAGES } from "../shared/contracts.js";
 import { hasGamePage, withRename, type GameRename } from "../shared/publish-v1.js";
 import { parseProjectAppearance } from "../shared/project-appearance.js";
-import type { MediaModelDefaults, ProjectAppearance, PreviewViewport, ProjectCoverMode, ProjectCoverState, ProjectOrigin, ProjectPackageManager, ProjectRunSettings, ProjectState, ProjectType, PublicationState } from "../shared/contracts.js";
+import type { MediaModelDefaults, MediaModelUsage, ProjectAppearance, PreviewViewport, ProjectCoverMode, ProjectCoverState, ProjectOrigin, ProjectPackageManager, ProjectRunSettings, ProjectState, ProjectType, PublicationState } from "../shared/contracts.js";
 import { defaultProjectName } from "../shared/project-names.js";
 import { buildsWebPreview, isProjectType, isWebRuntimeProjectType, PLUGIN_PROJECT_KINDS, projectEngaged, supportsWebPreview } from "../shared/project-runtime.js";
 import { projectAssetAt, readProjectAssets, registerProjectAsset, removeProjectAssets, renameProjectAssets } from "./project-assets.js";
@@ -54,6 +54,7 @@ interface ProjectMetadata extends ProjectPreviewSettings {
   workspacePath?: string;
   publication?: PublicationState;
   mediaModelDefaults?: MediaModelDefaults;
+  mediaGenerationOff?: MediaModelUsage[];
   appearance?: ProjectAppearance;
   /** Where a project from elsewhere came from; missing for one made here. */
   origin?: ProjectOrigin;
@@ -61,7 +62,7 @@ interface ProjectMetadata extends ProjectPreviewSettings {
   engagedAt?: string;
 }
 
-type MetadataChanges = Partial<Pick<ProjectMetadata, "engagedAt" | "pluginType" | "name" | "nameSource" | "updatedAt" | "webPreviewEnabled" | "startupDirectory" | "startupScript" | "packageManager" | "previewPath" | "previewViewport" | "publication" | "mediaModelDefaults" | "appearance" | keyof ProjectPreviewSettings>>;
+type MetadataChanges = Partial<Pick<ProjectMetadata, "engagedAt" | "pluginType" | "name" | "nameSource" | "updatedAt" | "webPreviewEnabled" | "startupDirectory" | "startupScript" | "packageManager" | "previewPath" | "previewViewport" | "publication" | "mediaModelDefaults" | "mediaGenerationOff" | "appearance" | keyof ProjectPreviewSettings>>;
 
 
 export class ProjectWorkspaceError extends Error {
@@ -372,12 +373,14 @@ export class ProjectManager {
     return project;
   }
 
-  async setMediaModelDefaults(id: string, defaults: MediaModelDefaults): Promise<ProjectState> {
+  /** A kind is either following the global setting, set to a model, or off: `off` names the kinds turned off. */
+  async setMediaModelDefaults(id: string, defaults: MediaModelDefaults, off: readonly MediaModelUsage[] = []): Promise<ProjectState> {
     const project = this.#projects.get(id);
     if (!project) throw new Error(`Project not found: ${id}`);
-    if (!validMediaModelDefaults(defaults)) throw new Error("Invalid generation model defaults");
+    if (!validMediaModelDefaults(defaults) || !validMediaGenerationOff(off) || off.some((usage) => defaults[usage])) throw new Error("Invalid generation model defaults");
     await this.#save(project, {
       mediaModelDefaults: Object.keys(defaults).length ? structuredClone(defaults) : undefined,
+      mediaGenerationOff: off.length ? MEDIA_MODEL_USAGES.filter((usage) => off.includes(usage)) : undefined,
       updatedAt: new Date().toISOString(),
     });
     return project;
@@ -419,6 +422,7 @@ export class ProjectManager {
       ...(source.previewPath ? { previewPath: source.previewPath } : {}),
       ...(source.previewViewport ? { previewViewport: source.previewViewport } : {}),
       ...(source.mediaModelDefaults ? { mediaModelDefaults: structuredClone(source.mediaModelDefaults) } : {}),
+      ...(source.mediaGenerationOff ? { mediaGenerationOff: [...source.mediaGenerationOff] } : {}),
       ...(source.appearance ? { appearance: structuredClone(source.appearance) } : {}),
       // A copy of a project from elsewhere runs no sooner than the project did.
       ...(source.origin ? { origin: source.origin } : {}),
@@ -1071,6 +1075,8 @@ export class ProjectManager {
     else delete project.previewViewport;
     if (metadata.mediaModelDefaults) project.mediaModelDefaults = metadata.mediaModelDefaults;
     else delete project.mediaModelDefaults;
+    if (metadata.mediaGenerationOff) project.mediaGenerationOff = metadata.mediaGenerationOff;
+    else delete project.mediaGenerationOff;
     if (metadata.publication) project.publication = metadata.publication;
     else delete project.publication;
     if (metadata.origin) project.origin = metadata.origin;
@@ -1198,6 +1204,7 @@ function projectState(
     ...(metadata.previewPath ? { previewPath: metadata.previewPath } : {}),
     ...(metadata.previewViewport ? { previewViewport: metadata.previewViewport } : {}),
     ...(metadata.mediaModelDefaults ? { mediaModelDefaults: metadata.mediaModelDefaults } : {}),
+    ...(metadata.mediaGenerationOff ? { mediaGenerationOff: metadata.mediaGenerationOff } : {}),
     storagePath,
     workspaceLocation: metadata.workspacePath ? "external" : "managed",
     workspaceAvailable,
@@ -1481,6 +1488,7 @@ function parseMetadata(value: unknown, id: string, fallbackUpdatedAt: string): L
     (parsed.previewViewport === undefined || isPreviewViewport(parsed.previewViewport)) &&
     (parsed.workspacePath === undefined || (typeof parsed.workspacePath === "string" && path.isAbsolute(parsed.workspacePath))) &&
     (parsed.mediaModelDefaults === undefined || validMediaModelDefaults(parsed.mediaModelDefaults)) &&
+    (parsed.mediaGenerationOff === undefined || validMediaGenerationOff(parsed.mediaGenerationOff)) &&
     (parsed.publication === undefined || validPublication(parsed.publication)) &&
     (parsed.appearance === undefined || parseProjectAppearance(parsed.appearance) !== undefined) &&
     (parsed.origin === undefined || isProjectOrigin(parsed.origin)) &&
@@ -1516,6 +1524,7 @@ function parseMetadata(value: unknown, id: string, fallbackUpdatedAt: string): L
         ...(workspacePath ? { workspacePath } : {}),
         ...(parsed.publication ? { publication: parsed.publication } : {}),
         ...(parsed.mediaModelDefaults ? { mediaModelDefaults: parsed.mediaModelDefaults } : {}),
+        ...(parsed.mediaGenerationOff?.length ? { mediaGenerationOff: parsed.mediaGenerationOff } : {}),
         ...(appearance && Object.keys(appearance).length ? { appearance } : {}),
         ...(parsed.origin ? { origin: parsed.origin } : {}),
         ...(parsed.engagedAt ? { engagedAt: parsed.engagedAt } : {}),
@@ -1545,6 +1554,7 @@ function metadataFor(project: ProjectState): ProjectMetadata {
     ...(project.previewPath ? { previewPath: project.previewPath } : {}),
     ...(project.previewViewport ? { previewViewport: project.previewViewport } : {}),
     ...(project.mediaModelDefaults ? { mediaModelDefaults: project.mediaModelDefaults } : {}),
+    ...(project.mediaGenerationOff ? { mediaGenerationOff: project.mediaGenerationOff } : {}),
     ...(project.workspaceLocation === "external" ? { workspacePath: project.workspacePath } : {}),
     ...(project.publication ? { publication: project.publication } : {}),
     ...(project.appearance ? { appearance: project.appearance } : {}),
@@ -1872,6 +1882,10 @@ function validPublication(value: unknown): value is PublicationState {
     (publication.description === undefined || typeof publication.description === "string") &&
     (publication.name === undefined || typeof publication.name === "string") &&
     (publication.pageUrl === undefined || typeof publication.pageUrl === "string");
+}
+
+function validMediaGenerationOff(value: unknown): value is MediaModelUsage[] {
+  return Array.isArray(value) && new Set(value).size === value.length && value.every((usage) => (MEDIA_MODEL_USAGES as readonly unknown[]).includes(usage));
 }
 
 function validMediaModelDefaults(value: unknown): value is MediaModelDefaults {
