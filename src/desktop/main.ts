@@ -88,6 +88,7 @@ async function createBackgroundTray(): Promise<Tray> {
   if (icon.isEmpty()) throw new Error("Could not load the background tray icon");
   trayIcon = icon;
   badgedTrayIcon = undefined;
+  trayBadgeUnavailable = false;
   const tray = new Tray(icon);
   try {
     tray.setToolTip("OhMyGame");
@@ -255,6 +256,8 @@ let waiting = { count: 0, description: "" };
 let unread = { count: 0, description: "" };
 let waitingOverlay: Electron.NativeImage | undefined;
 let badgedTrayIcon: Electron.NativeImage | undefined;
+/** Logged once when the tray icon could not take a badge; the tooltip still carries the count. */
+let trayBadgeUnavailable = false;
 
 function badgeCount(): number {
   return waiting.count + unread.count;
@@ -279,10 +282,22 @@ function updateBadges(): void {
     return;
   }
   if (!badgedTrayIcon) {
-    const size = trayIcon.getSize();
-    badgedTrayIcon = nativeImage.createFromBitmap(trayBadgeBitmap(trayIcon.toBitmap(), size), size);
+    // `getSize()` is in DIPs and can round on fractional DPI; decoding the representation's PNG at scale 1 gives exact pixels.
+    const scales = trayIcon.getScaleFactors();
+    const scaleFactor = scales.length ? Math.max(...scales) : 1;
+    const base = trayIcon.toBitmap({ scaleFactor });
+    const size = nativeImage.createFromBuffer(trayIcon.toPNG({ scaleFactor })).getSize();
+    const pixels = trayBadgeBitmap(base, size);
+    if (!pixels) {
+      if (!trayBadgeUnavailable) {
+        trayBadgeUnavailable = true;
+        mainLog.line(`The tray icon bitmap is ${base.length} bytes for a ${size.width}×${size.height} icon at ${scaleFactor}; showing it without a badge.`);
+      }
+    } else {
+      badgedTrayIcon = nativeImage.createFromBitmap(pixels, { ...size, scaleFactor });
+    }
   }
-  backgroundTray.setImage(badgedTrayIcon);
+  backgroundTray.setImage(badgedTrayIcon ?? trayIcon);
   backgroundTray.setToolTip(`OhMyGame (${badgeDescription()})`);
 }
 
