@@ -14,7 +14,7 @@ import { MARKET_RELEASE_KEYS, type PluginReleaseKeys } from "./plugin-releases.j
 // signature checks and the download matches its digest. See docs/skills.md.
 
 /** The index the ohmygame-skills job publishes; `OHMYGAME_SKILL_INDEX_URL` replaces it, and an empty one turns the market off. */
-export const SKILL_INDEX_URL = "https://plugins.ohmygame.ai/skills/v1/index.json";
+export const SKILL_INDEX_URL = "https://skills.ohmygame.ai/skills/v1/index.json";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 /** A Skill download is larger than an index, and may come over a slow line. */
