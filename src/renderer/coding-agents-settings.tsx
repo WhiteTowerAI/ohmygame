@@ -165,7 +165,6 @@ export function CodingAgentsGroup({
     <SettingsGroup
       className="coding-agents-group"
       title={t("codingAgents.title")}
-      description={t("settings.agents.codingHint")}
       actions={actions}
     >
       {!agents && !error ? (

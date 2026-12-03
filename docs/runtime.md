@@ -165,7 +165,7 @@ Right-clicking a connection offers **Manage**, **Enabled** and, except for
 OhMyGame's free models, Codex and plugins' providers, **Delete**, which asks
 what its page's delete asks and removes it from the list.
 
-Settings → Providers also lists the coding agent CLIs, under **Agent CLIs**
+Settings → Providers also lists the coding agent CLIs, under **Agents**
 ahead of every provider group, because the model picker shows them beside
 providers and many people work through one. They appear under All, Language,
 a matching search and, when on and not signed out, Added, which counts them.

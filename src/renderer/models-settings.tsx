@@ -208,7 +208,7 @@ function ProviderList({ pickedFilter, onFilterChange, onProvider, onAgent }: {
   // Connections, then plugins' providers, connected ones first.
   const added = new Set<ProviderSummary>([...connectedProviders, ...addedFirstBy(pluginProviders, (provider) => provider.status === "connected")]);
   // A coding agent that is on and signed in counts as added too.
-  const readyAgents = (agents ?? []).filter(agentReady);
+  const readyAgents = agents.filter(agentReady);
   const addedCount = added.size + readyAgents.length;
   // Added goes with the last provider in it, and the list shows them all again.
   const capability = pickedFilter === "added" && !addedCount ? "all" : pickedFilter;
@@ -232,11 +232,10 @@ function ProviderList({ pickedFilter, onFilterChange, onProvider, onAgent }: {
   const moreProviders = addedFirst([...more].sort((first, second) => first.name.localeCompare(second.name, language)));
   const moreShown = moreOpen ? moreProviders : moreProviders.filter((provider) => added.has(provider));
   const filtering = capability !== "all" || Boolean(normalizedQuery);
-  // The coding agents the model picker lists beside providers, which answer in language only.
-  const agentRows = capability === "all" || capability === "language" || capability === "added"
-    ? (capability === "added" ? readyAgents : agents ?? []).filter((agent) => !normalizedQuery
-      || [agent.name, t("providers.group.agents"), PROVIDER_CAPABILITY_LABELS.language].some((value) => value.toLowerCase().includes(normalizedQuery)))
-    : [];
+  // Agents answer in language only, so other kinds' filters leave them out.
+  const agentMatches = (agent: AgentRuntimeStatus): boolean => !normalizedQuery
+    || [agent.name, t("providers.group.agents"), PROVIDER_CAPABILITY_LABELS.language].some((value) => value.toLowerCase().includes(normalizedQuery));
+  const agentRows = (capability === "added" ? readyAgents : capability === "all" || capability === "language" ? agents : []).filter(agentMatches);
   // With nothing connected yet, the page is one path: choose a provider below.
   const hasConnections = connectedProviders.length > 0 || pluginProviders.some((provider) => provider.status === "connected");
   const filters = addedCount ? [PROVIDER_CAPABILITY_FILTERS[0]!, { value: "added" as const, label: `${t("providers.filterAdded")} ${addedCount}` }, ...PROVIDER_CAPABILITY_FILTERS.slice(1)] : PROVIDER_CAPABILITY_FILTERS;
@@ -412,8 +411,8 @@ function ProviderRow({ detail, featured = false, gateway = false, onProvider, pr
 }
 
 /** The coding agents on this computer, followed as providers are; their errors show on Agents. */
-function useCodingAgents(): AgentRuntimeStatus[] | undefined {
-  const [agents, setAgents] = useState<AgentRuntimeStatus[]>();
+function useCodingAgents(): AgentRuntimeStatus[] {
+  const [agents, setAgents] = useState<AgentRuntimeStatus[]>([]);
   useEffect(() => {
     let active = true;
     const stop = followProviderSettings(() => listAgentRuntimes().then((loaded) => { if (active) setAgents(loaded); }, () => undefined));
