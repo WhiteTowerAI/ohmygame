@@ -1187,6 +1187,55 @@ describe("plugin media providers: audio", () => {
     expect(() => audioResponseEncoding({ ...optedIn, format: "jsonl" })).toThrow("Invalid audio response encoding");
   });
 
+  it("reads event-typed JSON lines: audio from audio events, failures from error events, and requires the final event", async () => {
+    const encoding = audioResponseEncoding({ format: "jsonl", audioField: "audio", messageField: ["error", "message"], eventField: "event", audioEvent: "audio", errorEvent: "error", finalEvent: "final" });
+    const lines = (...events: object[]) => events.map(event => JSON.stringify(event)).join("\n");
+    const ready = { event: "ready", session_id: "s-1" }, final = { event: "final", is_final: true, reason: "TTS_STREAM_FINAL_REASON_CLOSED" };
+    const raw = Buffer.from(lines(ready, { event: "audio", audio: "AQID" }, { event: "audio", audio: "BAUG" }, final));
+    const split = new ReadableStream<Uint8Array>({ start(controller) { for (const byte of raw) controller.enqueue(Uint8Array.of(byte)); controller.close(); } });
+    expect(await readEncodedAudio(new Response(split), encoding)).toEqual({ bytes: Buffer.from([1, 2, 3, 4, 5, 6]), metadata: { event: "final", session_id: "s-1", is_final: true, reason: "TTS_STREAM_FINAL_REASON_CLOSED" } });
+    // Only audio events carry audio; another event's field of the same name is not audio.
+    expect((await readEncodedAudio(new Response(lines({ event: "alignment", audio: "BwgJ" }, { event: "audio", audio: "AQID" }, final)), encoding)).bytes).toEqual(Buffer.from([1, 2, 3]));
+    await expect(readEncodedAudio(new Response(lines(ready, { event: "audio", audio: "AQID" }, { event: "error", error: { code: "rate_limited", message: "slow down" } }, final)), encoding)).rejects.toThrow("Audio response failed: slow down");
+    await expect(readEncodedAudio(new Response(lines(ready, { event: "audio", audio: "AQID" })), encoding)).rejects.toThrow("ended before it finished");
+    await expect(readEncodedAudio(new Response(lines(ready, final)), encoding)).rejects.toThrow("contains no audio");
+    await expect(readEncodedAudio(new Response(lines({ audio: "AQID" }, final)), encoding)).rejects.toThrow("no valid event");
+    await expect(readEncodedAudio(new Response(lines({ event: "audio", audio: {} }, final)), encoding)).rejects.toThrow("Invalid encoded audio field");
+    const { finalEvent: _final, ...open } = encoding as typeof encoding & { finalEvent?: string };
+    expect((await readEncodedAudio(new Response(lines({ event: "audio", audio: "AQID" })), audioResponseEncoding(open))).bytes).toEqual(Buffer.from([1, 2, 3]));
+    for (const invalid of [
+      { format: "json" }, { statusField: "code" }, { successCodes: [0] }, { errorEvent: "audio" }, { finalEvent: "error" },
+      { audioEvent: "" }, { errorEvent: undefined }, { eventField: "audio" }, { eventField: ["__proto__"] }, { audioEvent: "a b" },
+    ])
+      expect(() => audioResponseEncoding({ ...encoding, ...invalid })).toThrow("Invalid audio response encoding");
+  });
+
+  it("keeps event-stream audio in a resumable receipt and refuses a second payment after an error event", async () => {
+    const bytes = Buffer.concat([WAV.subarray(0, 44), Buffer.alloc(64 * 1024, 0xa5)]);
+    bytes.writeUInt32LE(bytes.length - 8, 4); bytes.writeUInt32LE(bytes.length - 44, 40);
+    const source = `export default { audio: { async start(input, host) {
+      const response = await host.submit("speech", "https://api.flow.example/speech", { method: "POST", auth: true, json: input, responseType: "file",
+        decode: { format: "jsonl", audioField: "audio", messageField: ["error", "message"], eventField: "event", audioEvent: "audio", errorEvent: "error", finalEvent: "final" } });
+      if (!response.ok) return { error: "rejected" };
+      return { outputs: [await response.file()] };
+    } } };`;
+    const body = [{ event: "ready" }, { event: "audio", audio: bytes.subarray(0, 1000).toString("base64") }, { event: "audio", audio: bytes.subarray(1000).toString("base64") }, { event: "final", is_final: true }].map(event => JSON.stringify(event)).join("\n") + "\n";
+    const first = await setup(source, { key: "private-key", media: AUDIO_MEDIA, reply: () => new Response(body, { headers: { "content-type": "text/plain; charset=utf-8" } }) });
+    const result = await new ProviderAudio(async () => first.media.audioAdapters(() => true)).generate({ prompt: "hello" }, undefined, await journalAt());
+    expect(Buffer.from(result.bytes).equals(bytes)).toBe(true);
+    const restarted = await setup(source, { key: "private-key", media: AUDIO_MEDIA, reply: () => { throw new Error("must not pay again"); } });
+    expect(Buffer.from((await new ProviderAudio(async () => restarted.media.audioAdapters(() => true)).generate({ prompt: "hello" }, undefined, await journalAt())).bytes).equals(bytes)).toBe(true);
+    expect(first.requests).toHaveLength(1);
+    await rm(path.join(root, "media-tasks"), { recursive: true, force: true });
+    const failed = await setup(source, { key: "private-key", media: AUDIO_MEDIA, reply: () => new Response([JSON.stringify({ event: "audio", audio: "AQID" }), JSON.stringify({ event: "error", error: { message: "private-key quota" } })].join("\n")) });
+    const audio = new ProviderAudio(async () => failed.media.audioAdapters(() => true));
+    const error = await audio.generate({ prompt: "hello" }, undefined, await journalAt()).catch((cause: unknown) => cause);
+    expect((error as Error).message).toContain("quota");
+    expect((error as Error).message).not.toContain("private-key");
+    await expect(audio.generate({ prompt: "hello" }, undefined, await journalAt())).rejects.toThrow("response was lost");
+    expect(failed.requests).toHaveLength(1);
+  });
+
   it("bounds hex output and preserves nested siblings without traversing arrays or inherited fields", async () => {
     const encoding = { format: "json" as const, encoding: "hex" as const, audioField: ["data", "audio"], statusField: ["base_resp", "status_code"], successCodes: [0] };
     const body = { data: { audio: "0001aAFF", status: 2 }, base_resp: { status_code: 0 } };

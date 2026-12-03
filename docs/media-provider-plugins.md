@@ -598,12 +598,33 @@ API 2.38 accepts `statusOnlyOnError: true`. An absent status still requires vali
 audio. An explicit status must be an integer in `successCodes`. JSONL streams
 and adapters without this option require an integer status in every object.
 
+For JSON lines that name each line's type instead of giving a status code, API
+2.39 accepts `eventField` in place of `statusField` and `successCodes`:
+
+```js
+decode: {
+  format: "jsonl",
+  audioField: "audio",
+  messageField: ["error", "message"],
+  eventField: "event",
+  audioEvent: "audio",
+  errorEvent: "error",
+  finalEvent: "final" // optional
+}
+```
+
+Every line needs a string event type. Only lines of the `audioEvent` type carry
+audio; others, such as `ready` or `alignment`, are metadata. A line of the
+`errorEvent` type fails the response with its message. When `finalEvent` is
+given, a stream that ends without it is cut short and fails. The event names are
+different from each other, and the event path can't overlap the audio path.
+
 The host decodes audio outside the sandbox and saves a single owned file before confirming the
 paid receipt. JSON lines may cross network chunks; a final line needs no newline.
 Audio is capped at 64 MiB, encoded input at its Base64 size (or twice the decoded size for hex) plus 8 MiB of framing,
 and non-audio metadata at 8 KiB. Empty/invalid/truncated responses, rejected status,
 invalid UTF-8 and exceeded limits fail without saving partial audio. A stream with
-no vendor completion marker is complete only when its HTTP body ends cleanly;
+no vendor completion marker (`finalEvent`) is complete only when its HTTP body ends cleanly;
 this API does not invent a stronger vendor guarantee.
 
 The response still exposes `file()`; file bytes never enter the VM or journal
