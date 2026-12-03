@@ -37,7 +37,7 @@ import { ProjectPlaceholder } from "./project-placeholder.js";
 import { openNewGame } from "./new-game.js";
 import { communityProfileHash, conversationHash, projectHash, settingsHash, type AppNavigationTarget, type SidebarPage } from "./routes.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
-import { DropdownMenu, IconButton, Kbd, Popover, Tooltip, useContextMenu, useToast, type MenuEntry } from "./ui/index.js";
+import { DropdownMenu, IconButton, Popover, Tooltip, useContextMenu, useToast, type MenuEntry } from "./ui/index.js";
 import { useProjectActions, useProjectMenu, type ProjectCardActions } from "./project-card.js";
 import { installingText, useDesktopUpdate } from "./use-desktop-update.js";
 import { useProjectActivity } from "./use-project-activity.js";
@@ -47,7 +47,7 @@ import { attentionLabel, ProjectAttentionMark, useProjectAttention } from "./pro
 import { moveSidebarProject, PROJECT_COUNTS, PROJECTS_CHANGED_EVENT, publishSidebarProjects, setVisibleProjects, shownProjects, useSidebarProjectList, type VisibleProjects } from "./sidebar-projects.js";
 import type { ConversationSummary, ProjectState } from "../shared/contracts.js";
 import { language, t } from "./i18n.js";
-import { openCommandMenu, shortcut, shortcutKeys } from "./command-menu.js";
+import { openCommandMenu, shortcut } from "./command-menu.js";
 import "./app-sidebar.css";
 
 export type SidebarActive = SidebarPage | "settings";
@@ -250,11 +250,9 @@ function SidebarCover({ project, className, iconSize }: { project: ProjectState;
 
 /** The shortcut the app uses for settings. */
 
-function SidebarItem({ icon, label, shortcut: keys, active = false, onClick, button, trailing }: {
+function SidebarItem({ icon, label, active = false, onClick, button, trailing }: {
   icon: ReactNode;
   label: string;
-  /** The keyboard shortcut's keys, shown as keycaps at the end while the sidebar is expanded. */
-  shortcut?: readonly string[];
   active?: boolean;
   onClick: () => void;
   button?: ButtonHTMLAttributes<HTMLButtonElement>;
@@ -267,7 +265,6 @@ function SidebarItem({ icon, label, shortcut: keys, active = false, onClick, but
         <span className="sidebar-item-icon" aria-hidden="true">{icon}</span>
         <span className="sidebar-item-label">{label}</span>
         {trailing}
-        {keys ? <span className="sidebar-item-shortcut">{keys.map((key) => <Kbd key={key}>{key}</Kbd>)}</span> : null}
       </button>
     </SidebarTip>
   );
@@ -324,7 +321,7 @@ const SECTIONS: { page: SidebarPage; label: () => string; icon: IconComponent; a
   { page: "plugins", label: () => t("sidebar.plugins"), icon: Plug, activeIcon: PlugBold },
 ];
 
-// The pages' sidebar, flat on the app background: search, the sections, the
+// The pages' sidebar, flat on the app background: the brand with search, the sections, the
 // person's projects in their own order, then the update and the account, whose
 // menu holds settings. It collapses to icons, and its edge drags to resize.
 export function AppSidebar({ active, onNavigate }: { active?: SidebarActive; onNavigate: (page: AppNavigationTarget) => void }) {
@@ -356,12 +353,16 @@ export function AppSidebar({ active, onNavigate }: { active?: SidebarActive; onN
             {/* Collapsed, the logo stands alone above the project icons, at their size as in a project's rail. */}
             <BrandLogo size={collapsed ? 32 : 22} /><span>OhMyGame</span>
           </button>
+          {/* Expanded, search is an icon at the brand row's end; collapsed, it heads the icons. */}
+          {collapsed ? null : <IconButton size="sm" label={t("sidebar.search")} title={`${t("sidebar.search")} ${shortcut("k")}`} onClick={openCommandMenu}>
+            <Search size="md" />
+          </IconButton>}
           {mac || collapsed ? null : toggleButton}
         </div>
-        <div className="sidebar-group">
-          {collapsed && !mac && !narrow ? <SidebarItem icon={<PanelToggle size="md" />} label={t("sidebar.expand")} onClick={toggle} /> : null}
-          <SidebarItem icon={<Search size="md" />} label={t("sidebar.search")} shortcut={shortcutKeys("k")} onClick={openCommandMenu} />
-        </div>
+        {collapsed ? <div className="sidebar-group">
+          {!mac && !narrow ? <SidebarItem icon={<PanelToggle size="md" />} label={t("sidebar.expand")} onClick={toggle} /> : null}
+          <SidebarItem icon={<Search size="md" />} label={t("sidebar.search")} onClick={openCommandMenu} />
+        </div> : null}
         <div className="sidebar-group">
           {SECTIONS.map(({ page, label, icon: Icon, activeIcon: ActiveIcon }) => (
             <SidebarItem key={page} icon={active === page ? <ActiveIcon size="md" /> : <Icon size="md" />} label={label()} active={active === page}

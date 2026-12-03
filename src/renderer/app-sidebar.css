@@ -462,14 +462,7 @@
   gap: var(--space-3);
 }
 
-.sidebar-item-shortcut {
-  display: inline-flex;
-  flex: none;
-  gap: 2px;
-}
-
 .is-sidebar-collapsed .sidebar-brand span,
-.is-sidebar-collapsed .sidebar-item-shortcut,
 .is-sidebar-collapsed .sidebar-item-label {
   display: none;
 }
