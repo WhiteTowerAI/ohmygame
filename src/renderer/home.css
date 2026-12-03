@@ -64,7 +64,7 @@
   display: none;
 }
 
-/* Every shelf (recent projects, templates) uses one column count, so a card
+/* Every shelf (recent projects, templates, Community) uses one column count, so a card
    is the same size in each, and as on Projects: four, five on a wide page,
    three and two as it narrows. The page reads the count back
    (use-project-shelf-layout) to fill whole rows. */
@@ -220,17 +220,5 @@
 
 /* 社区热门: Community's own cards, in Home's columns. */
 .home-community .community-grid {
-  --community-columns: 4;
-}
-
-@container project-shelf (max-width: 760px) {
-  .home-community .community-grid {
-    --community-columns: 3;
-  }
-}
-
-@container project-shelf (max-width: 520px) {
-  .home-community .community-grid {
-    --community-columns: 2;
-  }
+  --community-columns: var(--project-shelf-columns);
 }
