@@ -169,8 +169,10 @@ Settings → Providers also lists the coding agent CLIs, under **Agents**
 ahead of every provider group, because the model picker shows them beside
 providers and many people work through one. They appear under All, Language,
 a matching search and, when on and not signed out, Added, which counts them.
-They bring their own accounts, so a row has no switch or Connect: it opens the
-agent's page under Agents, the only place they are set up.
+A row has a provider's switch, the same one Agents shows, and its settings
+button opens the agent's page under Agents, where the rest is set up, since
+agents bring their own accounts. An agent that isn't installed has
+**Install guide** instead.
 
 Settings → Providers leads with **Default models** once something is
 connected: the chat model (chosen in Agents; the row opens them), which also

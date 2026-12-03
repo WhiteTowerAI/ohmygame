@@ -7,9 +7,9 @@ import type { CustomProviderDetails, ProviderSummary } from "../src/shared/contr
 import type { AgentRuntimeStatus } from "../src/shared/agent-runtimes.js";
 import { defaultModel3DSettings } from "../src/shared/custom-models.js";
 
-const api = { balance: vi.fn(), providers: vi.fn(), custom: vi.fn(), enabled: vi.fn(), remove: vi.fn(), market: vi.fn(), storePlugins: vi.fn(), everyProject: vi.fn(), agents: vi.fn() };
+const api = { balance: vi.fn(), providers: vi.fn(), custom: vi.fn(), enabled: vi.fn(), remove: vi.fn(), market: vi.fn(), storePlugins: vi.fn(), everyProject: vi.fn(), agents: vi.fn(), updateAgent: vi.fn(), notify: vi.fn() };
 vi.doMock(path.resolve("src/renderer/api.ts"), () => ({
-  setProviderEnabled: api.enabled, model3DBalance: api.balance, listProviders: api.providers, getCustomProvider: api.custom, removeProvider: api.remove, readPluginMarket: api.market, listStorePlugins: api.storePlugins, setStorePluginEveryProject: api.everyProject, listAgentRuntimes: api.agents, MODELS_CHANGED_EVENT: "ohmygame-models-changed",
+  setProviderEnabled: api.enabled, model3DBalance: api.balance, listProviders: api.providers, getCustomProvider: api.custom, removeProvider: api.remove, readPluginMarket: api.market, listStorePlugins: api.storePlugins, setStorePluginEveryProject: api.everyProject, listAgentRuntimes: api.agents, updateAgentRuntime: api.updateAgent, notifyAgentModelsChanged: api.notify, MODELS_CHANGED_EVENT: "ohmygame-models-changed",
 }));
 vi.doMock(path.resolve("src/renderer/auth.tsx"), () => ({ useAuth: () => ({ state: { status: "signed-in", user: { id: "u", name: "Player" } }, openSignIn: vi.fn() }) }));
 vi.doMock(path.resolve("src/renderer/provider-models.tsx"), () => ({ ProviderModels: ({ providerId }: { providerId: string }) => <div data-model-provider={providerId}>Models</div> }));
@@ -368,4 +368,20 @@ it("lists coding agents beside language providers, each opening its page under A
 
   await act(async () => group()!.querySelector<HTMLButtonElement>('button[aria-label="Manage Claude Code"]')!.click());
   expect(openAgents).toHaveBeenCalledWith("claude-code-cli");
+
+  // An installed agent has a provider's switch; one not installed points to its guide.
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const row = (name: string) => [...group()!.querySelectorAll(".settings-row")].find((item) => item.textContent?.includes(name))!;
+  expect(row("OpenCode").querySelector('[role="switch"]')).toBeNull();
+  await act(async () => row("OpenCode").querySelector<HTMLButtonElement>('button[aria-label="Set up OpenCode"]')!.click());
+  expect(openAgents).toHaveBeenCalledWith("opencode-cli");
+  api.updateAgent.mockResolvedValue(agent("claude-code-cli", "Claude Code", { enabled: false }));
+  await act(async () => row("Claude Code").querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+  expect(api.updateAgent).toHaveBeenCalledWith("claude-code-cli", { enabled: false });
+  expect(api.notify).toHaveBeenCalled();
+  expect(row("Claude Code").querySelector('[role="switch"]')!.getAttribute("aria-checked")).toBe("false");
+  expect(tabs().map((tab) => tab.textContent)).not.toContain("Added 1");
 });

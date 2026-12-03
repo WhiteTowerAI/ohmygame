@@ -40,7 +40,7 @@ import {
   listAgentRuntimes,
 } from "./api.js";
 import type { AgentRuntimeId, AgentRuntimeStatus } from "../shared/agent-runtimes.js";
-import { AgentMark, agentSummary } from "./coding-agents-settings.js";
+import { AgentMark, AgentSwitch, agentSummary } from "./coding-agents-settings.js";
 import { AUDIO_VOICE_ID_MAX_LENGTH, AUDIO_VOICE_ID_PATTERN, findVolcengineTtsVoice, type AudioModel } from "../shared/audio.js";
 import { DoubaoVoiceOptions, DoubaoVoiceSample } from "./doubao-voices.js";
 import { PROVIDER_ICONS } from "./provider-icons.js";
@@ -144,7 +144,7 @@ function ProviderList({ pickedFilter, onFilterChange, onProvider, onAgent }: {
     });
     return () => { active = false; stop(); };
   }, [userId]);
-  const agents = useCodingAgents();
+  const [agents, setAgents] = useCodingAgents();
   async function toggleProvider(provider: ProviderSummary, enabled: boolean): Promise<void> {
     setPending((current) => new Set(current).add(provider.id));
     setError(undefined);
@@ -274,7 +274,7 @@ function ProviderList({ pickedFilter, onFilterChange, onProvider, onAgent }: {
         {loading ? <div className="settings-loading-row"><Spinner size="md" />{t("providers.loadingProviders")}</div> : null}
         {!loading && catalogue.length === 0 && !agentRows.length ? <SettingsNote>{t("providers.noMatch")}</SettingsNote> : null}
         {/* Many people work through an agent CLI, so they lead the list. */}
-        {agentRows.length ? <CodingAgentGroup agents={agentRows} onAgent={onAgent} /> : null}
+        {agentRows.length ? <CodingAgentGroup agents={agentRows} onAgent={onAgent} onSaved={(saved) => setAgents((current) => current.map((item) => item.id === saved.id ? saved : item))} onError={setError} /> : null}
         {filtering && catalogue.length ? <ProviderGroup {...rowActions} title={capability === "added" && !normalizedQuery ? t("providers.group.added") : t("providers.group.providers")} providers={catalogue} isGateway={isGateway} onProvider={openProvider} /> : null}
         {!filtering && freeProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.free")} providers={freeProviders} onProvider={openProvider} /> : null}
         {!filtering && popularProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.popular")} providers={popularProviders} onProvider={openProvider} /> : null}
@@ -411,24 +411,29 @@ function ProviderRow({ detail, featured = false, gateway = false, onProvider, pr
 }
 
 /** The coding agents on this computer, followed as providers are; their errors show on Agents. */
-function useCodingAgents(): AgentRuntimeStatus[] {
+function useCodingAgents() {
   const [agents, setAgents] = useState<AgentRuntimeStatus[]>([]);
   useEffect(() => {
     let active = true;
     const stop = followProviderSettings(() => listAgentRuntimes().then((loaded) => { if (active) setAgents(loaded); }, () => undefined));
     return () => { active = false; stop(); };
   }, []);
-  return agents;
+  return [agents, setAgents] as const;
 }
 
 const agentReady = (agent: AgentRuntimeStatus): boolean => agent.installed && agent.enabled && agent.auth.status !== "signed-out";
 
 /**
- * Coding agents, as the model picker lists them beside providers. They bring
- * their own accounts, so each row opens its page under Agents, the one place
- * they are set up.
+ * Coding agents, as the model picker lists them beside providers, with a
+ * switch as a provider has. They bring their own accounts, so the rest of
+ * their setup is on their page under Agents.
  */
-function CodingAgentGroup({ agents, onAgent }: { agents: AgentRuntimeStatus[]; onAgent: (agent: AgentRuntimeId) => void }) {
+function CodingAgentGroup({ agents, onAgent, onSaved, onError }: {
+  agents: AgentRuntimeStatus[];
+  onAgent: (agent: AgentRuntimeId) => void;
+  onSaved: (saved: AgentRuntimeStatus) => void;
+  onError: (message: string) => void;
+}) {
   const title = t("providers.group.agents");
   return (
     <SettingsGroup label={title} title={<>{title} <span className="settings-count">{agents.length}</span></>}>
@@ -442,13 +447,16 @@ function CodingAgentGroup({ agents, onAgent }: { agents: AgentRuntimeStatus[]; o
             title={<span className="settings-provider-name">{agent.name}</span>}
             description={
               <span className="settings-meta settings-provider-details">
-                <span className="settings-provider-description">{agent.installed && !agent.enabled ? t("common.disabled") : agentSummary(agent)}</span>
+                <span className="settings-provider-description">{agentSummary(agent)}</span>
                 <span className="settings-meta"><span className="settings-cap">{PROVIDER_CAPABILITY_LABELS.language}</span></span>
               </span>
             }
             onClick={() => onAgent(agent.id)}
           >
-            <IconButton size="sm" label={action} onClick={() => onAgent(agent.id)}><ChevronRight size="md" /></IconButton>
+            {agent.installed ? <>
+              <AgentSwitch agent={agent} onSaved={onSaved} onError={onError} />
+              <IconButton size="sm" label={action} onClick={() => onAgent(agent.id)}><SettingsMinimal size="md" /></IconButton>
+            </> : <Button size="sm" aria-label={action} onClick={() => onAgent(agent.id)}>{t("codingAgents.installGuide")}</Button>}
           </SettingsRow>
         );
       })}
