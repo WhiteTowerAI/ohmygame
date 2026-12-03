@@ -183,10 +183,6 @@ async function select(id: string) {
     ),
   );
 }
-async function openTool() {
-  await select("first");
-  await chooseTool("Image tools", "AI image cutout");
-}
 async function chooseTool(category: string, label: string) {
   await act(async () => container.querySelector<HTMLButtonElement>(`.asset-media-toolbar > .asset-media-toolbar-group > [aria-label="${category}"]`)!.click());
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === label)!.click());
@@ -301,7 +297,7 @@ it("shows only categories until opened, including GIF and frame actions on gener
     "Extract GIF frames", "Compose GIF", "Compose video",
   ]);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Image tools"]')!.click());
-  expect([...container.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Remove background", "AI image cutout", "Crop image", "Fix pixel art", "Check pixel art"]);
+  expect([...container.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Remove background", "Crop image", "Fix pixel art", "Check pixel art"]);
   await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(container.querySelector('[role="menuitem"]')).toBeNull();
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Frame Animation"]')!.click());
@@ -553,23 +549,17 @@ it("omits layer composition when multiple images are selected", async () => {
   expect(items.find((item) => item.textContent === "Compose video")?.disabled).toBe(false);
 });
 
-it("creates and submits an image generation node for AI cutout", async () => {
-  await openTool();
-  const node = captured.props!.nodes.find((candidate) => candidate.type === "image" && (candidate.data as { images?: Array<{ nodeId?: string }> }).images?.[0]?.nodeId === "first");
-  expect(node).toMatchObject({
-    type: "image",
-    selected: true,
-    data: {
-      prompt: expect.stringContaining("Remove the background"),
-      images: [{ type: "node", nodeId: "first" }],
-    },
-  });
-  expect(runMedia).not.toHaveBeenCalled();
-  await act(async () => {
-    await Promise.resolve();
-  });
-  expect(generate).toHaveBeenCalledWith(node!.id);
-  expect(setCenter).toHaveBeenCalledOnce();
+it("disables Remove background and says why when no provider removes backgrounds", async () => {
+  await select("first");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Image tools"]')!.click());
+  const item = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === "Remove background")!;
+  expect(item.disabled).toBe(true);
+  expect(item.title).toContain("Settings → Providers");
+  backgroundRemovalModels.push({ provider: "plugin.fal", id: "birefnet", name: "BiRefNet", providerName: "fal" });
+  await act(async () => window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)));
+  const enabled = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === "Remove background")!;
+  expect(enabled.disabled).toBe(false);
+  expect(enabled.title).toBe("");
 });
 
 it.each([

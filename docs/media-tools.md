@@ -1,14 +1,14 @@
 # Media processing tools
 
-The image-node toolbar shows three menus: **Image tools** (AI image cutout, crop,
-and fixing and checking pixel art),
+The image-node toolbar shows three menus: **Image tools** (background removal,
+crop, and fixing and checking pixel art),
 **Grid split**, and **Frame Animation** (GIF extraction and GIF/video composition).
 The shared catalog is `src/shared/media-tools.ts`.
 
-AI image cutout creates a new image generation node, uses the selected image as
-its reference, fills a background-removal prompt, and starts the configured
-image generation model automatically. The result is written back to the new
-node through the normal canvas generation job flow.
+Remove background creates a background removal node; see
+[dedicated background removal](canvas-agent.md#dedicated-background-removal) for its data. It needs a connected provider that
+offers a background removal model. Without one the item is disabled and its
+tooltip says to connect a provider in Settings → Providers.
 
 Fix pixel art runs immediately on the first selected image and creates a new
 PNG node; the original is unchanged. It uses the grid detection of
@@ -44,7 +44,7 @@ Crop enters selection mode directly on the original canvas image. Drag anywhere
 on the image to draw a selection, or drag its border and eight handles to move
 or resize it. Optionally choose an aspect ratio, then confirm to create a new
 cropped node. Cancel, Escape, or switching nodes exits selection mode. Coordinates are mapped to source
-pixels, including during pan and zoom. AI cutout and the 4/9/16/25-cell grid
+pixels, including during pan and zoom. The 4/9/16/25-cell grid
 presets execute immediately. Hovering **Other** opens a side picker for custom
 rows and columns; choosing a cell runs the split immediately.
 
