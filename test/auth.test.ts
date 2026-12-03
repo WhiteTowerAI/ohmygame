@@ -25,8 +25,8 @@ describe("renderer auth", () => {
     });
   });
 
-  it("falls back to email when profile metadata is absent", () => {
-    expect(authUser(user({}))).toMatchObject({ id: "user-1", name: "di@example.com" });
+  it("never shows the email address as the name while the Cloud's profile loads", () => {
+    expect(authUser(user({}))).toMatchObject({ id: "user-1", name: t("auth.creator"), email: "di@example.com" });
   });
 
   it("stays unconfigured unless both public Supabase values exist", () => {

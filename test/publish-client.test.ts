@@ -137,6 +137,28 @@ describe("Publish v1 client contract", () => {
     expect(requests.some(request => request.headers.has("x-community-visitor"))).toBe(false);
   });
 
+  it("reads and renames the account's profile through the Cloud's account routes", async () => {
+    const requests: Request[] = [];
+    const publisher = new RemotePublisher({ apiUrl: "https://cloud.example", fetch: async (input, init) => {
+      const request = new Request(input, init);
+      requests.push(request);
+      if (request.method === "GET") return Response.json({ data: { id: "user-1", displayName: "玩家 1234" } });
+      const { displayName } = await request.json() as { displayName: string };
+      return displayName === "Bo"
+        ? Response.json({ error: "rate_limited", message: "You can change your name 5 times a day. Try again tomorrow." }, { status: 429 })
+        : Response.json({ data: { id: "user-1", displayName } });
+    } });
+    await expect(publisher.accountProfile("account-token")).resolves.toEqual({ id: "user-1", displayName: "玩家 1234" });
+    await expect(publisher.renameAccount("account-token", "Ada")).resolves.toEqual({ id: "user-1", displayName: "Ada" });
+    // The account routes answer errors flat, not nested as the publish routes do.
+    await expect(publisher.renameAccount("account-token", "Bo")).rejects.toMatchObject({ statusCode: 429, code: "rate_limited", message: "You can change your name 5 times a day. Try again tomorrow." });
+    expect(requests.map(request => `${request.method} ${new URL(request.url).pathname} ${request.headers.get("authorization")}`)).toEqual([
+      "GET /api/profile Bearer account-token",
+      "PATCH /api/profile Bearer account-token",
+      "PATCH /api/profile Bearer account-token",
+    ]);
+  });
+
   it("names a game's page through the Cloud and carries the page address", async () => {
     const requests: Request[] = [];
     const named = { ...game(), name: "zombie-run", pageUrl: "https://www.ohmygame.test/g/zombie-run" };

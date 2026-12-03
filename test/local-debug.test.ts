@@ -161,6 +161,23 @@ describe("local debug mode", () => {
     expect((await app.inject({ url })).json().comments).toEqual([]);
   });
 
+  it("renames the debug account and its games through the daemon's account routes", async () => {
+    const { app, project } = await runtime();
+    await writeFile(path.join(project.workspacePath, "index.html"), "Game");
+    const { game } = (await publish(app, project.id)).json<PublishResult>();
+    const headers = { "x-publish-access-token": LOCAL_DEBUG_ACCESS_TOKEN };
+    expect((await app.inject({ url: "/account/profile" })).statusCode).toBe(401);
+    expect((await app.inject({ url: "/account/profile", headers })).json()).toEqual({ id: LOCAL_DEBUG_USER.id, displayName: LOCAL_DEBUG_USER.name });
+    for (const displayName of ["  ", "OhMyGame 官方", "a".repeat(25)]) {
+      const refused = await app.inject({ method: "PATCH", url: "/account/profile", headers, payload: { displayName } });
+      expect(refused.statusCode).toBe(400);
+      expect(refused.json()).toMatchObject({ code: "invalid_name" });
+    }
+    const renamed = await app.inject({ method: "PATCH", url: "/account/profile", headers, payload: { displayName: "  Ada   L. " } });
+    expect(renamed.json()).toEqual({ id: LOCAL_DEBUG_USER.id, displayName: "Ada L." });
+    expect((await app.inject({ url: `/community/games/${game.id}` })).json().author.displayName).toBe("Ada L.");
+  });
+
   it("updates one Community entry while preserving earlier snapshots", async () => {
     const { app, project, cloudFetch } = await runtime();
     await writeFile(path.join(project.workspacePath, "index.html"), "Version one");

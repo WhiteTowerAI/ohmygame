@@ -4,6 +4,7 @@ import { getGlobalDispatcher, type Dispatcher } from "undici/index.js";
 import type { CommunityGame, ProjectState, PublishResult } from "../../shared/contracts.js";
 import type {
   CommunityCommentPage,
+  CommunityAuthor,
   CommunityGameStats,
   CommunityGamesQuery,
   CreateCommunityCommentResult,
@@ -14,6 +15,12 @@ import type {
   PublishDeployment,
   PublishGame,
 } from "../../shared/publish-v1.js";
+
+/** How the Cloud's account routes (/api/…) answer an error. */
+interface AccountApiError {
+  error: string;
+  message?: string;
+}
 
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 // Preserve the current proxy dispatcher while allowing slow large uploads.
@@ -125,6 +132,15 @@ export class RemotePublisher {
     await this.#request(`/v1/community/comments/${encodeURIComponent(commentId)}`, { method: "DELETE" }, accessToken);
   }
 
+  /** The account's name and picture, which the Cloud keeps; see docs/runtime.md. */
+  async accountProfile(accessToken: string): Promise<CommunityAuthor> {
+    return (await this.#request<{ data: CommunityAuthor }>("/api/profile", {}, accessToken)).data;
+  }
+
+  async renameAccount(accessToken: string, displayName: string): Promise<CommunityAuthor> {
+    return (await this.#request<{ data: CommunityAuthor }>("/api/profile", { method: "PATCH", body: JSON.stringify({ displayName }) }, accessToken)).data;
+  }
+
   setLike(gameId: string, accessToken: string | undefined, liked: boolean): Promise<CommunityGameStats> {
     if (!accessToken) return Promise.reject(new RemotePublishError("Sign in to like games.", 401, "authentication_required"));
     return this.#request(`/v1/community/games/${encodeURIComponent(gameId)}/like`, {
@@ -222,8 +238,10 @@ export class RemotePublisher {
       throw new RemotePublishError(message);
     }
     if (!response.ok) {
-      const body = await response.json().catch(() => undefined) as PublishApiError | undefined;
-      throw new RemotePublishError(body?.error.message ?? `Publish service returned ${response.status}`, response.status, body?.error.code);
+      const body = await response.json().catch(() => undefined) as PublishApiError | AccountApiError | undefined;
+      // Publish routes nest their error; the account routes under /api answer it flat.
+      const error = typeof body?.error === "string" ? { code: body.error, message: (body as AccountApiError).message } : body?.error;
+      throw new RemotePublishError(error?.message ?? `Publish service returned ${response.status}`, response.status, error?.code);
     }
     return response;
   }

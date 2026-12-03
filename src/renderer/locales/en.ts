@@ -292,6 +292,13 @@ const en = {
       signedOut: "Not signed in",
       signedOutHint: "Sign in to publish games and use OhMyGame Cloud.",
       signedInWith: "Signed in as {{email}}",
+      changeName: "Change name",
+      name: "Name",
+      nameHint: "Shown on your games and in games you sign in to.",
+      nameLong: "Use 24 characters or fewer.",
+      nameCharacters: "Remove the hidden or control characters.",
+      nameReserved: "That name is kept for OhMyGame.",
+      nameRateLimited: "You can change your name 5 times a day. Try again tomorrow.",
     },
     about: {
       upToDate: "You're up to date",
