@@ -181,10 +181,11 @@
   background: var(--color-hover);
 }
 
+/* Top-aligned, so the names in a row of cards line up however long their descriptions are. */
 .plugin-card-link {
   display: flex;
   flex: 1;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-3);
   min-width: 0;
   align-self: stretch;
@@ -232,6 +233,7 @@
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
   line-height: 1.45;
+  text-wrap: pretty;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }

@@ -1954,6 +1954,8 @@ const zhCN: typeof en = {
     pastWeek: "最近一周",
     pastMonth: "最近一个月",
     noMatches: "没有符合筛选条件的游戏",
+    clearFilters: "清除筛选",
+    publishFromProjects: "去项目里发布",
     loadingProfile: "正在加载主页",
     manageSignIn: "登录后管理你的游戏",
     viewProfile: "查看 {{name}} 的主页",

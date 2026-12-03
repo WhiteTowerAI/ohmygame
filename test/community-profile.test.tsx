@@ -581,6 +581,26 @@ describe("Community card interactions", () => {
     expect(row.querySelector("input")?.placeholder).toBe("Games or creators");
   });
 
+  it("offers a next step from an empty community and from filters that match nothing", async () => {
+    const onNavigate = vi.fn();
+    mocks.games.mockResolvedValueOnce([]);
+    await act(async () => root.render(<GamesPage onNavigate={onNavigate} onOhMyGame={() => undefined} />));
+    const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>(".community-state button")].find((item) => item.textContent === label);
+    await act(async () => button("Publish from Projects")!.click());
+    expect(onNavigate).toHaveBeenCalledWith("projects");
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await renderGames();
+    const search = container.querySelector<HTMLInputElement>(".community-list .community-section-head input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "nothing like this");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(displayedGames()).toHaveLength(0);
+    await act(async () => button("Clear filters")!.click());
+    expect(displayedGames()).toHaveLength(2);
+  });
+
   it("reloads the list when the window comes back after a minute, not sooner", async () => {
     await renderGames();
     expect(mocks.games).toHaveBeenCalledTimes(1);

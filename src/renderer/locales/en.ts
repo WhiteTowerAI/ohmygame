@@ -1974,6 +1974,8 @@ const en = {
     pastWeek: "Past week",
     pastMonth: "Past month",
     noMatches: "No games match your filters",
+    clearFilters: "Clear filters",
+    publishFromProjects: "Publish from Projects",
     loadingProfile: "Loading profile",
     manageSignIn: "Sign in to manage your games",
     viewProfile: "View {{name}}'s profile",
