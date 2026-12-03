@@ -38,11 +38,12 @@
   overflow-wrap: anywhere;
 }
 
-/* 240px at least, as Home's and Community's cards, so a card is the same size
-   on every page: four across at --page-width, six at --page-width-wide. */
+/* Columns step where Home's shelves do (home.css), so a card is the same
+   size on every page: four across at --page-width, six at most. */
 .projects-grid {
+  --project-columns: 4;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(var(--project-columns), minmax(0, 1fr));
   gap: var(--space-6) var(--space-4);
   padding-bottom: var(--space-6);
 }
@@ -89,7 +90,29 @@
   font-size: var(--text-sm);
 }
 
+@container projects (min-width: 1064px) {
+  .projects-grid {
+    --project-columns: 5;
+  }
+}
+
+@container projects (min-width: 1280px) {
+  .projects-grid {
+    --project-columns: 6;
+  }
+}
+
+@container projects (max-width: 760px) {
+  .projects-grid {
+    --project-columns: 3;
+  }
+}
+
 @container projects (max-width: 560px) {
+  .projects-grid {
+    --project-columns: 2;
+  }
+
   .projects-list {
     --projects-list-columns: 56px minmax(0, 1fr) 32px;
   }

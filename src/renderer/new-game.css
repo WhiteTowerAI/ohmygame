@@ -104,8 +104,19 @@
 /* Narrower, the name and description keep a line each; at the narrowest the
    description goes and the picture tells the rest. */
 @container new-game-card (max-width: 300px) {
+  /* The words take more of a narrow card, the picture a little less. */
+  .new-game-card-copy {
+    max-width: 76%;
+    padding-inline: var(--space-3);
+  }
+
+  .new-game-art img {
+    width: 58%;
+  }
+
   .new-game-card-name {
     overflow: hidden;
+    font-size: var(--text-md);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
