@@ -195,18 +195,7 @@ and refreshes. Starting: the room owner sends `client.sendCommand("start")` once
 `players.min` players are connected; after a match ends, `sendCommand("restart")`.
 Drop-in rooms start and restart on their own.
 
-`client.emit({ emote: "wave" })` sends every other player in the room a small
-JSON object (≤ 1024 chars), which arrives through `onMessage(from, message)`.
-It works in every mode, also before the match starts, for emotes, quick phrases
-or ready checks, and reaches the players in the same room; there is no channel
-across rooms. Messages are not saved, so there is no chat history: a player who
-is away, reloads or joins later misses them. A message never reaches the rules,
-so the game itself changes through moves, inputs and actions; in lockstep,
-pages get a message at different moments. More
-than 5 a second throws `rate_limited`. The sender does not receive its own
-message, so a chat adds its own line itself; check every field that arrives in
-`onMessage`, since other pages send it. A game that wants chat history can keep it
-as a move (`{ run, by: "any" }`) holding the last few dozen lines in `G`.
+`client.emit({ emote: "wave" })` sends other players in the same room (in any phase) a plain JSON object (≤ 1024 chars, ≤ 5/sec before `rate_limited`), delivered via `onMessage(from, message)`. Messages are ephemeral (no chat history on reload/join; for persistent history, store bounded lines in `G` via a `{ run, by: "any" }` move) and never reach the rules (never mutate authoritative state from `onMessage`, especially in lockstep). Append local chat lines directly since the sender does not echo its own `emit`, and validate untrusted fields in `onMessage`.
 
 ### Snapshot
 
@@ -369,19 +358,7 @@ client.finishRound([winnerId]); // the first page to report decides
   on a collision it sees). Screens may differ slightly.
 - Every round starts with empty states and shared data; the round's first page
   seeds shared data (for example with `expectAbsent`).
-- Faster for players who can connect directly, in owner deployments only:
-  `createMultiplayerClient(game, callbacks, { p2p: true })` also sends states
-  and `emit` messages straight to other pages
-  over WebRTC, without waiting for the service's tick. Everything still goes through
-  the service, so nothing changes for players who cannot connect (often office or
-  mobile IPv4 networks). Players see each other's network addresses: turn it on
-  only for fast-paced owner games. `client.peers` shows, by playerId,
-  `"connecting"`, `"open"` or `"failed"`. States arrive sooner, not evenly: draw
-  other players as below either way. Any deployment whose `adapterId` is not
-  `"owner"`, built-in or custom rules (`"host"`, `"lockstep"`), ignores it: the
-  game connects through the service only, and the console warns that
-  p2p is for owner deployments. Remove `p2p` when a game's deployment changes from owner to
-  anything else.
+- **Direct WebRTC (`owner` only)**: `createMultiplayerClient(game, callbacks, { p2p: true })` sends states and `emit` messages directly between reachable browsers over WebRTC while keeping the service fallback (`client.peers` reports `"connecting" | "open" | "failed"` per playerId; exposes peer network addresses, so enable only for fast-paced owner games, and still render via `Smoother` below). Non-owner deployments (`"host"`, `"lockstep"`, built-in) ignore it and warn that p2p is for owner deployments — remove `p2p` if changing adapters.
 
 ### Drawing other players smoothly
 

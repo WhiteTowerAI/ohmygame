@@ -166,23 +166,20 @@ export function createGameUseTool(
     name: "game_use",
     label: "Game Use",
     description: plugin
-      ? `Use the current game, which its engine's plugin runs outside OhMyGame: open a session${frames ? ", capture a frame of a fresh run" : ""}${supportsGameUseOperation(driver.capabilities, "capture") ? ", capture the current frame" : ""}${supportsGameUseOperation(driver.capabilities, "act") ? ", send input" : ""}, and close the session when finished. Reuse the returned sessionId.`
-      : "Use the current game runtime as a player: open and control the game, inspect interactive elements and canvas state, capture screenshots, review console and network failures, and call an optional deterministic game bridge. Open and act return a fresh state snapshot. Reuse the returned sessionId and close the session when finished.",
+      ? `Playtest the current game via its engine plugin outside OhMyGame: open${frames ? ", captureFrame (fresh run)" : ""}${supportsGameUseOperation(driver.capabilities, "capture") ? ", capture" : ""}${supportsGameUseOperation(driver.capabilities, "act") ? ", act" : ""}, and close using the returned sessionId.`
+      : "Playtest the current game runtime: open, act, actTogether, inspect, capture, recordStart/recordStop, and close. open and act return a fresh state snapshot, console/network errors, and optional __OHMYGAME_PLAYTEST__ bridge info. Reuse sessionId and close when done.",
     promptSnippet: plugin
-      ? "Use the current game through its engine's plugin, including screenshots"
-      : "Use the current game with real player input, runtime inspection, and screenshots",
+      ? "Playtest the game through its engine plugin, including screenshots"
+      : "Playtest the game with real input, state inspection, and screenshots",
     promptGuidelines: plugin
       ? [
-          "Use game_use to see the game after changing it; a successful build alone is not a playtest",
-          ...(frames ? ["captureFrame runs the game again from its start and captures that frame; it does not show what an open session shows now, and two runs may differ. Pick a frame after the game has loaded, and try a later one if the capture is blank or still loading"] : []),
-          "Close game sessions when finished",
+          "Verify gameplay changes with game_use rather than relying on a build alone, and close sessions when done",
+          ...(frames ? ["captureFrame runs the game again from its start and captures that frame rather than an open live session; choose a post-load frame and retry later if still loading"] : []),
         ]
       : [
-          "Use game_use for game runtime or visual verification; a successful build alone is not a playtest",
-          "Batch adjacent input and wait steps into one act call; open and act already return fresh state, so inspect only when a separate refresh is needed",
-          "For a multiplayer game, open one session per player: each is a separate browser and so a separate guest. Use actTogether to give several players input at the same time, such as moving toward each other, and samples to compare every player's game state while they move; act moves one player while the others wait",
-          "Capture screenshots for Canvas or WebGL verification and close playtest sessions when finished",
-          "Record video only when the person asks for a clip or a video of the game: recordStart, then act, then recordStop. A recording lasts at most 60 seconds, goes to the project's media, and is not something you can watch, so use screenshots for your own verification",
+          "Verify runtime and Canvas/WebGL visuals with game_use screenshots and real input (batching adjacent input/wait steps into one act call), and close sessions when done",
+          "For multiplayer, open one session per guest and use actTogether (with optional samples) to drive players simultaneously",
+          "Use recordStart/recordStop (≤60s, saved to project media) only when asked for a video clip; verify your own work with capture screenshots",
         ],
     parameters: catalog ? catalogParameters : plugin ? pluginParameters(driver, maxFrame) : parameters,
     executionMode: "sequential",

@@ -211,7 +211,7 @@ export function combineAssetCanvasPrompt(linkedText: string | undefined, localPr
 }
 
 /** Safety constraint for generated sprite sheets so grid splitting cannot clip a frame. */
-export const EFFECT_SPRITE_SHEET_SAFE_MARGIN_PROMPT = "The final output must be a PNG with a real transparent alpha channel. Do not render any background plane, gradient, glow field, checkerboard, black, white, green, gray, blue, or other background color; pixels outside the effects must be fully transparent. If transparent output is unsupported, do not fake it with a colored background. Treat every cell as an independent square canvas. Keep every frame fully inside its own cell with a full 15% transparent margin on all four sides, including the ground contact or baseline. Keep the main effect within about 60% of the cell width and height; never let it fill the entire cell. No visual element, baseline, particle, glow, or shadow may touch, cross, or be clipped by the cell boundaries. Keep identical scale, baseline, camera framing, and ground point in every frame. Keep the full effect visible from top to bottom in every frame.";
+export const EFFECT_SPRITE_SHEET_SAFE_MARGIN_PROMPT = "Output a PNG with a real transparent alpha channel (pixels outside the effect must be fully transparent, with no solid, gradient, glow, or checkerboard backdrop). Treat each cell as an independent square canvas: keep the main effect within ~60% of cell width and height with a 15% transparent margin on all four sides so no particle, baseline, or glow touches or clips cell boundaries. Maintain identical scale, camera framing, and ground contact point across every frame.";
 
 /** Default editor template for image nodes created inside the Effect Library. */
 export const EFFECT_LIBRARY_DEFAULT_PROMPT_TEMPLATE = "Requested action: {USER_ACTION}\n\nMain color: {EFFECT_COLOR}\n\nMotion rhythm: {MOTION_RHYTHM}\n\nAdditional direction:\n{ADDITIONAL_PROMPT}";
@@ -239,7 +239,7 @@ export function effectLibraryPrompt(
     quick: "Timing direction: make the motion short and forceful: a very brief buildup, an immediate peak impact, then a fast fade-out.",
     extended: "Timing direction: make the motion spacious and extended: a gradual buildup, a longer peak hold, then a slow fade-out.",
   }[rhythm ?? "sample"];
-  const gridMatch = basePrompt.match(/(\d+)-column by (\d+)-row Sprite Sheet/i);
+  const gridMatch = basePrompt.match(/(\d+)(?:-column by |\s*columns?\s*[×x]\s*)(\d+)/i);
   const columns = Number(gridMatch?.[1] ?? 4);
   const rows = Number(gridMatch?.[2] ?? 3);
   const densityPrompt = withPixelArtStyle("EFFECT PIXEL DENSITY RULES:", "sprite", {

@@ -24,31 +24,29 @@ describe("canvas character image tools", () => {
     const sheet = characterAssetPrompt("pixel knight");
     const styledSheet = withCharacterPixelArtStyle(sheet);
     expect(sheet).toContain("largest and most visually prominent element");
-    expect(sheet).toContain(
-      "three distinct facial expressions",
-    );
+    expect(sheet).toContain("Three distinct facial expressions");
     expect(sheet).toContain("1. Front view.\n2. Side view.\n3. Back view.");
-    expect(sheet).toContain("All views must depict exactly the same character");
+    expect(sheet).toContain("All views must depict the exact same character");
     expect(sheet).toContain("repeated redundant portraits");
-    expect(sheet).toContain("useful pixel art close-ups");
-    expect(sheet).toContain("Do not add decorative frames, text, labels, captions, watermarks");
-    expect(sheet).toContain("occupying approximately 45–50% of the sheet");
-    expect(sheet).toContain("authentic low-resolution retro pixel art style");
+    expect(sheet).toContain("Compact pixel-art close-ups");
+    expect(sheet).toContain("no decorative frames, text, labels, captions, or watermarks");
+    expect(sheet).toContain("45–50% of the sheet");
     expect(sheet).toContain("selected logical pixel grid");
-    expect(sheet).toContain("The density instructions set the logical dimensions, palette, shading depth");
-    expect(sheet).toContain("Close-ups must not reintroduce engraving");
-    expect(sheet).toContain("Visibly omit secondary detail");
-    expect(sheet).toContain("REFERENCE DESIGN, NOT REFERENCE RENDERING");
+    expect(sheet).toContain("without reintroducing omitted engraving");
+    expect(sheet).toContain("Reference rule:");
     expect(sheet).not.toContain("for coarse pixels");
     expect(sheet).not.toContain("for fine pixels");
     expect(styledSheet).toContain("64×64 logical sprite budget");
     expect(styledSheet).toContain("2–3 hard-edged tones per major material");
     expect(styledSheet).toContain("CHARACTER DETAIL BUDGET:");
-    expect(sheet).toContain("maintain consistent pixel scale");
+    expect(styledSheet.length).toBeLessThan(3000);
+    expect(sheet).toContain("Maintain consistent pixel scale");
     expect(sheet).not.toContain("Use high-quality Japanese anime-inspired");
     expect(characterAssetPrompt("  a fox knight $& $'  ")).toContain("CHARACTER DESCRIPTION: a fox knight $& $'");
     const previousPrompt = "Create a production-ready 2D game character reference sheet from this description: knight\n\nAn edited saved prompt.";
     expect(characterAssetPrompt(previousPrompt)).toBe(previousPrompt);
+    const legacyGlobalStylePrompt = "CHARACTER DESCRIPTION: knight\n\n**GLOBAL PIXEL ART STYLE REQUIREMENTS**\n\nSaved canvas prompt.";
+    expect(characterAssetPrompt(legacyGlobalStylePrompt)).toBe(legacyGlobalStylePrompt);
     expect(characterAssetPrompt("")).toMatch(/^CHARACTER DESCRIPTION: Follow the supplied reference/);
     expect(
       characterAssetPrompt(
@@ -71,16 +69,17 @@ describe("canvas character image tools", () => {
     expect(prompt).toContain(PIXEL_SPRITE_SEQUENCE_REQUIREMENTS);
     expect(prompt).toContain("per frame: 64×64 pixels");
     expect(prompt).toContain("Use no more than 16 colors across all artwork in the full output");
-    expect(prompt).toContain("exactly 4 columns and 3 rows");
+    expect(prompt).toContain("4 columns × 3 rows");
     expect(prompt).toContain("no outer margins or padding");
-    expect(prompt).toContain("Fit the largest pose within approximately 80% of the cell height");
+    expect(prompt).toContain("largest pose within ~80% of cell height");
     expect(prompt).toContain("For stationary gestures, keep the supporting body and planted feet anchored");
     expect(prompt).toContain("consistent ground baseline as the coordinate reference");
-    expect(prompt).toContain("Never independently recenter, crop, or rescale");
+    expect(prompt).toContain("without per-cell recentering, cropping, or rescaling");
     expect(prompt).toContain("using a consistent full-body view throughout");
-    expect(prompt).toContain("no visible grid lines, white separators, borders, gutters, labels, or extra characters");
+    expect(prompt).toContain("no visible grid lines, borders, gutters, labels, or extra characters");
     expect(prompt).toContain("For jumping, crouching, rolling, or falling, allow the body and feet to move");
     expect(prompt).toContain("do not force an attack or fall to loop");
+    expect(prompt.length).toBeLessThan(3000);
     expect(prompt).not.toMatch(/USER_ACTION|\{user_prompt\}/);
     const template = continuousActionsPrompt("");
     expect(template).toContain("{USER_ACTION}");
@@ -97,22 +96,23 @@ describe("canvas character image tools", () => {
 
   it("uses a visible planted idle cycle and single-play combat actions", () => {
     const idle = actionSheetPrompt("idle", "a blue cape");
-    expect(idle).toContain("3-row by 4-column grid");
-    expect(idle).toContain("rather than 12 nearly identical standing poses");
+    expect(idle).toContain("4 columns × 3 rows");
+    expect(idle).toContain("12 nearly identical standing poses");
     expect(idle).toContain("both feet planted in the same position");
     expect(idle).toContain("progressively bend the knees and lower the shoulders");
     expect(idle).toContain("must not walk, travel, or drift sideways");
-    expect(idle).toContain("authentic low-resolution game pixel art");
-    expect(idle).toContain("do not draw any grid lines, white dividers, borders, gaps, labels, checkerboard patterns, or extra characters");
-    expect(idle).toContain("Make the last frame transition smoothly to the first");
+    expect(idle).toContain("low-resolution 2D game pixel art");
+    expect(idle).toContain("no outer margins, gutters, grid lines, borders, labels, or extra characters");
+    expect(idle).toContain("frame 12 transitions smoothly into frame 1");
     expect(idle).toContain("Additional direction: a blue cape");
     for (const action of ["attack", "hurt", "down"] as const) {
       const prompt = actionSheetPrompt(action);
       expect(prompt).toContain("12 successive frames");
       expect(prompt).toMatch(/fully contained within/);
       expect(prompt).toMatch(/[Dd]o not loop the last frame to the first/);
-      expect(prompt).toContain("low-resolution game pixel art");
+      expect(prompt).toContain("low-resolution 2D game pixel art");
       expect(prompt).toContain(PIXEL_SPRITE_SEQUENCE_REQUIREMENTS);
+      expect(prompt.length).toBeLessThan(3000);
     }
     expect(actionSheetPrompt("down")).toContain("remains on the ground in the final frame");
   });
@@ -140,14 +140,16 @@ describe("canvas character image tools", () => {
         expect(prompt).toContain("F10: Near-side leg passes close beside the far-side supporting leg");
         expect(prompt).toContain("At least one foot remains grounded at every moment");
         expect(prompt).not.toContain("vertical bouncing");
+        expect(prompt.length).toBeLessThan(4000);
       } else {
-        expect(prompt).toContain("Allow natural small vertical bouncing and forward body lean");
+        expect(prompt).toContain("allow natural small vertical bouncing and forward body lean");
         expect(prompt).toContain("F03: NEAR-SIDE foot pushes backward; FAR-SIDE bent knee passes beneath the hips");
         expect(prompt).toContain("F09: FAR-SIDE foot pushes backward; NEAR-SIDE bent knee passes beneath the hips");
         expect(prompt).toContain("F05: Brief low flight");
         expect(prompt).toContain("F11: Brief low flight");
         expect(prompt).toContain("heel folds toward the buttocks");
         expect(prompt).not.toContain("{user_prompt}");
+        expect(prompt.length).toBeLessThan(4000);
       }
     }
   });

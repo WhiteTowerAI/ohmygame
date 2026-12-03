@@ -47,7 +47,9 @@ describe("pixel asset workflows", () => {
     const prompt = effectLibraryPrompt(base, "original", "sample", "");
     expect(prompt).toContain("PIXEL DENSITY: CLASSIC PIXELS");
     expect(prompt).toContain("Default logical size per frame: 64×64 pixels");
+    expect(prompt).toContain("with 4 columns × 3 rows, the complete sheet is 256×192 logical pixels");
     expect(prompt).toContain("Use no more than 16 colors");
+    expect(effectLibraryPrompt("Create one complete 5 columns × 2 rows sprite sheet.", "original", "sample", "")).toContain("complete sheet is 320×128 logical pixels");
     expect(prompt).not.toContain("DETAILED EFFECT PIXEL RULES");
     expect(prompt).not.toContain("COARSE PIXELS");
     expect(effectLibraryPrompt(undefined, undefined, undefined, "Ordinary image")).toBe("Ordinary image");
@@ -188,10 +190,10 @@ describe("pixel asset workflows", () => {
     const description = "snow biome, side view, $& $` $'";
     const terrain = canvasImagePresetPrompt("terrain", description);
     const tileset = canvasImagePresetPrompt("tileset", description);
-    expect(terrain).toContain("MANDATORY ASSET TYPE: CONTINUOUS MAP TERRAIN");
-    expect(tileset).toContain("MANDATORY ASSET TYPE: TERRAIN TILESET");
+    expect(terrain).toContain("MAP TERRAIN surface");
+    expect(tileset).toContain("TERRAIN TILESET atlas");
     expect(tileset).toContain("Default logical size per tile: 32×32 pixels");
-    expect(tileset).toContain("With 4 columns and 4 rows, the complete sheet is 128×128 logical pixels");
+    expect(tileset).toContain("with 4 columns × 4 rows, the complete sheet is 128×128 logical pixels");
     for (const preset of CANVAS_IMAGE_PRESETS.filter((candidate) => !["free", "continuous-sequence", "consistent-sequence", "character-sheet", "quick-reskin"].includes(candidate))) {
       const prompt = canvasImagePresetPrompt(preset, description);
       const requestIndex = prompt.indexOf(`${preset === "character-sheet" ? "CHARACTER DESCRIPTION" : "USER REQUEST"}: ${description}`);
@@ -203,11 +205,12 @@ describe("pixel asset workflows", () => {
       expect(styleIndex).toBeGreaterThan(densityIndex);
       expect(withGlobalPixelStyle(prompt, style)).toBe(prompt);
       expect(prompt).not.toContain("{user_prompt}");
+      expect(prompt.length, preset).toBeLessThan(2600);
       if (preset !== "character-sheet") expect(canvasImagePresetPrompt(preset, description, "general")).not.toMatch(/pixel art/i);
     }
-    expect(canvasImagePresetPrompt("monster", "slime")).toContain("Section 4 — Reactions:");
+    expect(canvasImagePresetPrompt("monster", "slime")).toContain("Row 4 — Reactions:");
     expect(canvasImagePresetPrompt("animal", "fox")).toContain("four species-appropriate behavior poses");
-    expect(canvasImagePresetPrompt("prop", "sword")).toContain("Section 3 — Functional States:");
+    expect(canvasImagePresetPrompt("prop", "sword")).toContain("Row 3 — Functional States:");
   });
 
   it("uses the character and action prompts in single-node workflows", () => {
@@ -258,7 +261,7 @@ describe("pixel asset workflows", () => {
         if (output?.type !== "image") continue;
         const prompt = output.data.prompt;
         expect(prompt, preset.id).toContain("even when the reference is already pixel art");
-        expect(prompt, preset.id).toContain("Do not inherit the reference's pixel density");
+        expect(prompt, preset.id).toContain("do not inherit the reference's pixel density");
         expect(prompt, preset.id).toContain("DETAIL BUDGET:");
         expect(prompt, preset.id).toContain("Use no more than 16 colors");
         expect(prompt, preset.id).toContain("2–3 hard-edged tones per major material");
@@ -266,6 +269,7 @@ describe("pixel asset workflows", () => {
         expect(prompt.match(/\*\*PIXEL DENSITY:/g), preset.id).toHaveLength(1);
         expect(prompt, preset.id).not.toContain("1536-pixel output width");
         expect(prompt, preset.id).not.toContain("coarse logical pixel grid");
+        expect(prompt.length, preset.id).toBeLessThan(preset.id.startsWith("action:") ? 4000 : 3000);
         if (preset.id !== "continuous-sequence") expect(prompt, preset.id).not.toMatch(/\{[A-Z_]+\}/);
       }
     }
@@ -336,7 +340,7 @@ describe("pixel asset workflows", () => {
       expect(canvasImagePresetPrompt(preset, "", "pixel", 1)).toContain("USER REQUEST: Derive the terrain biome");
     }
     expect(prompt("tileset")).toContain("All cells must have identical square dimensions");
-    expect(prompt("multi-angle")).toContain("3-column by 3-row grid");
+    expect(prompt("multi-angle")).toContain("3 columns × 3 rows");
     expect(prompt("multi-angle")).toContain("top-down overhead view looking straight down");
     expect(prompt("multi-angle")).toContain("front-left three-quarter view, front view facing the viewer, front-right three-quarter view");
     expect(prompt("multi-angle")).toContain("complete sheet is 192×192 logical pixels");
@@ -367,7 +371,7 @@ describe("pixel asset workflows", () => {
     const prompt = canvasImagePresetPrompt("consistent-sequence", description);
     expect(prompt).toContain(`USER REQUEST: ${description}`);
     expect(prompt).toContain("SUBJECT AND DETAILS: Preserve the subject identity");
-    expect(prompt).toContain("Arrange exactly nine panels in a clean 3-column by 3-row grid");
+    expect(prompt).toContain("Arrange exactly nine panels in a clean 3 columns × 3 rows grid");
     expect(prompt).toContain("per panel: 160×160 pixels");
     expect(prompt).toContain("Do not automatically turn the nine panels into an animation sprite sheet");
     expect(consistentScenesPrompt(description, "Red coat, white tail, two wings")).toContain("SUBJECT AND DETAILS: Red coat, white tail, two wings");

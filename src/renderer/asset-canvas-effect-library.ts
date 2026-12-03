@@ -11,33 +11,17 @@ import { t } from "./i18n.js";
 // from a sprite sheet to a checked GIF over an editable generator.
 
 /** The starting prompt of the Effects template's own generator. */
-const EFFECT_LIBRARY_STARTER_PROMPT = "Create one complete 4-column by 3-row sprite sheet for a compact pixel-art fire impact. Read cells left to right, top to bottom: ignition, expanding flame burst, scattered sparks, fading embers. Transparent background, no labels, no borders, fixed center.";
+const EFFECT_LIBRARY_STARTER_PROMPT = "Create one complete 4 columns × 3 rows sprite sheet for a compact pixel-art fire impact. Read cells left to right, top to bottom: ignition, expanding flame burst, scattered sparks, fading embers. Transparent background, no labels or borders, fixed center.";
 
-const EFFECT_LIBRARY_EXAMPLE_PROMPT = `Requested action: pixel-art fire impact animation in a 4-column by 3-row Sprite Sheet (12 frames)
+const EFFECT_LIBRARY_EXAMPLE_PROMPT = `Requested action: pixel-art fire impact animation in a 4 columns × 3 rows Sprite Sheet (12 frames)
 
 Main color: original orange, yellow, red, and dark-brown fire palette
 
 Motion rhythm: balanced buildup, brightest peak, then a clean fade-out
 
-Fine-detail direction: use a compact white-hot core, separately articulated narrow yellow and gold inner flame tongues, orange mid-flames, a deep crimson outer rim, small charcoal ember pockets, and tiny square cinders. Preserve dense internal flame striations and stepped pixel contours; never use a smoky, muddy, broad flat red mass.
-
 Additional direction:
-Create exactly one square sheet with exactly 12 equal-sized cells, read left to right and top to bottom. Every cell must have the same transparent background, identical camera framing, identical scale, and one fixed ground-impact point at the bottom center. Do not add borders, grid lines, labels, text, UI, characters, weapons, scenery, or extra effects. Do not leave any cell empty.
-
-Frame 1: a tiny orange ignition spark on the ground.
-Frame 2: a small flame emerges.
-Frame 3: the flame grows with a few glowing debris pixels.
-Frame 4: a taller flame expands outward.
-Frame 5: the first compact fiery burst.
-Frame 6: the brightest and largest explosion peak, white-yellow core and orange-red flame.
-Frame 7: the burst recedes, with debris moving outward.
-Frame 8: a smaller collapsing fire burst with a glowing hot core.
-Frame 9: fading flame and scattered ember chunks.
-Frame 10: a small diminishing ground flame.
-Frame 11: sparse floating embers above a faint glow.
-Frame 12: only a few tiny fading embers over the fixed ground point.
-
-Style: crisp 2D fantasy game pixel art, limited orange, yellow, red, and dark-brown palette, hard pixel edges, no blur. Each cell must show one clearly distinct consecutive moment of the same animation. Transparent background.`;
+Build a 12-cell square sheet read left to right, top to bottom, with a white-hot core, stepped yellow/orange inner flame tongues, crimson rim, and crisp square cinders on a transparent background with one fixed bottom-center ground point (no borders, grid lines, text, characters, or empty cells):
+F01: tiny orange ignition spark on the ground. F02: small flame emerges. F03: flame grows with glowing debris pixels. F04: taller flame expands outward. F05: first compact fiery burst. F06: brightest peak burst with white-yellow core. F07: burst recedes with outward sparks. F08: collapsing burst with hot core. F09: fading flame and scattered ember chunks. F10: small diminishing ground flame. F11: sparse floating embers above a faint glow. F12: tiny fading embers over the ground point.`;
 
 const GAP = 48;
 /** Where a group's first node starts, below its name. */

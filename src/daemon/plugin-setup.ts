@@ -674,7 +674,7 @@ export class PluginSetupManager {
       name: "plugin_manage",
       label: "Manage plugin",
       description:
-        `Omit id. This session works on its draft: list (installed plugins), read (the draft), read-skill (server: skill ID), prepare (input: path) validates files and refreshes the preview, test (server), logs (what the draft's panels and code reported since the last prepare, and the installed version's), run (input: {tool|command|hook: name, input?}) runs the draft's native code with ${DRAFT_PLAYGROUND}/ as its project and returns the result and what it logged; a hook takes a made-up event as input. The person allows the draft's code once in the Overview, and again when what it asks for changes. preview (input: {panel?}) shows you a screenshot of one of the draft's panels as the open workspace shows it, in the desktop app. Edit the draft's files and prepare again; users install drafts from the preview. After prepare, the draft's panels show beside the chat as a live preview whose project files are this workspace's ${DRAFT_PLAYGROUND}/ folder.`,
+        `Manage this Plugin Builder workspace's draft (always omit id): list (installed plugins), read (current draft), read-skill (server: skill ID), prepare (input: {path}) to validate and refresh live preview (using ${DRAFT_PLAYGROUND}/ as project root), test (server: MCP id), logs (draft and installed logs), run (input: {tool|command|hook: name, input?}; requires user approval in Overview), and preview (input: {panel?}; desktop screenshot). Users install from the preview UI.`,
       parameters: Type.Object({
         action: Type.Union([
           Type.Literal("list"),

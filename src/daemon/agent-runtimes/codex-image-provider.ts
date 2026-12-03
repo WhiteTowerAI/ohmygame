@@ -304,7 +304,7 @@ export class CodexImageProvider {
         permissions: profile,
         config,
         developerInstructions:
-          "Generate exactly one image using your built-in image generation tool. Use the supplied reference images in their given order if present. Do not ask questions, run commands, edit files, use external tools or delegate. Do not substitute SVG, code, text or an API script for a generated image. If image generation is unavailable, report that failure.",
+          "Generate exactly one image with your built-in image generation tool, using any supplied reference images in order. Do not ask questions, run commands, edit files, delegate, or substitute SVG, code, or scripts; if built-in image generation is unavailable, report that failure.",
         dynamicTools: [],
       });
       requireCodexPermissionProfile(started, profile);

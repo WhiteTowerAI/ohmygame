@@ -107,8 +107,8 @@ it.each(["building", "terrain", "tileset"].flatMap((presetId) =>
   expect(input.prompt).toContain("Castle");
   if (materialStyle === "pixel") {
     expect(input.prompt).toMatch(/pixel art/i);
-    if (presetId === "terrain") expect(input.prompt).toContain("MANDATORY ASSET TYPE: CONTINUOUS MAP TERRAIN");
-    if (presetId === "tileset") expect(input.prompt).toContain("MANDATORY ASSET TYPE: TERRAIN TILESET");
+    if (presetId === "terrain") expect(input.prompt).toContain("MAP TERRAIN surface");
+    if (presetId === "tileset") expect(input.prompt).toContain("TERRAIN TILESET atlas");
   }
   else {
     expect(input.prompt).not.toMatch(/pixel/i);

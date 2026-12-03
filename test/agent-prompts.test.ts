@@ -49,6 +49,7 @@ describe("OhMyGame system prompt", () => {
     expect(text).toContain("Nothing in .ohmygame/ is part of the published build");
     expect(text).not.toContain("playable_check");
     expect(text).not.toContain("existing folder as the workspace");
+    expect(text.length).toBeLessThan(5500);
   });
 
   it("uses Game Studio for general games and keeps the Web contract conditional", () => {
