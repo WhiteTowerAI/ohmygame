@@ -16,7 +16,7 @@ export type SheetTab = "plugins" | "skills";
 // project's `ohmygame.json` keeps only what differs from that. Its Change
 // history lists what the plugins changed, to undo. Skills: see
 // project-skills.tsx.
-export function ProjectPluginsSheet({ projectId, open, initialTab = "plugins", busy, onClose, onChanged, onUndone, onOpenPlugins }: {
+export function ProjectPluginsSheet({ projectId, open, initialTab = "plugins", busy, onClose, onChanged, onUndone, onOpenPlugins, onMakeSkill }: {
   projectId: string;
   open: boolean;
   /** The tab it opens on. */
@@ -29,6 +29,8 @@ export function ProjectPluginsSheet({ projectId, open, initialTab = "plugins", b
   /** A plugin's change to the project's files was undone. */
   onUndone?: () => void;
   onOpenPlugins?: () => void;
+  /** Asks this project's agent to make a Skill. */
+  onMakeSkill?: () => void;
 }) {
   const [tab, setTab] = useState<SheetTab>("plugins");
   const [history, setHistory] = useState(false);
@@ -118,7 +120,7 @@ export function ProjectPluginsSheet({ projectId, open, initialTab = "plugins", b
         onChange={(next) => void change(plugin, next)} /> : null}
     </div>
   );
-  const skills = useProjectSkills(projectId, open && SKILLS_ENTRY_VISIBLE, view?.plugins, onChanged);
+  const skills = useProjectSkills(projectId, open && SKILLS_ENTRY_VISIBLE, view?.plugins, onChanged, onMakeSkill);
 
   const pluginsTab = history ? <div className="project-plugins">
     <div><Button size="sm" variant="ghost" icon={<ArrowLeft size="sm" />} onClick={() => setHistory(false)}>{t("common.back")}</Button></div>

@@ -6,7 +6,7 @@ import { listProjects, listProjectSkills, setProjectSkillOn } from "./api.js";
 import { leave } from "./app-navigation.js";
 import { skillDisplayName } from "./composer-mentions.js";
 import { t } from "./i18n.js";
-import { CirclePlus } from "./icons.js";
+import { CirclePlus, Skill } from "./icons.js";
 import { PluginIcon } from "./plugin-icons.js";
 import { skillsHash } from "./routes.js";
 import { SkillAddDialog } from "./skill-add-dialog.js";
@@ -19,7 +19,7 @@ import "./skills.css";
  * Skills, the ones for every project, each switched on or off here, and the
  * ones the plugins on here bring, which follow their plugin. See docs/skills.md.
  */
-export function useProjectSkills(projectId: string, open: boolean, plugins: readonly ProjectPluginItem[] | undefined, onChanged?: () => void): {
+export function useProjectSkills(projectId: string, open: boolean, plugins: readonly ProjectPluginItem[] | undefined, onChanged?: () => void, onMake?: () => void): {
   content: ReactNode;
   footer: ReactNode;
   /** How many Skills are on here, once read. */
@@ -136,6 +136,7 @@ export function useProjectSkills(projectId: string, open: boolean, plugins: read
 
   const footer = <>
     {count !== undefined ? <span className="project-skills-count">{t("projectSkills.count", { count })}</span> : null}
+    {onMake ? <Button variant="ghost" icon={<Skill size="sm" />} onClick={onMake}>{t("skills.makeWithAi")}</Button> : null}
     <Button icon={<CirclePlus size="sm" />} onClick={() => {
       const opening = opened.current;
       void listProjects().then((projects) => {

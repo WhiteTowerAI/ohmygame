@@ -43,11 +43,9 @@ import {
   Plug,
   Type,
   RefreshCw,
-  CircleCheck,
-  CircleX,
   TriangleAlert,
-  Minus,
   Duplicate,
+  Skill,
 } from "./icons.js";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type ReactNode, type RefObject } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -110,8 +108,6 @@ import { canvasNodeTitle } from "../shared/canvas-assets.js";
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 import { prepareVideoReferenceFile } from "./video-reference-files.js";
 import { findAssetCanvasCoverSource, type AssetCanvasCoverSource } from "../shared/asset-canvas-cover.js";
-import { legacyPixelArtColors, PIXEL_ART_COLORS } from "../shared/canvas-pixel-style.js";
-import type { PixelArtCheckBatch, PixelArtCheckReport } from "../shared/pixel-art-check.js";
 import { PIXEL_ASSET_TEMPLATE_NOTE, pixelArtLevelLabel, pixelAssetTemplateGuideCategory } from "./asset-canvas-pixel-workflows.js";
 import { AssetCanvasPresetDialog } from "./asset-canvas-preset-dialog.js";
 import { localizedTemplateText } from "./template-text.js";
@@ -236,7 +232,7 @@ function CanvasGroupNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>
   </div>;
 }
 
-export function CanvasBoardEditor({ project, hidden = false, storage, documents, tables, assets: localAssets, onAssetsAdded, conflicted = false, overlay, noticeTarget, onSaveReady, onSyncReady, onResolveReady, onSyncFailedChange, onSelectionChange, expandedDocument }: {
+export function CanvasBoardEditor({ project, hidden = false, storage, documents, tables, assets: localAssets, onAssetsAdded, conflicted = false, overlay, noticeTarget, onSaveReady, onSyncReady, onResolveReady, onSyncFailedChange, onSelectionChange, onSaveStyleSkill, expandedDocument }: {
   project: ProjectState;
   hidden?: boolean;
   storage: CanvasBoardStorage;
@@ -255,6 +251,8 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
   /** Whether reading the board's latest changes from disk is failing. */
   onSyncFailedChange?: (failed: boolean) => void;
   onSelectionChange?: (nodes: AssetCanvasNode[]) => void;
+  /** Asks the agent to save the selected images' look as a Skill; the selection goes with the message. */
+  onSaveStyleSkill?: () => void;
   expandedDocument?: { id: string; nodeId?: string; busy?: boolean; onClose(): void };
 }) {
   const projectId = project.id;
@@ -364,8 +362,6 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
   const [cropNodeId, setCropNodeId] = useState<string>();
   const [mediaToolDialog, setMediaToolDialog] = useState<{ operation: DialogMediaOperation; assetIds: string[] }>();
   const [mediaToolBusy, setMediaToolBusy] = useState(false);
-  // The latest Check pixel art result, shown in its own dialog.
-  const [pixelCheck, setPixelCheck] = useState<{ checks: PixelArtCheckBatch; names: string[] }>();
   const [mediaToolError, setMediaToolError] = useState<string>();
   const [sentAsset, setSentAsset] = useState<{ from: { projectId: string; path: string }; name: string }>();
   const [startingCanvasNodes, setStartingCanvasNodes] = useState<Set<string>>(() => new Set());
@@ -1618,25 +1614,13 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
       startBackgroundRemoval(targets[0]!);
       return;
     }
-    if (operation === "ai-image-cutout") {
-      startAiImageCutout(targets[0]!);
-      return;
-    }
     if (operation === "crop-image") { setCropNodeId(targets[0]!.id); return; }
     setCropNodeId(undefined);
     if (operation === "transcribe-audio") {
       void executeMediaTool(operation, ids.slice(0, 1), {});
       return;
     }
-    if (operation === "check-pixel-art") {
-      const byId = new Map(nodesRef.current.map((node) => [node.id, node]));
-      // A batch has one expectation. Keep per-image color counts when the selection mixes styles.
-      const limits = new Set(targets.map((node) => canvasPixelColorLimit(node, byId)));
-      const colors = limits.size === 1 ? limits.values().next().value : undefined;
-      void executeMediaTool(operation, ids, colors === undefined ? {} : { colors });
-      return;
-    }
-    if (operation === "fix-pixel-art" || operation === "split-image-grid" || operation === "extract-gif-frames") {
+    if (operation === "split-image-grid" || operation === "extract-gif-frames") {
       void executeMediaTool(operation, ids.slice(0, 1), operation === "split-image-grid" ? { ...grid, format: "png" } : {});
       return;
     }
@@ -1661,45 +1645,6 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     void flow?.setCenter(node.position.x + 220, node.position.y + 220, { zoom: Math.min(flow.getViewport().zoom, 1), duration: 300 });
   }
 
-  function startAiImageCutout(source: AssetCanvasFlowNode): void {
-    if (!source.data.assetId || nodesRef.current.length >= MAX_ASSET_CANVAS_NODES) {
-      setActionNotice(t("assetCanvas.canvasFull"));
-      return;
-    }
-    const position = snapCanvasPosition({
-      x: source.position.x + (source.measured?.width ?? 440) + 60,
-      y: source.position.y,
-    });
-    const created = createFlowNode("image", position, imageModels, videoModels, defaultTextModel);
-    const configured = applyRememberedSettings(created, rememberedSettings.current.image, {
-      imageModels,
-      defaultImageModel,
-      videoModels,
-      defaultVideoModel,
-      audioModels,
-      model3DModels,
-      defaultModel3D,
-      textModels: textModelCatalog.models,
-    });
-    const node: AssetCanvasFlowNode = {
-      ...configured,
-      selected: true,
-      data: {
-        ...configured.data,
-        prompt: "Remove the background from the referenced image and isolate the main subject. Preserve the subject's appearance, shape, details, colors, proportions, and pose. Generate a clean image with the subject centered on a transparent background.",
-        images: [{ type: "node", nodeId: source.id }],
-      },
-    };
-    flushSync(() => setNodes((current) => [
-      ...current.map((candidate) => ({ ...candidate, selected: false })),
-      node,
-    ]));
-    setSelectedAssetEdgeId(undefined);
-    const flow = flowInstance.current;
-    void flow?.setCenter(node.position.x + 220, node.position.y + 220, { zoom: Math.min(flow.getViewport().zoom, 1), duration: 300 });
-    void generateMedia(node);
-  }
-
   async function executeMediaTool(operation: CanvasMediaOperation, assetIds: string[], toolOptions: Record<string, unknown>): Promise<void> {
     if (mediaToolBusy) return;
     const expectedNodes = operation === "split-image-grid"
@@ -1708,7 +1653,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
         : Number(toolOptions.columns ?? 2) * Number(toolOptions.rows ?? 2)
       : operation === "video-frame-strip" && Array.isArray(toolOptions.selectedFrames)
         ? toolOptions.selectedFrames.length
-        : operation === "check-pixel-art" ? 0 : 1;
+        : 1;
     if (nodesRef.current.length + expectedNodes > MAX_ASSET_CANVAS_NODES) {
       const message = t("assetCanvas.canvasFull");
       setMediaToolError(message);
@@ -1728,8 +1673,6 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
         setCropNodeId(undefined);
       } else if (result.kind === "text") {
         addTranscript(result.text, assetIds[0]!);
-      } else if (result.kind === "pixel-check") {
-        setPixelCheck({ checks: result.checks, names: assetIds.map((id) => canvasAssets.find((asset) => asset.id === id)?.name ?? id) });
       } else {
         const source = nodesRef.current.find((node) => node.data.assetId && assetIds.includes(node.data.assetId));
         const created = showAddedAssets(result.kind === "assets" ? result.assets : [result.asset]);
@@ -1756,7 +1699,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
       const message = errorMessage(error);
       const detail = message === "Unsupported media operation" ? t("assetCanvas.mediaTools.restartService") : message;
       setMediaToolError(detail);
-      if (operation === "fix-pixel-art" || operation === "check-pixel-art" || operation === "split-image-grid" || operation === "extract-gif-frames" || operation === "transcribe-audio") setActionNotice(detail);
+      if (operation === "split-image-grid" || operation === "extract-gif-frames" || operation === "transcribe-audio") setActionNotice(detail);
     } finally {
       setMediaToolBusy(false);
     }
@@ -2499,6 +2442,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
                 canvasElement={canvasElement}
                 mediaType={selectedMediaType}
                 isGif={selectedImageIsGif}
+                canRemoveBackground={backgroundRemovalModels.length > 0}
                 imageCount={selectedMediaType === "image" ? selectedMediaNodes.length : 0}
                 busy={mediaToolBusy || materializingExamples}
                 onOpen={openMediaTool}
@@ -2535,6 +2479,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
             onClose={() => setCanvasContextMenu(undefined)}
             onRegenerate={contextMenuNode && canRegenerateFrom(boardNodes, contextMenuNode.id) && !nodeBusy(contextMenuNode.id) ? () => void regenerateFrom(contextMenuNode.id) : undefined}
             onBatch={contextMenuNode && canRunWithImages(boardNodes, contextMenuNode.id) ? () => setBatchSourceId(contextMenuNode.id) : undefined}
+            onSaveStyleSkill={onSaveStyleSkill && contextMenuNode?.data.assetId && (contextMenuNode.type === "image" || contextMenuNode.data.mediaType === "image") ? onSaveStyleSkill : undefined}
             onRename={contextMenuNode ? () => setRenamingId(contextMenuNode.id) : undefined}
             onCopyId={contextMenuNode ? () => void Promise.resolve().then(() => navigator.clipboard.writeText(contextMenuNode.id))
               .then(() => toast({ title: t("common.copied"), tone: "success" }))
@@ -2575,7 +2520,6 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
         } } : {})}
       /> : null}
       {sentAsset ? <SendToProjectDialog from={sentAsset.from} name={sentAsset.name} onClose={() => setSentAsset(undefined)} /> : null}
-      {pixelCheck ? <PixelArtCheckDialog {...pixelCheck} onClose={() => setPixelCheck(undefined)} /> : null}
       {mediaToolDialog ? <MediaToolDialog
         operation={mediaToolDialog.operation}
         key={mediaToolDialog.operation}
@@ -2607,12 +2551,14 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
 
 type MediaGridSize = { columns: number; rows: number };
 
-type DialogMediaOperation = Exclude<CanvasMediaOperation, "crop-image" | "split-image-grid" | "extract-gif-frames" | "check-pixel-art">;
+type DialogMediaOperation = Exclude<CanvasMediaOperation, "crop-image" | "split-image-grid" | "extract-gif-frames">;
 
-function MediaCanvasToolbar({ mediaType, imageCount, isGif, busy, menuBelow, onOpen, onGroup, onUngroup }: {
+function MediaCanvasToolbar({ mediaType, imageCount, isGif, canRemoveBackground, busy, menuBelow, onOpen, onGroup, onUngroup }: {
   mediaType: "image" | "video" | "audio";
   imageCount: number;
   isGif: boolean;
+  /** Whether a provider offers a background removal model. */
+  canRemoveBackground: boolean;
   busy: boolean;
   menuBelow: boolean;
   onOpen: (operation: CanvasMediaToolbarAction, grid?: MediaGridSize) => void;
@@ -2653,7 +2599,7 @@ function MediaCanvasToolbar({ mediaType, imageCount, isGif, busy, menuBelow, onO
       {extra}
     </div> : null}
   </div>;
-  const operation = (id: CanvasMediaToolbarAction) => ({ id, label: t(`assetCanvas.mediaTools.${id}`), title: id === "ai-image-cutout" ? t("assetCanvas.mediaTools.aiImageCutoutHint") : id === "fix-pixel-art" ? t("assetCanvas.mediaTools.fixPixelArtHint") : id === "check-pixel-art" ? t("assetCanvas.mediaTools.checkPixelArtHint") : undefined, onClick: () => onOpen(id), disabled: (isMultiImageOperation(id) && imageCount < 2) || (id === "extract-gif-frames" && !isGif) });
+  const operation = (id: CanvasMediaToolbarAction) => ({ id, label: t(`assetCanvas.mediaTools.${id}`), title: id === "remove-image-background" && !canRemoveBackground ? t("assetCanvas.mediaTools.removeBackgroundUnavailable") : undefined, onClick: () => onOpen(id), disabled: (isMultiImageOperation(id) && imageCount < 2) || (id === "extract-gif-frames" && !isGif) || (id === "remove-image-background" && !canRemoveBackground) });
   return <div ref={toolbar} className="asset-media-toolbar" role="toolbar" aria-label={t("assetCanvas.mediaTools.toolbar") } onPointerDown={(event) => event.stopPropagation()}>
     {onGroup ? <button className="asset-media-toolbar-button" type="button" onClick={onGroup}><Layers3 size="md" /><span>{t("assetCanvas.createGroup")}</span></button> : null}
     {onUngroup ? <button className="asset-media-toolbar-button" type="button" onClick={onUngroup}><Layers3 size="md" /><span>{t("assetCanvas.ungroup")}</span></button> : null}
@@ -2725,13 +2671,14 @@ function GroupCanvasToolbarOverlay({ node, nodes, canExecute, onExecute, onUngro
   </NodeToolbar>;
 }
 
-function MediaCanvasToolbarOverlay({ node, nodes, canvasElement, mediaType, imageCount, isGif, busy, onOpen, onGroup, onUngroup }: {
+function MediaCanvasToolbarOverlay({ node, nodes, canvasElement, mediaType, imageCount, isGif, canRemoveBackground, busy, onOpen, onGroup, onUngroup }: {
   node: AssetCanvasFlowNode;
   nodes: readonly AssetCanvasFlowNode[];
   canvasElement: RefObject<HTMLDivElement | null>;
   mediaType: "image" | "video" | "audio";
   imageCount: number;
   isGif: boolean;
+  canRemoveBackground: boolean;
   busy: boolean;
   onOpen: (operation: CanvasMediaToolbarAction, grid?: MediaGridSize) => void;
   onGroup?: () => void;
@@ -2779,7 +2726,7 @@ function MediaCanvasToolbarOverlay({ node, nodes, canvasElement, mediaType, imag
   // colliding with the audio settings panel that expands beneath the composer.
   const below = mediaType !== "audio" && screenTop < toolbarHeight + 20;
   return <NodeToolbar nodeId={node.id} isVisible position={below ? Position.Bottom : Position.Top} offset={10 + (below ? formOffset : 0)} className="asset-media-toolbar-panel nodrag nopan nowheel">
-    <div ref={toolbar}><MediaCanvasToolbar key={node.id} mediaType={mediaType} imageCount={imageCount} isGif={isGif} busy={busy} menuBelow={below || screenTop < toolbarHeight + 320} onOpen={onOpen} onGroup={onGroup} onUngroup={onUngroup} /></div>
+    <div ref={toolbar}><MediaCanvasToolbar key={node.id} mediaType={mediaType} imageCount={imageCount} isGif={isGif} canRemoveBackground={canRemoveBackground} busy={busy} menuBelow={below || screenTop < toolbarHeight + 320} onOpen={onOpen} onGroup={onGroup} onUngroup={onUngroup} /></div>
   </NodeToolbar>;
 }
 
@@ -2920,49 +2867,6 @@ function MediaToolDialog({ operation, assetIds, busy, error, onClose, onSubmit }
       </div>
       <div className="ui-dialog-footer"><Button onClick={onClose} disabled={busy}>{t("common.cancel")}</Button><Button type="submit" variant="primary" icon={busy ? <Spinner size="sm" /> : undefined} disabled={busy || (operation === "video-frame-strip" && showFrameSelection && !videoPreviewUnavailable && !selectedFrames.length) || (operation === "compose-image-layers" && (!width || !height || layers.every((layer) => !layer.visible)))}>{t(busy ? "assetCanvas.mediaTools.running" : "assetCanvas.mediaTools.run")}</Button></div>
     </form>
-  </div>;
-}
-
-/** The result of a pixel-art check: one table per image, plus whether several images line up. */
-function PixelArtCheckDialog({ checks, names, onClose }: { checks: PixelArtCheckBatch; names: string[]; onClose: () => void }) {
-  useEffect(() => {
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [onClose]);
-  const failed = checks.reports.filter((report) => !report.passed).length;
-  const title = t("assetCanvas.mediaTools.pixelCheck.title");
-  const status = (value: "pass" | "fail" | "info") => value === "pass"
-    ? <CircleCheck size="sm" aria-label={t("assetCanvas.mediaTools.pixelCheck.pass")} />
-    : value === "fail" ? <CircleX size="sm" aria-label={t("assetCanvas.mediaTools.pixelCheck.fail")} />
-      : <Minus size="sm" aria-label={t("assetCanvas.mediaTools.pixelCheck.info")} />;
-  const report = (item: PixelArtCheckReport, index: number) => <section key={index} className={`asset-pixel-check-report${item.passed ? "" : " is-failed"}`}>
-    <h3>{status(item.passed ? "pass" : "fail")}<span>{names[index] ?? String(index + 1)}</span><small>{t("assetCanvas.mediaTools.pixelCheck.logicalSize", { width: item.width, height: item.height, scale: item.scale })}</small></h3>
-    <table>
-      <thead><tr><th scope="col">{t("assetCanvas.mediaTools.pixelCheck.rule")}</th><th scope="col">{t("assetCanvas.mediaTools.pixelCheck.value")}</th><th scope="col">{t("assetCanvas.mediaTools.pixelCheck.expected")}</th><th scope="col"><span className="visually-hidden">{t("assetCanvas.mediaTools.pixelCheck.status")}</span></th></tr></thead>
-      <tbody>{item.items.map((row) => <tr key={row.id} className={`is-${row.status}`}>
-        <th scope="row">{t(`assetCanvas.mediaTools.pixelCheck.items.${row.id}`)}</th>
-        <td>{row.value}</td>
-        <td>{row.expected ?? "—"}</td>
-        <td>{status(row.status)}</td>
-      </tr>)}</tbody>
-    </table>
-  </section>;
-  return <div className="asset-media-tool-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className="ui-dialog asset-media-tool-dialog asset-pixel-check-dialog" role="dialog" aria-modal="true" aria-label={title}>
-      <div className="ui-dialog-head"><h2 className="ui-dialog-title">{title}</h2><IconButton size="sm" label={t("common.close")} className="ui-dialog-close" onClick={onClose}><X size="md" /></IconButton></div>
-      <div className="asset-media-tool-body">
-        <p className={`asset-pixel-check-summary${failed ? " is-failed" : ""}`} role="status">{failed ? t("assetCanvas.mediaTools.pixelCheck.failed", { count: failed }) : t("assetCanvas.mediaTools.pixelCheck.passed")}</p>
-        {checks.shared ? <ul className="asset-pixel-check-shared">
-          <li>{status(checks.shared.sameSize ? "pass" : "fail")}{t("assetCanvas.mediaTools.pixelCheck.sameSize")}</li>
-          <li>{status(checks.shared.sameBaseline ? "pass" : "fail")}{t("assetCanvas.mediaTools.pixelCheck.sameBaseline")}</li>
-          <li>{status("info")}{t("assetCanvas.mediaTools.pixelCheck.sharedColors", { count: checks.shared.colors })}</li>
-        </ul> : null}
-        {checks.reports.map(report)}
-        <p className="asset-media-tool-hint">{t("assetCanvas.mediaTools.pixelCheck.note")}</p>
-      </div>
-      <div className="ui-dialog-footer"><Button variant="primary" onClick={onClose}>{t("assetCanvas.mediaTools.pixelCheck.done")}</Button></div>
-    </div>
   </div>;
 }
 
@@ -3220,6 +3124,7 @@ function AssetCanvasContextMenu({
   onCopyId,
   onRegenerate,
   onBatch,
+  onSaveStyleSkill,
   pluginTarget,
 }: {
   pluginCanvas: ProjectPluginCanvas;
@@ -3252,6 +3157,7 @@ function AssetCanvasContextMenu({
   onCopyId?: () => void;
   onRegenerate?: () => void;
   onBatch?: () => void;
+  onSaveStyleSkill?: () => void;
   /** The node, for the project's plugins' entries (`canvas.node`). */
   pluginTarget?: PluginCommandTarget;
 }) {
@@ -3314,6 +3220,7 @@ function AssetCanvasContextMenu({
         </div> : null}
       </div> : canSendToProject ? projectItem(t("assetCanvas.addToProject")) : documentItem(t("assetCanvas.addToDocument")),
     ],
+    [onSaveStyleSkill ? <button type="button" role="menuitem" key="style-skill" onClick={() => run(onSaveStyleSkill)}><Skill size="sm" /><span>{t("skillRequest.styleLabel")}</span></button> : null],
     pluginTarget ? nodeSlot.commands.map((command) => <button key={command.id} type="button" role="menuitem" disabled={nodeActionsDisabled} onClick={() => run(() => void nodeSlot.run(command, pluginTarget))}><Plug size="sm" /><span>{command.title}</span></button>) : [],
     [<button className="is-danger" type="button" role="menuitem" key="delete" disabled={nodeActionsDisabled} onClick={() => run(onDelete)}><Trash2 size="sm" /><span>{t("common.delete")}</span><kbd>{isMac() ? "⌫" : "Del"}</kbd></button>],
   ].map((section) => section.filter(Boolean)).filter((section) => section.length);
@@ -3360,23 +3267,6 @@ function AssetCanvasContextMenu({
       </Fragment>)}
     </CanvasContextMenu>
   );
-}
-
-function canvasPixelColorLimit(node: AssetCanvasFlowNode, byId: ReadonlyMap<string, AssetCanvasFlowNode>): number | undefined {
-  // Old Home templates store density either on the image or on an enclosing group.
-  const visited = new Set<string>();
-  let current: AssetCanvasFlowNode | undefined = node;
-  while (current && !visited.has(current.id)) {
-    if (current.data.pixelStyle) return legacyPixelArtColors[current.data.pixelStyle];
-    visited.add(current.id);
-    current = current.parentId ? byId.get(current.parentId) : undefined;
-  }
-
-  if (node.type !== "image") return undefined;
-  // A pixel prompt states its colour budget.
-  const budget = node.data.prompt?.match(/Use no more than (\d+) colors/);
-  if (budget) return Number(budget[1]);
-  return node.data.exampleImage?.startsWith("classic/") ? PIXEL_ART_COLORS : undefined;
 }
 
 function toFlowNode(node: AssetCanvasNode, imageModels: ImageModel[], videoModels: VideoModel[], previous?: AssetCanvasFlowNode): AssetCanvasFlowNode {

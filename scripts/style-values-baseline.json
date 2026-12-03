@@ -81,7 +81,7 @@
   "src/renderer/styles.css": {
     "color": 126,
     "fontSize": 16,
-    "fontWeight": 8,
+    "fontWeight": 6,
     "radius": 66,
     "shadow": 18,
     "zIndex": 51

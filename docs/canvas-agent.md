@@ -80,10 +80,6 @@ Environment and object prompts do not receive human facial rules. References
 supply subject design and essential colors, even when the source is already
 pixel art; the pixel style determines rendering complexity. Portraits and
 reference-sheet close-ups keep the same pixel scale and detail budget.
-Check pixel art uses the color budget a node's prompt states ("Use no more than
-16 colors"). Earlier presets keep their saved coarse, classic, or detailed
-budget. For other images and selections with different budgets, the check
-reports color counts without a shared palette limit.
 
 Subject consistency means retaining the hairstyle or head silhouette, body
 proportions, main costume shapes, primary color blocks, essential equipment,
@@ -495,7 +491,8 @@ size controls and preserves its model if that provider becomes unavailable.
 Its stored image data adds `backgroundRemoval: true`, keeps `prompt` empty and
 uses one `images` reference. Required `params.resolution` and `params.aspectRatio` stay
 in the file but do not resize processing output. Prompt sources and presets are
-rejected. Ordinary image nodes and **AI image cutout** retain their behavior.
+rejected. Ordinary image nodes retain their behavior. The item is disabled when
+no connected provider offers a background removal model.
 
 Agents use `list_background_removal_models` to discover available selections,
 then `generate_canvas_media` for saved nodes and shared recovery, or

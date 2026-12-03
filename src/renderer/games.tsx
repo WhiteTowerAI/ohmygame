@@ -7,7 +7,7 @@ import { gameShareUrl, readableUrl, type CommunityGameStats } from "../shared/pu
 import { CreatorLink, GameGrid, GameGridSkeleton, GameStats, publishedDay } from "./community-game-card.js";
 import { CommunityGameActions } from "./community-game-actions.js";
 import { GameComments } from "./community-comments.js";
-import { CommunitySearch, CommunityToolbar, filterCommunityGames, type CommunityFilters } from "./community-filters.js";
+import { CommunitySearch, CommunityToolbar, DEFAULT_COMMUNITY_FILTERS, filterCommunityGames, type CommunityFilters } from "./community-filters.js";
 import { CommunityPage, CommunityState } from "./community-page.js";
 import { GameLoader } from "./community-game-loader.js";
 import {
@@ -157,8 +157,10 @@ export function GamesPage({
         </div>
         {phase === "loading" && !games.length ? <GameGridSkeleton label={t("community.loading")} /> : null}
         {phase === "error" ? <CommunityState tone="error" action={<Button onClick={() => void load()}>{t("common.retry")}</Button>}>{error}</CommunityState> : null}
-        {phase === "ready" && games.length === 0 ? <CommunityState art={<GameIcon name="ghost" tone="neutral" size={40} />}>{t("community.none")}</CommunityState> : null}
-        {phase === "ready" && games.length > 0 && visibleGames.length === 0 ? <CommunityState icon={<Search size="md" />}>{t("community.noMatches")}</CommunityState> : null}
+        {phase === "ready" && games.length === 0 ? <CommunityState art={<GameIcon name="ghost" tone="neutral" size={40} />}
+          action={<Button size="sm" onClick={() => onNavigate("projects")}>{t("community.publishFromProjects")}</Button>}>{t("community.none")}</CommunityState> : null}
+        {phase === "ready" && games.length > 0 && visibleGames.length === 0 ? <CommunityState icon={<Search size="md" />}
+          action={<Button size="sm" onClick={() => changeFilters({ ...DEFAULT_COMMUNITY_FILTERS, sort: filters.sort })}>{t("community.clearFilters")}</Button>}>{t("community.noMatches")}</CommunityState> : null}
         {phase !== "error" && visibleGames.length > 0 ? <GameGrid games={visibleGames} keepPageAs="community-games" onOpen={game => onOhMyGame(game.id)} onStatsChange={(gameId, stats) => {
           pendingStats.current?.set(gameId, stats);
           updateCachedGame(viewer, gameId, { stats });

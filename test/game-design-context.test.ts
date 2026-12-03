@@ -122,6 +122,36 @@ describe("game design prompt context", () => {
     expect(sent).not.toContain("Another revision");
   });
 
+  it("sends a request to save a Skill without text, which other messages need", async () => {
+    const { app, prompt, url, idle, items } = await runtime();
+    expect((await app.inject({ method: "POST", url, payload: { prompt: " " } })).statusCode).toBe(400);
+    const response = await app.inject({ method: "POST", url, payload: {
+      prompt: "",
+      contexts: [{ kind: "skill-request", label: "Save as Skill", text: "Save a reusable Skill in .agents/skills." }],
+    } });
+    expect(response.statusCode).toBe(202);
+    await idle();
+    expect(prompt.mock.calls[0]![0]).toContain("Save a reusable Skill in .agents/skills.");
+    expect(items()).toMatchObject([{ type: "userMessage", text: "", contexts: [{ kind: "skill-request", label: "Save as Skill" }] }]);
+  });
+
+  it("names a queued request to save a Skill by its label", async () => {
+    const { app, prompt, finish, url, idle } = await runtime(true);
+    try {
+      await app.inject({ method: "POST", url, payload: { prompt: "Build movement" } });
+      await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+      const queued = await app.inject({ method: "POST", url, payload: {
+        prompt: "", contexts: [{ kind: "skill-request", label: "Save as Skill", text: "Save a Skill." }],
+      } });
+      expect(queued.json().queued).toBe(true);
+      const detail = (await app.inject({ method: "GET", url: url.replace(/\/turns$/, "") })).json();
+      expect(detail.pendingPrompts).toMatchObject([{ prompt: "", contexts: [{ kind: "skill-request", label: "Save as Skill" }] }]);
+    } finally {
+      finish();
+      await idle();
+    }
+  });
+
   it("leaves projects without a design usable and rejects an explicit missing document", async () => {
     const { app, prompt, url, idle } = await runtime();
     expect((await app.inject({ method: "POST", url, payload: { prompt: "Hello" } })).statusCode).toBe(202);
