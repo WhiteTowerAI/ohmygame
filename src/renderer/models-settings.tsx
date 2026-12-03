@@ -38,7 +38,6 @@ import {
   listStorePlugins,
   setStorePluginEveryProject,
   listAgentRuntimes,
-  MODELS_CHANGED_EVENT,
 } from "./api.js";
 import type { AgentRuntimeId, AgentRuntimeStatus } from "../shared/agent-runtimes.js";
 import { AgentMark, agentSummary } from "./coding-agents-settings.js";
@@ -413,15 +412,13 @@ function ProviderRow({ detail, featured = false, gateway = false, onProvider, pr
   );
 }
 
-/** The coding agents on this computer, refreshed when models change; their errors show on Agents. */
+/** The coding agents on this computer, followed as providers are; their errors show on Agents. */
 function useCodingAgents(): AgentRuntimeStatus[] | undefined {
   const [agents, setAgents] = useState<AgentRuntimeStatus[]>();
   useEffect(() => {
     let active = true;
-    const load = () => void listAgentRuntimes().then((loaded) => { if (active) setAgents(loaded); }, () => undefined);
-    load();
-    window.addEventListener(MODELS_CHANGED_EVENT, load);
-    return () => { active = false; window.removeEventListener(MODELS_CHANGED_EVENT, load); };
+    const stop = followProviderSettings(() => listAgentRuntimes().then((loaded) => { if (active) setAgents(loaded); }, () => undefined));
+    return () => { active = false; stop(); };
   }, []);
   return agents;
 }
