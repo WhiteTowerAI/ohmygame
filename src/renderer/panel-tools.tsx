@@ -25,12 +25,15 @@ interface Tool {
 export class ToolScope {
   private readonly tools = new Map<string, Tool>();
   private readonly listeners = new Set<() => void>();
+  /** Those told when a folded tool's menu entries change, which moves nothing in the strip. */
+  private readonly menuListeners = new Set<() => void>();
   private seq = 0;
   /** The toolbar width each fold needed to show its tool again, latest last. */
   private needs: number[] = [];
   /** Menus that list the folded tools; with none, the strip shows its own. */
   menus = 0;
   version = 0;
+  menuVersion = 0;
 
   get folded(): number {
     return this.needs.length;
@@ -41,9 +44,20 @@ export class ToolScope {
     return () => this.listeners.delete(listener);
   };
 
+  subscribeMenus = (listener: () => void): (() => void) => {
+    this.menuListeners.add(listener);
+    return () => this.menuListeners.delete(listener);
+  };
+
   notify(): void {
     this.version += 1;
     for (const listener of this.listeners) listener();
+  }
+
+  /** A folded tool's entries changed; a menu listing them shows the new ones. */
+  menuChanged(): void {
+    this.menuVersion += 1;
+    for (const listener of this.menuListeners) listener();
   }
 
   register(id: string, tool: Omit<Tool, "seq">): void {
@@ -177,7 +191,8 @@ export function PanelTool({
   );
   useLayoutEffect(() => {
     latest.current = menu;
-    if (folded) scope?.notify();
+    // The strip's own check reads the tools' sizes, not their entries, so it isn't told.
+    if (folded) scope?.menuChanged();
   }, [menu, folded, scope]);
   return folded ? null : <>{children}</>;
 }
@@ -200,9 +215,15 @@ export function PanelToolsMenu({
       scope.notify();
     };
   }, [scope]);
+  // Reading the version redraws it when a tool folds or unfolds, the menu version when one's entries change.
   useSyncExternalStore(
     scope?.subscribe ?? noSubscription,
     () => scope?.version ?? 0,
+    () => 0,
+  );
+  useSyncExternalStore(
+    scope?.subscribeMenus ?? noSubscription,
+    () => scope?.menuVersion ?? 0,
     () => 0,
   );
   const folded = scope?.menu() ?? [];

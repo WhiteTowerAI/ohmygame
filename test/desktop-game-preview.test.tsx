@@ -174,6 +174,35 @@ describe("native preview loading", () => {
     await vi.waitFor(() => expect(revoke.mock.calls.map(([url]) => url).sort()).toEqual(created));
   });
 
+  it("revokes each shown still as soon as the view uncovers or unmounts", async () => {
+    const created: string[] = [];
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => { created.push(`blob:still/${created.length}`); return created.at(-1)!; });
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const { container, bridge, render } = mount();
+    await render();
+    bounds(container.querySelector(".preview-frame")!, 300, 100, 600, 500);
+    await act(async () => { window.dispatchEvent(new Event("resize")); await new Promise((resolve) => requestAnimationFrame(resolve)); });
+    bridge.capture.mockResolvedValue(new Uint8Array([1, 2, 3]));
+
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    bounds(menu, 400, 120, 160, 200);
+    await act(async () => { document.body.append(menu); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await vi.waitFor(() => expect(container.querySelector(".preview-frame-still")?.getAttribute("src")).toBe("blob:still/0"));
+    expect(revoke).not.toHaveBeenCalled();
+
+    // Uncovering revokes the shown still right away.
+    await act(async () => { menu.remove(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:still/0"));
+
+    // Covering again takes a second still, which unmount revokes too.
+    await act(async () => { document.body.append(menu); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await vi.waitFor(() => expect(container.querySelector(".preview-frame-still")?.getAttribute("src")).toBe("blob:still/1"));
+    await act(async () => { for (const root of roots.splice(0)) root.unmount(); });
+    expect(revoke.mock.calls.map(([url]) => url)).toEqual(["blob:still/0", "blob:still/1"]);
+    menu.remove();
+  });
+
   it("retries a failed initial attachment from Refresh and clears the error", async () => {
     const { container, bridge, refresh, onReady, render } = mount();
     bridge.attach.mockRejectedValueOnce(new Error("Preview is unavailable"));

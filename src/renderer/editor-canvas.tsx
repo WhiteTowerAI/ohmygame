@@ -106,6 +106,11 @@ export function EditorCanvas<N extends Node>({
   const needsInitialFit = fitViewOnLoad && nodes.some((node) => !node.hidden);
   const wrapper = useRef<HTMLDivElement>(null);
   const dragFrames = useRef<Map<string, AlignmentFrame>>(null);
+  // Leaving the page, its tree goes with it rather than staying the page's last canvas.
+  useLayoutEffect(() => {
+    const element = wrapper.current;
+    return () => { if (element) forgetCanvas(element); };
+  }, []);
   const spacePanning = useSpacePan(wrapper);
   const panning = mode === "pan" || spacePanning;
   const selecting = !panning && !pickingReferences;
@@ -376,6 +381,10 @@ if (typeof document !== "undefined") {
   document.addEventListener("focusin", track, true);
 }
 const inSight = (element: Element) => element.isConnected && !element.closest("[hidden], .dock-parking");
+/** Forgets the canvas `within` held, as it leaves, so it isn't kept by the page. */
+function forgetCanvas(within: Element): void {
+  if (lastCanvas && within.contains(lastCanvas)) lastCanvas = undefined;
+}
 
 /** Whether the canvas keys pressed now belong to the canvas in `within`. */
 export function ownsCanvasKeys(within: Element | null | undefined): boolean {
