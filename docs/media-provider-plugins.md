@@ -1922,6 +1922,13 @@ and existing app-wide permission grants. Changed files, unreviewed versions,
 disabled/project-only installs and missing grants hold migration; the gate does
 not install, enable, grant or write settings. Profiles with a deferred migration retain the native audio services.
 
+The app ships 0.2.0, the GitHub release from
+[official plugins #97](https://github.com/WhiteTowerAI/ohmygame-plugins/pull/97),
+pinned beside 0.1.1. It requires API 2.39 and adds Speech Synthesis 3.0 as a
+second provider, `seed-tts-3`, which the migration doesn't touch. The first
+provider and its models are unchanged. Its archive size and SHA-256 match the
+signed index record.
+
 ### Doubao / Volcengine settings inspection
 
 The optional `ohmygame/doubao-voice` Beta combines speech synthesis and Seed Audio

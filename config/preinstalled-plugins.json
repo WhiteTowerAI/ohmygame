@@ -58,19 +58,19 @@
     {
       "type": "release",
       "pluginId": "doubao-voice",
-      "releaseId": "doubao-voice-0.1.1",
+      "releaseId": "doubao-voice-0.2.0",
       "repository": "WhiteTowerAI/ohmygame-plugins",
-      "tag": "doubao-voice-v0.1.1",
-      "commit": "02c0fb3798d085d4a436e9cab57a0cf6f185323b",
-      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/doubao-voice-v0.1.1/doubao-voice-0.1.1.zip",
+      "tag": "doubao-voice-v0.2.0",
+      "commit": "1711efa9a2914ada71031aae26ea801277e475c5",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/doubao-voice-v0.2.0/doubao-voice-0.2.0.zip",
       "release": {
         "id": "ohmygame/doubao-voice",
-        "version": "0.1.1",
-        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/doubao-voice/0.1.1-cdedf9a62d7a6d72fcaf4257eee489fecea4ba07a1242bc5e0ae4a443f31e533.zip",
-        "size": 16673,
-        "sha256": "cdedf9a62d7a6d72fcaf4257eee489fecea4ba07a1242bc5e0ae4a443f31e533",
+        "version": "0.2.0",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/doubao-voice/0.2.0-677ff3a86a6e2502d9bb68780d1a587eb781e3956010665d22373bf42eb1d849.zip",
+        "size": 19307,
+        "sha256": "677ff3a86a6e2502d9bb68780d1a587eb781e3956010665d22373bf42eb1d849",
         "key": "ohmygame-market-1",
-        "signature": "oN3YFbZn5uHmlFgXmAAB4nba4pKbLqejSWdxL1JI0EcsmHBwc+CBivMVUUS2QYT4Byr30HnQ2M4pNo/G+88JBw=="
+        "signature": "IwEwPjX7omdzjI8e6O/RV/JczXkeLenNEBP7S53ZhalTGn1prpgprqmhqX9dLxEK2y7Vhxj0ANx4m1u7iM00Bg=="
       }
     },
     {
