@@ -1069,8 +1069,13 @@
   cursor: pointer;
 }
 
-.settings-body .settings-method-row:hover {
+.settings-body .settings-method-row:hover:not(:disabled) {
   background: var(--color-hover);
+}
+
+.settings-body .settings-method-row:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .settings-body .settings-method-copy {

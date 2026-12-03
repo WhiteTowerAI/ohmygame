@@ -205,7 +205,7 @@ export function NetworkSettingsPanel() {
         </div>
       ) : null}
       <SettingsGroup title={t("settings.network.status")}>
-        <SettingsRow title={t("network.test")}>
+        <SettingsRow title={t("network.testTarget")}>
           <Button
             disabled={locked || (manual && !form.proxyUrl.trim())}
             onClick={() => void perform("test")}

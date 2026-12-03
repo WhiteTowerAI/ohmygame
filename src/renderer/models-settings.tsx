@@ -1408,23 +1408,30 @@ function AuthMethodChoice({ provider, onBack, onChoose }: { provider: ModelProvi
       <ProviderDetailHeader provider={provider} onBack={onBack} />
       <div className="settings-detail-section">
         <DetailSectionHeader title={t("providers.connect.title")} description={t("providers.connect.description")} />
-        <div className="settings-method-list">
-          {provider.methods.map((method) => {
-            const Icon = method.type === "oauth" ? UserRound : Code2;
-            return (
-              <button className="settings-method-row" type="button" key={method.type} onClick={() => onChoose(method.type)}>
-                <span className="settings-method-icon"><Icon size={15} /></span>
-                <span className="settings-method-copy">
-                  <strong>{authMethodLabel(method)}</strong>
-                  <small>{method.type === "oauth" ? oauthHint(provider.id) : t("providers.connect.apiKeyHint")}</small>
-                </span>
-                <ChevronRight size="sm" />
-              </button>
-            );
-          })}
-        </div>
+        <AuthMethodList provider={provider} onChoose={onChoose} />
       </div>
     </section>
+  );
+}
+
+/** The ways to connect a provider, one row each: a sign-in, an API key. */
+function AuthMethodList({ provider, onChoose, disabled = false }: { provider: ModelProviderSummary; onChoose: (method: ModelAuthMethod) => void; disabled?: boolean }) {
+  return (
+    <div className="settings-method-list">
+      {provider.methods.map((method) => {
+        const Icon = method.type === "oauth" ? UserRound : Code2;
+        return (
+          <button className="settings-method-row" type="button" key={method.type} disabled={disabled} onClick={() => onChoose(method.type)}>
+            <span className="settings-method-icon"><Icon size={15} /></span>
+            <span className="settings-method-copy">
+              <strong>{authMethodLabel(method)}</strong>
+              <small>{method.type === "oauth" ? oauthHint(provider.id) : t("providers.connect.apiKeyHint")}</small>
+            </span>
+            <ChevronRight size="sm" />
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1480,7 +1487,7 @@ function ConnectedProvider({ provider, onBack, onRemoved }: { provider: Provider
         {displayedProvider.configured ? <><ProviderDeleteButton deletion={deletion} disabled={Boolean(editing) || endpoint.saving} /><ProviderEnableControl provider={displayedProvider} disabled={deletion.busy} onChanged={() => setModelsRevision((value) => value + 1)} /></> : null}
       </ProviderDetailHeader>
       {displayedProvider.configured ? <ProviderDeleteConfirmation provider={{ ...displayedProvider, credentialType: chatConnected ? credentialType : undefined }} deletion={deletion} disabled={Boolean(editing) || endpoint.saving} /> : null}
-      {!chatConnected ? <div className="settings-detail-section"><h4>{t("openAIImages.chatTitle")}</h4><p className="settings-detail-hint">{t("openAIImages.chatHint")}</p><div className="settings-form-actions">{provider.methods.map((method) => <Button key={method.type} disabled={Boolean(editing) || deletion.busy} onClick={() => edit(method.type)}>{authMethodLabel(method)}</Button>)}</div>{authEditor}</div> : null}
+      {!chatConnected ? <div className="settings-detail-section"><DetailSectionHeader title={t("openAIImages.chatTitle")} description={t("openAIImages.chatHint")} />{editing === "api_key" || editing === "oauth" ? authEditor : <AuthMethodList provider={provider} disabled={Boolean(editing) || deletion.busy} onChoose={edit} />}</div> : null}
       {chatConnected ? <section className="settings-detail-section" aria-label={t("providers.connection.title")}>
         <div className="provider-models-heading">
           <h4>{t("providers.connection.title")}</h4>
