@@ -115,7 +115,7 @@ const menuLabels = () =>
 it("lists the sections without the studios and marks the current one", async () => {
   await render();
   const sections = () => [
-    ...sidebar().querySelectorAll(":scope > .sidebar-group")[1]!.children,
+    ...sidebar().querySelectorAll(":scope > .sidebar-group")[0]!.children,
   ].map((item) => item.textContent);
   expect(sections()).toEqual(["Home", "Projects", "Community", "Plugins"]);
   expect(sidebar().querySelector('[aria-current="page"]')?.textContent).toBe(
@@ -355,11 +355,12 @@ it("opens settings, account and my games from the signed-in menu", async () => {
   expect(onNavigate).toHaveBeenCalledWith("settings");
 });
 
-it("opens the command menu from Search, which shows its shortcut", async () => {
+it("opens the command menu from Search, an icon by the brand that names its shortcut", async () => {
   const opened = vi.fn();
   window.addEventListener("ohmygame:command-menu", opened);
   await render();
-  expect([...button("Search")!.querySelectorAll("kbd")].map((key) => key.textContent).join(" ")).toMatch(/^(⌘ K|Ctrl K)$/);
+  expect(button("Search")!.closest(".sidebar-head")).not.toBeNull();
+  expect(button("Search")!.title).toMatch(/^Search (⌘K|Ctrl\+K)$/);
   button("Search")!.click();
   window.removeEventListener("ohmygame:command-menu", opened);
   expect(opened).toHaveBeenCalledOnce();

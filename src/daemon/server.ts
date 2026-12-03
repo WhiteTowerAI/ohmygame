@@ -1,5 +1,6 @@
 import { migrateMediaSettingsAtStartup } from "./media-settings-startup.js";
 import { acquireProfileOwnership } from "./profile-ownership.js";
+import { stopWhenParentLeaves } from "./process-lifecycle.js";
 import { clearStaleGameArchives } from "./publish/archive.js";
 import { ProcessBrowserDriver } from "./browser-driver.js";
 import path from "node:path";
@@ -47,6 +48,8 @@ const shutdown = async () => {
 };
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
+// The desktop app always opens a channel; it may already have closed.
+stopWhenParentLeaves(shutdown, { expected: process.env.OHMYGAME_PROJECT_PROCESS_IPC === "1" });
 process.on("message", (value: unknown) => {
   const { channel, id } = (value ?? {}) as { channel?: string; id?: number };
   if (channel === "ohmygame:prepare-editor-shutdown") {
