@@ -99,19 +99,7 @@
   gap: var(--space-6) var(--space-4);
 }
 
-/* Columns step where Home's shelves and Projects do (home.css): six at most. */
-@container community (min-width: 1064px) {
-  .community-grid {
-    --community-columns: 5;
-  }
-}
-
-@container community (min-width: 1280px) {
-  .community-grid {
-    --community-columns: 6;
-  }
-}
-
+/* Four across at most, as Home and Projects (home.css). */
 @container community (max-width: 760px) {
   .community-grid {
     --community-columns: 3;

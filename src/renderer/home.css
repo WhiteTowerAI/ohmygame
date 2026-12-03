@@ -65,10 +65,8 @@
 }
 
 /* Recent projects and examples share one grid, whose column count the
-   page reads back (use-project-shelf-layout) to fill whole rows. Projects'
-   and Community's grids step at the same widths, so a card is one size on
-   every page: a column more wherever another 200px card and its gap fit
-   (216n - 16), six at most, so a wide page gives bigger cards, not smaller. */
+   page reads back (use-project-shelf-layout) to fill whole rows. Four at
+   most, as Projects and Community: a wider page makes the cards bigger. */
 .home-section {
   container: project-shelf / inline-size;
   display: flex;
@@ -100,17 +98,11 @@
   padding: 0;
 }
 
-@container project-shelf (min-width: 1064px) {
-  .home-section-head,
-  .home-explore .home-whats-new-grid {
+/* Templates are only here, so none are left out: five or fewer share one
+   row where five keep room for their covers, rather than four and one. */
+@container project-shelf (min-width: 1200px) {
+  .home-explore .home-whats-new-grid:not(:has(> :nth-child(6))) {
     --project-shelf-columns: 5;
-  }
-}
-
-@container project-shelf (min-width: 1280px) {
-  .home-section-head,
-  .home-explore .home-whats-new-grid {
-    --project-shelf-columns: 6;
   }
 }
 
@@ -199,18 +191,6 @@
   display: grid;
   grid-template-columns: repeat(var(--project-shelf-columns), minmax(0, 1fr));
   gap: var(--space-6) var(--space-4);
-}
-
-@container project-shelf (min-width: 1064px) {
-  .home-continue-body {
-    --project-shelf-columns: 5;
-  }
-}
-
-@container project-shelf (min-width: 1280px) {
-  .home-continue-body {
-    --project-shelf-columns: 6;
-  }
 }
 
 @container project-shelf (max-width: 760px) {

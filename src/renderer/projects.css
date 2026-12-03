@@ -38,8 +38,8 @@
   overflow-wrap: anywhere;
 }
 
-/* Columns step where Home's shelves do (home.css), so a card is the same
-   size on every page: four across at --page-width, six at most. */
+/* Four across at most, as Home's shelves (home.css): a wider page makes
+   the cards bigger, so a card is the same size on every page. */
 .projects-grid {
   --project-columns: 4;
   display: grid;
@@ -88,18 +88,6 @@
   padding: 0 var(--space-2) var(--space-2);
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
-}
-
-@container projects (min-width: 1064px) {
-  .projects-grid {
-    --project-columns: 5;
-  }
-}
-
-@container projects (min-width: 1280px) {
-  .projects-grid {
-    --project-columns: 6;
-  }
 }
 
 @container projects (max-width: 760px) {

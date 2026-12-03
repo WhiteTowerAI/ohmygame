@@ -144,8 +144,8 @@
   /* the widest a page's content runs (Settings, a plugin's or a game's page), centred */
   --page-width: 1056px;
   /* pages of cards (Home, Projects, Community, Plugins) widen to this on big
-     screens and fill it with more columns: six 240px cards and their gaps */
-  --page-width-wide: 1760px;
+     screens; their rows keep at most four cards, which grow with the page */
+  --page-width-wide: 1400px;
 
   /* layers */
   --z-canvas-notice: 13;
