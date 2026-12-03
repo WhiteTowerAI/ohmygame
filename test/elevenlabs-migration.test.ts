@@ -208,14 +208,11 @@ describe("prepared ElevenLabs references", () => {
       const tools = new ToolRunner(directory, { generate: vi.fn() });
       const before = new CanvasStore(original, tools);
       const boardId = (await before.workspace(project.id)).boards[0]!.id;
-      const {
-        future: _future,
-        assetId: _assetId,
-        ...knownSelection
-      } = selection;
+      const { prompt, voiceId, language, speed } = selection;
       const savedSelection = {
-        ...knownSelection,
+        prompt,
         model: { provider: legacy.provider, id: legacy.id },
+        params: { voiceId, language, speed },
       };
       const detail = await before.board(project.id, boardId);
       detail.board.nodes.push({
@@ -454,8 +451,7 @@ describe("prepared ElevenLabs application ownership", () => {
         data: {
           prompt: "你好",
           model: nativeRef,
-          voiceId: "voice-1",
-          speed: 20,
+          params: { voiceId: "voice-1", speed: 20 },
         },
       });
       originalBoard.board.editorLayout.nodes.voice = { x: 0, y: 0 };
@@ -574,8 +570,7 @@ describe("prepared ElevenLabs application ownership", () => {
             .data,
         ).toMatchObject({
           model: { ...nativeRef, provider: target },
-          voiceId: "voice-1",
-          speed: 20,
+          params: { voiceId: "voice-1", speed: 20 },
         });
         expect(
           JSON.parse(
@@ -609,9 +604,7 @@ describe("prepared ElevenLabs application ownership", () => {
             {
               model: nativeRef,
               prompt: "你好",
-              voiceId: "voice-1",
-              speed: 20,
-              output: { format: "mp3", sampleRate: 44100 },
+              params: { voiceId: "voice-1", speed: 20, output: { format: "mp3", sampleRate: 44100 } },
             },
             { projectId: project.id },
           )
@@ -683,7 +676,7 @@ describe("prepared ElevenLabs application ownership", () => {
         const result = await generateOnCanvas(app, "audio", {
           prompt: "Hello",
           model: nativeRef,
-          voiceId: "voice-1",
+          params: { voiceId: "voice-1" },
         });
         // The canvas finds no audio model to run, so nothing starts.
         expect(result.response.statusCode).toBe(503);

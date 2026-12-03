@@ -11,6 +11,7 @@ import type { AssetCanvasNode, AssetCanvasNodeLayout, AssetCanvasReference, Proj
 import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
 import { canvasNodeAssetIds } from "../shared/canvas-assets.js";
 import { migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
+import { migrateNodeParams } from "../shared/canvas-node-params.js";
 import { createAssetCanvasDocument, resolveAssetCanvasAssetId, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
 import { getWorkspaceMedia } from "./workspace.js";
 import { createCanvasDocument, canvasDocumentPath, type CanvasDocumentDetail, type CanvasMarkdownDocument } from "../shared/canvas-document.js";
@@ -41,10 +42,16 @@ const validId = (id: string) => { if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id)) throw 
 export const revision = (value: unknown) => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
 const LAYOUT_INSTRUCTIONS = "- Each node in boards/<id>.json has its position, and text, document, table and group nodes also their width/height; media and generation nodes size to their content. A node without a position is placed beside the others, so set positions only when the user asks to arrange the canvas.";
 const GROUP_INSTRUCTIONS = "- Group nodes have data.name and a required width/height. A node may have parentId pointing at a group; its position is relative to that group. Parents must exist and cannot form cycles. Removing a group in the editor removes its descendants; ungrouping preserves them.";
+const PARAMS_INSTRUCTIONS = "- A generation or text node keeps what it asks its model for in data.params: the settings of its kind, such as an image node's resolution and aspectRatio, beside any its model declares (inspect_media_models lists them).";
+const BACKGROUND_REMOVAL_INSTRUCTIONS = "- For background removal, use an image node with data.backgroundRemoval:true, an empty prompt, exactly one image reference, and a model from list_background_removal_models. Keep its required data.params resolution and aspectRatio; processing ignores them and preserves source dimensions and colors. Do not add a promptSource or image preset. Generate through generate_canvas_media for shared, resumable jobs. This is separate from prompted AI redraw cutout.";
+const MODEL_3D_INSTRUCTIONS = "- A model-3d node makes a GLB. data.operation is image (from data.images), text (from the prompt), retexture or remesh (of data.source, a model). Its data.params targetPolycount, texture and pbr must fit the model; inspect_media_models with media 3d gives its range. An animate-3d node rigs data.source, a model-3d node or GLB asset, and bakes the moves in data.actionIds; they belong to the provider and rig version, and inspect_media_models with media animation lists them.";
 const BOARD_FILE_ROW = "| boards/<id>.json | Node IDs, positions, text/document/table/group sizes, optional titles/descriptions, content and references; a node without a position is placed automatically |";
-// compat: since beta.5.13, remove from beta.7 and 2027-01-05. Generated lines from before boards held their own layout.
-// Only these lines are replaced, so whatever else a project added to its AGENTS.md or README.md stays.
-const LEGACY_LAYOUT_LINES: readonly (readonly [string, string])[] = [
+// compat: since beta.5.13, remove from beta.7 and 2027-01-05. Generated lines from before boards held their own layout
+// and nodes their settings in data.params. Only these lines are replaced, so whatever else a project added to its
+// AGENTS.md or README.md stays.
+const LEGACY_LINES: readonly (readonly [string, string])[] = [
+  ["- For background removal, use an image node with data.backgroundRemoval:true, an empty prompt, exactly one image reference, and a model from list_background_removal_models. Keep required resolution/aspectRatio fields for file compatibility; processing ignores them and preserves source dimensions and colors. Do not add a promptSource or image preset. Generate through generate_canvas_media for shared, resumable jobs. This is separate from prompted AI redraw cutout.\n", `${PARAMS_INSTRUCTIONS}\n${BACKGROUND_REMOVAL_INSTRUCTIONS}\n`],
+  ["- A model-3d node makes a GLB. data.operation is image (from data.images), text (from the prompt), retexture or remesh (of data.source, a model). targetPolycount, texture and pbr must fit the model; inspect_media_models with media 3d gives its range. An animate-3d node rigs data.source, a model-3d node or GLB asset, and bakes the moves in data.actionIds; they belong to the provider and rig version, and inspect_media_models with media animation lists them.\n", `${MODEL_3D_INSTRUCTIONS}\n`],
   ["- editor/<board-id>.json stores positions, zoom, and width/height for text, document, table, and group nodes only; media and generation nodes size to their content. fitView requests a one-time fit when a remixed board is first opened; the editor clears it after saving the new viewport. New nodes are placed automatically; layout edits are only needed when the user asks to arrange the canvas.\n", `${LAYOUT_INSTRUCTIONS}\n`],
   ["- Group nodes have data.name and a required width/height in editor layout. A node may have parentId pointing at a group; its position is relative to that group. Parents must exist and cannot form cycles. Removing a group in the editor removes its descendants; ungrouping preserves them.\n", `${GROUP_INSTRUCTIONS}\n`],
   ["| boards/<id>.json | Node IDs, optional titles/descriptions, content and references |\n", `${BOARD_FILE_ROW}\n`],
@@ -64,10 +71,11 @@ ${GROUP_INSTRUCTIONS}
 - The project's media are recorded in .ohmygame/assets.json (outside canvas/): asset IDs mapped to names, workspace-relative paths, optional descriptions and generation prompts. Use the same ID for the same asset across boards. References with type "library" resolve through these records.
 - Read actual image files with read when judging their appearance. A name, description, or generation prompt is not proof of what the image shows.
 - promptSource references a text or document node. Text and document nodes accept references to text, document, image, or image asset nodes as AI source material. images, references, and source declare dependencies; their canvas lines are derived. Do not duplicate these relationships in edges.
-- For background removal, use an image node with data.backgroundRemoval:true, an empty prompt, exactly one image reference, and a model from list_background_removal_models. Keep required resolution/aspectRatio fields for file compatibility; processing ignores them and preserves source dimensions and colors. Do not add a promptSource or image preset. Generate through generate_canvas_media for shared, resumable jobs. This is separate from prompted AI redraw cutout.
+${PARAMS_INSTRUCTIONS}
+${BACKGROUND_REMOVAL_INSTRUCTIONS}
 - Resume a failed or cancelled media task through its saved job's Retry action. Calling generate_canvas_media again for a failed node creates new work, so do not use a new call to replace an uncertain paid task. Ordinary image recovery requires a provider that explicitly supports it.
 - An audio node makes speech, sound effects or music; its model decides which. A model whose capabilities set readsText speaks the prompt word for word, and one that sets requiresVoice needs a voiceId from its provider's voice list; the others follow the prompt as a description. Options a model doesn't advertise are ignored. Generation metadata is saved beside the audio. Keep provider-specific credentials out of canvas files; select models by provider/id and only use options advertised by that model's capabilities.
-- A model-3d node makes a GLB. data.operation is image (from data.images), text (from the prompt), retexture or remesh (of data.source, a model). targetPolycount, texture and pbr must fit the model; inspect_media_models with media 3d gives its range. An animate-3d node rigs data.source, a model-3d node or GLB asset, and bakes the moves in data.actionIds; they belong to the provider and rig version, and inspect_media_models with media animation lists them.
+${MODEL_3D_INSTRUCTIONS}
 - To add local media, record its workspace-relative path and name under a new ID in .ohmygame/assets.json and reference that ID from an asset node or an existing generation node.
 - A file node points at any other project file by its project-relative path (data.path), such as a source file, font, archive or editor project; with directory: true it points at a folder whose structure matters, such as an asset pack. Files and folders imported on the canvas live under .ohmygame/media/files/. Read them in place; to use one in the game, copy it into the game's own files as with any media. Update the path if you move them.
 - Do not trigger generation merely by editing a prompt or adding a reference. A game-creation request includes its needed media unless the user narrows the scope. Use generate_canvas_media with the saved boardId and nodeIds to generate nodes you wrote; it uses the node settings and shared generation history. The media tools, such as generate_image, place their own node instead, or make a new version of the nodeId they are given.
@@ -99,7 +107,7 @@ export async function ensureCanvasContract(workspace: string, replaceReadme = fa
   for (const [name, text] of [["AGENTS.md", CANVAS_INSTRUCTIONS], ["README.md", CANVAS_README]] as const) {
     const current = await readCanvasFile(workspace, name);
     if ((replaceReadme && name === "README.md") || current === undefined) { await writeAtomic(workspace, name, text); continue; }
-    const upgraded = LEGACY_LAYOUT_LINES.reduce((value, [before, after]) => value.replace(before, after), current);
+    const upgraded = LEGACY_LINES.reduce((value, [before, after]) => value.replace(before, after), current);
     if (upgraded !== current) await writeAtomic(workspace, name, upgraded);
   }
 }
@@ -242,7 +250,7 @@ function placedNode(node: AssetCanvasNode, { x, y, width, height }: AssetCanvasN
 }
 async function inspectCanvasBoardText(workspace: string, id: string, text: string): Promise<InspectedBoard> {
   const name = `boards/${validId(id)}.json`;
-  let legacyAudio: string[] = [];
+  let legacyAudio: string[] = [], legacyParams: string[] = [];
   // Only a version 1 board reads it, so a leftover beside a version 2 board can't stop it opening.
   const layoutFile = await readCanvasFile(workspace, legacyLayoutName(id)).then((text) => ({ text }), (error: unknown) => ({ error, text: undefined }));
   const layoutText = layoutFile.text;
@@ -253,13 +261,15 @@ async function inspectCanvasBoardText(workspace: string, id: string, text: strin
       legacy = layoutText === undefined ? createAssetCanvasDocument().editorLayout : parseCanvasJson<CanvasBoard["editorLayout"]>(layoutText, legacyLayoutName(id), CANVAS_LAYOUT_SCHEMA, layoutValidator);
       value = withLegacyLayout(value, legacy);
     }
-    const migrated = migrateLegacyAudioNodes(value);
-    legacyAudio = migrated.migrated;
-    return migrated.value;
+    const audio = migrateLegacyAudioNodes(value), settings = migrateNodeParams(audio.value);
+    legacyAudio = audio.migrated;
+    legacyParams = settings.migrated.filter((nodeId) => !legacyAudio.includes(nodeId));
+    return settings.value;
   });
   const placed = fitCanvasLayout(raw.nodes, { ...createAssetCanvasDocument().editorLayout, nodes: Object.fromEntries(raw.nodes.flatMap((node) => node.position ? [[node.id, node.position]] : [])) });
   const editorLayout = { ...placed, nodes: Object.fromEntries(raw.nodes.map((node) => [node.id, canvasNodeLayout({ ...node, position: placed.nodes[node.id]! })])) };
-  const issues = legacyAudio.map((nodeId) => `Node ${nodeId}: saved in an older audio shape. It opens as type "audio" with its text in prompt, without audioReferences, audioReferenceSerial or subtitles, and with any legacy Seed Audio reference moved to its current provider. Save it that way.`);
+  const issues = legacyAudio.map((nodeId) => `Node ${nodeId}: saved in an older audio shape. It opens as type "audio" with its text in prompt, without audioReferences, audioReferenceSerial or subtitles, and with any legacy Seed Audio reference moved to its current provider. Save it that way.`)
+    .concat(legacyParams.map((nodeId) => `Node ${nodeId}: settings saved at the top of data. They open in data.params; save them there.`));
   for (const node of raw.nodes) {
     const { width, height, ...position } = editorLayout.nodes[node.id]!;
     if (isResizableCanvasNodeType(node.type) || (width === undefined && height === undefined)) continue;

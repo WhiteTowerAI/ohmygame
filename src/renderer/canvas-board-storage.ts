@@ -3,6 +3,7 @@ import type { AssetCanvasDocument, ToolJob } from "../shared/contracts.js";
 import { isAssetCanvasDocument, withoutContentNodeSizes } from "../shared/asset-canvas.js";
 import { normalizeLegacyCharacterModes } from "../shared/canvas-character-tools.js";
 import { migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
+import { migrateNodeParams } from "../shared/canvas-node-params.js";
 import { mergeCanvasDocument, type CanvasBoardDetail } from "../shared/canvas-workspace.js";
 import { sameJson } from "../shared/same-json.js";
 import { cancelCanvasJob, generateCanvasMedia, regenerateCanvasFrom, getCanvasBoard, listCanvasJobs, saveCanvasBoard } from "./canvas-api.js";
@@ -27,7 +28,7 @@ export interface CanvasBoardConflict { local: AssetCanvasDocument; remote: Canva
 const canvasOnly = ({ id: _id, ...canvas }: CanvasBoardDetail["board"]): AssetCanvasDocument => normalizeLegacyCharacterModes(canvas);
 /** A draft kept in this browser may predate the current node types. */
 // compat: since beta.5.13, remove from beta.7 and 2027-01-05. Drafts saved as version 1 hold the same board.
-const storedDraft = (canvas: AssetCanvasDocument): AssetCanvasDocument => withoutContentNodeSizes(normalizeLegacyCharacterModes(migrateLegacyAudioNodes({ ...canvas, version: 2 as const }).value));
+const storedDraft = (canvas: AssetCanvasDocument): AssetCanvasDocument => withoutContentNodeSizes(normalizeLegacyCharacterModes(migrateNodeParams(migrateLegacyAudioNodes({ ...canvas, version: 2 as const }).value).value));
 const conflictMessage = t("canvas.boardEditedElsewhere");
 
 export function createCanvasBoardStorage({ projectId, boardId, onConflict, flushDocuments }: {

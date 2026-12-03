@@ -373,19 +373,23 @@ describe("Markdown design workspace", () => {
       nodes: [{ id: "boat", type: "image", data: { prompt: "", resolution: "1K", aspectRatio: "1:1", images: [] } }, { id: "note", type: "text", data: { text: "", instruction: "" } }] }));
     await mkdir(path.dirname(layoutFile), { recursive: true });
     await writeFile(layoutFile, JSON.stringify({ version: 1, nodes: { boat: { x: 40, y: 50, width: 330, height: 320 } }, viewport: { x: 5, y: 6, zoom: 2 }, view: "canvas" }));
-    expect((await checkCanvasWorkspace(project.workspacePath)).issues).toEqual([{ file: `canvas/boards/${boardId}.json`, message: expect.stringContaining("Node boat: image nodes size to their content") }]);
-    // The generated line about layout files is replaced; the project's own lines stay.
+    // A board from before settings moved into `params` also says where they go.
+    expect((await checkCanvasWorkspace(project.workspacePath)).issues).toEqual([
+      { file: `canvas/boards/${boardId}.json`, message: "Node boat: settings saved at the top of data. They open in data.params; save them there." },
+      { file: `canvas/boards/${boardId}.json`, message: expect.stringContaining("Node boat: image nodes size to their content") },
+    ]);
+    // The generated lines about layout files and top-level node settings are replaced; the project's own lines stay.
     const agents = path.join(canvas, "AGENTS.md");
-    await writeFile(agents, "# Mine\n- editor/<board-id>.json stores positions, zoom, and width/height for text, document, table, and group nodes only; media and generation nodes size to their content. fitView requests a one-time fit when a remixed board is first opened; the editor clears it after saving the new viewport. New nodes are placed automatically; layout edits are only needed when the user asks to arrange the canvas.\n- Keep my rule.\n");
+    await writeFile(agents, "# Mine\n- editor/<board-id>.json stores positions, zoom, and width/height for text, document, table, and group nodes only; media and generation nodes size to their content. fitView requests a one-time fit when a remixed board is first opened; the editor clears it after saving the new viewport. New nodes are placed automatically; layout edits are only needed when the user asks to arrange the canvas.\n- Keep my rule.\n- A model-3d node makes a GLB. data.operation is image (from data.images), text (from the prompt), retexture or remesh (of data.source, a model). targetPolycount, texture and pbr must fit the model; inspect_media_models with media 3d gives its range. An animate-3d node rigs data.source, a model-3d node or GLB asset, and bakes the moves in data.actionIds; they belong to the provider and rig version, and inspect_media_models with media animation lists them.\n");
     await store.workspace(project.id);
-    expect(await readFile(agents, "utf8")).toMatch(/^# Mine\n- Each node in boards\/<id>\.json has its position[^\n]*\n- Keep my rule\.\n$/);
+    expect(await readFile(agents, "utf8")).toMatch(/^# Mine\n- Each node in boards\/<id>\.json has its position[^\n]*\n- Keep my rule\.\n- A model-3d node makes a GLB\.[^\n]*Its data\.params targetPolycount[^\n]*\n$/);
     const { board } = await store.board(project.id, boardId);
     expect(board.nodes[0]).not.toHaveProperty("width");
     expect(board.editorLayout.nodes.boat).toEqual({ x: 40, y: 50 });
     expect(board.editorLayout.nodes.note).toEqual(expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }));
     expect(board.editorLayout.viewport).toEqual({ x: 5, y: 6, zoom: 2 }); expect(board.editorLayout).not.toHaveProperty("fitView");
     const file = JSON.parse(await readFile(boardFile, "utf8"));
-    expect(file).toMatchObject({ version: 2, nodes: [{ id: "boat", type: "image", position: { x: 40, y: 50 } }, { id: "note", position: board.editorLayout.nodes.note }] });
+    expect(file).toMatchObject({ version: 2, nodes: [{ id: "boat", type: "image", position: { x: 40, y: 50 }, data: { params: { resolution: "1K", aspectRatio: "1:1" } } }, { id: "note", position: board.editorLayout.nodes.note }] });
     expect(file.nodes[0]).not.toHaveProperty("width");
     await expect(readdir(path.dirname(layoutFile))).rejects.toMatchObject({ code: "ENOENT" });
     expect((await checkCanvasWorkspace(project.workspacePath)).issues).toEqual([]);
@@ -467,7 +471,7 @@ describe("Markdown design workspace", () => {
     expect(detail.board.nodes[1]!.position.x).toBeGreaterThan(node.position.x);
     expect(await readFile(filePath, "utf8")).toBe(text);
     expect((await checkCanvasWorkspace(project.workspacePath)).ok).toBe(true);
-    delete content.nodes[0].data.resolution;
+    delete content.nodes[0].data.params.resolution;
     const invalid = JSON.stringify(content); await writeFile(filePath, invalid);
     const result = await checkCanvasWorkspace(project.workspacePath);
     expect(result).toMatchObject({ ok: false, issues: [{ file: `canvas/boards/${boardId}.json`, message: expect.stringContaining("/nodes/0") }] });
@@ -544,7 +548,7 @@ describe("Markdown design workspace", () => {
     expect(hero.content[0]).toMatchObject({ text: expect.stringContaining(`On the canvas: board ${boardId}, node ${placed.nodeId}, asset ${placed.assetId}.`) });
     const board = async () => (await store.board(project.id, boardId)).board;
     expect((await board()).nodes.find((node) => node.id === placed.nodeId)).toMatchObject({
-      type: "image", title: "Hero", data: { prompt: "A hero", promptExpanded: true, aspectRatio: "16:9", resolution: "1K", images: [], assetId: placed.assetId },
+      type: "image", title: "Hero", data: { prompt: "A hero", promptExpanded: true, params: { aspectRatio: "16:9", resolution: "1K" }, images: [], assetId: placed.assetId },
     });
     // A file a node made is read through that node, so the board shows where the next one came from.
     const walk = await named("generate_image").execute("walk", { prompt: "The hero walking", imagePaths: [(hero.details as Made).artifact.path] }, undefined, undefined, {} as never);
@@ -556,7 +560,7 @@ describe("Markdown design workspace", () => {
     const again = await named("generate_image").execute("again", { prompt: "A braver hero", nodeId: placed.nodeId, imagePaths: [(hero.details as Made).artifact.path] }, undefined, undefined, {} as never);
     expect((again.details as Made).canvas).toMatchObject({ nodeId: placed.nodeId, assetId: expect.not.stringMatching(placed.assetId) });
     expect((await board()).nodes.find((node) => node.id === placed.nodeId)).toMatchObject({
-      title: "Hero", data: { prompt: "A braver hero", aspectRatio: "16:9", images: [{ type: "library", assetId: placed.assetId }], assetId: (again.details as Made).canvas.assetId },
+      title: "Hero", data: { prompt: "A braver hero", params: { aspectRatio: "16:9" }, images: [{ type: "library", assetId: placed.assetId }], assetId: (again.details as Made).canvas.assetId },
     });
     expect((await store.jobs(project.id)).filter((job) => job.context?.nodeId === placed.nodeId).map((job) => job.status)).toEqual(["succeeded", "succeeded"]);
     // A second call can't change a node while it generates.
@@ -997,7 +1001,7 @@ describe("Markdown design workspace", () => {
   it.each(["generate-video", "image-to-3d", "animate-3d"] as const)("stores %s output in the matching node", async (toolId) => {
     const { store, project, boardId, tools } = await runtime(), board = await store.board(project.id, boardId);
     const node: AssetCanvasNode = toolId === "animate-3d"
-      ? { id: "animation", type: "animate-3d", position: { x: 0, y: 0 }, data: { heightMeters: 1.7, actionIds: [] } }
+      ? { id: "animation", type: "animate-3d", position: { x: 0, y: 0 }, data: { params: { heightMeters: 1.7 }, actionIds: [] } }
       : createAssetGenerationNode(toolId === "generate-video" ? "video" : "model-3d", { x: 0, y: 0 });
     board.board.nodes.push(node); board.board.editorLayout.nodes[node.id] = node.position; await store.saveBoard(project.id, board.board, board.revision);
     stubRun(tools, { id: "run", toolId, files: [{ name: toolId === "generate-video" ? "output.mp4" : "model.glb", mediaType: toolId === "generate-video" ? "video/mp4" : "model/gltf-binary" }] });
@@ -1016,7 +1020,7 @@ describe("Markdown design workspace", () => {
       { id: "script", type: "text", position: { x: 0, y: 0 }, data: { text: "欢迎来到雾港。", instruction: "" } },
       { id: "narration", type: "audio", position: { x: 320, y: 0 }, data: {
         prompt: "请留意潮汐。", promptSource: { type: "node", nodeId: "script" }, model,
-        voiceId: "zh_female_vv_uranus_bigtts", speed: 25,
+        params: { voiceId: "zh_female_vv_uranus_bigtts", speed: 25 },
       } },
     );
     detail.board.editorLayout.nodes.script = { x: 0, y: 0 };
@@ -1047,10 +1051,10 @@ describe("Markdown design workspace", () => {
     detail.board.nodes.push(
       { id: "brief", type: "text", position: { x: 0, y: 0 }, data: { text: "Rainy harbor", instruction: "" } },
       { id: "rain", type: "audio", position: { x: 320, y: 0 }, data: {
-        kind: "sound-effect", prompt: "close perspective", promptSource: { type: "node", nodeId: "brief" }, durationSeconds: 10, loop: true,
+        kind: "sound-effect", prompt: "close perspective", promptSource: { type: "node", nodeId: "brief" }, params: { durationSeconds: 10, loop: true },
       } },
       { id: "theme", type: "audio", position: { x: 320, y: 240 }, data: {
-        kind: "music", prompt: "warm strings", instrumental: false, durationSeconds: 60,
+        kind: "music", prompt: "warm strings", params: { instrumental: false, durationSeconds: 60 },
       } },
     );
     detail.board.editorLayout.nodes.brief = { x: 0, y: 0 };
@@ -1077,7 +1081,7 @@ describe("Markdown design workspace", () => {
     const model = createAssetGenerationNode("model-3d", { x: 0, y: 0 });
     const source = await assets.add("character.glb", Buffer.from("model"));
     model.data.assetId = source.id;
-    const animation: AssetCanvasNode = { id: "animation", type: "animate-3d", position: { x: 400, y: 0 }, data: { source: { type: "node", nodeId: model.id }, heightMeters: 1.7, actionIds: [0] } };
+    const animation: AssetCanvasNode = { id: "animation", type: "animate-3d", position: { x: 400, y: 0 }, data: { source: { type: "node", nodeId: model.id }, params: { heightMeters: 1.7 }, actionIds: [0] } };
     board.board.nodes.push(model, animation);
     for (const node of [model, animation]) board.board.editorLayout.nodes[node.id] = node.position;
     await store.saveBoard(project.id, board.board, board.revision);
@@ -1144,7 +1148,7 @@ describe("Markdown design workspace", () => {
   });
   it("protects and clears an animation's Library model reference", async () => {
     const { store, project, boardId, assets } = await runtime(), asset = await assets.add("character.glb", Buffer.from("model")), board = await store.board(project.id, boardId);
-    board.board.nodes.push({ id: "animation", type: "animate-3d", position: { x: 0, y: 0 }, data: { source: { type: "library", assetId: asset.id }, heightMeters: 1.7, actionIds: [] } });
+    board.board.nodes.push({ id: "animation", type: "animate-3d", position: { x: 0, y: 0 }, data: { source: { type: "library", assetId: asset.id }, params: { heightMeters: 1.7 }, actionIds: [] } });
     board.board.editorLayout.nodes.animation = { x: 0, y: 0 };
     await store.saveBoard(project.id, board.board, board.revision);
     expect(await boardNames(store, project.id, boardId, asset.id)).toBe(true);
@@ -1166,7 +1170,7 @@ describe("Markdown design workspace", () => {
     expect((await app.inject({ method: "PUT", url: `${base}?documentId=${doc.document.id}`, payload: { ...doc, document: { ...doc.document, markdown: "Changed" } } })).statusCode).toBe(200);
     const detail = (await app.inject(`${base}/boards/${boardId}`)).json(), node = createAssetGenerationNode("image", { x: 0, y: 0 }); detail.board.nodes.push(node); detail.board.editorLayout.nodes[node.id] = node.position;
     if (node.type !== "image") throw new Error("Expected image node");
-    node.data.prompt = "Garden"; node.data.resolution = "2K"; node.data.aspectRatio = "16:9";
+    node.data.prompt = "Garden"; node.data.params = { resolution: "2K", aspectRatio: "16:9" };
     node.data.promptSource = { type: "node", nodeId: "brief" };
     detail.board.nodes.push({ id: "brief", type: "document", position: { x: 600, y: 0 }, data: { documentId: doc.document.id } });
     detail.board.editorLayout.nodes.brief = { x: 600, y: 0 };
@@ -1305,7 +1309,7 @@ describe("design merge and validation", () => {
   it("removes dangling model references and edges while merging independent animation edits", async () => {
     const { store, project, boardId } = await runtime(), base = (await store.board(project.id, boardId)).board;
     const model = createAssetGenerationNode("model-3d", { x: 0, y: 0 });
-    base.nodes = [model, { id: "animation", type: "animate-3d", position: { x: 400, y: 0 }, data: { source: { type: "node", nodeId: model.id }, heightMeters: 1.7, actionIds: [] } }];
+    base.nodes = [model, { id: "animation", type: "animate-3d", position: { x: 400, y: 0 }, data: { source: { type: "node", nodeId: model.id }, params: { heightMeters: 1.7 }, actionIds: [] } }];
     base.editorLayout.nodes = Object.fromEntries(base.nodes.map((node) => [node.id, node.position]));
     base.edges = [{ id: "model-link", source: model.id, target: "animation" }];
     const local = structuredClone(base), remote = structuredClone(base);
@@ -1325,7 +1329,7 @@ it("sends an audio node's settings and keeps no subtitles a provider returns", a
   const generate = vi.fn().mockResolvedValue({ bytes: Buffer.from("fixture audio"), mediaType: "audio/wav", model, metadata: { durationMs: 1000, originalDurationMs: 1200, providerRequestId: "trace-scene" }, subtitles });
   const { directory, store, project, boardId } = await runtime(fakeGenerator, "asset-canvas", undefined, { catalog: () => ({ models: [], providers: [] }), generate });
   const detail = await store.board(project.id, boardId);
-  detail.board.nodes.push({ id: "scene", type: "audio", position: { x: 300, y: 0 }, data: { prompt: "Use @Audio1 behind a welcoming voice", model, pitch: -3, volume: 10, output: { format: "wav", sampleRate: 48000 } } });
+  detail.board.nodes.push({ id: "scene", type: "audio", position: { x: 300, y: 0 }, data: { prompt: "Use @Audio1 behind a welcoming voice", model, params: { pitch: -3, volume: 10, output: { format: "wav", sampleRate: 48000 } } } });
   detail.board.editorLayout.nodes.scene = { x: 300, y: 0 };
   await store.saveBoard(project.id, detail.board, detail.revision);
   await store.generateNode(project.id, boardId, "scene");
@@ -1350,10 +1354,10 @@ describe("prepared 3D canvas model migration", () => {
     const detail = await state.store.board(state.project.id, state.boardId);
     const generation = createAssetGenerationNode("model-3d", { x: 300, y: 400 });
     if (generation.type !== "model-3d") throw new Error("Expected 3D node");
-    Object.assign(generation.data, { operation: "text", prompt: "Keep my character", model: { provider: "meshy", id: "custom-version" }, targetPolycount: 2000, texture: false, pbr: false });
+    Object.assign(generation.data, { operation: "text", prompt: "Keep my character", model: { provider: "meshy", id: "custom-version" }, params: { targetPolycount: 2000, texture: false, pbr: false } });
     const animation: Extract<AssetCanvasNode, { type: "animate-3d" }> = {
       id: crypto.randomUUID(), type: "animate-3d", position: { x: 600, y: 400 },
-      data: { actionIds: [3, 1], heightMeters: 1.8 },
+      data: { actionIds: [3, 1], params: { heightMeters: 1.8 } },
     };
     detail.board.nodes.push(generation, animation);
     detail.board.editorLayout.nodes[generation.id] = generation.position;

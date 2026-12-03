@@ -351,8 +351,7 @@ describe("OpenAI image connections", () => {
     ).toBe(204);
     const created = await generateOnCanvas(app, "image", {
       prompt: "Game icon",
-      resolution: "1K",
-      aspectRatio: "1:1",
+      params: { resolution: "1K", aspectRatio: "1:1" },
     });
     expect(await created.finished()).toMatchObject({ status: "succeeded" });
     expect(generation).toHaveBeenCalledTimes(1);

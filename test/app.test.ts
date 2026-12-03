@@ -2166,7 +2166,7 @@ describe("Asset Canvas projects", () => {
     expect(created.board).toMatchObject({ version: 2, nodes: [], edges: [], editorLayout: { fitView: true } });
 
     const document = created.board;
-    document.nodes = [{ id: "image", type: "image", position: { x: 96, y: 96 }, data: { prompt: "A lantern", resolution: "1K", aspectRatio: "1:1", images: [] } }];
+    document.nodes = [{ id: "image", type: "image", position: { x: 96, y: 96 }, data: { prompt: "A lantern", params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } }];
     document.editorLayout.nodes = { image: { x: 96, y: 96 } };
     expect((await saveCanvas(app, project.id, document)).statusCode).toBe(200);
 

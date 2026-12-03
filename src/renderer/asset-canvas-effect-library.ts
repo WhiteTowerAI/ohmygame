@@ -64,7 +64,7 @@ export function effectLibraryNodes(imageModels: readonly ImageModel[]): AssetCan
     title,
     description,
     position: { x, y: GROUP_TOP },
-    data: { prompt, ...(prompt ? { promptExpanded: true } : {}), images: [], resolution: "1K", aspectRatio: "1:1", exampleImage },
+    data: { prompt, ...(prompt ? { promptExpanded: true } : {}), images: [], params: { resolution: "1K", aspectRatio: "1:1" }, exampleImage },
   });
   // The example's prompt is the one that made its sheet, with the pixel style it was drawn in.
   const prompt = withPixelArtStyle(EFFECT_LIBRARY_EXAMPLE_PROMPT, "sprite", { assetType: "effect", grid: { columns: 4, rows: 3, unit: "frame" } });

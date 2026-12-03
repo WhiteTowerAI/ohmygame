@@ -65,9 +65,9 @@ const MANIFEST = {
 };
 
 // A prompt, its picture, and a copy of the picture: the nodes keep their links, never outputs.
-const KNIGHT_ART: CanvasPresetBoard["nodes"][number] = { id: "art", type: "image", position: { x: 500, y: 0 }, data: { prompt: "", promptSource: { type: "node", nodeId: "brief" }, resolution: "1K", aspectRatio: "1:1", images: [] } };
+const KNIGHT_ART: CanvasPresetBoard["nodes"][number] = { id: "art", type: "image", position: { x: 500, y: 0 }, data: { prompt: "", promptSource: { type: "node", nodeId: "brief" }, params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } };
 // One node with a picture of what it makes.
-const HERO: CanvasPresetBoard = { nodes: [{ id: "hero", type: "image", position: { x: 0, y: 0 }, data: { prompt: "A hero", resolution: "1K", aspectRatio: "1:1", images: [] } }], edges: [] };
+const HERO: CanvasPresetBoard = { nodes: [{ id: "hero", type: "image", position: { x: 0, y: 0 }, data: { prompt: "A hero", params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } }], edges: [] };
 const HERO_GIF = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 const KNIGHT: CanvasPresetBoard = {
   nodes: [

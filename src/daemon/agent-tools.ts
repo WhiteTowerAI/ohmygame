@@ -12,6 +12,7 @@ import { defineTool, type ToolDefinition as PiToolDefinition } from "@earendil-w
 import { Type } from "typebox";
 import { IMAGE_ASPECT_RATIOS, IMAGE_MAX_REFERENCE_IMAGES, IMAGE_RESOLUTIONS, IMAGE_SIZE_ASPECT_RATIOS, VIDEO_ASPECT_RATIOS, VIDEO_RESOLUTIONS, MODEL_3D_MIN_POLYCOUNT, type Model3DAnimationAction, type PlanState, type ProjectState, type PromptMode, type QuestionnaireResult, type QuestionnaireInput, type RunImageToolRequest, type RunVideoToolRequest, type ToolId, type ToolJob, type ToolRun } from "../shared/contracts.js";
 import { DEFAULT_ANIMATION_ACTION_IDS, DEFAULT_CHARACTER_HEIGHT_METERS, DEFAULT_IMAGE_NODE_CONFIG, DEFAULT_VIDEO_NODE_CONFIG, MAX_ANIMATION_ACTIONS, normalizeModel3DConfig } from "../shared/generation-config.js";
+import { IMAGE_NODE_PARAM_NAMES, imageModelParams, model3DOptions } from "../shared/canvas-node-params.js";
 import { buildsWebPreview, supportsWebPreview } from "../shared/project-runtime.js";
 import { isAppWidePlugin } from "../shared/plugin-manifest.js";
 import type { ProjectManager } from "./projects.js";
@@ -494,19 +495,19 @@ export function createAgentTools(
         // The node keeps the model and dimensions generation would choose, as a node made on the canvas does.
         const resolved = await tools.resolve("generate-image", {
           prompt: input.prompt, ...(imageModel ? { imageModel } : {}),
-          ...(sized ? { resolution: input.resolution, aspectRatio: input.aspectRatio ?? (input.size && IMAGE_SIZE_ASPECT_RATIOS[input.size]) } : { resolution: current?.resolution, aspectRatio: current?.aspectRatio }),
+          ...(sized ? { resolution: input.resolution, aspectRatio: input.aspectRatio ?? (input.size && IMAGE_SIZE_ASPECT_RATIOS[input.size]) } : { resolution: current?.params.resolution, aspectRatio: current?.params.aspectRatio }),
           ...(images.length ? { images: [] } : {}),
         } as RunImageToolRequest, project.id) as RunImageToolRequest;
-        const params = input.params ?? (input.imageModel ? undefined : current?.modelParams);
+        const reserved = IMAGE_NODE_PARAM_NAMES.find((name) => input.params && name in input.params);
+        if (reserved) throw new Error(`${reserved} is its own argument, not one of params`);
+        const own = input.params ?? (input.imageModel || !current ? undefined : imageModelParams(current.params));
         // A prompt of its own replaces the text the node read its prompt from; the node's other settings, such as
         // a preset or an effect, stay. A new node's prompt is sent as written.
-        const { promptSource: _linked, model: _model, modelParams: _params, ...kept } = current ?? { promptExpanded: true };
+        const { promptSource: _linked, model: _model, params: _params, ...kept } = current ?? { promptExpanded: true };
         return {
           ...kept, prompt: input.prompt, images,
           ...(resolved.imageModel ? { model: resolved.imageModel } : {}),
-          ...(params && Object.keys(params).length ? { modelParams: params } : {}),
-          resolution: resolved.resolution ?? DEFAULT_IMAGE_NODE_CONFIG.resolution,
-          aspectRatio: resolved.aspectRatio ?? DEFAULT_IMAGE_NODE_CONFIG.aspectRatio,
+          params: { resolution: resolved.resolution ?? DEFAULT_IMAGE_NODE_CONFIG.resolution, aspectRatio: resolved.aspectRatio ?? DEFAULT_IMAGE_NODE_CONFIG.aspectRatio, ...own },
         };
       }, signal);
       const skipped = await ignored;
@@ -534,7 +535,7 @@ export function createAgentTools(
         if (current && !current.backgroundRemoval) throw new Error(`Node ${input.nodeId} generates images; use generate_image for it`);
         return {
           prompt: "", backgroundRemoval: true as const, model: input.model, images: [await reference(input.sourcePath)],
-          resolution: current?.resolution ?? DEFAULT_IMAGE_NODE_CONFIG.resolution, aspectRatio: current?.aspectRatio ?? DEFAULT_IMAGE_NODE_CONFIG.aspectRatio,
+          params: current?.params ?? { resolution: DEFAULT_IMAGE_NODE_CONFIG.resolution, aspectRatio: DEFAULT_IMAGE_NODE_CONFIG.aspectRatio },
         };
       }, signal);
       return { content: [{ type: "text", text: `Background removed: ${made.path}${placedNote(made)}` }],
@@ -562,19 +563,20 @@ export function createAgentTools(
       const imagePaths = input.imagePaths ?? (input.imagePath ? [input.imagePath] : undefined);
       const made = await makeMedia("model-3d", input, async (reference, current) => {
         const prompt = input.prompt ?? current?.prompt, source = input.sourcePath ? await reference(input.sourcePath) : current?.source;
-        const options = input.options ?? current?.options, operation = input.operation ?? current?.operation ?? "image";
+        // Only the options themselves; the face count and texture settings are checked on their own.
+        const options = input.options ? model3DOptions(input.options) : current && model3DOptions(current.params), operation = input.operation ?? current?.operation ?? "image";
         const asked = input.model ?? current?.model;
         // The node keeps the model generation would choose, with face count and texture settings in that model's range.
         const { ref: model, model: connected } = await tools.model3D(operation, asked, project.id);
-        const config = normalizeModel3DConfig({ ...(model ? { model } : {}), targetPolycount: input.targetPolycount ?? current?.targetPolycount, texture: input.texture ?? current?.texture, pbr: input.pbr ?? current?.pbr }, connected, operation);
+        const config = normalizeModel3DConfig({ ...(model ? { model } : {}), targetPolycount: input.targetPolycount ?? current?.params.targetPolycount, texture: input.texture ?? current?.params.texture, pbr: input.pbr ?? current?.params.pbr }, connected, operation);
         if (input.targetPolycount !== undefined && config.targetPolycount !== input.targetPolycount) throw new Error(`targetPolycount ${input.targetPolycount} is outside what this model makes; inspect_media_models lists its range`);
         return {
           operation,
           ...(prompt ? { prompt } : {}),
           // A prompt of its own replaces the text the node read its prompt from.
           ...(input.prompt === undefined && current?.promptSource ? { promptSource: current.promptSource } : {}),
-          ...(source ? { source } : {}), ...(options ? { options } : {}), ...(model ? { model } : {}),
-          targetPolycount: config.targetPolycount, texture: config.texture, pbr: config.pbr,
+          ...(source ? { source } : {}), ...(model ? { model } : {}),
+          params: { targetPolycount: config.targetPolycount, texture: config.texture, pbr: config.pbr, ...options },
           images: imagePaths ? await Promise.all(imagePaths.map(reference)) : current?.images ?? [],
         };
       }, signal);
@@ -610,7 +612,8 @@ export function createAgentTools(
       const current = named?.type === "animate-3d" ? named.data : undefined;
       const rig = input.rigModel || input.rigType || input.animateInPlace !== undefined;
       const model = input.model ?? current?.model;
-      const options = rig ? { ...current?.options, ...Object.fromEntries(Object.entries({ rigModel: input.rigModel, rigType: input.rigType, animateInPlace: input.animateInPlace }).filter(([, value]) => value !== undefined)) } : current?.options;
+      const kept = current && model3DOptions(current.params);
+      const options = rig ? { ...kept, ...Object.fromEntries(Object.entries({ rigModel: input.rigModel, rigType: input.rigType, animateInPlace: input.animateInPlace }).filter(([, value]) => value !== undefined)) } : kept;
       const library = await tools.animationActions(model, options);
       // The node's clips stay unless the call names others or a provider or rig whose library differs.
       const actionIds = input.actions ? [...new Set(input.actions.map((name) => findAnimationAction(library, name).id))]
@@ -619,9 +622,9 @@ export function createAgentTools(
         : DEFAULT_ANIMATION_ACTION_IDS.filter((id) => library.some((action) => action.id === id));
       const made = await makeMedia("animate-3d", input, async (reference, placing) => ({
         ...placing,
-        ...(model ? { model } : {}), ...(options ? { options } : {}),
+        ...(model ? { model } : {}),
+        params: { heightMeters: input.heightMeters ?? placing?.params.heightMeters ?? DEFAULT_CHARACTER_HEIGHT_METERS, ...options },
         source: await reference(source.relativePath),
-        heightMeters: input.heightMeters ?? placing?.heightMeters ?? DEFAULT_CHARACTER_HEIGHT_METERS,
         actionIds,
       }), signal);
       const clips = actionIds.map((id) => library.find((action) => action.id === id)?.name ?? String(id));
@@ -650,7 +653,7 @@ export function createAgentTools(
         // The node keeps the options generation would choose, as a node made on the canvas does.
         const resolved = await tools.resolve("generate-video", {
           prompt: input.prompt, ...(model ? { model } : {}),
-          duration: input.duration ?? current?.duration, aspectRatio: input.aspectRatio ?? current?.aspectRatio, resolution: input.resolution ?? current?.resolution,
+          duration: input.duration ?? current?.params.duration, aspectRatio: input.aspectRatio ?? current?.params.aspectRatio, resolution: input.resolution ?? current?.params.resolution,
           ...(input.imagePath ? { references: [{ type: "image", path: input.imagePath }] } : {}),
         } as RunVideoToolRequest, project.id) as RunVideoToolRequest;
         const referenceMode = resolved.referenceMode ?? current?.referenceMode;
@@ -659,9 +662,11 @@ export function createAgentTools(
         return {
           ...kept, ...(referenceMentions && !input.imagePath ? { referenceMentions } : {}),
           prompt: input.prompt, ...(resolved.model ? { model: resolved.model } : {}),
-          resolution: resolved.resolution ?? DEFAULT_VIDEO_NODE_CONFIG.resolution,
-          aspectRatio: resolved.aspectRatio ?? DEFAULT_VIDEO_NODE_CONFIG.aspectRatio,
-          duration: resolved.duration ?? DEFAULT_VIDEO_NODE_CONFIG.duration,
+          params: {
+            resolution: resolved.resolution ?? DEFAULT_VIDEO_NODE_CONFIG.resolution,
+            aspectRatio: resolved.aspectRatio ?? DEFAULT_VIDEO_NODE_CONFIG.aspectRatio,
+            duration: resolved.duration ?? DEFAULT_VIDEO_NODE_CONFIG.duration,
+          },
           references: input.imagePath ? [await reference(input.imagePath)] : current?.references ?? [],
           ...(referenceMode ? { referenceMode } : {}),
         };
@@ -827,7 +832,8 @@ export function createAgentTools(
       const made = await makeMedia("audio", input, async (_reference, current) => {
         // A prompt of its own replaces the text the node read its prompt from; other settings left out stay.
         const { promptSource: _linked, ...kept } = current ?? {};
-        return { ...kept, ...Object.fromEntries(Object.entries(request).filter(([, value]) => value !== undefined)), prompt: input.prompt };
+        const { prompt: _prompt, kind, model, ...params } = Object.fromEntries(Object.entries(request).filter(([, value]) => value !== undefined)) as AudioGenerationRequest;
+        return { ...kept, ...(kind ? { kind } : {}), ...(model ? { model } : {}), prompt: input.prompt, params: { ...current?.params, ...params } };
       }, signal);
       const skipped = await ignored;
       return {

@@ -123,8 +123,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   if (node.type === "image") {
     node.data.prompt = "An orange cat";
     node.data.images = references;
-    node.data.resolution = "4K";
-    node.data.aspectRatio = "16:9";
+    node.data.params.resolution = "4K";
+    node.data.params.aspectRatio = "16:9";
   }
   board.board.nodes.push(node);
   board.board.editorLayout.nodes[node.id] = node.position;

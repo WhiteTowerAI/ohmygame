@@ -1006,18 +1006,16 @@ describe("prepared Doubao application ownership", () => {
           {
             model: nativeRef,
             prompt: "你好",
-            speed: 20,
-            pitch: 2,
-            output: { format: "mp3", sampleRate: 24000 },
+            params: { speed: 20, pitch: 2, output: { format: "mp3", sampleRate: 24000 } },
           },
           {
             model: { provider: "volcengine-seed-audio", id: "seed-audio-1.0" },
             prompt: "Wind through trees",
-            output: { format: "mp3", sampleRate: 48000 },
+            params: { output: { format: "mp3", sampleRate: 48000 } },
           },
         ]) {
           const completed = await (
-            await generateOnCanvas(app, "audio", payload as AudioSettings & { prompt: string })
+            await generateOnCanvas(app, "audio", payload as { prompt: string; params: AudioSettings })
           ).finished();
           expect(completed, JSON.stringify(completed)).toMatchObject({
             status: "succeeded",
