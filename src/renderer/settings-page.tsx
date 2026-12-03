@@ -106,7 +106,7 @@ export function SettingsPage({ section, agent, providersLink, onSectionChange, o
           {section === "appearance" ? <AppearanceSettings /> : null}
           {section === "account" ? <AccountSettings /> : null}
           {section === "billing" ? <BillingSettings /> : null}
-          {section === "providers" ? <ModelsSettings view={modelsView} link={providersLink} onViewChange={setModelsView} onOpenAgents={() => chooseSection("agents")} /> : null}
+          {section === "providers" ? <ModelsSettings view={modelsView} link={providersLink} onViewChange={setModelsView} onOpenAgents={(agent) => onSectionChange("agents", agent)} /> : null}
           {section === "agents" ? <AgentsSettings agent={agent} onOpen={(id) => onSectionChange("agents", id)} onBack={() => onSectionChange("agents")} onOpenSection={chooseSection} /> : null}
           {section === "web-search" ? <WebSearchSettingsPanel /> : null}
           {section === "usage" ? <TokenUsage /> : null}
