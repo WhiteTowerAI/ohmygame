@@ -9,10 +9,10 @@ what the app has settled on. Copy has its own page:
 ## Feel
 
 Quiet, soft and tactile. The tool stays nearly colourless so that the work on
-it, the art, the game and the canvas, carries the colour. Surfaces are told
-apart by small steps of grey and a soft shadow, not by outlines. Motion has a
-little weight. A screen gets at most one small delight, such as the pixel pup
-on first run.
+it, the art, the game and the canvas, carries the colour. The look is flat:
+surfaces are told apart by small steps of grey, not by shadows or heavy
+outlines. Motion has a little weight. A screen gets at most one small delight,
+such as the pixel pup on first run.
 
 ## Rules
 
@@ -21,11 +21,11 @@ on first run.
 2. **Spacing before decoration.** When something feels off, check spacing and
    alignment first. Group related things tightly and separate groups
    generously, on the 4px grid (`--space-*`).
-3. **Layer with grey, not lines.** Cards sit on the page by a step of grey and
-   a soft shadow (`--shadow-surface`), with no outline. A hairline
-   (`--color-hairline`) only separates rows inside a card, starting where the
-   row's text starts. Fields are a step of fill too; a hairline appears only
-   while you type in one.
+3. **Flat, layered with grey.** Surfaces are told apart by a step of grey
+   and at most a 0.5px edge (`--shadow-edge`); resting cards carry no drop
+   shadow. Shadows are for things that float: menus, popovers, dialogs and
+   the composer. Rows inside a card are divided by a hairline. Fields are a
+   step of fill; a hairline appears only while you type in one.
 4. **Few colours, each with one meaning.**
    - `--color-ink` (near white in dark, near black in light) is the primary
      button: the one action a screen leads with.
@@ -66,7 +66,7 @@ them. A plugin theme sets the primitives listed in `THEME_TOKENS`
 | Text      | `--color-text`, `--color-text-secondary`, `--color-text-tertiary`                                                                                                         |
 | Emphasis  | `--color-ink`, `--color-on-ink`, `--color-ink-hover`, `--color-accent`, `--color-on-accent`                                                                               |
 | Status    | `--color-success`, `--color-danger`, `--color-warning`                                                                                                                    |
-| Elevation | `--shadow-surface` (resting cards), `--shadow-raised` (the composer, project cards), `--shadow-float` (menus, popovers), `--shadow-overlay` (dialogs)                     |
+| Elevation | `--shadow-edge` (a card's 0.5px edge), `--shadow-raised` (the composer, project cards), `--shadow-float` (menus, popovers), `--shadow-overlay` (dialogs)                  |
 | Type      | `--text-xs` 11 · `--text-sm` 12 · `--text-md` 13 (body) · `--text-lg` 15 · `--text-title` 17 · `--text-xl` 20; `--weight-regular`, `--weight-medium`, `--weight-semibold` |
 | Shape     | `--radius-sm` 6 · `--radius-md` 8 · `--radius-lg` 12 · `--radius-pill`. A nested corner is the outer radius minus the padding between them.                               |
 | Motion    | `--ease-pk` (fades, presses), `--ease-spring` (things that move into place); `--duration-fast` 120ms, `--duration-reveal` 150ms, `--duration-base` 200ms                  |
@@ -101,8 +101,7 @@ with `ui-`, and `test/ui-components.test.tsx` covers them.
 - **Lists** are grouped like iOS settings (`SettingsGroup` and `SettingsRow`
   in `settings-parts.tsx`): rows at least 44px tall, an icon, the title, one
   line of quiet meta ("API key · Language · Image" rather than a pill per
-  fact), actions on the right. In light, a page of such cards sits on
-  `--color-stage` so the white cards stand off it.
+  fact), actions on the right.
 - **Fields** (`Input`, `SearchInput`, `Textarea`, `Select`) are a fill of
   `--color-hover`, one step darker under the pointer, with a hairline while
   focused.

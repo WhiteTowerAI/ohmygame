@@ -181,45 +181,23 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* A card of rows: a step of grey and a soft shadow off the sheet, no outline.
-   Rows are divided by a hairline that starts where the row's text does. */
+/* A card of rows: a step off the sheet with a 0.5px edge; rows inside are
+   divided by a hairline. */
 .settings-card {
-  --settings-row-inset: var(--space-4);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   background: var(--color-surface-raised);
-  box-shadow: var(--shadow-surface);
-}
-
-/* In light the sheet steps down to off-white so white cards can sit on it. */
-[data-appearance="light"] .page-sheet:has(.settings-scroll) {
-  background: var(--color-stage);
+  box-shadow: var(--shadow-edge);
 }
 
 [data-appearance="light"] .settings-card {
-  background: var(--color-surface);
+  background: var(--color-stage);
 }
 
 .settings-card > * + * {
-  position: relative;
-}
-
-.settings-card > * + *::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: var(--settings-row-inset);
-  height: 1px;
-  background: var(--color-hairline);
-  pointer-events: none;
-}
-
-/* After an icon, the line starts at the text. */
-.settings-card > * + .settings-row:has(> .settings-row-icon)::before {
-  left: calc(var(--space-4) + 28px + var(--space-4));
+  box-shadow: inset 0 0.5px 0 var(--color-border);
 }
 
 /* Pickers in a row read as text until pointed at. */
