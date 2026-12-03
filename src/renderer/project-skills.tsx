@@ -10,7 +10,7 @@ import { CirclePlus } from "./icons.js";
 import { PluginIcon } from "./plugin-icons.js";
 import { skillsHash } from "./routes.js";
 import { SkillAddDialog } from "./skill-add-dialog.js";
-import { SkillCover } from "./skill-media.js";
+import { SkillIcon } from "./skill-media.js";
 import { Alert, Button, Skeleton, Switch } from "./ui/index.js";
 import "./skills.css";
 
@@ -95,7 +95,7 @@ export function useProjectSkills(projectId: string, open: boolean, plugins: read
     {own.length ? <section className="project-plugins-section" aria-label={t("projectSkills.here")}>
       <h3 className="project-plugins-heading">{t("projectSkills.here")}</h3>
       {own.map((skill) => <button type="button" className="project-plugin project-skill" key={skill.name} onClick={() => openSkill("project", skill.name)}>
-        <SkillCover refTo={{ skill, project: projectId }} cover={skill.cover} name={skill.name} />
+        <SkillIcon />
         <span className="project-plugin-text"><strong>{skillDisplayName(skill.name)}</strong><small>{skill.description}</small></span>
       </button>)}
     </section> : null}
@@ -105,7 +105,7 @@ export function useProjectSkills(projectId: string, open: boolean, plugins: read
         const shadowed = ownNames.has(skill.name);
         return <div className="project-plugin project-skill" key={skill.name}>
           <button type="button" className="project-skill-open" onClick={() => openSkill("global", skill.name)}>
-            <SkillCover refTo={{ skill }} cover={skill.cover} name={skill.name} />
+            <SkillIcon />
             <span className="project-plugin-text">
               <strong>{skillDisplayName(skill.name)}</strong>
               <small>{shadowed ? t("projectSkills.shadowed") : skill.description}</small>

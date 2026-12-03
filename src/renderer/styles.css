@@ -11694,10 +11694,6 @@ button.project-skill:hover strong,
   text-decoration: underline;
 }
 
-.project-skill .skill-cover {
-  width: 48px;
-}
-
 .project-plugin {
   display: flex;
   align-items: center;
