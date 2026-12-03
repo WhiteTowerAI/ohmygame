@@ -33,7 +33,7 @@ const skillParams = { type: "object", required: ["scope", "name"], properties: {
  */
 export function registerSkillRoutes(app: FastifyInstance, { library, market, project, projects, leavingEveryProject }: {
   library: SkillLibrary;
-  /** Told first when the person removes a Skill for every project or moves it into one, so the app doesn't bring it back. */
+  /** Told when the person removes a Skill for every project (first) or moves it into one (once moved), so the app doesn't bring it back. */
   leavingEveryProject?: (name: string) => Promise<void>;
   /** The Skills market; without one, its routes say it is off. */
   market?: SkillMarket;
@@ -192,10 +192,10 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
     try {
       const { scope: from, name: skill } = request.params;
       const inProject = await place("project", request.body.project);
-      if (from === "global") await leavingEveryProject?.(skill);
       const moved = from === "global"
         ? await library.move(skill, { scope: "global" }, inProject)
         : await library.move(skill, inProject, { scope: "global" });
+      if (from === "global") await leavingEveryProject?.(skill);
       return moved;
     } catch (cause) {
       return failed(reply, cause);

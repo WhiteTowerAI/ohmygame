@@ -5,12 +5,13 @@ import { describe, expect, it } from "vitest";
 import { pluginSkillFolders } from "../src/daemon/plugin-runtime.js";
 import { stageSkills } from "../src/daemon/agent-runtimes/skills.js";
 import { BUNDLED_PLUGINS_OFF, PluginServices } from "../src/daemon/plugin-services.js";
+import { bundledWithStudios } from "./studio-plugins.js";
 
 describe("plugin runtime", () => {
   async function bundled() {
     const services = new PluginServices({
       directory: path.join(await mkdtemp(path.join(tmpdir(), "ohmygame-runtime-")), "store"),
-      bundled: path.resolve(".runtime/preinstalled-plugin-sources"),
+      bundled: await bundledWithStudios(),
       bundledOff: BUNDLED_PLUGINS_OFF,
     });
     await services.ready();

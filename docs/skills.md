@@ -194,8 +194,8 @@ and it updates only that copy, unchanged, to a newer pin. One the person
 removed, or moved into a project, doesn't come back.
 
 Moving over from the plugins (compat, until beta.9 and 2027-03-01): the first
-start installs a plugin's Skills unless the person had removed the plugin or
-turned it off for every project, then removes the plugin. A project whose
+start installs a plugin's Skills unless the person had removed the plugin, or
+turned it off for every project and on in none, then removes the plugin. A project whose
 `ohmygame.json` turned the plugin off (`"plugins": { "ohmygame/web-game-studio":
 false }`) has its Skills off; turning one on there writes `"skills": { "<name>":
 true }`, which outlasts that switch.

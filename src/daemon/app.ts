@@ -1851,7 +1851,16 @@ export function createApp(options: AppOptions = {}) {
     await Promise.all(projects.list().map((project) => syncPluginType(project).catch((err) => app.log.warn({ err, projectId: project.id }, "Could not update the project's plugin type"))));
     for (const error of await preinstalledPlugins.seed(pluginServices, pluginSources)) app.log.warn(error);
     for (const error of await preinstalledSkills.seed(skillLibrary, {
-      off: async (id) => await preinstalledPlugins.wasRemoved(id.split("/")[1]!) || pluginServices.grants.plugin(id)?.everyProject === false,
+      // Removed and not added back, or off everywhere and not turned on in any project.
+      off: async (id) => {
+        if (!pluginServices.index.versions(id).length) return await preinstalledPlugins.wasRemoved(id.split("/")[1]!);
+        if (pluginServices.grants.plugin(id)?.everyProject !== false) return false;
+        for (const project of projects.list()) {
+          const read = await readProjectFile(project.workspacePath).catch(() => undefined);
+          if (read?.ok && read.file.plugins?.[id] !== undefined && read.file.plugins[id] !== false) return false;
+        }
+        return true;
+      },
       uninstall: (id) => pluginServices.uninstall(id),
     })) app.log.warn(error);
     await moveVendorsToPlugins();
