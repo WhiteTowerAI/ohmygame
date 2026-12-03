@@ -358,7 +358,7 @@ describe("first-run screens", () => {
     expect(api.startModelProviderLogin).not.toHaveBeenCalled();
     expect(api.getCustomProvider).not.toHaveBeenCalled();
     expect(api.saveCustomProvider).not.toHaveBeenCalled();
-    expect(button("Enter studio").disabled).toBe(true);
+    expect(container.textContent).not.toContain("Enter studio");
   });
 
   it("refreshes a stale provider before starting authorization and preserves its saved connection", async () => {
@@ -597,20 +597,20 @@ describe("first-run screens", () => {
     await showConnection(
       <Onboarding step="connect" onStepChange={change} onFinish={finish} />,
     );
-    expect(button("Enter studio").disabled).toBe(true);
-    await act(async () => button("Enter studio").click());
+    // With no model yet there is no way in to press, only skipping.
+    expect(container.textContent).not.toContain("Enter studio");
     expect(finish).not.toHaveBeenCalled();
     await act(async () => button("Skip for now").click());
     expect(finish).toHaveBeenCalledWith("skipped");
     expect(change).not.toHaveBeenCalled();
     expect(button("Skip for now").disabled).toBe(true);
-    expect(button("Enter studio").disabled).toBe(true);
+    expect(container.textContent).not.toContain("Enter studio");
     expect(stepButton("welcome").disabled).toBe(true);
     expect(stepButton("connect").disabled).toBe(true);
     await act(async () => save.reject(new Error("Could not save setup")));
     expect(container.textContent).toContain("Could not save setup");
     expect(button("Skip for now").disabled).toBe(false);
-    expect(button("Enter studio").disabled).toBe(true);
+    expect(container.textContent).not.toContain("Enter studio");
     await act(async () => button("Retry").click());
     expect(finish).toHaveBeenCalledTimes(2);
     expect(finish).toHaveBeenLastCalledWith("skipped");
@@ -622,7 +622,7 @@ describe("first-run screens", () => {
     await showConnection(
       <Onboarding step="connect" onStepChange={vi.fn()} onFinish={finish} />,
     );
-    expect(button("Enter studio").disabled).toBe(true);
+    expect(container.textContent).not.toContain("Enter studio");
     await act(async () => providerButton("OpenRouter", "API key").click());
     expect(container.textContent).not.toContain("Enter studio");
     expect(api.startModelProviderLogin).toHaveBeenCalledWith(
@@ -1315,7 +1315,7 @@ describe("two-step setup with coding agents", () => {
     ).toHaveLength(2);
     await act(async () => button("Continue").click());
     expect(api.updateAgentRuntime).not.toHaveBeenCalled();
-    expect(button("Enter studio").disabled).toBe(true);
+    expect(container.textContent).not.toContain("Enter studio");
     expect(container.querySelector('[aria-label="Default model"]')).toBeNull();
     expect(
       container.querySelector('section[aria-label="Detected on this device"]'),
@@ -1638,7 +1638,7 @@ describe("two-step setup with coding agents", () => {
     await openUninstalledDisclosure();
     api.recheckAgentRuntime.mockResolvedValue({ ...codex, installed: false });
     await act(async () => providerButton("Codex", "Check again").click());
-    expect(button("Enter studio").disabled).toBe(true);
+    expect(container.textContent).not.toContain("Enter studio");
     expect(container.querySelector(".onboarding-ready")).toBeNull();
     expect(api.updateAgentRuntime).not.toHaveBeenCalled();
     expect(api.updateAgentDefaults).not.toHaveBeenCalled();

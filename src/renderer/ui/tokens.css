@@ -1,18 +1,18 @@
 /*
- * Design tokens for the "quiet workbench" direction. Three tiers:
- * primitives (gray ramp, category hues) → semantic roles → component values.
- * Components read semantic tokens only. Dark is the default appearance, as in
- * the current app; data-appearance="light" switches every semantic role, and
- * data-palette (neutral by default, warm, contrast) swaps the grey ramp.
- * The selectors match any element, so a theme preview can carry its own.
+ * Design tokens. Three tiers: primitives (grey ramp, category hues) →
+ * semantic roles → component values; components read semantic roles only.
+ * Dark is the default appearance; data-appearance="light" switches the
+ * primitives and the roles that differ, and data-palette (neutral by default,
+ * warm, contrast) swaps the grey ramp.
  *
- * These load next to styles.css and share no names with it. Only the
- * components in this folder read them; appearance.ts already sets
- * data-appearance on the root.
+ * Every element with data-appearance declares the roles again, so a theme
+ * preview inside the app (a light card in a dark window) resolves them from
+ * its own primitives instead of inheriting the window's. Such a preview sets
+ * data-appearance as well as data-palette.
  */
 
 :root,
-[data-appearance="dark"] {
+[data-appearance] {
   /* primitives · dark, neutral: plain greys with no blue cast, as in the
      current app and Codex. Steps are close together; surfaces are told apart
      by fill, not by outlines. */

@@ -136,9 +136,7 @@ it("translates both onboarding steps and preserves provider names", async () => 
   expect(
     host.querySelector('[role="group"][aria-label="Ollama"]')?.textContent,
   ).toContain("本地");
-  expect(host.querySelector("footer")?.textContent).toBe(
-    "进入工作室先逛逛，稍后配置",
-  );
+  expect(host.querySelector("footer")?.textContent).toBe("先逛逛，稍后配置");
   await act(async () =>
     host
       .querySelector<HTMLButtonElement>('[aria-label="添加自定义服务商"]')!

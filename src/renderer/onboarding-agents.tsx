@@ -303,7 +303,7 @@ export function OnboardingAgents({
                     ? t("codingAgents.recheck")
                     : ready
                       ? t("onboarding.agentReady")
-                      : t("onboarding.agentDetected");
+                      : undefined;
                 return (
                   <div
                     key={agent.id}
@@ -319,7 +319,9 @@ export function OnboardingAgents({
                         type="button"
                         className="onboarding-row-main"
                         aria-label={agent.name}
-                        aria-describedby={statusId}
+                        aria-describedby={
+                          checking || statusLabel ? statusId : undefined
+                        }
                         aria-pressed={isSelected}
                         disabled={locked || Boolean(checking)}
                         onClick={() => chooseInstalledAgent(agent)}
@@ -334,24 +336,22 @@ export function OnboardingAgents({
                           <strong className="onboarding-row-title">
                             {agent.name}
                           </strong>
-                          <small
-                            id={statusId}
-                            className={`onboarding-row-meta${ready ? " is-ready" : ""}`}
-                          >
-                            {checking ? (
-                              <>
-                                <Spinner size="xs" aria-hidden="true" />
-                                {t("common.loading")}
-                              </>
-                            ) : (
-                              <>
-                                {ready ? (
-                                  <Check size="xs" aria-hidden="true" />
-                                ) : null}
-                                {statusLabel}
-                              </>
-                            )}
-                          </small>
+                          {/* Under "Detected on this device", "installed" goes without saying. */}
+                          {checking || statusLabel ? (
+                            <small
+                              id={statusId}
+                              className={`onboarding-row-meta${ready ? " is-ready" : ""}`}
+                            >
+                              {checking ? (
+                                <>
+                                  <Spinner size="xs" aria-hidden="true" />
+                                  {t("common.loading")}
+                                </>
+                              ) : (
+                                statusLabel
+                              )}
+                            </small>
+                          ) : null}
                         </span>
                       </button>
                       <div className="onboarding-row-actions">

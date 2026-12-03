@@ -203,7 +203,6 @@ const en = {
     providers: "Model providers",
     localModel: "Local",
     agentReady: "Ready",
-    agentDetected: "Installed",
     loadingAgentModels: "Checking coding agent models…",
     searchProviders: "Search providers…",
     addCustomProvider: "Add custom provider",

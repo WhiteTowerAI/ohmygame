@@ -204,7 +204,6 @@ const zhCN: typeof en = {
     providers: "模型服务商",
     localModel: "本地",
     agentReady: "已就绪",
-    agentDetected: "已安装",
     loadingAgentModels: "正在读取编程 Agent 模型…",
     searchProviders: "搜索服务商…",
     addCustomProvider: "添加自定义服务商",

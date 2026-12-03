@@ -51,12 +51,35 @@
   padding: 28px 0 16px;
 }
 
+/* Step 1 holds its card and button together in the middle of the window. */
+.onboarding-welcome > .onboarding-content {
+  flex: none;
+  margin-top: auto;
+  padding-bottom: 0;
+}
+
+.onboarding-welcome > .onboarding-footer {
+  margin-top: 28px;
+  margin-bottom: auto;
+}
+
+/* Step 2 scrolls as one area across the window, so its bar sits at the
+   window's edge rather than beside the column, and nothing nests a second
+   scroll inside it. */
+.onboarding-connect {
+  overflow: hidden;
+}
+
 .onboarding-connect > .onboarding-content {
   flex: 1 1 auto;
+  width: calc(100% + 56px);
   min-height: 0;
   justify-content: flex-start;
-  padding-top: clamp(16px, 4dvh, 44px);
+  margin: 0 -28px;
+  padding: clamp(16px, 4dvh, 44px) max(28px, calc((100% - 460px) / 2 + 28px))
+    24px;
   overflow-y: auto;
+  mask-image: linear-gradient(to bottom, black calc(100% - 24px), transparent);
 }
 
 .onboarding > :is(.onboarding-content, .onboarding-footer) {
@@ -226,79 +249,10 @@
   font-weight: var(--weight-medium);
 }
 
-/* Wireframe miniature of the studio */
-.onboarding-wireframe,
-.onboarding-wireframe-split {
-  display: flex;
-  width: 100%;
-  height: 52px;
-  overflow: hidden;
+.onboarding-theme-tile :is(.theme-preview, .theme-preview-split) {
+  aspect-ratio: 16 / 9;
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-edge);
-}
-
-.onboarding-wireframe-split > .onboarding-wireframe {
-  width: 50%;
-  height: 100%;
-  border-radius: 0;
-  box-shadow: none;
-}
-
-.onboarding-wireframe {
-  gap: 5px;
-  padding: 6px;
-  background: var(--color-app);
-}
-
-.onboarding-wireframe-rail {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  width: 24%;
-  padding: 4px 3px;
-}
-
-.onboarding-wireframe-rail i {
-  display: block;
-  height: 3px;
-  border-radius: var(--radius-pill);
-  background: var(--color-hover);
-}
-
-.onboarding-wireframe-rail i:first-child {
-  width: 65%;
-  background: var(--color-text-tertiary);
-}
-
-.onboarding-wireframe-sheet {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-}
-
-.onboarding-wireframe-sheet i {
-  display: block;
-  width: 78%;
-  height: 3px;
-  border-radius: var(--radius-pill);
-  background: var(--color-hover);
-}
-
-.onboarding-wireframe-sheet i + i {
-  width: 52%;
-}
-
-.onboarding-wireframe-sheet b {
-  display: block;
-  width: 38%;
-  height: 6px;
-  margin-top: auto;
-  border-radius: var(--radius-pill);
-  background: var(--color-accent);
 }
 
 /* ---------- Perched Pixel Pup ---------- */
@@ -467,14 +421,15 @@
   font-weight: var(--weight-medium);
 }
 
-/* Search input: PawKit filled, borderless */
+/* Search: filled and borderless, at the top of the providers' card. */
 .onboarding-search {
   display: flex;
   align-items: center;
   gap: 8px;
   height: 36px;
+  margin: 8px 8px 4px;
   padding: 0 12px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   background: var(--color-fill);
   color: var(--color-text-tertiary);
   transition:
@@ -510,11 +465,6 @@
   display: flex;
   flex-direction: column;
   padding: 4px;
-}
-
-.onboarding-provider-list {
-  max-height: 272px;
-  overflow-y: auto;
 }
 
 .onboarding-fluid-highlight {
@@ -798,16 +748,16 @@
 }
 
 /* Ready default model bar */
+/* The model the studio opens with, a quiet line above the way in. */
 .onboarding-ready {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 14px;
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-surface);
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 28px;
   font-size: var(--text-sm);
+  animation: onboarding-enter 220ms var(--ease-pk) both;
 }
 
 .onboarding-ready-label {
@@ -847,20 +797,24 @@
   min-width: 0;
 }
 
+/* It sits on the window, where light's fill matches the page, so it takes
+   the card surface instead. */
 .onboarding-model-select .canvas-chip {
   max-width: min(240px, 50vw);
   height: 28px;
   padding: 4px 8px;
   border: 0;
   border-radius: var(--radius-md);
-  background: var(--color-fill);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-surface);
   color: var(--color-text);
   font: inherit;
   font-weight: var(--weight-medium);
 }
 
 .onboarding-model-select .canvas-chip:hover:not(:disabled) {
-  background: var(--color-hover);
+  background: linear-gradient(var(--color-hover), var(--color-hover))
+    var(--color-surface);
 }
 
 .onboarding-subtle-status {
@@ -900,6 +854,11 @@
 
 .onboarding-stage-subview {
   width: 100%;
+}
+
+/* A connection's form sits in the middle of the window, like Step 1. */
+.onboarding-connect > .onboarding-content:has(> .onboarding-stage-subview) {
+  justify-content: center;
 }
 
 .onboarding-subview-card {
@@ -1154,6 +1113,7 @@
   .onboarding-brand .brand-logo,
   .onboarding-uninstalled-card,
   .onboarding-subview-card,
+  .onboarding-ready,
   .onboarding-pup-hop.is-hopping,
   .onboarding-pup-sleep,
   .onboarding-pup-bubble {

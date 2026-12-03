@@ -116,12 +116,15 @@ writes retain the current step across restarts.
 Setup has two focused screens before opening Home directly:
 
 1. **Preferences (`welcome`)**: Offers live interface language (`简体中文` /
-   `English`), live theme wireframes (**System**, **Light**, **Dark**), and
-   palette (**Neutral**, **Warm**, **High contrast**), with a quiet pixel pup on
-   the card rim. **Continue** saves `connect` and opens AI setup.
+   `English`), theme previews (**System**, **Light**, **Dark**) and palette
+   (**Neutral**, **Warm**, **High contrast**), with a quiet pixel pup on the
+   card rim. The previews are the ones Settings → Appearance shows
+   (`src/renderer/theme-preview.tsx`). **Continue** saves `connect` and opens
+   AI setup.
 2. **Connect AI (`connect`)**: Organizes AI connections as grouped lists.
    Coding agent CLIs detected on the machine sit in **Detected on this device**
-   at the top; **Model providers** follows with connected services, popular
+   at the top, with a status line only when one is signed out, needs a check
+   or is ready; **Model providers** follows, searchable at the top of its card, with connected services, popular
    cloud providers, local **Ollama** and **LM Studio** presets, expandable
    **More**, and **Custom**; uninstalled CLIs stay tucked inside a collapsed
    **Use a local coding agent** disclosure below so they remain reachable
@@ -141,14 +144,16 @@ provider row switches back from a CLI to built-in model providers. Local
 **Ollama** and **LM Studio** rows pre-fill the inline custom-provider form, and
 **Custom** opens a blank inline form without stacking a modal dialog.
 
-Once a model is ready, the **Default model** bar previews or switches the
+The step scrolls as one area. Once a model is ready, the footer shows the
+**Default model** choice above **Enter studio**; it previews or switches the
 conversation model for the active source (`/models?runtimes=1`, polling catalogs
 that report `loadingRuntimes` while keeping ready models usable). Native CLI
 defaults save `nativeReasoningLevel`; provider defaults save `reasoningLevel`.
 **Enter studio** saves the chosen default, records `completed` (requiring an
 enabled, visible provider language model or an enabled coding agent model,
-without sending inference), and opens Home directly. When no model is ready,
-**Skip for now** records `skipped` and enters Home so users can explore first.
+without sending inference), and opens Home directly. Until a model is ready,
+the footer holds only **Skip for now**, which records `skipped` and enters
+Home so users can explore first.
 Image, video, 3D, and audio providers are connected later in **Settings →
 Providers**. Reopening setup from **Settings → About** shows a **Close** button
 that dismisses the replay without overwriting saved state.

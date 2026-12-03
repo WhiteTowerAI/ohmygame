@@ -59,6 +59,7 @@ import { OnboardingAgents } from "./onboarding-agents.js";
 import { OnboardingPup } from "./onboarding-pup.js";
 import { FluidList } from "./onboarding-list.js";
 import { BrandLogo } from "./brand-logo.js";
+import { SystemThemePreview, ThemePreview } from "./theme-preview.js";
 import {
   readAppearance,
   readPalette,
@@ -137,7 +138,6 @@ export function Onboarding({
     undefined,
     catalog.defaultModel,
   );
-  const model = phase === "ready" ? preferredModel : undefined;
   const activeAgent =
     selectedAgent ??
     (isAgentRuntimeId(preferredModel?.provider)
@@ -416,15 +416,9 @@ export function Onboarding({
                   }}
                 >
                   {value === "system" ? (
-                    <span
-                      className="onboarding-wireframe-split"
-                      aria-hidden="true"
-                    >
-                      <StudioWireframe appearance="light" palette={palette} />
-                      <StudioWireframe appearance="dark" palette={palette} />
-                    </span>
+                    <SystemThemePreview palette={palette} />
                   ) : (
-                    <StudioWireframe appearance={value} palette={palette} />
+                    <ThemePreview appearance={value} palette={palette} />
                   )}
                   <span className="onboarding-theme-name">
                     {t(`settings.appearance.${value}`)}
@@ -612,19 +606,6 @@ export function Onboarding({
         />
       </OnboardingAgents>
 
-      {agentModel ? (
-        <ReadyModel
-          models={agentModels}
-          model={agentModel}
-          busy={busy}
-          onChange={(next) => {
-            setSelectedModels((value) => ({ ...value, [activeAgent]: next }));
-            setError(undefined);
-            failedAction.current = undefined;
-          }}
-        />
-      ) : null}
-
       {catalog.loadingRuntimes?.length ? (
         <p className="onboarding-subtle-status" role="status">
           <Spinner size="xs" aria-hidden="true" />
@@ -694,26 +675,40 @@ export function Onboarding({
             >
               {t("onboarding.continue")}
             </PrimaryAction>
-          ) : (
+          ) : // The way in appears once there is a model to work with; until
+          // then the one thing to press is in the lists above.
+          agentModel ? (
             <>
+              <ReadyModel
+                models={agentModels}
+                model={agentModel}
+                busy={busy}
+                onChange={(next) => {
+                  setSelectedModels((value) => ({
+                    ...value,
+                    [activeAgent]: next,
+                  }));
+                  setError(undefined);
+                  failedAction.current = undefined;
+                }}
+              />
               <PrimaryAction
-                disabled={busy || !agentModel}
+                disabled={busy}
                 loading={running}
                 onClick={finishSetup}
               >
                 {t("onboarding.enterStudio")}
               </PrimaryAction>
-              {!model ? (
-                <Button
-                  variant="ghost"
-                  className="onboarding-skip-button"
-                  disabled={busy}
-                  onClick={() => void run(() => onFinish("skipped"))}
-                >
-                  {t("onboarding.skipStep")}
-                </Button>
-              ) : null}
             </>
+          ) : (
+            <Button
+              variant="ghost"
+              className="onboarding-skip-button"
+              disabled={busy}
+              onClick={() => void run(() => onFinish("skipped"))}
+            >
+              {t("onboarding.skipStep")}
+            </Button>
           )}
         </footer>
       ) : null}
@@ -781,35 +776,6 @@ function PrimaryAction({
         </span>
       ) : null}
     </button>
-  );
-}
-
-/** Tiny wireframe of the real studio (sidebar + canvas sheet), styled by tokens.css. */
-function StudioWireframe({
-  appearance,
-  palette,
-}: {
-  appearance: "light" | "dark";
-  palette: Palette;
-}) {
-  return (
-    <span
-      className="onboarding-wireframe"
-      data-appearance={appearance}
-      data-palette={palette}
-      aria-hidden="true"
-    >
-      <span className="onboarding-wireframe-rail">
-        <i />
-        <i />
-        <i />
-      </span>
-      <span className="onboarding-wireframe-sheet">
-        <i />
-        <i />
-        <b />
-      </span>
-    </span>
   );
 }
 
@@ -1052,18 +1018,17 @@ function ProviderPicker({
         </Button>
       </div>
 
-      <label className="onboarding-search">
-        <Search size="sm" aria-hidden="true" />
-        <input
-          type="search"
-          aria-label={t("providers.search")}
-          placeholder={t("onboarding.searchProviders")}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-      </label>
-
       <div className="onboarding-card onboarding-provider-card">
+        <label className="onboarding-search">
+          <Search size="sm" aria-hidden="true" />
+          <input
+            type="search"
+            aria-label={t("providers.search")}
+            placeholder={t("onboarding.searchProviders")}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
         {loading ? (
           <p className="onboarding-card-status" role="status">
             <Spinner size="sm" />
