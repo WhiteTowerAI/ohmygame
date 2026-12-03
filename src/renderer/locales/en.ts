@@ -3311,7 +3311,6 @@ const en = {
     workspaces: "Plugin workspaces",
     startTitle: "What should your plugin do?",
     starter: {
-      skill: { label: "Skill", prompt: "Make a Skill that teaches the agent to " },
       panel: { label: "Panel", prompt: "Make a panel in the project workspace that shows " },
       tool: { label: "Tool", prompt: "Make a tool the agent can call to " },
       mcp: { label: "MCP", prompt: "Connect this MCP server: " },

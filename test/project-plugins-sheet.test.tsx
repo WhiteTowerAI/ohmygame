@@ -32,8 +32,6 @@ const api = {
     changes = changes.map((change) => change.id === id ? { ...change, undone: true } : change);
   }),
 };
-// The Skills tab is hidden in the app for now; these tests cover it as it is when shown.
-vi.doMock(path.resolve("src/renderer/skills-entry.ts"), () => ({ SKILLS_ENTRY_VISIBLE: true }));
 vi.doMock(path.resolve("src/renderer/api.ts"), async () => ({
   ...(await vi.importActual(path.resolve("src/renderer/api.ts"))),
   ...api,
