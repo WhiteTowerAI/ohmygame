@@ -590,7 +590,7 @@ function olderThanTested(agent: AgentRuntimeStatus): boolean {
   return false;
 }
 
-function agentSummary(agent: AgentRuntimeStatus): string {
+export function agentSummary(agent: AgentRuntimeStatus): string {
   if (!agent.installed)
     return t(
       agent.diagnostics.some((item) => item.code === "invalid-executable")

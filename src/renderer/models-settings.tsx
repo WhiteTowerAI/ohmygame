@@ -37,7 +37,11 @@ import {
   readPluginMarket,
   listStorePlugins,
   setStorePluginEveryProject,
+  listAgentRuntimes,
+  MODELS_CHANGED_EVENT,
 } from "./api.js";
+import type { AgentRuntimeId, AgentRuntimeStatus } from "../shared/agent-runtimes.js";
+import { AgentMark, agentSummary } from "./coding-agents-settings.js";
 import { AUDIO_VOICE_ID_MAX_LENGTH, AUDIO_VOICE_ID_PATTERN, findVolcengineTtsVoice, type AudioModel } from "../shared/audio.js";
 import { DoubaoVoiceOptions, DoubaoVoiceSample } from "./doubao-voices.js";
 import { PROVIDER_ICONS } from "./provider-icons.js";
@@ -96,18 +100,20 @@ const PROVIDER_CAPABILITY_LABELS: Record<ProviderCapability, string> = {
   audio: t("capability.audio"),
 };
 
-export function ModelsSettings({ view, link, onViewChange, onOpenAgents }: { view: ModelsView; link?: ProvidersLink; onViewChange: (view: ModelsView) => void; onOpenAgents: () => void }) {
+/** `onOpenAgents` opens Agents, or one agent's page there. */
+export function ModelsSettings({ view, link, onViewChange, onOpenAgents }: { view: ModelsView; link?: ProvidersLink; onViewChange: (view: ModelsView) => void; onOpenAgents: (agent?: AgentRuntimeId) => void }) {
   const [pickedFilter, setFilter] = useState<ProviderFilter>(link?.kind ?? "all");
   useEffect(() => { setFilter(link?.kind ?? "all"); }, [link]);
   const openProvider = (provider: ProviderSummary): void => onViewChange({ page: "provider", provider });
-  if (view.page === "providers") return <ProviderList pickedFilter={pickedFilter} onFilterChange={setFilter} onProvider={openProvider} />;
-  return <ProviderAuthView provider={view.provider} onBack={() => onViewChange({ page: "providers" })} onCompleted={() => onViewChange({ page: "providers" })} onOpenAgents={onOpenAgents} />;
+  if (view.page === "providers") return <ProviderList pickedFilter={pickedFilter} onFilterChange={setFilter} onProvider={openProvider} onAgent={onOpenAgents} />;
+  return <ProviderAuthView provider={view.provider} onBack={() => onViewChange({ page: "providers" })} onCompleted={() => onViewChange({ page: "providers" })} onOpenAgents={() => onOpenAgents()} />;
 }
 
-function ProviderList({ pickedFilter, onFilterChange, onProvider }: {
+function ProviderList({ pickedFilter, onFilterChange, onProvider, onAgent }: {
   pickedFilter: ProviderFilter;
   onFilterChange: (filter: ProviderFilter) => void;
   onProvider: (provider: ProviderSummary) => void;
+  onAgent: (agent: AgentRuntimeId) => void;
 }) {
   const auth = useAuth();
   const userId = auth.state.status === "signed-in" ? auth.state.user.id : undefined;
@@ -139,6 +145,7 @@ function ProviderList({ pickedFilter, onFilterChange, onProvider }: {
     });
     return () => { active = false; stop(); };
   }, [userId]);
+  const agents = useCodingAgents();
   async function toggleProvider(provider: ProviderSummary, enabled: boolean): Promise<void> {
     setPending((current) => new Set(current).add(provider.id));
     setError(undefined);
@@ -201,8 +208,11 @@ function ProviderList({ pickedFilter, onFilterChange, onProvider }: {
   const connectedProviders = groupProviders(listedProviders.filter((provider) => !provider.plugin), grouping).connected;
   // Connections, then plugins' providers, connected ones first.
   const added = new Set<ProviderSummary>([...connectedProviders, ...addedFirstBy(pluginProviders, (provider) => provider.status === "connected")]);
+  // A coding agent that is on and signed in counts as added too.
+  const readyAgents = (agents ?? []).filter(agentReady);
+  const addedCount = added.size + readyAgents.length;
   // Added goes with the last provider in it, and the list shows them all again.
-  const capability = pickedFilter === "added" && !added.size ? "all" : pickedFilter;
+  const capability = pickedFilter === "added" && !addedCount ? "all" : pickedFilter;
   const addedFirst = <T extends ProviderSummary>(list: readonly T[]): T[] => addedFirstBy(list, (provider) => added.has(provider));
   // The market says which plugins are gateways, for one whose package doesn't yet.
   const gatewayPlugins = new Set(market?.filter((plugin) => isGatewayPlugin(plugin.categories)).map((plugin) => plugin.id));
@@ -223,9 +233,14 @@ function ProviderList({ pickedFilter, onFilterChange, onProvider }: {
   const moreProviders = addedFirst([...more].sort((first, second) => first.name.localeCompare(second.name, language)));
   const moreShown = moreOpen ? moreProviders : moreProviders.filter((provider) => added.has(provider));
   const filtering = capability !== "all" || Boolean(normalizedQuery);
+  // The coding agents the model picker lists beside providers, which answer in language only.
+  const agentRows = capability === "all" || capability === "language" || capability === "added"
+    ? (capability === "added" ? readyAgents : agents ?? []).filter((agent) => !normalizedQuery
+      || [agent.name, t("providers.group.agents"), PROVIDER_CAPABILITY_LABELS.language].some((value) => value.toLowerCase().includes(normalizedQuery)))
+    : [];
   // With nothing connected yet, the page is one path: choose a provider below.
   const hasConnections = connectedProviders.length > 0 || pluginProviders.some((provider) => provider.status === "connected");
-  const filters = added.size ? [PROVIDER_CAPABILITY_FILTERS[0]!, { value: "added" as const, label: `${t("providers.filterAdded")} ${added.size}` }, ...PROVIDER_CAPABILITY_FILTERS.slice(1)] : PROVIDER_CAPABILITY_FILTERS;
+  const filters = addedCount ? [PROVIDER_CAPABILITY_FILTERS[0]!, { value: "added" as const, label: `${t("providers.filterAdded")} ${addedCount}` }, ...PROVIDER_CAPABILITY_FILTERS.slice(1)] : PROVIDER_CAPABILITY_FILTERS;
   return (
     <>
       {adding ? <CustomProviderDialog initialProvider={adding === "custom" ? undefined : LOCAL_MODEL_PROVIDERS[adding]} onClose={() => setAdding(undefined)} onSaved={(saved) => {
@@ -259,11 +274,14 @@ function ProviderList({ pickedFilter, onFilterChange, onProvider }: {
           <Tabs variant="pills" label={t("providers.filterLabel")} tabs={filters} value={capability} onChange={onFilterChange} />
         </div>
         {loading ? <div className="settings-loading-row"><Spinner size="md" />{t("providers.loadingProviders")}</div> : null}
-        {!loading && catalogue.length === 0 ? <SettingsNote>{t("providers.noMatch")}</SettingsNote> : null}
+        {!loading && catalogue.length === 0 && !agentRows.length ? <SettingsNote>{t("providers.noMatch")}</SettingsNote> : null}
+        {/* A filtered list runs long, so the agents lead it. */}
+        {filtering && agentRows.length ? <CodingAgentGroup agents={agentRows} onAgent={onAgent} /> : null}
         {filtering && catalogue.length ? <ProviderGroup {...rowActions} title={capability === "added" && !normalizedQuery ? t("providers.group.added") : t("providers.group.providers")} providers={catalogue} isGateway={isGateway} onProvider={openProvider} /> : null}
         {!filtering && freeProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.free")} providers={freeProviders} onProvider={openProvider} /> : null}
         {!filtering && popularProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.popular")} providers={popularProviders} onProvider={openProvider} /> : null}
         {!filtering && gatewayProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.gateways")} providers={gatewayProviders} onProvider={openProvider} /> : null}
+        {!filtering && agentRows.length ? <CodingAgentGroup agents={agentRows} onAgent={onAgent} /> : null}
         {!filtering && localProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.local")} providers={localProviders} onProvider={openProvider} /> : null}
         {!filtering && moreProviders.length ? (
           <SettingsGroup label={t("providers.group.more")} title={
@@ -392,6 +410,54 @@ function ProviderRow({ detail, featured = false, gateway = false, onProvider, pr
         </Button>
       )}
     </SettingsRow>
+  );
+}
+
+/** The coding agents on this computer, refreshed when models change; their errors show on Agents. */
+function useCodingAgents(): AgentRuntimeStatus[] | undefined {
+  const [agents, setAgents] = useState<AgentRuntimeStatus[]>();
+  useEffect(() => {
+    let active = true;
+    const load = () => void listAgentRuntimes().then((loaded) => { if (active) setAgents(loaded); }, () => undefined);
+    load();
+    window.addEventListener(MODELS_CHANGED_EVENT, load);
+    return () => { active = false; window.removeEventListener(MODELS_CHANGED_EVENT, load); };
+  }, []);
+  return agents;
+}
+
+const agentReady = (agent: AgentRuntimeStatus): boolean => agent.installed && agent.enabled && agent.auth.status !== "signed-out";
+
+/**
+ * Coding agents, as the model picker lists them beside providers. They bring
+ * their own accounts, so each row opens its page under Agents, the one place
+ * they are set up.
+ */
+function CodingAgentGroup({ agents, onAgent }: { agents: AgentRuntimeStatus[]; onAgent: (agent: AgentRuntimeId) => void }) {
+  const title = t("providers.group.agents");
+  return (
+    <SettingsGroup label={title} title={<>{title} <span className="settings-count">{agents.length}</span></>} description={t("settings.agents.codingHint")}>
+      {agents.map((agent) => {
+        const action = agent.installed ? t("codingAgents.manage", { name: agent.name }) : t("codingAgents.setUp", { name: agent.name });
+        return (
+          <SettingsRow
+            key={agent.id}
+            className="settings-provider-row"
+            icon={<AgentMark id={agent.id} iconRevision={agent.iconRevision} />}
+            title={<span className="settings-provider-name">{agent.name}</span>}
+            description={
+              <span className="settings-meta settings-provider-details">
+                <span className="settings-provider-description">{agent.installed && !agent.enabled ? t("common.disabled") : agentSummary(agent)}</span>
+                <span className="settings-meta"><span className="settings-cap">{PROVIDER_CAPABILITY_LABELS.language}</span></span>
+              </span>
+            }
+            onClick={() => onAgent(agent.id)}
+          >
+            <IconButton size="sm" label={action} onClick={() => onAgent(agent.id)}><ChevronRight size="md" /></IconButton>
+          </SettingsRow>
+        );
+      })}
+    </SettingsGroup>
   );
 }
 

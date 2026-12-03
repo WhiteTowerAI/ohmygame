@@ -4,11 +4,12 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CustomProviderDetails, ProviderSummary } from "../src/shared/contracts.js";
+import type { AgentRuntimeStatus } from "../src/shared/agent-runtimes.js";
 import { defaultModel3DSettings } from "../src/shared/custom-models.js";
 
-const api = { balance: vi.fn(), providers: vi.fn(), custom: vi.fn(), enabled: vi.fn(), remove: vi.fn(), market: vi.fn(), storePlugins: vi.fn(), everyProject: vi.fn() };
+const api = { balance: vi.fn(), providers: vi.fn(), custom: vi.fn(), enabled: vi.fn(), remove: vi.fn(), market: vi.fn(), storePlugins: vi.fn(), everyProject: vi.fn(), agents: vi.fn() };
 vi.doMock(path.resolve("src/renderer/api.ts"), () => ({
-  setProviderEnabled: api.enabled, model3DBalance: api.balance, listProviders: api.providers, getCustomProvider: api.custom, removeProvider: api.remove, readPluginMarket: api.market, listStorePlugins: api.storePlugins, setStorePluginEveryProject: api.everyProject, MODELS_CHANGED_EVENT: "ohmygame-models-changed",
+  setProviderEnabled: api.enabled, model3DBalance: api.balance, listProviders: api.providers, getCustomProvider: api.custom, removeProvider: api.remove, readPluginMarket: api.market, listStorePlugins: api.storePlugins, setStorePluginEveryProject: api.everyProject, listAgentRuntimes: api.agents, MODELS_CHANGED_EVENT: "ohmygame-models-changed",
 }));
 vi.doMock(path.resolve("src/renderer/auth.tsx"), () => ({ useAuth: () => ({ state: { status: "signed-in", user: { id: "u", name: "Player" } }, openSignIn: vi.fn() }) }));
 vi.doMock(path.resolve("src/renderer/provider-models.tsx"), () => ({ ProviderModels: ({ providerId }: { providerId: string }) => <div data-model-provider={providerId}>Models</div> }));
@@ -24,6 +25,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   api.balance.mockResolvedValue({ balance: 10 });
   api.market.mockResolvedValue({ status: "ready", plugins: [], blocked: [] });
+  api.agents.mockResolvedValue([]);
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -325,4 +327,45 @@ it("finds more providers in Discover, at the section for the kind picked", async
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === "Language")!.click());
   await act(async () => browse().click());
   expect(window.location.hash).toBe("#/plugins?section=models-language");
+});
+
+it("lists coding agents beside language providers, each opening its page under Agents", async () => {
+  const agent = (id: AgentRuntimeStatus["id"], name: string, change: Partial<AgentRuntimeStatus> = {}): AgentRuntimeStatus => ({
+    id, name, enabled: true, autoContinue: true, installed: true, version: "1.0.0",
+    auth: { status: "signed-in", billing: "subscription" }, permissionMode: "default", diagnostics: [], ...change,
+  });
+  api.providers.mockResolvedValue([{ ...provider("tripo"), configured: false, status: "not_configured" }]);
+  api.agents.mockResolvedValue([
+    agent("claude-code-cli", "Claude Code"),
+    agent("codex-cli", "Codex", { auth: { status: "signed-out", billing: "subscription" } }),
+    agent("opencode-cli", "OpenCode", { installed: false, version: undefined }),
+  ]);
+  const openAgents = vi.fn();
+  await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={openAgents} />));
+  const group = () => container.querySelector('[aria-label="Coding agents"]');
+  const names = () => [...group()?.querySelectorAll(".settings-provider-name") ?? []].map((name) => name.textContent);
+  const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  const pick = (label: string) => act(async () => tabs().find((tab) => tab.textContent === label)!.click());
+  await vi.waitFor(() => expect(names()).toEqual(["Claude Code", "Codex", "OpenCode"]));
+
+  // Only a signed-in agent counts as added; agents answer in language only.
+  await pick("Added 1");
+  expect(names()).toEqual(["Claude Code"]);
+  await pick("Language");
+  expect(names()).toHaveLength(3);
+  await pick("3D");
+  expect(group()).toBeNull();
+  expect(container.textContent).toContain("tripo");
+
+  await pick("All");
+  const search = container.querySelector<HTMLInputElement>('[aria-label="All providers"] input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "claude");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(names()).toEqual(["Claude Code"]);
+  expect(container.textContent).not.toContain("No providers match these filters");
+
+  await act(async () => group()!.querySelector<HTMLButtonElement>('button[aria-label="Manage Claude Code"]')!.click());
+  expect(openAgents).toHaveBeenCalledWith("claude-code-cli");
 });
