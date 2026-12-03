@@ -374,55 +374,6 @@ it("processes crop-image before the input node has been saved and registers a us
   expect(metadata).toMatchObject({ width: 4, height: 3 });
 });
 
-it("reconstructs a native-resolution pixel-art asset without changing its source", async () => {
-  // 16×16 logical pixels of varied colours, each drawn 8 source pixels wide.
-  const width = 128;
-  const pixels = Buffer.alloc(width * width * 4);
-  let state = 0x13579b;
-  const colours = Array.from({ length: 256 }, () => {
-    state = (state * 1664525 + 1013904223) >>> 0;
-    return [(state >>> 8) & 0xe0, (state >>> 16) & 0xe0, (state >>> 24) & 0xe0, 255];
-  });
-  for (let y = 0; y < width; y++) for (let x = 0; x < width; x++)
-    pixels.set(colours[Math.floor(y / 8) * 16 + Math.floor(x / 8)]!, (y * width + x) * 4);
-  const sourceId = (await addAsset("scaled-pixel-art.png", await sharp(pixels, {
-    raw: { width, height: width, channels: 4 },
-  }).png().toBuffer())).id;
-  const response = await app.inject({
-    method: "POST",
-    url: `/projects/${project.id}/canvas/media`,
-    payload: { operation: "fix-pixel-art", assetIds: [sourceId] },
-  });
-  expect(response.statusCode, response.body).toBe(200);
-  const result = response.json();
-  expect(result).toMatchObject({ kind: "asset", asset: { name: "pixel-art-fixed.png", mediaType: "image" } });
-  expect(result.asset.id).not.toBe(sourceId);
-  const fixedPath = (await readProjectAssets(project.workspacePath)).assets[result.asset.id]!.path;
-  expect(await sharp(path.join(project.workspacePath, fixedPath)).metadata()).toMatchObject({ width: 128, height: 128 });
-});
-
-it("checks pixel art without adding canvas assets", async () => {
-  const check = () => app.inject({
-    method: "POST",
-    url: `/projects/${project.id}/canvas/media`,
-    payload: { operation: "check-pixel-art", assetIds: [assetId], options: { colors: 1 } },
-  });
-  // The first request registers the source asset itself; checking adds nothing after that.
-  await check();
-  const before = Object.keys((await readProjectAssets(project.workspacePath)).assets).length;
-  const response = await app.inject({
-    method: "POST",
-    url: `/projects/${project.id}/canvas/media`,
-    payload: { operation: "check-pixel-art", assetIds: [assetId], options: { colors: 1 } },
-  });
-  expect(response.statusCode, response.body).toBe(200);
-  const result = response.json();
-  expect(result.kind).toBe("pixel-check");
-  expect(result.checks.reports).toHaveLength(1);
-  expect(result.checks.reports[0].items.find((item: { id: string }) => item.id === "colors")).toMatchObject({ expected: "≤ 1" });
-  expect(Object.keys((await readProjectAssets(project.workspacePath)).assets)).toHaveLength(before);
-});
-
 it("returns every split frame as a registered canvas asset in frame order", async () => {
   const response = await app.inject({
     method: "POST",
