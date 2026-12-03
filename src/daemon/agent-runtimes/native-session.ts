@@ -260,6 +260,8 @@ export class NativeCodingSession implements CodingSession {
   #followUps: Array<{ text: string; images: PromptImage[] }> = [];
   #steering: Array<{ text: string; images: PromptImage[] }> = [];
   #running?: NativeRun;
+  #pendingAgentDriver?: NativeDriver;
+  #scheduleAgentTurn?: (start: () => boolean) => void;
   #readOnly = false;
   #handoff: boolean;
   #nativeSessionId?: string;
@@ -301,7 +303,12 @@ export class NativeCodingSession implements CodingSession {
       model: this.options.model,
       reasoningLevel: this.options.nativeReasoningLevel,
     });
-    driver.onAgentTurn?.(() => driver === this.#driver && this.#agentTurnStarted());
+    driver.onAgentTurn?.(() => {
+      if (driver !== this.#driver || this.#disposed || !driver.runAgentTurn) return false;
+      this.#pendingAgentDriver = driver;
+      this.#offerAgentTurn();
+      return true;
+    });
     return driver;
   }
 
@@ -321,6 +328,10 @@ export class NativeCodingSession implements CodingSession {
   subscribe(listener: (event: CodingSessionEvent) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  onAgentTurnReady(schedule: (start: () => boolean) => void): void {
+    this.#scheduleAgentTurn = schedule;
   }
 
   async prompt(
@@ -360,22 +371,35 @@ export class NativeCodingSession implements CodingSession {
           this.#steering = [];
           break;
         }
-        next = this.#steering.shift() ?? this.#followUps.shift();
+        next = this.#nextMessage();
       }
     } finally {
       this.#running = undefined;
       settle();
       this.#scheduleIdleStop();
       this.#emit({ type: "agent_settled", aborted: controller.signal.aborted });
+      this.#offerAgentTurn();
     }
     // A failed snapshot stops the run before the agent sees the message, as it does for Pi.
     const failure = this.#checkpointFailure as { cause: unknown } | undefined;
     if (failure) throw failure.cause;
   }
 
-  /** Takes a turn the agent started by itself, unless the conversation is busy. */
-  #agentTurnStarted(): boolean {
-    if (this.#running || this.#disposed || !this.#driver.runAgentTurn) return false;
+  /** A separate turn starts once the current run and its checkpoint cleanup are done. */
+  #offerAgentTurn(): void {
+    const driver = this.#pendingAgentDriver;
+    if (!driver || this.#running || this.#disposed) return;
+    const start = () => {
+      if (this.#pendingAgentDriver !== driver || this.#driver !== driver || this.#running || this.#disposed) return false;
+      this.#pendingAgentDriver = undefined;
+      this.#startAgentTurn();
+      return true;
+    };
+    if (this.#scheduleAgentTurn) this.#scheduleAgentTurn(start);
+    else start();
+  }
+
+  #startAgentTurn(): void {
     const controller = new AbortController();
     let settle!: () => void;
     const done = new Promise<void>((resolve) => {
@@ -388,8 +412,8 @@ export class NativeCodingSession implements CodingSession {
       settle();
       this.#scheduleIdleStop();
       this.#emit({ type: "agent_settled", aborted: controller.signal.aborted });
+      this.#offerAgentTurn();
     });
-    return true;
   }
 
   async #runAgentTurn(signal: AbortSignal): Promise<void> {
@@ -412,7 +436,7 @@ export class NativeCodingSession implements CodingSession {
     if (outcome.status === "completed" || this.#canContinueAfter(outcome)) this.#storeNativeState("ready");
     else await this.#resetContext();
     // Messages sent while it ran waited for it, as they wait for a turn of the person's.
-    let next = outcome.status === "completed" ? this.#steering.shift() ?? this.#followUps.shift() : undefined;
+    let next = outcome.status === "completed" ? this.#nextMessage() : undefined;
     if (outcome.status === "failed") {
       this.#followUps = [];
       this.#steering = [];
@@ -423,8 +447,13 @@ export class NativeCodingSession implements CodingSession {
         this.#steering = [];
         break;
       }
-      next = this.#steering.shift() ?? this.#followUps.shift();
+      next = this.#nextMessage();
     }
+  }
+
+  #nextMessage(): { text: string; images: PromptImage[] } | undefined {
+    if (this.#pendingAgentDriver) return undefined;
+    return this.#steering.shift() ?? this.#followUps.shift();
   }
 
   async followUp(prompt: string, images?: PromptImage[]): Promise<void> {
@@ -509,6 +538,7 @@ export class NativeCodingSession implements CodingSession {
       this.#running = undefined;
       settle();
       this.#scheduleIdleStop();
+      this.#offerAgentTurn();
     }
   }
 
@@ -778,7 +808,7 @@ export class NativeCodingSession implements CodingSession {
   #stopIdleProcess(): void {
     if (this.#running || this.#disposed) return;
     const idle = this.#driver;
-    if (idle.hasBackgroundWork?.()) {
+    if (this.#pendingAgentDriver === idle || idle.hasBackgroundWork?.()) {
       this.#scheduleIdleStop();
       return;
     }
@@ -817,6 +847,8 @@ export class NativeCodingSession implements CodingSession {
     this.#nativeSessionId = undefined;
     this.#interrupted = false;
     this.#pendingUserMessageId = undefined;
+    this.#driver.onAgentTurn?.(undefined);
+    this.#pendingAgentDriver = undefined;
     await this.#driver.dispose();
     this.#driver = this.#createDriver(undefined);
     this.#handoff = hasMessages(this.sessionManager.getBranch());

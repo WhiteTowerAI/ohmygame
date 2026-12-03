@@ -81,6 +81,7 @@ export interface CodingSession {
   steer?(prompt: string, images?: PiPromptImage[]): Promise<unknown>;
   compact?(customInstructions?: string): Promise<unknown>;
   abortCompaction?(): void;
+  onAgentTurnReady?(schedule: (start: () => boolean) => void): void;
   getContextUsage?(): AgentContextUsage | undefined;
   nativeActivity?(): NativeActivity | undefined;
   answerNativeApproval?(requestId: string, decision: ApprovalDecision): boolean;
@@ -516,6 +517,8 @@ interface ActiveTurn {
   source?: PromptSource;
   /** The coding agent began this turn by itself, so no message of the person's starts it. */
   initiator?: "agent";
+  /** Codex already started another turn. Take it after closing this one. */
+  nextAgentTurn?: () => boolean;
   mentions: PluginMention[];
   images: PromptImage[];
   references: PromptReference[];
@@ -1283,8 +1286,7 @@ export class AgentManager {
   /**
    * Shows a turn the coding agent began by itself, such as when its background
    * work ended, as a turn of the conversation: it runs, can be stopped, and
-   * messages sent meanwhile wait for it. A turn of the conversation's own that
-   * is already open shows it instead.
+   * messages sent meanwhile wait for it.
    */
   #startAgentTurn(project: ProjectState, conversation: StoredConversation, done: Promise<void>): void {
     const key = conversationKey(project.id, conversation.summary.id);
@@ -1819,10 +1821,13 @@ export class AgentManager {
         this.#finishQuestionnaire(projectId, active, pending, { cancelled: true, answers: [] });
       }
       if (active.images.length && active.startedEventId !== undefined) this.events.expireThrough(projectId, active.startedEventId);
-      if ((this.#pendingPrompts.get(key)?.length ?? 0) > 0 || (this.#steeringPrompts.get(key)?.length ?? 0) > 0) {
-        this.#sessions.get(key)?.session.clearQueue?.();
+      // If Codex is already running its next turn, queued messages follow that turn.
+      if (this.#closing || !active.nextAgentTurn?.()) {
+        if ((this.#pendingPrompts.get(key)?.length ?? 0) > 0 || (this.#steeringPrompts.get(key)?.length ?? 0) > 0) {
+          this.#sessions.get(key)?.session.clearQueue?.();
+        }
+        this.#clearPending(projectId, active.conversationId);
       }
-      this.#clearPending(projectId, active.conversationId);
       if (result === "completed" && !this.#closing) this.options.onRunCompleted?.(project);
       this.#flushInvalidatedProject(projectId);
     });
@@ -1914,6 +1919,7 @@ export class AgentManager {
         this.#activeTurns.delete(key);
         this.#setState(project.id, active.conversationId, { status: "idle" });
         this.events.publish(project.id, "agent.cancelled", {}, eventScope(active));
+        if (!this.#closing) active.nextAgentTurn?.();
         this.#flushInvalidatedProject(project.id);
         return;
       }
@@ -1924,6 +1930,7 @@ export class AgentManager {
       this.#activeTurns.delete(key);
       this.#setState(project.id, active.conversationId, error ? { status: "error", error } : { status: "idle" });
       this.events.publish(project.id, error ? "agent.error" : "agent.completed", error ? { error } : {}, eventScope(active));
+      if (!this.#closing) active.nextAgentTurn?.();
       this.#flushInvalidatedProject(project.id);
     }
   }
@@ -1990,6 +1997,12 @@ export class AgentManager {
       : this.#forwardEvent(project.id, conversation.summary.id, event));
     const managed: ManagedSession = { session, unsubscribe, lastUsed: Date.now(), ...(session.runtime ? { runtimeRevision: runtimeRevisions.get(session.runtime) ?? 0 } : {}) };
     this.#sessions.set(key, managed);
+    session.onAgentTurnReady?.((start) => {
+      if (this.#closing || this.#sessions.get(key) !== managed) return;
+      const active = this.#activeTurns.get(key);
+      if (active) active.nextAgentTurn = start;
+      else start();
+    });
     this.#idleSessionSweep ??= setInterval(() => this.#releaseIdleSessions(), IDLE_SESSION_SWEEP_MS);
     this.#idleSessionSweep.unref();
     return managed;
@@ -2021,6 +2034,7 @@ export class AgentManager {
       active.checkpointId = undefined;
       active.prompt = started.prompt;
       active.source = undefined;
+      active.initiator = undefined;
       active.mentions = started.mentions;
       active.images = started.images;
       active.references = started.references;

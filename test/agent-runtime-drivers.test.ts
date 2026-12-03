@@ -3683,6 +3683,34 @@ describe("ACP adapter", () => {
     expect(recording.calls).toContain("text:text-0:Answer");
   });
 
+  it("keeps Codex turns that start in the foreground completion batch separate", async () => {
+    const running = { sessionUpdate: "state_update", state: "running" };
+    codexAcp({
+      prompt: ({ update, reply, cli }) => {
+        update(recorded("m1"));
+        reply({ messageId: "m1" });
+        const batch = [said("Foreground"), idle(), running, said("First background result"), idle(), running, said("Second background result"), idle()];
+        cli.line(batch.map((update) => JSON.stringify({
+          jsonrpc: "2.0", method: "session/update", params: { sessionId: "root", update },
+        })).join("\n"));
+      },
+    });
+    const driver = await codexAcpDriver();
+    const started = vi.fn(() => true);
+    driver.onAgentTurn(started);
+    const signal = new AbortController().signal;
+    const foreground = recordingSink();
+    await driver.runTurn({ text: "Hi", images: [], readOnly: false }, foreground.sink, signal);
+    expect(foreground.calls.filter((call) => call.startsWith("text:"))).toEqual(["text:text-0:Foreground"]);
+    expect(started).toHaveBeenCalledOnce();
+    for (const text of ["First background result", "Second background result"]) {
+      const background = recordingSink();
+      await expect(driver.runAgentTurn(false, background.sink, signal)).resolves.toEqual({ status: "completed" });
+      expect(background.calls.filter((call) => call.startsWith("text:"))).toEqual([`text:text-0:${text}`]);
+    }
+    expect(started).toHaveBeenCalledTimes(2);
+  });
+
   it("stops a Codex ACP turn that does not report its end without stopping Codex", async () => {
     const { clis, send } = codexAcp({
       prompt: ({ update, reply }) => {
@@ -3745,16 +3773,35 @@ describe("ACP adapter", () => {
     expect(driver.nativeActivity()?.tasks).toEqual([expect.objectContaining({ title: "Worker", status: "interrupted" })]);
   });
 
-  it("continues from the conversation when Codex cannot open its session again, unless another client holds it", async () => {
-    const failure: { code: number; message: string; data?: unknown } = { code: -32603, message: "no rollout found for thread id root" };
-    codexAcp({ resume: ({ fail }) => fail(failure.code, failure.message, failure.data) });
-    const removed = await codexAcpDriver("root");
-    await expect(removed.runTurn({ text: "Hi", images: [], readOnly: false }, recordingSink().sink, new AbortController().signal))
-      .rejects.toBeInstanceOf(NativeSessionExpiredError);
-    Object.assign(failure, { code: -32600, message: "This Codex session is in use by another Codex client", data: { reason: "thread_active_writer" } });
-    const held = await codexAcpDriver("root");
-    await expect(held.runTurn({ text: "Hi", images: [], readOnly: false }, recordingSink().sink, new AbortController().signal))
-      .resolves.toMatchObject({ status: "failed", error: expect.stringContaining("in use by another Codex client") });
+  it.each([
+    { code: -32002, message: "Session not found: root", data: { sessionId: "root" } },
+    { code: -32600, message: "Session is archived: root", data: { reason: "archived", sessionId: "root" } },
+  ])("continues from the conversation if ACP reports $message", async ({ code, message, data }) => {
+    codexAcp({ resume: ({ fail }) => fail(code, message, data) });
+    const driver = await codexAcpDriver("root");
+    await expect(driver.runTurn({ text: "Hi", images: [], readOnly: false }, recordingSink().sink, new AbortController().signal))
+      .rejects.toThrow(NativeSessionExpiredError);
+  });
+
+  it.each([
+    { code: -32603, message: "Temporary internal error", data: undefined },
+    { code: -32600, message: "This Codex session is in use by another Codex client", data: { reason: "thread_active_writer" } },
+  ])("retries the same Codex session after $message", async ({ code, message, data }) => {
+    let resumes = 0;
+    const { received } = codexAcp({
+      resume: ({ reply, fail }) => { if (resumes++ === 0) fail(code, message, data); else reply({}); },
+      prompt: ({ update, reply }) => { update(recorded("m1")); reply({ messageId: "m1" }); update(idle()); },
+    });
+    const driver = await codexAcpDriver("root");
+    const signal = new AbortController().signal;
+    await expect(driver.runTurn({ text: "Hi", images: [], readOnly: false }, recordingSink().sink, signal))
+      .resolves.toEqual({ status: "failed", error: message, resumable: true, inputAccepted: false });
+    await expect(driver.runTurn({ text: "Try again", images: [], readOnly: false }, recordingSink().sink, signal))
+      .resolves.toEqual({ status: "completed" });
+    expect(received.filter(({ method }) => method === "session/resume").map(({ params }) => params)).toEqual([
+      expect.objectContaining({ sessionId: "root" }), expect.objectContaining({ sessionId: "root" }),
+    ]);
+    expect(received.some(({ method }) => method === "session/new")).toBe(false);
   });
 
   it("hands a turn Codex starts by itself to the conversation, with what it sent before it was taken", async () => {

@@ -29,6 +29,8 @@ import { BRIDGE_SERVER_NAME } from "./tool-bridge.js";
 const PROTOCOL_VERSION = 1;
 /** The error an agent returns when it needs signing in first. */
 const AUTH_REQUIRED = -32000;
+/** Codex ACP's error for a missing stored session. */
+const SESSION_NOT_FOUND = -32002;
 const ACP_CLIENT = { name: "ohmygame", title: "OhMyGame", version: "1" };
 /** How long a stopped Codex turn may take to report its end before the conversation stops waiting for it. */
 const STOP_GRACE_MS = 1_000;
@@ -411,8 +413,8 @@ export class AcpDriver implements NativeDriver {
   #draining = false;
   /** Questions Codex may withdraw, by the id of the request that asked them. */
   readonly #questions = new Map<string | number, AbortController>();
-  /** A turn Codex started by itself that the conversation has not taken yet: what it sent so far. */
-  #agentTurn?: AgentTurnStart;
+  /** Turns Codex started while the conversation was still closing the preceding turn. */
+  readonly #agentTurns: AgentTurnStart[] = [];
   #onAgentTurn?: () => boolean;
 
   constructor(
@@ -495,10 +497,10 @@ export class AcpDriver implements NativeDriver {
     sink: NativeTurnSink,
     signal: AbortSignal,
   ): Promise<NativeTurnOutcome> {
-    const pending = this.#agentTurn;
-    this.#agentTurn = undefined;
+    if (this.#turn) return { status: "completed" };
+    const pending = this.#agentTurns.shift();
+    if (!pending) return { status: "completed" };
     const state = this.#state;
-    if (!pending || !state || this.#turn) return { status: "completed" };
     const turn: AcpTurn = {
       sink,
       signal,
@@ -512,12 +514,13 @@ export class AcpDriver implements NativeDriver {
     const completion = new Promise<Record<string, unknown>>((resolve) => { turn.complete = resolve; });
     this.#turn = turn;
     try {
-      if (!state.reported) {
+      if (state && !state.reported) {
         state.reported = true;
         sink.nativeSession(state.sessionId);
       }
       for (const params of pending.updates) this.#notification("session/update", params, true);
       if (pending.idle) this.#endTurn(turn, pending.idle);
+      this.#offerAgentTurn();
       return await this.#outcome(turn, await this.#untilStopped(completion, signal));
     } catch (cause) {
       this.#closeText(turn);
@@ -643,7 +646,7 @@ export class AcpDriver implements NativeDriver {
     const state = this.#state ?? (await this.#starting?.catch(() => undefined));
     this.#state = undefined;
     this.#starting = undefined;
-    this.#agentTurn = undefined;
+    this.#agentTurns.length = 0;
     if (!state) return;
     state.lifetime.abort();
     this.#activity?.disconnect();
@@ -706,7 +709,8 @@ export class AcpDriver implements NativeDriver {
           lifetime.abort();
           if (this.#state?.connection === connection) {
             this.#activity?.disconnect();
-            if (this.#agentTurn) this.#agentTurn.idle = { stopReason: "error", error: { message: failure } };
+            const pending = this.#agentTurns.at(-1);
+            if (pending) pending.idle ??= { stopReason: "error", error: { message: failure } };
             this.#turn?.complete?.({ stopReason: "error", error: { message: failure } });
             this.#state = undefined;
           }
@@ -759,9 +763,8 @@ export class AcpDriver implements NativeDriver {
         } catch (cause) {
           const code = rpcErrorCode(cause);
           if (code === AUTH_REQUIRED) throw this.#signedOut();
-          // Another Codex client holding the session is for the person to close; anything else
-          // Codex cannot open again (removed, or from an older Codex) continues from the conversation.
-          if (v2 && record(rpcErrorData(cause))?.reason === "thread_active_writer") throw cause;
+          // A transient failure or a session held by another client can be retried with the same ID.
+          if (v2 && code !== SESSION_NOT_FOUND && record(rpcErrorData(cause))?.reason !== "archived") throw cause;
           throw new NativeSessionExpiredError(
             cause instanceof Error ? cause.message : String(cause),
           );
@@ -954,6 +957,7 @@ export class AcpDriver implements NativeDriver {
     if (method !== "session/update" || this.#loading) return;
     const state = this.#state;
     const turn = this.#turn;
+    const pending = !turn && !replay ? this.#agentTurns.at(-1) : undefined;
     const sessionId = params.sessionId;
     if (typeof sessionId !== "string") return;
     const isRoot = sessionId === (state?.sessionId ?? this.#sessionId);
@@ -969,7 +973,7 @@ export class AcpDriver implements NativeDriver {
       if (update.sessionUpdate === "subagent_update" && typeof update.sessionId === "string") {
         const previous = this.#children.get(update.sessionId);
         // One Codex started in a turn the conversation has not taken yet belongs to that turn.
-        if (!turn && this.#agentTurn && !replay) this.#agentTurn.updates.push(params);
+        if (pending && !pending.idle) pending.updates.push(params);
         this.#children.set(update.sessionId, {
           title: typeof update.title === "string" ? update.title : previous?.title ?? "Codex subagent",
           readOnly: previous?.readOnly ?? child?.readOnly ?? turn?.readOnly ?? true,
@@ -986,8 +990,8 @@ export class AcpDriver implements NativeDriver {
       if (update.sessionUpdate === "state_update") {
         if (!isRoot) return;
         if (update.state === "idle" && typeof update.stopReason === "string") {
-          if (!turn && this.#agentTurn) {
-            this.#agentTurn.idle = update;
+          if (pending) {
+            pending.idle ??= update;
             return;
           }
           if (!turn?.inserted) {
@@ -1000,10 +1004,12 @@ export class AcpDriver implements NativeDriver {
           // Codex closed or unloaded the session, so no end will come; the next turn opens it again.
           this.#draining = false;
           if (state) state.closed = true;
-          if (this.#agentTurn) this.#agentTurn.idle = { stopReason: "error", error: { message: `${this.agent.name} closed the session before the turn finished` } };
-          turn?.complete?.({ stopReason: "error", error: { message: `${this.agent.name} closed the session before the turn finished` } });
-        } else if (update.state === "running" && !turn && !this.#draining && !this.#agentTurn && !replay) {
-          this.#agentStarted();
+          const failure = { stopReason: "error", error: { message: `${this.agent.name} closed the session before the turn finished` } };
+          if (pending) pending.idle ??= failure;
+          if (turn?.complete) this.#endTurn(turn, failure);
+        } else if (update.state === "running" && !turn && !this.#draining && (!pending || pending.idle) && !replay) {
+          this.#agentTurns.push({ updates: [] });
+          if (this.#agentTurns.length === 1) this.#offerAgentTurn();
         }
         return;
       }
@@ -1023,8 +1029,8 @@ export class AcpDriver implements NativeDriver {
         state.choices.mode.current = update.currentModeId;
       return;
     }
-    if (!turn && this.#agentTurn && !replay) {
-      this.#agentTurn.updates.push(params);
+    if (pending && !pending.idle) {
+      pending.updates.push(params);
       return;
     }
     // A subagent another turn started shows its work in Codex tasks, not in this turn.
@@ -1208,13 +1214,14 @@ export class AcpDriver implements NativeDriver {
   }
 
   /** Codex started a turn by itself, such as when its background work ends: the conversation may take it. */
-  #agentStarted(): void {
-    const pending: AgentTurnStart = { updates: [] };
-    this.#agentTurn = pending;
-    if (!this.#onAgentTurn?.() && this.#agentTurn === pending) this.#agentTurn = undefined;
+  #offerAgentTurn(): void {
+    if (this.#agentTurns.length && !this.#onAgentTurn?.()) this.#agentTurns.length = 0;
   }
 
   #endTurn(turn: AcpTurn, idle: Record<string, unknown>): void {
+    if (this.#turn !== turn) return;
+    // Retire the wire turn before reading the next line, even while its transcript is being finalized.
+    this.#turn = undefined;
     if (!turn.signal.aborted) this.#finishDetachedLaunches(turn);
     turn.complete?.(idle);
   }

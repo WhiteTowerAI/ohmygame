@@ -413,12 +413,16 @@ of the person's. It runs, can be stopped, and messages sent meanwhile wait for
 it, as for any turn. Its changes have no checkpoint of their own, so Undo of the
 turn before it does not cover them. A turn ends only on the completion Codex
 reports after it recorded the turn's message, so the end of an earlier or
-self-started turn never ends a new one. **Stop** waits a moment for Codex to
-report the turn stopped and then ends the turn without stopping Codex, so its
+self-started turn never ends a new one. A turn that Codex starts while OhMyGame
+is closing the previous turn appears separately, before queued messages.
+**Stop** waits a moment for Codex to report the turn stopped and then ends the
+turn without stopping Codex, so its
 background work keeps running. If Codex closes the session, the turn fails and
-the next message opens it again; a session Codex can no longer open continues
-from the conversation's history. A subagent's tool calls show in the turn that
-started it while that turn runs; after that, **Codex tasks** shows its work and
+the next message opens it again. A failed resume keeps the native session ID
+for retry. If Codex reports that the session is missing or archived, the
+conversation continues in a new native session using its history. A subagent's
+tool calls show in the turn that started it while that turn runs; after that,
+**Codex tasks** shows its work and
 no later turn lists it. OhMyGame tools answer only while a turn runs,
 including one Codex started; a call outside any turn is refused with a message
 saying so.
