@@ -433,7 +433,9 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
   const pageError = error ?? everyProject.error ?? pluginMenu.error;
   // Only a plugin's own page reads at the narrow width; the cards and the list beside a plugin widen.
   const ownPage = Boolean(page && !inInstalled && !split);
-  return <section ref={pageRef} className={`plugins-page${ownPage ? "" : " page-wide"}`}>
+  // A list beside a plugin takes the window's height, and each scrolls on its own.
+  const besideList = split || (phase === "ready" && inInstalled && (installedGroups.length > 0 || showInstalledDetail));
+  return <section ref={pageRef} className={`plugins-page${ownPage ? "" : " page-wide"}${besideList ? " is-split" : ""}`}>
     {safeMode ? <div className="plugins-safe-mode"><Alert tone="danger" title={t("pluginSafeMode.title")} action={runtimeService
       ? <Button size="sm" onClick={() => restart(false)}>{t("pluginSafeMode.restartNormally")}</Button> : undefined}>
       {t("pluginSafeMode.hint")}
