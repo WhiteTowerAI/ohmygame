@@ -444,7 +444,7 @@ describe("plugin pages", () => {
     const tokens = new Set<string>(PAGE_TOKENS);
     // Until the app sends its theme, a page has the app's own defaults.
     for (const [appSelector, pageSelector] of [
-      [':root,\n[data-appearance="dark"]', ":root"],
+      [':root,\n[data-appearance]', ":root"],
       ['[data-appearance="light"]', ':root[data-appearance="light"]'],
     ] as const) {
       const expected = [...declared(app, appSelector)].filter(([name]) => tokens.has(name));
