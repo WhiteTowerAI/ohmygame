@@ -90,12 +90,9 @@ function sameColour(data: Buffer, first: number, second: number): boolean {
 }
 
 function isEdge(data: Buffer, width: number, height: number, x: number, y: number): boolean {
-  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-    const nx = x + dx;
-    const ny = y + dy;
-    if (nx < 0 || ny < 0 || nx >= width || ny >= height || !data[(ny * width + nx) * 4 + 3]) return true;
-  }
-  return false;
+  if (x === 0 || y === 0 || x === width - 1 || y === height - 1) return true;
+  const alpha = (y * width + x) * 4 + 3;
+  return !data[alpha + 4] || !data[alpha - 4] || !data[alpha + width * 4] || !data[alpha - width * 4];
 }
 
 interface PixelArtAnalysis {

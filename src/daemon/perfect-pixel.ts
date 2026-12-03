@@ -115,19 +115,37 @@ function reflect(index: number, size: number): number {
 
 /**
  * Column sums of |Sobel x| and row sums of |Sobel y| over the grey image,
- * using the library's correlation with reflected borders.
+ * using the library's correlation with reflected borders. Interior pixels read
+ * their neighbours directly; only the border goes through `reflect`. Both
+ * paths add the same terms in the same order, so the sums are unchanged.
  */
 function gradientSums(gray: Float32Array, width: number, height: number): { gradX: Float64Array; gradY: Float64Array } {
   const gradX = new Float64Array(width);
   const gradY = new Float64Array(height);
   const at = (x: number, y: number) => gray[reflect(y, height) * width + reflect(x, width)]!;
-  for (let y = 0; y < height; y++)
+  for (let y = 0; y < height; y++) {
+    const interiorRow = y > 0 && y < height - 1;
+    const up = (y - 1) * width;
+    const middle = y * width;
+    const down = (y + 1) * width;
     for (let x = 0; x < width; x++) {
-      const gx = -at(x - 1, y - 1) + at(x + 1, y - 1) - 2 * at(x - 1, y) + 2 * at(x + 1, y) - at(x - 1, y + 1) + at(x + 1, y + 1);
-      const gy = -at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1) + at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1);
+      let gx: number;
+      let gy: number;
+      if (interiorRow && x > 0 && x < width - 1) {
+        const upLeft = gray[up + x - 1]!;
+        const upRight = gray[up + x + 1]!;
+        const downLeft = gray[down + x - 1]!;
+        const downRight = gray[down + x + 1]!;
+        gx = -upLeft + upRight - 2 * gray[middle + x - 1]! + 2 * gray[middle + x + 1]! - downLeft + downRight;
+        gy = -upLeft - 2 * gray[up + x]! - upRight + downLeft + 2 * gray[down + x]! + downRight;
+      } else {
+        gx = -at(x - 1, y - 1) + at(x + 1, y - 1) - 2 * at(x - 1, y) + 2 * at(x + 1, y) - at(x - 1, y + 1) + at(x + 1, y + 1);
+        gy = -at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1) + at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1);
+      }
       gradX[x] += Math.abs(gx);
       gradY[y] += Math.abs(gy);
     }
+  }
   return { gradX, gradY };
 }
 
@@ -350,18 +368,11 @@ function fixSquare(image: RgbaImage): RgbaImage {
 function fftMagnitude(gray: Float32Array, width: number, height: number): Float64Array {
   const real = Float64Array.from(gray);
   const imaginary = new Float64Array(gray.length);
-  const rowReal = new Float64Array(width);
-  const rowImaginary = new Float64Array(width);
-    for (let y = 0; y < height; y++) {
-    rowReal.set(real.subarray(y * width, (y + 1) * width));
-    rowImaginary.fill(0);
-    fftRadix2(rowReal, rowImaginary, false);
-    real.set(rowReal, y * width);
-    imaginary.set(rowImaginary, y * width);
-  }
+  for (let y = 0; y < height; y++)
+    fftRadix2(real.subarray(y * width, (y + 1) * width), imaginary.subarray(y * width, (y + 1) * width), false);
   const columnReal = new Float64Array(height);
   const columnImaginary = new Float64Array(height);
-    const magnitude = new Float64Array(gray.length);
+  const magnitude = new Float64Array(gray.length);
   for (let x = 0; x < width; x++) {
     for (let y = 0; y < height; y++) {
       columnReal[y] = real[y * width + x]!;
@@ -380,8 +391,12 @@ function fftRadix2(real: Float64Array, imaginary: Float64Array, inverse: boolean
     for (; bit & mask; mask >>= 1) bit ^= mask;
     bit ^= mask;
     if (index < bit) {
-      [real[index], real[bit]] = [real[bit]!, real[index]!];
-      [imaginary[index], imaginary[bit]] = [imaginary[bit]!, imaginary[index]!];
+      const swapReal = real[index]!;
+      real[index] = real[bit]!;
+      real[bit] = swapReal;
+      const swapImaginary = imaginary[index]!;
+      imaginary[index] = imaginary[bit]!;
+      imaginary[bit] = swapImaginary;
     }
   }
   for (let length = 2; length <= size; length *= 2) {

@@ -123,27 +123,39 @@ function bilinear(
   height: number,
 ): { data: Buffer; width: number; height: number } {
   const data = Buffer.alloc(width * height * 4);
+  const pixels = source.data;
   const scaleX = source.width / width;
   const scaleY = source.height / height;
+  // Each column's two source columns and weight are the same on every row.
+  const lefts = new Int32Array(width);
+  const rights = new Int32Array(width);
+  const weightsX = new Float64Array(width);
+  for (let x = 0; x < width; x++) {
+    const sourceX = Math.min(source.width - 1, Math.max(0, (x + 0.5) * scaleX - 0.5));
+    const left = Math.floor(sourceX);
+    lefts[x] = left * 4;
+    rights[x] = Math.min(source.width - 1, left + 1) * 4;
+    weightsX[x] = sourceX - left;
+  }
+  let at = 0;
   for (let y = 0; y < height; y++) {
     const sourceY = Math.min(source.height - 1, Math.max(0, (y + 0.5) * scaleY - 0.5));
     const top = Math.floor(sourceY);
     const bottom = Math.min(source.height - 1, top + 1);
     const weightY = sourceY - top;
+    const topRow = top * source.width * 4;
+    const bottomRow = bottom * source.width * 4;
     for (let x = 0; x < width; x++) {
-      const sourceX = Math.min(source.width - 1, Math.max(0, (x + 0.5) * scaleX - 0.5));
-      const left = Math.floor(sourceX);
-      const right = Math.min(source.width - 1, left + 1);
-      const weightX = sourceX - left;
-      for (let channel = 0; channel < 4; channel++) {
-        const at = (column: number, row: number) => source.data[(row * source.width + column) * 4 + channel]!;
-        data[(y * width + x) * 4 + channel] = Math.round(
-          at(left, top) * (1 - weightX) * (1 - weightY) +
-          at(right, top) * weightX * (1 - weightY) +
-          at(left, bottom) * (1 - weightX) * weightY +
-          at(right, bottom) * weightX * weightY,
+      const weightX = weightsX[x]!;
+      const left = lefts[x]!;
+      const right = rights[x]!;
+      for (let channel = 0; channel < 4; channel++)
+        data[at++] = Math.round(
+          pixels[topRow + left + channel]! * (1 - weightX) * (1 - weightY) +
+          pixels[topRow + right + channel]! * weightX * (1 - weightY) +
+          pixels[bottomRow + left + channel]! * (1 - weightX) * weightY +
+          pixels[bottomRow + right + channel]! * weightX * weightY,
         );
-      }
     }
   }
   return { data, width, height };
