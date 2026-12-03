@@ -145,8 +145,8 @@ export function GamesPage({
         <h1 id="community-heading" className="visually-hidden">{t("community.title")}</h1>
         <div className="community-section-head is-sticky">
           <CommunityToolbar value={filters} onChange={changeFilters} count={phase === "ready" ? visibleGames.length : undefined}>
-            <CommunitySearch size="sm" value={filters} onChange={changeFilters} />
-            <Button size="sm" icon={<Gamepad2 size="sm" />} disabled={openingProfile || auth.state.status === "loading"} onClick={() => {
+            <CommunitySearch value={filters} onChange={changeFilters} />
+            <Button icon={<Gamepad2 size="sm" />} disabled={openingProfile || auth.state.status === "loading"} onClick={() => {
               if (auth.state.status === "signed-in") window.location.hash = communityProfileHash(auth.state.user.id);
               else {
                 setOpeningProfile(true);

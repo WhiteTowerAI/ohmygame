@@ -17,9 +17,10 @@
   gap: var(--space-2);
 }
 
+/* The search gives way to the controls before the row wraps. */
 .projects-search {
-  width: 240px;
-  max-width: 100%;
+  flex: 1 1 160px;
+  max-width: 240px;
 }
 
 .projects-search .ui-input {
@@ -96,15 +97,9 @@
   }
 }
 
-/* Where the search and the controls no longer fit one row, the search takes
-   the first row and the controls the next. */
 @container projects (max-width: 760px) {
   .projects-grid {
     --project-columns: 3;
-  }
-
-  .projects-search {
-    width: 100%;
   }
 }
 
@@ -125,6 +120,12 @@
   .project-row-type,
   .project-row-time {
     display: none;
+  }
+
+  /* Too narrow for one row: the search takes the first, the controls the next. */
+  .projects-search {
+    flex-basis: 100%;
+    max-width: none;
   }
 }
 

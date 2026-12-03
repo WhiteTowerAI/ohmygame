@@ -243,7 +243,7 @@ export function CommunityProfilePage({
             <h2>{t("community.games")}</h2>
             <CommunityToolbar value={filters} onChange={setFilters}>
               {/* One creator's games, so the search is for games only. */}
-              <CommunitySearch size="sm" value={filters} onChange={setFilters} placeholder={t("community.searchGames")} />
+              <CommunitySearch value={filters} onChange={setFilters} placeholder={t("community.searchGames")} />
             </CommunityToolbar>
           </div>
           {!loading && !visible.length ? (

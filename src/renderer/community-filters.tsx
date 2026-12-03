@@ -91,7 +91,6 @@ export function CommunityToolbar({
       {/* The time, search and actions keep together, so they move to the next row as one. */}
       <div className="community-filters-end">
         <Select<CommunityFilters["period"]>
-          size="sm"
           label={t("community.firstListed")}
           value={value.period}
           onChange={(period) => onChange({ ...value, period })}
@@ -110,17 +109,14 @@ export function CommunityToolbar({
 export function CommunitySearch({
   value,
   onChange,
-  size,
   placeholder = t("community.searchPlaceholder"),
 }: {
   value: CommunityFilters;
   onChange: (filters: CommunityFilters) => void;
-  size?: "sm" | "md";
   placeholder?: string;
 }) {
   return (
     <SearchInput
-      size={size}
       value={value.search}
       onChange={(search) => onChange({ ...value, search })}
       label={t("community.search")}
