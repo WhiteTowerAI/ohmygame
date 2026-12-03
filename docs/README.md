@@ -163,19 +163,20 @@ Beta packages, use the
   [TapTap Maker](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/taptap-maker/skills/taptap-maker/SKILL.md), and
   [TapTap Release](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/taptap-maker/skills/taptap-release/SKILL.md).
 
-- [Game Studio](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/game-studio/skills/game-studio/SKILL.md),
-  [Game Foundations](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/game-studio/skills/game-foundations/SKILL.md),
-  and [Game QA](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/game-studio/skills/game-qa/SKILL.md).
-- [Web Game Studio](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/web-game-studio/skills/web-game-studio/SKILL.md),
-  [Web Game Foundations](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/web-game-studio/skills/web-game-foundations/SKILL.md),
-  [Game Playtest](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/web-game-studio/skills/game-playtest/SKILL.md),
-  [Game Tuning](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/web-game-studio/skills/game-tuning/SKILL.md),
-  [Game UI Frontend](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/web-game-studio/skills/game-ui-frontend/SKILL.md),
-  [Phaser 2D](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/web-game-studio/skills/phaser-2d-game/SKILL.md),
-  [React Three Fiber](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/web-game-studio/skills/react-three-fiber-game/SKILL.md),
-  [Three.js](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/web-game-studio/skills/three-webgl-game/SKILL.md),
-  [Sprite Pipeline](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/web-game-studio/skills/sprite-pipeline/SKILL.md),
-  and [Web 3D Assets](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/web-game-studio/skills/web-3d-asset-pipeline/SKILL.md).
+- Built in as [Skills](skills.md#preinstalled-skills):
+  [Game Studio](https://github.com/WhiteTowerAI/ohmygame-skills/blob/main/collections/game-studio/game-studio/SKILL.md),
+  [Game Foundations](https://github.com/WhiteTowerAI/ohmygame-skills/blob/main/collections/game-studio/game-foundations/SKILL.md),
+  and [Game QA](https://github.com/WhiteTowerAI/ohmygame-skills/blob/main/collections/game-studio/game-qa/SKILL.md).
+- [Web Game Studio](https://github.com/WhiteTowerAI/ohmygame-skills/blob/main/collections/web-game-studio/web-game-studio/SKILL.md),
+  [Web Game Foundations](https://github.com/WhiteTowerAI/ohmygame-skills/blob/main/collections/web-game-studio/web-game-foundations/SKILL.md),
+  [Game Playtest](https://github.com/WhiteTowerAI/ohmygame-skills/blob/main/collections/web-game-studio/game-playtest/SKILL.md),
+  [Game Tuning](https://github.com/WhiteTowerAI/ohmygame-skills/blob/main/collections/web-game-studio/game-tuning/SKILL.md),
+  [Game UI Frontend](https://github.com/WhiteTowerAI/ohmygame-skills/blob/main/collections/web-game-studio/game-ui-frontend/SKILL.md),
+  [Phaser 2D](https://github.com/WhiteTowerAI/ohmygame-skills/blob/main/collections/web-game-studio/phaser-2d-game/SKILL.md),
+  [React Three Fiber](https://github.com/WhiteTowerAI/ohmygame-skills/blob/main/collections/web-game-studio/react-three-fiber-game/SKILL.md),
+  [Three.js](https://github.com/WhiteTowerAI/ohmygame-skills/blob/main/collections/web-game-studio/three-webgl-game/SKILL.md),
+  [Sprite Pipeline](https://github.com/WhiteTowerAI/ohmygame-skills/blob/main/collections/web-game-studio/sprite-pipeline/SKILL.md),
+  and [Web 3D Assets](https://github.com/WhiteTowerAI/ohmygame-skills/blob/main/collections/web-game-studio/web-3d-asset-pipeline/SKILL.md).
 - Beta engine and platform workflows:
   [Cocos Creator](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/cocos-creator/skills/cocos-creator/SKILL.md),
   [WeChat Mini Games](https://github.com/WhiteTowerAI/ohmygame-plugins/blob/main/plugins/wechat-minigame/skills/wechat-minigame/SKILL.md),

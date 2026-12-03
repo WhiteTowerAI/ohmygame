@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
@@ -6,6 +6,7 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ZipFile } from "yazl";
 import { stageSkills } from "../src/daemon/agent-runtimes/skills.js";
+import { PreinstalledSkillManager } from "../src/daemon/preinstalled-skills.js";
 import { SkillLibrary, SkillLibraryError, type SkillGitHub } from "../src/daemon/skill-library.js";
 import { registerSkillRoutes } from "../src/daemon/skill-routes.js";
 import { validateProjectFile } from "../src/shared/project-file.js";
@@ -322,7 +323,8 @@ describe("Skill routes", () => {
     const library = new SkillLibrary(await temporary());
     const folder = await project();
     const app = Fastify();
-    registerSkillRoutes(app, { library, project: (id) => id === "p1" ? { folder, initialType: "general" } : undefined, projects: () => ["p1", "gone"] });
+    const leaving = vi.fn(async (_name: string) => {});
+    registerSkillRoutes(app, { library, leavingEveryProject: leaving, project: (id) => id === "p1" ? { folder, initialType: "general" } : undefined, projects: () => ["p1", "gone"] });
 
     const source = { type: "directory", path: await skillsRepository() };
     const found = await app.inject({ method: "POST", url: "/skills/inspect", payload: { source, scope: "global" } });
@@ -355,6 +357,9 @@ describe("Skill routes", () => {
     expect((await app.inject({ url: "/skills/global/Bad_Name/files" })).statusCode).toBe(400);
 
     expect((await app.inject({ method: "DELETE", url: "/skills/project/pixel-16?project=p1" })).statusCode).toBe(204);
+    expect((await app.inject({ method: "DELETE", url: "/skills/global/hit-feel" })).statusCode).toBe(204);
+    // What leaves every project, by moving or removing, is told first, so a preinstalled one doesn't come back.
+    expect(leaving.mock.calls.map(([name]) => name)).toEqual(["pixel-16", "hit-feel"]);
     await app.close();
   });
 
@@ -415,3 +420,89 @@ function tarEntry(name: string, body: string): Buffer {
   return Buffer.concat([header, content, Buffer.alloc((512 - (content.length % 512)) % 512)]);
 }
 const tgz = (...entries: Buffer[]) => gzipSync(Buffer.concat([...entries, Buffer.alloc(1024)]));
+
+describe("preinstalled Skills", () => {
+  const prepared = path.resolve(".runtime/preinstalled-plugins/skills");
+  const lock = async () => JSON.parse(await readFile("config/preinstalled-skills.json", "utf8")) as { skills: { collection: string; release: { name: string; version: string } }[] };
+  const inCollection = async (collection: string) => (await lock()).skills.filter((entry) => entry.collection === collection).map((entry) => entry.release.name).sort();
+  async function setup(options: { off?: string[]; prepared?: string } = {}) {
+    const data = await temporary();
+    const library = new SkillLibrary(path.join(data, "skill-library"));
+    const plugins = { off: vi.fn(async (id: string) => options.off?.includes(id) ?? false), uninstall: vi.fn(async (_id: string) => {}) };
+    const start = () => new PreinstalledSkillManager(options.prepared ?? prepared, data);
+    return { data, library, plugins, start };
+  }
+  const names = async (library: SkillLibrary) => (await library.list()).global.map((item) => item.name).sort();
+
+  it("installs the pinned Skills for every project, each loading in the kinds of project it names, and retires their plugins once", async () => {
+    const { library, plugins, start } = await setup();
+    expect(await start().seed(library, plugins)).toEqual([]);
+    expect(await names(library)).toEqual((await lock()).skills.map((entry) => entry.release.name).sort());
+    expect(plugins.uninstall.mock.calls.map(([id]) => id).sort()).toEqual(["ohmygame/game-studio", "ohmygame/web-game-studio"]);
+    const skills = (await library.list()).global;
+    for (const name of await inCollection("web-game-studio")) expect(skills.find((item) => item.name === name)?.projectTypes, name).toEqual(["web-game"]);
+    for (const name of await inCollection("game-studio")) expect(skills.find((item) => item.name === name)?.projectTypes, name).toEqual(["general", "godot-game"]);
+    const folder = await project();
+    const loaded = async (type: string) => (await library.sessionSkills(folder, false, { type })).map((item) => path.basename(path.dirname(item.path))).sort();
+    expect(await loaded("web-game")).toEqual(await inCollection("web-game-studio"));
+    expect(await loaded("general")).toEqual(await inCollection("game-studio"));
+    // Moved over once: a plugin installed again later stays.
+    expect(await start().seed(library, plugins)).toEqual([]);
+    expect(plugins.uninstall).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves a retired plugin's Skills off where the person had turned it off", async () => {
+    const { library, plugins, start } = await setup({ off: ["ohmygame/game-studio"] });
+    expect(await start().seed(library, plugins)).toEqual([]);
+    expect(await names(library)).toEqual(await inCollection("web-game-studio"));
+    expect(plugins.uninstall).toHaveBeenCalledWith("ohmygame/game-studio");
+    // A project that turned the plugin off has its Skills off, until it turns one on.
+    const folder = await temporary();
+    await writeFile(path.join(folder, "ohmygame.json"), JSON.stringify({ type: "general", plugins: { "ohmygame/web-game-studio": false } }));
+    const on = async () => (await library.list(folder)).global.filter((item) => item.on).map((item) => item.name);
+    expect(await on()).toEqual([]);
+    expect(await library.sessionSkills(folder)).toEqual([]);
+    await library.setOn(folder, "phaser-2d-game", true, "general");
+    expect(JSON.parse(await readFile(path.join(folder, "ohmygame.json"), "utf8")).skills).toEqual({ "phaser-2d-game": true });
+    expect(await on()).toEqual(["phaser-2d-game"]);
+  });
+
+  it("doesn't bring back what the person removed, and updates only an untouched copy it installed", async () => {
+    const { data, library, plugins, start } = await setup();
+    const manager = start();
+    await manager.seed(library, plugins);
+    await manager.markRemoved("game-qa");
+    await library.remove("game-qa", { scope: "global" });
+    // Two copies from an older pin, one of them edited since.
+    const old = "0000000000000000";
+    const sources = path.join(data, "skill-library", "sources.json");
+    const records = JSON.parse(await readFile(sources, "utf8"));
+    const state = JSON.parse(await readFile(path.join(data, "skill-library", "preinstalled.json"), "utf8"));
+    for (const name of ["game-studio", "game-foundations"]) {
+      records.global[name].source.version = old;
+      state.skills[name].version = old;
+    }
+    await writeFile(sources, JSON.stringify(records));
+    await writeFile(path.join(data, "skill-library", "preinstalled.json"), JSON.stringify(state));
+    await writeFile(path.join(library.globalRoot, "game-foundations", "NOTES.md"), "Mine.\n");
+
+    expect(await start().seed(library, plugins)).toEqual([]);
+    expect(await names(library)).not.toContain("game-qa");
+    const versions = new Map((await library.marketInstalls({ scope: "global" })).map((item) => [item.name, item.version]));
+    const pinned = new Map((await lock()).skills.map((entry) => [entry.release.name, entry.release.version]));
+    expect(versions.get("game-studio")).toBe(pinned.get("game-studio"));
+    expect(versions.get("game-foundations")).toBe(old);
+  });
+
+  it("keeps a plugin whose Skills couldn't be installed, to try again", async () => {
+    const copy = await temporary();
+    await cp(prepared, copy, { recursive: true });
+    const [missing] = await inCollection("web-game-studio");
+    const entry = (await lock()).skills.find((item) => item.release.name === missing)!;
+    await rm(path.join(copy, `${entry.release.name}-${entry.release.version}.zip`));
+    const { library, plugins, start } = await setup({ prepared: copy });
+    const errors = await start().seed(library, plugins);
+    expect(errors).toHaveLength(1);
+    expect(plugins.uninstall.mock.calls.map(([id]) => id)).toEqual(["ohmygame/game-studio"]);
+  });
+});

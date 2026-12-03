@@ -27,7 +27,7 @@ const ASSET_CACHE_MAX_BYTES = 1024 * 1024;
 
 const NAME = "^[a-z0-9]+(?:-[a-z0-9]+)*$";
 const ASSET = Type.String({ maxLength: 500 });
-const SkillRelease = Type.Object({
+export const SkillRelease = Type.Object({
   name: Type.String({ pattern: NAME, maxLength: 64 }),
   version: Type.String({ pattern: "^[0-9a-f]{16}$" }),
   url: Type.String({ pattern: "^https://", maxLength: 2048 }),
@@ -36,7 +36,7 @@ const SkillRelease = Type.Object({
   key: Type.String({ minLength: 1, maxLength: 64 }),
   signature: Type.String({ minLength: 1, maxLength: 200 }),
 });
-type SkillRelease = Static<typeof SkillRelease>;
+export type SkillRelease = Static<typeof SkillRelease>;
 const IndexedSkill = Type.Object({
   name: Type.String({ pattern: NAME, maxLength: 64 }),
   description: Type.String({ maxLength: 1024 }),

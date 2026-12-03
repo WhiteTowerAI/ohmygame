@@ -56,6 +56,19 @@ Turning it back on removes the entry. A project's own Skill wins over one for
 every project with the same name: the latter isn't loaded there. An older
 OhMyGame ignores `skills`.
 
+A Skill for every project can name the kinds of project it's for in its
+`SKILL.md`, separated by spaces, as a plugin's `appliesTo` does:
+
+```yaml
+metadata:
+  ohmygame-project-types: web-game
+```
+
+It takes `general`, `web-game`, `asset-canvas` and `godot-game`, matched
+against what the project is in the app. It isn't loaded in other kinds of
+project, and its page lists the kinds under **Project types**. Without it, a
+Skill suits every project. A project's own Skills are always loaded there.
+
 `<data>/skill-library/sources.json` (`version: 1`) remembers where each Skill
 came from, for its page and later updates: its source, the collection it came
 with and when. Project Skills are listed by the project's real folder. A file
@@ -165,6 +178,28 @@ changed since they were installed. The daemon checks again as it updates, and
 refuses changed files (`skill-changed`) unless the request is `confirmed`.
 Updating replaces one Skill alone, and only one that came from the market.
 
+## Preinstalled Skills
+
+The app brings the Web Game Studio and Game Studio collections, which used to
+be plugins, as Skills for every project. `config/preinstalled-skills.json`
+pins each of their Skills to the market's signed release; `bun run
+pin:preinstalled-skills` pins them again to what the market lists now.
+`bun run prepare:preinstalled-plugins` downloads and checks them into
+`.runtime/preinstalled-plugins/skills/`, which ships with the app.
+
+When the app starts, it installs the pinned Skills missing for every project,
+as installing them from the market would, so the market updates them later.
+`<data>/skill-library/preinstalled.json` remembers the version it installed,
+and it updates only that copy, unchanged, to a newer pin. One the person
+removed, or moved into a project, doesn't come back.
+
+Moving over from the plugins (compat, until beta.9 and 2027-03-01): the first
+start installs a plugin's Skills unless the person had removed the plugin or
+turned it off for every project, then removes the plugin. A project whose
+`ohmygame.json` turned the plugin off (`"plugins": { "ohmygame/web-game-studio":
+false }`) has its Skills off; turning one on there writes `"skills": { "<name>":
+true }`, which outlasts that switch.
+
 ## Routes
 
 `project` is a project's id.
@@ -194,7 +229,9 @@ for every project, the project's for its own.
 ## Code
 
 `src/daemon/skill-library.ts` (the library), `src/daemon/skill-routes.ts`,
-`src/daemon/skill-market.ts` (the market), `src/shared/skills.ts` (the
+`src/daemon/skill-market.ts` (the market), `src/daemon/preinstalled-skills.ts`
+(preinstalled Skills, with `scripts/pin-preinstalled-skills.ts` and
+`scripts/prepare-preinstalled-plugins.ts`), `src/shared/skills.ts` (the
 shapes), and in `src/daemon/app.ts`,
 `projectPluginSkills`, which gives agent sessions plugins' Skills and these.
 The page: `src/renderer/skills.tsx`, `skill-discover.tsx`, `skill-detail.tsx`,

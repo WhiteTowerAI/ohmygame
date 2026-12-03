@@ -70,6 +70,8 @@ export interface InstalledSkill {
   cover?: string;
   /** For an all-projects Skill seen from a project: whether it is on there. */
   on?: boolean;
+  /** From its `metadata.ohmygame-project-types`: the only kinds of project it loads in. */
+  projectTypes?: string[];
 }
 
 export interface SkillsView {

@@ -200,6 +200,12 @@ export class PreinstalledPluginManager {
     return entry.origin;
   }
 
+  /** Whether the person removed the plugin the lock file named `pluginId`, even one it no longer lists. */
+  async wasRemoved(pluginId: string): Promise<boolean> {
+    await this.load();
+    return this.#receipt(pluginId)?.removed === true;
+  }
+
   /** The person removed it, so it doesn't come back when the app starts. */
   async markRemoved(id: string): Promise<void> {
     await this.load();

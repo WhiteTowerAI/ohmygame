@@ -5,6 +5,7 @@ import type { MarketSkill, SkillMarketListing } from "../shared/skills.js";
 import { ApiError, installMarketSkill, readMarketAsset, type SkillTarget } from "./api.js";
 import { formatBytes } from "./format-bytes.js";
 import { skillDisplayName } from "./composer-mentions.js";
+import { appliesToLabels } from "./plugin-catalog.js";
 import { t } from "./i18n.js";
 import { Lightbulb } from "./icons.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
@@ -147,6 +148,7 @@ function MarketSkillDialog({ skill, listing, projects, installed, onClose, onIns
     ...(collection ? [[t("skillDiscover.collection"), collection.title] as [string, ReactNode]] : []),
     ...(categories.length ? [[t("skillDiscover.categories"), categories.join(" · ")] as [string, ReactNode]] : []),
     ...(skill.links?.length ? [[t("skillDiscover.installsWith"), skill.links.map(skillDisplayName).join(" · ")] as [string, ReactNode]] : []),
+    ...(skill.projectTypes ? [[t("skills.worksWith"), appliesToLabels(skill.projectTypes).join(" · ")] as [string, ReactNode]] : []),
     [t("skills.call"), <code>${skill.name}</code>],
     [t("skills.size"), formatBytes(skill.size)],
     ...(skill.scripts ? [[t("skills.scripts"), t("skills.scriptsHint")] as [string, ReactNode]] : []),

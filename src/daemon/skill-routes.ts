@@ -31,8 +31,10 @@ const skillParams = { type: "object", required: ["scope", "name"], properties: {
  * `/skills`: the Skills the person installs, for every project or one
  * project. `project` names the project by id. See docs/skills.md.
  */
-export function registerSkillRoutes(app: FastifyInstance, { library, market, project, projects }: {
+export function registerSkillRoutes(app: FastifyInstance, { library, market, project, projects, leavingEveryProject }: {
   library: SkillLibrary;
+  /** Told first when the person removes a Skill for every project or moves it into one, so the app doesn't bring it back. */
+  leavingEveryProject?: (name: string) => Promise<void>;
   /** The Skills market; without one, its routes say it is off. */
   market?: SkillMarket;
   /** A project's folder, and the type to write in a new `ohmygame.json`. */
@@ -171,7 +173,9 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
     schema: { params: skillParams },
   }, async (request, reply) => {
     try {
-      await library.remove(request.params.name, await place(request.params.scope, request.query.project));
+      const where = await place(request.params.scope, request.query.project);
+      if (where.scope === "global") await leavingEveryProject?.(request.params.name);
+      await library.remove(request.params.name, where);
       return reply.code(204).send();
     } catch (cause) {
       return failed(reply, cause);
@@ -188,6 +192,7 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
     try {
       const { scope: from, name: skill } = request.params;
       const inProject = await place("project", request.body.project);
+      if (from === "global") await leavingEveryProject?.(skill);
       const moved = from === "global"
         ? await library.move(skill, { scope: "global" }, inProject)
         : await library.move(skill, inProject, { scope: "global" });

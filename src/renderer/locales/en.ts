@@ -3012,6 +3012,7 @@ const en = {
     tryIn: "Try in a project",
     tryInProject: "Try it",
     usedIn: "Used in",
+    worksWith: "Project types",
     state: "State",
     call: "Call it with",
     source: "Source",
