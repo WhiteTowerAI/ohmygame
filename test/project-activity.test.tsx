@@ -35,6 +35,8 @@ vi.doMock(path.resolve("src/renderer/sidebar-projects.ts"), async original => ({
 }));
 vi.doMock(path.resolve("src/renderer/page-frame.tsx"), () => ({ PageFrame: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
 vi.doMock(path.resolve("src/renderer/project-prompt-creator.tsx"), () => ({ ProjectPromptCreator: () => null }));
+// Home's Community shelf has its own test (home-explore); here it would need a signed-in state.
+vi.doMock(path.resolve("src/renderer/home-community.tsx"), () => ({ HomeCommunity: () => null }));
 vi.doMock(path.resolve("src/renderer/examples.tsx"), () => ({
   useExamples: () => ({ examples: [], covers: {} }),
   ExampleShelf: () => null,
