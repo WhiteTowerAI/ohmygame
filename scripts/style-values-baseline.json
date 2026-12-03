@@ -78,8 +78,8 @@
   },
   "src/renderer/settings.css": {
     "fontSize": 1,
-    "radius": 8,
-    "shadow": 11
+    "radius": 7,
+    "shadow": 10
   },
   "src/renderer/styles.css": {
     "color": 124,
@@ -101,7 +101,7 @@
   "src/renderer/ui/form.css": {
     "color": 1,
     "radius": 3,
-    "shadow": 13
+    "shadow": 7
   },
   "src/renderer/ui/media.css": {
     "shadow": 1

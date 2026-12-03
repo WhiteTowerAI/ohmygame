@@ -256,6 +256,7 @@
   color: inherit;
   font: inherit;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .community-like {
