@@ -407,6 +407,20 @@ describe("daemon profile ownership", () => {
     });
   });
 
+  it("frees the profile when the app that started the daemon goes away", async () => {
+    await fixture(async (root, start) => {
+      for (const mode of ["--parent-closes", "--parent-hangs"]) {
+        const folder = path.join(root, mode);
+        const owner = await start([mode, folder]);
+        expect(owner.result.status).toBe("owned");
+        // What a crashed or killed app looks like from the daemon's side.
+        owner.child.disconnect();
+        expect(await owner.closed).toBe(mode === "--parent-closes" ? 0 : 1);
+        expect((await start([folder])).result.status).toBe("owned");
+      }
+    });
+  });
+
   it("waits for a competing acquisition's transient read lock", async () => {
     await fixture(async (root, start) => {
       const file = path.join(root, lockName);

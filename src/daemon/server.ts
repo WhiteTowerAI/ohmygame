@@ -1,5 +1,6 @@
 import { migrateMediaSettingsAtStartup } from "./media-settings-startup.js";
 import { acquireProfileOwnership } from "./profile-ownership.js";
+import { stopWhenParentLeaves } from "./process-lifecycle.js";
 import { clearStaleGameArchives } from "./publish/archive.js";
 import { ProcessBrowserDriver } from "./browser-driver.js";
 import path from "node:path";
@@ -47,6 +48,7 @@ const shutdown = async () => {
 };
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
+stopWhenParentLeaves(shutdown);
 process.on("message", (value: unknown) => {
   const { channel, id } = (value ?? {}) as { channel?: string; id?: number };
   if (channel === "ohmygame:prepare-editor-shutdown") {
