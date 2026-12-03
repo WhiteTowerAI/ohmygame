@@ -409,13 +409,13 @@ describe("daemon profile ownership", () => {
 
   it("frees the profile when the app that started the daemon goes away", async () => {
     await fixture(async (root, start) => {
-      for (const mode of ["--parent-closes", "--parent-hangs"]) {
+      for (const mode of ["--parent-closes", "--parent-hangs", "--parent-gone"]) {
         const folder = path.join(root, mode);
         const owner = await start([mode, folder]);
         expect(owner.result.status).toBe("owned");
         // What a crashed or killed app looks like from the daemon's side.
-        owner.child.disconnect();
-        expect(await owner.closed).toBe(mode === "--parent-closes" ? 0 : 1);
+        if (owner.child.connected) owner.child.disconnect();
+        expect(await owner.closed).toBe(mode === "--parent-hangs" ? 1 : 0);
         expect((await start([folder])).result.status).toBe("owned");
       }
     });

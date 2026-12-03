@@ -26,7 +26,13 @@
     if (parentMode === "--parent-closes")
       stopWhenParentLeaves(() => process.exit(0));
     if (parentMode === "--parent-hangs")
-      stopWhenParentLeaves(() => new Promise(() => {}), 200);
+      stopWhenParentLeaves(() => new Promise(() => {}), { deadlineMs: 200 });
+    // The channel closes before the daemon gets to listen for it.
+    if (parentMode === "--parent-gone")
+      return process.send({ status: "owned" }, () => {
+        process.disconnect();
+        stopWhenParentLeaves(() => process.exit(0), { expected: true });
+      });
     process.send({ status: "owned" });
   } catch (error) {
     process.send({ status: "rejected", message: error.message }, () =>

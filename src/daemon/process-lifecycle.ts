@@ -18,17 +18,19 @@ export function registerProjectProcess(child: ChildProcess): void {
 /**
  * A daemon started over IPC stops when that channel closes, so an app that
  * crashed or was killed cannot leave it running and holding the profile.
+ * `expected` says the launcher opened a channel, which may close before this runs.
  * Nothing kills a hung shutdown once the parent is gone, so this exits anyway after `deadlineMs`.
  */
 export function stopWhenParentLeaves(
   shutdown: () => unknown,
-  deadlineMs = 20_000,
+  { expected = false, deadlineMs = 20_000 } = {},
 ): void {
-  if (!process.connected) return;
-  process.once("disconnect", () => {
+  const leave = () => {
     setTimeout(() => process.exit(1), deadlineMs).unref();
     void shutdown();
-  });
+  };
+  if (process.connected) process.once("disconnect", leave);
+  else if (expected) leave();
 }
 
 /** False only when Windows rejected the request without reporting a successful signal. */

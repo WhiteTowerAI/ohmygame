@@ -48,7 +48,8 @@ const shutdown = async () => {
 };
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
-stopWhenParentLeaves(shutdown);
+// The desktop app always opens a channel; it may already have closed.
+stopWhenParentLeaves(shutdown, { expected: process.env.OHMYGAME_PROJECT_PROCESS_IPC === "1" });
 process.on("message", (value: unknown) => {
   const { channel, id } = (value ?? {}) as { channel?: string; id?: number };
   if (channel === "ohmygame:prepare-editor-shutdown") {
