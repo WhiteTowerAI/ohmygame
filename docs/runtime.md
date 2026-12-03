@@ -172,7 +172,7 @@ a matching search and, when on and not signed out, Added, which counts them.
 A row has a provider's switch, the same one Agents shows, and its settings
 button opens the agent's page under Agents, where the rest is set up, since
 agents bring their own accounts. An agent that isn't installed has
-**Install guide** instead.
+**Installation guide** instead.
 
 Settings → Providers leads with **Default models** once something is
 connected: the chat model (chosen in Agents; the row opens them), which also
