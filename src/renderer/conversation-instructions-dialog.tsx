@@ -62,7 +62,7 @@ export function ConversationInstructionsDialog({ projectId, conversationId, onCl
         {instructions?.kind === "ohmygame" && instructions.started ? <>
           {instructions.sections.map((section) => (
             <Collapsible key={section.name} title={sectionLabel(section.name)} meta={t("conversationInstructions.characters", { count: section.text.length })} defaultOpen={section.name === "addendum"}>
-              <CodeBlock title={sectionLabel(section.name)} code={section.text} />
+              <CodeBlock code={section.text} />
             </Collapsible>
           ))}
           <Collapsible title={t("conversationInstructions.tools")} meta={t("conversationInstructions.toolCount", { count: instructions.tools.length })}>
