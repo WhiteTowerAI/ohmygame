@@ -42,7 +42,8 @@ instead of across five different apps.
 
 Older builds and release notes are on [Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 The Windows build isn't code-signed yet, so SmartScreen may warn on first install.
-Intel Mac and Linux are [on the roadmap](https://github.com/WhiteTowerAI/ohmygame/issues).
+Intel Mac is [on the roadmap](https://github.com/WhiteTowerAI/ohmygame/issues).
+On Linux, build an AppImage from source: see [Build from source](#build-from-source).
 
 OhMyGame ships without a model. On first launch, connect a provider or a
 coding agent you already use: [first run](https://ohmygame.ai/docs/first-run/).
@@ -120,6 +121,9 @@ bun install --frozen-lockfile
 bun run dev            # web renderer + local daemon
 bun run dev:desktop    # or the Electron app
 ```
+
+On Linux x64, `bun run package:linux` builds an installable AppImage in `release/`;
+see [desktop releases](docs/desktop-releases.md#linux).
 
 Builds from source send no telemetry. For branches, checks, and optional cloud
 setup, see [CONTRIBUTING.md](CONTRIBUTING.md).

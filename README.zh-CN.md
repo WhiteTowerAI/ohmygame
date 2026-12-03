@@ -37,7 +37,7 @@
 | macOS（Apple 芯片）   | [下载 Mac 版](https://ohmygame.ai/download/mac)         |
 | Windows（x64）        | [下载 Windows 版](https://ohmygame.ai/download/windows) |
 
-历史版本和更新说明见 [Releases](https://github.com/WhiteTowerAI/ohmygame/releases)。Windows 版暂未做代码签名，首次安装时可能会弹出 SmartScreen 警告。Intel Mac 和 Linux 版本已在[计划中](https://github.com/WhiteTowerAI/ohmygame/issues)。
+历史版本和更新说明见 [Releases](https://github.com/WhiteTowerAI/ohmygame/releases)。Windows 版暂未做代码签名，首次安装时可能会弹出 SmartScreen 警告。Intel Mac 版本已在[计划中](https://github.com/WhiteTowerAI/ohmygame/issues)。Linux 用户可以从源码构建 AppImage，见[从源码构建](#从源码构建)。
 
 OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或者选择你已经在用的编程 Agent：见[首次运行](https://ohmygame.ai/docs/first-run/)。
 
@@ -86,6 +86,8 @@ bun install --frozen-lockfile
 bun run dev            # 网页渲染端 + 本地守护进程
 bun run dev:desktop    # 或者 Electron 桌面应用
 ```
+
+在 Linux x64 上，`bun run package:linux` 会在 `release/` 中构建可安装的 AppImage，见[桌面版发布](docs/desktop-releases.md#linux)。
 
 从源码构建的版本不发送任何遥测数据。分支、检查和可选的云端配置见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 

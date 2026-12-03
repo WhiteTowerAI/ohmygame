@@ -1,5 +1,6 @@
 {
   "name": "ohmygame",
+  "desktopName": "ohmygame.desktop",
   "version": "0.0.0-beta.5.13",
   "description": "An open-source local-first agent for creating and publishing games.",
   "author": "WhiteTowerAI",
@@ -63,6 +64,8 @@
     "build:win-icon": "node scripts/build-win-icon.mjs",
     "package:mac:dir": "bun run prepare:desktop-runtime darwin-arm64 && bun run build:desktop-app && bun --bun node_modules/electron-builder/cli.js --mac dir --arm64 --publish never --config.mac.notarize=false --config.mac.identity=null",
     "package:mac": "bun run prepare:desktop-runtime darwin-arm64 && bun run build:desktop-app && bun --bun node_modules/electron-builder/cli.js --mac --arm64",
+    "package:linux:dir": "bun run prepare:desktop-runtime linux-x64 && bun run build:desktop-app && node node_modules/electron-builder/cli.js --linux dir --x64 --publish never",
+    "package:linux": "bun run prepare:desktop-runtime linux-x64 && bun run build:desktop-app && node node_modules/electron-builder/cli.js --linux AppImage --x64",
     "prepare:windows-installer": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-installer-helper.ps1",
     "package:win": "bun run prepare:desktop-runtime win32-x64 && bun run build:desktop-app && bun run prepare:windows-installer && bun --bun node_modules/electron-builder/cli.js --win nsis --x64",
     "test": "bun --bun node_modules/vitest/vitest.mjs run",

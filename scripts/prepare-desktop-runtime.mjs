@@ -17,6 +17,11 @@ const runtimes = {
     extractedName: `node-v${version}-win-x64`,
     sha256: "ea3fad0e67a991d8477d8c01344b56e69c676ccb733f065b22436994b1253f86",
   },
+  "linux-x64": {
+    archiveName: `node-v${version}-linux-x64.tar.gz`,
+    extractedName: `node-v${version}-linux-x64`,
+    sha256: "d36e56998220085782c0ca965f9d51b7726335aed2f5fc7321c6c0ad233aa96d",
+  },
 };
 const target = process.argv[2] ?? `${process.platform}-${process.arch}`;
 const runtime = runtimes[target];

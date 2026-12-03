@@ -16,6 +16,7 @@ const {
 it.each([
   [Platform.WINDOWS, "exe", "latest.yml"],
   [Platform.MAC, "zip", "latest-mac.yml"],
+  [Platform.LINUX, "AppImage", "latest-linux.yml"],
 ])(
   "puts changelog notes in the %s update manifest",
   async (platform, extension, manifest) => {
