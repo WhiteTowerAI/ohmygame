@@ -49,6 +49,11 @@ describe("unified composer context menu", () => {
     expect(composerContextItems({ ...options, query: mentionQuery("/design", 7), showCompact: true }).map((item) => item.id)).toEqual(["skill:game-design"]);
   });
 
+  it("offers Save as Skill where the composer can, but not while planning", () => {
+    expect(composerContextItems({ ...options, query: mentionQuery("/sk", 3), showSaveSkill: true }).map((item) => item.id)).toEqual(["skill"]);
+    expect(composerContextItems({ ...options, query: mentionQuery("/sk", 3) })).toEqual([]);
+  });
+
   it("matches slash commands by their stable IDs in Chinese", async () => {
     const previousLanguage = i18next.language;
     await i18next.changeLanguage("zh-CN");
@@ -56,6 +61,7 @@ describe("unified composer context menu", () => {
       expect(composerContextItems({ ...options, query: mentionQuery("/plan", 5), showCompact: true }).map((item) => item.id)).toEqual(["plan"]);
       expect(composerContextItems({ ...options, query: mentionQuery("/compact", 8), showCompact: true }).map((item) => item.id)).toEqual(["compact"]);
       expect(composerContextItems({ ...options, query: mentionQuery("/pub", 4), canPublish: true }).map((item) => item.id)).toEqual(["publish"]);
+      expect(composerContextItems({ ...options, query: mentionQuery("/skill", 6), showSaveSkill: true }).map((item) => [item.id, item.label])).toEqual([["skill", "存成技能"]]);
     } finally {
       await i18next.changeLanguage(previousLanguage);
     }

@@ -1,6 +1,6 @@
 // Makes a plugin package from a repository of Agent Skills, for the plugins the app
 // brings along from other repositories (scripts/prepare-preinstalled-plugins.ts).
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PLUGIN_MANIFEST_SCHEMA_URL, type PluginCategory } from "../shared/plugin-manifest.js";
 import type { ProjectType } from "../shared/contracts.js";
@@ -103,51 +103,14 @@ export async function packageSkills(
     throw new PluginConversionError("The converted package can't be written inside the package it comes from");
   const declared = [source.manifest.skills ?? []].flat().filter((item): item is string => typeof item === "string");
   if (!declared.length) throw new PluginConversionError(`${source.manifest.name} has no Skills to convert`);
-  const folders = new Set<string>();
-  for (const item of declared) {
-    const at = await inside(root, item);
-    const stats = await lstat(at).catch(() => undefined);
-    if (!stats) throw new PluginConversionError(`${item} is not in the package`);
-    if (stats.isFile()) {
-      if (path.basename(at) !== "SKILL.md") throw new PluginConversionError(`${item} must be a folder or SKILL.md`);
-      folders.add(path.dirname(at));
-    } else for (const folder of await skillFolders(at)) folders.add(folder);
-  }
-  if (!folders.size) throw new PluginConversionError(`${source.manifest.name}'s Skills paths hold no SKILL.md`);
-
-  const notes: string[] = [];
-  const ordered = [...folders].sort();
-  // Names first, so a link into another Skill's folder can follow it.
-  const named = new Map<string, { name: string; text: string; description?: string }>();
-  const names = new Set<string>();
-  for (const folder of ordered) {
-    const text = await readFile(path.join(folder, "SKILL.md"), "utf8");
-    const metadata = (() => {
-      try {
-        return parseSkillMetadata(text);
-      } catch {
-        throw new PluginConversionError(`${posix(path.relative(root, folder), "SKILL.md")} has frontmatter that isn't valid YAML`);
-      }
-    })();
-    const base = skillName(metadata.name) ?? skillName(path.basename(folder)) ?? "skill";
-    let name = base;
-    for (let index = 2; names.has(name); index++) name = `${base}-${index}`;
-    names.add(name);
-    if (metadata.name && metadata.name !== name) notes.push(`Skill "${metadata.name}" is named ${name}`);
-    named.set(folder, { name, text, ...(metadata.description ? { description: metadata.description } : {}) });
-  }
-  const skills: Record<string, string> = {};
   await mkdir(output);
-  for (const folder of ordered) {
-    const { name, text, description } = named.get(folder)!;
-    const destination = path.join(output, "skills", name);
-    const nested = ordered.filter((other) => other !== folder && isWithin(folder, other));
-    await copyFolder(folder, destination, nested);
-    const linked = await copyLinked(text, { root, folder, destination, named });
-    notes.push(...linked.notes);
-    await writeFile(path.join(destination, "SKILL.md"), frontmatter(linked.text, name, description ? undefined : source.manifest.description));
-    skills[posix(path.relative(root, folder), "SKILL.md")] = `skills/${name}/SKILL.md`;
-  }
+  const copied = await copySkills(root, declared, path.join(output, "skills"), { label: source.manifest.name, description: source.manifest.description })
+    .catch(async (cause: unknown) => {
+      await rm(output, { recursive: true, force: true });
+      throw cause;
+    });
+  const notes = copied.notes;
+  const skills = Object.fromEntries(Object.entries(copied.skills).map(([from, name]) => [from, `skills/${name}/SKILL.md`]));
 
   const converted = skillsManifest(source.manifest, { id, ...(categories ? { categories } : {}) });
   const icon = typeof converted.manifest.icon === "string" ? converted.manifest.icon : undefined;
@@ -175,6 +138,72 @@ export async function packageSkills(
   if (!checked.ok)
     throw new PluginConversionError(`The converted package isn't valid: ${checked.issues.slice(0, 3).map((issue) => `${issue.path} ${issue.message}`).join("; ")}`);
   return { entry: checked.entry, skills, notes };
+}
+
+/**
+ * Copies every Skill that `declared` reaches inside `root` (a real folder) to
+ * `output/<name>/`: a folder is searched to any depth, a `SKILL.md` is its
+ * own folder. Each name is the frontmatter name made a folder name, numbered
+ * when two match, and the frontmatter is rewritten to say it (with
+ * `description` when it had none). `output` must not exist yet; its parent
+ * must. A Skill nested in another's folder gets
+ * its own; a file a `SKILL.md` links to outside its folder is copied into its
+ * `_shared/` folder. Returns each Skill's old `SKILL.md` path and its name.
+ */
+export async function copySkills(
+  root: string,
+  declared: readonly string[],
+  output: string,
+  { label, description: fallback }: { label: string; description?: string },
+): Promise<{ skills: Record<string, string>; notes: string[] }> {
+  const folders = new Set<string>();
+  for (const item of declared) {
+    const at = await inside(root, item);
+    const stats = await lstat(at).catch(() => undefined);
+    if (!stats) throw new PluginConversionError(`${item} is not in the package`);
+    if (stats.isFile()) {
+      if (path.basename(at) !== "SKILL.md") throw new PluginConversionError(`${item} must be a folder or SKILL.md`);
+      folders.add(path.dirname(at));
+    } else for (const folder of await skillFolders(at)) folders.add(folder);
+  }
+  if (!folders.size) throw new PluginConversionError(`${label}'s Skills paths hold no SKILL.md`);
+
+  const notes: string[] = [];
+  const ordered = [...folders].sort();
+  // Names first, so a link into another Skill's folder can follow it.
+  const named = new Map<string, { name: string; text: string; description?: string }>();
+  const names = new Set<string>();
+  for (const folder of ordered) {
+    const text = await readFile(path.join(folder, "SKILL.md"), "utf8");
+    const metadata = (() => {
+      try {
+        return parseSkillMetadata(text);
+      } catch {
+        throw new PluginConversionError(`${posix(path.relative(root, folder), "SKILL.md")} has frontmatter that isn't valid YAML`);
+      }
+    })();
+    const base = skillName(metadata.name) ?? skillName(path.basename(folder)) ?? "skill";
+    let name = base;
+    // Numbered within the 64 characters a name may have.
+    for (let index = 2; names.has(name); index++) name = `${base.slice(0, 63 - String(index).length).replace(/-+$/, "")}-${index}`;
+    names.add(name);
+    if (metadata.name && metadata.name !== name) notes.push(`Skill "${metadata.name}" is named ${name}`);
+    named.set(folder, { name, text, ...(metadata.description ? { description: metadata.description } : {}) });
+  }
+  const skills: Record<string, string> = {};
+  await mkdir(output);
+  for (const folder of ordered) {
+    const { name, text, description } = named.get(folder)!;
+    const destination = path.join(output, name);
+    const nested = ordered.filter((other) => other !== folder && isWithin(folder, other));
+    await copyFolder(folder, destination, nested);
+    const linked = await copyLinked(text, { root, folder, destination, named });
+    notes.push(...linked.notes);
+    await writeFile(path.join(destination, "SKILL.md"), frontmatter(linked.text, name, description ? undefined : fallback));
+    skills[posix(path.relative(root, folder), "SKILL.md")] = name;
+  }
+
+  return { skills, notes };
 }
 
 /** A path the manifest or a Skill names, inside the real package folder through no link. */

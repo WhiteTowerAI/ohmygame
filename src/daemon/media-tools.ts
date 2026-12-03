@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -53,7 +54,7 @@ async function inputPixels(paths: readonly string[]): Promise<number> {
   }
   return total;
 }
-function ffmpegExecutable(): string {
+export function ffmpegExecutable(): string {
   if (process.env.OHMYGAME_FFMPEG_PATH) return process.env.OHMYGAME_FFMPEG_PATH;
   try {
     // ffmpeg-static exports null when it has no binary for this platform.
@@ -62,6 +63,36 @@ function ffmpegExecutable(): string {
     return binary.replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
   } catch {
     return "ffmpeg";
+  }
+}
+
+const capturePoster = promisify(execFile);
+
+/** Produces just the first picture; an unavailable poster leaves the original playable. */
+export async function workspaceVideoPoster(file: string, contentType: string, signal: AbortSignal): Promise<Buffer | undefined> {
+  try {
+    return await withMediaTask(async () => {
+      signal.throwIfAborted();
+      const webm = contentType === "video/webm";
+      // Encode the video's display aspect ratio in the poster's square-pixel dimensions.
+      const maxWidth = "min(iw,320)";
+      const maxHeight = "min(ih,320)";
+      const width = `max(1,round(min(${maxWidth},${maxHeight}*dar)))`;
+      const height = `max(1,min(${maxHeight},round(ow/dar)))`;
+      const { stdout } = await capturePoster(ffmpegExecutable(), [
+        "-nostdin", "-hide_banner", "-loglevel", "error", "-max_alloc", "67108864",
+        "-protocol_whitelist", "file", "-f", webm ? "matroska" : "mov",
+        ...(webm ? [] : ["-enable_drefs", "0"]), "-probesize", "1048576",
+        "-analyzeduration", "1000000", "-max_pixels", "16777216", "-threads", "1", "-i", file,
+        "-map", "0:v:0", "-an", "-sn", "-dn", "-frames:v", "1", "-filter_threads", "1",
+        "-vf", `scale=w='${width}':h='${height}',setsar=1`,
+        "-threads", "1", "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "pipe:1",
+      ], { signal, timeout: 4_000, killSignal: "SIGKILL", maxBuffer: 256 * 1024, encoding: "buffer", windowsHide: true });
+      return stdout.length ? stdout : undefined;
+    });
+  } catch {
+    signal.throwIfAborted();
+    return;
   }
 }
 

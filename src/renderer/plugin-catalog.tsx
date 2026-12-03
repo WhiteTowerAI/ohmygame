@@ -216,7 +216,6 @@ function marketAddRows(adds: Record<string, number>): PluginAddRow[] {
     skills: t("plugins.skills"),
     themes: t("pluginCatalog.adds.themes"),
     canvasNodes: t("pluginCatalog.adds.canvasNodes"),
-    canvasPresets: t("pluginCatalog.adds.canvasPresets"),
     previewDevices: t("pluginCatalog.adds.previewDevices"),
     previewFilters: t("pluginCatalog.adds.previewFilters"),
     inputMaps: t("pluginCatalog.adds.inputMaps"),

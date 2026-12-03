@@ -17,7 +17,7 @@ import path from "node:path";
 import ignore, { type Ignore } from "ignore";
 import type { ProjectState, TurnChanges } from "../shared/contracts.js";
 import { countLineChanges } from "../shared/line-diff.js";
-import { PROJECT_BUILD_DIRECTORY, PROJECT_DATA_DIRECTORY, PROJECT_IDENTITY_FILES, PROJECT_LOCAL_DIRECTORY } from "../shared/project-layout.js";
+import { MEDIA_JOBS_DIRECTORY, PROJECT_BUILD_DIRECTORY, PROJECT_DATA_DIRECTORY, PROJECT_IDENTITY_FILES, PROJECT_LOCAL_DIRECTORY } from "../shared/project-layout.js";
 import { changeText, MAX_CHANGE_BYTES } from "./file-line-changes.js";
 import {
   BUFFERED_BYTES,
@@ -26,6 +26,7 @@ import {
   DamagedObjectError,
   ObjectVerifier,
   SourceError,
+  type ObjectSignature,
   TREE_MODE,
   blobId,
   fileBlobId,
@@ -182,7 +183,13 @@ interface RecordedFile extends FileSignature {
 }
 
 type Signatures = Map<string, RecordedFile>;
-type StatCache = Map<string, FileSignature & FileEntry>;
+/**
+ * The files of the last snapshot, so that the next one reads only those that
+ * changed. `object` is what the object file of a blob looked like when it was
+ * last found whole, so that it is not read again while it still looks so and
+ * the system has not started again.
+ */
+type StatCache = Map<string, FileSignature & FileEntry & { object?: ObjectSignature }>;
 
 interface Snapshot extends Commit {
   commit: string;
@@ -226,6 +233,9 @@ const CLEARED_FILE = "ohmygame-cleared.json";
 // recorded when the whole run is over. What was written this recently is kept, with everything it needs.
 const PRUNE_GRACE_MS = 24 * 60 * 60 * 1000;
 const FILE_CONCURRENCY = 16;
+// The stat caches of the projects snapshotted last are kept read, so that the next snapshot neither reads nor writes
+// one that has not changed.
+const KEPT_STAT_CACHES = 8;
 const READ_ATTEMPTS = 3;
 // A file changed this recently can change again without its size or times showing it: file systems keep times
 // no finer than a few milliseconds on Linux and two seconds on FAT. The next snapshot reads it again instead of
@@ -251,6 +261,8 @@ const EXCLUDED_AT_ROOT = new Set([
   ".data/agent-attachments",
   ".ohmygame/thumbnails",
   ".ohmygame/story-runtime",
+  MEDIA_JOBS_DIRECTORY,
+  // compat: since beta.5.13, remove from beta.7 and 2027-01-05. The canvas kept its generation history here.
   "canvas/jobs.json",
 ]);
 // What a project's `.gitignore` files ignore is left out as well, wherever they are, except the files OhMyGame keeps
@@ -405,6 +417,8 @@ export class CheckpointStore {
   readonly #limit = limiter(FILE_CONCURRENCY);
   readonly #objects = new ObjectVerifier();
   readonly #gitignores = new Map<string, Ignore | undefined>();
+  /** The stat cache of a store as it was last read or written, and what its file looked like then. */
+  readonly #statCaches = new Map<string, { file: FileSignature; cache: StatCache }>();
   /** One pass per store: a prune, a clear, or finding what a clear would remove. */
   readonly #prunes = new Map<
     string,
@@ -1359,6 +1373,56 @@ export class CheckpointStore {
     }
   }
 
+  /** The stat cache of a store. One that was read or written before and has not changed since is not read again. */
+  async #readStatCache(gitdir: string): Promise<StatCache> {
+    const file = await lstat(path.join(gitdir, STAT_CACHE_FILE)).catch(() => undefined);
+    const kept = this.#statCaches.get(gitdir);
+    this.#statCaches.delete(gitdir);
+    if (!file) return new Map();
+    if (kept && sameFile(kept.file, file)) {
+      this.#keepStatCache(gitdir, kept);
+      return kept.cache;
+    }
+    const cache = await readStatCache(gitdir);
+    if (!cache) return new Map();
+    this.#keepStatCache(gitdir, { file: signatureOf(file), cache });
+    return cache;
+  }
+
+  /**
+   * Writes the files a snapshot found settled as the stat cache, unless the
+   * cache it read from the file holds them already: an entry that has not
+   * changed is the very one read. An entry that another store wrote meanwhile
+   * and this one overwrites, or does not read, only means a file is read
+   * again.
+   */
+  async #writeStatCache(
+    gitdir: string,
+    read: StatCache,
+    settled: StatCache,
+  ): Promise<void> {
+    if (
+      this.#statCaches.get(gitdir)?.cache === read &&
+      settled.size === read.size &&
+      [...settled].every(([name, entry]) => read.get(name) === entry)
+    )
+      return;
+    const target = path.join(gitdir, STAT_CACHE_FILE);
+    this.#statCaches.delete(gitdir);
+    try {
+      await writeAtomically(gitdir, target, JSON.stringify(Object.fromEntries(settled)));
+      this.#keepStatCache(gitdir, { file: signatureOf(await lstat(target)), cache: settled });
+    } catch {
+      // The cache is only there for speed, so a failure to write it is not a failure of the snapshot.
+    }
+  }
+
+  #keepStatCache(gitdir: string, kept: { file: FileSignature; cache: StatCache }): void {
+    this.#statCaches.set(gitdir, kept);
+    if (this.#statCaches.size > KEPT_STAT_CACHES)
+      this.#statCaches.delete(this.#statCaches.keys().next().value!);
+  }
+
   #issue(gitdir: string, commit: string): void {
     this.#prunes.get(gitdir)?.issued.add(commit);
   }
@@ -1374,7 +1438,7 @@ export class CheckpointStore {
       gitdir,
       workspace: project.workspacePath,
       started: Date.now(),
-      cached: await readStatCache(gitdir),
+      cached: await this.#readStatCache(gitdir),
       settled: new Map(),
       seen: new Map(),
       paths,
@@ -1385,12 +1449,7 @@ export class CheckpointStore {
     const tree =
       (await this.#writeDirectory(walk, "", GitignoreRules.none)) ??
       (await writeTree(gitdir, [], walk.objects));
-    // The cache is only there for speed, so a failure to write it is not a failure of the snapshot.
-    await writeAtomically(
-      gitdir,
-      path.join(gitdir, STAT_CACHE_FILE),
-      JSON.stringify(Object.fromEntries(walk.settled)),
-    ).catch(() => {});
+    await this.#writeStatCache(gitdir, walk.cached, walk.settled);
     const unreadable = walk.unreadable.sort(compare);
     const head = await readHead(gitdir);
     const recorded = head
@@ -1434,6 +1493,15 @@ export class CheckpointStore {
    * Writes one folder as a tree and returns its id, or undefined when nothing
    * in it is kept. An entry that may not be read is noted, a folder once and
    * under its own path, and left out. So is what a `.gitignore` ignores.
+   *
+   * The folder and every folder above it are checked before it is listed and
+   * again after everything in it was read, before its tree is written. A
+   * folder swapped for a link meanwhile, which would have had files read from
+   * outside the workspace, so fails the snapshot before any tree holds them,
+   * as checking each file before and after it is read would. Checking each
+   * file would only narrow the time in which a folder that is swapped and
+   * then put back goes unnoticed, and it cost most of the time of a snapshot
+   * of a workspace whose files had not changed.
    */
   async #writeDirectory(
     walk: Walk,
@@ -1492,7 +1560,6 @@ export class CheckpointStore {
     }
     try {
       const file = await this.#limit(async () => {
-        await walk.paths.check(entryPath);
         const stats = await fromSource(
           lstat(path.join(walk.workspace, entryPath)),
         );
@@ -1532,12 +1599,20 @@ export class CheckpointStore {
           ? "100755"
           : "100644";
       const cached = walk.cached.get(entryPath);
-      let oid =
-        cached && cached.mode === mode && sameFile(cached, stats)
-          ? cached.oid
-          : undefined;
-      if (oid && !(await walk.objects.has(walk.gitdir, oid, "blob")))
-        oid = undefined;
+      let oid: string | undefined;
+      let object: ObjectSignature | undefined;
+      if (cached && cached.mode === mode && sameFile(cached, stats)) {
+        const found = await walk.objects.verified(
+          walk.gitdir,
+          cached.oid,
+          "blob",
+          cached.object,
+        );
+        if (found) {
+          oid = cached.oid;
+          object = found.signature;
+        }
+      }
       if (!oid) {
         try {
           oid = stats.isSymbolicLink()
@@ -1568,13 +1643,22 @@ export class CheckpointStore {
           continue;
         }
       }
-      await walk.paths.check(entryPath);
       const signature = signatureOf(stats);
       const unsettled =
         Math.max(stats.mtimeMs, stats.ctimeMs) > walk.started - UNSETTLED_MS;
       walk.seen.set(entryPath, { ...signature, unsettled });
       if (!unsettled)
-        walk.settled.set(entryPath, { ...signature, mode, oid: oid! });
+        walk.settled.set(
+          entryPath,
+          // The entry that was read is kept as it is when nothing in it changed, which tells the cache is unchanged.
+          cached &&
+            cached.oid === oid &&
+            cached.mode === mode &&
+            cached.object === object &&
+            sameFile(cached, signature)
+            ? cached
+            : { ...signature, mode, oid: oid!, ...(object ? { object } : {}) },
+        );
       return { mode, oid: oid! };
     }
   }
@@ -2046,36 +2130,54 @@ async function due(
   );
 }
 
-async function readStatCache(gitdir: string): Promise<StatCache> {
+/** The stat cache in a store's file, or undefined when there is none that can be read. */
+async function readStatCache(gitdir: string): Promise<StatCache | undefined> {
   try {
     const entries = Object.entries(
       JSON.parse(
         await readFile(path.join(gitdir, STAT_CACHE_FILE), "utf8"),
-      ) as Record<string, FileSignature & FileEntry>,
+      ) as Record<string, FileSignature & FileEntry & { object?: ObjectSignature }>,
     );
     return new Map(
-      entries.filter(
-        ([, entry]) =>
-          entry &&
-          typeof entry === "object" &&
-          [
-            entry.size,
-            entry.mtimeMs,
-            entry.ctimeMs,
-            entry.ino,
-            entry.dev,
-          ].every(Number.isFinite) &&
-          Number.isSafeInteger(entry.size) &&
-          entry.size >= 0 &&
-          ["100644", "100755", "120000"].includes(entry.mode) &&
-          typeof entry.oid === "string" &&
-          /^[0-9a-f]{40}$/.test(entry.oid),
-      ),
+      entries
+        .filter(
+          ([, entry]) =>
+            entry &&
+            typeof entry === "object" &&
+            validSignature(entry) &&
+            ["100644", "100755", "120000"].includes(entry.mode) &&
+            typeof entry.oid === "string" &&
+            /^[0-9a-f]{40}$/.test(entry.oid),
+        )
+        // An object signature that cannot be read only means the object is read again.
+        .map(([name, { object, ...entry }]) => [
+          name,
+          object &&
+          typeof object === "object" &&
+          validSignature(object) &&
+          Number.isFinite(object.boot)
+            ? { ...entry, object }
+            : entry,
+        ]),
     );
   } catch {
     // Without the cache every file is read again, which is only slower.
-    return new Map();
+    return undefined;
   }
+}
+
+function validSignature(signature: FileSignature): boolean {
+  return (
+    [
+      signature.size,
+      signature.mtimeMs,
+      signature.ctimeMs,
+      signature.ino,
+      signature.dev,
+    ].every(Number.isFinite) &&
+    Number.isSafeInteger(signature.size) &&
+    signature.size >= 0
+  );
 }
 
 /** Runs at most `limit` operations at a time, however deeply the calls that start them are nested. */

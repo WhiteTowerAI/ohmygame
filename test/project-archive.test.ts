@@ -58,6 +58,9 @@ describe("project archive export", () => {
       "src/main.js": "start()",
       "levels/build/keep.txt": "level build data",
       ".gitignore": "dist\n",
+      ".agents/skills/pixel/SKILL.md": "Draw pixels.",
+      ".agents/skills/.ohmygame-staging-ab1234/old/pixel/SKILL.md": "Previous copy.",
+      ".agents/skills/.ohmygame-staging-ab1234/new/unused/SKILL.md": "Unselected.",
       ".ohmygame/assets.json": "{}",
       ".ohmygame/asset-previews/hero.png": "preview",
       "canvas/board.json": "{}",
@@ -103,6 +106,7 @@ describe("project archive export", () => {
     const archive = await readArchive(await exportProjectArchive(project));
 
     expect(Object.keys(archive).sort()).toEqual([
+      ".agents/skills/pixel/SKILL.md",
       ".gitignore",
       ".ohmygame/asset-previews/hero.png",
       ".ohmygame/assets.json",
@@ -452,7 +456,7 @@ describe("project archive import", () => {
     ).toHaveLength(1);
   });
 
-  it("gives the project a new identity and binds its Canvas generation history", async () => {
+  it("gives the project a new identity and keeps its Canvas generation history as it was", async () => {
     const dataDirectory = await temporaryDirectory();
     const projects = new ProjectManager(dataDirectory);
     const job = {
@@ -515,7 +519,7 @@ describe("project archive import", () => {
           "utf8",
         ),
       ),
-    ).toEqual([{ ...job, context: { ...job.context, projectId: project.id } }]);
+    ).toEqual([job]);
     // An archive from before keeps OhMyGame's files in `.data/`; they move into `.ohmygame/`.
     expect(await listFiles(project.workspacePath)).toEqual([
       ".ohmygame/.gitignore",
@@ -527,9 +531,10 @@ describe("project archive import", () => {
       "canvas/jobs.json",
       "ohmygame.json",
     ]);
-    expect(
-      JSON.parse(await readFile(path.join(project.workspacePath, ".ohmygame/assets.json"), "utf8")),
-    ).toMatchObject({ previews: { "art/hero.png": ".ohmygame/asset-previews/hero.jpg" } });
+    const records = JSON.parse(await readFile(path.join(project.workspacePath, ".ohmygame/assets.json"), "utf8"));
+    expect(Object.values(records.assets)).toEqual([
+      { name: "hero.png", path: "art/hero.png", prompt: "A hero", preview: ".ohmygame/asset-previews/hero.jpg" },
+    ]);
     const restored = new ProjectManager(dataDirectory);
     await restored.load();
     expect(restored.get(project.id)).toMatchObject({

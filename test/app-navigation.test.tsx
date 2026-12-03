@@ -83,6 +83,8 @@ describe("project return navigation", () => {
   it.each([
     ["#/", "Home"],
     ["#/community/games", "Community"],
+    ["#/skills", "Skills"],
+    ["#/skills/global/hit-feel", "Skills"],
     ["#/plugins", "Plugins"],
     ["#/plugins/plugin", "Plugins"],
   ])(
@@ -191,6 +193,20 @@ describe("project return navigation", () => {
     });
     expect(window.location.hash).toBe("#/plugins");
     expect(navigation.route).toEqual({ page: "plugins", section: "agent" });
+  });
+
+  it("opens Providers filtered to a link's kind once, trims the address, and resets on a plain Providers visit", async () => {
+    await mount("#/projects/project");
+    await act(async () => {
+      const changed = new Promise<void>((resolve) => window.addEventListener("hashchange", () => resolve(), { once: true }));
+      window.location.hash = "#/settings/providers?kind=video";
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      await changed;
+    });
+    expect(window.location.hash).toBe("#/settings/providers");
+    expect(navigation.route).toEqual({ page: "settings", section: "providers", kind: "video" });
+    await act(async () => navigation.navigate(settingsHash("providers"), { replace: true, state: historyState() }));
+    expect(navigation.route).toEqual({ page: "settings", section: "providers" });
   });
 
   it("keeps an installed plugin selected in its canonical address", async () => {

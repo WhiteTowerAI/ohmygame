@@ -10,6 +10,8 @@ export const PROJECT_BUILD_DIRECTORY = ".ohmygame/build";
 
 export const ASSET_METADATA_FILE = ".ohmygame/assets.json";
 export const ASSET_PREVIEWS_DIRECTORY = ".ohmygame/asset-previews";
+/** Generation history, one file per job; see `media-jobs.ts`. */
+export const MEDIA_JOBS_DIRECTORY = ".ohmygame/jobs";
 export const AGENT_ATTACHMENTS_DIRECTORY = ".ohmygame/local/attachments";
 /**
  * Images sent in a conversation, kept on this computer as references. Builds

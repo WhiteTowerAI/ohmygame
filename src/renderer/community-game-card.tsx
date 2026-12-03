@@ -184,16 +184,18 @@ export function GameStats({
     setError(undefined);
   }, [game.id, userId]);
 
+  const likeDisabled = busy || !stats || auth.state.status === "loading";
   async function like() {
-    if (busy || !stats || !onChange) return;
+    if (likeDisabled || !onChange) return;
+    if (!userId) return auth.openSignIn();
     setBusy(true);
     setError(undefined);
     const identity = currentIdentity.current;
     const isCurrent = () =>
       mounted.current && currentIdentity.current === identity;
     try {
-      const token = userId ? await auth.requestAccessToken() : undefined;
-      if ((userId && !token) || !isCurrent()) return;
+      const token = await auth.requestAccessToken();
+      if (!token || !isCurrent()) return;
       const next = await setCommunityLike(game.id, token, !liked);
       // Preserve the game's comment count when the like response omits it.
       if (isCurrent())
@@ -237,7 +239,7 @@ export function GameStats({
   );
   const likeProps = {
     onClick: () => void like(),
-    disabled: busy || !stats,
+    disabled: likeDisabled,
     "aria-pressed": liked,
     "aria-label": t(liked ? "community.unlikeGame" : "community.likeGame", {
       title: game.title,

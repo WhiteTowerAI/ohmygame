@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { COMMUNITY_COMMENT_MAX_LENGTH, GAME_NAME_MAX_LENGTH, hasGamePage, PUBLISH_GAME_TITLE_MAX_LENGTH } from "../../shared/publish-v1.js";
+import { accountNameProblem, normalizeAccountName } from "../../shared/account-names.js";
 import type { ProjectManager } from "../projects.js";
 import { RemotePublisher, RemotePublishError } from "./client.js";
 import type { LocalPublisher } from "./local.js";
@@ -82,6 +83,30 @@ export function registerCommunityRoutes(
       respond(reply, () =>
         publisher.profile(request.params.authorId, cloudToken(request)),
       ),
+  );
+
+  app.get("/account/profile", async (request, reply) =>
+    respond(reply, () => publisher.accountProfile(requiredToken(request))),
+  );
+
+  app.patch<{ Body: { displayName: string } }>(
+    "/account/profile",
+    {
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["displayName"],
+          properties: { displayName: { type: "string", maxLength: 200 } },
+        },
+      },
+    },
+    async (request, reply) =>
+      respond(reply, () => {
+        const name = normalizeAccountName(request.body.displayName);
+        if (accountNameProblem(name)) throw new RemotePublishError("Choose another name", 400, "invalid_name");
+        return publisher.renameAccount(requiredToken(request), name);
+      }),
   );
 
   app.get("/community/me/games", async (request, reply) =>

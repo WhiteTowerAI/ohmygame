@@ -139,11 +139,20 @@ changes in the PR description so they can be summarized for the next release.
 | Plugin instructions or examples           | Check the relevant package/file contract and try the affected workflow in a project. If host behavior changes, run the public checks too.                    |
 | Cloud publishing integration              | Run the public checks and describe any cloud verification still needed. Maintainers with cloud access complete the remote contract and staging checks.       |
 
+Run `bun run docs:check` to check links, images, and heading anchors in tracked
+Markdown, plus repository paths in the module map. It reads local files and
+reports the source line for each broken reference. After staging a file move,
+`bun run docs:check --fix-renames HEAD` can update plain destinations for
+unique, content-identical moves. For a committed move, pass the commit before
+the move as the base. Review the diff and choose replacement targets for
+deleted, split, or edited files.
+
 For changes that need the public checks, run:
 
 ```bash
 bun run prepare:preinstalled-plugins
 bun run changelog:check
+bun run docs:check
 bun run typecheck
 bun run lint
 bun run test

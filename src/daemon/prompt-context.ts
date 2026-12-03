@@ -44,5 +44,5 @@ function isPromptContextLabel(value: unknown): value is PromptContextLabel {
   if (!value || typeof value !== "object") return false;
   const item = value as Partial<PromptContextLabel>;
   // Labels from the former Story editor (`playable-*`) aren't shown; the message itself is.
-  return (item.kind === "design-document" || item.kind === "canvas-board" || item.kind === "preview-element" || item.kind === "plugin-panel") && typeof item.label === "string";
+  return (item.kind === "design-document" || item.kind === "canvas-board" || item.kind === "preview-element" || item.kind === "plugin-panel" || item.kind === "skill-request") && typeof item.label === "string";
 }

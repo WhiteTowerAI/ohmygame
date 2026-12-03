@@ -38,7 +38,7 @@ async function fixture(provider: "meshy" | "tripo" | "hyper3d", directory?: stri
   return { app, directory, request, root };
 }
 async function generate(app: ReturnType<typeof createApp>, provider: string, id: string, options?: { targetPolycount?: number; texture?: boolean; pbr?: boolean }) {
-  return (await generateOnCanvas(app, "model-3d", async (projectId) => ({ model: { provider, id }, images: [await canvasReference(app, projectId)], ...options }))).finished();
+  return (await generateOnCanvas(app, "model-3d", async (projectId) => ({ model: { provider, id }, images: [await canvasReference(app, projectId)], ...(options ? { params: options } : {}) }))).finished();
 }
 
 describe("native 3D model management", () => {

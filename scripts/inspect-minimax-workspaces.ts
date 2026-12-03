@@ -2,11 +2,8 @@ import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { TOOL_IDS } from "../src/shared/contracts.js";
 import { canvasPath } from "../src/daemon/canvas-files.js";
-import {
-  readCanvasBoard,
-  readCanvasIndex,
-  readCanvasJobHistory,
-} from "../src/daemon/canvas-workspace.js";
+import { readCanvasBoard, readCanvasIndex } from "../src/daemon/canvas-workspace.js";
+import { inspectMediaJobs } from "../src/daemon/media-jobs.js";
 import { inspectMediaTaskJournal } from "../src/daemon/media-task-journal.js";
 
 /** Counts only. Paths, prompts, model IDs outside the mapping and recovery IDs stay local. */
@@ -108,14 +105,14 @@ export async function inspectMinimaxWorkspaces(
         }
       }
       try {
-        const history = await readCanvasJobHistory(workspace);
+        const history = await inspectMediaJobs(workspace);
         jobs.total = history.length;
         const ids = new Set<string>(),
           projectIds = new Set<string>();
         for (const job of history) {
           if (ids.has(job.id)) problems.add("duplicate-job-ids");
           ids.add(job.id);
-          projectIds.add(job.context!.projectId);
+          if (job.context?.projectId) projectIds.add(job.context.projectId);
           const recoveryId = job.recoveryId ?? job.id;
           if (
             typeof recoveryId !== "string" ||

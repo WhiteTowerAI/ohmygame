@@ -5,7 +5,7 @@ import { t } from "./i18n.js";
 
 export type AssetMediaType = "image" | "video" | "audio" | "model";
 
-export function useNearViewport<T extends Element>(enabled = true): readonly [RefObject<T | null>, boolean] {
+export function useNearViewport<T extends Element>(enabled = true, trackExit = false): readonly [RefObject<T | null>, boolean] {
   const target = useRef<T>(null);
   const [visible, setVisible] = useState(false);
 
@@ -17,13 +17,14 @@ export function useNearViewport<T extends Element>(enabled = true): readonly [Re
       return;
     }
     const observer = new IntersectionObserver(([entry]) => {
+      if (trackExit) { setVisible(Boolean(entry?.isIntersecting)); return; }
       if (!entry?.isIntersecting) return;
       setVisible(true);
       observer.disconnect();
     }, { rootMargin: "160px" });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [enabled]);
+  }, [enabled, trackExit]);
 
   return [target, visible] as const;
 }

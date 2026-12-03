@@ -43,7 +43,7 @@ async function fixture(piModels: RuntimeModel[] = [model]) {
   detail.board.nodes = [
     { id: "text", type: "text", title: "Characters", position, data: { text: "A curious fox", instruction: "" } },
     { id: "brief", type: "document", position, data: { documentId: brief.document.id } },
-    { id: "image", type: "image", position, data: { prompt: "forest", images: [], assetId: "forest", resolution: "1K", aspectRatio: "1:1" } },
+    { id: "image", type: "image", position, data: { prompt: "forest", images: [], assetId: "forest", params: { resolution: "1K", aspectRatio: "1:1" } } },
     { id: "summary", type: "text", position, data: { text: "", instruction: "Summarize", references } },
     { id: "rules", type: "document", position, data: { documentId: output.document.id, references } },
   ];

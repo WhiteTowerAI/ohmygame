@@ -37,6 +37,12 @@ export const PLUGIN_PROJECT_KINDS = {
   "godot-game": "ohmygame/godot:godot-game",
 } as const satisfies Record<string, string>;
 
+/** Use a plugin's registered type for creation, including requests from older clients. */
+export function projectTypeForCreation(type: string): string {
+  const aliases: Readonly<Record<string, string>> = PLUGIN_PROJECT_KINDS;
+  return Object.hasOwn(aliases, type) ? aliases[type]! : type;
+}
+
 /**
  * Whether a plugin suits a project type, by its `appliesTo` (none
  * means every type). An app kind that is a plugin type now matches either name.

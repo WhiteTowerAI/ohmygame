@@ -6,7 +6,6 @@ import * as seedanceTransaction from "../dist/daemon/seedance-settings-transacti
 import { snapshot as seedanceSnapshot } from "../dist/daemon/seedance-settings-snapshot.js";
 import { MINIMAX_MIGRATION_PACKAGES } from "../dist/daemon/minimax-migration-package.js";
 import { createAssetGenerationNode } from "../dist/shared/asset-canvas.js";
-import { canvasNodeContent } from "../dist/shared/canvas-node-layout.js";
 import { PluginIndex } from "../dist/daemon/plugin-index.js";
 import { capabilityGrants } from "../dist/daemon/project-plugins.js";
 import { prepareSettingsTransaction, resumeSettingsTransaction, SETTINGS_TRANSACTION_FILE, SETTINGS_TRANSACTION_BACKUP } from "../dist/daemon/minimax-settings-transaction.js";
@@ -184,8 +183,7 @@ try {
   assert.equal(workspaceResponse.status, 200);
   const workspace = await workspaceResponse.json(), boardId = workspace.boards[0].id;
   const boardFile = path.join(original.workspacePath, "canvas", "boards", `${boardId}.json`);
-  const layoutFile = path.join(original.workspacePath, "canvas", "editor", `${boardId}.json`);
-  const board = JSON.parse(await readFile(boardFile, "utf8")), layoutBefore = await readFile(layoutFile, "utf8");
+  const board = JSON.parse(await readFile(boardFile, "utf8"));
   const video = createAssetGenerationNode("video", { x: 200, y: 100 });
   video.data.model = { provider: "minimax-video-global", id: "MiniMax-H3" };
   video.data.prompt = "No generation: migrate this saved selection only";
@@ -193,7 +191,7 @@ try {
   seedream.data.model = { provider: "volcengine-ark", id: "doubao-seedream-5-0-pro-260628" };
   const seedance = createAssetGenerationNode("video", { x: 600, y: 100 });
   seedance.data.model = { provider: "byteplus-modelark", id: "dreamina-seedance-2-0-260128" };
-  board.nodes.push(canvasNodeContent(video), canvasNodeContent(seedream), canvasNodeContent(seedance));
+  board.nodes.push(video, seedream, seedance);
   await writeFile(boardFile, JSON.stringify(board));
   const migratedBoardResponse = await fetch(`${canvasBase}/boards/${boardId}`, { headers });
   assert.equal(migratedBoardResponse.status, 200);
@@ -204,7 +202,7 @@ try {
     assert.equal(migratedBoard.board.nodes.find(item => item.id === node.id).data.model.provider, provider);
     assert.equal(JSON.parse(await readFile(boardFile, "utf8")).nodes.find(item => item.id === node.id).data.model.provider, provider);
   }
-  assert.equal(await readFile(layoutFile, "utf8"), layoutBefore);
+  assert.deepEqual(JSON.parse(await readFile(boardFile, "utf8")).nodes.find(node => node.id === seedance.id).position, seedance.position);
 
   const projectSettingsFile = path.join(original.workspacePath, ".ohmygame/settings.json");
   // A new project writes its settings once one is saved, such as its name.

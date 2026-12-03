@@ -9,7 +9,7 @@ import {
   PROJECT_LOCAL_DIRECTORY,
   STORY_RUNTIME_UPDATES_DIRECTORY,
 } from "../shared/project-layout.js";
-import { migrateLegacyAssetMetadata } from "./asset-metadata.js";
+import { migrateLegacyAssetMetadata } from "./project-assets.js";
 
 // compat: since beta.5.5, remove from beta.7 and 2026-12-06. Projects kept OhMyGame's files in `.data/`, and its
 // caches straight in `.ohmygame/`.

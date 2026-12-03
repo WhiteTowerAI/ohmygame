@@ -283,7 +283,7 @@ export function conversationItems(
       const mentions = details?.mentions ?? parsed.mentions;
       const attachments = details?.attachments ?? parsed.attachments;
       const contexts = promptContextLabels(details?.attachmentContext ?? parsed.attachmentContext);
-      if (text || images.length > 0 || attachments.length > 0) {
+      if (text || images.length > 0 || attachments.length > 0 || contexts.length > 0) {
         if (checkpoint && !checkpointIndices.has(checkpoint)) checkpointIndices.set(checkpoint, items.length);
         items.push({ id: entry.id, turnId, type: "userMessage", text, ...(details?.source ? { source: details.source } : {}), ...(mentions.length ? { mentions } : {}), ...(images.length ? { images } : {}), ...(attachments.length ? { attachments } : {}), ...(contexts.length ? { contexts } : {}), ...(checkpoint ? { checkpointId: checkpoint } : {}), timestamp });
         if (images.length) items.push({ id: `${entry.id}:images`, turnId, type: "imageRead", count: images.length, status: "completed", timestamp });
@@ -1398,11 +1398,15 @@ export class AgentManager {
 
   pendingPrompts(projectId: string, conversationId: string): PendingPrompt[] {
     const key = conversationKey(projectId, conversationId);
-    const steering = (this.#steeringPrompts.get(key) ?? []).map(({ turnId, prompt, mentions, references, images, attachments }) => ({
-      turnId, prompt, mentions, references, images, attachments, steering: true,
+    const labels = (attachmentContext: string) => {
+      const contexts = promptContextLabels(attachmentContext);
+      return contexts.length ? { contexts } : {};
+    };
+    const steering = (this.#steeringPrompts.get(key) ?? []).map(({ turnId, prompt, mentions, references, images, attachments, attachmentContext }) => ({
+      turnId, prompt, mentions, references, images, attachments, ...labels(attachmentContext), steering: true,
     }));
-    const pending = (this.#pendingPrompts.get(key) ?? []).map(({ turnId, prompt, mentions, references, images, attachments }) => ({
-      turnId, prompt, mentions, references, images, attachments,
+    const pending = (this.#pendingPrompts.get(key) ?? []).map(({ turnId, prompt, mentions, references, images, attachments, attachmentContext }) => ({
+      turnId, prompt, mentions, references, images, attachments, ...labels(attachmentContext),
     }));
     return [...steering, ...pending];
   }
@@ -3360,10 +3364,8 @@ function skillCatalog(
     return {
       name,
       description,
-      ...(source ? {
-        pluginDisplayName: source.pluginDisplayName,
-        marketplaceDisplayName: source.marketplaceDisplayName,
-      } : {}),
+      ...(source?.pluginDisplayName ? { pluginDisplayName: source.pluginDisplayName } : {}),
+      ...(source?.marketplaceDisplayName ? { marketplaceDisplayName: source.marketplaceDisplayName } : {}),
     };
   });
 }

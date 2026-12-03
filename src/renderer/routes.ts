@@ -1,9 +1,11 @@
 import type { ProjectType, ProviderCapability } from "../shared/contracts.js";
 import { isProjectType } from "../shared/project-runtime.js";
+import type { SkillScope } from "../shared/skills.js";
 
 export type SidebarPage =
   | "home"
   | "projects"
+  | "skills"
   | "plugins"
   | "community";
 
@@ -15,7 +17,7 @@ export interface ProjectListFilters {
   query?: string;
   sort?: ProjectSort;
 }
-type SidebarRoutePage = Exclude<SidebarPage, "community" | "projects" | "plugins">;
+type SidebarRoutePage = Exclude<SidebarPage, "community" | "projects" | "plugins" | "skills">;
 
 export const DEFAULT_SETTINGS_SECTION: SettingsSection = "general";
 
@@ -30,6 +32,8 @@ export type AppRoute =
   | { page: "plugins"; pluginId?: string; section?: PluginsSection; tab?: PluginsTab }
   /** `kind` opens Providers filtered to providers that make it. */
   | { page: "settings"; section: SettingsSection; agent?: string; kind?: ProviderCapability }
+  /** `skill` opens an installed Skill's page; `project` is the project a project's own Skill is in. */
+  | { page: "skills"; skill?: SkillRoute; tab?: SkillsTab }
   | { page: "plugin-builder"; sessionId: string; conversationId?: string }
   | { page: "game"; gameId: string }
   | { page: "project"; projectId: string; conversationId?: string; view?: "design" };
@@ -54,6 +58,19 @@ export function parseAppRoute(hash: string): AppRoute {
         ...(pluginMatch[2] ? { tab: pluginMatch[2] as "installed" | "mine" } : {}) };
     } catch {
       return { page: "plugins" };
+    }
+  }
+  const skillsTab = /^#\/skills\?tab=(discover|installed)$/.exec(hash)?.[1];
+  if (skillsTab) return { page: "skills", tab: skillsTab as SkillsTab };
+  const skillsMatch = /^#\/skills(?:\/(global|project)\/([a-z0-9-]+))?(?:\?project=([^&#]+))?$/.exec(hash);
+  if (skillsMatch) {
+    const [, scope, name, project] = skillsMatch;
+    if (!scope || !name) return { page: "skills" };
+    if (scope === "project" && !project) return { page: "skills" };
+    try {
+      return { page: "skills", skill: { scope: scope as SkillScope, name, ...(scope === "project" ? { project: decodeURIComponent(project!) } : {}) } };
+    } catch {
+      return { page: "skills" };
     }
   }
   const settingsMatch = /^#\/settings(?:\/(general|account|billing|appearance|providers|agents|web-search|network|connections|mcp-server|usage|about))?$/.exec(hash);
@@ -133,6 +150,25 @@ export function projectsHash({ projectType, query, sort }: ProjectListFilters = 
   if (query) params.set("q", query);
   if (sort === "name") params.set("sort", sort);
   return `#/projects${params.size ? `?${params}` : ""}`;
+}
+
+export interface SkillRoute {
+  scope: SkillScope;
+  name: string;
+  project?: string;
+}
+
+/** The Skills page, or one installed Skill's page. */
+/** The Skills page's tabs: the market's Skills, and those installed. */
+export type SkillsTab = "discover" | "installed";
+
+export function skillsTabHash(tab: SkillsTab): string {
+  return `#/skills?tab=${tab}`;
+}
+
+export function skillsHash(skill?: SkillRoute): string {
+  if (!skill) return "#/skills";
+  return `#/skills/${skill.scope}/${skill.name}${skill.scope === "project" && skill.project ? `?project=${encodeURIComponent(skill.project)}` : ""}`;
 }
 
 export function pluginHash(pluginId?: string, tab?: PluginListTab): string {

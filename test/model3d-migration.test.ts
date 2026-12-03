@@ -48,7 +48,7 @@ describe("prepared 3D model reference migration", () => {
   const state: MediaMigrationState = { model3D: [{ source: "meshy", target: "plugin.ohmygame.meshy.meshy", models: [{ id: "custom-version", operations: ["text", "image"] }], processing: { id: "connection", operations: ["remesh", "retexture", "animate"] } }] };
   it("maps a known custom generation selection without changing its settings", () => {
     const board = createCanvasBoard();
-    board.nodes.push({ id: "model", type: "model-3d", position: { x: 10, y: 20 }, data: { model: { provider: "meshy", id: "custom-version" }, operation: "text", prompt: "Keep this direction", images: [], targetPolycount: 2000, texture: false, pbr: false } });
+    board.nodes.push({ id: "model", type: "model-3d", position: { x: 10, y: 20 }, data: { model: { provider: "meshy", id: "custom-version" }, operation: "text", prompt: "Keep this direction", images: [], params: { targetPolycount: 2000, texture: false, pbr: false } } });
     const expected = structuredClone(board);
     (expected.nodes[0]!.data as { model: { provider: string } }).model.provider = "plugin.ohmygame.meshy.meshy";
     expect(migratedMediaBoard(board, state)).toEqual(expected);
@@ -58,8 +58,8 @@ describe("prepared 3D model reference migration", () => {
     const board = createCanvasBoard();
     const model = { provider: "meshy", id: operation === "text" || operation === "image" ? "custom-version" : "old-geometry-version", label: "My choice" };
     board.nodes.push(operation === "animate"
-      ? { id: "node", type: "animate-3d", position: { x: 0, y: 0 }, data: { model, heightMeters: 1.8, actionIds: [3, 1], options: { animateInPlace: true } } }
-      : { id: "node", type: "model-3d", position: { x: 0, y: 0 }, data: { model, operation, images: [], targetPolycount: 2000, texture: false, pbr: false } });
+      ? { id: "node", type: "animate-3d", position: { x: 0, y: 0 }, data: { model, params: { heightMeters: 1.8, animateInPlace: true }, actionIds: [3, 1] } }
+      : { id: "node", type: "model-3d", position: { x: 0, y: 0 }, data: { model, operation, images: [], params: { targetPolycount: 2000, texture: false, pbr: false } } });
     const expected = structuredClone(board);
     const node = expected.nodes[0]!;
     if (node.type !== "model-3d" && node.type !== "animate-3d") throw new Error("Expected 3D node");
@@ -81,8 +81,8 @@ describe("prepared 3D model reference migration", () => {
   });
   it("retains the implicit Meshy animation connection without changing implicit generation defaults", () => {
     const board = createCanvasBoard();
-    board.nodes.push({ id: "animate", type: "animate-3d", position: { x: 0, y: 0 }, data: { actionIds: [0], heightMeters: 1.7 } });
-    board.nodes.push({ id: "generate", type: "model-3d", position: { x: 0, y: 0 }, data: { images: [], targetPolycount: 4000, texture: true, pbr: false } });
+    board.nodes.push({ id: "animate", type: "animate-3d", position: { x: 0, y: 0 }, data: { actionIds: [0], params: { heightMeters: 1.7 } } });
+    board.nodes.push({ id: "generate", type: "model-3d", position: { x: 0, y: 0 }, data: { images: [], params: { targetPolycount: 4000, texture: true, pbr: false } } });
     const migrated = migratedMediaBoard(board, state);
     expect(migrated.nodes[0]).toMatchObject({ data: { model: { provider: "plugin.ohmygame.meshy.meshy", id: "connection" } } });
     expect(migrated.nodes[1]).toBe(board.nodes[1]);
@@ -367,7 +367,7 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
         const oldCanvas = new CanvasStore(projects, oldTools);
         const boardId = (await oldCanvas.workspace(project.id)).boards[0]!.id;
         const board = await oldCanvas.board(project.id, boardId);
-        board.board.nodes.push({ id: "future", type: "model-3d", position: { x: 0, y: 0 }, data: { model: legacy, operation: "text", prompt: "Future tower", images: [], targetPolycount: 4000, texture: true, pbr: false } });
+        board.board.nodes.push({ id: "future", type: "model-3d", position: { x: 0, y: 0 }, data: { model: legacy, operation: "text", prompt: "Future tower", images: [], params: { targetPolycount: 4000, texture: true, pbr: false } } });
         board.board.editorLayout.nodes.future = { x: 0, y: 0 };
         await oldCanvas.saveBoard(project.id, board.board, board.revision);
         await oldCanvas.close();
@@ -409,7 +409,7 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
           ] as const) statuses.push((await app.inject({ method, url: endpoint + suffix, ...(payload ? { payload } : {}) })).statusCode);
           expect(statuses).toEqual(Array(10).fill(409));
           expect(await settingsSnapshot(directory, model3DTransactionFiles(pin.provider))).toEqual(beforeRequests);
-          const first = await generateOnCanvas(app, "model-3d", { model: { provider: pin.provider, id: definition.id }, operation: "text", prompt: "A stone tower", images: [], texture: false, pbr: false });
+          const first = await generateOnCanvas(app, "model-3d", { model: { provider: pin.provider, id: definition.id }, operation: "text", prompt: "A stone tower", images: [], params: { texture: false, pbr: false } });
           let completed = await first.finished();
           expect(completed, JSON.stringify(completed)).toMatchObject({ status: "succeeded", model: { provider: target, id: definition.id } });
           expect(taskNumber).toBe(1);
@@ -417,7 +417,7 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
           expect(sourceAssetId).toBeTruthy();
           const options = ({ meshy: { textureModel: "meshy-6" }, tripo: { textureQuality: "detailed" }, hyper3d: {} } satisfies Record<string, Model3DOptions>)[pin.provider] as Model3DOptions;
           // Retextured on the same canvas, which has the model.
-          completed = await (await generateOnCanvas(app, "model-3d", async (projectId) => ({ model: { provider: pin.provider, id: definition.id }, operation: "retexture" as const, source: { type: "library" as const, assetId: sourceAssetId! }, prompt: "Weathered stone", images: pin.provider === "hyper3d" ? [await canvasReference(app, projectId)] : [], options }), { projectId: first.projectId })).finished();
+          completed = await (await generateOnCanvas(app, "model-3d", async (projectId) => ({ model: { provider: pin.provider, id: definition.id }, operation: "retexture" as const, source: { type: "library" as const, assetId: sourceAssetId! }, prompt: "Weathered stone", images: pin.provider === "hyper3d" ? [await canvasReference(app, projectId)] : [], params: options }), { projectId: first.projectId })).finished();
           expect(completed, JSON.stringify(completed)).toMatchObject({ status: "succeeded", model: { provider: target, id: "connection" } });
           const texturePost = pluginRequest.mock.calls.find(([url, init]) => init?.method === "POST" && String(url).endsWith({ meshy: "/retexture", tripo: "/models/texture", hyper3d: "/rodin_texture_only" }[pin.provider]));
           if (pin.provider === "hyper3d") {

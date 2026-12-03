@@ -172,9 +172,9 @@ export interface PluginMarketOptions {
   timeZone?: string;
 }
 
-/** One index, and its last copy on disk for when the network is down. */
-class MarketSource {
-  index: { digest: string; data: MarketIndex } | undefined;
+/** One index, and its last copy on disk for when the network is down. The Skills market reads its own the same way. */
+export class MarketSource<Index = MarketIndex> {
+  index: { digest: string; data: Index } | undefined;
   /** The last try failed, so what's shown may be old. */
   stale = false;
   #checkedAt: number | undefined;
@@ -188,6 +188,8 @@ class MarketSource {
     private readonly network: { read(url: string, maxBytes: number): Promise<Buffer>; now(): number },
     /** The copy from before each index had its own file, read when this one has none. */
     private readonly legacy?: string,
+    /** What a valid index is; the plugin market's by default. */
+    private readonly valid: (value: unknown) => value is Index = (value): value is Index => Check(MarketIndex, value),
   ) {}
 
   /** Reads the index now, unless it was read within `maxAgeMs`, and whether that worked, so what it says is current. */
@@ -199,7 +201,7 @@ class MarketSource {
   }
 
   /** The index, read at most every half hour, or sooner after a failure; the last one when the network is down. */
-  async current(): Promise<MarketIndex | undefined> {
+  async current(): Promise<Index | undefined> {
     await (this.#saved ??= this.#readSaved());
     const due = this.#checkedAt === undefined || this.network.now() - this.#checkedAt >= (this.stale ? RETRY_MS : REFRESH_MS);
     if (due) {
@@ -216,7 +218,7 @@ class MarketSource {
     if (!text) return;
     try {
       const data: unknown = JSON.parse(text.toString("utf8"));
-      if (Check(MarketIndex, data)) this.index = { digest: sha256(text), data };
+      if (this.valid(data)) this.index = { digest: sha256(text), data };
     } catch {
       // A damaged copy is only a cache.
     }
@@ -232,7 +234,7 @@ class MarketSource {
         // The name is the hash, and only then is it worth parsing.
         if (sha256(bytes) !== digest) throw new Error("The index doesn't match its checksum");
         const data: unknown = JSON.parse(bytes.toString("utf8"));
-        if (!Check(MarketIndex, data)) throw new Error("The index is malformed");
+        if (!this.valid(data)) throw new Error("The index is malformed");
         await this.#save(bytes);
         if (this.legacy) await rm(this.legacy, { force: true }).catch(() => undefined);
         this.index = { digest, data };
@@ -604,7 +606,7 @@ function isNewerListing(candidate: string, current: string): boolean {
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
-async function readLimited(response: Response, maxBytes: number): Promise<Buffer> {
+export async function readLimited(response: Response, maxBytes: number): Promise<Buffer> {
   const reader = response.body?.getReader();
   const chunks: Buffer[] = [];
   let size = 0;

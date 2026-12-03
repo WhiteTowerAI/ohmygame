@@ -97,7 +97,7 @@ function hostPlugin(entry: PluginIndexEntry, dataFolder: string): ExtensionHostP
   };
 }
 
-/** The host scope for calls that belong to no project, such as asset sources. */
+/** The host scope for calls that belong to no project, such as a plugin's Settings. */
 const APP_SCOPE = "app";
 /** Host scopes of Plugin Builder drafts, `draft:<workspace id>`; see `callDraft`. */
 export const DRAFT_SCOPE_PREFIX = "draft:";
@@ -251,20 +251,21 @@ export class NativePlugins {
   }
 
   /**
-   * Runs an asset source's `search` or `fetch`, `publisher/name:source`,
-   * outside any project, in the newest version the person allowed.
+   * Runs an asset source's `search` or `fetch`, `publisher/name:source`, in
+   * the project in `folder`, at the version the project uses.
    */
   async runAssetSource(
+    folder: string,
     source: string,
     handler: "search" | "fetch",
     options: Omit<PluginCallOptions, "folder" | "version">,
   ): Promise<unknown> {
     const [id, sourceId] = qualified(source);
-    const { key, entry } = await this.#ready(APP_SCOPE, id);
+    const { key, entry } = await this.#ready(folder, id);
     const definition = entry.manifest.contributes?.assetSources?.find((item) => item.id === sourceId);
     if (!definition) throw unavailable(`${id} ${entry.version} has no asset source ${sourceId}`);
     return this.#hosts.invoke({
-      ...(await this.#call(key, entry, { ...options, folder: APP_SCOPE, timeoutMs: options.timeoutMs ?? seconds(definition.timeoutSeconds) })),
+      ...(await this.#call(key, entry, { ...options, folder, timeoutMs: options.timeoutMs ?? seconds(definition.timeoutSeconds) })),
       command: definition[handler],
     });
   }

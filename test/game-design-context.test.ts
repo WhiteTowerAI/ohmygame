@@ -1,5 +1,5 @@
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -77,10 +77,27 @@ describe("game design prompt context", () => {
     await idle();
     expect(prompt.mock.calls[1]![0]).toContain(second.revision);
     expect(prompt.mock.calls[1]![0]).not.toContain(first.revision);
+
+    // Boards carry their file's revision so the agent can tell an unchanged board from an edited one.
+    const index = JSON.parse(await readFile(path.join(project.workspacePath, "canvas", "index.json"), "utf8"));
+    const boardFile = path.join(project.workspacePath, "canvas", "boards", `${index.boards[0].id}.json`);
+    const boardRevision = (call: number) => /revision\\?":\\?"([0-9a-f]+)/.exec(prompt.mock.calls[call]![0].split("Boards: ")[1]!)![1];
+    const board = JSON.parse(await readFile(boardFile, "utf8"));
+    board.nodes.push({ id: "note", type: "text", position: { x: 0, y: 0 }, data: { text: "Seeds", instruction: "" } });
+    await writeFile(boardFile, JSON.stringify(board, null, 1));
+    await app.inject({ method: "POST", url, payload: { prompt: "Check the board" } });
+    await idle();
+    expect(boardRevision(2)).not.toBe(boardRevision(1));
+    // Moving nodes is no reason to reread the board.
+    board.nodes.at(-1).position = { x: 900, y: 600 };
+    await writeFile(boardFile, JSON.stringify(board, null, 1));
+    await app.inject({ method: "POST", url, payload: { prompt: "Check it again" } });
+    await idle();
+    expect(boardRevision(3)).toBe(boardRevision(2));
     await rm(path.join(project.workspacePath, "canvas", "index.json"));
     await app.inject({ method: "POST", url, payload: { prompt: "Discuss movement" } });
     await idle();
-    expect(prompt.mock.calls[2]![0]).toContain("currently has no saved main game design");
+    expect(prompt.mock.calls[4]![0]).toContain("currently has no saved main game design");
   });
 
   it("captures the saved document on submission instead of trusting a stale client context", async () => {
@@ -103,6 +120,36 @@ describe("game design prompt context", () => {
     await writeCanvasDocument(project.workspacePath, { ...updated, title: "Another revision" });
     expect(sent).toContain("Current title");
     expect(sent).not.toContain("Another revision");
+  });
+
+  it("sends a request to save a Skill without text, which other messages need", async () => {
+    const { app, prompt, url, idle, items } = await runtime();
+    expect((await app.inject({ method: "POST", url, payload: { prompt: " " } })).statusCode).toBe(400);
+    const response = await app.inject({ method: "POST", url, payload: {
+      prompt: "",
+      contexts: [{ kind: "skill-request", label: "Save as Skill", text: "Save a reusable Skill in .agents/skills." }],
+    } });
+    expect(response.statusCode).toBe(202);
+    await idle();
+    expect(prompt.mock.calls[0]![0]).toContain("Save a reusable Skill in .agents/skills.");
+    expect(items()).toMatchObject([{ type: "userMessage", text: "", contexts: [{ kind: "skill-request", label: "Save as Skill" }] }]);
+  });
+
+  it("names a queued request to save a Skill by its label", async () => {
+    const { app, prompt, finish, url, idle } = await runtime(true);
+    try {
+      await app.inject({ method: "POST", url, payload: { prompt: "Build movement" } });
+      await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+      const queued = await app.inject({ method: "POST", url, payload: {
+        prompt: "", contexts: [{ kind: "skill-request", label: "Save as Skill", text: "Save a Skill." }],
+      } });
+      expect(queued.json().queued).toBe(true);
+      const detail = (await app.inject({ method: "GET", url: url.replace(/\/turns$/, "") })).json();
+      expect(detail.pendingPrompts).toMatchObject([{ prompt: "", contexts: [{ kind: "skill-request", label: "Save as Skill" }] }]);
+    } finally {
+      finish();
+      await idle();
+    }
   });
 
   it("leaves projects without a design usable and rejects an explicit missing document", async () => {

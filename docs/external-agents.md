@@ -208,7 +208,7 @@ bound project does not have returns an error that says why.
 | --------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | `list_projects`, `open_project`, `get_project`                              | Project ID, name, type and workspace folder; `open_project` by ID or folder |
 | `get_job`, `wait_job`, `cancel_job`                                         | Generation jobs, see below                                                  |
-| `inspect_media_models` | Read the effective image, audio or video model and its capabilities. Pass `alternatives: true` or `search` to discover other connected models. For audio, pass the intended `kind`. |
+| `inspect_media_models` | Read the effective image, audio, video, `3d` or `animation` model and its capabilities. Pass `alternatives: true` or `search` to discover other connected models. For audio, pass the intended `kind`; for `3d`, the `operation` (its face count range and texture support); for `animation`, the moves its library offers, 60 at a time, for the `rigModel` and `rigType` given, searchable by name or category. |
 | `list_background_removal_models` | Read available processing models without submitting an image |
 | `generate_image`, `remove_image_background`, `generate_video`, `generate_3d_asset`, `animate_3d_asset` | Run as jobs                                                                 |
 | `generate_audio`                                                            | Run as jobs                                                                 |
@@ -219,15 +219,22 @@ bound project does not have returns an error that says why.
 | `web_fetch` | Reads HTTP(S) HTML or text without browser cookies or JavaScript |
 | `project_guide` | Read-only authoring contracts: `topic: "plugins"`; available in every project |
 | `fork_plugin` | Copies an installed plugin into the project's `.ohmygame/plugins/`, where the client edits it; recorded as a plugin change the app can undo |
-| `asset_search` | Read-only: the turned-on plugins' asset sources, offered only when one is on; see [runtime](runtime.md#assets-and-their-sources). A result is added from the project's Assets, since an outside agent has no conversation to ask the person in |
+| `asset_search` | Read-only: the asset sources of the plugins on in the project, offered only when it has one; see [runtime](runtime.md#assets-and-their-sources). A result is added from the project's Assets, since an outside agent has no conversation to ask the person in |
 
 OhMyGame and external agents can call `inspect_media_models` when they need
 the current model or its capabilities. It and generation choose the model the
 same way: the call's model override, then the project default, the global
-default, and the first connected model.
+default, and the first connected model. Animation uses Meshy unless the call
+names another model.
 For `generate_image`, an aspect ratio or a resolution alone is enough. The app
 fills in the other from the model and rejects unsupported dimensions before
-submitting, listing the supported ones. A model that sets its own dimensions,
+submitting, listing the supported ones. `imagePaths` sends project images as
+references, read as an image node reads them (a GIF as its first frame).
+Generated files are saved and recorded as a canvas node's are, named after the
+prompt. The media tools put each result on the project's canvas as a node, and
+return its board, node and asset IDs. `boardId`, `nodeId` (a new version of
+that node) and `title` (its label) choose where; see
+[canvas and the agent](canvas-agent.md). A model that sets its own dimensions,
 such as Codex Image, generates at its own size. `generate_audio` uses signed integer percentages for speed
 (`0` is normal, `8` is 8% faster) and accepts formats from the selected
 model's catalog. Saved canvas nodes use their own model and settings.

@@ -26,7 +26,10 @@ including asynchronous application shutdown. This uses
 without a heartbeat or stale-lock takeover. Acquisition waits up to one second
 for transient SQLite contention before reporting an occupied directory; it never
 expires or replaces an existing owner. A crash releases the lock; a suspended
-process retains it. Failed acquisition releases any earlier directory it acquired.
+process retains it. A daemon started over IPC, by the desktop app or
+`node --watch`, shuts down when that channel closes, so an app that crashed or
+was killed does not leave it holding the directories; a shutdown that hangs
+exits after 20 seconds. Failed acquisition releases any earlier directory it acquired.
 The file stores no settings or credentials and stays empty. Unknown contents,
 links and non-files are refused without replacement. Do not delete, replace or
 read/write this file with other file APIs while an owner is running.

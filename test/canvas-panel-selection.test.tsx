@@ -82,7 +82,7 @@ beforeEach(async () => {
       id: "animate-3d",
       type: "animate-3d",
       position,
-      data: { heightMeters: 1.7, actionIds: [1] },
+      data: { params: { heightMeters: 1.7 }, actionIds: [1] },
     },
     { id: "document", type: "document", position, data: { documentId: "d" } },
     { id: "table", type: "table", position, data: { tableId: "t" } },

@@ -5,8 +5,10 @@ import { Check, Errors } from "typebox/value";
 import { replaceFile } from "./replace-file.js";
 
 // What Design writes in canvas/ (src/daemon/canvas-workspace.ts): its index,
-// lists and instructions, and one file per board, layout, document, table and
-// schema. Anything else there may be the game's.
+// lists and instructions, and one file per board, document, table and schema.
+// Anything else there may be the game's. compat: since beta.5.13, remove `editor`
+// from beta.7 and 2027-01-05: version 1 boards kept their layout there.
+// compat: since beta.5.13, remove from beta.7 and 2027-01-05. assets.json and jobs.json: a canvas not opened since its media records and history moved into .ohmygame/.
 const DESIGN_CANVAS_FILES = new Set(["index.json", "assets.json", "jobs.json", "AGENTS.md", "README.md"]);
 const DESIGN_CANVAS_ENTRIES: Record<string, RegExp> = {
   boards: /^[^/]+\.json$/,
