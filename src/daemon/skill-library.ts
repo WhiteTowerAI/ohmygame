@@ -23,8 +23,10 @@ import { extractArchive, extractTarball } from "./archive-extraction.js";
 import { copySkills, PluginConversionError } from "./plugin-conversion.js";
 import { listPluginFiles, openPluginFile } from "./plugin-files.js";
 import type { PluginSkillRegistration } from "./plugin-runtime.js";
-import { projectFolderKey, readProjectFile, writeProjectFile } from "./project-plugins.js";
+import { appWidePluginSuits } from "../shared/project-runtime.js";
+import { projectFolderKey, readProjectFile, writeProjectFile, type ProjectKind } from "./project-plugins.js";
 import { parseSkillMetadata } from "./skill-metadata.js";
+import { RETIRED_SKILL_PLUGINS } from "./preinstalled-skills.js";
 
 // The Skills the person installs outside plugins. Those for every project are
 // folders in `<directory>/skills/`; those for one project are folders in its
@@ -107,7 +109,7 @@ export class SkillLibrary {
     const global = await this.#read({ scope: "global" });
     if (!projectFolder) return { global };
     const folder = await projectFolderKey(projectFolder);
-    const off = await offIn(folder);
+    const off = await this.#offIn(folder);
     return {
       global: global.map((skill) => ({ ...skill, on: !off.has(skill.name) })),
       project: await this.#read({ scope: "project", folder }),
@@ -255,27 +257,38 @@ export class SkillLibrary {
     const current = await readProjectFile(folder);
     if (on && !current) return;
     if (current && !current.ok) throw new SkillLibraryError(`ohmygame.json is invalid: ${current.issues.join("; ")}`, 409);
+    const pluginOff = on && current?.ok && await this.#offByRetiredPlugin(current.file, name);
     await writeProjectFile(folder, (file) => {
       const { [name]: _previous, ...rest } = file.skills ?? {};
-      const skills = on ? rest : { ...rest, [name]: false };
+      // `true` outlasts the switch of the plugin it came from (`RETIRED_SKILL_PLUGINS`).
+      const skills = on ? (pluginOff ? { ...rest, [name]: true } : rest) : { ...rest, [name]: false };
       const { skills: _skills, ...others } = file;
       return Object.keys(skills).length ? { ...others, skills } : others;
     }, { type: initialType });
     this.#changed({ scope: "project", folder });
   }
 
-  /** Registrations to hand an agent, including project Skills when it cannot discover them itself. */
-  async sessionSkills(projectFolder?: string, includeProject = false): Promise<PluginSkillRegistration[]> {
+  /**
+   * Registrations to hand an agent, including project Skills when it cannot
+   * discover them itself. With the project's `kind`, an all-projects Skill
+   * that names other kinds of project in its metadata is left out.
+   */
+  async sessionSkills(projectFolder?: string, includeProject = false, kind?: ProjectKind): Promise<PluginSkillRegistration[]> {
     await this.#writes;
     const global = await this.#folders({ scope: "global" }).catch(() => []);
     if (!projectFolder) return global.map((folder) => ({ path: path.join(folder, "SKILL.md") }));
     const folder = await projectFolderKey(projectFolder).catch(() => projectFolder);
     const [own, off] = await Promise.all([
       this.#folders({ scope: "project", folder }).catch(() => []),
-      offIn(folder),
+      this.#offIn(folder),
     ]);
     for (const local of own) off.add(path.basename(local));
-    const folders = global.filter((entry) => !off.has(path.basename(entry)));
+    const folders: string[] = [];
+    for (const entry of global) {
+      if (off.has(path.basename(entry))) continue;
+      if (kind && !appWidePluginSuits(await skillProjectTypes(entry), kind)) continue;
+      folders.push(entry);
+    }
     if (includeProject) folders.push(...own);
     return folders.map((entry) => ({ path: path.join(entry, "SKILL.md") }));
   }
@@ -498,6 +511,33 @@ export class SkillLibrary {
     throw new SkillLibraryError(`${repository} has no branch or tag named ${parts[0]}.`, 404);
   }
 
+  /** The project's switches: the all-projects Skills it turned off. */
+  async #offIn(folder: string): Promise<Set<string>> {
+    const read = await readProjectFile(folder).catch(() => undefined);
+    if (!read?.ok) return new Set();
+    const skills = read.file.skills ?? {};
+    const off = new Set(Object.entries(skills).filter(([, on]) => on === false).map(([name]) => name));
+    for (const name of await this.#offByRetiredPlugins(read.file)) if (skills[name] !== true) off.add(name);
+    return off;
+  }
+
+  /**
+   * The all-projects Skills a project turned off as the plugin they came in.
+   *
+   * compat: since the Skills migration (2026-12), remove from beta.9 and
+   * 2027-03-01, once projects have had a release to carry the switch over.
+   */
+  async #offByRetiredPlugins(file: { plugins?: Record<string, string | boolean> }): Promise<string[]> {
+    const collections = Object.entries(RETIRED_SKILL_PLUGINS).filter(([plugin]) => file.plugins?.[plugin] === false).map(([, collection]) => collection);
+    if (!collections.length) return [];
+    const records = await this.#loadRecords().then((loaded) => loaded.global, () => ({} as Record<string, SourceRecord>));
+    return Object.entries(records).filter(([, record]) => record.collection && collections.includes(record.collection)).map(([name]) => name);
+  }
+
+  async #offByRetiredPlugin(file: { plugins?: Record<string, string | boolean> }, name: string): Promise<boolean> {
+    return (await this.#offByRetiredPlugins(file)).includes(name);
+  }
+
   async #read(place: SkillPlace): Promise<InstalledSkill[]> {
     await this.#writes;
     // Sources a newer OhMyGame wrote don't hide the Skills; they only can't be shown.
@@ -668,11 +708,13 @@ async function withLinked(folder: string, found: readonly string[], names: reado
   return found.filter((name) => chosen.has(name));
 }
 
-/** The project's switches: the all-projects Skills it turned off. */
-async function offIn(folder: string): Promise<Set<string>> {
-  const read = await readProjectFile(folder).catch(() => undefined);
-  if (!read?.ok) return new Set();
-  return new Set(Object.entries(read.file.skills ?? {}).filter(([, on]) => on === false).map(([name]) => name));
+/** The kinds of project a Skill's metadata limits it to; none means every kind. */
+async function skillProjectTypes(folder: string): Promise<string[] | undefined> {
+  try {
+    return parseSkillMetadata(await readFile(path.join(folder, "SKILL.md"), "utf8")).projectTypes;
+  } catch {
+    return undefined;
+  }
 }
 
 async function describe(folder: string, name: string, scope: SkillScope, record: SourceRecord | undefined): Promise<InstalledSkill | undefined> {
@@ -683,8 +725,9 @@ async function describe(folder: string, name: string, scope: SkillScope, record:
     return undefined;
   }
   let description = "";
+  let projectTypes: string[] | undefined;
   try {
-    description = parseSkillMetadata(text).description ?? "";
+    ({ description = "", projectTypes } = parseSkillMetadata(text));
   } catch {
     // Agents skip a Skill whose frontmatter isn't YAML; it is listed, to be removed or fixed.
   }
@@ -703,6 +746,7 @@ async function describe(folder: string, name: string, scope: SkillScope, record:
     scripts: entries.some((entry) => entry.isDirectory() && entry.name === "scripts"),
     readme: Boolean(readme),
     ...(cover ? { cover } : {}),
+    ...(projectTypes ? { projectTypes } : {}),
   };
 }
 

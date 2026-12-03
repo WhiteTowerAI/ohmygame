@@ -862,8 +862,12 @@ describe("shipped npm preinstalls", () => {
       expect(icon.statusCode, entry.id).toBe(200);
       expect(icon.rawPayload.length, entry.id).toBeGreaterThan(0);
     }
-    expect(entries.filter((entry) => entry.everyProject).map((entry) => entry.id).sort())
-      .toEqual(["ohmygame/game-studio", "ohmygame/web-game-studio"]);
+    // Each says where it's on, or asks first: none is on in every project by itself.
+    expect(entries.filter((entry) => entry.everyProject).map((entry) => entry.id)).toEqual([]);
+    // The preinstalled Skills are installed for every project instead.
+    const skills = JSON.parse(await readFile("config/preinstalled-skills.json", "utf8")) as { skills: { release: { name: string } }[] };
+    const installed = (await app.inject({ url: "/skills" })).json<{ global: { name: string }[] }>().global.map((skill) => skill.name);
+    expect(installed.sort()).toEqual(skills.skills.map((entry) => entry.release.name).sort());
   });
 
   it("relocates an old profile, keeps settings, grants and project pins, and remembers removal", async () => {
@@ -873,7 +877,7 @@ describe("shipped npm preinstalls", () => {
     await old.ready();
     const configuration = "/plugin-store/ohmygame/godot/configuration";
     expect((await old.inject({ method: "PUT", url: configuration, payload: { godotPath: "/keep/my-godot" } })).statusCode).toBe(200);
-    expect((await old.inject({ method: "PUT", url: "/plugin-store/ohmygame/game-studio/every-project", payload: { on: false } })).statusCode).toBe(204);
+    expect((await old.inject({ method: "PUT", url: "/plugin-store/ohmygame/tiled/every-project", payload: { on: true } })).statusCode).toBe(204);
     const project = (await old.inject({ method: "POST", url: "/projects", payload: { type: "general" } })).json();
     const enabled = await old.inject({ method: "PUT", url: `/projects/${project.id}/plugins/ohmygame/godot`, payload: { on: true } });
     expect(enabled.statusCode, enabled.body).toBe(204);
@@ -899,8 +903,8 @@ describe("shipped npm preinstalls", () => {
     }
     expect((await upgraded.inject({ url: configuration })).json()).toEqual(settings);
     expect(await readFile(projectFile, "utf8")).toBe(projectBefore);
-    const removedVersion = after.find((entry) => entry.id === "ohmygame/web-game-studio")!.version;
-    expect((await upgraded.inject({ method: "DELETE", url: `/plugin-store/ohmygame/web-game-studio/${removedVersion}` })).statusCode).toBe(204);
+    const removedVersion = after.find((entry) => entry.id === "ohmygame/blender")!.version;
+    expect((await upgraded.inject({ method: "DELETE", url: `/plugin-store/ohmygame/blender/${removedVersion}` })).statusCode).toBe(204);
     await upgraded.close();
     apps.splice(apps.indexOf(upgraded), 1);
 
@@ -909,8 +913,8 @@ describe("shipped npm preinstalls", () => {
     await restarted.ready();
     const final = await catalog(restarted);
     expect(final).toHaveLength(lock.plugins.length - 1);
-    expect(final.some((entry) => entry.id === "ohmygame/web-game-studio")).toBe(false);
-    expect(final.find((entry) => entry.id === "ohmygame/game-studio")?.everyProject).toBe(false);
+    expect(final.some((entry) => entry.id === "ohmygame/blender")).toBe(false);
+    expect(final.find((entry) => entry.id === "ohmygame/tiled")?.everyProject).toBe(true);
     expect((await restarted.inject({ url: configuration })).json()).toEqual(settings);
     expect(await readFile(projectFile, "utf8")).toBe(projectBefore);
   });

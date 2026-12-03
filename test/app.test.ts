@@ -14,6 +14,7 @@ import { CHECKPOINT_ENTRY, TURN_END_ENTRY } from "../src/daemon/checkpoint-exten
 import { ConversationManager } from "../src/daemon/conversations.js";
 import { MODEL_3D_MODELS } from "../src/shared/generation-config.js";
 import { generateOnCanvas } from "./canvas-generation.js";
+import { bundledWithStudios } from "./studio-plugins.js";
 
 const apps: ReturnType<typeof createApp>[] = [];
 afterEach(async () => { await Promise.all(apps.splice(0).map((app) => app.close())); });
@@ -697,6 +698,7 @@ describe("daemon", () => {
     const prompt = vi.fn<CodingSession["prompt"]>(async () => {});
     const app = createApp({
       dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-plugin-mention-api-")),
+      bundledPluginsDirectory: await bundledWithStudios(),
       createSession: async () => ({
         messages: [],
         prompt,

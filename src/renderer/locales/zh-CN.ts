@@ -2965,6 +2965,7 @@ const zhCN: typeof en = {
     tryIn: "在项目中试试",
     tryInProject: "试试",
     usedIn: "用于",
+    worksWith: "项目类型",
     state: "状态",
     call: "调用",
     source: "来源",

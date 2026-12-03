@@ -36,6 +36,7 @@
     "start:multiplayer": "node --env-file-if-exists=packages/server/.env packages/games/dist/server.js",
     "start:desktop": "bun run prepare:preinstalled-plugins && bun run build:host && bun run build:renderer && bun --bun node_modules/electron/cli.js . --built-renderer",
     "prepare:preinstalled-plugins": "node --conditions=ohmygame-source --import tsx scripts/prepare-preinstalled-plugins.ts",
+    "pin:preinstalled-skills": "node --conditions=ohmygame-source --import tsx scripts/pin-preinstalled-skills.ts",
     "prepare:examples": "bun scripts/prepare-examples.ts",
     "build:example-downloads": "bun run prepare:examples && bun scripts/package-example-downloads.ts",
     "rehearse:minimax-migration": "node --conditions=ohmygame-source --import tsx scripts/rehearse-minimax-migration.ts",

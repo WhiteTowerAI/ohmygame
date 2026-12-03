@@ -1054,7 +1054,7 @@ and `everyProjectSkills` give the plugins on in every project, and their Skills,
 for a kind of project. A project's Skills come in order: the type's plugin,
 then the others by id. They have no per-Skill switches. Mentions keep
 `{name, marketplaceId}`, with the publisher as `marketplaceId`, so
-`plugin://web-game-studio@ohmygame` names a preinstalled one. A mention is
+`plugin://godot@ohmygame` names a preinstalled one. A mention is
 matched in the message by its label, so when two plugins share a display name
 the picker adds the publisher, or the full ID within one publisher:
 `@Pixel Art (alice)`, `@Pixel Art (bob)`.

@@ -4,6 +4,7 @@ import { mediaFileInfo } from "../shared/media-files.js";
 import type { InstalledSkill, SkillFileEntry } from "../shared/skills.js";
 import { listSkillFiles, readSkillFile } from "./api.js";
 import { skillDisplayName } from "./composer-mentions.js";
+import { appliesToLabels } from "./plugin-catalog.js";
 import { formatBytes } from "./format-bytes.js";
 import { language, t } from "./i18n.js";
 import { ChevronRight, FileText, Folder, MoreHorizontal, Play } from "./icons.js";
@@ -132,6 +133,7 @@ export function SkillDetail({ skill, project, error, actions, onBack, onTryPlugi
         <dl className="skill-detail-facts">
           <div><dt>{t("skills.usedIn")}</dt><dd>{project ? project.name : t("skills.everyProject")}</dd></div>
           {skill.on === false ? <div><dt>{t("skills.state")}</dt><dd>{t("skills.off")}</dd></div> : null}
+          {skill.projectTypes ? <div><dt>{t("skills.worksWith")}</dt><dd>{appliesToLabels(skill.projectTypes).join(" · ")}</dd></div> : null}
           <div><dt>{t("skills.call")}</dt><dd><code>${skill.name}</code></dd></div>
           {source ? <div><dt>{t("skills.source")}</dt><dd>{sourceLink
             ? <a href={sourceLink} target="_blank" rel="noreferrer">{source}</a> : <span title={source}>{source}</span>}</dd></div> : null}

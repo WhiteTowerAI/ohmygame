@@ -150,6 +150,7 @@ import { SeedanceSettingsStore } from "./seedance-settings.js";
 import { MINIMAX_PROVIDER_IDS, MINIMAX_PROVIDERS } from "./minimax-models.js";
 import { MinimaxSettingsStore } from "./minimax-settings.js";
 import { PreinstalledPluginManager } from "./preinstalled-plugins.js";
+import { PreinstalledSkillManager } from "./preinstalled-skills.js";
 import { PluginSkillContentError, pluginSkillFolders, readPluginSkillContent, resolvePluginSkillFile } from "./plugin-runtime.js";
 import { BUNDLED_PLUGINS_OFF, PluginCommandInputError, PluginServices, PluginToolSchemaError, entryCommands, entryPanels, type DraftRunTarget, type ProjectPanel } from "./plugin-services.js";
 import { PluginHooks } from "./plugin-hooks.js";
@@ -994,10 +995,10 @@ export function createApp(options: AppOptions = {}) {
     const project = await projectAtFolder(folder);
     return project ? projectKindOf(project) : undefined;
   };
-  const preinstalledPlugins = new PreinstalledPluginManager(
-    options.preinstalledPluginsDirectory ?? (bundledPlugins ? undefined : path.join(repositoryRoot, ".runtime", "preinstalled-plugins")),
-    dataDirectory,
-  );
+  const preinstalledDirectory = options.preinstalledPluginsDirectory ?? (bundledPlugins ? undefined : path.join(repositoryRoot, ".runtime", "preinstalled-plugins"));
+  const preinstalledPlugins = new PreinstalledPluginManager(preinstalledDirectory, dataDirectory);
+  /** Built into the same folder, under `skills/`. */
+  const preinstalledSkills = new PreinstalledSkillManager(preinstalledDirectory && path.join(preinstalledDirectory, "skills"), dataDirectory);
   const pluginServices = new PluginServices({
     settingsWrites,
     directory: path.join(dataDirectory, "plugin-store"),
@@ -1332,7 +1333,7 @@ export function createApp(options: AppOptions = {}) {
   const projectPluginSkills = async (project: ProjectState, runtime?: AgentRuntimeId) => [
     ...await pluginServices.skills(project.workspacePath).catch(() => []),
     ...await skillLibrary.sessionSkills(project.workspacePath,
-      runtime !== undefined && (runtime === "claude-code-cli" || !isBuiltInAgentRuntimeId(runtime))).catch(() => []),
+      runtime !== undefined && (runtime === "claude-code-cli" || !isBuiltInAgentRuntimeId(runtime)), projectKindOf(project)).catch(() => []),
   ];
   /** The MCP servers a project's sessions start: the person's connections, then its plugins'. */
   const projectMcp = async (project: ProjectState): Promise<EffectiveMcpConfig> => ({
@@ -1671,6 +1672,7 @@ export function createApp(options: AppOptions = {}) {
   registerConnectionRoutes(app, { connections, invalidate: invalidatePluginSessions });
   registerSkillRoutes(app, {
     library: skillLibrary,
+    leavingEveryProject: (name) => preinstalledSkills.markRemoved(name),
     market: new SkillMarket({
       url: options.skillIndexUrl,
       directory: path.join(dataDirectory, "skill-library"),
@@ -1848,6 +1850,19 @@ export function createApp(options: AppOptions = {}) {
     void fileHistorySettings.get().then(({ autoClearDays }) => autoClearDays ? pruneAllCheckpoints() : undefined);
     await Promise.all(projects.list().map((project) => syncPluginType(project).catch((err) => app.log.warn({ err, projectId: project.id }, "Could not update the project's plugin type"))));
     for (const error of await preinstalledPlugins.seed(pluginServices, pluginSources)) app.log.warn(error);
+    for (const error of await preinstalledSkills.seed(skillLibrary, {
+      // Removed and not added back, or off everywhere and not turned on in any project.
+      off: async (id) => {
+        if (!pluginServices.index.versions(id).length) return await preinstalledPlugins.wasRemoved(id.split("/")[1]!);
+        if (pluginServices.grants.plugin(id)?.everyProject !== false) return false;
+        for (const project of projects.list()) {
+          const read = await readProjectFile(project.workspacePath).catch(() => undefined);
+          if (read?.ok && read.file.plugins?.[id] !== undefined && read.file.plugins[id] !== false) return false;
+        }
+        return true;
+      },
+      uninstall: (id) => pluginServices.uninstall(id),
+    })) app.log.warn(error);
     await moveVendorsToPlugins();
     // Plugins are checked for updates once at startup and when the Plugins page opens. Those from the market
     // that run no code of their own and ask for nothing new update now; the rest wait for the person.
