@@ -441,7 +441,7 @@ const en = {
       popular: "Popular providers",
       gateways: "Model gateways",
       local: "Local providers",
-      agents: "Coding agents",
+      agents: "Agent CLIs",
       more: "More providers",
     },
     manageHyper3d: "Manage Hyper3D",

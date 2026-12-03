@@ -441,7 +441,7 @@ const zhCN: typeof en = {
       popular: "热门服务商",
       gateways: "模型网关",
       local: "本地服务商",
-      agents: "编程 agent",
+      agents: "Agent CLI",
       more: "更多服务商",
     },
     manageHyper3d: "管理 Hyper3D",

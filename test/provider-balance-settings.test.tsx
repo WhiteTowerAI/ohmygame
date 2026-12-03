@@ -342,7 +342,7 @@ it("lists coding agents beside language providers, each opening its page under A
   ]);
   const openAgents = vi.fn();
   await act(async () => root.render(<ModelsSettings view={{ page: "providers" }} onViewChange={() => {}} onOpenAgents={openAgents} />));
-  const group = () => container.querySelector('[aria-label="Coding agents"]');
+  const group = () => container.querySelector('[aria-label="Agent CLIs"]');
   const names = () => [...group()?.querySelectorAll(".settings-provider-name") ?? []].map((name) => name.textContent);
   const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
   const pick = (label: string) => act(async () => tabs().find((tab) => tab.textContent === label)!.click());

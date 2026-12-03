@@ -274,13 +274,12 @@ function ProviderList({ pickedFilter, onFilterChange, onProvider, onAgent }: {
         </div>
         {loading ? <div className="settings-loading-row"><Spinner size="md" />{t("providers.loadingProviders")}</div> : null}
         {!loading && catalogue.length === 0 && !agentRows.length ? <SettingsNote>{t("providers.noMatch")}</SettingsNote> : null}
-        {/* A filtered list runs long, so the agents lead it. */}
-        {filtering && agentRows.length ? <CodingAgentGroup agents={agentRows} onAgent={onAgent} /> : null}
+        {/* Many people work through an agent CLI, so they lead the list. */}
+        {agentRows.length ? <CodingAgentGroup agents={agentRows} onAgent={onAgent} /> : null}
         {filtering && catalogue.length ? <ProviderGroup {...rowActions} title={capability === "added" && !normalizedQuery ? t("providers.group.added") : t("providers.group.providers")} providers={catalogue} isGateway={isGateway} onProvider={openProvider} /> : null}
         {!filtering && freeProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.free")} providers={freeProviders} onProvider={openProvider} /> : null}
         {!filtering && popularProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.popular")} providers={popularProviders} onProvider={openProvider} /> : null}
         {!filtering && gatewayProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.gateways")} providers={gatewayProviders} onProvider={openProvider} /> : null}
-        {!filtering && agentRows.length ? <CodingAgentGroup agents={agentRows} onAgent={onAgent} /> : null}
         {!filtering && localProviders.length ? <ProviderGroup {...rowActions} title={t("providers.group.local")} providers={localProviders} onProvider={openProvider} /> : null}
         {!filtering && moreProviders.length ? (
           <SettingsGroup label={t("providers.group.more")} title={
@@ -433,7 +432,7 @@ const agentReady = (agent: AgentRuntimeStatus): boolean => agent.installed && ag
 function CodingAgentGroup({ agents, onAgent }: { agents: AgentRuntimeStatus[]; onAgent: (agent: AgentRuntimeId) => void }) {
   const title = t("providers.group.agents");
   return (
-    <SettingsGroup label={title} title={<>{title} <span className="settings-count">{agents.length}</span></>} description={t("settings.agents.codingHint")}>
+    <SettingsGroup label={title} title={<>{title} <span className="settings-count">{agents.length}</span></>}>
       {agents.map((agent) => {
         const action = agent.installed ? t("codingAgents.manage", { name: agent.name }) : t("codingAgents.setUp", { name: agent.name });
         return (
