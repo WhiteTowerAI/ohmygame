@@ -311,8 +311,8 @@
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
 }
 
-/* Where auto-fill would make it four: 4 × 260px and the gaps. */
-@container (width >= 1088px) {
+/* Where auto-fill would make it four: 4 × 260px and three 8px gaps. */
+@container (width >= 1064px) {
   .plugins-browse-main .plugins-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
@@ -320,7 +320,7 @@
 
 /* All's few of each group, in whole rows: eight at four across, six while
    three or fewer fit. */
-@container (width < 1088px) {
+@container (width < 1064px) {
   .plugins-browse-main .plugins-grid.is-preview > :nth-child(n + 7) {
     display: none;
   }
