@@ -1194,6 +1194,12 @@ generation and restart recovery, and for BytePlus credentials and video. The
 application must still complete transactional migration and reference/job
 handling before switching existing built-in providers.
 
+`0.2.0`, the GitHub release from
+[official plugins #96](https://github.com/WhiteTowerAI/ohmygame-plugins/pull/96)
+that the app ships, adds Seed Audio 1.5 speech to the Ark provider and keeps the
+image and video models unchanged. Its archive size and SHA-256 match the signed
+index record, and its package digest is pinned beside 0.1.0's.
+
 The application pins that release's npm SHA-512 and indexed directory digest in
 `src/daemon/seedance-migration-package.ts`. Its read-only package preflight accepts
 only one active, managed npmjs/npmmirror installation with matching files and

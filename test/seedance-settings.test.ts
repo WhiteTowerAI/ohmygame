@@ -541,8 +541,8 @@ describe("Seedance migration package verification", () => {
         change(data); await writeFile(location, JSON.stringify(data));
       };
       if (failure === "missing") await rm(path.join(directory, "plugin-store/index.json"));
-      if (failure === "release") await edit("index.json", (v) => { v.entries[0].version = "0.2.0"; });
-      if (failure === "ambiguous") await edit("index.json", (v) => { v.entries.push({ ...v.entries[0], version: "0.2.0" }); });
+      if (failure === "release") await edit("index.json", (v) => { v.entries[0].version = "9.9.9"; });
+      if (failure === "ambiguous") await edit("index.json", (v) => { v.entries.push({ ...v.entries[0], version: "9.9.9" }); });
       if (failure === "index-version") await edit("index.json", (v) => { v.schema = 99; });
       if (failure === "index-api") await edit("index.json", (v) => { v.api = "2.7.0"; });
       if (failure === "index-entry") await edit("index.json", (v) => { v.entries.push(null); });

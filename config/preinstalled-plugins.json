@@ -184,19 +184,19 @@
     {
       "type": "release",
       "pluginId": "seedance",
-      "releaseId": "seedance-0.1.0",
+      "releaseId": "seedance-0.2.0",
       "repository": "WhiteTowerAI/ohmygame-plugins",
-      "tag": "seedance-v0.1.0",
-      "commit": "787b4239e90dcb97a1ec488296c1fd3796bf862f",
-      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/seedance-v0.1.0/seedance-0.1.0.zip",
+      "tag": "seedance-v0.2.0",
+      "commit": "a65fde1d519654a981ac697e881cb647cf554723",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/seedance-v0.2.0/seedance-0.2.0.zip",
       "release": {
         "id": "ohmygame/seedance",
-        "version": "0.1.0",
-        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/seedance/0.1.0-128b66459e1961c60120769fe7661f31723aedf20307baf09a7a32eaf8a7062c.zip",
-        "size": 14291,
-        "sha256": "128b66459e1961c60120769fe7661f31723aedf20307baf09a7a32eaf8a7062c",
+        "version": "0.2.0",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/seedance/0.2.0-c4c4a7efb530eb546c216567e785f97fe1bcfbdd9e1ce3123274583a616d36d8.zip",
+        "size": 15863,
+        "sha256": "c4c4a7efb530eb546c216567e785f97fe1bcfbdd9e1ce3123274583a616d36d8",
         "key": "ohmygame-market-1",
-        "signature": "fggo9tjNCyDnp0L2R0nNFFDDD/vmdxT1YwxvDmwrdRmS3mKrga0BERS5HfqiLCS4wOGaqGdj4/okQe1ttB3ABA=="
+        "signature": "uC2yzS2t2M8yTWOiVIiDaxK/F+GDw53BHTm9T0iOQNerVIR4q8l7Y3ahPT8leFuN4Bus+KbxE/vFUKugPhsOCw=="
       }
     },
     {
