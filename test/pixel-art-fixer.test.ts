@@ -2,6 +2,8 @@ import sharp from "sharp";
 import { expect, it } from "vitest";
 import { fixPixelArt } from "../src/daemon/pixel-art-fixer.js";
 import { refineGrid } from "../src/daemon/perfect-pixel.js";
+import { fixPixelGrid } from "../src/daemon/pixel-art-grid.js";
+import { fixPixelGridInWorker, measurePixelArtInWorker, movable, stopPixelArtWorker } from "../src/daemon/pixel-art-thread.js";
 
 function scaledPixelGrid(columns: number, rows: number): Buffer {
   const source = Buffer.alloc(columns * rows * 4);
@@ -144,3 +146,37 @@ it("keeps coarse pixel art whose cells are larger than the spectrum allows", asy
 it("refuses a grid with too few cells, such as panels of a character sheet", async () => {
   await expect(fixPixelArt(await softBlocks(12, 9, 128))).rejects.toMatchObject({ statusCode: 422 });
 });
+
+it("rebuilds the grid on its worker thread as it would inline, also for jobs that overlap", async () => {
+  const images = await Promise.all([await softBlocks(32, 32, 32), await softBlocks(24, 18, 40)].map((input) =>
+    sharp(input).ensureAlpha().raw().toBuffer({ resolveWithObject: true })));
+  const inline = images.map(({ data, info }) => fixPixelGrid({ data: Uint8Array.from(data), width: info.width, height: info.height }));
+  const threaded = await Promise.all(images.map(({ data, info }) => fixPixelGridInWorker(movable({ data, width: info.width, height: info.height }))));
+  for (const [index, result] of threaded.entries()) {
+    expect(result).toMatchObject({ width: inline[index]!.width, height: inline[index]!.height });
+    expect(Buffer.from(result!.data).equals(Buffer.from(inline[index]!.data))).toBe(true);
+  }
+});
+
+it("passes a failure on the worker thread to its caller and keeps working", async () => {
+  await expect(measurePixelArtInWorker([], {})).rejects.toThrow(/empty array/);
+  await expect(measurePixelArtInWorker([flatImage()], {})).resolves.toMatchObject({
+    reports: [{ width: 1, height: 1, scale: 16 }],
+  });
+});
+
+it("fails only the jobs of a worker that stops, also once a new worker has taken over", async () => {
+  const { data, info } = await sharp(await softBlocks(32, 32, 32)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const stopped = fixPixelGridInWorker(movable({ data, width: info.width, height: info.height }));
+  const stopping = stopPixelArtWorker();
+  // Starts a new worker before the stopped one has reported its exit.
+  const next = measurePixelArtInWorker([flatImage()], {});
+  await expect(stopped).rejects.toThrow(/stopped/);
+  await stopping;
+  await expect(next).resolves.toMatchObject({ reports: [{ scale: 16 }] });
+});
+
+/** A 16 × 16 image of one opaque colour. */
+function flatImage() {
+  return { data: Uint8Array.from({ length: 16 * 16 * 4 }, (_, index) => (index % 4 === 3 ? 255 : 90)), width: 16, height: 16 };
+}

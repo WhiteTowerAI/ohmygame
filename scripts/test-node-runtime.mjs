@@ -15,7 +15,10 @@ import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/pro
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import sharp from "sharp";
 import { ExtensionHosts } from "../dist/daemon/extension-hosts.js";
+import { checkPixelArt } from "../dist/daemon/pixel-art-check.js";
+import { fixPixelArt } from "../dist/daemon/pixel-art-fixer.js";
 import { startDaemon } from "../dist/desktop/daemon-process.js";
 
 assert(
@@ -246,12 +249,13 @@ try {
   assert.equal(result.status, "connected", JSON.stringify(result));
   assert.equal(result.toolCount, 1);
   await checkExtensionHosts(path.join(directory, "native-plugin"));
+  await checkPixelArtWorker();
 } finally {
   await daemon?.stop();
   await rm(directory, { recursive: true, force: true });
 }
 console.log(
-  `Node.js ${process.versions.node}: daemon settings recovery and profile exclusion/restart, authenticated API, project export/import, native MCP runtime, extension hosts and graceful shutdown passed`,
+  `Node.js ${process.versions.node}: daemon settings recovery and profile exclusion/restart, authenticated API, project export/import, native MCP runtime, extension hosts, pixel art worker and graceful shutdown passed`,
 );
 
 // The built host runs plugins' native code, and its heap limit holds on Node.
@@ -271,4 +275,20 @@ async function checkExtensionHosts(folder) {
   } finally {
     await hosts.dispose();
   }
+}
+
+// The built pixel art fixer and check run their loops on a worker thread,
+// which must load from the built files on Node.
+async function checkPixelArtWorker() {
+  const columns = 32, rows = 24, scale = 16;
+  const pixels = Buffer.alloc(columns * rows * 4);
+  for (let index = 0; index < columns * rows; index++)
+    pixels.set([(index * 37) % 256, (index * 91) % 256, (index * 13) % 256, 255], index * 4);
+  const png = await sharp(pixels, { raw: { width: columns, height: rows, channels: 4 } })
+    .resize(columns * scale, rows * scale, { kernel: "nearest" }).png().toBuffer();
+  const fixed = await fixPixelArt(png);
+  assert.deepEqual([fixed.width, fixed.height], [columns * scale, rows * scale]);
+  const report = await checkPixelArt(fixed.bytes, { width: columns, height: rows });
+  assert.equal(report.scale, scale);
+  assert.equal(report.items.find((item) => item.id === "size")?.status, "pass", JSON.stringify(report));
 }
