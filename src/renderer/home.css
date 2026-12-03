@@ -19,7 +19,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
-  max-width: calc(var(--page-width) + 2 * 40px);
+  max-width: calc(var(--page-width-wide) + 2 * 40px);
   margin: 0 auto;
   padding: var(--space-6) clamp(16px, 4vw, 40px) 80px;
 }
@@ -65,7 +65,9 @@
 }
 
 /* Recent projects and examples share one grid, whose column count the
-   page reads back (use-project-shelf-layout) to fill whole rows. */
+   page reads back (use-project-shelf-layout) to fill whole rows. Its steps
+   are where Projects' and Community's 240px auto-fill grids gain a column
+   (n cards and their gaps: 256n - 16), so a card is one size on every page. */
 .home-section {
   container: project-shelf / inline-size;
   display: flex;
@@ -95,6 +97,20 @@
   grid-template-columns: repeat(var(--project-shelf-columns), minmax(0, 1fr));
   gap: var(--space-6) var(--space-4);
   padding: 0;
+}
+
+@container project-shelf (min-width: 1264px) {
+  .home-section-head,
+  .home-explore .home-whats-new-grid {
+    --project-shelf-columns: 5;
+  }
+}
+
+@container project-shelf (min-width: 1520px) {
+  .home-section-head,
+  .home-explore .home-whats-new-grid {
+    --project-shelf-columns: 6;
+  }
 }
 
 @container project-shelf (max-width: 760px) {
@@ -184,6 +200,18 @@
   gap: var(--space-6) var(--space-4);
 }
 
+@container project-shelf (min-width: 1264px) {
+  .home-continue-body {
+    --project-shelf-columns: 5;
+  }
+}
+
+@container project-shelf (min-width: 1520px) {
+  .home-continue-body {
+    --project-shelf-columns: 6;
+  }
+}
+
 @container project-shelf (max-width: 760px) {
   .home-continue-body {
     --project-shelf-columns: 3;
@@ -196,11 +224,25 @@
   }
 }
 
-/* 新建游戏: one card per type, three across. */
+/* 新建游戏: one card per type, three across; on a wide page, every type in
+   one row when there are few enough to keep a card as wide as three across
+   leaves it (about 290px), rather than a row and a half. */
 .home-new-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-4);
+}
+
+@container project-shelf (min-width: 1200px) {
+  .home-new-grid:not(:has(> :nth-child(5))) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container project-shelf (min-width: 1500px) {
+  .home-new-grid:not(:has(> :nth-child(6))) {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
 }
 
 @container project-shelf (max-width: 640px) {

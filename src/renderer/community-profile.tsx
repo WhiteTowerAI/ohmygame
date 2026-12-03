@@ -173,6 +173,7 @@ export function CommunityProfilePage({
       onNavigate={onNavigate}
       onBack={onBack}
       scrollKey={`profile:${authorId}`}
+      wide
       actions={
         <IconButton
           label={t("common.refresh")}

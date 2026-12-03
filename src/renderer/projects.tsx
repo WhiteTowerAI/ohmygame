@@ -176,7 +176,7 @@ export function ProjectsPage({ projectType = "all", query = "", sort = "updated"
   return (
     <SidebarPageLayout active="projects" onNavigate={onNavigate}>
       <div
-        className="projects-import-region"
+        className="projects-import-region page-wide"
         onDragEnter={(event) => {
           if (!hasTransferredFiles(event.dataTransfer)) return;
           event.preventDefault();

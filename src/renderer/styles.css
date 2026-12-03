@@ -1320,6 +1320,13 @@ select.settings-search-input {
   margin: 0 auto;
 }
 
+/* A page of cards takes the width a big screen gives it, in more columns;
+   a page to read keeps --page-width. The page marks its root while it lists. */
+.sidebar-page-inner.page-wide,
+.sidebar-page-inner:has(> .page-wide) {
+  width: min(var(--page-width-wide), 100%);
+}
+
 .sidebar-page-header {
   display: grid;
   gap: 20px;

@@ -20,6 +20,7 @@ export function CommunityPage({
   actions,
   onBack,
   scrollKey,
+  wide,
   children,
   onNavigate,
 }: {
@@ -27,6 +28,8 @@ export function CommunityPage({
   actions?: ReactNode;
   onBack?: () => void;
   scrollKey?: string;
+  /** Widens on big screens as Home and Projects do: for game cards, and a game to play. */
+  wide?: boolean;
   children: ReactNode;
   onNavigate: (page: AppNavigationTarget) => void;
 }) {
@@ -43,7 +46,7 @@ export function CommunityPage({
     <PageFrame active="community" onNavigate={onNavigate}>
       <main ref={scroller} className="sidebar-page community-page">
         <WindowDragRegion />
-        <div className="sidebar-page-inner community-page-body">
+        <div className={`sidebar-page-inner community-page-body${wide ? " page-wide" : ""}`}>
           <header className="sidebar-page-header community-page-head">
             {onBack ? (
               <Button

@@ -139,7 +139,7 @@ export function GamesPage({
   }
 
   return (
-    <CommunityPage onNavigate={onNavigate} scrollKey="games" title={t("community.title")} actions={(
+    <CommunityPage onNavigate={onNavigate} scrollKey="games" wide title={t("community.title")} actions={(
       <>
         <CommunitySearch value={filters} onChange={changeFilters} />
         <Button icon={<Gamepad2 size="sm" />} disabled={openingProfile || auth.state.status === "loading"} onClick={() => {
@@ -273,7 +273,7 @@ export function GamePlayer({ gameId, onBack, onNavigate, onOhMyGame }: {
 
   const owner = auth.state.status === "signed-in" && auth.state.user.id === game?.author.id;
   return (
-    <CommunityPage onNavigate={onNavigate} onBack={onBack} scrollKey={`game:${gameId}`}>
+    <CommunityPage onNavigate={onNavigate} onBack={onBack} scrollKey={`game:${gameId}`} wide>
       {error ? <CommunityState tone="error" action={<Button onClick={() => void load()}>{t("common.retry")}</Button>}>{error}</CommunityState> : null}
       {game || !error ? (
         <GameDetail

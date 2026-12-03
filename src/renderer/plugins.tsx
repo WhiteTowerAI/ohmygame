@@ -431,13 +431,15 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
   </>;
 
   const pageError = error ?? everyProject.error ?? pluginMenu.error;
-  return <section ref={pageRef} className="plugins-page">
+  // Only a plugin's own page reads at the narrow width; the cards and the list beside a plugin widen.
+  const ownPage = Boolean(page && !inInstalled && !split);
+  return <section ref={pageRef} className={`plugins-page${ownPage ? "" : " page-wide"}`}>
     {safeMode ? <div className="plugins-safe-mode"><Alert tone="danger" title={t("pluginSafeMode.title")} action={runtimeService
       ? <Button size="sm" onClick={() => restart(false)}>{t("pluginSafeMode.restartNormally")}</Button> : undefined}>
       {t("pluginSafeMode.hint")}
     </Alert></div> : null}
     {phase === "ready" && pageError ? <Alert tone="danger" title={pageError} /> : null}
-    {page && !inInstalled && !split ? <>
+    {ownPage ? <>
       <div className="plugins-back">
         <Button variant="ghost" icon={<ChevronLeft size="sm" />} onClick={showCatalog}>{t("plugins.title")}</Button>
       </div>
