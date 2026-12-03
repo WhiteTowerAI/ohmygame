@@ -6,6 +6,8 @@ import "./base.css";
 
 export { Button, IconButton } from "./button.js";
 export type { ButtonProps, IconButtonProps } from "./button.js";
+export { scrollMotion } from "./motion.js";
+export { TooltipLayer } from "./tooltip-layer.js";
 export { CategoryMark, Chip } from "./chip.js";
 export {
   Checkbox,

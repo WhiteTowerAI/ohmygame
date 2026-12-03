@@ -74,7 +74,7 @@
    quiet headings; the current model has a check. */
 .model-picker {
   position: fixed;
-  z-index: 200;
+  z-index: var(--z-picker);
   display: flex;
   flex-direction: column;
   gap: 2px;

@@ -175,6 +175,10 @@ numeric `size` instead of `size="xs" | "sm" | "md" | "lg"` from
 [src/renderer/icons.ts](src/renderer/icons.ts), against
 [its baseline](scripts/icon-sizes-baseline.json). Import icons from that file;
 lint rejects `@solar-icons` imports anywhere else.
+A control's `title` shows as the app's own tip (`TooltipLayer`), so give icon
+buttons a `title` or use `IconButton`. App-wide layers use the `--z-*` tokens;
+keyboard focus draws one ring everywhere (`src/renderer/ui/base.css`), and with
+reduced motion asked for, animations and transitions end at once.
 The [CI workflow](.github/workflows/ci.yml) runs on PRs and pushes to `dev` and
 `main`, including documentation PRs. It checks the changelog, plugin
 preparation, types, lint, tests, the renderer build, and the Node daemon/player

@@ -146,6 +146,31 @@
 
   /* layers */
   --z-canvas-notice: 13;
+  /* Layers over the app, lowest first. Inside a component, small numbers
+     (1–40) order its own parts. */
+  /* dialogs and sheets, with their backdrop */
+  --z-dialog: 90;
+  /* menus and popovers: above dialogs, so a dialog's own menu shows */
+  --z-popover: 100;
+  /* pickers that open from a popover or a canvas chip, such as the model picker */
+  --z-picker: 200;
+  /* a full-window state over the app, such as first run's arrival */
+  --z-app-overlay: 1000;
+  /* the canvas's context menus, above React Flow's raised nodes */
+  --z-canvas-menu: 1200;
+  /* full-window tools and the command menu, above any popover left open */
+  --z-workspace-tool: 1400;
+  /* the notice while the desktop app closes */
+  --z-app-notice: 1500;
+  --z-window-controls: 2000;
+  /* the image viewer, over the window controls */
+  --z-viewer: 2010;
+  /* toasts, above the image viewer so its copy and save results show */
+  --z-toast: 2030;
+  /* tips: any control may have one, wherever it sits */
+  --z-tooltip: 2040;
+  /* the lost-connection notice, above everything */
+  --z-runtime-notice: 10000;
 
   /* motion */
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);

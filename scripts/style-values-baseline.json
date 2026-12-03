@@ -4,9 +4,6 @@
     "radius": 4,
     "zIndex": 1
   },
-  "src/renderer/canvas-notice.css": {
-    "zIndex": 1
-  },
   "src/renderer/community.css": {
     "color": 2,
     "fontSize": 3,
@@ -34,8 +31,7 @@
     "shadow": 1
   },
   "src/renderer/model-selector.css": {
-    "radius": 1,
-    "zIndex": 1
+    "radius": 1
   },
   "src/renderer/onboarding.css": {
     "color": 4,
@@ -74,7 +70,7 @@
     "color": 1,
     "fontSize": 1,
     "shadow": 1,
-    "zIndex": 3
+    "zIndex": 2
   },
   "src/renderer/settings.css": {
     "fontSize": 1,
@@ -82,12 +78,12 @@
     "shadow": 11
   },
   "src/renderer/styles.css": {
-    "color": 126,
-    "fontSize": 17,
+    "color": 125,
+    "fontSize": 16,
     "fontWeight": 6,
-    "radius": 64,
-    "shadow": 19,
-    "zIndex": 50
+    "radius": 63,
+    "shadow": 18,
+    "zIndex": 38
   },
   "src/renderer/ui/chip.css": {
     "shadow": 1
@@ -107,7 +103,6 @@
     "shadow": 1
   },
   "src/renderer/ui/overlay.css": {
-    "shadow": 2,
-    "zIndex": 5
+    "shadow": 2
   }
 }
