@@ -165,6 +165,15 @@ Right-clicking a connection offers **Manage**, **Enabled** and, except for
 OhMyGame's free models, Codex and plugins' providers, **Delete**, which asks
 what its page's delete asks and removes it from the list.
 
+Settings → Providers also lists the coding agent CLIs, under **Agents**
+ahead of every provider group, because the model picker shows them beside
+providers and many people work through one. They appear under All, Language,
+a matching search and, when on and not signed out, Added, which counts them.
+A row has a provider's switch, the same one Agents shows, and its settings
+button opens the agent's page under Agents, where the rest is set up, since
+agents bring their own accounts. An agent that isn't installed has
+**Installation guide** instead.
+
 Settings → Providers leads with **Default models** once something is
 connected: the chat model (chosen in Agents; the row opens them), which also
 writes Canvas text, ideas, project names and plugins' answers, and one compact

@@ -1,11 +1,14 @@
 import type { PluginMention, PromptAttachment, PromptContext, PromptReference } from "../shared/contracts.js";
 import type { ChatReference } from "./chat-reference.js";
 import type { ComposerAttachment } from "./composer-attachments.js";
+import type { SkillRequestKind } from "../shared/skill-request.js";
 import { formatSkillInvocation } from "./composer-mentions.js";
 
 export interface ComposerDraft {
   prompt: string;
   mentions: PluginMention[];
+  /** The message asks the agent to save a Skill. */
+  skillRequest?: SkillRequestKind;
 }
 
 export interface ComposerDraftScope {
@@ -60,6 +63,7 @@ export function createComposerDraftStore(storage?: DraftStorage) {
     let snapshot: SavedComposerDraft = {
       prompt: initialDraft?.prompt ?? "",
       mentions: initialDraft?.mentions ?? [],
+      ...(initialDraft?.skillRequest ? { skillRequest: initialDraft.skillRequest } : {}),
       planning: false,
       ...restored,
       attachments: [],
@@ -94,7 +98,7 @@ export function createComposerDraftStore(storage?: DraftStorage) {
         // Only clear the message that was sent, never a newer message or reference.
         if (!active || !sameMessage(snapshot, submitted)) return false;
         session.update({ prompt: "", mentions: [], selectedPlugin: undefined, extraPlugins: undefined,
-          attachments: [], uploaded: undefined, reference: undefined, designReference: undefined, focusRequestId: undefined });
+          attachments: [], uploaded: undefined, reference: undefined, designReference: undefined, skillRequest: undefined, focusRequestId: undefined });
         return true;
       },
       insertPrompt: (text) => {
@@ -168,13 +172,13 @@ function sameMessage(left: SavedComposerDraft, right: SavedComposerDraft): boole
     && left.selectedPlugin === right.selectedPlugin
     && left.extraPlugins === right.extraPlugins
     && left.attachments === right.attachments && left.uploaded === right.uploaded && left.reference === right.reference
-    && left.designReference === right.designReference;
+    && left.designReference === right.designReference && left.skillRequest === right.skillRequest;
 }
 
 function serializeDraft(draft: SavedComposerDraft): string | null {
-  if (!draft.prompt && !draft.selectedPlugin && !draft.extraPlugins?.length && !draft.reference && !draft.designReference && !draft.planning) return null;
-  const { prompt, mentions, selectedPlugin, extraPlugins, reference, designReference, planning } = draft;
-  return JSON.stringify({ version: 1, prompt, mentions, selectedPlugin, extraPlugins, reference, designReference, planning });
+  if (!draft.prompt && !draft.selectedPlugin && !draft.extraPlugins?.length && !draft.reference && !draft.designReference && !draft.skillRequest && !draft.planning) return null;
+  const { prompt, mentions, selectedPlugin, extraPlugins, reference, designReference, skillRequest, planning } = draft;
+  return JSON.stringify({ version: 1, prompt, mentions, selectedPlugin, extraPlugins, reference, designReference, skillRequest, planning });
 }
 
 function saveDraft(storage: DraftStorage | undefined, key: string | undefined, serialized: string | null): void {
@@ -205,6 +209,7 @@ function readDraft(storage: DraftStorage | undefined, key: string | undefined): 
         && isRecord(context) && context.kind === "design-document" && typeof context.label === "string" && typeof context.text === "string"
         ? { references: design.references as PromptReference[], context: { kind: context.kind, label: context.label, text: context.text } }
         : undefined,
+      skillRequest: value.skillRequest === "conversation" || value.skillRequest === "style" ? value.skillRequest : undefined,
     };
   } catch { /* Corrupt or unavailable storage must not prevent composing a message. */ }
 }

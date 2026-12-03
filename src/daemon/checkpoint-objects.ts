@@ -12,6 +12,7 @@ import {
   rmdir,
   writeFile,
 } from "node:fs/promises";
+import { uptime } from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -83,36 +84,90 @@ const inflateBuffer = promisify(inflate);
 
 export type ObjectType = "blob" | "tree" | "commit";
 
+/** What tells that an object file is still the one that was checked: its identity, size and times. */
+interface ObjectFile {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+}
+
+/**
+ * An object file as a check found it whole. A power cut can leave a file that
+ * the system had not written out yet damaged and looking no different, so
+ * what a check found counts only until the system starts again: `boot` is
+ * when the system that checked it had started, in milliseconds since the
+ * epoch.
+ */
+export interface ObjectSignature extends ObjectFile {
+  boot: number;
+}
+
+// The time the system started, as the clock and its uptime tell it, moves with the clock and by up to a second
+// between readings. A restart moves it on by at least as long as the system ran before.
+const SAME_BOOT_MS = 10_000;
+let systemStarted: number | undefined;
+
+/** When the system started, as this process first found it. */
+function systemStart(): number {
+  return (systemStarted ??= Date.now() - uptime() * 1_000);
+}
+
 /** Reuses verification only for settled objects whose identity, size and times have not changed. */
 export class ObjectVerifier {
   readonly #verified = new Map<string, { type: ObjectType; stats: Stats }>();
 
   async has(gitdir: string, oid: string, type: ObjectType): Promise<boolean> {
+    return (await this.verified(gitdir, oid, type)) !== undefined;
+  }
+
+  /**
+   * Checks an object as `has` does, and returns what its file looks like, to
+   * be recorded by the caller: undefined when the object is missing or
+   * damaged, and no signature for one written too recently to be known again
+   * by its times. While the file still looks as `recorded`, which an earlier
+   * check returned since the system last started, it is not read again. The
+   * caller keeps those signatures, so this holds however many objects the
+   * store has.
+   */
+  async verified(
+    gitdir: string,
+    oid: string,
+    type: ObjectType,
+    recorded?: ObjectSignature,
+  ): Promise<{ signature?: ObjectSignature } | undefined> {
     const target = objectPath(gitdir, oid);
     const stats = await objectStats(target);
     if (!stats?.isFile() || stats.size === 0) {
       this.#verified.delete(target);
-      return false;
+      return undefined;
     }
+    if (
+      recorded &&
+      Math.abs(recorded.boot - systemStart()) <= SAME_BOOT_MS &&
+      sameObject(recorded, stats)
+    )
+      return { signature: recorded };
     const cached = this.#verified.get(target);
-    if (cached?.type === type && sameObject(cached.stats, stats)) return true;
+    if (cached?.type === type && sameObject(cached.stats, stats))
+      return { signature: objectSignature(stats) };
     this.#verified.delete(target);
     try {
       if (type === "blob") await verifyBlob(gitdir, oid);
       else await readObject(gitdir, oid, type);
     } catch (error) {
-      if (error instanceof DamagedObjectError) return false;
+      if (error instanceof DamagedObjectError) return undefined;
       throw error;
     }
     const after = await objectStats(target);
-    if (!after?.isFile() || !sameObject(stats, after)) return false;
+    if (!after?.isFile() || !sameObject(stats, after)) return undefined;
     // Young objects can change again within a file system's timestamp resolution.
-    if (Math.max(after.mtimeMs, after.ctimeMs) <= Date.now() - 2_000) {
-      if (this.#verified.size >= 4_096)
-        this.#verified.delete(this.#verified.keys().next().value!);
-      this.#verified.set(target, { type, stats: after });
-    }
-    return true;
+    if (Math.max(after.mtimeMs, after.ctimeMs) > Date.now() - 2_000) return {};
+    if (this.#verified.size >= 4_096)
+      this.#verified.delete(this.#verified.keys().next().value!);
+    this.#verified.set(target, { type, stats: after });
+    return { signature: objectSignature(after) };
   }
 }
 
@@ -123,7 +178,18 @@ async function objectStats(target: string): Promise<Stats | undefined> {
   });
 }
 
-function sameObject(left: Stats, right: Stats): boolean {
+function objectSignature(stats: Stats): ObjectSignature {
+  return {
+    dev: stats.dev,
+    ino: stats.ino,
+    size: stats.size,
+    mtimeMs: stats.mtimeMs,
+    ctimeMs: stats.ctimeMs,
+    boot: systemStart(),
+  };
+}
+
+function sameObject(left: ObjectFile, right: ObjectFile): boolean {
   return (
     left.dev === right.dev &&
     left.ino === right.ino &&

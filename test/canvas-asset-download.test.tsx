@@ -28,6 +28,7 @@ class OnScreen {
 
 type CanvasProps = Parameters<typeof EditorCanvas<Node>>[0];
 let props: CanvasProps;
+let saveStyleSkill: () => void;
 const getWorkspaceAsset = vi.fn(
   async (_projectId: string, filePath: string, _signal?: AbortSignal) =>
     new Blob(["media"], {
@@ -185,6 +186,7 @@ beforeEach(async () => {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
+  saveStyleSkill = vi.fn();
   await act(async () =>
     root.render(
       <PluginSlotsContext value={pluginSlots}>
@@ -199,6 +201,7 @@ beforeEach(async () => {
               add: vi.fn(),
             }}
             assets={assets}
+            onSaveStyleSkill={saveStyleSkill}
           />
         </CanvasAssetProvider>
       </PluginSlotsContext>,
@@ -488,4 +491,14 @@ it("runs a plugin action for the selected node alongside grouped copy and downlo
     input: { boardId: "b", nodeId: "image-0", nodeType: "image", assetId: "image-output" },
   });
   expect(document.querySelector('[role="menu"]')).toBeNull();
+});
+
+it("saves an image's style as a Skill from its menu, and offers it for images only", async () => {
+  await clickNodeAction("image-0", t("skillRequest.styleLabel"));
+  expect(saveStyleSkill).toHaveBeenCalledOnce();
+  await act(async () => props.onOpenMenu({
+    kind: "node", nodeId: "audio",
+    screenPosition: { x: 0, y: 0 }, flowPosition: { x: 0, y: 0 },
+  }));
+  expect([...document.querySelectorAll('[role="menuitem"]')].some((item) => item.textContent === t("skillRequest.styleLabel"))).toBe(false);
 });
