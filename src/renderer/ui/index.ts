@@ -1,6 +1,5 @@
-// Design tokens and base components for the next interface. Class names start
-// with `ui-` and custom properties come from tokens.css, so neither collides
-// with styles.css; screens move onto these one at a time.
+// Design tokens and base components every screen builds on; see docs/design.md.
+// Class names start with `ui-` so they never collide with a screen's own.
 import "./tokens.css";
 import "./base.css";
 
