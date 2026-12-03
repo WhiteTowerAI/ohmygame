@@ -50,8 +50,7 @@ current settings and starts a new task. Small task receipts remain under
 canvas import or job persistence can fail. A new direct agent call is a new task
 and must not replace an uncertain submission. No generation defaults are changed.
 
-Existing image nodes retain their behavior; existing AI image cutout remains a
-prompted redraw. Older canvas readers reject the new field instead of silently
+Existing image nodes retain their behavior. Older canvas readers reject the new field instead of silently
 turning processing into generation. No compatibility migration is needed because
 absence of the field still means generation.
 
