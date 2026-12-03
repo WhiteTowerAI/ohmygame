@@ -293,3 +293,42 @@ describe("composer mentions", () => {
     expect(promptChips(container)).toEqual(["Review", "Blender"]);
   });
 });
+
+describe("composer save as Skill command", () => {
+  it("puts the request on the message, which can be sent with no more text", async () => {
+    const props = await render({ initialDraft: { prompt: "/skill", mentions: [] }, canPublish: false, canSaveSkill: true });
+    const command = container.querySelector<HTMLButtonElement>('[role="option"]')!;
+    expect(command.textContent).toContain("Save as Skill");
+    await act(async () => command.click());
+    expect(promptText(container)).toBe("");
+    expect(container.querySelector(".composer-context.is-skill-request")?.textContent).toContain("Save as Skill");
+    await act(async () => container.querySelector<HTMLButtonElement>(".send-button")!.click());
+    expect(props.onSubmit).toHaveBeenCalledWith("", [], [], "normal", [], [], [
+      expect.objectContaining({ kind: "skill-request", label: "Save as Skill", text: expect.stringContaining(".agents/skills/<name>/") }),
+    ]);
+    expect(container.querySelector(".composer-context.is-skill-request")).toBeNull();
+  });
+
+  it("is removed from the message by its chip, and offered only where it can be", async () => {
+    await render({ initialDraft: { prompt: "", mentions: [], skillRequest: "style" }, canPublish: false });
+    expect(container.querySelector(".composer-context.is-skill-request")?.textContent).toContain("Save style as Skill");
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-context.is-skill-request button")!.click());
+    expect(container.querySelector(".composer-context.is-skill-request")).toBeNull();
+    expect(container.querySelector<HTMLButtonElement>(".send-button")!.disabled).toBe(true);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render({ initialDraft: { prompt: "/skill", mentions: [] }, conversationId: "other", canPublish: false });
+    expect(container.querySelector('[role="option"]')).toBeNull();
+  });
+
+  it("queues a request while the agent works, and keeps it when a queued one is edited", async () => {
+    const props = await render({ initialDraft: { prompt: "", mentions: [], skillRequest: "conversation" }, canPublish: false, running: true,
+      pendingPrompts: [{ turnId: "queued", prompt: "", mentions: [], references: [], images: [], attachments: [], contexts: [{ kind: "skill-request", label: "Save style as Skill" }] }] });
+    expect(container.querySelector(".send-button")).not.toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-context.is-skill-request button")!.click());
+    expect(container.querySelector(".message-queue-text")?.textContent).toBe("Save style as Skill");
+    await act(async () => container.querySelector<HTMLButtonElement>(`.message-queue-row button[aria-label="Edit queued message"]`)!.click());
+    expect(props.onEditPending).toHaveBeenCalledOnce();
+    expect(container.querySelector(".composer-context.is-skill-request")?.textContent).toContain("Save style as Skill");
+  });
+});

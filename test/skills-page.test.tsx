@@ -59,6 +59,7 @@ describe("SkillsPage", () => {
   let root: Root;
   const onOpenSkill = vi.fn();
   const onOpenPlugin = vi.fn();
+  const onTryPlugin = vi.fn(async () => undefined);
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -85,7 +86,7 @@ describe("SkillsPage", () => {
   });
 
   const render = (route?: Parameters<typeof SkillsPage>[0]["skill"]) => act(async () => {
-    root.render(<SkillsPage skill={route} onOpenSkill={onOpenSkill} onOpenPlugin={onOpenPlugin} onTryPlugin={async () => undefined} />);
+    root.render(<SkillsPage skill={route} onOpenSkill={onOpenSkill} onOpenPlugin={onOpenPlugin} onTryPlugin={onTryPlugin} />);
   });
   const marketSkill = (name: string, extra: Partial<MarketSkill> = {}): MarketSkill => ({ name, description: `${name} description`, categories: ["assets"], scripts: false, size: 2048, version: "a".repeat(16), ...extra });
   const groups = () => [...host.querySelectorAll(".skills-group")].map((group) => [
@@ -187,6 +188,18 @@ describe("SkillsPage", () => {
     await act(async () => button("Replace and install", dialog())!.click());
     expect(api.installSkills).toHaveBeenCalledWith({ type: "github", url: "https://github.com/acme/skills" }, { scope: "global" }, { names: ["hit-feel"], replace: true });
     expect(onOpenSkill).toHaveBeenCalledWith({ scope: "global", name: "hit-feel" });
+  });
+
+  it("makes a Skill with AI in a project the person picks", async () => {
+    await render();
+    await act(async () => button("Add", host)!.click());
+    await act(async () => button("Make with AI")!.click());
+    const picker = host.querySelector('.skills-toolbar [role="dialog"]')!;
+    expect(picker.getAttribute("aria-label")).toBe("Make with AI");
+    expect(picker.textContent).toContain("The agent makes it in this project.");
+    const forest = [...picker.querySelectorAll<HTMLButtonElement>(".project-switcher-item")].find((item) => item.textContent?.includes("Forest Keeper"))!;
+    await act(async () => forest.click());
+    expect(onTryPlugin).toHaveBeenCalledWith({ skillRequest: "conversation" }, "", "p2");
   });
 
   it("opens on Discover once the market has Skills: collections, then single Skills by category, and installs one where it's chosen", async () => {

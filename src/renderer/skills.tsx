@@ -5,9 +5,9 @@ import type { InstalledSkill, SkillMarketListing, SkillsView, SkillUpdate } from
 import { ApiError, listMarketSkills, listProjects, listSkills, listSkillUpdates, listStorePlugins, moveSkill, removeSkill, updateMarketSkill, waitForRuntime, type SkillTarget } from "./api.js";
 import { skillDisplayName } from "./composer-mentions.js";
 import { t } from "./i18n.js";
-import { ChevronRight, CirclePlus, FolderOpen, Globe2, Monitor, MoreHorizontal, Trash2 } from "./icons.js";
+import { ChevronRight, CirclePlus, FolderOpen, Globe2, Monitor, MoreHorizontal, Skill, Trash2 } from "./icons.js";
 import { PluginIcon } from "./plugin-icons.js";
-import type { TryPlugin } from "./plugin-try.js";
+import { usePluginTry, type TryPlugin } from "./plugin-try.js";
 import type { SkillRoute, SkillsTab } from "./routes.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { SidebarPageHeader } from "./sidebar-page.js";
@@ -101,7 +101,19 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
   const matches = (name: string, description: string, extra = "") => !normalized
     || `${name} ${skillDisplayName(name)} ${description} ${extra}`.toLowerCase().includes(normalized);
 
+  // An agent makes it in a project of the person's choosing, from what they then describe.
+  const making = usePluginTry({
+    displayName: t("skills.makeWithAi"),
+    label: t("skills.makeWithAi"),
+    hint: t("skills.makeWithAiHint"),
+    suits: () => true,
+    emptyLabel: t("skills.noProjects"),
+    target: { skillRequest: "conversation" },
+    onTry: onTryPlugin,
+  });
   const addItems: MenuEntry[] = [
+    { label: t("skills.makeWithAi"), icon: <Skill size="sm" />, onSelect: () => making.open("") },
+    "separator",
     { label: t("skills.addFromGitHub"), icon: <Globe2 size="sm" />, onSelect: () => setAdding("github") },
     { label: t("skills.addFromComputer"), icon: <Monitor size="sm" />, onSelect: () => setAdding("local") },
   ];
@@ -218,6 +230,7 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
       {nothing ? normalized
         ? fromPlugins.length ? null : <Empty title={t("skills.noMatch")} />
         : <Empty title={t("skills.none")} description={t("skills.noneHint")} action={<div className="skills-empty-actions">
+          <Button icon={<Skill size="sm" />} onClick={() => making.open("")}>{t("skills.makeWithAi")}</Button>
           <Button icon={<Globe2 size="sm" />} onClick={() => setAdding("github")}>{t("skills.addFromGitHub")}</Button>
           <Button icon={<Monitor size="sm" />} onClick={() => setAdding("local")}>{t("skills.addFromComputer")}</Button>
         </div>} /> : null}
@@ -246,11 +259,12 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
   </>;
 
   return <section className="skills-page">
-    <SidebarPageHeader title={t("skills.title")} actions={<div className="skills-toolbar">
+    <SidebarPageHeader title={t("skills.title")} actions={<div className="skills-toolbar" ref={making.anchor}>
       <SearchInput value={query} onChange={setQuery} placeholder={t("skills.search")} label={t("skills.search")} />
       <DropdownMenu placement="bottom-end" items={addItems} trigger={(props) => (
         <Button {...props} variant="primary" disabled={!loaded} icon={<CirclePlus size="sm" />}>{t("skills.add")}</Button>
       )} />
+      {making.popover}
     </div>} />
     {tab ? <>
       <Tabs<SkillsTab> variant="pills" label={t("skills.title")} value={tab} onChange={changeTab} tabs={[

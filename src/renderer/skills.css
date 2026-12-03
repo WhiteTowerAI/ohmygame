@@ -8,6 +8,7 @@
 }
 
 .skills-toolbar {
+  position: relative;
   display: flex;
   min-width: 0;
   align-items: center;
@@ -16,6 +17,14 @@
 
 .skills-toolbar > .ui-input {
   width: min(280px, 100%);
+}
+
+/* "Make with AI" asks which project to make it in. */
+.skills-toolbar > .plugin-try-popover {
+  top: calc(100% + var(--space-1));
+  right: 0;
+  left: auto;
+  width: 300px;
 }
 
 .skills-state {

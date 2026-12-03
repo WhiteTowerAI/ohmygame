@@ -859,11 +859,12 @@ export interface PromptReference {
 
 /**
  * Editor context sent with a prompt, such as the Design document, a canvas
- * board, an element picked in the game's preview, or a plugin's panel. The agent reads `text`; the
- * conversation shows only the label.
+ * board, an element picked in the game's preview, a plugin's panel, or a
+ * request to save a Skill. The agent reads `text`; the conversation shows
+ * only the label.
  */
 export interface PromptContext {
-  kind: "design-document" | "canvas-board" | "preview-element" | "plugin-panel";
+  kind: "design-document" | "canvas-board" | "preview-element" | "plugin-panel" | "skill-request";
   label: string;
   text: string;
 }
@@ -909,6 +910,8 @@ export interface PendingPrompt {
   references: PromptReference[];
   images: PromptImage[];
   attachments: ConversationAttachment[];
+  /** The editor context it carries, by label. */
+  contexts?: PromptContextLabel[];
   steering?: boolean;
 }
 
