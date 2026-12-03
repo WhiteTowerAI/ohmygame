@@ -9493,6 +9493,7 @@ summary.work-summary:hover {
 .prompt-box-input {
   display: flex;
   min-width: 0;
+  min-height: 64px;
   align-items: flex-start;
 }
 
@@ -9615,6 +9616,17 @@ summary.work-summary:hover {
 
 .prompt-box-actions {
   margin-left: auto;
+  max-width: 100%;
+}
+
+.prompt-box-actions .model-selector {
+  max-width: min(100%, 280px);
+}
+
+@container prompt-toolbar (max-width: 430px) {
+  .prompt-box-actions .model-selector {
+    max-width: 180px;
+  }
 }
 
 /* the kit's small icon button, as the type and model buttons beside it */
