@@ -1080,6 +1080,12 @@ and declares `beta: true`. The market record, index checksum and served logo
 also match the verified release. Provenance is published by the release workflow;
 the local verification here validates the registry signature, not SLSA provenance.
 
+`0.2.0` is the GitHub release from
+[official plugins #94](https://github.com/WhiteTowerAI/ohmygame-plugins/pull/94),
+which the app ships. Its archive size and SHA-256 match the signed index record.
+It drops `eleven_text_to_sound_v2` and `music_v1`, which ElevenLabs retired. A saved
+default naming one of them moves to the plugin unchanged and shows as unavailable.
+
 `ELEVENLABS_MIGRATION_PACKAGES` locks those actual published bytes. Preparation
 extracts them as disposable integration fixtures; they do not enter the
 preinstalled plugin index. The read-only package gate requires one matching
