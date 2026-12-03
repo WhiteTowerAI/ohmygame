@@ -17,8 +17,6 @@ Strictly avoid smooth illustration, photorealism, 3D rendering, anti-aliasing, g
 // compat: since beta.5.11, remove from beta.7 and 2026-12-24. Canvases from
 // before then may store one of three pixel densities on image and group nodes.
 // It preserves the palette expectations of earlier templates.
-export const PIXEL_ART_LEVELS = ["coarse", "classic", "detailed"] as const;
-export type PixelArtLevel = (typeof PIXEL_ART_LEVELS)[number];
 type PixelArtAssetType =
   | "character"
   | "creature"

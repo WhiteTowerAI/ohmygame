@@ -10,7 +10,6 @@ import { AUDIO_KINDS, AUDIO_PROMPT_MAX_LENGTH } from "./audio.js";
 import { AUDIO_SETTINGS_PROPERTIES } from "./audio-schema.js";
 import { EDITOR_LAYOUT_SCHEMA } from "./editor-layout-schema.js";
 import { MAX_ANIMATION_ACTIONS, MODEL_3D_MAX_POLYCOUNT, MODEL_3D_MAX_REFERENCE_IMAGES } from "./generation-config.js";
-import { PIXEL_ART_LEVELS } from "./canvas-pixel-style.js";
 
 export const MAX_ASSET_CANVAS_NODES = 2_000;
 export const MAX_TEXT_NODE_REFERENCES = 14;
@@ -66,7 +65,7 @@ const model3DOptions = {
 const params = (properties: object, required: string[] = []) => ({ type: "object", additionalProperties: false, required, properties, description: "Settings for the node's model." });
 const audioProperties = AUDIO_SETTINGS_PROPERTIES;
 const nodes = [
-  node("group", { type: "object", additionalProperties: false, required: ["name"], properties: { name: { type: "string", minLength: 1, maxLength: 120 }, pixelStyle: { enum: PIXEL_ART_LEVELS } } }),
+  node("group", { type: "object", additionalProperties: false, required: ["name"], properties: { name: { type: "string", minLength: 1, maxLength: 120 } } }),
   node("table", { type: "object", additionalProperties: false, required: ["tableId"], properties: { tableId: { type: "string", pattern: "^[a-zA-Z0-9_-]{1,100}$" } } }),
   node("file", { type: "object", additionalProperties: false, required: ["path"], properties: { path: { type: "string", minLength: 1, maxLength: 1000, pattern: "^(?!/)(?![A-Za-z]:)(?!.*(?:^|/)\\.{0,2}(?:/|$))(?!.*\\\\).+", description: "Project-relative path of a file that is not a document, table or media asset." }, directory: { const: true, description: "The path is a folder." } } }),
   node("document", { type: "object", additionalProperties: false, required: ["documentId"], properties: { documentId: id, references: nodeReferences } }),
@@ -84,12 +83,6 @@ const nodes = [
       prompt: { type: "string" },
       backgroundRemoval: { const: true },
       transparentBackground: { const: true },
-      // compat: since beta.5.11, remove from beta.7 and 2026-12-24. The pixel
-      // density earlier versions saved on an image; it is kept for palette checks.
-      pixelStyle: { enum: PIXEL_ART_LEVELS },
-      sourceInput: { type: "boolean" },
-      sourceInputLabel: { type: "string", maxLength: 100 },
-      quickReskinMode: { enum: ["person-clothing"] },
       generationMode: { enum: ["character-asset", "continuous-actions", "all-actions"] },
       promptSource: { type: "object", additionalProperties: false, required: ["type", "nodeId"], properties: { type: { const: "node" }, nodeId: id } },
       model,
@@ -101,7 +94,6 @@ const nodes = [
       },
       images: { type: "array", maxItems: IMAGE_MAX_REFERENCE_IMAGES, items: reference },
       assetId: id,
-      exampleImage: { type: "string", maxLength: 100 },
     },
   }),
   node("video", {
@@ -179,7 +171,7 @@ const nodes = [
     type: "object",
     additionalProperties: false,
     required: ["assetId", "mediaType"],
-    properties: { assetId: id, mediaType: { enum: ["image", "video", "audio", "model"] }, examplePrompt: { type: "string" } },
+    properties: { assetId: id, mediaType: { enum: ["image", "video", "audio", "model"] } },
   }),
 ];
 

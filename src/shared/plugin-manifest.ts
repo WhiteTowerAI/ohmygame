@@ -540,19 +540,6 @@ const BrowserShortcut = Type.Object(
   { additionalProperties: false },
 );
 
-/** A group of canvas nodes, in a JSON file of the package, to add to a board. */
-const CanvasPreset = Type.Object(
-  {
-    id: Slug,
-    title: Text(),
-    description: Type.Optional(Text(500)),
-    board: RelativePath("\\.json"),
-    /** API 2.38: a PNG, GIF, JPEG or WebP picture of what the preset makes, at most 1 MB, for its card in Asset Presets. */
-    preview: Type.Optional(RelativePath("\\.(?:png|gif|jpe?g|webp)")),
-  },
-  { additionalProperties: false },
-);
-
 const SettingsRow = Type.Union([
   Type.Object({ field: CamelId }, { additionalProperties: false }),
   Type.Object(
@@ -1358,7 +1345,6 @@ export const PluginManifestV2Schema = Type.Object(
             Type.Array(Literals(PLUGIN_HOOKS), { minItems: 1, uniqueItems: true }),
           ),
           canvasNodes: list(CanvasNode),
-          canvasPresets: list(CanvasPreset),
           assetSources: list(AssetSource),
           browserShortcuts: list(BrowserShortcut),
         },
@@ -1564,7 +1550,6 @@ export function validatePluginManifest(value: unknown, { project = false }: { pr
     "previewFilters",
     "inputMaps",
     "canvasNodes",
-    "canvasPresets",
     "assetSources",
     "browserShortcuts",
   ] as const) {

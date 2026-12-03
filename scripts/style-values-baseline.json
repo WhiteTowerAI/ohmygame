@@ -85,9 +85,9 @@
     "color": 126,
     "fontSize": 17,
     "fontWeight": 6,
-    "radius": 66,
+    "radius": 64,
     "shadow": 19,
-    "zIndex": 51
+    "zIndex": 50
   },
   "src/renderer/ui/chip.css": {
     "shadow": 1
