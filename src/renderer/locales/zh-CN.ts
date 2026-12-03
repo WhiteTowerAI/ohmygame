@@ -292,6 +292,13 @@ const zhCN: typeof en = {
       signedOut: "未登录",
       signedOutHint: "登录后可以发布游戏、使用 OhMyGame Cloud。",
       signedInWith: "当前登录：{{email}}",
+      changeName: "修改名字",
+      name: "名字",
+      nameHint: "显示在你发布的游戏上，以及你登录的游戏里。",
+      nameLong: "名字最多 24 个字符。",
+      nameCharacters: "请删除不可见字符或控制字符。",
+      nameReserved: "这个名字为 OhMyGame 保留。",
+      nameRateLimited: "每天最多改 5 次名字，请明天再试。",
     },
     about: {
       upToDate: "已是最新版本",
