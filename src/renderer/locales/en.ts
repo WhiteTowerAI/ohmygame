@@ -1405,6 +1405,7 @@ const en = {
     removeHere: "Remove from project",
     title: "Plugins & Skills",
     pluginsTab: "Plugins",
+    skillsTab: "Skills",
     onHere: "On here",
     offHere: "Off",
     offHereHint: "Plugins on in every project start on.",

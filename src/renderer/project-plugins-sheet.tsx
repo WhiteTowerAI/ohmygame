@@ -151,7 +151,7 @@ export function ProjectPluginsSheet({ projectId, open, initialTab = "plugins", b
       {SKILLS_ENTRY_VISIBLE ? <div className="project-plugins-tabs">
         <Tabs<SheetTab> variant="pills" label={t("projectPlugins.title")} value={tab} onChange={setTab} tabs={[
           { value: "plugins", label: t("projectPlugins.pluginsTab"), ...(view ? { count: onHere.length } : {}) },
-          { value: "skills", label: "Skills", ...(skills.count !== undefined ? { count: skills.count } : {}) },
+          { value: "skills", label: t("projectPlugins.skillsTab"), ...(skills.count !== undefined ? { count: skills.count } : {}) },
         ]} />
       </div> : null}
       {tab === "plugins" ? pluginsTab : skills.content}

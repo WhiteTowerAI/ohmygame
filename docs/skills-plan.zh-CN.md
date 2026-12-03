@@ -21,7 +21,7 @@
 
 | # | 决策 | 原因 |
 | --- | --- | --- |
-| 1 | 导航名叫 **Skills**，中英文都一样，放在「插件」前面 | [UI 语言](ui-languages.md) 规定 Skills 保持英文；和 Claude Code 等工具一致 |
+| 1 | 导航名英文叫 **Skills**，中文叫**技能**（2026-12-03 由 Skills 改），放在「插件」前面 | 和首页、项目、社区、插件一样用中文；输入框菜单里本来就叫技能 |
 | 2 | Skill 就是标准 [Agent Skills](https://agentskills.io) 文件夹，不另起格式。OhMyGame 只多读三样，都是可选的：`README.md`（给人看的页面）、`cover.*`（封面）、`preview/`（README 用的媒体） | 同一个文件夹在 Claude Code、Codex 里也能用；会写 README 就会做 Skill 页面 |
 | 3 | **不加 `preview.json`**。分类和标签由市场仓库维护；适用的项目类型写在 SKILL.md 标准的 `metadata` 里（见决策 11） | 少一种格式；GitHub 上已有的 Skill 装上就能看 |
 | 4 | 封面：文件夹根目录的 `cover.*`，没有就用 README 里第一张本地图片。README 只加载 Skill 文件夹里的文件，外链图片不加载 | 不能借图片追踪谁打开了页面 |
@@ -53,7 +53,7 @@
 - **界面先出草图**：PR 2、2b、4、6 动手前，先把界面在真实页面里渲染出来给维护者看（见下面「本机环境」），确认后再写代码。2026-12-02 维护者认可的草图方向：
   - 发现：合集用宽卡片（标「N 个 Skill」），下面是四列大封面网格，分类用一排圆角标签，悬停播放动图；
   - 详情：左边大预览和缩略图条，下面「介绍 / 文件」；右边名称、一句描述、「安装到这个项目 ▾」（这个项目 / 所有项目 / 选择其他项目）、信息行、「试试」示例、标签；
-  - 已安装：按「所有项目 / 项目名 / 来自插件」分组的列表，每行有 16:10 封面缩略图；
+  - 已安装：按「所有项目 / 项目名」分组的列表，每行一个小图标（不放封面）；插件带的 Skill 折叠在最下面，默认收起；
   - 项目里：面板的 Skills 页签，分「这个项目 / 所有项目（开关）/ 来自插件」，底部「Agent 能用 N 个 Skill」和「添加 Skill」。
 - **文案**：短、自然，事实放成一行一行的，不写实现细节（文件名、格式名）。同时写进 `src/renderer/locales/en.ts` 和 `zh-CN.ts`；发给 Agent 的文字用英文。
 - **README**：改动主导航或对外功能时，`README.md`、`README.zh-CN.md`、`README.ja.md` 在同一个 PR 里一起改。
@@ -99,7 +99,7 @@
 
 - 导航：`src/renderer/routes.ts` 的 `SidebarPage` 加 `skills`，地址 `#/skills`（PR 4 之前只有已安装的列表，不显示页签；PR 4 加 `?tab=discover`）和 `#/skills/<scope>/<name>?project=`；`src/renderer/app-sidebar.tsx` 的 `SECTIONS` 在「插件」前加一项。
 - 新文件 `src/renderer/skills.tsx`（页面）和 `src/renderer/skill-detail.tsx`（详情），`src/renderer/api.ts` 加 `/skills` 的调用。
-- **已安装**：按「所有项目 / 每个项目 / 来自插件」分组。每行有封面缩略图、名称、描述、来源；「⋯」菜单：改范围、在文件夹中显示、删除（「试试」在详情页）。来自插件的 Skill 从 `/plugin-store/plugins` 的 Skill 列表来，每个插件一行，点开跳到插件页。
+- **已安装**：按「所有项目 / 每个项目」分组，插件带的 Skill 折叠在最下面（2026-12-03 改：默认收起，避免和自己装的混在一起）。每行有小图标、名称、描述、来源；「⋯」菜单：改范围、在文件夹中显示、删除（「试试」在详情页）。来自插件的 Skill 从 `/plugin-store/plugins` 的 Skill 列表来，每个插件一行，点开跳到插件页。
 - daemon 补充：`GET /skills?projects=all`（所有项目各自的 Skill）、`POST /skills/inspect` 和 `/skills/archive/inspect`（安装前先读来源，供选择）、`GET /skills/:scope/:name/folder`（桌面版「在文件夹中显示」）。
 - **详情**：左边大预览加缩略图条（封面和 README 里的媒体），下面「介绍 / 文件」两个页签；右边名称、描述、安装范围按钮、信息行（来源、更新时间、大小、包含脚本）、标签。
   - README 用 `src/renderer/markdown-content.tsx` 渲染，图片、视频、音频指向 `/skills/:scope/:name/file`；`.glb` 用 `src/renderer/model-preview.tsx`；外链图片不加载，只显示链接。
@@ -206,5 +206,5 @@
 | 2b | #1285 |
 | 3 | WhiteTowerAI/ohmygame-skills#1 已合并（2026-12-03）；#3 改用独立签名 key 并在构建时核对，2026-12-03 已发布到 `skills.ohmygame.ai`（18 个 Skill）；应用改地址和 key 见 #1297 |
 | 4 | #1283 |
-| 5 | 进行中；skills#4 已合并（2026-12-03） |
+| 5 | #1301 和 skills#4 已合并（2026-12-03）；新版本发布后从插件市场下架 web-game-studio、game-studio |
 | 6 | 未开始 |
