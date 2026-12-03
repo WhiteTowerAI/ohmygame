@@ -128,9 +128,10 @@ adds a Skill to the project.
 ## The Skills market
 
 The market is the [ohmygame-skills](https://github.com/WhiteTowerAI/ohmygame-skills)
-repository. Its index job packs each Skill as a ZIP, signs it with the plugin
-market's key, and publishes them to the plugin mirror:
-`https://plugins.ohmygame.ai/skills/v1/index.json` points to the index by its
+repository. Its index job packs each Skill as a ZIP, signs it with the Skills
+market's own key (`ohmygame-skills-1`, apart from the plugin market's), and
+publishes them to its own mirror:
+`https://skills.ohmygame.ai/skills/v1/index.json` points to the index by its
 digest, and the index lists the categories, collections and Skills, with each
 Skill's cover, moving preview and release. `OHMYGAME_SKILL_INDEX_URL` replaces
 the address; set empty, it turns the market off. The index is read as the

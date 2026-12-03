@@ -139,7 +139,7 @@
 
 - 结构：`skills/<name>/` 放单个 Skill，`collections/<name>/<skill>/` 放合集（合集根目录的 `README.md` 和 `cover.*` 是合集页）；`categories.json` 给每个 Skill 定分类：玩法类型、美术风格、资产制作、引擎与框架、手感与系统、关卡与数值、剧情与世界观、测试、发布。
 - CI 检查：SKILL.md 有 `name`、`description`，名称和文件夹一致；单个 Skill 不超过 20 MB；媒体只能是 `src/shared/media-files.ts` 里的格式；README 里的本地链接都存在；没有符号链接。
-- 发布：合并到 main 后，每个 Skill 打一个 zip，生成签名索引 `skills/v1/index.json`（名称、描述、分类、合集、封面、大小、sha256、内容哈希版本），传到插件用的同一个镜像。参考 `ohmygame-plugins` 的 `src/build-index.ts`、`signing.ts` 和 `.github/workflows/index.yml`。
+- 发布：合并到 main 后，每个 Skill 打一个 zip，生成签名索引 `skills/v1/index.json`（名称、描述、分类、合集、封面、大小、sha256、内容哈希版本），传到 Skills 自己的镜像 `skills.ohmygame.ai`（R2 桶 `ohmygame-skills`），用 Skills 自己的签名 key `ohmygame-skills-1`。参考 `ohmygame-plugins` 的 `src/build-index.ts`、`signing.ts` 和 `.github/workflows/index.yml`。
 - 先放 7 个迁移来的 Skill，每个补 `README.md` 和封面（图片可以用 Codex 生成，见维护者的说明）。
 
 **完成**：索引能从镜像下载，签名能用应用里的公钥验证；7 个 Skill 的页面在 GitHub 上渲染正常。
@@ -202,7 +202,7 @@
 | 1 | #1277 已合并（2026-12-03） |
 | 2 | #1279 已合并（2026-12-03） |
 | 2b | #1285 |
-| 3 | WhiteTowerAI/ohmygame-skills#1 已合并（2026-12-03）；发布要维护者配置签名 key 和 R2（见该仓库 README「Setting up publishing」） |
+| 3 | WhiteTowerAI/ohmygame-skills#1 已合并（2026-12-03）；#3 改用独立签名 key 并在构建时核对，2026-12-03 已发布到 `skills.ohmygame.ai`（18 个 Skill）；应用改地址和 key 见 #1297 |
 | 4 | #1283 |
 | 5 | 未开始 |
 | 6 | 未开始 |
