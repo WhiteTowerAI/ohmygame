@@ -299,6 +299,9 @@ const zhCN: typeof en = {
       nameCharacters: "请删除不可见字符或控制字符。",
       nameReserved: "这个名字为 OhMyGame 保留。",
       nameRateLimited: "每天最多改 5 次名字，请明天再试。",
+      signInMethods: "登录方式",
+      signInMethodsHint: "在网页上为这个账号绑定 GitHub 或 Google。",
+      manage: "管理",
     },
     about: {
       upToDate: "已是最新版本",
