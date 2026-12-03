@@ -11,7 +11,7 @@ export function useProjectShelfLayout() {
     if (!section || !heading) return;
     const update = () => {
       const count = Number.parseInt(getComputedStyle(heading).getPropertyValue("--project-shelf-columns"), 10);
-      if (count >= 2 && count <= 4) setColumns(count);
+      if (count >= 2 && count <= 5) setColumns(count);
     };
     update();
     if (typeof ResizeObserver === "undefined") return;
