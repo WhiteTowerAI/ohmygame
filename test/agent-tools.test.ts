@@ -483,6 +483,11 @@ describe("agent tools", () => {
     // A kind its model doesn't make is dropped, so the model's own kinds are what count.
     await expect(noMusic.assertOn({ kind: "speech", model: music })).rejects.toThrow("Generating music is turned off");
     expect(await noMusic.inspect("audio", { kind: "music" })).toMatchObject({ effective: null, generationOff: true });
+    // A saved reference to a vendor that became a plugin is checked as generation maps it.
+    const legacy = { provider: "elevenlabs", id: "music_v1" };
+    const migrating = new AgentMediaModels(new MediaRequests({}), audioCatalog, () => undefined, undefined, (usage) => usage === "music",
+      (model) => model?.provider === legacy.provider && model.id === legacy.id ? { provider: music.provider, id: music.id } : model);
+    await expect(migrating.assertOn({ model: legacy })).rejects.toThrow("Generating music is turned off");
     // Options the selected model doesn't declare are reported, using generation's own choice of model.
     expect(await models.ignored("audio", { prompt: "Rain", kind: "music", loop: true, pitch: 2, speed: 10 })).toEqual(["loop", "pitch", "speed"]);
     expect(await models.ignored("audio", { prompt: "Hello", kind: "speech", speed: 10, dialect: "en-GB" })).toEqual(["dialect"]);

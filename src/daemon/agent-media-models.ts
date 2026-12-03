@@ -112,6 +112,8 @@ export class AgentMediaModels {
     private readonly defaults: () => ProjectDefaults,
     private readonly models3D?: Models3D,
     private readonly off: (usage: MediaModelUsage) => boolean = () => false,
+    /** A saved reference to a vendor that is now a plugin, as generation maps it. */
+    private readonly migrateAudio: (model: ModelRef | undefined, kind: AudioKind | undefined) => ModelRef | undefined = (model) => model,
   ) {}
 
   /** Whether the person turned this kind off for the agent. */
@@ -127,7 +129,7 @@ export class AgentMediaModels {
       return;
     }
     const catalog = await this.audio?.();
-    const model = catalog && selectAudioModel(catalog, usage.model, usage.kind, this.defaults());
+    const model = catalog && selectAudioModel(catalog, this.migrateAudio(usage.model, usage.kind), usage.kind, this.defaults());
     const produces = model?.capabilities.produces ?? [usage.kind ?? "speech"];
     const kinds = usage.kind && produces.includes(usage.kind) ? [usage.kind] : produces;
     const blocked = kinds.find((kind) => this.off(kind));

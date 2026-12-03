@@ -1,7 +1,7 @@
 import { isBrowserUrl } from "../shared/browser.js";
 import { QuestionnaireSettingsStore } from "./questionnaire-settings.js";
 import { FILE_HISTORY_AUTO_CLEAR_DAYS, FileHistorySettingsStore } from "./file-history-settings.js";
-import { migratedMediaModel, type MediaMigrationState } from "./media-model-migration.js";
+import { migratedAudioSelection, migratedMediaModel, type MediaMigrationState } from "./media-model-migration.js";
 import { SettingsWrites } from "./settings-writes.js";
 import { PluginSessions } from "./plugin-sessions.js";
 import type { BrowserDriver } from "../shared/browser-use.js";
@@ -916,6 +916,7 @@ export function createApp(options: AppOptions = {}) {
       actions: (model, rig) => tools.animationActions(model, rig),
     },
     (usage) => isMediaGenerationOff(usage, projects.get(projectId), providerModelSettings.mediaGenerationOff()),
+    (model, kind) => migratedAudioSelection(model, kind, mediaMigrations),
   );
   const tools = new ToolRunner(
     dataDirectory,
