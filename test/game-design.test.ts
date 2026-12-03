@@ -603,6 +603,27 @@ describe("Markdown design workspace", () => {
     await expect(lstat(path.join(plugin.workspacePath, "canvas"))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(pluginTool.execute("board", { prompt: "An icon", boardId }, undefined, undefined, {} as never)).rejects.toThrow("This project has no canvas");
   });
+  it("starts a 3D node's new operation without the inputs of the last, and names a new node whose run failed", async () => {
+    const { store, project, boardId, tools, projects, assets } = await runtime();
+    const run = stubRun(tools, { id: "mesh", toolId: "image-to-3d", files: [{ name: "model.glb", mediaType: "model/gltf-binary" }] });
+    const tool = createAgentTools(project, tools, projects, undefined, undefined, undefined, undefined, store).find((tool) => tool.name === "generate_3d_asset")!;
+    const knight = (await tool.execute("text", { operation: "text", prompt: "A knight" }, undefined, undefined, {} as never)).details as { canvas: { nodeId: string } };
+    const { id } = await assets.add("knight.png", Buffer.from("png"));
+    // Made from a picture now: the text the node was made from would be refused with it.
+    await tool.execute("pose", { nodeId: knight.canvas.nodeId, operation: "image", imagePath: (await readProjectAssets(project.workspacePath)).assets[id]!.path }, undefined, undefined, {} as never);
+    const node = (await store.board(project.id, boardId)).board.nodes.find((candidate) => candidate.id === knight.canvas.nodeId)!;
+    expect(node.data).toMatchObject({ operation: "image", images: [{ type: "library" }] });
+    expect(node.data).not.toHaveProperty("prompt");
+    expect(run.mock.calls.at(-1)![1]).not.toHaveProperty("prompt");
+    // Back to text: the pictures stay with the image operation. A model passed with its description is stored by name.
+    await tool.execute("squire", { nodeId: knight.canvas.nodeId, operation: "text", prompt: "A squire", model: { provider: "test", id: "mesh", name: "Mesh" } }, undefined, undefined, {} as never);
+    expect((await store.board(project.id, boardId)).board.nodes.find((candidate) => candidate.id === knight.canvas.nodeId)!.data)
+      .toMatchObject({ operation: "text", prompt: "A squire", images: [], model: { provider: "test", id: "mesh" } });
+    expect(JSON.stringify((await store.board(project.id, boardId)).board)).not.toContain('"name":"Mesh"');
+    run.mockRejectedValueOnce(new Error("Provider refused"));
+    await expect(tool.execute("refused", { operation: "text", prompt: "A squire" }, undefined, undefined, {} as never))
+      .rejects.toThrow(/^Provider refused\nThe node stays on the canvas: board [^,]+, node [^.]+\. Pass that nodeId/);
+  });
   it("lets agent generation follow a running job and reuse output from unchanged settings", async () => {
     let release!: () => void;
     let gate = new Promise<void>((resolve) => { release = resolve; });

@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { applyCanvasNodeLayout, canvasNodeLayout, contentNodeSizeIssue, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
 import { lstat, readFile, rm, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
-import type { AssetCanvasNode, AssetCanvasNodeLayout, AssetCanvasReference, ProjectState, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
+import type { AssetCanvasNode, AssetCanvasNodeLayout, AssetCanvasReference, ModelRef, ProjectState, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
 import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
 import { canvasNodeAssetIds } from "../shared/canvas-assets.js";
 import { migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
@@ -719,6 +719,9 @@ export class CanvasStore {
         throw new CanvasError("This node is already generating", 409);
       const current = existing?.data as MediaNodeData<T> | undefined;
       const data = await settings(reference, current);
+      // A node names its model; a description of it passed along, such as an inspected catalog entry, isn't stored.
+      const model = (data as { model?: ModelRef }).model;
+      if (model) (data as { model?: ModelRef }).model = { provider: model.provider, id: model.id };
       const assetId = (current as { assetId?: string } | undefined)?.assetId;
       const node: AssetCanvasNode = Object.assign({}, existing ?? { id: randomUUID(), type, position: { x: 0, y: 0 } },
         target.title?.trim() ? { title: target.title.trim() } : {}, { data: { ...data, ...(assetId ? { assetId } : {}) } }) as AssetCanvasNode;

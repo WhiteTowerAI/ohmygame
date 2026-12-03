@@ -395,6 +395,7 @@ describe("agent tools", () => {
       id: portrait.id, aspectRatiosByResolution: { "1K": ["1:1"], "2K": ["9:16"] },
     }) });
     expect(generate).not.toHaveBeenCalled();
+    expect((await requests.image({ prompt: "A forest" }))?.imageModel).toEqual({ provider: square.provider, id: square.id });
     const listed = await inspect.execute("list", { media: "image", search: "square" }, undefined, undefined, {} as never);
     expect(listed.details).toMatchObject({ effective: { id: portrait.id }, models: [{ id: square.id }] });
     expect(await models.inspect("image", { offset: 1 })).toMatchObject({ models: [{ id: portrait.id }, { id: codex.id }] });
@@ -471,9 +472,10 @@ describe("agent tools", () => {
     // Options the selected model doesn't declare are reported, using generation's own choice of model.
     expect(await models.ignored("audio", { prompt: "Rain", kind: "music", loop: true, pitch: 2, speed: 10 })).toEqual(["loop", "pitch", "speed"]);
     expect(await models.ignored("audio", { prompt: "Hello", kind: "speech", speed: 10, dialect: "en-GB" })).toEqual(["dialect"]);
-    // Generation picks the same model and fills what the request left out.
+    // Generation picks the same model and fills what the request left out. A node stores the request's model,
+    // so it is the model's name alone, not the catalog's description of it.
     expect(await new MediaRequests({ video: videoCatalog }).video({ prompt: "Waves" })).toEqual({
-      prompt: "Waves", model: expect.objectContaining({ provider: video.provider, id: video.id }), duration: 4, resolution: "720p", aspectRatio: "16:9",
+      prompt: "Waves", model: { provider: video.provider, id: video.id }, duration: 4, resolution: "720p", aspectRatio: "16:9",
     });
   });
 
