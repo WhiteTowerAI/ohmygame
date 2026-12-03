@@ -5,7 +5,7 @@ import type { InstalledSkill, SkillMarketListing, SkillsView, SkillUpdate } from
 import { ApiError, listMarketSkills, listProjects, listSkills, listSkillUpdates, listStorePlugins, moveSkill, removeSkill, updateMarketSkill, waitForRuntime, type SkillTarget } from "./api.js";
 import { skillDisplayName } from "./composer-mentions.js";
 import { t } from "./i18n.js";
-import { CirclePlus, FolderOpen, Globe2, Monitor, MoreHorizontal, Trash2 } from "./icons.js";
+import { ChevronRight, CirclePlus, FolderOpen, Globe2, Monitor, MoreHorizontal, Trash2 } from "./icons.js";
 import { PluginIcon } from "./plugin-icons.js";
 import type { TryPlugin } from "./plugin-try.js";
 import type { SkillRoute, SkillsTab } from "./routes.js";
@@ -14,7 +14,7 @@ import { SidebarPageHeader } from "./sidebar-page.js";
 import { SkillAddDialog, type SkillAddKind } from "./skill-add-dialog.js";
 import { SkillDetail } from "./skill-detail.js";
 import { SkillDiscover } from "./skill-discover.js";
-import { SkillCover, skillSourceLabel } from "./skill-media.js";
+import { SkillIcon, skillSourceLabel } from "./skill-media.js";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, SearchInput, Select, Spinner, Tabs, type MenuEntry } from "./ui/index.js";
 import "./skills.css";
 
@@ -26,8 +26,8 @@ interface Loaded {
 
 /**
  * The Skills page: Discover, the Skills market's, and Installed: Skills for
- * every project, each project's own, and the Skills plugins bring. See
- * docs/skills.md.
+ * every project and each project's own, with the Skills plugins bring folded
+ * away below them. See docs/skills.md.
  */
 export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onOpenPlugin, onTryPlugin }: {
   skill?: SkillRoute;
@@ -50,6 +50,9 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
   const [marketError, setMarketError] = useState<string>();
   const [shownTab, showTab] = useState<SkillsTab>();
   const [updates, setUpdates] = useState<SkillUpdate[]>([]);
+  // Plugins' Skills follow the search until the section is opened or folded by hand.
+  const [pluginsOpen, setPluginsOpen] = useState<boolean>();
+  const pluginsId = useId();
 
   async function load(): Promise<void> {
     try {
@@ -203,32 +206,42 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
   });
   const fromPlugins = pluginSkills.filter((plugin) => matches(plugin.displayName, plugin.description,
     plugin.skills.map(({ name, description }) => `${name} ${description}`).join(" ")));
-  const installedCount = (loaded?.view.global.length ?? 0) + (loaded?.view.projects ?? []).reduce((sum, { skills }) => sum + skills.length, 0);
-  const nothing = !global.length && !projectGroups.length && !fromPlugins.length;
+  const nothing = !global.length && !projectGroups.length;
+  // Plugins' Skills are managed in Plugins: folded away until asked for, or found by a search.
+  const pluginsShown = pluginsOpen ?? (!!normalized && fromPlugins.length > 0);
 
   const installedTab = <>
     {phase === "ready" && error ? <Alert tone="danger" title={error} /> : null}
     {phase === "loading" ? <SkillsState /> : null}
     {phase === "error" ? <Alert tone="danger" title={error} action={<Button size="sm" onClick={() => void load()}>{t("common.retry")}</Button>} /> : null}
-    {phase === "ready" && nothing ? normalized
-      ? <Empty fill title={t("skills.noMatch")} />
-      : <Empty fill title={t("skills.none")} description={t("skills.noneHint")} action={<div className="skills-empty-actions">
-        <Button icon={<Globe2 size="sm" />} onClick={() => setAdding("github")}>{t("skills.addFromGitHub")}</Button>
-        <Button icon={<Monitor size="sm" />} onClick={() => setAdding("local")}>{t("skills.addFromComputer")}</Button>
-      </div>} /> : null}
-    {phase === "ready" && !nothing ? <div className="skills-groups">
+    {phase === "ready" ? <div className="skills-groups">
+      {nothing ? normalized
+        ? fromPlugins.length ? null : <Empty title={t("skills.noMatch")} />
+        : <Empty title={t("skills.none")} description={t("skills.noneHint")} action={<div className="skills-empty-actions">
+          <Button icon={<Globe2 size="sm" />} onClick={() => setAdding("github")}>{t("skills.addFromGitHub")}</Button>
+          <Button icon={<Monitor size="sm" />} onClick={() => setAdding("local")}>{t("skills.addFromComputer")}</Button>
+        </div>} /> : null}
       {global.length ? <SkillGroup title={t("skills.everyProject")}>
         {global.map((each) => <SkillRow key={each.name} skill={each} menu={actions(each)} update={updateButton(each)}
           onOpen={() => onOpenSkill({ scope: "global", name: each.name })} />)}
       </SkillGroup> : null}
       {projectGroups.map(({ project, skills }) => <SkillGroup key={project.id} title={project.name}>
-        {skills.map((each) => <SkillRow key={each.name} skill={each} project={project.id} menu={actions(each, project.id)} update={updateButton(each, project.id)}
+        {skills.map((each) => <SkillRow key={each.name} skill={each} menu={actions(each, project.id)} update={updateButton(each, project.id)}
           onOpen={() => onOpenSkill({ scope: "project", name: each.name, project: project.id })} />)}
       </SkillGroup>)}
-      {fromPlugins.length ? <SkillGroup title={t("skills.fromPlugins")} hint={t("skills.fromPluginsHint")}>
-        {fromPlugins.map((plugin) => <PluginSkillsRow key={plugin.id} plugin={plugin} onOpen={() => onOpenPlugin(plugin.id)} />)}
-      </SkillGroup> : null}
-      {!installedCount && !normalized ? <p className="skills-first-hint">{t("skills.noneHint")}</p> : null}
+      {fromPlugins.length ? <section className="skills-from-plugins" aria-labelledby={`${pluginsId}-title`}>
+        <button type="button" id={`${pluginsId}-title`} className="skills-from-plugins-toggle" aria-expanded={pluginsShown} aria-controls={pluginsId}
+          onClick={() => setPluginsOpen(!pluginsShown)}>
+          <ChevronRight size="xs" className="skills-from-plugins-caret" />
+          {t("skills.fromPlugins")}<span>{fromPlugins.reduce((sum, plugin) => sum + plugin.skills.length, 0)}</span>
+        </button>
+        {pluginsShown ? <div id={pluginsId}>
+          <p className="skills-from-plugins-hint">{t("skills.fromPluginsHint")}</p>
+          <ul className="skills-plugin-list">
+            {fromPlugins.map((plugin) => <PluginSkillsRow key={plugin.id} plugin={plugin} onOpen={() => onOpenPlugin(plugin.id)} />)}
+          </ul>
+        </div> : null}
+      </section> : null}
     </div> : null}
   </>;
 
@@ -270,11 +283,11 @@ function SkillGroup({ title, hint, children }: { title: string; hint?: string; c
   </section>;
 }
 
-function SkillRow({ skill, project, menu, update, onOpen }: { skill: InstalledSkill; project?: string; menu: MenuEntry[]; update?: ReactNode; onOpen: () => void }): ReactNode {
+function SkillRow({ skill, menu, update, onOpen }: { skill: InstalledSkill; menu: MenuEntry[]; update?: ReactNode; onOpen: () => void }): ReactNode {
   const source = skillSourceLabel(skill.source);
   return <li className="skills-row">
     <button type="button" className="skills-row-open" onClick={onOpen}>
-      <SkillCover refTo={{ skill, project }} cover={skill.cover} name={skill.name} />
+      <SkillIcon />
       <span className="skills-row-text">
         <span className="skills-row-title">
           <strong>{skillDisplayName(skill.name)}</strong>
@@ -291,15 +304,13 @@ function SkillRow({ skill, project, menu, update, onOpen }: { skill: InstalledSk
   </li>;
 }
 
-/** A plugin's Skills, in one row that opens the plugin. */
+/** A plugin's Skills, in one quiet line that opens the plugin. */
 function PluginSkillsRow({ plugin, onOpen }: { plugin: StorePlugin; onOpen: () => void }): ReactNode {
-  return <li className="skills-row">
-    <button type="button" className="skills-row-open" onClick={onOpen}>
-      <span className="skill-cover skill-cover-plugin" aria-hidden="true"><PluginIcon plugin={plugin} /></span>
-      <span className="skills-row-text">
-        <span className="skills-row-title"><strong>{plugin.displayName}</strong><span className="skills-row-mark">{t("skills.count", { count: plugin.skills.length })}</span></span>
-        <span className="skills-row-description">{plugin.skills.map(({ name }) => name).join(" · ")}</span>
-      </span>
+  return <li>
+    <button type="button" className="skills-plugin-row" onClick={onOpen}>
+      <PluginIcon plugin={plugin} />
+      <strong>{plugin.displayName}</strong>
+      <span>{plugin.skills.map(({ name }) => skillDisplayName(name)).join(" · ")}</span>
     </button>
   </li>;
 }

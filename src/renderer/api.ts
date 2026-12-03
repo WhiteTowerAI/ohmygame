@@ -11,7 +11,7 @@ export { MODELS_CHANGED_EVENT, notifyAgentModelsChanged } from "./model-settings
 import type { GameTuningScalar, GameTuningState } from "../shared/game-tuning.js";
 import { diagnosticsFileName } from "../shared/diagnostics.js";
 import { PROJECT_ARCHIVE_CONTENT_TYPE } from "../shared/project-archive.js";
-import type { CommunityCommentPage, CommunityGameStats, CommunityGamesQuery, CommunityProfile, CreateCommunityCommentResult, GameNameAvailability, PublishContents } from "../shared/publish-v1.js";
+import type { CommunityAuthor, CommunityCommentPage, CommunityGameStats, CommunityGamesQuery, CommunityProfile, CreateCommunityCommentResult, GameNameAvailability, PublishContents } from "../shared/publish-v1.js";
 import { runtimeConnection, subscribeRuntimeConnection } from "./runtime-connection.js";
 import { assertWorkspaceVersion, observeWorkspaceVersion, workspaceVersion, type WorkspaceRequestInit } from "./workspace-version.js";
 import { saveNewGameLayout } from "./workspace-layout.js";
@@ -870,6 +870,14 @@ export async function getExploreGameCover(gameId: string, deploymentId: string, 
 
 export function getCommunityProfile(authorId: string, accessToken?: string): Promise<CommunityProfile> {
   return request(`/community/authors/${encodeURIComponent(authorId)}`, { headers: communityHeaders(accessToken) });
+}
+
+export function getAccountProfile(accessToken: string): Promise<CommunityAuthor> {
+  return request("/account/profile", { headers: communityHeaders(accessToken) });
+}
+
+export function renameAccount(accessToken: string, displayName: string): Promise<CommunityAuthor> {
+  return request("/account/profile", { method: "PATCH", headers: communityHeaders(accessToken), body: JSON.stringify({ displayName }) });
 }
 
 export function getMyCommunityGames(accessToken: string): Promise<CommunityProfile> {

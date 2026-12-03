@@ -24,9 +24,10 @@ import { ExternalAgentsSettings } from "./external-agents-settings.js";
 import { readNotificationSettings, setNotificationSettings, useNotificationPermission, type NotificationSettings as NotificationPreferences } from "./agent-notifications.js";
 import { readLanguagePreference, setLanguagePreference, t, type LanguagePreference } from "./i18n.js";
 import { ChangelogPanel } from "./changelog-panel.js";
-import { exportDiagnostics, getProjectLocation, listPluginThemes, setProjectLocation } from "./api.js";
+import { ApiError, exportDiagnostics, getProjectLocation, listPluginThemes, setProjectLocation } from "./api.js";
+import { accountNameProblem, normalizeAccountName } from "../shared/account-names.js";
 import { readGeneralPreferences, setGeneralPreference, type GeneralPreferences } from "./general-preferences.js";
-import { Badge, Button, Disclosure, Progress, SegmentedControl, Select, Spinner, Switch, Tooltip } from "./ui/index.js";
+import { Badge, Button, Dialog, Disclosure, Field, Input, Progress, SegmentedControl, Select, Spinner, Switch, Tooltip } from "./ui/index.js";
 import { SettingsGroup, SettingsNote, SettingsRow } from "./settings-parts.js";
 import { FileHistoryAutoClear } from "./project-file-history.js";
 import { ExternalLinkFallback, useExternalLink } from "./external-link.js";
@@ -444,6 +445,7 @@ function AppearanceSettings() {
 function AccountSettings() {
   const auth = useAuth();
   const [error, setError] = useState<string>();
+  const [renaming, setRenaming] = useState(false);
   if (auth.state.status !== "signed-in") {
     const loading = auth.state.status === "loading";
     return (
@@ -464,11 +466,61 @@ function AccountSettings() {
             <strong>{user.name}</strong>
             <span>{user.email ? t("settings.account.signedInWith", { email: user.email }) : t("settings.account.signedInAs")}</span>
           </div>
+          {auth.rename ? <Button onClick={() => setRenaming(true)}>{t("settings.account.changeName")}</Button> : null}
           <Button onClick={() => void auth.signOut().catch((cause) => setError(errorMessage(cause)))}>{t("common.signOut")}</Button>
         </div>
       </SettingsGroup>
       {error ? <SettingsNote tone="danger">{error}</SettingsNote> : null}
+      {renaming && auth.rename ? <RenameAccountDialog name={user.name} onRename={auth.rename} onClose={() => setRenaming(false)} /> : null}
     </>
+  );
+}
+
+const NAME_PROBLEMS = {
+  long: "settings.account.nameLong",
+  characters: "settings.account.nameCharacters",
+  reserved: "settings.account.nameReserved",
+} as const;
+
+/** Changes the account's name, which the Cloud keeps and Community and games show. */
+function RenameAccountDialog({ name, onRename, onClose }: { name: string; onRename: (name: string) => Promise<void>; onClose: () => void }) {
+  const [value, setValue] = useState(name);
+  const [failure, setFailure] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const next = normalizeAccountName(value);
+  const problem = accountNameProblem(next);
+  const error = problem && problem !== "empty" ? t(NAME_PROBLEMS[problem]) : failure;
+  async function save() {
+    if (problem || busy) return;
+    if (next === name) return onClose();
+    setBusy(true);
+    setFailure(undefined);
+    try {
+      await onRename(next);
+      onClose();
+    } catch (cause) {
+      setFailure(cause instanceof ApiError && cause.code === "rate_limited" ? t("settings.account.nameRateLimited") : errorMessage(cause));
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog
+      open
+      size="sm"
+      onClose={() => { if (!busy) onClose(); }}
+      title={t("settings.account.changeName")}
+      footer={<>
+        <Button onClick={onClose} disabled={busy}>{t("common.cancel")}</Button>
+        <Button variant="primary" type="submit" form="rename-account" disabled={busy || Boolean(problem)}>{t("common.save")}</Button>
+      </>}
+    >
+      <form id="rename-account" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <Field label={t("settings.account.name")} hint={t("settings.account.nameHint")} error={error}>
+          {(props) => <Input {...props} autoFocus maxLength={64} autoComplete="nickname" value={value}
+            onChange={(event) => { setValue(event.target.value); setFailure(undefined); }} />}
+        </Field>
+      </form>
+    </Dialog>
   );
 }
 

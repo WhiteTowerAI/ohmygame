@@ -1618,10 +1618,6 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
       startBackgroundRemoval(targets[0]!);
       return;
     }
-    if (operation === "ai-image-cutout") {
-      startAiImageCutout(targets[0]!);
-      return;
-    }
     if (operation === "crop-image") { setCropNodeId(targets[0]!.id); return; }
     setCropNodeId(undefined);
     if (operation === "transcribe-audio") {
@@ -1659,45 +1655,6 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     setSelectedAssetEdgeId(undefined);
     const flow = flowInstance.current;
     void flow?.setCenter(node.position.x + 220, node.position.y + 220, { zoom: Math.min(flow.getViewport().zoom, 1), duration: 300 });
-  }
-
-  function startAiImageCutout(source: AssetCanvasFlowNode): void {
-    if (!source.data.assetId || nodesRef.current.length >= MAX_ASSET_CANVAS_NODES) {
-      setActionNotice(t("assetCanvas.canvasFull"));
-      return;
-    }
-    const position = snapCanvasPosition({
-      x: source.position.x + (source.measured?.width ?? 440) + 60,
-      y: source.position.y,
-    });
-    const created = createFlowNode("image", position, imageModels, videoModels, defaultTextModel);
-    const configured = applyRememberedSettings(created, rememberedSettings.current.image, {
-      imageModels,
-      defaultImageModel,
-      videoModels,
-      defaultVideoModel,
-      audioModels,
-      model3DModels,
-      defaultModel3D,
-      textModels: textModelCatalog.models,
-    });
-    const node: AssetCanvasFlowNode = {
-      ...configured,
-      selected: true,
-      data: {
-        ...configured.data,
-        prompt: "Remove the background from the referenced image and isolate the main subject. Preserve the subject's appearance, shape, details, colors, proportions, and pose. Generate a clean image with the subject centered on a transparent background.",
-        images: [{ type: "node", nodeId: source.id }],
-      },
-    };
-    flushSync(() => setNodes((current) => [
-      ...current.map((candidate) => ({ ...candidate, selected: false })),
-      node,
-    ]));
-    setSelectedAssetEdgeId(undefined);
-    const flow = flowInstance.current;
-    void flow?.setCenter(node.position.x + 220, node.position.y + 220, { zoom: Math.min(flow.getViewport().zoom, 1), duration: 300 });
-    void generateMedia(node);
   }
 
   async function executeMediaTool(operation: CanvasMediaOperation, assetIds: string[], toolOptions: Record<string, unknown>): Promise<void> {
@@ -2499,6 +2456,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
                 canvasElement={canvasElement}
                 mediaType={selectedMediaType}
                 isGif={selectedImageIsGif}
+                canRemoveBackground={backgroundRemovalModels.length > 0}
                 imageCount={selectedMediaType === "image" ? selectedMediaNodes.length : 0}
                 busy={mediaToolBusy || materializingExamples}
                 onOpen={openMediaTool}
@@ -2609,10 +2567,12 @@ type MediaGridSize = { columns: number; rows: number };
 
 type DialogMediaOperation = Exclude<CanvasMediaOperation, "crop-image" | "split-image-grid" | "extract-gif-frames" | "check-pixel-art">;
 
-function MediaCanvasToolbar({ mediaType, imageCount, isGif, busy, menuBelow, onOpen, onGroup, onUngroup }: {
+function MediaCanvasToolbar({ mediaType, imageCount, isGif, canRemoveBackground, busy, menuBelow, onOpen, onGroup, onUngroup }: {
   mediaType: "image" | "video" | "audio";
   imageCount: number;
   isGif: boolean;
+  /** Whether a provider offers a background removal model. */
+  canRemoveBackground: boolean;
   busy: boolean;
   menuBelow: boolean;
   onOpen: (operation: CanvasMediaToolbarAction, grid?: MediaGridSize) => void;
@@ -2653,7 +2613,7 @@ function MediaCanvasToolbar({ mediaType, imageCount, isGif, busy, menuBelow, onO
       {extra}
     </div> : null}
   </div>;
-  const operation = (id: CanvasMediaToolbarAction) => ({ id, label: t(`assetCanvas.mediaTools.${id}`), title: id === "ai-image-cutout" ? t("assetCanvas.mediaTools.aiImageCutoutHint") : id === "fix-pixel-art" ? t("assetCanvas.mediaTools.fixPixelArtHint") : id === "check-pixel-art" ? t("assetCanvas.mediaTools.checkPixelArtHint") : undefined, onClick: () => onOpen(id), disabled: (isMultiImageOperation(id) && imageCount < 2) || (id === "extract-gif-frames" && !isGif) });
+  const operation = (id: CanvasMediaToolbarAction) => ({ id, label: t(`assetCanvas.mediaTools.${id}`), title: id === "remove-image-background" && !canRemoveBackground ? t("assetCanvas.mediaTools.removeBackgroundUnavailable") : id === "fix-pixel-art" ? t("assetCanvas.mediaTools.fixPixelArtHint") : id === "check-pixel-art" ? t("assetCanvas.mediaTools.checkPixelArtHint") : undefined, onClick: () => onOpen(id), disabled: (isMultiImageOperation(id) && imageCount < 2) || (id === "extract-gif-frames" && !isGif) || (id === "remove-image-background" && !canRemoveBackground) });
   return <div ref={toolbar} className="asset-media-toolbar" role="toolbar" aria-label={t("assetCanvas.mediaTools.toolbar") } onPointerDown={(event) => event.stopPropagation()}>
     {onGroup ? <button className="asset-media-toolbar-button" type="button" onClick={onGroup}><Layers3 size="md" /><span>{t("assetCanvas.createGroup")}</span></button> : null}
     {onUngroup ? <button className="asset-media-toolbar-button" type="button" onClick={onUngroup}><Layers3 size="md" /><span>{t("assetCanvas.ungroup")}</span></button> : null}
@@ -2725,13 +2685,14 @@ function GroupCanvasToolbarOverlay({ node, nodes, canExecute, onExecute, onUngro
   </NodeToolbar>;
 }
 
-function MediaCanvasToolbarOverlay({ node, nodes, canvasElement, mediaType, imageCount, isGif, busy, onOpen, onGroup, onUngroup }: {
+function MediaCanvasToolbarOverlay({ node, nodes, canvasElement, mediaType, imageCount, isGif, canRemoveBackground, busy, onOpen, onGroup, onUngroup }: {
   node: AssetCanvasFlowNode;
   nodes: readonly AssetCanvasFlowNode[];
   canvasElement: RefObject<HTMLDivElement | null>;
   mediaType: "image" | "video" | "audio";
   imageCount: number;
   isGif: boolean;
+  canRemoveBackground: boolean;
   busy: boolean;
   onOpen: (operation: CanvasMediaToolbarAction, grid?: MediaGridSize) => void;
   onGroup?: () => void;
@@ -2779,7 +2740,7 @@ function MediaCanvasToolbarOverlay({ node, nodes, canvasElement, mediaType, imag
   // colliding with the audio settings panel that expands beneath the composer.
   const below = mediaType !== "audio" && screenTop < toolbarHeight + 20;
   return <NodeToolbar nodeId={node.id} isVisible position={below ? Position.Bottom : Position.Top} offset={10 + (below ? formOffset : 0)} className="asset-media-toolbar-panel nodrag nopan nowheel">
-    <div ref={toolbar}><MediaCanvasToolbar key={node.id} mediaType={mediaType} imageCount={imageCount} isGif={isGif} busy={busy} menuBelow={below || screenTop < toolbarHeight + 320} onOpen={onOpen} onGroup={onGroup} onUngroup={onUngroup} /></div>
+    <div ref={toolbar}><MediaCanvasToolbar key={node.id} mediaType={mediaType} imageCount={imageCount} isGif={isGif} canRemoveBackground={canRemoveBackground} busy={busy} menuBelow={below || screenTop < toolbarHeight + 320} onOpen={onOpen} onGroup={onGroup} onUngroup={onUngroup} /></div>
   </NodeToolbar>;
 }
 

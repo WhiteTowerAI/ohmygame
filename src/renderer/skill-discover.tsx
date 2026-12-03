@@ -7,7 +7,7 @@ import { formatBytes } from "./format-bytes.js";
 import { skillDisplayName } from "./composer-mentions.js";
 import { appliesToLabels } from "./plugin-catalog.js";
 import { t } from "./i18n.js";
-import { Lightbulb } from "./icons.js";
+import { Skill } from "./icons.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { Alert, Button, Dialog, Empty, Field, Select, Spinner } from "./ui/index.js";
 
@@ -187,7 +187,7 @@ function MarketCover({ cover, motion, name, large = false }: { cover?: string; m
     {moving && video ? <video src={moving} muted loop autoPlay playsInline />
       : moving ? <img src={moving} alt="" />
       : still ? <img src={still} alt="" />
-      : <span className="skill-cover-blank"><Lightbulb size="lg" /><span>{skillDisplayName(name).slice(0, 1)}</span></span>}
+      : <span className="skill-cover-blank"><Skill size="lg" /><span>{skillDisplayName(name).slice(0, 1)}</span></span>}
   </span>;
 }
 

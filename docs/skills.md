@@ -106,9 +106,10 @@ doesn't move the Skills it links to, so those links break until they move too.
 (`?tab=installed`). Without a tab in the address it opens on Discover when the
 market lists Skills, and otherwise on Installed.
 
-**Installed** lists the Skills for every project, then each project's own under the project's name, then the
-plugins that are on and bring Skills, one row each, which open the plugin's
-page. A row's menu moves a Skill to one project or to every project, shows its
+**Installed** lists the Skills for every project, then each project's own under
+the project's name. Below them, folded until opened or matched by a search, are
+the plugins that are on and bring Skills, one line each, which open the
+plugin's page: those Skills are managed in Plugins. A row's menu moves a Skill to one project or to every project, shows its
 folder (desktop app) and removes it.
 
 **Add** reads a GitHub address, a folder or a ZIP first (`/skills/inspect`),

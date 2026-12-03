@@ -1472,6 +1472,21 @@ publication details open, and loading the owner's games
 (`GET /community/me/games`) brings every publication up to date. The name can
 only be changed once `pageUrl` is a `/g/<name>` page. The Cloud's rules are in its `docs/publish-v1.md`.
 
+### Account name
+
+The name and picture an account shows in Community, on its games and in games
+it signs in to come from the Cloud's account profile, not from the sign-in's
+own metadata (see `docs/accounts.md` in ohmygame-cloud). The daemon forwards
+`GET /account/profile` and `PATCH /account/profile` `{ displayName }` to the
+Cloud's `/api/profile` with the token in `x-publish-access-token`; the local
+debug account keeps its name in the daemon while it runs. Settings › Account
+shows the profile and has **Change name**, which checks the name with
+`src/shared/account-names.ts`, a copy of the Cloud's rules (1–24 characters,
+nothing invisible, nothing that reads as OhMyGame, 5 changes a day). Until the
+profile loads, or with a Cloud that predates profiles, the app shows the
+GitHub or Google name, else "OhMyGame Creator"; it never shows the email
+address as a name.
+
 ### Community and creator profiles
 
 ![Creator profile with published game covers](assets/community-profile.webp)

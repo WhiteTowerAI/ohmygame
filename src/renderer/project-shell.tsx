@@ -181,6 +181,7 @@ import type { IconComponent } from "./icons.js";
 import { BrowserPanel, type BrowserOpenRequest } from "./browser-panel.js";
 import type { AppNavigationTarget } from "./routes.js";
 import { language, t } from "./i18n.js";
+import { SKILLS_ENTRY_VISIBLE } from "./skills-entry.js";
 
 /** How long a plugin panel gets to draw after it is shown, before an agent's capture of it. */
 const PANEL_CAPTURE_SETTLE_MS = 600;
@@ -1560,7 +1561,7 @@ export function ProjectShell({
   const workspaceSettingsTab = project && coding && project.pluginType?.preview !== "native" && isWebRuntimeProjectType(project.type) ? t("projectSettings.tab.preview") : undefined;
   const projectMenu: MenuEntry[] = [
     { label: t("projectShell.settings"), icon: <Settings size="sm" />, disabled: !project, onSelect: () => setSettingsTab("general") },
-    { label: t("projectPlugins.menu"), icon: <Plug size="sm" />, disabled: !project, onSelect: () => setPluginsOpen(true) },
+    { label: t(SKILLS_ENTRY_VISIBLE ? "projectPlugins.menu" : "projectPlugins.pluginsTab"), icon: <Plug size="sm" />, disabled: !project, onSelect: () => setPluginsOpen(true) },
     "separator",
     ...(openProjectFile && project ? [{ label: t("projectCard.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => {
       void openProjectFile(project.id, ".", "default").catch((cause: unknown) => dispatch({ type: "notice", message: errorMessage(cause) }));
