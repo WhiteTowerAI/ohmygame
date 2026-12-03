@@ -285,6 +285,7 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
   const selectedId = installedSelection?.plugin.id;
   const selectedDraft = inInstalled && draftId ? workspaces.sessions?.find(session => session.id === draftId) : undefined;
   const showInstalledDetail = Boolean((selectedId || selectedDraft) && (!compact || pluginId));
+  const installedListed = installedGroups.length > 0 || showInstalledDetail;
   useEffect(() => {
     if (!inInstalled || !pluginId) return;
     setLastInstalledId(pluginId);
@@ -378,14 +379,14 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
       {updatedAll.failed.length ? updatedAll.failed.join("; ") : null}
     </Alert> : null}
     {/* Nothing to list: the panel says so across its width, with the next step. */}
-    {workspaces.error && !installedGroups.length && !showInstalledDetail ? <Alert tone="danger" title={t("pluginBuilder.loadFailed", { error: workspaces.error })} /> : null}
-    {!installedGroups.length && !showInstalledDetail ? tab === "mine"
+    {workspaces.error && !installedListed ? <Alert tone="danger" title={t("pluginBuilder.loadFailed", { error: workspaces.error })} /> : null}
+    {!installedListed ? tab === "mine"
       ? <Empty fill title={normalizedQuery ? t("plugins.noMatch") : t("plugins.noneMine")} description={normalizedQuery ? undefined : t("plugins.noneMineHint")}
         action={normalizedQuery ? undefined : <Button icon={<Sparkles size="sm" />} onClick={createWithAi}>{t("plugins.createWithAi")}</Button>} />
       : <Empty fill title={groups.length ? t("plugins.noMatch") : t("plugins.noneInstalled")} action={!groups.length
         ? <Button icon={<Package size="sm" />} onClick={() => setTab("discover")}>{t("plugins.discoverTab")}</Button> : undefined} />
     : null}
-    <div className="installed-plugins" data-compact={compact || undefined} hidden={!installedGroups.length && !showInstalledDetail}>
+    <div className="installed-plugins" data-compact={compact || undefined} hidden={!installedListed}>
       <aside ref={inventoryRef} className="installed-plugin-inventory" aria-label={t(`plugins.${listTab}Tab`)} hidden={compact && showInstalledDetail}>
         {workspaces.error ? <Alert tone="danger" title={t("pluginBuilder.loadFailed", { error: workspaces.error })} /> : null}
         {installedGroups.length ? installedGroups.map((group) => <section key={group.id} className="installed-plugin-group" aria-label={group.title}>
@@ -434,7 +435,7 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
   // Only a plugin's own page reads at the narrow width; the cards and the list beside a plugin widen.
   const ownPage = Boolean(page && !inInstalled && !split);
   // A list beside a plugin takes the window's height, and each scrolls on its own.
-  const besideList = split || (phase === "ready" && inInstalled && (installedGroups.length > 0 || showInstalledDetail));
+  const besideList = split || (phase === "ready" && inInstalled && installedListed);
   return <section ref={pageRef} className={`plugins-page${ownPage ? "" : " page-wide"}${besideList ? " is-split" : ""}`}>
     {safeMode ? <div className="plugins-safe-mode"><Alert tone="danger" title={t("pluginSafeMode.title")} action={runtimeService
       ? <Button size="sm" onClick={() => restart(false)}>{t("pluginSafeMode.restartNormally")}</Button> : undefined}>
