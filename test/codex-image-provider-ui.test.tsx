@@ -24,6 +24,7 @@ const api = {
   listVideoModelCatalog: vi.fn(async () => ({ models: [], providers: [] })),
   listModel3DCatalog: vi.fn(async () => ({ models: [], providers: [] })),
   listAudioModelCatalog: vi.fn(async () => ({ models: [], providers: [] })),
+  listMediaGenerationOff: vi.fn(async () => []),
   recheckCodexImages: vi.fn(async (): Promise<ProviderSummary> => ({
     ...provider,
     configured: false,

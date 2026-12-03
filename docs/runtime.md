@@ -175,6 +175,15 @@ capability) that turn the groups into one list, and a **Custom** button for a
 custom provider. With nothing connected, that list is the whole page, headed
 **Connect a provider to start**, without Added.
 
+Each media use can also be **Off**, globally there or per project under
+Canvas's **Default models**. Off is for the agent: its generation tools,
+`generate_canvas_media` and `inspect_media_models` refuse that kind and tell it
+to use project files, asset sources or placeholders made in code. The person's
+own canvas nodes still generate. A project's own model or Off wins over the
+global setting; choosing a model or automatic turns a kind back on. It is stored
+as `mediaGenerationOff`, a list of uses, in the provider preferences and in a
+project's settings (`isMediaGenerationOff` in `src/shared/contracts.ts`).
+
 Vendors that now come as official plugins (Meshy, Tripo, MiniMax, Seedream and
 Seedance, Doubao Speech, ElevenLabs; `src/shared/vendor-plugins.ts`) are
 offered in the catalogue as that plugin: one row per plugin, with its market

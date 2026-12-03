@@ -1201,6 +1201,8 @@ const zhCN: typeof en = {
     globalModel: "全局默认{{usage}}模型",
     globalDefaults: "全局生成默认设置",
     title: "默认模型",
+    off: "不使用",
+    offHint: "选「不使用」后 Agent 不会生成这类素材，你仍可在画布上手动生成。",
     saving: "正在保存",
     usage: {
       image: "图片",

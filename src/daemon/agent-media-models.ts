@@ -1,5 +1,5 @@
 import { type AudioGenerationRequest, type AudioKind, type AudioModel, type AudioModelCatalog } from "../shared/audio.js";
-import type { ImageAspectRatio, ImageModel, ImageResolution, Model3DAnimationAction, Model3DModel, Model3DOperation, Model3DOptions, ModelRef, ProjectState, VideoModel } from "../shared/contracts.js";
+import type { ImageAspectRatio, ImageModel, ImageResolution, MediaModelUsage, Model3DAnimationAction, Model3DModel, Model3DOperation, Model3DOptions, ModelRef, ProjectState, VideoModel } from "../shared/contracts.js";
 import { remeshPolycountFor } from "../shared/model3d-operations.js";
 import { ignoredAudioOptions, selectAudioModel } from "./audio-generation.js";
 import { ignoredImageOptions, imageDimensionSupport, sameModel, type MediaRequests } from "./media-requests.js";
@@ -13,6 +13,12 @@ type MediaKind = keyof Models;
 type ProjectDefaults = ProjectState["mediaModelDefaults"];
 
 export const MEDIA_MODEL_QUERY = "inspect_media_models";
+
+const OFF_NAMES: Record<MediaModelUsage, string> = { image: "images", video: "videos", "3d": "3D models", speech: "speech", "sound-effect": "sound effects", music: "music" };
+/** Why the agent may not generate a kind, and what to do instead. */
+export function generationOffMessage(usage: MediaModelUsage): string {
+  return `Generating ${OFF_NAMES[usage]} is turned off in this project's settings, so nothing was generated. Don't retry or switch models: use files already in the project, asset_search when available, or placeholders made in code, and tell the user it is off.`;
+}
 const PAGE_SIZE = 12;
 const ACTION_PAGE_SIZE = 60;
 
@@ -105,7 +111,30 @@ export class AgentMediaModels {
     private readonly audio: (() => Promise<AudioModelCatalog>) | undefined,
     private readonly defaults: () => ProjectDefaults,
     private readonly models3D?: Models3D,
+    private readonly off: (usage: MediaModelUsage) => boolean = () => false,
+    /** A saved reference to a vendor that is now a plugin, as generation maps it. */
+    private readonly migrateAudio: (model: ModelRef | undefined, kind: AudioKind | undefined) => ModelRef | undefined = (model) => model,
   ) {}
+
+  /** Whether the person turned this kind off for the agent. */
+  generationOff(usage: MediaModelUsage): boolean { return this.off(usage); }
+
+  /**
+   * Refuses the agent a kind the person turned off. Audio is checked on the model it would run on: the
+   * kind asked for when that model makes it, otherwise every kind the model makes.
+   */
+  async assertOn(usage: MediaModelUsage | { model?: ModelRef; kind?: AudioKind }): Promise<void> {
+    if (typeof usage === "string") {
+      if (this.off(usage)) throw new Error(generationOffMessage(usage));
+      return;
+    }
+    const catalog = await this.audio?.();
+    const model = catalog && selectAudioModel(catalog, this.migrateAudio(usage.model, usage.kind), usage.kind, this.defaults());
+    const produces = model?.capabilities.produces ?? [usage.kind ?? "speech"];
+    const kinds = usage.kind && produces.includes(usage.kind) ? [usage.kind] : produces;
+    const blocked = kinds.find((kind) => this.off(kind));
+    if (blocked) throw new Error(`${generationOffMessage(blocked)}${kinds.length > 1 ? " To make another kind this model makes, set kind." : ""}`);
+  }
 
   async #selection<K extends MediaKind>(media: K, kind?: AudioKind, signal?: AbortSignal): Promise<Selection<Models[K]>>;
   async #selection(media: MediaKind, kind?: AudioKind, signal?: AbortSignal): Promise<Selection<Models[MediaKind]>> {
@@ -124,6 +153,8 @@ export class AgentMediaModels {
   }
 
   async inspect(media: MediaKind, options: { kind?: AudioKind; search?: string; model?: ModelRef; alternatives?: boolean; offset?: number }, signal?: AbortSignal) {
+    const usage = media === "audio" ? options.kind ?? "speech" : media;
+    if (this.off(usage)) return { effective: null, generationOff: true, note: generationOffMessage(usage) };
     const { models, effective, unavailable, audioCatalog } = await this.#selection(media, options.kind, signal);
     const model = options.model && matchingModel(models, options.model);
     const search = options.search?.trim().toLowerCase();
@@ -143,6 +174,7 @@ export class AgentMediaModels {
 
   /** The 3D model an operation uses and its limits; for animation, also the moves its library offers for a rig. */
   async inspect3D(operation: Model3DOperation, options: { model?: ModelRef; alternatives?: boolean; rig?: Model3DOptions; search?: string; offset?: number }, signal?: AbortSignal) {
+    if (this.off("3d")) return { effective: null, generationOff: true, note: generationOffMessage("3d") };
     if (!this.models3D) throw new Error("3D models can't be inspected here");
     const describe = ({ ref, model }: { ref?: ModelRef; model?: Model3DModel }) =>
       model ? describe3DModel(model, operation) : ref ? { ...mediaModelRef(ref), unavailable: true } : null;

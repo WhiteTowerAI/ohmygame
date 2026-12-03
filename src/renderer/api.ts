@@ -725,8 +725,21 @@ export async function setDefaultMediaModel(usage: MediaModelUsage, model?: Agent
   notifyAgentModelsChanged();
 }
 
-export async function updateProjectMediaModelDefaults(projectId: string, defaults: MediaModelDefaults): Promise<ProjectState> {
-  return request(`/projects/${encodeURIComponent(projectId)}/settings/generation-models`, { method: "PUT", body: JSON.stringify(defaults) });
+/** Kinds the agent doesn't generate unless a project sets a model for them. */
+export async function listMediaGenerationOff(): Promise<MediaModelUsage[]> {
+  return (await request<{ usages: MediaModelUsage[] }>("/media-models/off")).usages;
+}
+
+/** Turns a kind off for the agent; setting a default model or automatic turns it back on. */
+export async function setMediaGenerationOff(usage: MediaModelUsage): Promise<void> {
+  await request(`/media-models/${usage}/off`, { method: "PUT" });
+  notifyAgentModelsChanged();
+}
+
+/** Each kind is a model, "off" for the agent not to generate it, or left out to follow the global setting. */
+export async function updateProjectMediaModelDefaults(projectId: string, defaults: MediaModelDefaults, off: readonly MediaModelUsage[] = []): Promise<ProjectState> {
+  const body = { ...defaults, ...Object.fromEntries(off.map((usage) => [usage, "off"])) };
+  return request(`/projects/${encodeURIComponent(projectId)}/settings/generation-models`, { method: "PUT", body: JSON.stringify(body) });
 }
 
 export async function listVideoModelCatalog(): Promise<MediaModelCatalog<VideoModel>> {

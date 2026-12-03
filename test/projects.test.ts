@@ -220,11 +220,20 @@ describe("Web Game project codebase", () => {
     const restored = new ProjectManager(directory);
     await restored.load();
     expect(restored.get(project.id)?.mediaModelDefaults).toEqual(project.mediaModelDefaults);
+    // A kind is a model or off, not both.
+    await expect(restored.setMediaModelDefaults(project.id, { music: { provider: "studio", id: "music" } }, ["music"])).rejects.toThrow("Invalid");
+    await restored.setMediaModelDefaults(project.id, { image: { provider: "studio", id: "latest" } }, ["music", "speech"]);
+    const turnedOff = new ProjectManager(directory);
+    await turnedOff.load();
+    expect(turnedOff.get(project.id)).toMatchObject({ mediaModelDefaults: { image: { provider: "studio", id: "latest" } }, mediaGenerationOff: ["speech", "music"] });
     await restored.setMediaModelDefaults(project.id, {});
     const cleared = new ProjectManager(directory);
     await cleared.load();
     expect(cleared.get(project.id)?.mediaModelDefaults).toBeUndefined();
-    expect(JSON.parse(await readFile(path.join(directory, "projects", project.id, "project.json"), "utf8"))).not.toHaveProperty("mediaModelDefaults");
+    expect(cleared.get(project.id)?.mediaGenerationOff).toBeUndefined();
+    const record = JSON.parse(await readFile(path.join(directory, "projects", project.id, "project.json"), "utf8"));
+    expect(record).not.toHaveProperty("mediaModelDefaults");
+    expect(record).not.toHaveProperty("mediaGenerationOff");
   });
 
   it.each([

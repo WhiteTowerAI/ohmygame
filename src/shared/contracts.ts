@@ -140,6 +140,20 @@ export type MediaModelUsage = (typeof MEDIA_MODEL_USAGES)[number];
 /** Missing entries inherit the global default for that kind of generation. */
 export type MediaModelDefaults = Partial<Record<MediaModelUsage, ModelRef>>;
 
+/**
+ * Whether the agent may generate this kind of media. A project's own model or "off" wins; otherwise
+ * the global setting applies. The person's own canvas nodes still generate either way.
+ */
+export function isMediaGenerationOff(
+  usage: MediaModelUsage,
+  project: { mediaModelDefaults?: MediaModelDefaults; mediaGenerationOff?: readonly MediaModelUsage[] } | undefined,
+  globalOff: readonly MediaModelUsage[],
+): boolean {
+  if (project?.mediaGenerationOff?.includes(usage)) return true;
+  if (project?.mediaModelDefaults?.[usage]) return false;
+  return globalOff.includes(usage);
+}
+
 export interface ProviderSummary extends ModelProviderSummary {
   /** Saved sign-in status for a local CLI provider. */
   authStatus?: AgentRuntimeAuthStatus;
@@ -580,6 +594,8 @@ export interface ProjectState extends ProjectPreviewSettings {
   /** Device preset selected when a Web Game preview starts. */
   previewViewport?: PreviewViewport;
   mediaModelDefaults?: MediaModelDefaults;
+  /** Kinds of media the agent doesn't generate in this project, whatever the global setting. */
+  mediaGenerationOff?: MediaModelUsage[];
   /** Internal OhMyGame data kept separately from a user-selected workspace. */
   storagePath?: string;
   /** Whether OhMyGame owns the workspace directory or only references it. */
