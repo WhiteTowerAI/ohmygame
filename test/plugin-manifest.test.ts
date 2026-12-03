@@ -897,6 +897,7 @@ describe("plugin index", () => {
     expect(manifest.contributes?.tools?.map((tool) => tool.name)).toEqual([
       "godot_status",
       "run_headless",
+      "run_game",
       "export_web",
     ]);
     expect(Object.keys(result.entry.toolSchemas ?? {}).length).toBeGreaterThan(0);
