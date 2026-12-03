@@ -94,19 +94,19 @@
     {
       "type": "release",
       "pluginId": "elevenlabs",
-      "releaseId": "elevenlabs-0.1.0",
+      "releaseId": "elevenlabs-0.2.0",
       "repository": "WhiteTowerAI/ohmygame-plugins",
-      "tag": "elevenlabs-v0.1.0",
-      "commit": "787b4239e90dcb97a1ec488296c1fd3796bf862f",
-      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/elevenlabs-v0.1.0/elevenlabs-0.1.0.zip",
+      "tag": "elevenlabs-v0.2.0",
+      "commit": "0679ea757e722a45bd910cb8e9ca2ea84dfdc124",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/elevenlabs-v0.2.0/elevenlabs-0.2.0.zip",
       "release": {
         "id": "ohmygame/elevenlabs",
-        "version": "0.1.0",
-        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/elevenlabs/0.1.0-41d25ba9b3ef4c23471d34e04bcd12a647f6b0ae6f9362418b8d20de0c2e5d95.zip",
-        "size": 12843,
-        "sha256": "41d25ba9b3ef4c23471d34e04bcd12a647f6b0ae6f9362418b8d20de0c2e5d95",
+        "version": "0.2.0",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/elevenlabs/0.2.0-54c42a21100262649682a19af7711d9c215091e101bf9856f812698ae0883535.zip",
+        "size": 13027,
+        "sha256": "54c42a21100262649682a19af7711d9c215091e101bf9856f812698ae0883535",
         "key": "ohmygame-market-1",
-        "signature": "ajYti7K2Flkoer9oSBnwLp0SVUqHL2uDpanRc1MMEfV0FM3Q/nGR3MLUyC2SckzlXtDa+C+KnOtp/nmftRrHBA=="
+        "signature": "XRQyVWp88iRBiOs6Yv6jQpZNYyCVGMjKYF7GudNhIOt9ALXfNIXuwfaCW2EtMzyDIpXOLBrV9R9R3llxwYP/Aw=="
       }
     },
     {
