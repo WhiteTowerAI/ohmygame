@@ -2,12 +2,10 @@ import type { SettingsWrites } from "./settings-writes.js";
 import type { PluginConfigurationValues } from "../shared/extension-host-protocol.js";
 import { isPluginSettingsCommand } from "../shared/plugin-settings.js";
 import { createHash, randomUUID } from "node:crypto";
-import { CANVAS_PRESET_MAX_BYTES, canvasPresetIssue, pluginParamViews, type CanvasPresetBoard } from "../shared/canvas-plugin-nodes.js";
-import { migrateSavedNodes } from "../shared/canvas-preset-fields.js";
+import { pluginParamViews } from "../shared/canvas-plugin-nodes.js";
 import { watch, type FSWatcher } from "node:fs";
-import { cp, lstat, mkdir, readFile, readdir, rename, rm } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
-import { readPluginPresetPreview } from "./plugin-icons.js";
 import type {
   AgentToolResult,
   ToolDefinition,
@@ -988,7 +986,7 @@ export class PluginServices {
   ): Promise<ProjectPluginCanvas> {
     await this.ready();
     const resolved = await this.resolve(folder).catch(() => undefined);
-    const canvas: ProjectPluginCanvas = { nodes: [], presets: [] };
+    const canvas: ProjectPluginCanvas = { nodes: [] };
     if (!resolved?.ok) return canvas;
     for (const plugin of resolved.plugins) {
       const entry = plugin.entry;
@@ -1006,45 +1004,8 @@ export class PluginServices {
           params: pluginParamViews(node.params, text),
           output: node.output,
         });
-      for (const preset of entry.manifest.contributes?.canvasPresets ?? [])
-        canvas.presets.push({
-          id: `${entry.id}:${preset.id}`,
-          plugin: entry.id,
-          pluginName,
-          title: text(preset.title),
-          ...(preset.description ? { description: text(preset.description) } : {}),
-          ...(preset.preview ? { preview: true as const } : {}),
-        });
     }
     return canvas;
-  }
-
-  async #activeCanvasPreset(folder: string, plugin: string, id: string) {
-    const resolved = await this.resolve(folder).catch(() => undefined);
-    const entry = resolved?.ok ? resolved.plugins.find((candidate) => candidate.status === "active" && candidate.entry?.id === plugin)?.entry : undefined;
-    const preset = entry?.manifest.contributes?.canvasPresets?.find((candidate) => candidate.id === id);
-    return entry && preset ? { entry, preset } : undefined;
-  }
-
-  /** A preset's preview picture, from an active plugin's package. */
-  async canvasPresetPreview(folder: string, plugin: string, id: string) {
-    const active = await this.#activeCanvasPreset(folder, plugin, id);
-    return active?.preset.preview ? readPluginPresetPreview(active.entry.root, active.preset.preview) : undefined;
-  }
-
-  /** A preset's nodes and edges, from an active plugin's package, checked again as it is read. */
-  async canvasPreset(folder: string, plugin: string, id: string): Promise<CanvasPresetBoard | undefined> {
-    const active = await this.#activeCanvasPreset(folder, plugin, id);
-    if (!active) return undefined;
-    const { entry, preset } = active;
-    const file = path.join(entry.root, preset.board);
-    const bytes = await readFile(file);
-    if (bytes.length > CANVAS_PRESET_MAX_BYTES) throw new Error(`${preset.board} is too large`);
-    const value: unknown = JSON.parse(bytes.toString("utf8"));
-    const problem = canvasPresetIssue(value);
-    if (problem) throw new Error(`${preset.board} ${problem}`);
-    const board = migrateSavedNodes(value) as Partial<CanvasPresetBoard>;
-    return { nodes: board.nodes!, edges: board.edges ?? [] };
   }
 
   /** The panels of a project's active plugins, with what their pages may ask the host for. */

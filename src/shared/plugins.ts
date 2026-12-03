@@ -474,19 +474,6 @@ export type CanvasNodeMedia = "image" | "text" | "audio" | "video" | "model";
 /** What a project's plugins add to Asset Canvas. */
 export interface ProjectPluginCanvas {
   nodes: ProjectCanvasNode[];
-  presets: ProjectCanvasPreset[];
-}
-
-/** A group of nodes a plugin offers to add to a board (GET …/plugin-canvas/presets/:publisher/:name/:preset). */
-export interface ProjectCanvasPreset {
-  /** `publisher/name:preset`. */
-  id: string;
-  plugin: string;
-  pluginName: string;
-  title: string;
-  description?: string;
-  /** The plugin gives a picture of what it makes (GET …/plugin-canvas/presets/:publisher/:name/:preset/preview). */
-  preview?: true;
 }
 
 /** A preview device a project's plugin adds (GET /projects/:id/plugin-preview). */
