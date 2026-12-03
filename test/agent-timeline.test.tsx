@@ -1298,7 +1298,7 @@ describe("AgentTimeline", () => {
     try {
       await act(async () => root.render(<AgentTimeline items={[user(), read, assistant("final", "Done.", "final_answer")]} />));
       await act(async () => thumbnail().click());
-      expect(preview()?.getAttribute("aria-label")).toBe("Tool result image 2");
+      expect(document.querySelector(".image-preview-backdrop")?.getAttribute("aria-label")).toBe("Tool result image 2");
       // Decoded from the image's own data, which the app may not fetch.
       await vi.waitFor(() => expect(preview()?.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/));
       // Nothing in the preview takes focus, so Tab and Shift+Tab keep it there.

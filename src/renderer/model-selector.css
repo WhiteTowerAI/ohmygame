@@ -226,7 +226,14 @@
 .model-picker-tabs button[aria-selected="true"] {
   max-width: min(220px, 50%);
   overflow: hidden;
+}
+
+/* The button is a flex row, so the ellipsis belongs on the name's own box. */
+.model-picker-tab-name {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .model-picker-tabs button:hover,
