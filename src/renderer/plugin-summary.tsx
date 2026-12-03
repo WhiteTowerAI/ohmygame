@@ -15,7 +15,7 @@ export function PluginHead({ tile, title, badges, description, children }: {
 }) {
   return <header className="plugin-head">
     {tile}
-    <div className="plugin-head-copy">
+    <div>
       <h1><span>{title}</span>{badges}</h1>
       <p>{description}</p>
     </div>
