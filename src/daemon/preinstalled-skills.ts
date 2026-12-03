@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Check } from "typebox/value";
+import type { ProjectFile } from "../shared/project-file.js";
+import { PROJECT_PLUGINS_DIRECTORY } from "../shared/project-layout.js";
 import { isSkillName } from "../shared/skills.js";
+import { readProjectFile, writeProjectFile } from "./project-plugins.js";
 import type { SkillLibrary } from "./skill-library.js";
 import { SKILL_RELEASE_KEYS, SkillRelease, verifySkillRelease } from "./skill-market.js";
 
@@ -41,6 +44,28 @@ export const RETIRED_SKILL_PLUGINS: Readonly<Record<string, string>> = {
   "ohmygame/game-studio": "game-studio",
 };
 
+/**
+ * Writes `false` for a retired plugin in each project whose file doesn't
+ * name it, so the project keeps it off as it was under the every-project
+ * switch. `initial` is the file for a project that has none. A project that
+ * carries its own copy of the plugin keeps it; one whose file can't be read
+ * or written is left as it is.
+ *
+ * compat: as `RETIRED_SKILL_PLUGINS`.
+ */
+export async function keepRetiredPluginOff(id: string, projects: readonly { folder: string; initial: ProjectFile }[]): Promise<void> {
+  for (const { folder, initial } of projects) {
+    try {
+      if (await lstat(path.join(folder, ...PROJECT_PLUGINS_DIRECTORY.split("/"), ...id.split("/"))).then(() => true, () => false)) continue;
+      const read = await readProjectFile(folder);
+      if (read && (!read.ok || read.file.plugins?.[id] !== undefined)) continue;
+      await writeProjectFile(folder, (file) => file.plugins?.[id] === undefined ? { ...file, plugins: { ...file.plugins, [id]: false } } : file, initial);
+    } catch {
+      // Unreadable, or its folder is gone: nothing to keep there.
+    }
+  }
+}
+
 /** A prepared archive's file name. */
 export function preinstalledSkillFile(release: Pick<SkillRelease, "name" | "version">): string {
   return `${release.name}-${release.version}.zip`;
@@ -64,6 +89,11 @@ export function isPreinstalledSkillsLock(value: unknown): value is PreinstalledS
 export interface RetiredSkillPlugins {
   /** The person removed it, or turned it off for every project. */
   off(id: string): Promise<boolean>;
+  /**
+   * Off for every project but on in some: writes `false` for it in the
+   * projects that left it to that switch, so its Skills stay off there.
+   */
+  keepOffWhereInherited(id: string): Promise<void>;
   /** Removes every version installed. */
   uninstall(id: string): Promise<void>;
 }
@@ -135,7 +165,7 @@ export class PreinstalledSkillManager {
         if (await plugins.off(id)) {
           for (const entry of this.#entries)
             if (entry.collection === collection && !this.#receipt(entry.release.name)) await this.#setReceipt(entry.release.name, { removed: true });
-        }
+        } else await plugins.keepOffWhereInherited(id);
       } catch (cause) {
         unread.add(id);
         errors.push(`Could not read whether ${id} was on: ${message(cause)}`);

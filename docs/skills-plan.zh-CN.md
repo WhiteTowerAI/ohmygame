@@ -163,7 +163,7 @@
 **做什么**
 
 - 预装：`config/preinstalled-skills.json` 锁定 web-game-studio、game-studio 两个合集的签名 release（`bun run pin:preinstalled-skills` 更新）；`prepare:preinstalled-plugins` 下载校验到 `.runtime/preinstalled-plugins/skills/`，随应用发布。启动时缺的装到所有项目；只更新自己装的、没改过的那份；删掉或移到项目里的不再装回。
-- 迁移（compat，beta.9 和 2027-03-01 后删）：第一次启动时，原来删掉或在所有项目里关掉插件的人，不装对应 Skill；装好后卸载这两个插件；Skill 装不上时保留插件，下次再试。项目 `ohmygame.json` 里插件写了 `false` 的，读的时候当作它的 Skill 关掉，项目里打开某个 Skill 写 `skills` 的 `true`。
+- 迁移（compat，beta.9 和 2027-03-01 后删）：第一次启动时，原来删掉或在所有项目里关掉插件的人，不装对应 Skill；装好后卸载这两个插件；Skill 装不上时保留插件，下次再试。在所有项目里关掉、只在部分项目打开的，先给其余项目的 `ohmygame.json` 写上插件的 `false`；项目 `ohmygame.json` 里插件写了 `false` 的，读的时候当作它的 Skill 关掉，项目里打开某个 Skill 写 `skills` 的 `true`。
 - `config/preinstalled-plugins.json` 去掉这两个插件。
 - 决策 11：`sessionSkills` 按项目在应用里是什么读 `metadata.ohmygame-project-types`；Skill 详情和发现页显示「项目类型」。
 - `ohmygame-skills`：去掉 aseprite、blender、tiled、两个小游戏的 Skill（skills#4）。
