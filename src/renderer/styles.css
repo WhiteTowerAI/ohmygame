@@ -5503,7 +5503,7 @@ button {
 .asset-grid-picker { padding: 6px; }
 .asset-grid-picker > span { display: block; margin-top: 8px; text-align: center; color: var(--text-secondary); font-size: var(--text-sm); }
 .asset-grid-picker-cells { display: grid; grid-template-columns: repeat(8, 18px); gap: 3px; }
-.asset-grid-picker-cells button { width: 18px; height: 18px; padding: 0; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); }
+.asset-grid-picker-cells button { width: 18px; height: 18px; min-height: 0; padding: 0; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); }
 .asset-grid-picker-cells button.is-active { border-color: var(--theme-accent); background: color-mix(in srgb, var(--theme-accent) 24%, transparent); }
 .asset-grid-picker-cells button:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 1px; }
 
