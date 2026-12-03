@@ -117,7 +117,7 @@ it("lists the sections without the studios and marks the current one", async () 
   const sections = () => [
     ...sidebar().querySelectorAll(":scope > .sidebar-group")[1]!.children,
   ].map((item) => item.textContent);
-  expect(sections()).toEqual(["Home", "Projects", "Community", "Skills", "Plugins"]);
+  expect(sections()).toEqual(["Home", "Projects", "Community", "Plugins"]);
   expect(sidebar().querySelector('[aria-current="page"]')?.textContent).toBe(
     "Home",
   );
