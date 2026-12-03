@@ -213,7 +213,7 @@ describe("pixel asset workflows", () => {
   it("uses the character and action prompts in single-node workflows", () => {
     const character = createPixelAssetWorkflowNodes("character-sheet", [reference], "characters");
     expect(character.nodes).toHaveLength(1);
-    expect(character.nodes[0]).toMatchObject({ type: "image", data: { presetId: "character-sheet", aspectRatio: "16:9" } });
+    expect(character.nodes[0]).toMatchObject({ type: "image", data: { presetId: "character-sheet", params: { aspectRatio: "16:9" } } });
     if (character.nodes[0]?.type === "image") {
       expect(character.nodes[0].data.prompt).toBe(withCharacterPixelArtStyle(characterAssetPrompt("")));
       expect(character.nodes[0].data.model).toEqual({ provider: "example", id: "reference" });
@@ -221,7 +221,7 @@ describe("pixel asset workflows", () => {
 
     const walk = createPixelAssetWorkflowNodes("action:walk", [reference], "animation");
     expect(walk.nodes).toHaveLength(1);
-    expect(walk.nodes[0]).toMatchObject({ type: "image", data: { aspectRatio: "4:3" } });
+    expect(walk.nodes[0]).toMatchObject({ type: "image", data: { params: { aspectRatio: "4:3" } } });
     if (walk.nodes[0]?.type === "image") expect(walk.nodes[0].data.prompt).toBe(actionSheetPrompt("walk", ""));
   });
 
@@ -311,7 +311,7 @@ describe("pixel asset workflows", () => {
     expect(prop).toContain(`complete sheet is ${sprite * 4}×${sprite * 3} logical pixels`);
     for (const [preset, ratio] of [["consistent-sequence", "1:1"], ["prop", "4:3"], ["multi-angle", "1:1"]] as const) {
       const workflow = createPixelAssetWorkflowNodes(preset, [reference]);
-      expect(workflow.nodes[0]).toMatchObject({ data: { aspectRatio: ratio } });
+      expect(workflow.nodes[0]).toMatchObject({ data: { params: { aspectRatio: ratio } } });
     }
   });
 

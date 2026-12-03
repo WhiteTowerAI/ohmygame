@@ -669,6 +669,11 @@ export interface AssetCanvasTextGenerationResponse {
   model: AgentModelRef;
 }
 
+/** An image node's size and shape, then the model's own settings changed from their defaults; models can't name theirs `resolution` or `aspectRatio`. */
+export type ImageNodeParams = { resolution: ImageResolution; aspectRatio: ImageAspectRatio } & ImageModelParams;
+/** An audio node's settings for its model. */
+export type AudioNodeParams = import("./audio.js").AudioSettings & { durationSeconds?: number; loop?: boolean; instrumental?: boolean };
+
 export type AssetCanvasNode = (
   | { id: string; type: "group"; position: AssetCanvasPosition; data: { name: string; /** The density assigned by an earlier Home template. */ pixelStyle?: import("./canvas-pixel-style.js").PixelArtLevel } }
   | { id: string; type: "table"; position: AssetCanvasPosition; data: { tableId: string } }
@@ -684,9 +689,7 @@ export type AssetCanvasNode = (
     text: string;
     instruction: string;
     model?: AgentModelRef;
-    reasoningLevel?: AgentReasoningLevel;
-    /** A coding agent's own effort, for its model. */
-    nativeReasoningLevel?: string;
+    params?: TextEffort;
     references?: AssetCanvasTextReference[];
   } }
   | { id: string; type: "image"; position: AssetCanvasPosition; data: {
@@ -712,10 +715,7 @@ export type AssetCanvasNode = (
     generationMode?: "character-asset" | "continuous-actions" | "all-actions";
     promptSource?: AssetCanvasTextReference;
     model?: ImageModelRef;
-    /** The model's own settings the person changed from their defaults. */
-    modelParams?: ImageModelParams;
-    resolution: ImageResolution;
-    aspectRatio: ImageAspectRatio;
+    params: ImageNodeParams;
     images: AssetCanvasReference[];
     assetId?: string;
     /** Bundled example image id shown until the node has an asset. */
@@ -725,24 +725,20 @@ export type AssetCanvasNode = (
     prompt: string;
     promptSource?: AssetCanvasTextReference;
     model?: VideoModelRef;
-    resolution: VideoResolution;
-    aspectRatio: VideoAspectRatio;
-    duration: number;
+    params: { resolution: VideoResolution; aspectRatio: VideoAspectRatio; duration: number };
     references: AssetCanvasReference[];
     referenceMode?: VideoReferenceMode;
     referenceMentions?: Record<string, AssetCanvasReference>;
     assetId?: string;
   } }
-  | { id: string; type: "audio"; position: AssetCanvasPosition; data: import("./audio.js").AudioSettings & {
+  | { id: string; type: "audio"; position: AssetCanvasPosition; data: {
     /** Optional purpose; absent keeps existing free-form audio nodes unchanged. */
     kind?: import("./audio.js").AudioKind;
     /** The words a model that reads text speaks, or a description of the audio; a linked Text or Document node adds to it. */
     prompt: string;
     promptSource?: AssetCanvasTextReference;
     model?: ModelRef;
-    durationSeconds?: number;
-    loop?: boolean;
-    instrumental?: boolean;
+    params?: AudioNodeParams;
     assetId?: string;
   } }
   | { id: string; type: "model-3d"; position: AssetCanvasPosition; data: {
@@ -750,20 +746,16 @@ export type AssetCanvasNode = (
     prompt?: string;
     promptSource?: AssetCanvasTextReference;
     source?: AssetCanvasReference;
-    options?: Model3DOptions;
     model?: Model3DModelRef;
-    targetPolycount: number;
-    texture: boolean;
-    pbr: boolean;
+    params: { targetPolycount: number; texture: boolean; pbr: boolean } & Model3DOptions;
     images: AssetCanvasReference[];
     assetId?: string;
   } }
   | { id: string; type: "animate-3d"; position: AssetCanvasPosition; data: {
     model?: Model3DModelRef;
-    options?: Model3DOptions;
+    params: { heightMeters: number } & Model3DOptions;
     /** The source GLB: a 3D output node, or a model Asset node. */
     source?: AssetCanvasReference;
-    heightMeters: number;
     /** Actions from the connection's action library, in clip order. */
     actionIds: Model3DActionId[];
     assetId?: string;

@@ -7,6 +7,7 @@ import { combineAssetCanvasPrompt, effectLibraryPrompt } from "../shared/asset-c
 import { canvasImagePresetPrompt } from "../shared/canvas-image-presets.js";
 import { resolveContinuousActionPrompt } from "../shared/canvas-character-tools.js";
 import { buildModel3DToolRequest } from "../shared/generation-config.js";
+import { imageModelParams, model3DOptions } from "../shared/canvas-node-params.js";
 import { resolveVideoMentions } from "../shared/video-references.js";
 import { addCanvasAsset } from "./canvas-assets.js";
 import { CanvasError } from "./canvas-files.js";
@@ -52,26 +53,28 @@ export async function nodeRecipe(
   }
   if (node.type === "animate-3d") {
     if (!node.data.source || !node.data.actionIds.length) throw new CanvasError("Choose a source model and animation actions first");
-    return { toolId: "animate-3d", request: { model: node.data.model, options: node.data.options, path: path(node.data.source), actionIds: node.data.actionIds, heightMeters: node.data.heightMeters } };
+    return { toolId: "animate-3d", request: { model: node.data.model, options: model3DOptions(node.data.params), path: path(node.data.source), actionIds: node.data.actionIds, heightMeters: node.data.params.heightMeters } };
   }
   if (node.type === "model-3d") {
     const operation = node.data.operation ?? "image";
     if (operation === "image" && !node.data.images.length) throw new CanvasError("Add a reference image before generating");
     const text = await linked(node.data.promptSource);
     const prompt = combineAssetCanvasPrompt(text, node.data.prompt ?? "");
-    return { toolId: "image-to-3d", request: { ...buildModel3DToolRequest(node.data, operation), operation, ...(prompt ? { prompt } : {}), ...(node.data.source ? { sourcePath: path(node.data.source) } : {}), ...(node.data.options ? { options: node.data.options } : {}) }, images: node.data.images.map(path) };
+    const options = model3DOptions(node.data.params);
+    return { toolId: "image-to-3d", request: { ...buildModel3DToolRequest({ ...node.data.params, model: node.data.model }, operation), operation, ...(prompt ? { prompt } : {}), ...(node.data.source ? { sourcePath: path(node.data.source) } : {}), ...(options ? { options } : {}) }, images: node.data.images.map(path) };
   }
   if (node.type === "audio") {
     const linkedText = await linked(node.data.promptSource);
     const prompt = combineAssetCanvasPrompt(linkedText, node.data.prompt);
     if (!prompt) throw new CanvasError("Add a prompt before generating audio");
+    const params = node.data.params ?? {};
     return { toolId: "generate-audio", request: {
-      ...audioSettings(node.data), prompt,
+      ...audioSettings(params), prompt,
       ...(node.data.kind ? { kind: node.data.kind } : {}),
       ...(node.data.model ? { model: node.data.model } : {}),
-      ...(node.data.durationSeconds !== undefined ? { durationSeconds: node.data.durationSeconds } : {}),
-      ...(node.data.loop !== undefined ? { loop: node.data.loop } : {}),
-      ...(node.data.instrumental !== undefined ? { instrumental: node.data.instrumental } : {}),
+      ...(params.durationSeconds !== undefined ? { durationSeconds: params.durationSeconds } : {}),
+      ...(params.loop !== undefined ? { loop: params.loop } : {}),
+      ...(params.instrumental !== undefined ? { instrumental: params.instrumental } : {}),
     } };
   }
   if (node.type !== "image" && node.type !== "video") throw new CanvasError("Unsupported generation node");
@@ -92,13 +95,15 @@ export async function nodeRecipe(
     if (node.data.quickReskinMode === "person-clothing" && node.data.images.length !== 2) throw new CanvasError("Quick reskin requires a person image and a clothing image");
     if (node.data.presetId === "quick-reskin" && !node.data.quickReskinMode && node.data.images.length !== 1) throw new CanvasError("Quick reskin requires one source image");
     const generatedPrompt = imagePrompt ? ((effect || node.data.promptExpanded) ? imagePrompt : canvasImagePresetPrompt(node.data.presetId, imagePrompt, node.data.materialStyle, node.data.images.length)) : "";
-    return { toolId: "generate-image", request: { prompt: generatedPrompt, resolution: node.data.resolution, aspectRatio: node.data.aspectRatio, ...(node.data.model ? { imageModel: node.data.model } : {}), ...(node.data.model && node.data.modelParams && Object.keys(node.data.modelParams).length ? { params: node.data.modelParams } : {}), ...(effect ? { transparentBackground: true } : {}) }, images: node.data.images.map(path) };
+    const own = imageModelParams(node.data.params);
+    return { toolId: "generate-image", request: { prompt: generatedPrompt, resolution: node.data.params.resolution, aspectRatio: node.data.params.aspectRatio, ...(node.data.model ? { imageModel: node.data.model } : {}), ...(node.data.model && Object.keys(own).length ? { params: own } : {}), ...(effect ? { transparentBackground: true } : {}) }, images: node.data.images.map(path) };
   }
   const references = node.data.references.map((reference) => ({ type: "image" as const, path: path(reference) }));
   let resolvedPrompt: string;
   try { resolvedPrompt = resolveVideoMentions(prompt, node.data.references, node.data.referenceMentions); }
   catch (cause) { throw new CanvasError(cause instanceof Error ? cause.message : String(cause)); }
-  return { toolId: "generate-video", request: { prompt: resolvedPrompt, model: node.data.model, resolution: node.data.resolution, aspectRatio: node.data.aspectRatio, duration: node.data.duration, references, ...(node.data.referenceMode ? { referenceMode: node.data.referenceMode } : {}) } };
+  const { resolution, aspectRatio, duration } = node.data.params;
+  return { toolId: "generate-video", request: { prompt: resolvedPrompt, model: node.data.model, resolution, aspectRatio, duration, references, ...(node.data.referenceMode ? { referenceMode: node.data.referenceMode } : {}) } };
 }
 
 const STILL_IMAGES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);

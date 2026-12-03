@@ -121,6 +121,7 @@ import { MediaPicker, type ProjectMedia } from "./media-picker.js";
 import { type PluginCommandTarget, usePluginSlot, useProjectPluginsRevision } from "./project-plugin-contributions.js";
 import { AssetDialogShell, AssetMedia, type AssetMediaType } from "./asset-gallery.js";
 import { DEFAULT_IMAGE_NODE_CONFIG, DEFAULT_ANIMATION_ACTION_IDS, DEFAULT_CHARACTER_HEIGHT_METERS, DEFAULT_VIDEO_NODE_CONFIG, MODEL_3D_MAX_REFERENCE_IMAGES, normalizeModel3DConfig } from "../shared/generation-config.js";
+import { audioNodeParams, imageModelParams, model3DOptions } from "../shared/canvas-node-params.js";
 import { mergeCanvasDocument } from "../shared/canvas-workspace.js";
 import { CanvasDocumentNode, ExpandedCanvasDocument, type CanvasDocuments } from "./canvas-document-node.js";
 import { generateCanvasText, getCanvasWorkspace, runCanvasMedia, type CanvasMediaOperation } from "./canvas-api.js";
@@ -3399,12 +3400,12 @@ function flowNodeData(node: AssetCanvasNode, imageModels: ImageModel[], videoMod
       instruction: node.data.instruction,
       ...(node.data.references ? { references: node.data.references } : {}),
       ...(node.data.model ? { textModel: node.data.model } : {}),
-      ...(node.data.reasoningLevel ? { reasoningLevel: node.data.reasoningLevel } : {}),
-      ...(node.data.nativeReasoningLevel ? { nativeReasoningLevel: node.data.nativeReasoningLevel } : {}),
+      ...(node.data.params?.reasoningLevel ? { reasoningLevel: node.data.params.reasoningLevel } : {}),
+      ...(node.data.params?.nativeReasoningLevel ? { nativeReasoningLevel: node.data.params.nativeReasoningLevel } : {}),
     },
   };
   if (node.type === "video") {
-    const model = videoModels.find((candidate) => sameModel(candidate, node.data.model));
+    const model = videoModels.find((candidate) => sameModel(candidate, node.data.model)), { resolution, aspectRatio, duration } = node.data.params;
     return {
       id: node.id,
       type: "video",
@@ -3414,9 +3415,9 @@ function flowNodeData(node: AssetCanvasNode, imageModels: ImageModel[], videoMod
         prompt: node.data.prompt,
         ...(node.data.promptSource ? { promptSource: node.data.promptSource } : {}),
         ...(model ? { videoModel: { provider: model.provider, id: model.id } } : node.data.model ? { videoModel: node.data.model } : {}),
-        videoResolution: model?.resolutions.includes(node.data.resolution) ? node.data.resolution : model?.resolutions[0] ?? node.data.resolution,
-        videoAspectRatio: model?.aspectRatios.includes(node.data.aspectRatio) ? node.data.aspectRatio : model?.aspectRatios[0] ?? node.data.aspectRatio,
-        duration: model?.durations.includes(node.data.duration) ? node.data.duration : model?.durations[0] ?? node.data.duration,
+        videoResolution: model?.resolutions.includes(resolution) ? resolution : model?.resolutions[0] ?? resolution,
+        videoAspectRatio: model?.aspectRatios.includes(aspectRatio) ? aspectRatio : model?.aspectRatios[0] ?? aspectRatio,
+        duration: model?.durations.includes(duration) ? duration : model?.durations[0] ?? duration,
         references: node.data.references,
         referenceMode: node.data.referenceMode,
         referenceMentions: node.data.referenceMentions,
@@ -3429,15 +3430,13 @@ function flowNodeData(node: AssetCanvasNode, imageModels: ImageModel[], videoMod
     type: "audio",
     position: node.position,
     deletable: true,
+    // The editor keeps an audio node's settings beside its prompt.
     data: {
-      ...audioSettings(node.data),
+      ...node.data.params,
       prompt: node.data.prompt,
       ...(node.data.promptSource ? { promptSource: node.data.promptSource } : {}),
       ...(node.data.model ? { audioModel: node.data.model } : {}),
       ...(node.data.kind ? { audioKind: node.data.kind } : {}),
-      ...(node.data.durationSeconds !== undefined ? { durationSeconds: node.data.durationSeconds } : {}),
-      ...(node.data.loop !== undefined ? { loop: node.data.loop } : {}),
-      ...(node.data.instrumental !== undefined ? { instrumental: node.data.instrumental } : {}),
       ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
     },
   };
@@ -3450,8 +3449,8 @@ function flowNodeData(node: AssetCanvasNode, imageModels: ImageModel[], videoMod
     data: {
       images: node.data.source ? [node.data.source] : [],
       animationModel: node.data.model,
-      model3DOptions: node.data.options,
-      heightMeters: node.data.heightMeters,
+      model3DOptions: model3DOptions(node.data.params),
+      heightMeters: node.data.params.heightMeters,
       actionIds: node.data.actionIds,
       ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
     },
@@ -3468,26 +3467,30 @@ function flowNodeData(node: AssetCanvasNode, imageModels: ImageModel[], videoMod
       promptSource: modelData.promptSource,
       model3DOperation: modelData.operation,
       model3DSource: modelData.source,
-      model3DOptions: modelData.options,
+      model3DOptions: model3DOptions(modelData.params),
       model3DConfig: normalizeModel3DConfig({
         model: modelData.model,
-        targetPolycount: modelData.targetPolycount,
-        texture: modelData.texture,
-        pbr: modelData.pbr,
+        targetPolycount: modelData.params.targetPolycount,
+        texture: modelData.params.texture,
+        pbr: modelData.params.pbr,
       }, undefined, modelData.operation),
       images: modelData.images.slice(0, MODEL_3D_MAX_REFERENCE_IMAGES),
       ...(modelData.assetId ? { assetId: modelData.assetId } : {}),
     },
     };
   }
-  if (node.type !== "image" || node.data.model || node.data.backgroundRemoval) return { ...node, deletable: true };
+  if (node.type !== "image") return { ...node, deletable: true };
+  // The editor keeps an image node's size and shape beside its prompt, and the model's own settings apart.
+  const { params, ...rest } = node.data, own = imageModelParams(params);
+  const data = { ...rest, resolution: params.resolution, aspectRatio: params.aspectRatio, ...(Object.keys(own).length ? { modelParams: own } : {}) };
+  if (node.data.model || node.data.backgroundRemoval) return { ...node, data, deletable: true };
   const model = imageModels[0];
   const option = preferredImageOption(model);
   return {
     ...node,
     deletable: true,
     data: {
-      ...node.data,
+      ...data,
       ...(model ? { model: { provider: model.provider, id: model.id } } : {}),
       ...(option ? { resolution: option.resolution, aspectRatio: option.aspectRatio } : {}),
     },
@@ -3635,8 +3638,7 @@ function assetCanvasNodeData(node: AssetCanvasFlowNode, model3DModels?: readonly
       data: {
         ...(source ? { source } : {}),
         ...(node.data.animationModel ? { model: node.data.animationModel } : {}),
-        ...(node.data.model3DOptions ? { options: node.data.model3DOptions } : {}),
-        heightMeters: node.data.heightMeters ?? DEFAULT_CHARACTER_HEIGHT_METERS,
+        params: { heightMeters: node.data.heightMeters ?? DEFAULT_CHARACTER_HEIGHT_METERS, ...node.data.model3DOptions },
         actionIds: node.data.actionIds ?? [],
         ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
       },
@@ -3660,8 +3662,10 @@ function assetCanvasNodeData(node: AssetCanvasFlowNode, model3DModels?: readonly
       instruction: node.data.instruction ?? "",
       ...(node.data.references ? { references: textNodeReferences(node) } : {}),
       ...(node.data.textModel ? { model: modelRef(node.data.textModel) } : {}),
-      ...(node.data.reasoningLevel ? { reasoningLevel: node.data.reasoningLevel } : {}),
-      ...(node.data.nativeReasoningLevel ? { nativeReasoningLevel: node.data.nativeReasoningLevel } : {}),
+      ...(node.data.reasoningLevel || node.data.nativeReasoningLevel ? { params: {
+        ...(node.data.reasoningLevel ? { reasoningLevel: node.data.reasoningLevel } : {}),
+        ...(node.data.nativeReasoningLevel ? { nativeReasoningLevel: node.data.nativeReasoningLevel } : {}),
+      } } : {}),
     },
   };
   if (node.type === "image") return {
@@ -3686,9 +3690,11 @@ function assetCanvasNodeData(node: AssetCanvasFlowNode, model3DModels?: readonly
       ...(node.data.sourceInputLabel ? { sourceInputLabel: node.data.sourceInputLabel } : {}),
       ...(node.data.promptSource ? { promptSource: node.data.promptSource } : {}),
       ...(node.data.model ? { model: modelRef(node.data.model) } : {}),
-      ...(node.data.model && node.data.modelParams && Object.keys(node.data.modelParams).length ? { modelParams: { ...node.data.modelParams } } : {}),
-      resolution: node.data.resolution ?? DEFAULT_IMAGE_NODE_CONFIG.resolution,
-      aspectRatio: node.data.aspectRatio ?? DEFAULT_IMAGE_NODE_CONFIG.aspectRatio,
+      params: {
+        resolution: node.data.resolution ?? DEFAULT_IMAGE_NODE_CONFIG.resolution,
+        aspectRatio: node.data.aspectRatio ?? DEFAULT_IMAGE_NODE_CONFIG.aspectRatio,
+        ...(node.data.model ? node.data.modelParams : {}),
+      },
       images: node.data.images ?? [],
       ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
       ...(node.data.exampleImage ? { exampleImage: node.data.exampleImage } : {}),
@@ -3702,31 +3708,33 @@ function assetCanvasNodeData(node: AssetCanvasFlowNode, model3DModels?: readonly
       prompt: node.data.prompt ?? "",
       ...(node.data.promptSource ? { promptSource: node.data.promptSource } : {}),
       ...(node.data.videoModel ? { model: modelRef(node.data.videoModel) } : {}),
-      resolution: node.data.videoResolution ?? DEFAULT_VIDEO_NODE_CONFIG.resolution,
-      aspectRatio: node.data.videoAspectRatio ?? DEFAULT_VIDEO_NODE_CONFIG.aspectRatio,
-      duration: node.data.duration ?? DEFAULT_VIDEO_NODE_CONFIG.duration,
+      params: {
+        resolution: node.data.videoResolution ?? DEFAULT_VIDEO_NODE_CONFIG.resolution,
+        aspectRatio: node.data.videoAspectRatio ?? DEFAULT_VIDEO_NODE_CONFIG.aspectRatio,
+        duration: node.data.duration ?? DEFAULT_VIDEO_NODE_CONFIG.duration,
+      },
       references: node.data.references ?? [],
       ...(node.data.referenceMode ? { referenceMode: node.data.referenceMode } : {}),
       ...(node.data.referenceMentions ? { referenceMentions: node.data.referenceMentions } : {}),
       ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
     },
   };
-  if (node.type === "audio") return {
+  if (node.type === "audio") {
+    const params = audioNodeParams(node.data);
+    return {
     id: node.id,
     type: "audio",
     position: node.position,
     data: {
-      ...audioSettings(node.data),
       prompt: node.data.prompt ?? "",
       ...(node.data.promptSource ? { promptSource: node.data.promptSource } : {}),
       ...(node.data.audioModel ? { model: modelRef(node.data.audioModel) } : {}),
       ...(node.data.audioKind ? { kind: node.data.audioKind } : {}),
-      ...(node.data.durationSeconds !== undefined ? { durationSeconds: node.data.durationSeconds } : {}),
-      ...(node.data.loop !== undefined ? { loop: node.data.loop } : {}),
-      ...(node.data.instrumental !== undefined ? { instrumental: node.data.instrumental } : {}),
+      ...(Object.keys(params).length ? { params } : {}),
       ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
     },
-  };
+    };
+  }
   if (node.type === "model-3d") {
     const config = nodeModel3DConfig(node, model3DModels);
     return {
@@ -3738,11 +3746,8 @@ function assetCanvasNodeData(node: AssetCanvasFlowNode, model3DModels?: readonly
         ...(node.data.prompt ? { prompt: node.data.prompt } : {}),
         ...(node.data.promptSource ? { promptSource: node.data.promptSource } : {}),
         ...(node.data.model3DSource ? { source: node.data.model3DSource } : {}),
-        ...(node.data.model3DOptions ? { options: node.data.model3DOptions } : {}),
         ...(config.model ? { model: config.model } : {}),
-        targetPolycount: config.targetPolycount,
-        texture: config.texture,
-        pbr: config.pbr,
+        params: { targetPolycount: config.targetPolycount, texture: config.texture, pbr: config.pbr, ...node.data.model3DOptions },
         images: (node.data.images ?? []).slice(0, MODEL_3D_MAX_REFERENCE_IMAGES),
         ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
       },

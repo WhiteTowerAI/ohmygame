@@ -335,7 +335,8 @@ plugin API. Every kind's input also has `modelData` when the model has
   optional `default`. A select's option is its value, or `{ value, title }` to
   show a title, such as `{ "value": "low top-down", "title": "%view.low%" }`.
   The Image node shows choices next to the model and text or numbers as fields,
-  and saves only what the person changed (`data.modelParams`); the agent
+  and saves only what the person changed in `data.params`, beside the node's
+  own `resolution` and `aspectRatio`, which a model can't use as names; the agent
   passes `params` to `generate_image`, and `inspect_media_models` lists them.
   The adapter gets `params` with every setting the model declares, defaults
   filled in. The app refuses a request with a setting the model doesn't

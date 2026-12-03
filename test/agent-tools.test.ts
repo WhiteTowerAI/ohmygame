@@ -400,6 +400,9 @@ describe("agent tools", () => {
     expect(await models.inspect("image", { offset: 1 })).toMatchObject({ models: [{ id: portrait.id }, { id: codex.id }] });
     await expect(tool.execute("override", { prompt: "A forest", imageModel: square, aspectRatio: "9:16" }, undefined, undefined, {} as never))
       .rejects.toThrow("Supported dimensions: 1K (1:1).");
+    // The node's size and shape are arguments of their own, never a model's settings.
+    await expect(tool.execute("reserved", { prompt: "A forest", resolution: "1K", params: { resolution: "2K" } }, undefined, undefined, {} as never))
+      .rejects.toThrow("resolution is its own argument");
     expect(generate).not.toHaveBeenCalled();
     // Reference images need both dimensions: one the model takes, or a node's default pair for a model that sets its own size.
     const reference = { mediaType: "image/png" as const, data: "cG5n" };
@@ -619,10 +622,11 @@ describe("agent tools", () => {
     const runner = new ToolRunner(dataDirectory, {
       generate: async () => ({ bytes: Buffer.from("image"), mediaType: "image/webp" }),
     }, {
-      generate: async ({ images, targetPolycount }) => {
+      generate: async ({ images, targetPolycount, options }) => {
         expect(images).toEqual([{ mediaType: "image/png", data: Buffer.from("source image").toString("base64") }]);
-        // The connected model's own default, not the generic one below its range.
+        // The connected model's own default, not the generic one below its range, nor a face count passed as an option.
         expect(targetPolycount).toBe(8_000);
+        expect(options).toBeUndefined();
         return { bytes: TEST_GLB, mediaType: "model/gltf-binary", metadata: { forwardAxis: "+X" as const } };
       },
       resolveOperationModel: async () => ({ provider: "custom", id: "dense", name: "Dense", providerName: "Custom", maxReferenceImages: 1,
@@ -632,7 +636,7 @@ describe("agent tools", () => {
     const tool = createAgentTools(project, runner, projects).find(({ name }) => name === "generate_3d_asset");
     if (!tool) throw new Error("Expected 3D tool");
 
-    const result = await tool.execute("call-1", { imagePath: ".ohmygame/media/generated/source.png" }, undefined, undefined, {} as never);
+    const result = await tool.execute("call-1", { imagePath: ".ohmygame/media/generated/source.png", options: { targetPolycount: 25_000 } as never }, undefined, undefined, {} as never);
     const text = result.content[0]?.type === "text" ? result.content[0].text : "";
     const relativePath = text.replace("Generated 3D model saved to ", "");
 

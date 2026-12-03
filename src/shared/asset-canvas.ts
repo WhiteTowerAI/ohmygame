@@ -2,8 +2,11 @@ import type {
   AssetCanvasDocument,
   AssetCanvasNode,
   AssetCanvasReference,
+  ImageAspectRatio,
   ImageModel,
   ImageModelRef,
+  ImageResolution,
+  VideoAspectRatio,
   VideoModelRef,
 } from "./contracts.js";
 import {
@@ -31,9 +34,9 @@ export function createAssetGenerationNode(type: AssetCanvasStarter, position: { 
   imageModel?: ImageModelRef;
   videoModel?: VideoModelRef;
   videoReferenceMode?: "frame" | "reference";
-  imageResolution?: Extract<AssetCanvasNode, { type: "image" }>["data"]["resolution"];
-  imageAspectRatio?: Extract<AssetCanvasNode, { type: "image" }>["data"]["aspectRatio"];
-  videoAspectRatio?: Extract<AssetCanvasNode, { type: "video" }>["data"]["aspectRatio"];
+  imageResolution?: ImageResolution;
+  imageAspectRatio?: ImageAspectRatio;
+  videoAspectRatio?: VideoAspectRatio;
 } = {}): Extract<AssetCanvasNode, { type: AssetCanvasStarter }> {
   const id = crypto.randomUUID();
   if (type === "image") return {
@@ -43,8 +46,7 @@ export function createAssetGenerationNode(type: AssetCanvasStarter, position: { 
     data: {
       prompt: "",
       ...(options.imageModel ? { model: options.imageModel } : {}),
-      resolution: options.imageResolution ?? DEFAULT_IMAGE_NODE_CONFIG.resolution,
-      aspectRatio: options.imageAspectRatio ?? DEFAULT_IMAGE_NODE_CONFIG.aspectRatio,
+      params: { resolution: options.imageResolution ?? DEFAULT_IMAGE_NODE_CONFIG.resolution, aspectRatio: options.imageAspectRatio ?? DEFAULT_IMAGE_NODE_CONFIG.aspectRatio },
       images: [],
     },
   };
@@ -55,15 +57,14 @@ export function createAssetGenerationNode(type: AssetCanvasStarter, position: { 
     data: {
       prompt: "",
       ...(options.videoModel ? { model: options.videoModel } : {}),
-      resolution: DEFAULT_VIDEO_NODE_CONFIG.resolution,
-      aspectRatio: options.videoAspectRatio ?? DEFAULT_VIDEO_NODE_CONFIG.aspectRatio,
-      duration: DEFAULT_VIDEO_NODE_CONFIG.duration,
+      params: { resolution: DEFAULT_VIDEO_NODE_CONFIG.resolution, aspectRatio: options.videoAspectRatio ?? DEFAULT_VIDEO_NODE_CONFIG.aspectRatio, duration: DEFAULT_VIDEO_NODE_CONFIG.duration },
       references: [],
       ...(options.videoReferenceMode ? { referenceMode: options.videoReferenceMode } : {}),
     },
   };
   if (type === "audio") return { id, type, position, data: { prompt: "" } };
-  return { id, type, position, data: { ...DEFAULT_MODEL_3D_CONFIG, images: [] } };
+  const { model: _model, ...params } = DEFAULT_MODEL_3D_CONFIG;
+  return { id, type, position, data: { params, images: [] } };
 }
 
 export function preferredImageOption(model?: ImageModel, preferredAspectRatio = "1:1"): ImageModel["generationOptions"][number] | undefined {

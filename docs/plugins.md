@@ -786,7 +786,8 @@ and its walk cycle; a model on its own already shows in the Image node's model
 list. Each preset is
 `{ id, title, description?, board, preview? }`, where
 `board` is a JSON file in the package holding `{ nodes, edges }` in the
-board's own node format. A preset holds up to 200 nodes of the kinds that
+board's own node format, each node's settings in its `data.params`. A preset
+saved with them at the top of `data` still loads until beta.7. A preset holds up to 200 nodes of the kinds that
 stand alone (text, image, video, audio, 3D, group and plugin nodes) and no
 outputs or project media (no `assetId` anywhere). Installing and
 `plugin:check` refuse one that breaks these rules or links to a node it

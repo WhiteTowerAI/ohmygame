@@ -94,7 +94,7 @@ it.each(["building", "terrain", "tileset"].flatMap((presetId) =>
   const workspace = await store.workspace(project.id);
   const boardId = workspace.boards[0]!.id;
   const current = await store.board(project.id, boardId);
-  const node = { id: "building", type: "image", position: { x: 0, y: 0 }, data: { prompt: "Castle", presetId, materialStyle, resolution: "1K", aspectRatio: "1:1", images: [] } };
+  const node = { id: "building", type: "image", position: { x: 0, y: 0 }, data: { prompt: "Castle", presetId, materialStyle, params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } };
   const response = await app.inject({
     method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`,
     payload: { board: { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { building: node.position } } }, revision: current.revision },
@@ -147,7 +147,7 @@ it.each(["character-sheet", "consistent-sequence"] as const)("sends an expanded 
     id: "expanded-template-prompt",
     type: "image",
     position: { x: 0, y: 0 },
-    data: { prompt, promptExpanded: true, presetId, resolution: "1K", aspectRatio: "16:9", images: [] },
+    data: { prompt, promptExpanded: true, presetId, params: { resolution: "1K", aspectRatio: "16:9" }, images: [] },
   };
   const board = { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { [node.id]: node.position } } };
   const saved = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board, revision: current.revision } });
@@ -167,7 +167,7 @@ it("generates an effect from its saved base prompt without a supplementary promp
     id: "effect",
     type: "image" as const,
     position: { x: 0, y: 0 },
-    data: { prompt: "", effectBasePrompt: "Create a lightning burst.", effectColor: "ice-blue" as const, effectRhythm: "quick" as const, resolution: "1K" as const, aspectRatio: "1:1" as const, images: [] },
+    data: { prompt: "", effectBasePrompt: "Create a lightning burst.", effectColor: "ice-blue" as const, effectRhythm: "quick" as const, params: { resolution: "1K" as const, aspectRatio: "1:1" as const }, images: [] },
   };
   await store.saveBoard(project.id, { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { effect: node.position } } }, current.revision);
   const start = vi.spyOn(store, "start").mockResolvedValue({ id: "effect-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Effects" });
@@ -188,14 +188,14 @@ it("saves an image model's settings on its node and sends them with the request"
     id: "model-settings",
     type: "image" as const,
     position: { x: 0, y: 0 },
-    data: { prompt: "a knight", model: { provider: "plugin.acme.flow.flow", id: "sprite" }, modelParams: { view: "side", directions: 8, outline: false }, resolution: "1K" as const, aspectRatio: "1:1" as const, images: [] },
+    data: { prompt: "a knight", model: { provider: "plugin.acme.flow.flow", id: "sprite" }, params: { resolution: "1K" as const, aspectRatio: "1:1" as const, view: "side", directions: 8, outline: false }, images: [] },
   };
   const board = { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { [node.id]: node.position } } };
   const saved = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board, revision: current.revision } });
   expect(saved.statusCode, saved.body).toBe(200);
-  expect((await store.board(project.id, boardId)).board.nodes[0]!.data).toMatchObject({ modelParams: { view: "side", directions: 8, outline: false } });
+  expect((await store.board(project.id, boardId)).board.nodes[0]!.data).toMatchObject({ params: { view: "side", directions: 8, outline: false } });
   // Settings are plain values by key; a nested value isn't one.
-  const nested = { ...board, nodes: [{ ...node, data: { ...node.data, modelParams: { view: { side: true } } } }] };
+  const nested = { ...board, nodes: [{ ...node, data: { ...node.data, params: { ...node.data.params, view: { side: true } } } }] };
   const refused = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board: nested, revision: (await store.board(project.id, boardId)).revision } });
   expect(refused.statusCode).toBe(400);
 
@@ -214,8 +214,7 @@ it("passes an empty image prompt when a reference provides the subject", async (
     data: {
       prompt: "",
       model: { provider: "provider", id: "reference-subject" },
-      resolution: "1K" as const,
-      aspectRatio: "1:1" as const,
+      params: { resolution: "1K" as const, aspectRatio: "1:1" as const },
       images: [{ type: "library" as const, assetId }],
     },
   };
@@ -266,7 +265,7 @@ it.each(["prompt", "legacy field"])("requires a custom action entered through %s
 it("requires one source image for quick reskin and sends it with the appearance prompt", async () => {
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
   const current = await store.board(project.id, boardId);
-  const node = { id: "reskin", type: "image", position: { x: 0, y: 0 }, data: { prompt: "Red armor", presetId: "quick-reskin", resolution: "1K", aspectRatio: "1:1", images: [] as Array<{ type: "library"; assetId: string }> } };
+  const node = { id: "reskin", type: "image", position: { x: 0, y: 0 }, data: { prompt: "Red armor", presetId: "quick-reskin", params: { resolution: "1K", aspectRatio: "1:1" }, images: [] as Array<{ type: "library"; assetId: string }> } };
   const board = { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { reskin: node.position } } };
   const saved = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board, revision: current.revision } });
   expect(saved.statusCode, saved.body).toBe(200);
@@ -301,8 +300,7 @@ it("requires person and clothing references for the new quick reskin mode", asyn
       prompt: "Use a red jacket",
       presetId: "quick-reskin",
       quickReskinMode: "person-clothing",
-      resolution: "1K",
-      aspectRatio: "1:1",
+      params: { resolution: "1K", aspectRatio: "1:1" },
       images: [
         { type: "library" as const, assetId },
         { type: "library" as const, assetId: clothingAssetId },
@@ -343,8 +341,7 @@ it.each([
       position: { x: 0, y: 0 },
       data: {
         prompt: "Source",
-        resolution: "1K" as const,
-        aspectRatio: "1:1" as const,
+        params: { resolution: "1K" as const, aspectRatio: "1:1" as const },
         images: [],
       },
     };
@@ -354,8 +351,7 @@ it.each([
       position: { x: 480, y: 0 },
       data: {
         prompt,
-        resolution: "1K" as const,
-        aspectRatio: "1:1" as const,
+        params: { resolution: "1K" as const, aspectRatio: "1:1" as const },
         images: [{ type: "node" as const, nodeId: "source" }],
       },
     };

@@ -55,9 +55,10 @@ language later.
 An Image node whose model declares settings of its own (a plugin model's
 [`params`](media-provider-plugins.md)) shows choices next to the model and
 text or numbers as fields, and labels its reference slots when the model names
-them. The node saves only the settings changed from their defaults, as
-`data.modelParams`; choosing another model keeps those it also declares with a
-value that still fits.
+them. The node saves only the settings changed from their defaults, in `data.params`
+beside its `resolution` and `aspectRatio`, so a model can't name a setting of
+its own either of those. Choosing another model keeps those it also declares
+with a value that still fits.
 Canvases made by the Home templates of earlier versions still open as ordinary
 boards. Their introduction text nodes use `pixel-asset-template:<category>` to
 render localized guidance; their saved text also preserves the introduction for
@@ -177,7 +178,8 @@ Text nodes use their own selected model, falling back to the
 Document and Table AI offers the providers' language models and the models of
 coding agents that can run [sealed](coding-agents.md#sealed-turns), such as
 Claude Code's and Codex's. A coding agent's model offers its own effort levels,
-saved on a Text node as `nativeReasoningLevel` instead of `reasoningLevel`.
+saved on a Text node as `params.nativeReasoningLevel` instead of
+`params.reasoningLevel`.
 With no model at all, the picker points to Settings → Providers and Agents,
 and a generation answers 409 with `code: "no_text_model"`. A failure the
 person fixes themselves (signed out, quota, rate limit, access, setup) carries
@@ -213,9 +215,18 @@ left keeps the children fixed in canvas coordinates.
 Generation nodes use these semantic board fields (runtime state and visual size
 do not belong in the board file):
 
-- `audio`: `prompt`, optional `kind` (`speech`, `sound-effect`, `music`), `promptSource`, `model`, the model's audio
-  settings (such as `voiceId` and `speed`), `durationSeconds`, `loop`,
-  `instrumental`, and generated `assetId`.
+- `audio`: `prompt`, optional `kind` (`speech`, `sound-effect`, `music`), `promptSource`, `model`, `params`
+  (the model's audio settings, such as `voiceId` and `speed`, `durationSeconds`,
+  `loop` and `instrumental`), and generated `assetId`.
+
+Every generation node, and a Text node, keeps what it asks its model for in
+`data.params`: an image's `resolution`, `aspectRatio` and the model's own
+settings; a video's `resolution`, `aspectRatio` and `duration`; a 3D model's
+`targetPolycount`, `texture`, `pbr` and options such as `pose`; an animation's
+`heightMeters` and options; a Text node's reasoning level. Boards saved with
+these at the top of `data` open with them moved into `params`, asking the model
+for exactly what they asked before, and canvas_check asks for them to be saved
+that way.
 
 One audio node makes speech, sound effects and music. An optional `kind` selects
 the purpose and its default model; omit it for existing free-form or mixed audio.
@@ -473,7 +484,7 @@ and an explicit model choice; creation alone does not submit it. Model selection
 is separate from image generation defaults. The node has no prompt or output
 size controls and preserves its model if that provider becomes unavailable.
 Its stored image data adds `backgroundRemoval: true`, keeps `prompt` empty and
-uses one `images` reference. Required `resolution` and `aspectRatio` fields stay
+uses one `images` reference. Required `params.resolution` and `params.aspectRatio` stay
 in the file but do not resize processing output. Prompt sources and presets are
 rejected. Ordinary image nodes and **AI image cutout** retain their behavior.
 

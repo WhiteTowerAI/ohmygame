@@ -142,7 +142,7 @@ function animationNodes(imageModels: readonly ImageModel[]): AssetCanvasNode[] {
     type: "image",
     title: gifTitle,
     position: { x: 2 * COLUMN, y: top },
-    data: { prompt: "", resolution: "1K", aspectRatio: "1:1", images: [], sourceInput: true, sourceInputLabel: gifTitle, exampleImage: pixelPresetGifExampleId(ANIMATION_ACTION)! },
+    data: { prompt: "", params: { resolution: "1K", aspectRatio: "1:1" }, images: [], sourceInput: true, sourceInputLabel: gifTitle, exampleImage: pixelPresetGifExampleId(ANIMATION_ACTION)! },
   };
   return [
     ...steps,

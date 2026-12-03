@@ -530,7 +530,7 @@ it.each([0, 1])(
 
 it("asks how many generations to run before Out of date runs a chain", async () => {
   await unmount();
-  const image = (id: string, assetId: string, images: Array<{ type: "node"; nodeId: string }>): AssetCanvasNode => ({ id, type: "image", position: { x: 0, y: 0 }, data: { prompt: id, resolution: "1K", aspectRatio: "1:1", images, assetId } });
+  const image = (id: string, assetId: string, images: Array<{ type: "node"; nodeId: string }>): AssetCanvasNode => ({ id, type: "image", position: { x: 0, y: 0 }, data: { prompt: id, params: { resolution: "1K", aspectRatio: "1:1" }, images, assetId } });
   const board = createAssetCanvasDocument();
   board.nodes = [image("source", "new", []), image("hero", "hero-output", [{ type: "node", nodeId: "source" }]), image("poster", "poster-output", [{ type: "node", nodeId: "hero" }])];
   board.editorLayout.nodes = Object.fromEntries(board.nodes.map((node) => [node.id, node.position]));
@@ -1188,7 +1188,7 @@ describe("canvas grouping interactions", () => {
         data: {
           source: { type: "node", nodeId: model.id },
           actionIds: [],
-          heightMeters: 1.8,
+          params: { heightMeters: 1.8 },
         },
       };
       const independent = imageNode("independent");
