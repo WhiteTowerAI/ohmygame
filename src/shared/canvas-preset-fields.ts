@@ -76,6 +76,91 @@ export function migratePresetFields<T>(value: T, linkedText: (nodeId: string) =>
   return { value: { ...value, nodes: next }, migrated, baked };
 }
 
+// compat: since beta.5.13, remove from beta.7 and 2027-01-05. Asset presets and earlier Home templates saved
+// fields only their editor read: upload slots with an example picture, a reskin's two slots, pixel densities,
+// guide notes it showed read-only, and example prompts. Presets are gone; the nodes open as ordinary ones.
+
+const TEMPLATE_FIELDS = ["sourceInput", "sourceInputLabel", "exampleImage", "quickReskinMode", "pixelStyle"] as const;
+const PIXEL_LEVEL_TITLES: Record<string, string> = { coarse: "Coarse Pixels", classic: "Classic Pixels", detailed: "Fine Pixels" };
+/** Instructions that made a text node a template's read-only guide; its text was saved beside them. */
+const templateGuide = (instruction: unknown) => typeof instruction === "string"
+  && ["pixel-asset-template", "asset-canvas-template", "effect-library"].some((prefix) => instruction.startsWith(prefix));
+
+/** An upload slot nothing was uploaded to, which only showed an example picture. */
+const emptySlot = (node: unknown) => {
+  const { type, data } = (node ?? {}) as { type?: unknown; data?: Record<string, unknown> };
+  return type === "image" && data?.sourceInput === true && typeof data.assetId !== "string";
+};
+
+/** Drops references to `removed` from a node's reference lists. */
+function withoutReferences(node: unknown, removed: ReadonlySet<unknown>): unknown {
+  const record = node as NodeRecord;
+  if (!record?.data || typeof record.data !== "object") return node;
+  const kept = (list: unknown[]) => list.filter((reference) => !((reference as { type?: unknown })?.type === "node" && removed.has((reference as { nodeId?: unknown }).nodeId)));
+  const lists = Object.fromEntries((["images", "references"] as const).flatMap((key) => {
+    const list = record.data[key];
+    return Array.isArray(list) && kept(list).length !== list.length ? [[key, kept(list)]] : [];
+  }));
+  const inputs = record.data.inputs && typeof record.data.inputs === "object" ? record.data.inputs as Record<string, unknown> : undefined;
+  const changedInputs = inputs && Object.values(inputs).some((list) => Array.isArray(list) && kept(list).length !== list.length)
+    ? { inputs: Object.fromEntries(Object.entries(inputs).map(([key, list]) => [key, Array.isArray(list) ? kept(list) : list])) } : {};
+  return Object.keys(lists).length || "inputs" in changedInputs ? { ...record, data: { ...record.data, ...lists, ...changedInputs } } : node;
+}
+
+/**
+ * Turns the template fields nodes kept into ordinary nodes: a filled upload slot is the image it holds, an
+ * empty one a note in its place, a density group is titled after its density, and a guide is a text note.
+ * Returns the ids of the nodes changed.
+ */
+export function migrateTemplateFields<T>(value: T): { value: T; migrated: string[] } {
+  const nodes = value && typeof value === "object" ? (value as { nodes?: unknown }).nodes : undefined;
+  if (!Array.isArray(nodes)) return { value, migrated: [] };
+  const migrated = new Set<string>();
+  // An empty slot had nothing to give the nodes that read it; generating them used its example. As an image
+  // node it would generate from an empty prompt and fail what reads it, so they read nothing in its place
+  // and keep an open reference slot to upload to.
+  const empty = new Set(nodes.filter(emptySlot).map((node) => (node as NodeRecord).id));
+  const next = nodes.map((node: unknown) => {
+    if (empty.size && !emptySlot(node)) {
+      const kept = withoutReferences(node, empty);
+      if (kept !== node) {
+        migrated.add(String((node as NodeRecord).id));
+        node = kept;
+      }
+    }
+    const record = node as NodeRecord & { title?: unknown };
+    const data = record?.data;
+    if (!data || typeof data !== "object") return node;
+    const rest = Object.fromEntries(Object.entries(data).filter(([key]) => !(TEMPLATE_FIELDS as readonly string[]).includes(key)));
+    const changed = TEMPLATE_FIELDS.some((field) => field in data);
+    if (record.type === "image" && data.sourceInput === true) {
+      migrated.add(String(record.id));
+      const label = typeof data.sourceInputLabel === "string" && data.sourceInputLabel.trim() && record.title === undefined ? { title: data.sourceInputLabel.trim() } : {};
+      const { data: _data, ...shell } = record;
+      if (typeof data.assetId === "string") return { ...shell, ...label, type: "asset", data: { assetId: data.assetId, mediaType: "image" } };
+      return { ...shell, ...label, type: "text", data: { text: "", instruction: "" } };
+    }
+    if (record.type === "group" && "pixelStyle" in data) {
+      migrated.add(String(record.id));
+      const level = PIXEL_LEVEL_TITLES[String(data.pixelStyle)];
+      return { ...record, ...(level && record.title === undefined ? { title: level } : {}), data: rest };
+    }
+    if (record.type === "text" && templateGuide(data.instruction)) {
+      migrated.add(String(record.id));
+      return { ...record, data: { ...data, instruction: "" } };
+    }
+    if (record.type === "asset" && "examplePrompt" in data) {
+      migrated.add(String(record.id));
+      const { examplePrompt: _prompt, ...kept } = data;
+      return { ...record, data: kept };
+    }
+    if (!changed) return node;
+    migrated.add(String(record.id));
+    return { ...record, data: rest };
+  });
+  return migrated.size ? { value: { ...value, nodes: next }, migrated: [...migrated] } : { value, migrated: [] };
+}
+
 /** Linked text from the nodes of one payload: a text node's text; other kinds aren't known here. */
 export const textNodeText = (value: unknown) => (nodeId: string): string | undefined => {
   const nodes = (value as { nodes?: unknown })?.nodes;
@@ -85,9 +170,9 @@ export const textNodeText = (value: unknown) => (nodeId: string): string | undef
 
 /**
  * Nodes an earlier version saved, in the current shape: old audio nodes, settings into params, presets into
- * prompts. A preset reads linked text from the text nodes beside it.
+ * prompts, template fields into ordinary nodes. A preset reads linked text from the text nodes beside it.
  */
 export function migrateSavedNodes<T>(value: T): T {
   const nodes = migrateNodeParams(migrateLegacyAudioNodes(value).value).value;
-  return migratePresetFields(nodes, textNodeText(nodes)).value;
+  return migrateTemplateFields(migratePresetFields(nodes, textNodeText(nodes)).value).value;
 }

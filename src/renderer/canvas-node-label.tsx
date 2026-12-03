@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Pencil, RefreshCw, type IconComponent } from "./icons.js";
 import { t } from "./i18n.js";
-import { localizedTemplateText } from "./template-text.js";
 
 export interface CanvasNodeDetails {
   title?: string;
@@ -57,8 +56,8 @@ export function CanvasNodeLabel({ icon: Icon, label, details, titleEditor, trail
   trailing?: ReactNode;
   className?: string;
 }) {
-  const title = localizedTemplateText(details?.title);
-  return <header className={`canvas-media-node-label canvas-node-label ${className}`} title={localizedTemplateText(details?.description)}>
+  const title = details?.title;
+  return <header className={`canvas-media-node-label canvas-node-label ${className}`} title={details?.description}>
     <Icon size={14} />
     {details?.rename ? <CanvasNodeRenameInput name={title || label} placeholder={label} onFinish={details.rename} /> : title ? <span title={title}>{title}</span> : titleEditor ?? <span title={label}>{label}</span>}
     {trailing ? <div className="canvas-node-meta">{trailing}</div> : null}

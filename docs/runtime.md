@@ -949,7 +949,6 @@ example revision under its data directory, so downloaded examples can be played
 or remixed offline. When the bundled catalog switches revisions, the daemon
 removes older revision caches in the background at startup. Remixed projects
 keep their own workspace copies.
-Asset presets are available in the canvas.
 
 ![New project dialog showing Web Game and the available project types](assets/new-project-dialog.webp)
 

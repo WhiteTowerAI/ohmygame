@@ -83,7 +83,6 @@ vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   addCanvasMedia: upload,
   getWorkspaceAsset: async () => new Blob(),
 }));
-const { setTemplateExampleStore } = await import("../src/renderer/template-example-cache.js");
 const { CanvasAssetProvider, canvasAssetSources } = await import("../src/renderer/use-workspace-asset-url.js");
 // A video the canvas has, for the tools that preview it.
 const VIDEO = { id: "video", name: "clip.mp4", path: "clip.mp4", size: 1, mediaType: "video" as const, contentType: "video/mp4", createdAt: "2026-01-01T00:00:00.000Z" };
@@ -343,92 +342,6 @@ it("shows only the frame-strip button for a selected video", async () => {
   expect(container.textContent).not.toContain("Extract video frames");
   await act(async () => button.click());
   expect(container.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBe("Pull frame strip");
-});
-
-it("turns a template example into the node's output before running a media tool", async () => {
-  const fetchExample = vi.fn(async () => new Response(new Blob(["pixels"], { type: "image/webp" })));
-  vi.stubGlobal("fetch", fetchExample);
-  runMedia.mockRejectedValue(new Error("Split failed"));
-  await act(async () => captured.props!.onNodesChange!([
-    { type: "add", item: { id: "example", type: "image", position: { x: 0, y: 600 }, data: { prompt: "", images: [], exampleImage: "classic/monster" } } },
-    { type: "add", item: { id: "reference", type: "image", position: { x: 600, y: 600 }, data: { prompt: "", images: [], sourceInput: true, exampleImage: "reference/creature" } } },
-  ]));
-  await select("reference");
-  expect(container.querySelector(".asset-media-toolbar")).toBeNull();
-  await select("example");
-  await chooseTool("Grid split", "4 cells (2 × 2)");
-  expect(fetchExample).toHaveBeenCalledTimes(1);
-  expect(upload).toHaveBeenCalledWith("p", expect.objectContaining({ name: "monster.webp" }), "image/webp");
-  expect(captured.props!.nodes.find((node) => node.id === "example")?.data.assetId).toBe("materialized");
-  expect(runMedia).toHaveBeenCalledWith("p", {
-    boardId: "b",
-    operation: "split-image-grid", assetIds: ["materialized"],
-    options: { columns: 2, rows: 2, format: "png" },
-  });
-});
-
-const imageRuntime = (id: string) => captured.props!.nodes.find((node) => node.id === id)!.data.imageRuntime as ImageNodeRuntime & { error?: string };
-
-it("generates from a template reference slot by uploading its example", async () => {
-  const fetchExample = vi.fn(async () => new Response(new Blob(["pixels"], { type: "image/webp" })));
-  vi.stubGlobal("fetch", fetchExample);
-  await act(async () => captured.props!.onNodesChange!([
-    { type: "add", item: { id: "reference", type: "image", position: { x: 0, y: 600 }, data: { prompt: "", images: [], sourceInput: true, exampleImage: "reference/creature" } } },
-    { type: "add", item: { id: "generator", type: "image", position: { x: 600, y: 600 }, data: { prompt: "a slime", model: { provider: "google", id: "image-ref" }, resolution: "1K", aspectRatio: "1:1", images: [{ type: "node", nodeId: "reference" }] } } },
-  ]));
-  const reference = imageRuntime("generator").references[0]!;
-  expect(reference.assetId).toBeUndefined();
-  expect(reference.exampleUrl).toBe("https://assets.ohmygame.ai/template-examples/pixel/reference/creature.webp");
-
-  await act(async () => imageRuntime("generator").onGenerate());
-
-  expect(fetchExample).toHaveBeenCalledWith("https://assets.ohmygame.ai/template-examples/pixel/reference/creature.webp");
-  expect(upload).toHaveBeenCalledWith("p", expect.objectContaining({ name: "creature.webp" }), "image/webp");
-  expect(captured.props!.nodes.find((node) => node.id === "reference")?.data.assetId).toBe("materialized");
-  const saved = save.mock.calls.at(-1)![0] as { nodes: Array<{ id: string; data: { assetId?: string } }> };
-  expect(saved.nodes.find((node) => node.id === "reference")?.data.assetId).toBe("materialized");
-  expect(generate).toHaveBeenCalledWith("generator");
-  expect(save.mock.invocationCallOrder.at(-1)).toBeLessThan(generate.mock.invocationCallOrder.at(-1)!);
-});
-
-it("keeps each example it fetches and generates from that copy while offline", async () => {
-  const saved = new Map<string, Blob>();
-  setTemplateExampleStore({ get: async (url) => saved.get(url), put: async (url, image) => { saved.set(url, image); } });
-  const exampleUrl = "https://assets.ohmygame.ai/template-examples/pixel/reference/creature.webp";
-  const addSlot = (suffix: string) => act(async () => captured.props!.onNodesChange!([
-    { type: "add", item: { id: `reference-${suffix}`, type: "image", position: { x: 0, y: 600 }, data: { prompt: "", images: [], sourceInput: true, exampleImage: "reference/creature" } } },
-    { type: "add", item: { id: `generator-${suffix}`, type: "image", position: { x: 600, y: 600 }, data: { prompt: "a slime", model: { provider: "google", id: "image-ref" }, resolution: "1K", aspectRatio: "1:1", images: [{ type: "node", nodeId: `reference-${suffix}` }] } } },
-  ]));
-  try {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Blob(["pixels"], { type: "image/webp" }))));
-    await addSlot("online");
-    await act(async () => imageRuntime("generator-online").onGenerate());
-    expect(saved.has(exampleUrl)).toBe(true);
-
-    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
-    upload.mockClear();
-    generate.mockClear();
-    await addSlot("offline");
-    await act(async () => imageRuntime("generator-offline").onGenerate());
-    expect(upload).toHaveBeenCalledWith("p", expect.objectContaining({ name: "creature.webp" }), "image/webp");
-    expect(generate).toHaveBeenCalledWith("generator-offline");
-  } finally {
-    setTemplateExampleStore({ get: async () => undefined, put: async () => undefined });
-  }
-});
-
-it("reports an unavailable template example instead of generating", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 404 })));
-  await act(async () => captured.props!.onNodesChange!([
-    { type: "add", item: { id: "reference", type: "image", position: { x: 0, y: 600 }, data: { prompt: "", images: [], sourceInput: true, exampleImage: "reference/creature" } } },
-    { type: "add", item: { id: "generator", type: "image", position: { x: 600, y: 600 }, data: { prompt: "a slime", model: { provider: "google", id: "image-ref" }, resolution: "1K", aspectRatio: "1:1", images: [{ type: "node", nodeId: "reference" }] } } },
-  ]));
-
-  await act(async () => imageRuntime("generator").onGenerate());
-
-  expect(upload).not.toHaveBeenCalled();
-  expect(generate).not.toHaveBeenCalled();
-  expect(imageRuntime("generator").error).toBe("Could not load the example image. Check your network connection and try again.");
 });
 
 it("runs a grid preset immediately without a confirmation dialog", async () => {
