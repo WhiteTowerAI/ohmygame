@@ -14,7 +14,7 @@ describe("Asset Canvas node serialization", () => {
     canvas.nodes = [node]; canvas.editorLayout.nodes[node.id] = node.position;
     expect(isAssetCanvasDocument(canvas)).toBe(true);
     expect(node.data).toMatchObject({ backgroundRemoval: true, model: { provider: "plugin.fal", id: "cutout" } });
-    for (const patch of [{ prompt: "Redraw" }, { images: [{ type: "library", assetId: "a" }, { type: "library", assetId: "b" }] }, { presetId: "character-sheet" }, { sourceInput: true }, { effectBasePrompt: "Redraw" }, { generationMode: "all-actions" }]) {
+    for (const patch of [{ prompt: "Redraw" }, { images: [{ type: "library", assetId: "a" }, { type: "library", assetId: "b" }] }, { sourceInput: true }, { transparentBackground: true }, { generationMode: "all-actions" }]) {
       const changed = structuredClone(canvas); Object.assign(changed.nodes[0]!.data, patch);
       expect(() => validateAssetCanvasDocument(changed)).toThrow();
     }
@@ -52,23 +52,13 @@ describe("Asset Canvas node serialization", () => {
     expect(isAssetCanvasDocument(canvas)).toBe(true);
   });
 
-  it("persists Effects settings as editable data", () => {
-    const data = { effectBasePrompt: "A blue impact", effectColor: "ice-blue" as const, effectRhythm: "quick" as const, prompt: "One stationary viewpoint" };
-    const node = toAssetCanvasNode({ id: "effect", type: "image", position: { x: 0, y: 0 }, data });
-    expect(node.data).toMatchObject(data);
+  it("keeps an image node's request for a transparent background", () => {
+    const node = toAssetCanvasNode({ id: "effect", type: "image", position: { x: 0, y: 0 }, data: { prompt: "A blue impact", transparentBackground: true } });
+    expect(node.data).toMatchObject({ prompt: "A blue impact", transparentBackground: true });
     const canvas = createAssetCanvasDocument();
     canvas.nodes = [node];
     canvas.editorLayout.nodes.effect = node.position;
     expect(isAssetCanvasDocument(canvas)).toBe(true);
-  });
-
-  it("omits inferred material styles for older daemons but preserves nondefault styles", () => {
-    for (const [presetId, materialStyle] of [["building", "pixel"], ["character-sheet", "general"], ["building", "general"]] as const) {
-      const node = toAssetCanvasNode({ id: materialStyle, type: "image", position: { x: 0, y: 0 }, data: { presetId, materialStyle, prompt: "Castle", resolution: "1K", aspectRatio: "1:1", images: [] } });
-      if (node.type !== "image") throw new Error("Expected an image node");
-      expect(node.data.presetId).toBe(presetId);
-      expect(node.data.materialStyle).toBe(presetId === "building" && materialStyle === "general" ? "general" : undefined);
-    }
   });
   it("keeps resize history and serialization while rejecting invalid node dimensions", () => {
     const canvas = createAssetCanvasDocument();
@@ -105,11 +95,11 @@ describe("Asset Canvas node serialization", () => {
     const node = toAssetCanvasNode({ id: "3d", type: "model-3d", position: { x: 0, y: 0 }, data: {
       model3DConfig: { model: { provider: model.provider, id: model.id }, targetPolycount: 4_000, texture: true, pbr: true }, images: [],
     } }, [model]);
-    expect(node.data).toMatchObject({ model: { provider: model.provider, id: model.id }, targetPolycount: 800, texture: false, pbr: false });
+    expect(node.data).toMatchObject({ model: { provider: model.provider, id: model.id }, params: { targetPolycount: 800, texture: false, pbr: false } });
     const unavailable = toAssetCanvasNode({ id: "3d", type: "model-3d", position: { x: 0, y: 0 }, data: {
       model3DConfig: { model: { provider: "disabled-studio", id: "props" }, targetPolycount: 4_000, texture: true, pbr: false }, images: [],
     } }, [model]);
-    expect(unavailable.data).toMatchObject({ model: { provider: "disabled-studio", id: "props" }, targetPolycount: 4_000 });
+    expect(unavailable.data).toMatchObject({ model: { provider: "disabled-studio", id: "props" }, params: { targetPolycount: 4_000 } });
   });
   it("records node changes in history independently of viewport movement and JSON key order", () => {
     const canvas = createAssetCanvasDocument();
@@ -131,13 +121,13 @@ describe("Asset Canvas node serialization", () => {
     } as unknown as Parameters<typeof toAssetCanvasNode>[0]);
     expect(node.data).toMatchObject({ model: { provider: "anthropic", id: "claude-3-haiku" } });
     expect((node.data as { model: object }).model).toEqual({ provider: "anthropic", id: "claude-3-haiku" });
-    expect(node.data).toHaveProperty("reasoningLevel", "high");
+    expect(node.data).toHaveProperty("params", { reasoningLevel: "high" });
 
     const canvas = createAssetCanvasDocument();
     canvas.nodes = [node];
     canvas.editorLayout.nodes = { "text-1": { x: 0, y: 0 } };
     expect(isAssetCanvasDocument(canvas)).toBe(true);
-    (node.data as { reasoningLevel: string }).reasoningLevel = "turbo";
+    (node.data as { params: { reasoningLevel: string } }).params.reasoningLevel = "turbo";
     expect(isAssetCanvasDocument(canvas)).toBe(false);
   });
   it("saves a coding agent model's own effort on a text node", () => {
@@ -147,16 +137,16 @@ describe("Asset Canvas node serialization", () => {
       position: { x: 0, y: 0 },
       data: { text: "", instruction: "", textModel: { provider: "codex-cli", id: "gpt-6.2-sol" }, nativeReasoningLevel: "xhigh" },
     } as unknown as Parameters<typeof toAssetCanvasNode>[0]);
-    expect(node.data).toEqual({ text: "", instruction: "", model: { provider: "codex-cli", id: "gpt-6.2-sol" }, nativeReasoningLevel: "xhigh" });
+    expect(node.data).toEqual({ text: "", instruction: "", model: { provider: "codex-cli", id: "gpt-6.2-sol" }, params: { nativeReasoningLevel: "xhigh" } });
     const canvas = createAssetCanvasDocument();
     canvas.nodes = [node];
     canvas.editorLayout.nodes = { "text-1": { x: 0, y: 0 } };
     expect(isAssetCanvasDocument(canvas)).toBe(true);
-    (node.data as { nativeReasoningLevel: string }).nativeReasoningLevel = "";
+    (node.data as { params: { nativeReasoningLevel: string } }).params.nativeReasoningLevel = "";
     expect(isAssetCanvasDocument(canvas)).toBe(false);
   });
   it.each(["text", "image", "video", "audio", "model-3d", "animate-3d", "asset", "document"] as const)("preserves %s node metadata without runtime fields", (type) => {
-    const node = toAssetCanvasNode({ id: "node", type, position: { x: 0, y: 0 }, title: "Player", description: "Main character", data: { documentId: "rules", assetId: "reference", text: "Rules", nodeDetails: { title: "Runtime name", label: "Runtime label", edit: () => {} } } });
+    const node = toAssetCanvasNode({ id: "node", type, position: { x: 0, y: 0 }, title: "Player", description: "Main character", data: { documentId: "rules", assetId: "reference", text: "Rules", nodeDetails: { title: "Runtime name", edit: () => {} } } });
     expect(node).toMatchObject({ title: "Player", description: "Main character" });
     expect(node.data).not.toHaveProperty("nodeDetails");
   });
@@ -166,7 +156,7 @@ describe("Asset Canvas node serialization", () => {
       voiceId: "zh_male_m191_uranus_bigtts", speed: 25, assetId: "audio-1", audioRuntime: { models: [], providers: [] },
     } as unknown as Parameters<typeof toAssetCanvasNode>[0]["data"] });
     expect(node.type).toBe("audio");
-    expect(node.data).toEqual({ prompt: "欢迎来到雾港。", promptSource: { type: "node", nodeId: "script" }, model: { provider: "volcengine-tts", id: "seed-tts-2.0" }, voiceId: "zh_male_m191_uranus_bigtts", speed: 25, assetId: "audio-1" });
+    expect(node.data).toEqual({ prompt: "欢迎来到雾港。", promptSource: { type: "node", nodeId: "script" }, model: { provider: "volcengine-tts", id: "seed-tts-2.0" }, params: { voiceId: "zh_male_m191_uranus_bigtts", speed: 25 }, assetId: "audio-1" });
     const canvas = createAssetCanvasDocument();
     canvas.nodes = [
       node,
@@ -175,13 +165,13 @@ describe("Asset Canvas node serialization", () => {
     canvas.editorLayout.nodes = { narration: { x: 0, y: 0 }, script: { x: 0, y: 200 } };
     expect(isAssetCanvasDocument(canvas)).toBe(true);
     if (canvas.nodes[0]!.type !== "audio") throw new Error("Expected audio node");
-    canvas.nodes[0]!.data.speed = 200;
+    canvas.nodes[0]!.data.params!.speed = 200;
     expect(isAssetCanvasDocument(canvas)).toBe(false);
   });
   it("round-trips an audio node's length, loop and instrumental settings", () => {
-    const data = { prompt: "Quiet harbor theme", instrumental: false, durationSeconds: 60, loop: true, assetId: "music-1" };
-    const node = toAssetCanvasNode({ id: "music", type: "audio", position: { x: 10, y: 20 }, data: { ...data, audioModel: { provider: "audio-provider", id: "audio-model" } } });
-    expect(node).toMatchObject({ type: "audio", data: { ...data, model: { provider: "audio-provider", id: "audio-model" } } });
+    const params = { instrumental: false, durationSeconds: 60, loop: true };
+    const node = toAssetCanvasNode({ id: "music", type: "audio", position: { x: 10, y: 20 }, data: { prompt: "Quiet harbor theme", ...params, assetId: "music-1", audioModel: { provider: "audio-provider", id: "audio-model" } } });
+    expect(node).toMatchObject({ type: "audio", data: { prompt: "Quiet harbor theme", params, assetId: "music-1", model: { provider: "audio-provider", id: "audio-model" } } });
     const board = createAssetCanvasDocument();
     board.nodes = [node];
     board.editorLayout.nodes = { music: { x: 10, y: 20 } };
@@ -208,7 +198,7 @@ describe("3D processing node serialization", () => {
     expect(normalizeModel3DConfig({ model, targetPolycount: 20000 }, model, "remesh").targetPolycount).toBe(20000);
     const saved = { model: { provider: model.provider, id: model.id }, targetPolycount: 1800000 };
     expect(normalizeModel3DConfig(saved, undefined, "remesh").targetPolycount).toBe(1800000);
-    expect(buildModel3DToolRequest(saved, [], "remesh").targetPolycount).toBe(1800000);
+    expect(buildModel3DToolRequest(saved, "remesh").targetPolycount).toBe(1800000);
   });
   it.each(["meshy", "tripo"])("uses %s remesh limits for a native connection saved without runtime catalog data", (provider) => {
     const node = toAssetCanvasNode({ id: "remesh", type: "model-3d", position: { x: 0, y: 0 }, data: {
@@ -216,8 +206,8 @@ describe("3D processing node serialization", () => {
       model3DConfig: { model: { provider, id: MODEL3D_CONNECTION_ID }, targetPolycount: 500_000, texture: true, pbr: false },
     } });
     if (node.type !== "model-3d") throw new Error("Expected model node");
-    expect(node.data.targetPolycount).toBe(provider === "meshy" ? 30_000 : 4_000);
-    expect(buildModel3DToolRequest(node.data, [], node.data.operation).targetPolycount).toBe(node.data.targetPolycount);
+    expect(node.data.params.targetPolycount).toBe(provider === "meshy" ? 30_000 : 4_000);
+    expect(buildModel3DToolRequest({ ...node.data.params, model: node.data.model }, node.data.operation).targetPolycount).toBe(node.data.params.targetPolycount);
   });
   it("keeps remesh face counts above the geometry model's generation limit in saved requests", () => {
     const node = toAssetCanvasNode({ id: "remesh", type: "model-3d", position: { x: 0, y: 0 }, data: {
@@ -226,8 +216,8 @@ describe("3D processing node serialization", () => {
     } });
     if (node.type !== "model-3d") throw new Error("Expected model node");
     const saved = JSON.parse(JSON.stringify(node.data));
-    expect(saved.targetPolycount).toBe(300_000);
-    expect(buildModel3DToolRequest(saved, [], saved.operation).targetPolycount).toBe(300_000);
+    expect(saved.params.targetPolycount).toBe(300_000);
+    expect(buildModel3DToolRequest({ ...saved.params, model: saved.model }, saved.operation).targetPolycount).toBe(300_000);
   });
   it("keeps source, prompt links and operation versions in history and clipboard", async () => {
     const { createCanvasClipboard, duplicateCanvasSelection, parseCanvasClipboard } = await import("../src/renderer/asset-canvas-clipboard.js");
@@ -238,7 +228,7 @@ describe("3D processing node serialization", () => {
       model3DOperation: "retexture", model3DSource: { type: "node", nodeId: "source" }, prompt: "Worn metal", promptSource: { type: "node", nodeId: "style" },
       model3DOptions: { textureModel: "v3.5-20260815", textureQuality: "detailed" }, images: [],
     } });
-    expect(node.data).toMatchObject({ operation: "retexture", source: { nodeId: "source" }, promptSource: { nodeId: "style" }, options: { textureModel: "v3.5-20260815" } });
+    expect(node.data).toMatchObject({ operation: "retexture", source: { nodeId: "source" }, promptSource: { nodeId: "style" }, params: { textureModel: "v3.5-20260815" } });
     const value = createCanvasClipboard("project", [source, text, node], []);
     expect(parseCanvasClipboard(JSON.stringify(value))).toBeDefined();
     let next = 0;
@@ -252,7 +242,7 @@ describe("3D processing node serialization", () => {
     } });
     const canvas = createAssetCanvasDocument(); canvas.nodes = [node]; canvas.editorLayout.nodes = { animation: node.position };
     expect(isAssetCanvasDocument(canvas)).toBe(true);
-    expect(node.data).toMatchObject({ model: { provider: "tripo" }, actionIds: ["preset:quadruped:walk"], options: { rigModel } });
+    expect(node.data).toMatchObject({ model: { provider: "tripo" }, actionIds: ["preset:quadruped:walk"], params: { rigModel } });
     const legacy = toAssetCanvasNode({ id: "legacy", type: "animate-3d", position: { x: 0, y: 0 }, data: { actionIds: [0, 30] } });
     expect(legacy.data).not.toHaveProperty("model"); expect(legacy.data).toMatchObject({ actionIds: [0, 30] });
   });
@@ -266,7 +256,7 @@ describe("3D processing node serialization", () => {
 it("serializes all audio settings without runtime state", () => {
   const settings = { voiceId: "S_character", voiceKind: "cloned" as const, pitch: -4, volume: 20, speed: 10, language: "en", style: "warm", output: { format: "wav" as const, sampleRate: 48000 as const } };
   const node = toAssetCanvasNode({ id: "scene", type: "audio", position: { x: 10, y: 20 }, data: { ...settings, audioModel: { provider: "volcengine-tts", id: "seed-audio-1.0" }, prompt: "Use @Audio8", audioAsset: { metadata: { durationMs: 1000 } } } });
-  expect(node.data).toMatchObject({ ...settings, prompt: "Use @Audio8", model: { provider: "volcengine-tts", id: "seed-audio-1.0" } });
+  expect(node.data).toMatchObject({ params: settings, prompt: "Use @Audio8", model: { provider: "volcengine-tts", id: "seed-audio-1.0" } });
   expect(node.data).not.toHaveProperty("audioAsset");
   const canvas = createAssetCanvasDocument(); canvas.nodes = [node]; canvas.editorLayout.nodes.scene = { x: 10, y: 20 };
   expect(isAssetCanvasDocument(canvas)).toBe(true);

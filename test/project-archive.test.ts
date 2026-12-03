@@ -58,6 +58,9 @@ describe("project archive export", () => {
       "src/main.js": "start()",
       "levels/build/keep.txt": "level build data",
       ".gitignore": "dist\n",
+      ".agents/skills/pixel/SKILL.md": "Draw pixels.",
+      ".agents/skills/.ohmygame-staging-ab1234/old/pixel/SKILL.md": "Previous copy.",
+      ".agents/skills/.ohmygame-staging-ab1234/new/unused/SKILL.md": "Unselected.",
       ".ohmygame/assets.json": "{}",
       ".ohmygame/asset-previews/hero.png": "preview",
       "canvas/board.json": "{}",
@@ -103,6 +106,7 @@ describe("project archive export", () => {
     const archive = await readArchive(await exportProjectArchive(project));
 
     expect(Object.keys(archive).sort()).toEqual([
+      ".agents/skills/pixel/SKILL.md",
       ".gitignore",
       ".ohmygame/asset-previews/hero.png",
       ".ohmygame/assets.json",
@@ -452,7 +456,7 @@ describe("project archive import", () => {
     ).toHaveLength(1);
   });
 
-  it("gives the project a new identity and binds its Canvas generation history", async () => {
+  it("gives the project a new identity and keeps its Canvas generation history as it was", async () => {
     const dataDirectory = await temporaryDirectory();
     const projects = new ProjectManager(dataDirectory);
     const job = {
@@ -515,7 +519,7 @@ describe("project archive import", () => {
           "utf8",
         ),
       ),
-    ).toEqual([{ ...job, context: { ...job.context, projectId: project.id } }]);
+    ).toEqual([job]);
     // An archive from before keeps OhMyGame's files in `.data/`; they move into `.ohmygame/`.
     expect(await listFiles(project.workspacePath)).toEqual([
       ".ohmygame/.gitignore",
@@ -527,9 +531,10 @@ describe("project archive import", () => {
       "canvas/jobs.json",
       "ohmygame.json",
     ]);
-    expect(
-      JSON.parse(await readFile(path.join(project.workspacePath, ".ohmygame/assets.json"), "utf8")),
-    ).toMatchObject({ previews: { "art/hero.png": ".ohmygame/asset-previews/hero.jpg" } });
+    const records = JSON.parse(await readFile(path.join(project.workspacePath, ".ohmygame/assets.json"), "utf8"));
+    expect(Object.values(records.assets)).toEqual([
+      { name: "hero.png", path: "art/hero.png", prompt: "A hero", preview: ".ohmygame/asset-previews/hero.jpg" },
+    ]);
     const restored = new ProjectManager(dataDirectory);
     await restored.load();
     expect(restored.get(project.id)).toMatchObject({
@@ -655,11 +660,8 @@ describe("project archive import", () => {
 
   it.each([
     ["not a ZIP file", Buffer.from("not a zip"), "not a valid ZIP archive"],
-    [
-      "no manifest",
-      { "index.html": "game" },
-      "not an OhMyGame project archive",
-    ],
+    ["an empty archive", { "__MACOSX/._x": "", ".DS_Store": "" }, "The ZIP archive is empty."],
+    ["an archive of an empty folder", { "Empty/.DS_Store": "" }, "The ZIP archive is empty."],
     [
       "another format",
       {
@@ -741,6 +743,53 @@ describe("project archive import", () => {
     await expect(
       importProjectArchive(projects, await zipArchive({ ".ohmygame/settings.json": JSON.stringify({ version: 2, name: "Later", type: "web-game" }) })),
     ).rejects.toThrow("exported by a newer version of OhMyGame");
+  });
+
+  it("imports any ZIP file as a project, the one folder it holds as the workspace", async () => {
+    const projects = new ProjectManager(await temporaryDirectory());
+    const recognized: string[] = [];
+    // Finder zips a folder with its resource files beside it; the folder names the project.
+    const zipped = await importProjectArchive(projects, await zipArchive({
+      "Moon Garden/index.html": "<title>Moon</title>",
+      "Moon Garden/src/main.js": "",
+      "Moon Garden/.ohmygame/local/state.json": "{}",
+      "Moon Garden/node_modules/x/index.js": "",
+      "__MACOSX/Moon Garden/._index.html": "",
+      ".DS_Store": "",
+    }), { name: "moon-garden-main", recognize: async (workspace) => { recognized.push(workspace); } });
+    expect(zipped).toMatchObject({ name: "Moon Garden", type: "web-game" });
+    expect((await listFiles(zipped.workspacePath)).filter((file) => !file.startsWith(".ohmygame/"))).toEqual(["index.html", "ohmygame.json", "src/main.js"]);
+    expect(await listFiles(zipped.workspacePath)).not.toContain(".ohmygame/local/state.json");
+    // Files at the root are the workspace, named after the archive; a plugin's type may claim them.
+    const loose = await importProjectArchive(projects, await zipArchive({ "project.godot": "", "main.gd": "" }), {
+      name: "Platformer",
+      recognize: async (workspace) => {
+        recognized.push(workspace);
+        await writeFile(path.join(workspace, "ohmygame.json"), JSON.stringify({ type: "acme/engine:level", plugins: { "acme/engine": "1.0.0" } }));
+      },
+    });
+    expect(loose).toMatchObject({ name: "Platformer", type: "general", pluginType: { id: "acme/engine:level" } });
+    expect(recognized).toHaveLength(2);
+    // A folder that names its type is that type, and isn't asked about.
+    const general = await importProjectArchive(projects, await zipArchive({ "Game/ohmygame.json": JSON.stringify({ type: "general" }) }), {
+      recognize: async (workspace) => { recognized.push(workspace); },
+    });
+    expect(general.type).toBe("general");
+    expect(recognized).toHaveLength(2);
+  });
+
+  it("imports a zipped engine project as the plugin type that recognizes it", async () => {
+    const app = createApp({ dataDirectory: await temporaryDirectory() });
+    apps.push(app);
+    await app.ready();
+    const response = await app.inject({
+      method: "POST",
+      url: "/projects/import?name=platformer-main",
+      headers: { "content-type": PROJECT_ARCHIVE_CONTENT_TYPE },
+      payload: await zipArchive({ "Platformer/project.godot": "config_version=5\n", "Platformer/main.gd": "" }),
+    });
+    expect(response.statusCode).toBe(201);
+    expect(response.json()).toMatchObject({ name: "Platformer", type: "godot-game", pluginType: { id: "ohmygame/godot:godot-game" } });
   });
 
   it("imports a folder as the type its ohmygame.json names", async () => {

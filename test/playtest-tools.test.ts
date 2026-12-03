@@ -289,7 +289,18 @@ describe("game use tool", () => {
       operation: "actTogether",
       players: [{ sessionId: "a", actions: [press] }, { sessionId: "b", actions: [{ type: "click", target: { x: 1, y: 1 } }] }],
     }, undefined, undefined, {} as never)).rejects.toThrow("does not support pointer input");
+    // The schema lists each action's shape once, under actions; a player's actions are checked against it when called.
+    await expect(tool.execute("together-5", {
+      operation: "actTogether",
+      players: [{ sessionId: "a", actions: [press] }, { sessionId: "b", actions: [{ type: "press" }] }],
+    } as never, undefined, undefined, {} as never)).rejects.toThrow("Invalid actions for player b: /players/1/actions");
+    expect(JSON.stringify(tool.parameters).split('"const":"press"')).toHaveLength(2);
     expect(driver.requests).toHaveLength(0);
+    await tool.execute("together-6", {
+      operation: "actTogether",
+      players: [{ sessionId: "a", actions: [press] }, { sessionId: "b", actions: [{ type: "wait", milliseconds: "100" }] }],
+    } as never, undefined, undefined, {} as never);
+    expect(driver.requests).toEqual([{ operation: "actTogether", players: [{ sessionId: "a", actions: [press] }, { sessionId: "b", actions: [{ type: "wait", milliseconds: 100 }] }] }]);
   });
 
   it("rejects actions that the runtime does not advertise", async () => {

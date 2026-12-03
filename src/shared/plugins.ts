@@ -615,6 +615,8 @@ export interface ProjectPluginItem {
   capabilities: string[];
   /** The person allowed what it asks for when it was installed. */
   consented: boolean;
+  /** The names of the Skills it gives the project's agents, while it runs here: its copy's, if the project has one. */
+  skills?: string[];
 }
 
 export interface ProjectPluginsView {

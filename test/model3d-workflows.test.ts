@@ -386,6 +386,9 @@ describe("durable 3D tasks and asset preflight", () => {
     const location = await directory(), media = await projectMedia(location, { "model.glb": await model3DFixture({ textured: false }) });
     const animate = vi.fn(), runner = new ToolRunner(location, { generate: vi.fn() }, { generate: vi.fn(), animate }, undefined, media); await runner.load();
     await expect(runner.run("animate-3d", { path: "model.glb", actionIds: [0] }, undefined, "project")).rejects.toThrow("textured model");
+    // Rig settings are Tripo's; the error names them, so the agent knows what to leave out.
+    await expect(runner.run("animate-3d", { path: "model.glb", actionIds: [0], options: { rigType: "biped", animateInPlace: true } }, undefined, "project"))
+      .rejects.toThrow("This model's animate doesn't take rigType, animateInPlace; leave its options out");
     expect(animate).not.toHaveBeenCalled();
   });
 });

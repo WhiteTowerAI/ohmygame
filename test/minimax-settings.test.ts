@@ -17,7 +17,6 @@ import { PluginIndex, type PluginIndexEntry } from "../src/daemon/plugin-index.j
 import { MinimaxSettingsStore } from "../src/daemon/minimax-settings.js";
 import { createAssetGenerationNode } from "../src/shared/asset-canvas.js";
 import { createCanvasBoard } from "../src/shared/canvas-workspace.js";
-import { canvasNodeContent } from "../src/shared/canvas-node-layout.js";
 import { rehearseMinimaxMigration } from "../scripts/rehearse-minimax-migration.js";
 import { inspectMinimaxMigration } from "../scripts/inspect-minimax-migration.js";
 import { ToolRunner } from "../src/daemon/tools.js";
@@ -219,7 +218,7 @@ describe("MiniMax migration inspection", () => {
     if (node.type !== "video") throw new Error("Expected video node");
     node.data.model = { provider, id: modelId };
     node.data.prompt = secret;
-    return { ...content, nodes: [canvasNodeContent(node)] };
+    return { ...content, nodes: [node] };
   }
   const job = (id: string, status = "running", provider = model.provider) => ({
     id, recoveryId: id, toolId: "generate-video", status, createdAt: "now", title: secret,

@@ -40,7 +40,7 @@ import {
   X,
   type IconComponent,
 } from "./icons.js";
-import { usePluginSlot } from "./project-plugin-contributions.js";
+import { usePluginSlot, useProjectPluginsRevision } from "./project-plugin-contributions.js";
 import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Tree, type NodeRendererProps, type TreeApi } from "react-arborist";
@@ -58,8 +58,9 @@ import { buildsWebPreview, projectEngaged, supportsWebPreview } from "../shared/
 import { isProjectDataPath, isProjectMediaPath } from "../shared/project-layout.js";
 import type { GameTuningState } from "../shared/game-tuning.js";
 import { GameTuningPanel } from "./game-tuning-panel.js";
-import { uploadProjectMedia, createWorkspaceEntry, deleteWorkspaceEntry, setPreviewInputMap, setPreviewPicking, getProjectCover, getProjectCoverState, getWorkspaceFile, listWorkspaceFiles, renameWorkspaceEntry, setProjectCover, listLibrarySources, getWorkspaceAsset } from "./api.js";
+import { uploadProjectMedia, createWorkspaceEntry, deleteWorkspaceEntry, setPreviewInputMap, setPreviewPicking, getProjectCover, getProjectCoverState, getWorkspaceFile, listWorkspaceFiles, renameWorkspaceEntry, setProjectCover, listLibrarySources } from "./api.js";
 import { captureElementImage } from "./page-capture.js";
+import { AssetThumbnailProvider } from "./asset-thumbnail-cache.js";
 import { AssetThumbnail, WorkspaceAssetDialog, assetSortDetail, fileExtension, fileName, filterAssets, hasMediaType, libraryAssetOriginLabel, mediaTypeLabel, type BrowsableAsset, type MediaFilter, type ProjectAssetFilters } from "./asset-browser.js";
 import { sortAssets, type AssetSort } from "./asset-sort.js";
 import { useNearViewport } from "./asset-gallery.js";
@@ -1749,6 +1750,8 @@ export function AssetsView(props: {
   onFilesChanged?: () => void;
 }) {
   const generation = useReadyRuntimeGeneration();
+  // Turning a plugin on or off in the project adds or takes away its sources.
+  const pluginsRevision = useProjectPluginsRevision();
   const [sources, setSources] = useState<LibrarySource[]>([]);
   const [tab, setTab] = useState(PROJECT_ASSETS);
   const [query, setQuery] = useState("");
@@ -1757,15 +1760,17 @@ export function AssetsView(props: {
   const [shown, setShown] = useState<{ path: string }>();
   // A source that fails to list is left out; the project's own tab still works.
   useEffect(() => {
+    const projectId = props.projectId;
+    if (!projectId) { setSources([]); return; }
     let current = true;
-    listLibrarySources().then((next) => {
+    listLibrarySources(projectId).then((next) => {
       if (!current) return;
       setSources(next);
       // A source whose plugin went off, or away, searches afresh when it comes back.
-      forgetSourceSearches((id) => next.some((candidate) => candidate.id === id));
+      forgetSourceSearches(projectId, (id) => next.some((candidate) => candidate.id === id));
     }, () => { if (current) setSources([]); });
     return () => { current = false; };
-  }, [generation]);
+  }, [generation, pluginsRevision, props.projectId]);
   // A source whose plugin is turned off or removed takes the panel back to the project.
   const source = props.projectId ? sources.find((candidate) => candidate.id === tab) : undefined;
   const tabs = sources.length && props.projectId ? <Tabs label={t("assetSources.tabs")} value={source ? source.id : PROJECT_ASSETS} onChange={setTab} tabs={[
@@ -1864,16 +1869,15 @@ function ProjectAssets({
         {filtered ? <Button size="sm" variant="ghost" onClick={resetFilters}>{t("libraryFilters.reset")}</Button> : null}
         <AssetSortSelect value={sort} onChange={setSort} />
       </div>
-      {visibleAssets.length ? <div className="library-tiles">{visibleAssets.map((asset) => (
+      {visibleAssets.length ? <AssetThumbnailProvider key={projectId}><div className="library-tiles">{visibleAssets.map((asset) => (
         <ProjectAssetTile key={asset.path} asset={asset} sort={sort} showKind={showKind} showOrigin={showOrigin} selected={selectedPath === asset.path} onOpen={() => setSelectedPath(asset.path)} />
-      ))}</div> : <Empty title={t("assets.noMatch")} action={filtered ? <Button size="sm" onClick={resetFilters}>{t("libraryFilters.reset")}</Button> : undefined} />}
+      ))}</div></AssetThumbnailProvider> : <Empty title={t("assets.noMatch")} action={filtered ? <Button size="sm" onClick={resetFilters}>{t("libraryFilters.reset")}</Button> : undefined} />}
       {selectedAsset ? <WorkspaceAssetDialog
         asset={selectedAsset}
         onClose={() => setSelectedPath(undefined)}
         onShowInCode={() => { setSelectedPath(undefined); onShowInCode(selectedAsset.path); }}
         // A recording, or any video, is cut down here; the kept part is a new video beside it.
         trimmer={selectedAsset.mediaType === "video" && projectId ? {
-          loadSource: () => getWorkspaceAsset(projectId, selectedAsset.path),
           onSave: async (video) => {
             const { file, mediaType } = trimmedVideoFile(video, fileName(selectedAsset.path));
             const saved = await uploadProjectMedia(projectId, file, mediaType);
@@ -1894,7 +1898,7 @@ const ASSET_KINDS = ["image", "video", "audio", "model"] as const;
  * reference always says so.
  */
 function ProjectAssetTile({ asset, sort, showKind, showOrigin, selected, onOpen }: { asset: BrowsableAsset; sort: AssetSort; showKind: boolean; showOrigin: boolean; selected: boolean; onOpen: () => void }) {
-  const [tile, visible] = useNearViewport<HTMLButtonElement>(asset.mediaType !== "model");
+  const [tile, visible] = useNearViewport<HTMLButtonElement>(asset.mediaType !== "model", true);
   const extension = fileExtension(asset.path).slice(1).toUpperCase();
   const meta = [
     assetSortDetail(asset, sort),

@@ -4,10 +4,19 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProjectPluginChange, ProjectPluginsView } from "../src/shared/plugins.js";
+import type { InstalledSkill, SkillsView } from "../src/shared/skills.js";
 
 let view: ProjectPluginsView;
 let changes: ProjectPluginChange[];
+let skills: SkillsView;
+const skill = (name: string, extra: Partial<InstalledSkill> = {}): InstalledSkill => ({ name, description: `${name} description`, scope: "global", size: 1, scripts: false, readme: false, ...extra });
 const api = {
+  listProjectSkills: vi.fn(async () => skills),
+  setProjectSkillOn: vi.fn(async (_project: string, name: string, on: boolean) => {
+    skills = { ...skills, global: skills.global.map((item) => item.name === name ? { ...item, on } : item) };
+    return skills;
+  }),
+  readSkillFile: vi.fn(async () => new Blob([])),
   getProjectPlugins: vi.fn(async () => view),
   setProjectPlugin: vi.fn(async (_project: string, id: string, on: boolean) => {
     view = { ...view, plugins: view.plugins.map((plugin) => plugin.id === id ? { ...plugin, used: on ? plugin.version : undefined, consented: true } : plugin) };
@@ -23,6 +32,8 @@ const api = {
     changes = changes.map((change) => change.id === id ? { ...change, undone: true } : change);
   }),
 };
+// The Skills tab is hidden in the app for now; these tests cover it as it is when shown.
+vi.doMock(path.resolve("src/renderer/skills-entry.ts"), () => ({ SKILLS_ENTRY_VISIBLE: true }));
 vi.doMock(path.resolve("src/renderer/api.ts"), async () => ({
   ...(await vi.importActual(path.resolve("src/renderer/api.ts"))),
   ...api,
@@ -38,10 +49,14 @@ beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
+  skills = {
+    global: [skill("hit-feel", { on: true }), skill("pixel-16", { on: true }), skill("level-pacing", { on: false })],
+    project: [skill("pixel-16", { scope: "project" })],
+  };
   view = {
     plugins: [
-      { id: "ohmygame/godot", displayName: "Godot", description: "Godot games.", version: "1.0.0", used: "1.0.0", providesType: true, status: "active", capabilities: [], consented: true, everyProject: false },
-      { id: "ohmygame/game-studio", displayName: "Game Studio", description: "Plan games.", version: "1.2.0", used: "1.2.0", providesType: false, status: "active", capabilities: [], consented: true, everyProject: true },
+      { id: "ohmygame/godot", displayName: "Godot", description: "Godot games.", version: "1.0.0", used: "1.0.0", providesType: true, status: "active", capabilities: [], consented: true, everyProject: false, skills: ["godot-game"] },
+      { id: "ohmygame/game-studio", displayName: "Game Studio", description: "Plan games.", version: "1.2.0", used: "1.2.0", providesType: false, status: "active", capabilities: [], consented: true, everyProject: true, skills: ["game-studio", "game-qa"] },
       { id: "acme/tiles", displayName: "Tiles", description: "Tile maps.", version: "2.1.0", providesType: false, capabilities: ["native", "network:tiles.example.com"], consented: false, everyProject: false },
     ],
   };
@@ -206,4 +221,29 @@ it("says when a plugin change isn't recorded yet, and when it was recorded late"
   // The unrecorded one has no file count and no Undo; the late one has both.
   expect(document.body.textContent).not.toContain("0 files");
   expect([...document.querySelectorAll("button")].filter((button) => button.textContent === "Undo")).toHaveLength(1);
+});
+
+it("switches Skills for every project here, beside the project's own and those its plugins bring", async () => {
+  const onChanged = vi.fn();
+  await act(async () => root.render(<ProjectPluginsSheet projectId="p1" open initialTab="skills" busy={false} onClose={() => {}} onChanged={onChanged} />));
+  const groups = [...document.querySelectorAll(".project-plugins-section")].map((section) => [
+    section.querySelector("h3")!.firstChild!.textContent,
+    ...[...section.querySelectorAll(".project-plugin-text strong")].map((name) => name.textContent),
+  ]);
+  // Only plugins running here bring Skills: Tiles is off.
+  expect(groups).toEqual([
+    ["This project", "Pixel 16"],
+    ["All projects", "Hit Feel", "Pixel 16", "Level Pacing"],
+    ["From plugins", "Godot", "Game Studio"],
+  ]);
+  // The project's own Pixel 16 wins over the one for every project.
+  expect(toggle("Pixel 16").disabled).toBe(true);
+  expect(toggle("Level Pacing").getAttribute("aria-checked")).toBe("false");
+  expect(document.querySelector(".project-skills-count")?.textContent).toBe("5 Skills on here");
+  expect([...document.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual(["Plugins2", "Skills5"]);
+
+  await act(async () => toggle("Hit Feel").click());
+  expect(api.setProjectSkillOn).toHaveBeenCalledWith("p1", "hit-feel", false);
+  expect(onChanged).toHaveBeenCalledOnce();
+  expect(document.querySelector(".project-skills-count")?.textContent).toBe("4 Skills on here");
 });

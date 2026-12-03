@@ -14,6 +14,7 @@ import { CHECKPOINT_ENTRY, TURN_END_ENTRY } from "../src/daemon/checkpoint-exten
 import { ConversationManager } from "../src/daemon/conversations.js";
 import { MODEL_3D_MODELS } from "../src/shared/generation-config.js";
 import { generateOnCanvas } from "./canvas-generation.js";
+import { bundledWithStudios } from "./studio-plugins.js";
 
 const apps: ReturnType<typeof createApp>[] = [];
 afterEach(async () => { await Promise.all(apps.splice(0).map((app) => app.close())); });
@@ -440,6 +441,9 @@ describe("daemon", () => {
     // The type's plugin is written at its installed version, which releases up to beta.5.11 require.
     expect(file).toMatchObject({ type: "ohmygame/godot:godot-game", plugins: { "ohmygame/godot": expect.stringMatching(/^\d+\.\d+\.\d+/) } });
     expect(await readdir(godot.json().workspacePath)).toContain("project.godot");
+    const pluginType = await app.inject({ method: "POST", url: "/projects", payload: { projectType: "ohmygame/godot:godot-game" } });
+    expect(pluginType.statusCode).toBe(201);
+    expect(pluginType.json()).toMatchObject({ type: "godot-game", pluginType: godot.json().pluginType });
     expect(general.statusCode).toBe(201);
     expect(general.json()).toMatchObject({ type: "general", webPreviewEnabled: true, preview: { status: "waiting" } });
     expect(await readdir(general.json().workspacePath)).toEqual(["ohmygame.json"]);
@@ -447,6 +451,23 @@ describe("daemon", () => {
     const preview = await app.inject({ method: "POST", url: `/projects/${general.json().id}/preview?reuse=1` });
     expect(preview.statusCode).toBe(409);
     expect(preview.json().error).toContain("dev script");
+  });
+
+  it.each(["missing", "disabled"])("does not create a Godot project if its plugin is %s", async (state) => {
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-godot-off-"));
+    const app = createApp(state === "missing"
+      ? { dataDirectory, bundledPluginsDirectory: dataDirectory }
+      : { dataDirectory, pluginSafeMode: true });
+    apps.push(app);
+
+    const types = (await app.inject({ method: "GET", url: "/project-types" })).json();
+    expect(types).not.toContainEqual(expect.objectContaining({ id: "ohmygame/godot:godot-game" }));
+    for (const payload of [{ type: "godot-game" }, { projectType: "ohmygame/godot:godot-game" }]) {
+      const response = await app.inject({ method: "POST", url: "/projects", payload });
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error).toContain("ohmygame/godot:godot-game");
+    }
+    expect((await app.inject({ method: "GET", url: "/projects" })).json()).toEqual([]);
   });
 
   it("lists projects", async () => {
@@ -677,6 +698,7 @@ describe("daemon", () => {
     const prompt = vi.fn<CodingSession["prompt"]>(async () => {});
     const app = createApp({
       dataDirectory: await mkdtemp(path.join(tmpdir(), "ohmygame-plugin-mention-api-")),
+      bundledPluginsDirectory: await bundledWithStudios(),
       createSession: async () => ({
         messages: [],
         prompt,
@@ -1553,6 +1575,16 @@ describe("daemon", () => {
     expect(await run({ kind: "speech" })).toEqual(tts);
     expect((await app.inject({ method: "DELETE", url: "/audio-models/speech/default" })).statusCode).toBe(204);
     expect((await app.inject({ method: "GET", url: "/audio-models/catalog" })).json().defaultModels).toBeUndefined();
+
+    // Off is for the agent: the person's own canvas run still generates. Automatic turns the kind back on.
+    expect((await app.inject({ method: "PUT", url: "/media-models/music/off" })).statusCode).toBe(204);
+    expect((await app.inject({ method: "GET", url: "/media-models/off" })).json()).toEqual({ usages: ["music"] });
+    expect(await run({ kind: "music" })).toEqual(seed);
+    expect((await app.inject({ method: "PUT", url: settingsUrl, payload: { speech: seed, "sound-effect": "off" } })).json())
+      .toMatchObject({ mediaModelDefaults: { speech: seed }, mediaGenerationOff: ["sound-effect"] });
+    expect((await app.inject({ method: "PUT", url: settingsUrl, payload: { music: "maybe" } })).statusCode).toBe(400);
+    expect((await app.inject({ method: "DELETE", url: "/audio-models/music/default" })).statusCode).toBe(204);
+    expect((await app.inject({ method: "GET", url: "/media-models/off" })).json()).toEqual({ usages: [] });
   });
 
   it("removes unified audio settings and companion downloads, and rejects removed generation options", async () => {
@@ -2143,10 +2175,10 @@ describe("Asset Canvas projects", () => {
     const project = (await app.inject({ method: "POST", url: "/projects", payload: { type: "asset-canvas" } })).json();
 
     const created = await getCanvas(app, project.id);
-    expect(created.board).toMatchObject({ version: 1, nodes: [], edges: [] });
+    expect(created.board).toMatchObject({ version: 2, nodes: [], edges: [], editorLayout: { fitView: true } });
 
     const document = created.board;
-    document.nodes = [{ id: "image", type: "image", position: { x: 96, y: 96 }, data: { prompt: "A lantern", resolution: "1K", aspectRatio: "1:1", images: [] } }];
+    document.nodes = [{ id: "image", type: "image", position: { x: 96, y: 96 }, data: { prompt: "A lantern", params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } }];
     document.editorLayout.nodes = { image: { x: 96, y: 96 } };
     expect((await saveCanvas(app, project.id, document)).statusCode).toBe(200);
 
@@ -2165,10 +2197,14 @@ describe("Asset Canvas projects", () => {
     expect(edited).toEqual(expect.any(String));
     const reordered = Object.fromEntries(Object.entries((await getCanvas(app, project.id)).board).reverse());
     expect((await saveCanvas(app, project.id, reordered as { id: string })).statusCode).toBe(200);
-    const panned = (await getCanvas(app, project.id)).board;
-    panned.editorLayout.viewport = { x: 300, y: 200, zoom: 2 };
+    const panned = (await getCanvas(app, project.id)).board, boardFile = path.join(project.workspacePath, `canvas/boards/${panned.id}.json`), bytes = await readFile(boardFile, "utf8");
+    delete panned.editorLayout.fitView; panned.editorLayout.viewport = { x: 300, y: 200, zoom: 2 };
     expect((await saveCanvas(app, project.id, panned)).statusCode).toBe(200);
     expect((await app.inject(`/projects/${project.id}`)).json().updatedAt).toBe(edited);
+    // The view is kept on this computer, not in the project.
+    expect(await readFile(boardFile, "utf8")).toBe(bytes);
+    expect((await getCanvas(app, project.id)).board.editorLayout).toMatchObject({ viewport: { x: 300, y: 200, zoom: 2 } });
+    expect((await getCanvas(app, project.id)).board.editorLayout).not.toHaveProperty("fitView");
   });
 
   it("rejects canvas documents with unknown node types", async () => {

@@ -38,6 +38,7 @@ import {
   validatePluginManifest,
 } from "../src/shared/plugin-manifest.js";
 import { pluginUiSupportIssues } from "../src/shared/plugin-ui-versions.js";
+import { bundledWithStudios } from "./studio-plugins.js";
 import {
   PLUGIN_SCHEMA_FILE,
   pluginSchemaJson,
@@ -75,10 +76,9 @@ async function solarized() {
   return dir;
 }
 
-/** Game Studio: the bundled skills and icon with the new manifest. */
+/** Game Studio, as it was a plugin: its Skills, icon and manifest. */
 async function gameStudio() {
   const dir = path.join(await temporary(), "game-studio");
-  await cp(path.join(BUNDLED, "game-studio"), dir, { recursive: true });
   await cp(path.join(FIXTURES, "game-studio"), dir, { recursive: true });
   return dir;
 }
@@ -341,6 +341,8 @@ describe("plugin manifest", () => {
     expect(messages(referenceModel({ params: { view: { type: "select", title: "View" } } }))).toContain("/contributes/providers/0/media/image/models/0/params/view/options a select needs options");
     expect(messages(referenceModel({ maxReferenceImages: 1, referenceImageLabels: ["Lower", "Upper"] }))).toContain("/contributes/providers/0/media/image/models/0/referenceImageLabels must not name more pictures than maxReferenceImages");
     expect(messages(referenceModel({ params: Object.fromEntries(Array.from({ length: 17 }, (_, index) => [`p${index}`, { type: "text", title: "P" }])) }))).toContain("/contributes/providers/0/media/image/models/0/params at most 16 settings");
+    // Every image node already has these, so a model's own setting can't take their names.
+    expect(messages(referenceModel({ params: { aspectRatio: { type: "text", title: "Ratio" } } }))).toContain("/contributes/providers/0/media/image/models/0/params/aspectRatio is a reserved name for image models");
     // Audio and 3D: what each model makes and takes.
     const audio = { models: [{ id: "voice", kinds: ["speech"], readsText: true, voices: [{ id: "amy", name: "Amy" }], formats: ["mp3", "wav"] }, { id: "sfx", kinds: ["sound-effect"], minDurationSeconds: 1, maxDurationSeconds: 20 }] };
     for (const channels of [[1], [2], [1, 2], [], [0], [3], [1, 1], ["1"]]) {
@@ -895,6 +897,7 @@ describe("plugin index", () => {
     expect(manifest.contributes?.tools?.map((tool) => tool.name)).toEqual([
       "godot_status",
       "run_headless",
+      "run_game",
       "export_web",
     ]);
     expect(Object.keys(result.entry.toolSchemas ?? {}).length).toBeGreaterThan(0);
@@ -1508,7 +1511,7 @@ describe("plugin releases", () => {
 
   it("turns a plugin that only adds Skills on in every project it suits, in a fixed order", async () => {
     const dir = await temporary();
-    const services = new PluginServices({ directory: path.join(dir, "store"), bundled: BUNDLED, bundledOff: ["ohmygame/unity"] });
+    const services = new PluginServices({ directory: path.join(dir, "store"), bundled: await bundledWithStudios(), bundledOff: ["ohmygame/unity"] });
     try {
       const plugins = async (project?: { type: string; pluginType?: { id: string } }) => (await services.everyProject(project)).map((entry) => entry.id);
       expect(await plugins()).toEqual(expect.arrayContaining(["ohmygame/game-studio", "ohmygame/web-game-studio"]));
@@ -1537,7 +1540,7 @@ describe("plugin releases", () => {
   it("loads a plugin on in every project once, even where its project file names it", async () => {
     const dir = await temporary();
     const folder = path.join(dir, "project");
-    const services = new PluginServices({ directory: path.join(dir, "store"), bundled: BUNDLED });
+    const services = new PluginServices({ directory: path.join(dir, "store"), bundled: await bundledWithStudios() });
     try {
       await services.ready();
       const studio = services.index.get("ohmygame/game-studio")!;
@@ -1683,7 +1686,7 @@ describe("plugin releases", () => {
     const dir = await temporary();
     const services = new PluginServices({ directory: path.join(dir, "store"), bundledOff: ["ohmygame/taptap-maker", "ohmygame/unreal-engine"] });
     try {
-      const results = await services.addBundled(BUNDLED);
+      const results = await services.addBundled(await bundledWithStudios());
       expect(results.map((result) => (result.ok ? [] : result.issues))).toEqual(results.map(() => []));
       expect(services.grants.plugin("ohmygame/godot")?.allowed).toEqual(expect.arrayContaining(["native"]));
       expect(services.index.entries().map((entry) => entry.id)).toEqual(expect.arrayContaining(["ohmygame/game-studio", "ohmygame/godot", "ohmygame/taptap-maker", "ohmygame/unreal-engine"]));

@@ -35,8 +35,7 @@ describe("Asset Canvas clipboard", () => {
       data: {
         prompt: "",
         promptSource: { type: "node", nodeId: "prompt" },
-        resolution: "1K",
-        aspectRatio: "1:1",
+        params: { resolution: "1K", aspectRatio: "1:1" },
         images: [{ type: "node", nodeId: "reference" }, { type: "library", assetId: "library" }],
       },
     };
@@ -48,10 +47,10 @@ describe("Asset Canvas clipboard", () => {
   });
 
   it("keeps an Animate node's Library model but not its connected node", () => {
-    const connected: AssetCanvasNode = { id: "animate", type: "animate-3d", position: { x: 0, y: 0 }, data: { source: { type: "node", nodeId: "model" }, heightMeters: 1.7, actionIds: [0] } };
+    const connected: AssetCanvasNode = { id: "animate", type: "animate-3d", position: { x: 0, y: 0 }, data: { source: { type: "node", nodeId: "model" }, params: { heightMeters: 1.7 }, actionIds: [0] } };
     const library: AssetCanvasNode = { ...connected, data: { ...connected.data, source: { type: "library", assetId: "hero" } } };
 
-    expect(duplicateAssetCanvasNode(connected, { x: 0, y: 0 }, "copy").data).toEqual({ heightMeters: 1.7, actionIds: [0] });
+    expect(duplicateAssetCanvasNode(connected, { x: 0, y: 0 }, "copy").data).toEqual({ params: { heightMeters: 1.7 }, actionIds: [0] });
     expect(duplicateAssetCanvasNode(library, { x: 0, y: 0 }, "copy").data).toEqual(library.data);
   });
 
@@ -60,7 +59,7 @@ describe("Asset Canvas clipboard", () => {
       id: "model", type: "model-3d", position: { x: 0, y: 0 }, title: "Hero", width: 400, height: 300,
       data: {
         operation: "retexture", prompt: "bronze", promptSource: { type: "node", nodeId: "brief" }, source: { type: "node", nodeId: "mesh" },
-        targetPolycount: 3000, texture: true, pbr: false, assetId: "result",
+        params: { targetPolycount: 3000, texture: true, pbr: false }, assetId: "result",
         images: [{ type: "node", nodeId: "art" }, { type: "library", assetId: "style" }],
       },
     };
@@ -81,7 +80,7 @@ describe("Asset Canvas clipboard", () => {
 
   it("round-trips a selection and remaps its internal links and edges", () => {
     const text: AssetCanvasNode = { id: "prompt", type: "text", position: { x: 0, y: 0 }, data: { text: "A hero", instruction: "" } };
-    const image: AssetCanvasNode = { id: "image", type: "image", position: { x: 400, y: 20 }, data: { prompt: "", resolution: "1K", aspectRatio: "1:1", images: [{ type: "library", assetId: "reference" }, { type: "node", nodeId: "outside" }], promptSource: { type: "node", nodeId: text.id } } };
+    const image: AssetCanvasNode = { id: "image", type: "image", position: { x: 400, y: 20 }, data: { prompt: "", params: { resolution: "1K", aspectRatio: "1:1" }, images: [{ type: "library", assetId: "reference" }, { type: "node", nodeId: "outside" }], promptSource: { type: "node", nodeId: text.id } } };
     const edge = { id: "link", source: text.id, target: image.id };
     const clipboard = createCanvasClipboard("project", [text, image], [edge, { id: "outside-edge", source: "outside", target: image.id }]);
     expect(parseCanvasClipboard(JSON.stringify(clipboard))).toEqual(clipboard);
@@ -95,8 +94,8 @@ describe("Asset Canvas clipboard", () => {
 
   it("remaps a 3D model's image and animation source within the copied group", () => {
     const image: AssetCanvasNode = { id: "art", type: "asset", position: { x: 0, y: 0 }, data: { assetId: "hero", mediaType: "image" } };
-    const model: AssetCanvasNode = { id: "model", type: "model-3d", position: { x: 400, y: 0 }, data: { targetPolycount: 1000, texture: true, pbr: true, images: [{ type: "node", nodeId: image.id }, { type: "node", nodeId: "external" }] } };
-    const animation: AssetCanvasNode = { id: "animation", type: "animate-3d", position: { x: 800, y: 0 }, data: { heightMeters: 1.7, actionIds: [0], source: { type: "node", nodeId: model.id } } };
+    const model: AssetCanvasNode = { id: "model", type: "model-3d", position: { x: 400, y: 0 }, data: { params: { targetPolycount: 1000, texture: true, pbr: true }, images: [{ type: "node", nodeId: image.id }, { type: "node", nodeId: "external" }] } };
+    const animation: AssetCanvasNode = { id: "animation", type: "animate-3d", position: { x: 800, y: 0 }, data: { params: { heightMeters: 1.7 }, actionIds: [0], source: { type: "node", nodeId: model.id } } };
     const copy = duplicateCanvasSelection([image, model, animation], [], { x: 20, y: 20 }, (() => { let i = 0; return () => `copy-${++i}`; })());
     expect(copy.nodes[1]!.data).toMatchObject({ images: [{ type: "node", nodeId: "copy-1" }] });
     expect(copy.nodes[2]!.data).toMatchObject({ source: { type: "node", nodeId: "copy-2" } });
@@ -114,7 +113,7 @@ describe("Asset Canvas clipboard", () => {
 
   it("gives other apps one image node's picture or the words of text nodes", () => {
     const at = { x: 0, y: 0 };
-    const picture: AssetCanvasNode = { id: "p", type: "image", position: at, data: { prompt: "A boat", resolution: "1K", aspectRatio: "1:1", images: [], assetId: "boat" } };
+    const picture: AssetCanvasNode = { id: "p", type: "image", position: at, data: { prompt: "A boat", params: { resolution: "1K", aspectRatio: "1:1" }, images: [], assetId: "boat" } };
     const upload = { id: "u", type: "asset", position: at, data: { assetId: "sea", mediaType: "image" } } as AssetCanvasNode;
     const title: AssetCanvasNode = { id: "t", type: "text", position: at, data: { text: "Opening", instruction: "" } };
     const ending: AssetCanvasNode = { id: "e", type: "text", position: at, data: { text: "Ending", instruction: "" } };
@@ -137,7 +136,7 @@ describe("Asset Canvas clipboard", () => {
       } });
     }
     afterEach(() => { vi.unstubAllGlobals(); });
-    const node: AssetCanvasNode = { id: "p", type: "image", position: { x: 0, y: 0 }, data: { prompt: "A boat", resolution: "1K", aspectRatio: "1:1", images: [], assetId: "boat" } };
+    const node: AssetCanvasNode = { id: "p", type: "image", position: { x: 0, y: 0 }, data: { prompt: "A boat", params: { resolution: "1K", aspectRatio: "1:1" }, images: [], assetId: "boat" } };
 
     it("writes nodes beside their image and reads them back", async () => {
       stubClipboard(async () => {});
@@ -197,7 +196,7 @@ it("reads audio nodes copied before they were merged", () => {
     { id: "rain", type: "sound-effect", position: { x: 300, y: 0 }, data: { prompt: "Rain", negativePrompt: "thunder", loop: true } },
   ] };
   expect(parseCanvasClipboard(JSON.stringify(value))?.nodes).toEqual([
-    { id: "line", type: "audio", position: { x: 0, y: 0 }, data: { prompt: "Hello", voiceId: "v" } },
-    { id: "rain", type: "audio", position: { x: 300, y: 0 }, data: { prompt: "Rain", loop: true } },
+    { id: "line", type: "audio", position: { x: 0, y: 0 }, data: { prompt: "Hello", params: { voiceId: "v" } } },
+    { id: "rain", type: "audio", position: { x: 300, y: 0 }, data: { prompt: "Rain", params: { loop: true } } },
   ]);
 });

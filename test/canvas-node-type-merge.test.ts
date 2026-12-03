@@ -18,8 +18,7 @@ function canvas(): AssetCanvasDocument {
       position: { x: 10, y: 20 },
       data: {
         prompt: "A garage",
-        resolution: "2K",
-        aspectRatio: "16:9",
+        params: { resolution: "2K", aspectRatio: "16:9" },
         images: [],
       },
     },
@@ -44,8 +43,7 @@ function concurrentImageReference(side: "local" | "remote") {
     position: { x: 500, y: 20 },
     data: {
       prompt: "Use the background as a reference",
-      resolution: "2K",
-      aspectRatio: "16:9",
+      params: { resolution: "2K", aspectRatio: "16:9" },
       images: [],
     },
   };
@@ -210,5 +208,21 @@ it("merges a group change with content edits but conflicts with a competing move
   });
   remote.nodes[0]!.position = { x: 50, y: 20 };
   remote.editorLayout.nodes.background = { x: 50, y: 20 };
+  expect(mergeCanvasDocument(base, local, remote)).toBeUndefined();
+});
+
+it("merges edits to different settings of one node and conflicts on the same one", () => {
+  const base = canvas();
+  base.nodes[0]!.title = "Garage";
+  const local = structuredClone(base),
+    remote = structuredClone(base);
+  const params = (board: AssetCanvasDocument) =>
+    (board.nodes[0] as Extract<AssetCanvasNode, { type: "image" }>).data.params;
+  params(local).resolution = "4K";
+  params(remote).aspectRatio = "1:1";
+  expect(mergeCanvasDocument(base, local, remote)?.nodes[0]).toMatchObject({
+    data: { params: { resolution: "4K", aspectRatio: "1:1" } },
+  });
+  params(remote).resolution = "1K";
   expect(mergeCanvasDocument(base, local, remote)).toBeUndefined();
 });

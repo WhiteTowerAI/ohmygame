@@ -1,4 +1,5 @@
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
+import type { InspectSkillsResult, InstalledSkill, InstallSkillsRequest, InstallSkillsResult, SkillFileEntry, SkillMarketListing, SkillScope, SkillsView, SkillUpdate } from "../shared/skills.js";
 import { mediaMigrationError } from "./media-migration-errors.js";
 import { modelFailureText } from "./agent-error-presentation.js";
 import { NO_TEXT_MODEL } from "../shared/contracts.js";
@@ -10,7 +11,7 @@ export { MODELS_CHANGED_EVENT, notifyAgentModelsChanged } from "./model-settings
 import type { GameTuningScalar, GameTuningState } from "../shared/game-tuning.js";
 import { diagnosticsFileName } from "../shared/diagnostics.js";
 import { PROJECT_ARCHIVE_CONTENT_TYPE } from "../shared/project-archive.js";
-import type { CommunityCommentPage, CommunityGameStats, CommunityGamesQuery, CommunityProfile, CreateCommunityCommentResult, GameNameAvailability, PublishContents } from "../shared/publish-v1.js";
+import type { CommunityAuthor, CommunityCommentPage, CommunityGameStats, CommunityGamesQuery, CommunityProfile, CreateCommunityCommentResult, GameNameAvailability, PublishContents } from "../shared/publish-v1.js";
 import { runtimeConnection, subscribeRuntimeConnection } from "./runtime-connection.js";
 import { assertWorkspaceVersion, observeWorkspaceVersion, workspaceVersion, type WorkspaceRequestInit } from "./workspace-version.js";
 import { saveNewGameLayout } from "./workspace-layout.js";
@@ -192,8 +193,12 @@ declare global {
       browsePluginDirectory: (pluginId: string) => Promise<void>;
       browseAccountDirectory?: (runtime: AccountRuntimeId, profileId: string) => Promise<void>;
       revealPluginSkill: (pluginId: string, skillId: string) => Promise<void>;
+      /** Older desktop builds lack it. */
+      revealSkill?: (scope: SkillScope, name: string, projectId?: string) => Promise<void>;
       selectPluginDirectory: () => Promise<string | undefined>;
       selectProjectDirectory: () => Promise<string | undefined>;
+      /** Where a dropped file or folder is on disk, or "" for one made in the page. Older desktop builds lack it. */
+      pathForFile?: (file: File) => string;
       /** Older desktop builds do not write log files. */
       openLogsDirectory?: () => Promise<void>;
       removeProject?: (projectId: string) => Promise<void>;
@@ -720,8 +725,21 @@ export async function setDefaultMediaModel(usage: MediaModelUsage, model?: Agent
   notifyAgentModelsChanged();
 }
 
-export async function updateProjectMediaModelDefaults(projectId: string, defaults: MediaModelDefaults): Promise<ProjectState> {
-  return request(`/projects/${encodeURIComponent(projectId)}/settings/generation-models`, { method: "PUT", body: JSON.stringify(defaults) });
+/** Kinds the agent doesn't generate unless a project sets a model for them. */
+export async function listMediaGenerationOff(): Promise<MediaModelUsage[]> {
+  return (await request<{ usages: MediaModelUsage[] }>("/media-models/off")).usages;
+}
+
+/** Turns a kind off for the agent; setting a default model or automatic turns it back on. */
+export async function setMediaGenerationOff(usage: MediaModelUsage): Promise<void> {
+  await request(`/media-models/${usage}/off`, { method: "PUT" });
+  notifyAgentModelsChanged();
+}
+
+/** Each kind is a model, "off" for the agent not to generate it, or left out to follow the global setting. */
+export async function updateProjectMediaModelDefaults(projectId: string, defaults: MediaModelDefaults, off: readonly MediaModelUsage[] = []): Promise<ProjectState> {
+  const body = { ...defaults, ...Object.fromEntries(off.map((usage) => [usage, "off"])) };
+  return request(`/projects/${encodeURIComponent(projectId)}/settings/generation-models`, { method: "PUT", body: JSON.stringify(body) });
 }
 
 export async function listVideoModelCatalog(): Promise<MediaModelCatalog<VideoModel>> {
@@ -852,6 +870,14 @@ export async function getExploreGameCover(gameId: string, deploymentId: string, 
 
 export function getCommunityProfile(authorId: string, accessToken?: string): Promise<CommunityProfile> {
   return request(`/community/authors/${encodeURIComponent(authorId)}`, { headers: communityHeaders(accessToken) });
+}
+
+export function getAccountProfile(accessToken: string): Promise<CommunityAuthor> {
+  return request("/account/profile", { headers: communityHeaders(accessToken) });
+}
+
+export function renameAccount(accessToken: string, displayName: string): Promise<CommunityAuthor> {
+  return request("/account/profile", { method: "PATCH", headers: communityHeaders(accessToken), body: JSON.stringify({ displayName }) });
 }
 
 export function getMyCommunityGames(accessToken: string): Promise<CommunityProfile> {
@@ -1115,6 +1141,99 @@ export async function readPluginSkill(pluginId: string, skillId: string): Promis
 }
 
 
+/** Installed Skills: for every project, and every project's own. See docs/skills.md. */
+export function listSkills(): Promise<SkillsView> {
+  return request("/skills?projects=all");
+}
+
+/** The Skills a project's agents get: those for every project, each `on` or off here, and the project's own. */
+export function listProjectSkills(projectId: string): Promise<SkillsView> {
+  return request(`/skills?project=${encodeURIComponent(projectId)}`);
+}
+
+/** Where a Skill would go: every project, or one project. */
+export type SkillTarget = { scope: "global" } | { scope: "project"; project: string };
+
+export function inspectSkills(source: InstallSkillsRequest["source"], target: SkillTarget): Promise<InspectSkillsResult> {
+  return request("/skills/inspect", { method: "POST", body: JSON.stringify({ source, ...target }) });
+}
+
+export function installSkills(source: InstallSkillsRequest["source"], target: SkillTarget, options: { names?: string[]; replace?: boolean } = {}): Promise<InstallSkillsResult> {
+  return request("/skills", { method: "POST", body: JSON.stringify({ source, ...target, ...options }) });
+}
+
+function skillArchiveQuery(file: File, target: SkillTarget, replace?: boolean, names?: string[]): string {
+  const query = new URLSearchParams({ scope: target.scope, name: file.name });
+  if (target.scope === "project") query.set("project", target.project);
+  if (replace) query.set("replace", "true");
+  for (const name of names ?? []) query.append("names", name);
+  return query.toString();
+}
+
+export function inspectSkillArchive(file: File, target: SkillTarget): Promise<InspectSkillsResult> {
+  return request(`/skills/archive/inspect?${skillArchiveQuery(file, target)}`, { method: "POST", body: file, headers: { "content-type": "application/zip" } });
+}
+
+export function installSkillArchive(file: File, target: SkillTarget, options: { names?: string[]; replace?: boolean } = {}): Promise<InstallSkillsResult> {
+  return request(`/skills/archive?${skillArchiveQuery(file, target, options.replace, options.names)}`, { method: "POST", body: file, headers: { "content-type": "application/zip" } });
+}
+
+const skillPath = (skill: Pick<InstalledSkill, "scope" | "name">) => `/skills/${skill.scope}/${encodeURIComponent(skill.name)}`;
+const skillProject = (project: string | undefined, prefix: "?" | "&") => project ? `${prefix}project=${encodeURIComponent(project)}` : "";
+
+export function removeSkill(skill: Pick<InstalledSkill, "scope" | "name">, project?: string): Promise<void> {
+  return request(`${skillPath(skill)}${skillProject(project, "?")}`, { method: "DELETE" });
+}
+
+/** To the other scope: `project` is where it goes, or where it comes from. */
+export function moveSkill(skill: Pick<InstalledSkill, "scope" | "name">, project: string): Promise<InstalledSkill> {
+  return request(`${skillPath(skill)}/move`, { method: "POST", body: JSON.stringify({ project }) });
+}
+
+export function setProjectSkillOn(projectId: string, name: string, on: boolean): Promise<SkillsView> {
+  return request(`/projects/${encodeURIComponent(projectId)}/skills/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify({ on }) });
+}
+
+export function listSkillFiles(skill: Pick<InstalledSkill, "scope" | "name">, project?: string): Promise<{ entries: SkillFileEntry[]; truncated: boolean }> {
+  return request(`${skillPath(skill)}/files${skillProject(project, "?")}`);
+}
+
+export async function readSkillFile(skill: Pick<InstalledSkill, "scope" | "name">, project: string | undefined, file: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetch(apiUrl(`${skillPath(skill)}/file?path=${encodeURIComponent(file)}${skillProject(project, "&")}`), {
+    headers: runtimeHeaders(),
+    ...(signal ? { signal } : {}),
+  });
+  if (!response.ok) throw await responseError(response);
+  return response.blob();
+}
+
+/** What the Skills market lists, in the UI's language. */
+export function listMarketSkills(): Promise<SkillMarketListing> {
+  return request(`/skills/market?locale=${encodeURIComponent(language)}`);
+}
+
+/** A cover or moving preview the market lists. */
+export async function readMarketAsset(file: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetch(apiUrl(`/skills/market/asset?path=${encodeURIComponent(file)}`), { headers: runtimeHeaders(), ...(signal ? { signal } : {}) });
+  if (!response.ok) throw await responseError(response);
+  return response.blob();
+}
+
+/** Installs a market Skill, with the Skills it links to that aren't there yet. */
+export function installMarketSkill(name: string, target: SkillTarget, replace = false): Promise<InstallSkillsResult> {
+  return request("/skills/market/install", { method: "POST", body: JSON.stringify({ name, ...target, ...(replace ? { replace } : {}) }) });
+}
+
+/** Updates a market Skill; one whose files were changed here only once `confirmed` (`skill-changed` otherwise). */
+export function updateMarketSkill(name: string, target: SkillTarget, confirmed = false): Promise<InstallSkillsResult> {
+  return request("/skills/market/update", { method: "POST", body: JSON.stringify({ name, ...target, ...(confirmed ? { confirmed } : {}) }) });
+}
+
+/** Installed market Skills the market has a newer version of. */
+export function listSkillUpdates(): Promise<SkillUpdate[]> {
+  return request("/skills/market/updates");
+}
+
 export async function publishProject(projectId: string, accessToken: string, metadata: Omit<PublishProjectRequest, "accessToken">): Promise<PublishResult> {
   const body: PublishProjectRequest = { accessToken, ...metadata };
   return request(`/projects/${projectId}/publish`, { method: "POST", body: JSON.stringify(body) });
@@ -1345,13 +1464,13 @@ export async function saveModelThumbnail(query: string, version: string, image: 
   if (!response.ok) throw await responseError(response);
 }
 
-/** Plugins' asset sources, shown as tabs in a project's Assets. */
-export async function listLibrarySources(): Promise<LibrarySource[]> {
-  return request(`/asset-sources?locale=${encodeURIComponent(language)}`);
+/** The asset sources of the plugins on in a project, shown as tabs in its Assets. */
+export async function listLibrarySources(projectId: string): Promise<LibrarySource[]> {
+  return request(`/projects/${encodeURIComponent(projectId)}/asset-sources?locale=${encodeURIComponent(language)}`);
 }
 
-export async function searchLibrarySource(search: LibrarySourceSearchRequest, signal?: AbortSignal): Promise<LibrarySourceResults> {
-  return request("/asset-sources/search", { method: "POST", body: JSON.stringify(search), ...(signal ? { signal } : {}) });
+export async function searchLibrarySource(projectId: string, search: LibrarySourceSearchRequest, signal?: AbortSignal): Promise<LibrarySourceResults> {
+  return request(`/projects/${encodeURIComponent(projectId)}/asset-sources/search`, { method: "POST", body: JSON.stringify(search), ...(signal ? { signal } : {}) });
 }
 
 /**
@@ -1377,12 +1496,17 @@ export async function getConversationImage(url: string, signal?: AbortSignal): P
   return response.blob();
 }
 
-export async function getWorkspaceAsset(projectId: string, filePath: string, signal?: AbortSignal): Promise<Blob> {
-  const response = await fetch(apiUrl(`/projects/${projectId}/files/raw?path=${encodeURIComponent(filePath)}`), {
+export async function getWorkspaceAsset(projectId: string, filePath: string, signal?: AbortSignal, thumbnail?: "tile"): Promise<Blob> {
+  const response = await fetch(apiUrl(`/projects/${projectId}/files/raw?path=${encodeURIComponent(filePath)}${thumbnail ? "&thumbnail=tile" : ""}`), {
     headers: runtimeHeaders(),
     ...(signal ? { signal } : {}),
   });
   if (!response.ok) throw await responseError(response);
+  // A tile consumes only pictures, even when a service answers with the original video.
+  if (thumbnail && response.headers.get("content-type")?.startsWith("video/")) {
+    await response.body?.cancel();
+    return new Blob();
+  }
   return response.blob();
 }
 

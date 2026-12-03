@@ -98,7 +98,7 @@ describe("readMediaDimensions", () => {
     const workspace = await mkdtemp(path.join(tmpdir(), "ohmygame-workspace-"));
     await mkdir(path.join(workspace, "assets"));
     await writeFile(path.join(workspace, "assets/boat.png"), await image("png"));
-    const [entry] = await canvasAssetCatalog(workspace, { version: 1, assets: { boat: { name: "Boat", path: "assets/boat.png" } } });
+    const [entry] = await canvasAssetCatalog(workspace, { version: 2, assets: { boat: { name: "Boat", path: "assets/boat.png" } } });
     expect(entry).toMatchObject({ id: "boat", width: 300, height: 200 });
   });
 });

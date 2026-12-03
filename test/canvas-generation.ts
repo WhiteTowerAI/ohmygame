@@ -4,7 +4,9 @@ import { createAssetGenerationNode, type AssetCanvasStarter } from "../src/share
 import type { CanvasBoardDetail, CanvasWorkspaceDetail } from "../src/shared/canvas-workspace.js";
 import type { AssetCanvasNode, AssetCanvasReference, ToolJob } from "../src/shared/contracts.js";
 
-type NodeData<T extends AssetCanvasStarter> = Partial<Extract<AssetCanvasNode, { type: T }>["data"]>;
+type Data<T extends AssetCanvasStarter> = Extract<AssetCanvasNode, { type: T }>["data"];
+/** Node settings to change; `params` changes only the settings it names. */
+type NodeData<T extends AssetCanvasStarter> = Partial<Omit<Data<T>, "params">> & { params?: Partial<NonNullable<Data<T>["params"]>> };
 
 export interface CanvasGeneration {
   /** The generate request's response: 202 with the job, or the error the board or canvas refused it with. */
@@ -34,7 +36,8 @@ export async function generateOnCanvas<T extends AssetCanvasStarter>(
   const boardUrl = `${base}/boards/${workspace.boards[0]!.id}`;
   const board = (await app.inject({ method: "GET", url: boardUrl, headers })).json<CanvasBoardDetail>();
   const node = createAssetGenerationNode(type, { x: 0, y: 0 });
-  Object.assign(node.data, typeof data === "function" ? await data(projectId) : data);
+  const { params, ...settings } = typeof data === "function" ? await data(projectId) : data;
+  Object.assign(node.data, settings, params ? { params: { ...node.data.params, ...params } } : {});
   board.board.nodes.push(node);
   board.board.editorLayout.nodes[node.id] = node.position;
   const saved = await app.inject({ method: "PUT", url: boardUrl, headers, payload: board });

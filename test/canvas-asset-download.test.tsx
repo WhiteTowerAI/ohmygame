@@ -29,7 +29,7 @@ class OnScreen {
 type CanvasProps = Parameters<typeof EditorCanvas<Node>>[0];
 let props: CanvasProps;
 const getWorkspaceAsset = vi.fn(
-  async (_projectId: string, filePath: string) =>
+  async (_projectId: string, filePath: string, _signal?: AbortSignal) =>
     new Blob(["media"], {
       type: assets.find((asset) => asset.path === filePath)!.contentType,
     }),
@@ -313,10 +313,9 @@ it("downloads the current title after renaming a node and falls back when cleare
     ["FooBar-Cat_01", "FooBar-Cat_01.webp"],
     ["", "output.webp"],
   ]) {
-    await clickNodeAction("image-0", t("assetCanvas.nodeDetails"));
-    const input = document.querySelector<HTMLInputElement>(
-      "#canvas-node-details-form input",
-    )!;
+    await clickNodeAction("image-0", t("common.rename"));
+    const node = await renderNode("image-0");
+    const input = node.host.querySelector<HTMLInputElement>(".canvas-node-rename")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
@@ -324,11 +323,10 @@ it("downloads the current title after renaming a node and falls back when cleare
       )!.set!.call(input, title);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await act(async () =>
-      input.form!.dispatchEvent(
-        new Event("submit", { bubbles: true, cancelable: true }),
-      ),
-    );
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await node.unmount();
     await openViewer("image-0");
     expect(
       document.getElementById("canvas-asset-viewer-title")?.textContent,
@@ -346,6 +344,57 @@ it("downloads the current title after renaming a node and falls back when cleare
         .click(),
     );
   }
+});
+
+it("keeps the name when renaming is cancelled and copies the node ID", async () => {
+  const title = () => (props.nodes.find((item) => item.id === "image-0") as { title?: string }).title;
+  const before = title();
+  await clickNodeAction("image-0", t("common.rename"));
+  const node = await renderNode("image-0");
+  const input = node.host.querySelector<HTMLInputElement>(".canvas-node-rename")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Discarded");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  await node.unmount();
+  expect(title()).toBe(before);
+  expect((props.nodes.find((item) => item.id === "image-0")!.data as { nodeDetails?: { rename?: unknown } }).nodeDetails?.rename).toBeUndefined();
+
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  await clickNodeAction("image-0", t("assetCanvas.copyNodeId"));
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("image-0");
+  vi.unstubAllGlobals();
+});
+
+it("uses the visible header and leaves a name updated by another editor untouched on blur", async () => {
+  const { CanvasNodeLabel } = await import("../src/renderer/canvas-node-label.js");
+  const { Type } = await import("../src/renderer/icons.js");
+  const finish = vi.fn();
+  const draw = (title: string) => act(async () => root.render(
+    <CanvasNodeLabel icon={Type} label="插件预览" details={{ title, edit() {}, rename: finish }} />,
+  ));
+  await draw("");
+  const input = container.querySelector<HTMLInputElement>(".canvas-node-rename")!;
+  expect(input.value).toBe("插件预览");
+  expect(input.placeholder).toBe("插件预览");
+  expect(input.getAttribute("aria-label")).toBe(t("canvasNode.renameNode", { label: "插件预览" }));
+  await draw("更新后的标题");
+  expect(document.activeElement).toBe(input);
+  await act(async () => input.blur());
+  expect(finish).toHaveBeenCalledExactlyOnceWith(undefined);
+
+  // Deleting part of a long source name can still leave more than 200 characters.
+  const long = "图".repeat(199) + "😀ab";
+  await act(async () => root.render(null));
+  await draw(long);
+  const longInput = container.querySelector<HTMLInputElement>(".canvas-node-rename")!;
+  longInput.value = long.slice(0, -1);
+  await act(async () => longInput.blur());
+  expect(finish).toHaveBeenLastCalledWith("图".repeat(199) + "😀");
 });
 
 async function renderNode(nodeId: string, catalog = assets, data?: Record<string, unknown>, type?: string) {
@@ -375,8 +424,11 @@ it("downloads a node's file only once the node comes near the screen", async () 
   const node = await renderNode("image-0");
   expect(getWorkspaceAsset).not.toHaveBeenCalled();
   await act(async () => observers.at(-1)!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
-  expect(getWorkspaceAsset).toHaveBeenCalledExactlyOnceWith("download", "assets/imported/output.webp");
+  expect(getWorkspaceAsset).toHaveBeenCalledExactlyOnceWith("download", "assets/imported/output.webp", expect.any(AbortSignal));
+  const signal = getWorkspaceAsset.mock.calls[0]![2]!;
+  expect(signal.aborted).toBe(false);
   await node.unmount();
+  expect(signal.aborted).toBe(true);
 });
 
 it("waits for the person before it downloads a large 3D file", async () => {
@@ -387,7 +439,7 @@ it("waits for the person before it downloads a large 3D file", async () => {
   expect(node.host.textContent).toContain(t("assetCanvas.largeModel", { size: "100.0 MB" }));
   const load = [...node.host.querySelectorAll("button")].find((button) => button.textContent === t("assetCanvas.loadModel"))!;
   await act(async () => load.click());
-  expect(getWorkspaceAsset).toHaveBeenCalledExactlyOnceWith("download", "assets/imported/model.glb");
+  expect(getWorkspaceAsset).toHaveBeenCalledExactlyOnceWith("download", "assets/imported/model.glb", expect.any(AbortSignal));
   await node.unmount();
 });
 
@@ -405,7 +457,7 @@ it("keeps a plugin node's large 3D output waiting for the person", async () => {
   expect(getWorkspaceAsset).not.toHaveBeenCalled();
   const load = [...node.host.querySelectorAll("button")].find((button) => button.textContent === t("assetCanvas.loadModel"))!;
   await act(async () => load.click());
-  expect(getWorkspaceAsset).toHaveBeenCalledExactlyOnceWith("download", "assets/imported/model.glb");
+  expect(getWorkspaceAsset).toHaveBeenCalledExactlyOnceWith("download", "assets/imported/model.glb", expect.any(AbortSignal));
   await node.unmount();
 });
 

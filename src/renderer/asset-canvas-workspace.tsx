@@ -96,9 +96,9 @@ import {
   type VideoModel,
   type VideoGenerationReference,
 } from "../shared/contracts.js";
-import { createAssetGenerationNode, EFFECT_LIBRARY_DEFAULT_PROMPT_TEMPLATE, isTextGenerationReferenceNode, preferredImageOption, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
+import { createAssetGenerationNode, EFFECT_LIBRARY_DEFAULT_PROMPT_TEMPLATE, effectLibraryPrompt, isTextGenerationReferenceNode, preferredImageOption, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
 import { allActionsPrompt, continuousActionsPrompt } from "../shared/canvas-character-tools.js";
-import { canvasImagePresetPrompt, canvasMaterialStyle } from "../shared/canvas-image-presets.js";
+import { canvasImagePresetPrompt } from "../shared/canvas-image-presets.js";
 import { AUDIO_KINDS, audioSettings, type AudioKind, type AudioSettings, type AudioModel, type AudioProviderCatalogStatus } from "../shared/audio.js";
 import { getProjectPluginCanvas, getProjectPluginCanvasPreset, addCanvasMedia, addCanvasMediaFromProject, getWorkspaceAsset, getProjectCover, getProjectCoverState, listAudioModelCatalog, listImageModelCatalog, listModel3DOperations, listModel3DCatalog, listVideoModelCatalog, MODELS_CHANGED_EVENT, setProjectCover, importCanvasFile, createCanvasImportFolder } from "./api.js";
 import { canvasAssetDownloadName, downloadAssetBlob, canvasMedia, type CanvasMedia } from "./media-assets.js";
@@ -121,6 +121,7 @@ import { MediaPicker, type ProjectMedia } from "./media-picker.js";
 import { type PluginCommandTarget, usePluginSlot, useProjectPluginsRevision } from "./project-plugin-contributions.js";
 import { AssetDialogShell, AssetMedia, type AssetMediaType } from "./asset-gallery.js";
 import { DEFAULT_IMAGE_NODE_CONFIG, DEFAULT_ANIMATION_ACTION_IDS, DEFAULT_CHARACTER_HEIGHT_METERS, DEFAULT_VIDEO_NODE_CONFIG, MODEL_3D_MAX_REFERENCE_IMAGES, normalizeModel3DConfig } from "../shared/generation-config.js";
+import { audioNodeParams, imageModelParams, model3DOptions } from "../shared/canvas-node-params.js";
 import { mergeCanvasDocument } from "../shared/canvas-workspace.js";
 import { CanvasDocumentNode, ExpandedCanvasDocument, type CanvasDocuments } from "./canvas-document-node.js";
 import { generateCanvasText, getCanvasWorkspace, runCanvasMedia, type CanvasMediaOperation } from "./canvas-api.js";
@@ -130,9 +131,10 @@ import type { CanvasBoardStorage } from "./canvas-board-storage.js";
 import { CanvasNotice } from "./canvas-notice.js";
 import { useDesktopClosing } from "./desktop-close-guard.js";
 import { isDesktopClosing } from "./desktop-save.js";
-import { Button, Dialog, Empty, Field, IconButton, Input, Loading, Textarea, useToast } from "./ui/index.js";
+import { Button, Dialog, Empty, IconButton, Loading, useToast } from "./ui/index.js";
 import { CanvasInteractions, CANVAS_REFERENCE_EDGE_TYPES, CANVAS_CONNECTION_DRAG_THRESHOLD, type CanvasPortType } from "./canvas-node-interactions.js";
 import { CanvasTextarea, textEffort, textEffortData } from "./canvas-text-composer.js";
+import { CanvasNodeRenameInput } from "./canvas-node-label.js";
 import { videoReferenceLimit } from "../shared/video-references.js";
 import type { CanvasNodeReferencesRuntime } from "./canvas-node-references.js";
 import { t } from "./i18n.js";
@@ -223,10 +225,14 @@ const CANVAS_NODE_TYPES: NodeTypes = {
 };
 
 function CanvasGroupNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
+  // Earlier Home templates name density groups by their pixel style until the person gives one a title.
+  const automaticName = data.pixelStyle ? pixelArtLevelLabel(data.pixelStyle) : localizedTemplateText(data.name) || t("assetCanvas.groupName");
+  const name = localizedTemplateText(data.nodeDetails?.title) || automaticName;
   return <div className={`canvas-group-node${selected ? " is-selected" : ""}`}>
     <CanvasNodeResizer selected={selected} runtime={data.resizeRuntime} />
-    {/* A density group from an earlier Home template is named by its density. */}
-    <div className="canvas-group-heading"><Layers3 size="sm" /><strong>{data.pixelStyle ? pixelArtLevelLabel(data.pixelStyle) : localizedTemplateText(data.name)}</strong></div>
+    <div className="canvas-group-heading"><Layers3 size="sm" />{data.nodeDetails?.rename
+      ? <CanvasNodeRenameInput name={name} placeholder={data.pixelStyle || data.nodeDetails.title ? automaticName : t("assetCanvas.groupName")} maxLength={120} onFinish={data.nodeDetails.rename} />
+      : <strong>{name}</strong>}</div>
   </div>;
 }
 
@@ -309,8 +315,15 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     return () => { disposed = true; };
   }, [projectId, runtimeGeneration, pluginsRevision]);
   const canvasAssets = useMemo(() => localAssets.map(canvasMedia), [localAssets]);
+  const mediaById = useMemo(() => {
+    const index = new Map<string, CanvasMedia>();
+    for (const asset of canvasAssets) {
+      if (!index.has(asset.id)) index.set(asset.id, asset);
+    }
+    return index;
+  }, [canvasAssets]);
   const assetPaths = useCanvasAssetSources();
-  const [nodeDetails, setNodeDetails] = useState<{ id: string; title: string; description: string }>();
+  const [renamingId, setRenamingId] = useState<string>();
   const [batchSourceId, setBatchSourceId] = useState<string>();
 
   const [backgroundRemovalModels, setBackgroundRemovalModels] = useState<BackgroundRemovalModel[]>([]);
@@ -1089,7 +1102,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     const legacyEffectBoard = nodesRef.current.some((candidate) => candidate.type === "text" && candidate.data.instruction?.startsWith("effect-library"));
     const node = {
       ...configured,
-      ...(type === "image" && legacyEffectBoard ? { data: { ...configured.data, prompt: "", promptExpanded: true, effectBasePrompt: EFFECT_LIBRARY_DEFAULT_PROMPT_TEMPLATE, effectColor: "original" as const, effectRhythm: "sample" as const } } : {}),
+      ...(type === "image" && legacyEffectBoard ? { data: { ...configured.data, prompt: effectLibraryPrompt(EFFECT_LIBRARY_DEFAULT_PROMPT_TEMPLATE, "original", "sample", ""), transparentBackground: true as const } } : {}),
       selected: true,
     };
     setNodes((current) => [...current.map((candidate) => candidate.selected ? { ...candidate, selected: false } : candidate), node]);
@@ -1831,7 +1844,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
 
   async function uploadReferenceImages(node: AssetCanvasFlowNode, files: File[]): Promise<void> {
     if ((node.type !== "image" && node.type !== "model-3d") || files.length === 0 || uploadingNodeId) return;
-    const available = (node.type === "image" ? node.data.quickReskinMode === "person-clothing" ? 2 : node.data.presetId === "quick-reskin" ? 1 : imageReferenceLimit(node, imageModels) : (nodeModel3D(node, model3DModels)?.maxReferenceImages ?? MODEL_3D_MAX_REFERENCE_IMAGES)) - (node.data.images?.length ?? 0);
+    const available = (node.type === "image" ? node.data.quickReskinMode === "person-clothing" ? 2 : imageReferenceLimit(node, imageModels) : (nodeModel3D(node, model3DModels)?.maxReferenceImages ?? MODEL_3D_MAX_REFERENCE_IMAGES)) - (node.data.images?.length ?? 0);
     if (available <= 0) {
       setGenerationError({ nodeId: node.id, message: t("assetCanvas.noMoreReferences") });
       return;
@@ -2021,11 +2034,11 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     return {
       references: (node.data.references ?? []).flatMap((reference) => {
         if (reference.type !== "node") return [];
-        const source = nodes.find((candidate) => candidate.id === reference.nodeId);
+        const source = nodesById.get(reference.nodeId);
         const doc = source?.type === "document" ? documents.documents.find((document) => document.id === source.data.documentId) : undefined;
         return [{
           nodeId: reference.nodeId,
-          name: source ? canvasNodeTitle(toAssetCanvasNode(source), documents.documents, canvasAssets) : t("assetCanvas.missingNode"),
+          name: source ? canvasNodeTitle(toAssetCanvasNode(source), documents.documents, mediaById) : t("assetCanvas.missingNode"),
           type: source?.type === "text" ? "text" as const : source?.type === "document" ? "document" as const : "image" as const,
           text: source?.type === "text" ? source.data.text : doc?.markdown,
           assetId: source?.data.assetId,
@@ -2041,19 +2054,30 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
   const expandedNode = nodes.find((node) => node.id === expandedDocument?.nodeId && node.type === "document");
 
   const tableContents = [...tables.storage.sessions.values()].map((session) => session.local);
-  const nodesById = new Map(nodes.map((node) => [node.id, node]));
+  const nodesById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  function finishRename(id: string, name?: string): void {
+    setRenamingId(undefined);
+    if (name === undefined) return;
+    setNodes((current) => current.map((node) => {
+      if (node.id !== id) return node;
+      if (node.type === "group" && !node.data.pixelStyle && !node.title)
+        return { ...node, data: { ...node.data, name: name || t("assetCanvas.groupName") } };
+      return { ...node, title: name || undefined };
+    }));
+  }
   const boardNodes = useMemo(() => nodes.map((node) => toAssetCanvasNode(node, model3DModels)), [nodes, model3DModels]);
   const staleIds = useMemo(() => staleCanvasNodes(boardNodes, jobUpstream, (id) => documents.documents.find((doc) => doc.id === id)?.markdown), [boardNodes, jobUpstream, documents.documents]);
   const pixelStyleGroupIds = new Set(nodes.filter((node) => node.type === "group" && node.data.pixelStyle).map((node) => node.id));
   const linkedSources = new Set(referenceTargetId ? assetEdges.filter((edge) => edge.target === referenceTargetId).map((edge) => edge.source) : []);
   const renderedNodes = orderedCanvasNodes(nodes).map((original) => {
+    const asset = original.data.assetId === undefined ? undefined : mediaById.get(original.data.assetId);
     const size = isResizableCanvasNodeType(original.type) ? RESIZABLE_CANVAS_NODE_SIZES[original.type] : undefined;
     const isTemplateGuide = original.type === "text" && Boolean(pixelAssetTemplateGuideCategory(original.data.instruction) || original.data.instruction === PIXEL_ASSET_TEMPLATE_NOTE);
     const parent = original.parentId ? nodesById.get(original.parentId) : undefined;
     const isPixelWorkflow = Boolean(parent?.parentId && pixelStyleGroupIds.has(parent.parentId));
     // A render can arrive before React Flow publishes its first dimensions.
     // An empty measurement keeps it from clearing freshly measured handle bounds.
-    const nodeLabel = canvasNodeTitle(toAssetCanvasNode(original, model3DModels), documents.documents, canvasAssets, tableContents);
+    const nodeLabel = referenceTarget ? canvasNodeTitle(toAssetCanvasNode(original, model3DModels), documents.documents, mediaById, tableContents) : "";
     const isReferenceTarget = original.id === referenceTargetId;
     const linked = linkedSources.has(original.id);
     const eligible = referenceTarget && !isReferenceTarget && !linked && connectionRelation(original, referenceTarget, OUTPUT_HANDLE, nodes, canvasAssets, imageModels, model3DModels, audioModels, pluginNodes);
@@ -2061,15 +2085,16 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
       className: isReferenceTarget ? "canvas-reference-target" : linked ? "canvas-reference-selected" : eligible ? "canvas-reference-candidate" : "canvas-reference-unavailable",
       ariaLabel: isReferenceTarget ? nodeLabel : t(linked ? "canvasInteraction.removeReference" : eligible ? "canvasInteraction.selectReference" : "canvasInteraction.unavailableReference", { name: nodeLabel }),
     } : {}), measured: original.measured ?? {}, ...(isTemplateGuide ? { height: undefined } : {}), ...(size ? { style: { ...original.style, width: original.width ?? size.width, height: isTemplateGuide ? "auto" : original.height ?? size.height } } : {}), data: { ...original.data,
-      audioAsset: canvasAssets.find((asset) => asset.id === original.data.assetId)?.audio,
+      audioAsset: asset?.audio,
       ...(size ? { resizeRuntime: {
         start: beginHistoryGesture,
         end: finishHistoryGesture,
         reset: () => { beginHistoryGesture(); setNodes((current) => current.map((node) => { if (node.id !== original.id || node.type === "group") return node; const { width: _width, height: _height, ...rest } = node; return rest; })); finishHistoryGesture(); },
         ...(original.type === "text" ? { open: () => setExpandedTextId(original.id) } : {}),
-    } } : {}), assetAspectRatio: mediaAspectRatio(canvasAssets.find((asset) => asset.id === original.data.assetId)), panelOpen: original.selected === true && !marqueeActive && !marqueeSelectedIds.has(original.id), nodeDetails: {
-      title: original.title?.trim(), label: nodeLabel, description: original.description,
-      edit: () => setNodeDetails({ id: original.id, title: localizedTemplateText(original.type === "group" ? original.data.name ?? "" : original.title ?? ""), description: localizedTemplateText(original.description ?? "") }),
+    } } : {}), assetAspectRatio: mediaAspectRatio(asset), panelOpen: original.selected === true && !marqueeActive && !marqueeSelectedIds.has(original.id), nodeDetails: {
+      title: original.title?.trim(), description: original.description,
+      edit: () => setRenamingId(original.id),
+      ...(renamingId === original.id ? { rename: (name?: string) => finishRename(original.id, name) } : {}),
       ...(staleIds.has(original.id) ? { stale: { ...(nodeBusy(original.id) || hidden || conflicted || !canRegenerateFrom(boardNodes, original.id) ? {} : { regenerate: () => setRegenerateConfirm(original.id) }) } } : {}),
     } } };
     if (node.type === "group") return { ...node, dragHandle: ".canvas-group-heading" };
@@ -2085,7 +2110,6 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     if (node.type === "asset") return {
       ...node,
       data: (() => {
-        const asset = canvasAssets.find((candidate) => candidate.id === node.data.assetId);
         const local = assetPaths.get(node.data.assetId ?? "");
         return {
           ...node.data,
@@ -2234,12 +2258,12 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
       const nodeJob = canvasJobs[node.id];
       return { ...node, data: { ...node.data, pluginRuntime: {
         definition: pluginNodes.find((candidate) => candidate.id === node.data.node),
-        output: canvasAssets.find((asset) => asset.id === node.data.assetId)?.mediaType,
+        output: asset?.mediaType,
         sources: Object.fromEntries(Object.entries(node.data.inputs ?? {}).map(([input, references]) => [input, references.map((reference) => {
-          if (reference.type === "library") return { name: canvasAssets.find((asset) => asset.id === reference.assetId)?.name ?? t("assetCanvas.missingAsset") };
+          if (reference.type === "library") return { name: mediaById.get(reference.assetId)?.name ?? t("assetCanvas.missingAsset") };
           const source = nodesById.get(reference.nodeId);
           const name = source?.type === "plugin" ? source.title?.trim() || pluginNodes.find((candidate) => candidate.id === source.data.node)?.title : undefined;
-          return { nodeId: reference.nodeId, name: name ?? (source ? canvasNodeTitle(toAssetCanvasNode(source, model3DModels), documents.documents, canvasAssets, tableContents) : t("assetCanvas.missingNode")) };
+          return { nodeId: reference.nodeId, name: name ?? (source ? canvasNodeTitle(toAssetCanvasNode(source, model3DModels), documents.documents, mediaById, tableContents) : t("assetCanvas.missingNode")) };
         })])),
         generating: nodeJob?.status === "running",
         busy: nodeJob?.status === "running" || startingCanvasNodes.has(node.id),
@@ -2283,10 +2307,10 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     const referenceRuntime: ReferenceMediaNodeRuntime = {
       ...runtime,
       references: node.type === "image" ? imageReferenceViews(node, nodes, canvasAssets) : videoReferenceViews(node, nodes, canvasAssets),
-      maxReferences: node.type === "image" ? node.data.quickReskinMode === "person-clothing" ? Math.min(2, imageReferenceLimit(node, imageModels)) : node.data.presetId === "quick-reskin" ? 1 : imageReferenceLimit(node, imageModels) : videoReferenceLimit(selectedVideoModel(node, videoModels), node.data.referenceMode),
+      maxReferences: node.type === "image" ? node.data.quickReskinMode === "person-clothing" ? Math.min(2, imageReferenceLimit(node, imageModels)) : imageReferenceLimit(node, imageModels) : videoReferenceLimit(selectedVideoModel(node, videoModels), node.data.referenceMode),
       uploading: uploadingNodeId === node.id,
       accept: "image/png,image/jpeg,image/webp",
-      addLabel: node.type === "image" && node.data.presetId === "quick-reskin" ? t("assetCanvasTemplates.quickReskinSource") : t("assetCanvas.addReferences"),
+      addLabel: t("assetCanvas.addReferences"),
       onRemoveReference: (index) => {
         setSelectedAssetEdgeId(undefined);
         setNodes((current) => current.map((candidate) => candidate.id === node.id && candidate.type === "image"
@@ -2305,7 +2329,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
         ? { ...node.data, imageRuntime: { ...referenceRuntime,
           models: node.data.quickReskinMode === "person-clothing"
             ? imageModels.filter((model) => model.supportsReferenceImage && (model.maxReferenceImages ?? IMAGE_MAX_REFERENCE_IMAGES) >= 2)
-            : node.data.presetId === "quick-reskin" || isPixelWorkflow || node.data.sourceInput || node.data.presetId === "continuous-sequence" || node.data.presetId === "consistent-sequence" ? imageModels.filter((model) => model.supportsReferenceImage && model.maxReferenceImages !== 0) : imageModels,
+            : isPixelWorkflow || node.data.sourceInput ? imageModels.filter((model) => model.supportsReferenceImage && model.maxReferenceImages !== 0) : imageModels,
           ...(node.data.quickReskinMode === "person-clothing" ? { slotLabels: [t("assetCanvasTemplates.quickReskinPerson"), t("assetCanvasTemplates.quickReskinClothing")] } : {}),
           backgroundRemovalModels, providers: imageProviders, onUploadSourceImage: (file) => void uploadSourceImage(node, file), onSetSourceFile: (file) => void setSourceFile(node, file) } satisfies ImageNodeRuntime }
         : { ...node.data, videoRuntime: { ...referenceRuntime, models: videoModels, providers: videoProviders } satisfies VideoNodeRuntime },
@@ -2436,7 +2460,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
                 if (eventWithin(event, ".canvas-media-view-button")) openViewer(node);
               }}
               // Only the preview opens the viewer; the prompt, chips, and video controls below keep their own double-click.
-              onNodeDoubleClick={(event, node) => { if (referenceTargetId) return; if (node.type === "group") setNodeDetails({ id: node.id, title: node.data.name ?? "", description: node.description ?? "" }); else if (eventWithin(event, ".canvas-media-stage")) openViewer(node); }}
+              onNodeDoubleClick={(event, node) => { if (referenceTargetId) return; if (node.type === "group") setRenamingId(node.id); else if (eventWithin(event, ".canvas-media-stage")) openViewer(node); }}
               onPaneClick={() => { setCanvasContextMenu(undefined); setPortMenu(undefined); if (!referenceTargetId) clearSelection(); }}
               onNodeContextMenu={(_event, node) => {
                 if (referenceTargetId) return;
@@ -2511,7 +2535,10 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
             onClose={() => setCanvasContextMenu(undefined)}
             onRegenerate={contextMenuNode && canRegenerateFrom(boardNodes, contextMenuNode.id) && !nodeBusy(contextMenuNode.id) ? () => void regenerateFrom(contextMenuNode.id) : undefined}
             onBatch={contextMenuNode && canRunWithImages(boardNodes, contextMenuNode.id) ? () => setBatchSourceId(contextMenuNode.id) : undefined}
-            onDetails={contextMenuNode ? () => setNodeDetails({ id: contextMenuNode.id, title: contextMenuNode.type === "group" ? contextMenuNode.data.name ?? "" : contextMenuNode.title ?? "", description: contextMenuNode.description ?? "" }) : undefined}
+            onRename={contextMenuNode ? () => setRenamingId(contextMenuNode.id) : undefined}
+            onCopyId={contextMenuNode ? () => void Promise.resolve().then(() => navigator.clipboard.writeText(contextMenuNode.id))
+              .then(() => toast({ title: t("common.copied"), tone: "success" }))
+              .catch(() => toast({ title: t("common.copyFailed"), tone: "danger" })) : undefined}
             onUngroup={ungroupSelection}
             onUndo={undoEditorChange}
             onRedo={redoEditorChange}
@@ -2573,17 +2600,6 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
           <Button onClick={() => setRegenerateConfirm(undefined)}>{t("common.cancel")}</Button>
           <Button variant="primary" onClick={() => { const nodeId = regenerateConfirm; setRegenerateConfirm(undefined); if (nodeId) void regenerateFrom(nodeId); }}>{t("assetCanvas.regenerateAction")}</Button>
         </>} />
-      {nodeDetails ? <Dialog open size="sm" className="nokey" title={t("assetCanvas.nodeDetails")} onClose={() => setNodeDetails(undefined)}
-        footer={<>
-          <Button onClick={() => setNodeDetails(undefined)}>{t("common.cancel")}</Button>
-          <Button type="submit" form="canvas-node-details-form" variant="primary">{t("common.save")}</Button>
-        </>}>
-        <form id="canvas-node-details-form" className="canvas-dialog-form" onSubmit={(event) => { event.preventDefault(); setNodes((current) => current.map((node) => node.id === nodeDetails.id ? node.type === "group" ? { ...node, data: { ...node.data, name: nodeDetails.title.trim().slice(0, 120) || t("assetCanvas.groupName") }, description: nodeDetails.description.trim() || undefined } : { ...node, title: nodeDetails.title.trim() || undefined, description: nodeDetails.description.trim() || undefined } : node)); setNodeDetails(undefined); }}>
-          <Field label={t("common.name")}>{(field) => <Input {...field} autoFocus maxLength={nodes.find((node) => node.id === nodeDetails.id)?.type === "group" ? 120 : 200} value={nodeDetails.title} placeholder={t("assetCanvas.automaticName")} onChange={(event) => setNodeDetails({ ...nodeDetails, title: event.target.value })} />}</Field>
-          <Field label={t("publish.description")}>{(field) => <Textarea {...field} rows={3} maxLength={2000} value={nodeDetails.description} onChange={(event) => setNodeDetails({ ...nodeDetails, description: event.target.value })} />}</Field>
-          <code className="canvas-node-id">{nodeDetails.id}</code>
-        </form>
-      </Dialog> : null}
     </section>
     </CanvasInteractions.Provider>
   );
@@ -3200,7 +3216,8 @@ function AssetCanvasContextMenu({
   onDuplicate,
   onUngroup,
   onDelete,
-  onDetails,
+  onRename,
+  onCopyId,
   onRegenerate,
   onBatch,
   pluginTarget,
@@ -3231,7 +3248,8 @@ function AssetCanvasContextMenu({
   onDuplicate: () => void;
   onUngroup: () => void;
   onDelete: () => void;
-  onDetails?: () => void;
+  onRename?: () => void;
+  onCopyId?: () => void;
   onRegenerate?: () => void;
   onBatch?: () => void;
   /** The node, for the project's plugins' entries (`canvas.node`). */
@@ -3282,7 +3300,8 @@ function AssetCanvasContextMenu({
     [
       <button type="button" role="menuitem" key="copy" disabled={nodeActionsDisabled} onClick={() => run(onCopy)}><Copy size="sm" /><span>{t("assetCanvas.copyNode")}</span><kbd>{shortcut("c")}</kbd></button>,
       <button type="button" role="menuitem" key="duplicate" disabled={nodeActionsDisabled || !canDuplicate} onClick={() => run(onDuplicate)}><Duplicate size="sm" /><span>{t("common.duplicate")}</span></button>,
-      onDetails ? <button type="button" role="menuitem" key="details" onClick={() => run(onDetails)}><Pencil size="sm" /><span>{t("assetCanvas.nodeDetails")}</span></button> : null,
+      onRename ? <button type="button" role="menuitem" key="rename" onClick={() => run(onRename)}><Pencil size="sm" /><span>{t("common.rename")}</span></button> : null,
+      onCopyId ? <button type="button" role="menuitem" key="copy-id" onClick={() => run(onCopyId)}><Copy size="sm" /><span>{t("assetCanvas.copyNodeId")}</span></button> : null,
       canUngroup ? <Fragment key="ungroup">{ungroupItem}</Fragment> : null,
     ],
     [
@@ -3354,12 +3373,10 @@ function canvasPixelColorLimit(node: AssetCanvasFlowNode, byId: ReadonlyMap<stri
   }
 
   if (node.type !== "image") return undefined;
-  const { exampleImage, effectBasePrompt, presetId, materialStyle } = node.data;
-  if (effectBasePrompt !== undefined || exampleImage?.startsWith("classic/")
-    || canvasMaterialStyle(presetId, materialStyle) === "pixel"
-    || presetId === "character-sheet" || presetId === "quick-reskin" || presetId === "continuous-sequence" || presetId === "consistent-sequence")
-    return PIXEL_ART_COLORS;
-  return undefined;
+  // A pixel prompt states its colour budget.
+  const budget = node.data.prompt?.match(/Use no more than (\d+) colors/);
+  if (budget) return Number(budget[1]);
+  return node.data.exampleImage?.startsWith("classic/") ? PIXEL_ART_COLORS : undefined;
 }
 
 function toFlowNode(node: AssetCanvasNode, imageModels: ImageModel[], videoModels: VideoModel[], previous?: AssetCanvasFlowNode): AssetCanvasFlowNode {
@@ -3381,12 +3398,12 @@ function flowNodeData(node: AssetCanvasNode, imageModels: ImageModel[], videoMod
       instruction: node.data.instruction,
       ...(node.data.references ? { references: node.data.references } : {}),
       ...(node.data.model ? { textModel: node.data.model } : {}),
-      ...(node.data.reasoningLevel ? { reasoningLevel: node.data.reasoningLevel } : {}),
-      ...(node.data.nativeReasoningLevel ? { nativeReasoningLevel: node.data.nativeReasoningLevel } : {}),
+      ...(node.data.params?.reasoningLevel ? { reasoningLevel: node.data.params.reasoningLevel } : {}),
+      ...(node.data.params?.nativeReasoningLevel ? { nativeReasoningLevel: node.data.params.nativeReasoningLevel } : {}),
     },
   };
   if (node.type === "video") {
-    const model = videoModels.find((candidate) => sameModel(candidate, node.data.model));
+    const model = videoModels.find((candidate) => sameModel(candidate, node.data.model)), { resolution, aspectRatio, duration } = node.data.params;
     return {
       id: node.id,
       type: "video",
@@ -3396,9 +3413,9 @@ function flowNodeData(node: AssetCanvasNode, imageModels: ImageModel[], videoMod
         prompt: node.data.prompt,
         ...(node.data.promptSource ? { promptSource: node.data.promptSource } : {}),
         ...(model ? { videoModel: { provider: model.provider, id: model.id } } : node.data.model ? { videoModel: node.data.model } : {}),
-        videoResolution: model?.resolutions.includes(node.data.resolution) ? node.data.resolution : model?.resolutions[0] ?? node.data.resolution,
-        videoAspectRatio: model?.aspectRatios.includes(node.data.aspectRatio) ? node.data.aspectRatio : model?.aspectRatios[0] ?? node.data.aspectRatio,
-        duration: model?.durations.includes(node.data.duration) ? node.data.duration : model?.durations[0] ?? node.data.duration,
+        videoResolution: model?.resolutions.includes(resolution) ? resolution : model?.resolutions[0] ?? resolution,
+        videoAspectRatio: model?.aspectRatios.includes(aspectRatio) ? aspectRatio : model?.aspectRatios[0] ?? aspectRatio,
+        duration: model?.durations.includes(duration) ? duration : model?.durations[0] ?? duration,
         references: node.data.references,
         referenceMode: node.data.referenceMode,
         referenceMentions: node.data.referenceMentions,
@@ -3411,15 +3428,13 @@ function flowNodeData(node: AssetCanvasNode, imageModels: ImageModel[], videoMod
     type: "audio",
     position: node.position,
     deletable: true,
+    // The editor keeps an audio node's settings beside its prompt.
     data: {
-      ...audioSettings(node.data),
+      ...node.data.params,
       prompt: node.data.prompt,
       ...(node.data.promptSource ? { promptSource: node.data.promptSource } : {}),
       ...(node.data.model ? { audioModel: node.data.model } : {}),
       ...(node.data.kind ? { audioKind: node.data.kind } : {}),
-      ...(node.data.durationSeconds !== undefined ? { durationSeconds: node.data.durationSeconds } : {}),
-      ...(node.data.loop !== undefined ? { loop: node.data.loop } : {}),
-      ...(node.data.instrumental !== undefined ? { instrumental: node.data.instrumental } : {}),
       ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
     },
   };
@@ -3432,8 +3447,8 @@ function flowNodeData(node: AssetCanvasNode, imageModels: ImageModel[], videoMod
     data: {
       images: node.data.source ? [node.data.source] : [],
       animationModel: node.data.model,
-      model3DOptions: node.data.options,
-      heightMeters: node.data.heightMeters,
+      model3DOptions: model3DOptions(node.data.params),
+      heightMeters: node.data.params.heightMeters,
       actionIds: node.data.actionIds,
       ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
     },
@@ -3450,26 +3465,30 @@ function flowNodeData(node: AssetCanvasNode, imageModels: ImageModel[], videoMod
       promptSource: modelData.promptSource,
       model3DOperation: modelData.operation,
       model3DSource: modelData.source,
-      model3DOptions: modelData.options,
+      model3DOptions: model3DOptions(modelData.params),
       model3DConfig: normalizeModel3DConfig({
         model: modelData.model,
-        targetPolycount: modelData.targetPolycount,
-        texture: modelData.texture,
-        pbr: modelData.pbr,
+        targetPolycount: modelData.params.targetPolycount,
+        texture: modelData.params.texture,
+        pbr: modelData.params.pbr,
       }, undefined, modelData.operation),
       images: modelData.images.slice(0, MODEL_3D_MAX_REFERENCE_IMAGES),
       ...(modelData.assetId ? { assetId: modelData.assetId } : {}),
     },
     };
   }
-  if (node.type !== "image" || node.data.model || node.data.backgroundRemoval) return { ...node, deletable: true };
+  if (node.type !== "image") return { ...node, deletable: true };
+  // The editor keeps an image node's size and shape beside its prompt, and the model's own settings apart.
+  const { params, ...rest } = node.data, own = imageModelParams(params);
+  const data = { ...rest, resolution: params.resolution, aspectRatio: params.aspectRatio, ...(Object.keys(own).length ? { modelParams: own } : {}) };
+  if (node.data.model || node.data.backgroundRemoval) return { ...node, data, deletable: true };
   const model = imageModels[0];
   const option = preferredImageOption(model);
   return {
     ...node,
     deletable: true,
     data: {
-      ...node.data,
+      ...data,
       ...(model ? { model: { provider: model.provider, id: model.id } } : {}),
       ...(option ? { resolution: option.resolution, aspectRatio: option.aspectRatio } : {}),
     },
@@ -3595,7 +3614,7 @@ function assetCanvasDocument(
   model3DModels: readonly Model3DModel[],
 ): AssetCanvasDocument {
   return {
-    version: 1,
+    version: 2,
     editorLayout,
     viewport,
     nodes: orderedCanvasNodes(nodes).map((node) => toAssetCanvasNode(node, model3DModels)),
@@ -3617,8 +3636,7 @@ function assetCanvasNodeData(node: AssetCanvasFlowNode, model3DModels?: readonly
       data: {
         ...(source ? { source } : {}),
         ...(node.data.animationModel ? { model: node.data.animationModel } : {}),
-        ...(node.data.model3DOptions ? { options: node.data.model3DOptions } : {}),
-        heightMeters: node.data.heightMeters ?? DEFAULT_CHARACTER_HEIGHT_METERS,
+        params: { heightMeters: node.data.heightMeters ?? DEFAULT_CHARACTER_HEIGHT_METERS, ...node.data.model3DOptions },
         actionIds: node.data.actionIds ?? [],
         ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
       },
@@ -3642,8 +3660,10 @@ function assetCanvasNodeData(node: AssetCanvasFlowNode, model3DModels?: readonly
       instruction: node.data.instruction ?? "",
       ...(node.data.references ? { references: textNodeReferences(node) } : {}),
       ...(node.data.textModel ? { model: modelRef(node.data.textModel) } : {}),
-      ...(node.data.reasoningLevel ? { reasoningLevel: node.data.reasoningLevel } : {}),
-      ...(node.data.nativeReasoningLevel ? { nativeReasoningLevel: node.data.nativeReasoningLevel } : {}),
+      ...(node.data.reasoningLevel || node.data.nativeReasoningLevel ? { params: {
+        ...(node.data.reasoningLevel ? { reasoningLevel: node.data.reasoningLevel } : {}),
+        ...(node.data.nativeReasoningLevel ? { nativeReasoningLevel: node.data.nativeReasoningLevel } : {}),
+      } } : {}),
     },
   };
   if (node.type === "image") return {
@@ -3652,25 +3672,21 @@ function assetCanvasNodeData(node: AssetCanvasFlowNode, model3DModels?: readonly
     position: node.position,
     data: {
       ...(node.data.backgroundRemoval ? { backgroundRemoval: true as const } : {}),
+      ...(node.data.transparentBackground ? { transparentBackground: true as const } : {}),
       prompt: node.data.generationMode === "character-asset" ? canvasImagePresetPrompt("character-sheet", node.data.prompt ?? "", "pixel", 1)
         : node.data.generationMode === "continuous-actions" ? continuousActionsPrompt(node.data.prompt ?? "")
           : node.data.generationMode === "all-actions" ? allActionsPrompt(node.data.prompt ?? "") : node.data.prompt ?? "",
-      ...(node.data.presetId ? { presetId: node.data.presetId } : {}),
-      ...(node.data.promptExpanded || node.data.generationMode ? { promptExpanded: true } : {}),
-      ...(node.data.effectBasePrompt !== undefined ? { effectBasePrompt: node.data.effectBasePrompt } : {}),
-      ...(node.data.effectColor ? { effectColor: node.data.effectColor } : {}),
-      ...(node.data.effectRhythm ? { effectRhythm: node.data.effectRhythm } : {}),
       ...(node.data.pixelStyle ? { pixelStyle: node.data.pixelStyle } : {}),
-      ...(node.data.actionDescription !== undefined ? { actionDescription: node.data.actionDescription } : {}),
       ...(node.data.quickReskinMode ? { quickReskinMode: node.data.quickReskinMode } : {}),
-      ...(node.data.materialStyle && node.data.materialStyle !== canvasMaterialStyle(node.data.presetId) ? { materialStyle: node.data.materialStyle } : {}),
       ...(node.data.sourceInput ? { sourceInput: true } : {}),
       ...(node.data.sourceInputLabel ? { sourceInputLabel: node.data.sourceInputLabel } : {}),
       ...(node.data.promptSource ? { promptSource: node.data.promptSource } : {}),
       ...(node.data.model ? { model: modelRef(node.data.model) } : {}),
-      ...(node.data.model && node.data.modelParams && Object.keys(node.data.modelParams).length ? { modelParams: { ...node.data.modelParams } } : {}),
-      resolution: node.data.resolution ?? DEFAULT_IMAGE_NODE_CONFIG.resolution,
-      aspectRatio: node.data.aspectRatio ?? DEFAULT_IMAGE_NODE_CONFIG.aspectRatio,
+      params: {
+        resolution: node.data.resolution ?? DEFAULT_IMAGE_NODE_CONFIG.resolution,
+        aspectRatio: node.data.aspectRatio ?? DEFAULT_IMAGE_NODE_CONFIG.aspectRatio,
+        ...(node.data.model ? node.data.modelParams : {}),
+      },
       images: node.data.images ?? [],
       ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
       ...(node.data.exampleImage ? { exampleImage: node.data.exampleImage } : {}),
@@ -3684,31 +3700,33 @@ function assetCanvasNodeData(node: AssetCanvasFlowNode, model3DModels?: readonly
       prompt: node.data.prompt ?? "",
       ...(node.data.promptSource ? { promptSource: node.data.promptSource } : {}),
       ...(node.data.videoModel ? { model: modelRef(node.data.videoModel) } : {}),
-      resolution: node.data.videoResolution ?? DEFAULT_VIDEO_NODE_CONFIG.resolution,
-      aspectRatio: node.data.videoAspectRatio ?? DEFAULT_VIDEO_NODE_CONFIG.aspectRatio,
-      duration: node.data.duration ?? DEFAULT_VIDEO_NODE_CONFIG.duration,
+      params: {
+        resolution: node.data.videoResolution ?? DEFAULT_VIDEO_NODE_CONFIG.resolution,
+        aspectRatio: node.data.videoAspectRatio ?? DEFAULT_VIDEO_NODE_CONFIG.aspectRatio,
+        duration: node.data.duration ?? DEFAULT_VIDEO_NODE_CONFIG.duration,
+      },
       references: node.data.references ?? [],
       ...(node.data.referenceMode ? { referenceMode: node.data.referenceMode } : {}),
       ...(node.data.referenceMentions ? { referenceMentions: node.data.referenceMentions } : {}),
       ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
     },
   };
-  if (node.type === "audio") return {
+  if (node.type === "audio") {
+    const params = audioNodeParams(node.data);
+    return {
     id: node.id,
     type: "audio",
     position: node.position,
     data: {
-      ...audioSettings(node.data),
       prompt: node.data.prompt ?? "",
       ...(node.data.promptSource ? { promptSource: node.data.promptSource } : {}),
       ...(node.data.audioModel ? { model: modelRef(node.data.audioModel) } : {}),
       ...(node.data.audioKind ? { kind: node.data.audioKind } : {}),
-      ...(node.data.durationSeconds !== undefined ? { durationSeconds: node.data.durationSeconds } : {}),
-      ...(node.data.loop !== undefined ? { loop: node.data.loop } : {}),
-      ...(node.data.instrumental !== undefined ? { instrumental: node.data.instrumental } : {}),
+      ...(Object.keys(params).length ? { params } : {}),
       ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
     },
-  };
+    };
+  }
   if (node.type === "model-3d") {
     const config = nodeModel3DConfig(node, model3DModels);
     return {
@@ -3720,11 +3738,8 @@ function assetCanvasNodeData(node: AssetCanvasFlowNode, model3DModels?: readonly
         ...(node.data.prompt ? { prompt: node.data.prompt } : {}),
         ...(node.data.promptSource ? { promptSource: node.data.promptSource } : {}),
         ...(node.data.model3DSource ? { source: node.data.model3DSource } : {}),
-        ...(node.data.model3DOptions ? { options: node.data.model3DOptions } : {}),
         ...(config.model ? { model: config.model } : {}),
-        targetPolycount: config.targetPolycount,
-        texture: config.texture,
-        pbr: config.pbr,
+        params: { targetPolycount: config.targetPolycount, texture: config.texture, pbr: config.pbr, ...node.data.model3DOptions },
         images: (node.data.images ?? []).slice(0, MODEL_3D_MAX_REFERENCE_IMAGES),
         ...(node.data.assetId ? { assetId: node.data.assetId } : {}),
       },

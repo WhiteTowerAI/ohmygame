@@ -353,6 +353,27 @@ describe("model preferences preservation", () => {
     expect(JSON.parse(await readFile(file, "utf8")).responsesTransports).toEqual({ openai: "sse" });
   });
 
+  it("turns a kind off for the agent until a default model or automatic turns it back on", async () => {
+    const { directory } = await fixture();
+    const file = path.join(directory, "model-visibility.json");
+    // A newer version's kind is kept on disk and skipped here.
+    await writeFile(file, JSON.stringify({ version: 1, hidden: {}, defaultMusicModel: { provider: "eleven", id: "music" }, mediaGenerationOff: ["future"] }));
+    const settings = new ProviderModelSettingsStore(directory, directory);
+    await settings.load();
+    expect(settings.mediaGenerationOff()).toEqual([]);
+    await Promise.all([settings.setMediaGenerationOff("music"), settings.setMediaGenerationOff("image")]);
+    expect(settings.mediaGenerationOff()).toEqual(["image", "music"]);
+    expect(settings.defaultMediaModel("music")).toBeUndefined();
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ mediaGenerationOff: ["image", "music", "future"] });
+    await settings.setDefaultMediaModel("image", { provider: "studio", id: "image" });
+    await settings.setDefaultMediaModel("music");
+    const again = new ProviderModelSettingsStore(directory, directory);
+    await again.load();
+    expect(again.mediaGenerationOff()).toEqual([]);
+    expect(again.defaultMediaModel("image")).toEqual({ provider: "studio", id: "image" });
+    expect(JSON.parse(await readFile(file, "utf8")).mediaGenerationOff).toEqual(["future"]);
+  });
+
   it("refuses queued edits after an unreadable preferences file", async () => {
     const { directory } = await fixture();
     const file = path.join(directory, "model-visibility.json");

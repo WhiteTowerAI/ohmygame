@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from "react";
-import { CirclePlus, FolderWithFiles, House, Palette, Plug, UsersGroupRounded } from "./icons.js";
+import { CirclePlus, FolderWithFiles, House, Lightbulb, Palette, Plug, UsersGroupRounded } from "./icons.js";
 import { listProjects } from "./api.js";
 import { setAppearance } from "./appearance.js";
 import { parseAppRoute, projectHash, settingsHash, sidebarHash, type SidebarPage } from "./routes.js";
@@ -9,6 +9,7 @@ import { leave } from "./app-navigation.js";
 import { openNewGame } from "./new-game.js";
 import { ProjectTypeIcon, projectTypeLabel } from "./project-types.js";
 import { t } from "./i18n.js";
+import { SKILLS_ENTRY_VISIBLE } from "./skills-entry.js";
 import type { ProjectState } from "../shared/contracts.js";
 
 // The command menu (⌘K, Ctrl+K elsewhere) lists the app's pages, projects,
@@ -94,6 +95,7 @@ const PAGES: { page: SidebarPage; label: () => string; icon: typeof House }[] = 
   { page: "home", label: () => t("sidebar.home"), icon: House },
   { page: "projects", label: () => t("sidebar.projects"), icon: FolderWithFiles },
   { page: "community", label: () => t("sidebar.community"), icon: UsersGroupRounded },
+  ...(SKILLS_ENTRY_VISIBLE ? [{ page: "skills" as const, label: () => t("sidebar.skills"), icon: Lightbulb }] : []),
   { page: "plugins", label: () => t("sidebar.plugins"), icon: Plug },
 ];
 

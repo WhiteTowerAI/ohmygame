@@ -1,6 +1,6 @@
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 
-/** A canvas asset as the canvas shows it: its entry in `canvas/assets.json`, with the file it names. */
+/** A canvas asset as the canvas shows it: its entry in `.ohmygame/assets.json`, with the file it names. */
 export interface CanvasMedia extends CanvasAssetCatalogEntry { assetId: string }
 
 export function canvasMedia(entry: CanvasAssetCatalogEntry): CanvasMedia {

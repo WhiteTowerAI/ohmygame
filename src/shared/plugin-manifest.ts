@@ -6,6 +6,7 @@ import { AUDIO_KINDS, AUDIO_OUTPUT_FORMATS, AUDIO_SAMPLE_RATES, AUDIO_PROMPT_MAX
 import { MODEL_3D_MIN_POLYCOUNT, CUSTOM_MODEL_APIS, IMAGE_ASPECT_RATIOS, IMAGE_RESOLUTIONS, VIDEO_ASPECT_RATIOS, VIDEO_REFERENCE_MODES, VIDEO_RESOLUTIONS } from "./contracts.js";
 import { MAX_CAPTURE_FRAME, PLUGIN_GAME_USE_INPUT, PLUGIN_GAME_USE_OPERATIONS, type PluginGameUseInput, type PluginGameUseOperation, type PluginGameUseSpec } from "./playtest.js";
 import { isNewerPluginVersion, isPluginVersion } from "./plugins.js";
+import { IMAGE_NODE_PARAM_NAMES } from "./canvas-node-params.js";
 import { hasSettingsStatusCommand } from "./plugin-settings.js";
 import { PREVIEW_FILTER_COLOR_SPACES, PREVIEW_FILTER_MAX_COEFFICIENT } from "./preview-filter.js";
 import { GAMEPAD_BUTTONS, GAMEPAD_STICKS, KEY_CODE_PATTERN, STICK_DIRECTIONS } from "./preview-input.js";
@@ -84,6 +85,7 @@ export const PLUGIN_CATEGORIES = [
   "templates",
   "agent",
   "provider",
+  "gateway",
   "art",
   "3d",
   "audio",
@@ -895,8 +897,11 @@ export function mediaModelIssues(kind: PluginMediaKind, model: PluginMediaModel 
       issues.push(["maxReferenceImageDimension", "requires maxReferenceImages greater than zero"]);
     if (image.promptOptionalWithReference && !image.maxReferenceImages)
       issues.push(["promptOptionalWithReference", "requires maxReferenceImages greater than zero"]);
-    if ("params" in image && image.params)
+    if ("params" in image && image.params) {
       for (const [at, message] of pluginParamIssues(image.params)) issues.push([`params${at}`, message]);
+      // A canvas image node keeps these beside the model's own settings.
+      for (const key of IMAGE_NODE_PARAM_NAMES) if (key in image.params) issues.push([`params/${key}`, "is a reserved name for image models"]);
+    }
     if ("referenceImageLabels" in image && image.referenceImageLabels && image.referenceImageLabels.length > (image.maxReferenceImages ?? 0))
       issues.push(["referenceImageLabels", "must not name more pictures than maxReferenceImages"]);
   }

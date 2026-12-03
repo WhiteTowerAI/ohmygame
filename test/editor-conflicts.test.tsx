@@ -366,7 +366,7 @@ const advance = (milliseconds: number) =>
 it("loads moves only when a picker opens and retries errors using legacy native connection references", async () => {
   api.model3DOperations.mockResolvedValue([{ ...MODEL_3D_MODELS[0]!, id: MODEL3D_CONNECTION_ID, name: "Meshy", operations: ["animate"] }]);
   boardDisk.board.nodes = ["first", "second"].map((id) => ({ id, type: "animate-3d", title: "Original", position: { x: 0, y: 0 },
-    data: { model: { provider: "meshy", id: "meshy-7.1" }, actionIds: [0], heightMeters: 1.7 } }));
+    data: { model: { provider: "meshy", id: "meshy-7.1" }, actionIds: [0], params: { heightMeters: 1.7 } } }));
   api.animationActions.mockRejectedValueOnce(new Error("offline"));
   await openCanvas("asset-canvas");
   expect(api.animationActions).not.toHaveBeenCalled();
@@ -394,7 +394,7 @@ it.each(["v2.5-20260210", "v3.0-20260909"] as const)("shows Tripo %s preset name
   api.model3DOperations.mockResolvedValue([{ ...tripo, id: MODEL3D_CONNECTION_ID, name: "Tripo", operations: ["animate"] }]);
   api.animationActions.mockResolvedValue(tripoActions(options.rigModel, options.rigType));
   boardDisk.board.nodes = [{ id: "tripo", type: "animate-3d", title: "Original", position: { x: 0, y: 0 },
-    data: { model: { provider: "tripo", id: MODEL3D_CONNECTION_ID }, actionIds: [], heightMeters: 1.7, options } }];
+    data: { model: { provider: "tripo", id: MODEL3D_CONNECTION_ID }, actionIds: [], params: { heightMeters: 1.7, ...options } } }];
   await openCanvas("asset-canvas");
   await act(async () => captured.props!.onNodesChange!([{ id: "tripo", type: "select", selected: true }]));
   const moves = [...container.querySelectorAll("button")].find((button) => button.textContent === "0 moves")!;
@@ -424,7 +424,7 @@ it("keeps Meshy's previews and selection stable across catalog polling and ident
   api.model3DOperations.mockImplementation(async () => structuredClone([{ ...MODEL_3D_MODELS[0]!, id: MODEL3D_CONNECTION_ID, name: "Meshy", operations: ["animate"] }]));
   api.model3DCatalog.mockResolvedValue({ models: [], providers: [{ provider: "cloud-hyper3d", providerName: "Hyper3D", state: "ready", cloud: { availability: "ready", userId: "user" } }] });
   api.animationActions.mockResolvedValue([{ id: 0, name: "Idle", category: "Daily", subCategory: "Idle", previewUrl: "https://cdn.test/idle.gif" }]);
-  boardDisk.board.nodes = [{ id: "meshy", type: "animate-3d", title: "Original", position: { x: 0, y: 0 }, data: { actionIds: [], heightMeters: 1.7 } }];
+  boardDisk.board.nodes = [{ id: "meshy", type: "animate-3d", title: "Original", position: { x: 0, y: 0 }, data: { actionIds: [], params: { heightMeters: 1.7 } } }];
   await openCanvas("asset-canvas");
   await act(async () => captured.props!.onNodesChange!([{ id: "meshy", type: "select", selected: true }]));
   await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent === "0 moves")!.click());
@@ -485,7 +485,7 @@ it("reloads moves for connection and rig changes, ignores stale results and keep
   const tripo = { provider: "tripo", id: MODEL3D_CONNECTION_ID };
   const meshy = { provider: "meshy", id: MODEL3D_CONNECTION_ID };
   api.model3DOperations.mockResolvedValue(["tripo", "meshy"].map((provider) => ({ ...MODEL_3D_MODELS.find((model) => model.provider === provider)!, id: MODEL3D_CONNECTION_ID, operations: ["animate"] })));
-  boardDisk.board.nodes = [{ id: "animation", type: "animate-3d", title: "Original", position: { x: 0, y: 0 }, data: { model: tripo, actionIds: [], heightMeters: 1.7 } }];
+  boardDisk.board.nodes = [{ id: "animation", type: "animate-3d", title: "Original", position: { x: 0, y: 0 }, data: { model: tripo, actionIds: [], params: { heightMeters: 1.7 } } }];
   let finishOld!: (value: Array<{ id: number; name: string; category: string; subCategory: string }>) => void;
   api.animationActions.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }));
   await openCanvas("asset-canvas");

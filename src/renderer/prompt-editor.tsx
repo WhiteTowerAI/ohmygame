@@ -252,16 +252,24 @@ function PromptBridge({ value, onChange, onSelectionChange, onKeyDown, mentions,
   }, COMMAND_PRIORITY_CRITICAL), [editor]);
 
   // A read-only field keeps focus, so keys stay out of the page's shortcuts, but takes no input.
-  useEffect(() => editor.registerRootListener((root, previous) => {
+  // One `block` for the field's whole life: made afresh per call, it never matched the
+  // listener to remove, and each of the field's edits kept its own on the root.
+  useEffect(() => {
     const block = (event: Event) => {
       if (!latest.current.readOnly) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     };
     const events = ["beforeinput", "paste", "cut", "drop"] as const;
-    for (const type of events) previous?.removeEventListener(type, block, true);
-    for (const type of events) root?.addEventListener(type, block, true);
-  }), [editor]);
+    const forget = editor.registerRootListener((root, previous) => {
+      for (const type of events) previous?.removeEventListener(type, block, true);
+      for (const type of events) root?.addEventListener(type, block, true);
+    });
+    return () => {
+      forget();
+      for (const type of events) editor.getRootElement()?.removeEventListener(type, block, true);
+    };
+  }, [editor]);
 
   return null;
 }

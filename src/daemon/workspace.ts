@@ -5,7 +5,8 @@ import path from "node:path";
 import type { WorkspaceFile, WorkspaceFileContent } from "../shared/contracts.js";
 import { mediaFileInfo as workspaceMediaInfo } from "../shared/media-files.js";
 import { CONVERSATION_REFERENCES_DIRECTORY, PROJECT_DATA_DIRECTORY, PROJECT_MEDIA_DIRECTORY, PROJECT_PLUGINS_DIRECTORY } from "../shared/project-layout.js";
-import { readAssetMetadata } from "./asset-metadata.js";
+import { readProjectAssets } from "./project-assets.js";
+import type { ProjectAsset } from "../shared/project-assets.js";
 
 const IGNORED_DIRECTORIES = new Set([".git", PROJECT_DATA_DIRECTORY, "build", "dist", "node_modules", "out"]);
 const MAX_FILE_BYTES = 256 * 1024;
@@ -24,15 +25,16 @@ export async function listWorkspaceFiles(workspacePath: string, directory?: stri
     const absolute = await resolveWorkspaceDirectory(workspacePath, normalized);
     files.push(...await directoryEntries(absolute, normalized));
   }
-  const metadata = await readAssetMetadata(workspacePath);
+  // Records this version can't read leave the files listed without them.
+  const { assets } = await readProjectAssets(workspacePath).catch(() => ({ assets: {} as Record<string, ProjectAsset> }));
+  const recorded = new Map(Object.values(assets).map((asset) => [asset.path, asset]));
   for (const file of files) {
-    if (file.directory) continue;
-    const prompt = metadata.prompts[file.path];
-    if (prompt) file.prompt = prompt;
-    const previewPath = metadata.previews[file.path];
-    if (previewPath) file.previewPath = previewPath;
-    if (metadata.origins[file.path]) file.origin = metadata.origins[file.path];
-    if (metadata.purposes[file.path]) file.purpose = metadata.purposes[file.path];
+    const asset = file.directory ? undefined : recorded.get(file.path);
+    if (!asset) continue;
+    if (asset.prompt) file.prompt = asset.prompt;
+    if (asset.preview) file.previewPath = asset.preview;
+    if (asset.origin) file.origin = asset.origin;
+    if (asset.purpose) file.purpose = asset.purpose;
   }
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }

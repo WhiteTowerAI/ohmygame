@@ -11,6 +11,7 @@ import {
   diagnosticsArchive,
   type DiagnosticsSummary,
 } from "../src/daemon/diagnostics.js";
+import { bundledWithStudios } from "./studio-plugins.js";
 
 const directories: string[] = [];
 const apps: ReturnType<typeof createApp>[] = [];
@@ -118,6 +119,7 @@ describe("diagnostics export", () => {
   it("reports whether each plugin is on in every project when nothing was decided about it", async () => {
     const app = createApp({
       dataDirectory: await directory("ohmygame-diagnostics-plugin-data-"),
+      bundledPluginsDirectory: await bundledWithStudios(),
       logDirectory: await directory("ohmygame-diagnostics-plugin-logs-"),
     });
     apps.push(app);

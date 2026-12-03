@@ -2,8 +2,11 @@ import type {
   AssetCanvasDocument,
   AssetCanvasNode,
   AssetCanvasReference,
+  ImageAspectRatio,
   ImageModel,
   ImageModelRef,
+  ImageResolution,
+  VideoAspectRatio,
   VideoModelRef,
 } from "./contracts.js";
 import {
@@ -11,15 +14,15 @@ import {
   DEFAULT_MODEL_3D_CONFIG,
   DEFAULT_VIDEO_NODE_CONFIG,
 } from "./generation-config.js";
-import { boardContentValidator, layoutValidator, positionValidator } from "./canvas-validators.js";
-import { canvasNodeContent, canvasNodeLayout, contentNodeSizeIssue, isResizableCanvasNodeType, withoutContentNodeSize } from "./canvas-node-layout.js";
+import { boardContentValidator, layoutValidator } from "./canvas-validators.js";
+import { contentNodeSizeIssue, isResizableCanvasNodeType, withoutContentNodeSize } from "./canvas-node-layout.js";
 import { withPixelArtStyle } from "./canvas-pixel-style.js";
 
 export type AssetCanvasStarter = "image" | "video" | "model-3d" | "audio";
 
 export function createAssetCanvasDocument(): AssetCanvasDocument {
   return {
-    version: 1,
+    version: 2,
     editorLayout: { version: 1, nodes: {}, viewport: { x: 64, y: 32, zoom: 1 }, view: "canvas" },
     viewport: { width: 1280, height: 720 },
     nodes: [],
@@ -31,9 +34,9 @@ export function createAssetGenerationNode(type: AssetCanvasStarter, position: { 
   imageModel?: ImageModelRef;
   videoModel?: VideoModelRef;
   videoReferenceMode?: "frame" | "reference";
-  imageResolution?: Extract<AssetCanvasNode, { type: "image" }>["data"]["resolution"];
-  imageAspectRatio?: Extract<AssetCanvasNode, { type: "image" }>["data"]["aspectRatio"];
-  videoAspectRatio?: Extract<AssetCanvasNode, { type: "video" }>["data"]["aspectRatio"];
+  imageResolution?: ImageResolution;
+  imageAspectRatio?: ImageAspectRatio;
+  videoAspectRatio?: VideoAspectRatio;
 } = {}): Extract<AssetCanvasNode, { type: AssetCanvasStarter }> {
   const id = crypto.randomUUID();
   if (type === "image") return {
@@ -43,8 +46,7 @@ export function createAssetGenerationNode(type: AssetCanvasStarter, position: { 
     data: {
       prompt: "",
       ...(options.imageModel ? { model: options.imageModel } : {}),
-      resolution: options.imageResolution ?? DEFAULT_IMAGE_NODE_CONFIG.resolution,
-      aspectRatio: options.imageAspectRatio ?? DEFAULT_IMAGE_NODE_CONFIG.aspectRatio,
+      params: { resolution: options.imageResolution ?? DEFAULT_IMAGE_NODE_CONFIG.resolution, aspectRatio: options.imageAspectRatio ?? DEFAULT_IMAGE_NODE_CONFIG.aspectRatio },
       images: [],
     },
   };
@@ -55,15 +57,14 @@ export function createAssetGenerationNode(type: AssetCanvasStarter, position: { 
     data: {
       prompt: "",
       ...(options.videoModel ? { model: options.videoModel } : {}),
-      resolution: DEFAULT_VIDEO_NODE_CONFIG.resolution,
-      aspectRatio: options.videoAspectRatio ?? DEFAULT_VIDEO_NODE_CONFIG.aspectRatio,
-      duration: DEFAULT_VIDEO_NODE_CONFIG.duration,
+      params: { resolution: DEFAULT_VIDEO_NODE_CONFIG.resolution, aspectRatio: options.videoAspectRatio ?? DEFAULT_VIDEO_NODE_CONFIG.aspectRatio, duration: DEFAULT_VIDEO_NODE_CONFIG.duration },
       references: [],
       ...(options.videoReferenceMode ? { referenceMode: options.videoReferenceMode } : {}),
     },
   };
   if (type === "audio") return { id, type, position, data: { prompt: "" } };
-  return { id, type, position, data: { ...DEFAULT_MODEL_3D_CONFIG, images: [] } };
+  const { model: _model, ...params } = DEFAULT_MODEL_3D_CONFIG;
+  return { id, type, position, data: { params, images: [] } };
 }
 
 export function preferredImageOption(model?: ImageModel, preferredAspectRatio = "1:1"): ImageModel["generationOptions"][number] | undefined {
@@ -84,6 +85,7 @@ export function validateAssetCanvasDocument(document: AssetCanvasDocument): void
     throw new Error("Editor layout Node IDs must exactly match board Nodes");
   }
   for (const node of document.nodes) {
+    if (!node.position) throw new Error(`Node ${node.id} has no position`);
     const layout = document.editorLayout.nodes[node.id]!;
     if (!isResizableCanvasNodeType(node.type) && [node.width, node.height, layout.width, layout.height].some((value) => value !== undefined)) {
       throw new Error(contentNodeSizeIssue(node));
@@ -117,7 +119,7 @@ export function validateAssetCanvasDocument(document: AssetCanvasDocument): void
         }
       }
     }
-    if (node.type === "image" && node.data.backgroundRemoval && (node.data.images.length > 1 || node.data.prompt.trim() || node.data.promptSource || node.data.presetId || node.data.sourceInput || node.data.effectBasePrompt || node.data.actionDescription || node.data.quickReskinMode || node.data.generationMode))
+    if (node.type === "image" && node.data.backgroundRemoval && (node.data.images.length > 1 || node.data.prompt.trim() || node.data.promptSource || node.data.sourceInput || node.data.transparentBackground || node.data.quickReskinMode || node.data.generationMode))
       throw new Error(`Background removal node ${node.id} takes one image and no generation prompt or preset`);
     if (node.type === "image" || node.type === "model-3d") {
       for (const reference of node.data.images) validateReference(node.id, reference, nodes, ["image", "asset"]);
@@ -165,10 +167,8 @@ export function isAssetCanvasDocument(value: unknown): value is AssetCanvasDocum
   if (!value || typeof value !== "object") return false;
   const document = value as AssetCanvasDocument;
   try {
-    const { editorLayout, ...rest } = document;
-    const persisted = { ...rest, nodes: rest.nodes.map(canvasNodeContent) };
-    if (!boardContentValidator.Check(persisted) || !layoutValidator.Check(editorLayout)) return false;
-    if (!document.nodes.every((node) => positionValidator.Check(canvasNodeLayout(node)))) return false;
+    const { editorLayout, ...content } = document;
+    if (!boardContentValidator.Check(content) || !layoutValidator.Check(editorLayout)) return false;
     validateAssetCanvasDocument(document);
     return true;
   } catch {

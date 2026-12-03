@@ -210,10 +210,56 @@ describe("agent notifications", () => {
   it("draws an upper-right dot without changing the rest of the Windows tray icon", () => {
     const base = Buffer.alloc(16 * 16 * 4, 0x22);
     const badge = trayBadgeBitmap(base, { width: 16, height: 16 });
-    const pixel = (x: number, y: number) => [...badge.subarray((y * 16 + x) * 4, (y * 16 + x) * 4 + 4)];
+    expect(badge).toBeDefined();
+    const pixel = (x: number, y: number) => [...badge!.subarray((y * 16 + x) * 4, (y * 16 + x) * 4 + 4)];
     expect(pixel(4, 12)).toEqual([0x22, 0x22, 0x22, 0x22]);
     expect(pixel(12, 4)).toEqual([0x4d, 0x48, 0xe5, 0xff]);
     expect(base.every((byte) => byte === 0x22)).toBe(true);
+  });
+
+  it("scales the tray dot with high-DPI icon bitmaps and ignores mismatched sizes", () => {
+    const base = Buffer.alloc(24 * 24 * 4, 0x22);
+    const badge = trayBadgeBitmap(base, { width: 24, height: 24 });
+    expect(badge).toBeDefined();
+    const pixel = (x: number, y: number) => [...badge!.subarray((y * 24 + x) * 4, (y * 24 + x) * 4 + 4)];
+    expect(pixel(6, 18)).toEqual([0x22, 0x22, 0x22, 0x22]);
+    expect(pixel(18, 6)).toEqual([0x4d, 0x48, 0xe5, 0xff]);
+
+    expect(trayBadgeBitmap(base, { width: 16, height: 16 })).toBeUndefined();
+    expect(trayBadgeBitmap(Buffer.alloc(0), { width: 0, height: 0 })).toBeUndefined();
+  });
+
+  it("keeps polling after a host callback throws", async () => {
+    const logs: string[] = [];
+    let polls = 0;
+    let unreadCalls = 0;
+    const notifications = new AgentNotifications({
+      notices: async () => {
+        polls += 1;
+        if (polls === 1) return { epoch: "e1", latestSeq: 0, notices: [], waiting: [] };
+        return { epoch: "e1", latestSeq: polls, notices: [notice(polls, "completed", `c${polls}`)], waiting: [] };
+      },
+      focused: () => false,
+      permission: async () => "allowed",
+      show: () => ({ close: () => {} }),
+      showWaiting: () => {},
+      showUnread: () => {
+        unreadCalls += 1;
+        if (unreadCalls === 1) throw new Error("badge failed");
+      },
+      requestAttention: () => {},
+      open: () => {},
+      log: (message) => logs.push(message),
+    }, 5);
+    notifications.start();
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    } finally {
+      notifications.stop();
+    }
+    expect(polls).toBeGreaterThanOrEqual(3);
+    expect(unreadCalls).toBeGreaterThanOrEqual(2);
+    expect(logs.some((line) => line.includes("The notice poll failed: badge failed"))).toBe(true);
   });
 
   it("withdraws a request answered elsewhere and the conversation's notification once it is in front", async () => {

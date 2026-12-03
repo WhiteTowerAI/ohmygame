@@ -2,23 +2,18 @@ import { mediaJobNotice, migratedMediaBoard, type MediaMigrationState } from "./
 import { Compile } from "typebox/schema";
 import { canvasChainHasCycle, canvasChainTextStep, canvasDownstream, canvasNodeSourceIds, canvasUpstreamKeys } from "../shared/canvas-chains.js";
 import { tableValidator, layoutValidator } from "../shared/canvas-validators.js";
-import { audioSettings } from "../shared/audio.js";
 import { CANVAS_TABLE_SCHEMA, createCanvasTable, isCanvasTable, canvasTablePath, type CanvasTable, type CanvasTableDetail } from "../shared/canvas-table.js";
 import { createHash, randomUUID } from "node:crypto";
-import { applyCanvasNodeLayout, canvasNodeContent, canvasNodeLayout, contentNodeSizeIssue, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
-import { resolveVideoMentions } from "../shared/video-references.js";
-import { lstat, readFile, rm, stat } from "node:fs/promises";
+import { applyCanvasNodeLayout, canvasNodeLayout, contentNodeSizeIssue, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
+import { lstat, readFile, rm, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
-import { convertToPng } from "@earendil-works/pi-coding-agent";
-import sharp from "sharp";
-import type { AssetCanvasNode, ProjectState, PromptImage, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
+import type { AssetCanvasNode, AssetCanvasNodeLayout, AssetCanvasReference, ModelRef, ProjectState, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
 import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
-import { CANVAS_ASSETS_SCHEMA, canvasNodeAssetIds } from "../shared/canvas-assets.js";
-import { migrateLegacyAudioJob, migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
-import { combineAssetCanvasPrompt, createAssetCanvasDocument, effectLibraryPrompt, resolveAssetCanvasAssetId, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
-import { canvasImagePresetPrompt } from "../shared/canvas-image-presets.js";
-import { resolveContinuousActionPrompt } from "../shared/canvas-character-tools.js";
-import { buildModel3DToolRequest } from "../shared/generation-config.js";
+import { canvasNodeAssetIds } from "../shared/canvas-assets.js";
+import { migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
+import { migrateNodeParams } from "../shared/canvas-node-params.js";
+import { migratePresetFields, presetLinkedNodeIds, textNodeText } from "../shared/canvas-preset-fields.js";
+import { createAssetCanvasDocument, resolveAssetCanvasAssetId, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
 import { getWorkspaceMedia } from "./workspace.js";
 import { createCanvasDocument, canvasDocumentPath, type CanvasDocumentDetail, type CanvasMarkdownDocument } from "../shared/canvas-document.js";
 import { isCanvasDocument } from "../shared/canvas-document-schema.js";
@@ -26,8 +21,12 @@ import type { ProjectManager } from "./projects.js";
 import { GenerationShutdown } from "./media-task-journal.js";
 import type { ToolRunner } from "./tools.js";
 import { CanvasError, canvasPath, parseCanvasJson, readCanvasFile, writeCanvasFile as writeAtomic, writeCanvasJson as writeJson } from "./canvas-files.js";
-import { addCanvasAsset, canvasAssetCatalog, inspectCanvasAssets, readCanvasAssets, registerCanvasAsset, requireCanvasAssets } from "./canvas-assets.js";
+import { addCanvasAsset, canvasAssetCatalog, inspectCanvasAssets, requireCanvasAssets } from "./canvas-assets.js";
+import { mediaRequest, nodeRecipe, saveGeneratedMedia, type CanvasTarget, type MediaNode, type MediaNodeData, type MediaNodeSettings, type MediaNodeType } from "./media-generation.js";
+import { readProjectAssets, registerProjectAsset } from "./project-assets.js";
+import { pruneMediaJobs, readMediaJobs, writeMediaJob, type StoredJob } from "./media-jobs.js";
 import { sameJson } from "../shared/same-json.js";
+import { canvasViewStorage, readCanvasView, saveCanvasView } from "./canvas-views.js";
 import type { ProjectWrites } from "./project-writes.js";
 export { CanvasError } from "./canvas-files.js";
 
@@ -40,7 +39,25 @@ export function withCanvasLock<T>(workspace: string, operation: () => Promise<T>
   return result;
 }
 const validId = (id: string) => { if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id)) throw new CanvasError("Invalid canvas ID"); return id; };
-const revision = (value: unknown) => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
+/** A canvas file's revision, as the editor and the agent compare it. */
+export const revision = (value: unknown) => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
+const LAYOUT_INSTRUCTIONS = "- Each node in boards/<id>.json has its position, and text, document, table and group nodes also their width/height; media and generation nodes size to their content. A node without a position is placed beside the others, so set positions only when the user asks to arrange the canvas.";
+const GROUP_INSTRUCTIONS = "- Group nodes have data.name and a required width/height. A node may have parentId pointing at a group; its position is relative to that group. Parents must exist and cannot form cycles. Removing a group in the editor removes its descendants; ungrouping preserves them.";
+const PARAMS_INSTRUCTIONS = "- A generation or text node keeps what it asks its model for in data.params: the settings of its kind, such as an image node's resolution and aspectRatio, beside any its model declares (inspect_media_models lists them).";
+const BACKGROUND_REMOVAL_INSTRUCTIONS = "- For background removal, use an image node with data.backgroundRemoval:true, an empty prompt, exactly one image reference, and a model from list_background_removal_models. Keep its required data.params resolution and aspectRatio; processing ignores them and preserves source dimensions and colors. Do not add a promptSource or image preset. Generate through generate_canvas_media for shared, resumable jobs. This is separate from prompted AI redraw cutout.";
+const MODEL_3D_INSTRUCTIONS = "- A model-3d node makes a GLB. data.operation is image (from data.images), text (from the prompt), retexture or remesh (of data.source, a model). Its data.params targetPolycount, texture and pbr must fit the model; inspect_media_models with media 3d gives its range. An animate-3d node rigs data.source, a model-3d node or GLB asset, and bakes the moves in data.actionIds; they belong to the provider and rig version, and inspect_media_models with media animation lists them.";
+const BOARD_FILE_ROW = "| boards/<id>.json | Node IDs, positions, text/document/table/group sizes, optional titles/descriptions, content and references; a node without a position is placed automatically |";
+// compat: since beta.5.13, remove from beta.7 and 2027-01-05. Generated lines from before boards held their own layout
+// and nodes their settings in data.params. Only these lines are replaced, so whatever else a project added to its
+// AGENTS.md or README.md stays.
+const LEGACY_LINES: readonly (readonly [string, string])[] = [
+  ["- For background removal, use an image node with data.backgroundRemoval:true, an empty prompt, exactly one image reference, and a model from list_background_removal_models. Keep required resolution/aspectRatio fields for file compatibility; processing ignores them and preserves source dimensions and colors. Do not add a promptSource or image preset. Generate through generate_canvas_media for shared, resumable jobs. This is separate from prompted AI redraw cutout.\n", `${PARAMS_INSTRUCTIONS}\n${BACKGROUND_REMOVAL_INSTRUCTIONS}\n`],
+  ["- A model-3d node makes a GLB. data.operation is image (from data.images), text (from the prompt), retexture or remesh (of data.source, a model). targetPolycount, texture and pbr must fit the model; inspect_media_models with media 3d gives its range. An animate-3d node rigs data.source, a model-3d node or GLB asset, and bakes the moves in data.actionIds; they belong to the provider and rig version, and inspect_media_models with media animation lists them.\n", `${MODEL_3D_INSTRUCTIONS}\n`],
+  ["- editor/<board-id>.json stores positions, zoom, and width/height for text, document, table, and group nodes only; media and generation nodes size to their content. fitView requests a one-time fit when a remixed board is first opened; the editor clears it after saving the new viewport. New nodes are placed automatically; layout edits are only needed when the user asks to arrange the canvas.\n", `${LAYOUT_INSTRUCTIONS}\n`],
+  ["- Group nodes have data.name and a required width/height in editor layout. A node may have parentId pointing at a group; its position is relative to that group. Parents must exist and cannot form cycles. Removing a group in the editor removes its descendants; ungrouping preserves them.\n", `${GROUP_INSTRUCTIONS}\n`],
+  ["| boards/<id>.json | Node IDs, optional titles/descriptions, content and references |\n", `${BOARD_FILE_ROW}\n`],
+  ["| editor/<id>.json | Positions, text/document/table node dimensions and canvas viewport; missing node positions are filled automatically |\n", ""],
+];
 const CANVAS_INSTRUCTIONS = `# Canvas workspace
 
 Canvas files are the source of truth in both Design and Asset Canvas. Use normal read, edit, and write tools to create and change boards, nodes, documents, and references.
@@ -50,17 +67,19 @@ Canvas files are the source of truth in both Design and Asset Canvas. Use normal
 - boards/<id>.json contains nodes and their content. Every node may have a title and a description of its purpose. Document bodies live in documents/<id>.md, referenced by documentId. Table data lives in tables/<id>.json, referenced by tableId; register tables in index.json. Keep row/column IDs stable and match cells to their column types.
 - Give nodes meaningful titles. Descriptions explain their intended role; do not describe unseen image pixels as verified facts.
 - For game work, identify reference mockups and production assets in node titles/descriptions. Record production assets' intended gameplay use in the design document; reference mockups do not fulfill those requirements.
-- editor/<board-id>.json stores positions, zoom, and width/height for text, document, table, and group nodes only; media and generation nodes size to their content. fitView requests a one-time fit when a remixed board is first opened; the editor clears it after saving the new viewport. New nodes are placed automatically; layout edits are only needed when the user asks to arrange the canvas.
-- Group nodes have data.name and a required width/height in editor layout. A node may have parentId pointing at a group; its position is relative to that group. Parents must exist and cannot form cycles. Removing a group in the editor removes its descendants; ungrouping preserves them.
-- assets.json maps asset IDs to names, workspace-relative paths, optional descriptions and generation prompts. Use the same ID for the same asset across boards. References with type "library" resolve through this manifest.
+${LAYOUT_INSTRUCTIONS}
+${GROUP_INSTRUCTIONS}
+- The project's media are recorded in .ohmygame/assets.json (outside canvas/): asset IDs mapped to names, workspace-relative paths, optional descriptions and generation prompts. Use the same ID for the same asset across boards. References with type "library" resolve through these records.
 - Read actual image files with read when judging their appearance. A name, description, or generation prompt is not proof of what the image shows.
 - promptSource references a text or document node. Text and document nodes accept references to text, document, image, or image asset nodes as AI source material. images, references, and source declare dependencies; their canvas lines are derived. Do not duplicate these relationships in edges.
-- For background removal, use an image node with data.backgroundRemoval:true, an empty prompt, exactly one image reference, and a model from list_background_removal_models. Keep required resolution/aspectRatio fields for file compatibility; processing ignores them and preserves source dimensions and colors. Do not add a promptSource or image preset. Generate through generate_canvas_media for shared, resumable jobs. This is separate from prompted AI redraw cutout.
+${PARAMS_INSTRUCTIONS}
+${BACKGROUND_REMOVAL_INSTRUCTIONS}
 - Resume a failed or cancelled media task through its saved job's Retry action. Calling generate_canvas_media again for a failed node creates new work, so do not use a new call to replace an uncertain paid task. Ordinary image recovery requires a provider that explicitly supports it.
 - An audio node makes speech, sound effects or music; its model decides which. A model whose capabilities set readsText speaks the prompt word for word, and one that sets requiresVoice needs a voiceId from its provider's voice list; the others follow the prompt as a description. Options a model doesn't advertise are ignored. Generation metadata is saved beside the audio. Keep provider-specific credentials out of canvas files; select models by provider/id and only use options advertised by that model's capabilities.
-- To add local media, register its workspace-relative path in assets.json and reference its ID from an asset node or an existing generation node.
+${MODEL_3D_INSTRUCTIONS}
+- To add local media, record its workspace-relative path and name under a new ID in .ohmygame/assets.json and reference that ID from an asset node or an existing generation node.
 - A file node points at any other project file by its project-relative path (data.path), such as a source file, font, archive or editor project; with directory: true it points at a folder whose structure matters, such as an asset pack. Files and folders imported on the canvas live under .ohmygame/media/files/. Read them in place; to use one in the game, copy it into the game's own files as with any media. Update the path if you move them.
-- Do not trigger generation merely by editing a prompt or adding a reference. A game-creation request includes its needed media unless the user narrows the scope. Use generate_canvas_media with the saved boardId and nodeIds for generation; it uses the node settings and shared generation history.
+- Do not trigger generation merely by editing a prompt or adding a reference. A game-creation request includes its needed media unless the user narrows the scope. Use generate_canvas_media with the saved boardId and nodeIds to generate nodes you wrote; it uses the node settings and shared generation history. The media tools, such as generate_image, place their own node instead, or make a new version of the nodeId they are given.
 - A plugin node (type "plugin") runs a project plugin's code: data.node names it as publisher/name:node, data.params holds its settings, data.inputs maps each input ID to node or asset references, and its output is data.assetId or data.text. Keep data.node as it is, and generate it with generate_canvas_media like other generation nodes.
 - Removing a node or board keeps its documents, tables, and assets. Remove references to a deleted node from the same board.
 - An editor-context block identifies the current board and selected nodes. Read the referenced files before editing, and preserve other user changes.
@@ -72,22 +91,26 @@ The canvas edits ordinary project files. Documents are Markdown, and media files
 | File | Content |
 | --- | --- |
 | index.json | Board IDs/names, document and table IDs/titles, and mainDocumentId |
-| boards/<id>.json | Node IDs, optional titles/descriptions, content and references |
+${BOARD_FILE_ROW}
 | documents/<id>.md | Canonical document body |
 | tables/<id>.json | Typed columns and rows with stable IDs; cells keyed by column ID |
-| assets.json | Asset IDs, names, project-relative file paths, descriptions and generation prompts |
-| editor/<id>.json | Positions, text/document/table node dimensions and canvas viewport; missing node positions are filled automatically |
 | schemas/ | Exact persisted file contracts |
-| jobs.json | Generation history managed by the application |
 
-Read AGENTS.md for editing conventions. Asset paths are relative to the project root; Markdown image links are relative to the document file. Node IDs need only be unique within their board; asset, document and table IDs are shared across the canvas workspace.
+Read AGENTS.md for editing conventions. Asset IDs and their project-relative paths are recorded in .ohmygame/assets.json; Markdown image links are relative to the document file. Node IDs need only be unique within their board; asset, document and table IDs are shared across the canvas workspace.
 `;
 export async function ensureCanvasContract(workspace: string, replaceReadme = false): Promise<void> {
-  for (const [name, value] of [["index", CANVAS_INDEX_SCHEMA], ["board", CANVAS_BOARD_SCHEMA], ["layout", CANVAS_LAYOUT_SCHEMA], ["assets", CANVAS_ASSETS_SCHEMA], ["table", CANVAS_TABLE_SCHEMA]] as const) {
+  for (const [name, value] of [["index", CANVAS_INDEX_SCHEMA], ["board", CANVAS_BOARD_SCHEMA], ["table", CANVAS_TABLE_SCHEMA]] as const) {
     const file = `schemas/${name}.schema.json`, text = `${JSON.stringify(value, null, 2)}\n`;
     if (await readCanvasFile(workspace, file) !== text) await writeAtomic(workspace, file, text);
   }
-  for (const [name, text] of [["AGENTS.md", CANVAS_INSTRUCTIONS], ["README.md", CANVAS_README]] as const) if ((replaceReadme && name === "README.md") || await readCanvasFile(workspace, name) === undefined) await writeAtomic(workspace, name, text);
+  // compat: since beta.5.13, remove from beta.7 and 2027-01-05. The layout files it described are gone.
+  await removeCanvasFile(workspace, "schemas/layout.schema.json");
+  for (const [name, text] of [["AGENTS.md", CANVAS_INSTRUCTIONS], ["README.md", CANVAS_README]] as const) {
+    const current = await readCanvasFile(workspace, name);
+    if ((replaceReadme && name === "README.md") || current === undefined) { await writeAtomic(workspace, name, text); continue; }
+    const upgraded = LEGACY_LINES.reduce((value, [before, after]) => value.replace(before, after), current);
+    if (upgraded !== current) await writeAtomic(workspace, name, upgraded);
+  }
 }
 export async function readCanvasIndex(workspace: string): Promise<CanvasWorkspaceIndex | undefined> {
   const text = await readCanvasFile(workspace, "index.json", 512_000);
@@ -119,7 +142,6 @@ async function ensureCanvasIndex(workspace: string): Promise<CanvasWorkspaceInde
   const board = createCanvasBoard();
   const index: CanvasWorkspaceIndex = { version: 1, boards: [{ id: board.id, name: "Untitled" }], documents: [] };
   await writeCanvasBoard(workspace, board);
-  await writeJson(workspace, "assets.json", { version: 1, assets: {} });
   await ensureCanvasContract(workspace);
   await writeJson(workspace, "index.json", index);
   return index;
@@ -181,89 +203,151 @@ async function writeCanvasTable(workspace: string, table: CanvasTable): Promise<
 export async function readCanvasBoard(workspace: string, id: string): Promise<CanvasBoardDetail | undefined> {
   return (await inspectCanvasBoard(workspace, id))?.detail;
 }
-/** Reads a board and lists tolerated problems that canvas_check reports but the editor ignores: in its layout, and in the board file. */
-export async function inspectCanvasBoard(workspace: string, id: string): Promise<{ detail: CanvasBoardDetail; issues: string[]; boardIssues: string[] } | undefined> {
+/** Reads a board and lists tolerated problems in it that canvas_check reports but the editor ignores. */
+export async function inspectCanvasBoard(workspace: string, id: string): Promise<InspectedBoard | undefined> {
   const name = `boards/${validId(id)}.json`, text = await readCanvasFile(workspace, name);
   if (text === undefined) return undefined;
   return inspectCanvasBoardText(workspace, id, text);
 }
-async function inspectCanvasBoardText(workspace: string, id: string, text: string): Promise<{ detail: CanvasBoardDetail; issues: string[]; boardIssues: string[] }> {
+type InspectedBoard = {
+  detail: CanvasBoardDetail; issues: string[];
+  /** The view a version 1 board kept in its layout file, which this computer now keeps. */
+  legacyView?: Pick<CanvasBoard["editorLayout"], "viewport" | "fitView">;
+};
+// compat: since beta.5.13, remove from beta.7 and 2027-01-05. Version 1 kept positions, sizes and the view in editor/<id>.json.
+const legacyLayoutName = (id: string) => `editor/${validId(id)}.json`;
+/** Removes a file Design no longer writes, and its folder once that is empty. */
+async function removeCanvasFile(workspace: string, name: string): Promise<void> {
+  let file: string;
+  try { file = await canvasPath(workspace, name); }
+  catch (cause) { if ((cause as NodeJS.ErrnoException).code === "ENOENT") return; throw cause; }
+  await rm(file, { force: true });
+  await rmdir(path.dirname(file)).catch(() => undefined);
+}
+/**
+ * Writes a version 1 board as one file, keeping the view its layout file held on this computer unless it was
+ * waiting to be fitted. Callers hold the canvas lock.
+ */
+async function migrateLegacyBoard(workspace: string, storage: string, { detail, legacyView }: InspectedBoard): Promise<CanvasBoardDetail> {
+  if (!legacyView) return detail;
+  const { id } = detail.board;
+  if (!legacyView.fitView && !(await readCanvasView(storage, id))) await saveCanvasView(storage, id, legacyView.viewport);
+  // An agent may have changed either file since they were read.
+  if ((await inspectCanvasBoard(workspace, id))?.detail.revision !== detail.revision) throw new CanvasError("The board changed while it was being updated. Open it again.", 409);
+  const written = await writeCanvasBoard(workspace, detail.board);
+  await removeCanvasFile(workspace, legacyLayoutName(id));
+  return written;
+}
+function withLegacyLayout(value: unknown, layout: CanvasBoard["editorLayout"]): unknown {
+  const board = value as { version?: unknown; nodes?: unknown };
+  if (board?.version !== 1 || !Array.isArray(board.nodes) || !board.nodes.every((node) => typeof node?.id === "string")) return value;
+  const fitted = fitCanvasLayout(board.nodes as AssetCanvasNode[], layout);
+  return { ...board, version: 2, nodes: (board.nodes as AssetCanvasNode[]).map((node) => placedNode(node, fitted.nodes[node.id]!)) };
+}
+/** A node with its place and size written after its type, where a reader of the file looks for them. */
+function placedNode(node: AssetCanvasNode, { x, y, width, height }: AssetCanvasNodeLayout): AssetCanvasNode {
+  const { id, type, position: _position, width: _width, height: _height, ...rest } = node;
+  return { id, type, position: { x, y }, ...(width !== undefined ? { width } : {}), ...(height !== undefined ? { height } : {}), ...rest } as AssetCanvasNode;
+}
+async function inspectCanvasBoardText(workspace: string, id: string, text: string): Promise<InspectedBoard> {
   const name = `boards/${validId(id)}.json`;
-  let legacyAudio: string[] = [];
+  let legacyAudio: string[] = [], legacyParams: string[] = [], legacyPresets: string[] = [], bakedLinks: string[] = [];
+  const documents = await presetLinkedDocuments(workspace, text);
+  // Only a version 1 board reads it, so a leftover beside a version 2 board can't stop it opening.
+  const layoutFile = await readCanvasFile(workspace, legacyLayoutName(id)).then((text) => ({ text }), (error: unknown) => ({ error, text: undefined }));
+  const layoutText = layoutFile.text;
+  let legacy: CanvasBoard["editorLayout"] | undefined;
   const raw = parseCanvasJson<Omit<CanvasBoard, "editorLayout">>(text, name, CANVAS_BOARD_SCHEMA, boardFileValidator, (value) => {
-    const migrated = migrateLegacyAudioNodes(value);
-    legacyAudio = migrated.migrated;
-    return migrated.value;
+    if ((value as { version?: unknown })?.version === 1) {
+      if ("error" in layoutFile) throw layoutFile.error;
+      legacy = layoutText === undefined ? createAssetCanvasDocument().editorLayout : parseCanvasJson<CanvasBoard["editorLayout"]>(layoutText, legacyLayoutName(id), CANVAS_LAYOUT_SCHEMA, layoutValidator);
+      value = withLegacyLayout(value, legacy);
+    }
+    const audio = migrateLegacyAudioNodes(value), settings = migrateNodeParams(audio.value);
+    const nodeText = textNodeText(settings.value), presets = migratePresetFields(settings.value, (nodeId) => nodeText(nodeId) ?? documents.get(nodeId));
+    legacyAudio = audio.migrated;
+    legacyParams = settings.migrated.filter((nodeId) => !legacyAudio.includes(nodeId));
+    legacyPresets = presets.migrated; bakedLinks = presets.baked;
+    return presets.value;
   });
-  const layoutName = `editor/${id}.json`, layoutText = await readCanvasFile(workspace, layoutName);
-  const layout = layoutText === undefined ? createAssetCanvasDocument().editorLayout : parseCanvasJson<CanvasBoard["editorLayout"]>(layoutText, layoutName, CANVAS_LAYOUT_SCHEMA, layoutValidator);
-  const editorLayout = fitCanvasLayout(raw.nodes, layout), issues: string[] = [];
-  const boardIssues = legacyAudio.map((nodeId) => `Node ${nodeId}: saved in an older audio shape. It opens as type "audio" with its text in prompt, without audioReferences, audioReferenceSerial or subtitles, and with any legacy Seed Audio reference moved to its current provider. Save it that way.`);
+  const placed = fitCanvasLayout(raw.nodes, { ...createAssetCanvasDocument().editorLayout, nodes: Object.fromEntries(raw.nodes.flatMap((node) => node.position ? [[node.id, node.position]] : [])) });
+  const editorLayout = { ...placed, nodes: Object.fromEntries(raw.nodes.map((node) => [node.id, canvasNodeLayout({ ...node, position: placed.nodes[node.id]! })])) };
+  const issues = legacyAudio.map((nodeId) => `Node ${nodeId}: saved in an older audio shape. It opens as type "audio" with its text in prompt, without audioReferences, audioReferenceSerial or subtitles, and with any legacy Seed Audio reference moved to its current provider. Save it that way.`)
+    .concat(legacyParams.map((nodeId) => `Node ${nodeId}: settings saved at the top of data. They open in data.params; save them there.`))
+    .concat(legacyPresets.map((nodeId) => `Node ${nodeId}: saved with preset settings. It opens with them written into its prompt${bakedLinks.includes(nodeId) ? ", which now also holds the text it linked to, and without promptSource" : ""}; save it that way.`));
   for (const node of raw.nodes) {
     const { width, height, ...position } = editorLayout.nodes[node.id]!;
     if (isResizableCanvasNodeType(node.type) || (width === undefined && height === undefined)) continue;
-    // Older agent edits could size content-sized nodes; ignore the size so those boards still open.
+    // Older edits could size content-sized nodes; ignore the size so those boards still open.
     editorLayout.nodes[node.id] = position;
     issues.push(contentNodeSizeIssue(node));
   }
-  const board = { ...raw, editorLayout, nodes: raw.nodes.map((node) => applyCanvasNodeLayout(node, editorLayout.nodes[node.id]!)) };
+  const board = { ...raw, editorLayout, nodes: raw.nodes.map((node) => placedNode(node, editorLayout.nodes[node.id]!)) };
   // The file schemas were checked above; validate cross-node rules once.
   try { validateAssetCanvasDocument(board); }
   catch (cause) { throw new CanvasError(`canvas/${name}: ${cause instanceof Error ? cause.message : String(cause)}`); }
   if (board.id !== id) throw new CanvasError(`canvas/${name}: board ID does not match its file name`);
-  return { detail: { board, revision: revision([text, layoutText ?? ""]) }, issues, boardIssues };
+  // A preset's prompt took in the documents it linked to, so the board reads as changed when they change.
+  const parts = [text, legacy ? layoutText ?? "" : ""];
+  return { detail: { board, revision: revision(documents.size ? [...parts, [...documents]] : parts) }, issues, ...(legacy ? { legacyView: { viewport: legacy.viewport, fitView: legacy.fitView } } : {}) };
 }
-/** A board as its file stores it, without the editor's layout and view. */
-function canvasBoardContent({ editorLayout: _editorLayout, ...content }: CanvasBoard) {
-  return { ...content, nodes: content.nodes.map(canvasNodeContent) };
+// compat: since beta.5.13, remove from beta.7 and 2027-01-05. The documents preset nodes read their prompt from,
+// which their migrated prompt takes in.
+async function presetLinkedDocuments(workspace: string, text: string): Promise<Map<string, string>> {
+  const documents = new Map<string, string>();
+  if (!text.includes('"presetId"')) return documents;
+  let value: { nodes?: Array<{ id?: unknown; type?: unknown; data?: { documentId?: unknown } }> };
+  try { value = JSON.parse(text); } catch { return documents; }
+  const read = new Map<string, Promise<string | undefined>>();
+  for (const nodeId of new Set(presetLinkedNodeIds(value))) {
+    const node = value.nodes?.find((candidate) => candidate.id === nodeId);
+    const documentId = node?.type === "document" ? node.data?.documentId : undefined;
+    if (typeof documentId !== "string") continue;
+    if (!read.has(documentId)) read.set(documentId, readCanvasDocument(workspace, documentId).then((detail) => detail?.document.markdown, () => undefined));
+    const markdown = await read.get(documentId)!;
+    if (markdown !== undefined) documents.set(nodeId, markdown);
+  }
+  return documents;
+}
+/** A board as its file stores it: each node with its place, without the view. */
+function canvasBoardContent({ editorLayout, ...content }: CanvasBoard) {
+  return { ...content, nodes: content.nodes.map((node) => placedNode(node, editorLayout.nodes[node.id]!)) };
 }
 async function writeCanvasBoard(workspace: string, board: CanvasBoard): Promise<CanvasBoardDetail> {
   if (!isCanvasBoard(board)) throw new CanvasError("Invalid canvas board");
-  const { editorLayout } = board;
-  const persisted = canvasBoardContent(board);
-  const text = `${JSON.stringify(persisted, null, 2)}\n`;
+  const text = `${JSON.stringify(canvasBoardContent(board), null, 2)}\n`;
   if (Buffer.byteLength(text) > 4 * 1024 * 1024) throw new CanvasError("Canvas board is too large");
   await writeAtomic(workspace, `boards/${validId(board.id)}.json`, text);
-  await writeJson(workspace, `editor/${board.id}.json`, editorLayout);
   return (await readCanvasBoard(workspace, board.id))!;
 }
-export async function renameCanvasAssetPaths(workspace: string, from: string, to: string): Promise<void> {
+const documentLink = (file: string) => `../../${file.split("/").map(encodeURIComponent).join("/")}`;
+
+/** Points the documents' links to a file or folder renamed from `from` to `to`. */
+export async function renameCanvasDocumentLinks(workspace: string, from: string, to: string): Promise<void> {
   await withCanvasLock(workspace, async () => {
-    const manifest = await readCanvasAssets(workspace);
-    const renamed = Object.values(manifest.assets).filter((asset) => asset.path === from || asset.path.startsWith(`${from}/`));
-    if (!renamed.length) return;
-    const links = renamed.map((asset) => {
-      const oldPath = asset.path;
-      asset.path = `${to}${oldPath.slice(from.length)}`;
-      if (oldPath === from && asset.name === path.posix.basename(oldPath)) asset.name = path.posix.basename(to);
-      return [oldPath, asset.path] as const;
-    });
     const index = await readCanvasIndex(workspace);
-    const documents = index ? await readCanvasDocuments(workspace, index) : [];
-    await writeJson(workspace, "assets.json", manifest);
-    for (const detail of documents) {
-      let markdown = detail.document.markdown;
-      for (const [oldPath, newPath] of links) {
-        const link = (file: string) => `../../${file.split("/").map(encodeURIComponent).join("/")}`;
-        markdown = markdown.replaceAll(`](${link(oldPath)})`, `](${link(newPath)})`);
-      }
+    for (const detail of index ? await readCanvasDocuments(workspace, index) : []) {
+      const markdown = detail.document.markdown
+        .replaceAll(`](${documentLink(from)})`, `](${documentLink(to)})`)
+        .replaceAll(`](${documentLink(from)}/`, `](${documentLink(to)}/`);
       if (markdown !== detail.document.markdown) await writeAtomic(workspace, `documents/${detail.document.id}.md`, markdown);
     }
   });
 }
 
-export async function removeCanvasAssetReferences(workspace: string, assetIds: string | readonly string[]): Promise<void> {
+/** Takes assets off the boards and their pictures out of the documents; their records are the project's to forget. */
+export async function removeCanvasAssetReferences(workspace: string, storage: string, assetIds: string | readonly string[]): Promise<void> {
   const ids = new Set(typeof assetIds === "string" ? [assetIds] : assetIds);
   if (!ids.size) return;
+  const { assets } = await readProjectAssets(workspace);
   await withCanvasLock(workspace, async () => {
     const index = await readCanvasIndex(workspace);
-    const manifest = await readCanvasAssets(workspace);
     const boards = await Promise.all((index?.boards ?? []).map(async (entry) => {
-      const detail = await readCanvasBoard(workspace, entry.id);
-      if (!detail) throw new CanvasError("Canvas board data is missing", 409);
-      return detail;
+      const inspected = await inspectCanvasBoard(workspace, entry.id);
+      if (!inspected) throw new CanvasError("Canvas board data is missing", 409);
+      return inspected;
     }));
-    const removedLinks = new Set([...ids].flatMap((assetId) => manifest.assets[assetId] ? [`../../${manifest.assets[assetId]!.path.split("/").map(encodeURIComponent).join("/")}`] : []));
+    const removedLinks = new Set([...ids].flatMap((assetId) => assets[assetId] ? [documentLink(assets[assetId]!.path)] : []));
     if (index && removedLinks.size) {
       const removedImages = new RegExp(`!\\[[^\\]\\n]*\\]\\((?:${[...removedLinks].map((link) => link.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\)`, "g");
       for (const detail of await readCanvasDocuments(workspace, index)) {
@@ -271,8 +355,10 @@ export async function removeCanvasAssetReferences(workspace: string, assetIds: s
         if (markdown !== detail.document.markdown) await writeAtomic(workspace, `documents/${detail.document.id}.md`, markdown);
       }
     }
-    for (const detail of boards) {
-      if (!canvasNodeAssetIds(detail.board.nodes).some((assetId) => ids.has(assetId))) continue;
+    for (const inspected of boards) {
+      if (!canvasNodeAssetIds(inspected.detail.board.nodes).some((assetId) => ids.has(assetId))) continue;
+      // compat: since beta.5.13, remove from beta.7 and 2027-01-05. Keep a version 1 board's view before changing it.
+      const detail = await migrateLegacyBoard(workspace, storage, inspected);
       const removed = new Set(detail.board.nodes.filter((node) => node.type === "asset" && ids.has(node.data.assetId)).map((node) => node.id));
       detail.board.nodes = detail.board.nodes.filter((node) => !removed.has(node.id)).map((node) => {
         const data = { ...node.data };
@@ -287,33 +373,11 @@ export async function removeCanvasAssetReferences(workspace: string, assetIds: s
       detail.board.editorLayout.nodes = Object.fromEntries(detail.board.nodes.map((node) => [node.id, canvasNodeLayout(node)]));
       await writeCanvasBoard(workspace, detail.board);
     }
-    if ([...ids].some((assetId) => manifest.assets[assetId])) {
-      for (const assetId of ids) delete manifest.assets[assetId];
-      await writeJson(workspace, "assets.json", manifest);
-    }
   });
 }
+
 /** A job the app stopped by closing or quitting; the canvas has no retry, so the node is generated again. */
 const INTERRUPTED = "Generation interrupted. Generate again to start a new request.";
-type StoredJob = ToolJob & { recoveryId?: string; inputRevision?: string; pluginOutput?: string };
-/** A job as history files may hold it: earlier versions also kept an unfinished job's input for retry. */
-type HistoricalJob = StoredJob & { input?: RunToolRequest; resuming?: true };
-
-/** Read history without creating a canvas, interrupting running jobs or saving it.
- * Without projectId this checks file shape only, not project registration.
- */
-export async function readCanvasJobHistory(workspace: string, projectId?: string): Promise<HistoricalJob[]> {
-  try {
-    const value: unknown = JSON.parse(await readFile(await canvasPath(workspace, "jobs.json"), "utf8"));
-    if (!Array.isArray(value) || value.length > 1000 || value.some((job) => !job || typeof job.id !== "string" ||
-      (projectId === undefined ? typeof job.context?.projectId !== "string" : job.context?.projectId !== projectId) ||
-      typeof job.context?.boardId !== "string" || typeof job.context?.nodeId !== "string" ||
-      (job.resuming !== undefined && job.resuming !== true) ||
-      !["running", "succeeded", "failed", "cancelled"].includes(job.status))) throw new CanvasError("Invalid generation history");
-    return value;
-  } catch (cause) { if ((cause as NodeJS.ErrnoException).code === "ENOENT") return []; throw cause; }
-}
-
 /** A plugin canvas node's input, as its code gets it. */
 export type CanvasPluginInput =
   | { type: "image" | "audio" | "video" | "model"; path: string; contentType: string }
@@ -380,7 +444,7 @@ export class CanvasStore {
     const media = await getWorkspaceMedia(workspace, filePath);
     return withCanvasLock(workspace, async () => {
       await ensureCanvasIndex(workspace);
-      return registerCanvasAsset(workspace, { name: path.basename(media.relativePath), path: media.relativePath });
+      return registerProjectAsset(workspace, { name: path.basename(media.relativePath), path: media.relativePath });
     });
   }
   async workspace(id: string): Promise<CanvasWorkspaceDetail> {
@@ -401,7 +465,7 @@ export class CanvasStore {
         }
       }))).filter((document) => document !== undefined);
       await ensureCanvasContract(workspace);
-      const assets = await inspectCanvasAssets(workspace, await readCanvasAssets(workspace));
+      const assets = await inspectCanvasAssets(workspace, await readProjectAssets(workspace));
       // File revisions cover the large table cells and Markdown bodies. Include index titles,
       // ordering, asset availability and read errors so an external edit is always visible.
       const workspaceRevision = revision([index, assets, tables.map((table) => table.revision),
@@ -455,11 +519,19 @@ export class CanvasStore {
   async #board(id: string, boardId: string): Promise<CanvasBoardDetail> {
     const workspace = this.#project(id).workspacePath;
     if (!(await readCanvasIndex(workspace))?.boards.some((board) => board.id === boardId)) throw new CanvasError("Canvas board not found", 404);
-    const detail = this.mediaMigrations.doubao || this.mediaMigrations.elevenlabs || this.mediaMigrations.minimax || this.mediaMigrations.seedance || this.mediaMigrations.model3D?.length
-      ? await this.#migrateMediaBoard(workspace, boardId)
-      : await readCanvasBoard(workspace, boardId);
+    const inspected = await inspectCanvasBoard(workspace, boardId);
+    if (!inspected) throw new CanvasError("Canvas board data is missing", 409);
+    // compat: since beta.5.13, remove from beta.7 and 2027-01-05. A version 1 board is written as one file the first time it opens.
+    let detail: CanvasBoardDetail | undefined = await migrateLegacyBoard(workspace, canvasViewStorage(this.#project(id)), inspected);
+    if (this.mediaMigrations.doubao || this.mediaMigrations.elevenlabs || this.mediaMigrations.minimax || this.mediaMigrations.seedance || this.mediaMigrations.model3D?.length) detail = await this.#migrateMediaBoard(workspace, boardId);
     if (!detail) throw new CanvasError("Canvas board data is missing", 409);
-    return detail;
+    return this.#withView(id, detail);
+  }
+  /** The board as this computer last showed it, or fitted to its nodes when it hasn't. */
+  async #withView(id: string, detail: CanvasBoardDetail): Promise<CanvasBoardDetail> {
+    const view = await readCanvasView(canvasViewStorage(this.#project(id)), detail.board.id);
+    const { fitView: _fitView, ...layout } = detail.board.editorLayout;
+    return { ...detail, board: { ...detail.board, editorLayout: view ? { ...layout, viewport: view } : { ...layout, fitView: true } } };
   }
   // compat: since beta.5.8, remove from beta.7 and 2026-12-18. Only future
   // selections move; historical jobs and output provenance retain their owner.
@@ -492,11 +564,13 @@ export class CanvasStore {
       if (board.nodes.some((node) => node.type === "table" && !existingTables.has(node.data.tableId) && !index.tables?.some((table) => table.id === node.data.tableId))) throw new CanvasError("Table reference not found", 404);
       const existingDocuments = new Set(current.board.nodes.flatMap((node) => node.type === "document" ? [node.data.documentId] : []));
       if (board.nodes.some((node) => node.type === "document" && !existingDocuments.has(node.data.documentId) && !documents.some((document) => document.id === node.data.documentId))) throw new CanvasError("Document reference not found", 404);
-      requireCanvasAssets(await readCanvasAssets(workspace), canvasNodeAssetIds(board.nodes), canvasNodeAssetIds(current.board.nodes));
+      requireCanvasAssets(await readProjectAssets(workspace), canvasNodeAssetIds(board.nodes), canvasNodeAssetIds(current.board.nodes));
       const detail = await writeCanvasBoard(workspace, board);
+      // The view stays on this computer, once the editor has fitted a board it hadn't shown.
+      if (!board.editorLayout.fitView) await saveCanvasView(canvasViewStorage(this.#project(id)), board.id, board.editorLayout.viewport);
       // Moving the view is not editing the project.
       if (!sameJson(canvasBoardContent(current.board), canvasBoardContent(board))) await this.projects.touch(id);
-      return detail;
+      return this.#withView(id, detail);
     });
   }
   async changeBoards(id: string, action: { type: "create"; name: string } | { type: "rename" | "delete" | "move"; boardId: string; name?: string; direction?: number }) {
@@ -516,7 +590,9 @@ export class CanvasStore {
       await writeJson(workspace, "index.json", index);
       if (action.type === "delete") {
         await rm(await canvasPath(workspace, `boards/${validId(action.boardId)}.json`), { force: true });
-        await rm(await canvasPath(workspace, `editor/${action.boardId}.json`), { force: true });
+        // compat: since beta.5.13, remove from beta.7 and 2027-01-05. A version 1 board's layout file.
+        await removeCanvasFile(workspace, legacyLayoutName(action.boardId));
+        await saveCanvasView(canvasViewStorage(this.#project(id)), action.boardId, undefined);
       }
       return index;
     });
@@ -524,7 +600,7 @@ export class CanvasStore {
   async insertAsset(id: string, documentId: string, assetId: string): Promise<CanvasDocumentDetail> {
     const project = this.#project(id), workspace = project.workspacePath;
     return withCanvasLock(workspace, async () => {
-      const asset = (await canvasAssetCatalog(workspace, await readCanvasAssets(workspace), [assetId]))[0]!;
+      const asset = (await canvasAssetCatalog(workspace, await readProjectAssets(workspace), [assetId]))[0]!;
       if (asset.mediaType !== "image") throw new CanvasError("Choose an image asset");
       const detail = await readCanvasDocument(workspace, documentId);
       if (!detail) throw new CanvasError("Document not found", 404);
@@ -536,21 +612,41 @@ export class CanvasStore {
   }
   async #loadJobs(id: string): Promise<StoredJob[]> {
     if (this.#jobs.has(id)) return this.#jobs.get(id)!;
-    const project = this.#project(id);
-    await ensureCanvasIndex(project.workspacePath);
-    // compat: since beta.5.12, remove from beta.7 and 2026-12-26. History kept each unfinished job's input, reference images inline, for a retry the canvas no longer offers.
-    const stored = (await readCanvasJobHistory(project.workspacePath, id)).map(({ input: _input, resuming: _resuming, ...job }): StoredJob => job);
-    const jobs = stored.map(migrateLegacyAudioJob).map((job) => job.status === "running" ? { ...job, status: "cancelled" as const, error: INTERRUPTED } : job);
-    this.#jobs.set(id, jobs); await this.#saveJobs(id); return jobs;
+    const workspace = this.#project(id).workspacePath;
+    await ensureCanvasIndex(workspace);
+    // A job in the project's folder is the project's, also when the folder was copied from another one.
+    const jobs = (await readMediaJobs(workspace)).map((job): StoredJob => job.context ? { ...job, context: { ...job.context, projectId: id } } : job);
+    for (const job of jobs) if (job.status === "running") { Object.assign(job, { status: "cancelled", error: INTERRUPTED }); await writeMediaJob(workspace, job); }
+    this.#jobs.set(id, jobs); return jobs;
   }
-  #saveJobs(id: string) { return writeJson(this.#project(id).workspacePath, "jobs.json", this.#jobs.get(id) ?? []); }
+  /** Jobs whose last save failed, saved again with the next one, so a success isn't lost to one refused write. */
+  readonly #unsaved = new Map<string, Set<StoredJob>>();
+  async #saveJob(id: string, job: StoredJob) {
+    const unsaved = this.#unsaved.get(id) ?? new Set<StoredJob>();
+    this.#unsaved.set(id, unsaved.add(job));
+    for (const pending of unsaved) { await writeMediaJob(this.#project(id).workspacePath, pending); unsaved.delete(pending); }
+  }
   /** Adds a job to the history. One that can't be saved is dropped: its run never starts, so left as running it would never finish. */
   async #record(id: string, jobs: StoredJob[], job: StoredJob): Promise<void> {
-    this.#jobs.set(id, [job, ...jobs.filter((candidate) => candidate.status === "running"), ...jobs.filter((candidate) => candidate.status !== "running").slice(0, 80)]);
-    try { await this.#saveJobs(id); } catch (cause) { this.#jobs.set(id, jobs); throw cause; }
+    await this.#saveJob(id, job);
+    this.#jobs.set(id, await pruneMediaJobs(this.#project(id).workspacePath, [job, ...jobs]));
   }
-  async jobs(id: string): Promise<ToolJob[]> { return withCanvasLock(this.#project(id).workspacePath, async () => (await this.#loadJobs(id)).map(job => publicJob(mediaJobNotice(job, this.mediaMigrations)))); }
-  async start(id: string, boardId: string, nodeId: string, toolId: ToolId, input: RunToolRequest, expectedReads?: string, reuse = false): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
+  /** What the canvas shows: running jobs and the newest finished ones. */
+  async jobs(id: string): Promise<ToolJob[]> {
+    return withCanvasLock(this.#project(id).workspacePath, async () => {
+      const jobs = await this.#loadJobs(id);
+      return [...jobs.filter((job) => job.status === "running"), ...jobs.filter((job) => job.status !== "running").slice(0, 80)]
+        .map((job) => publicJob(mediaJobNotice(job, this.mediaMigrations)));
+    });
+  }
+  async job(id: string, jobId: string): Promise<ToolJob | undefined> {
+    return withCanvasLock(this.#project(id).workspacePath, async () => {
+      const job = (await this.#loadJobs(id)).find((candidate) => candidate.id === jobId);
+      return job && publicJob(mediaJobNotice(job, this.mediaMigrations));
+    });
+  }
+  /** `signal`: the caller stopped waiting, so no run starts once it has; a run already going is followed as usual. */
+  async start(id: string, boardId: string, nodeId: string, toolId: ToolId, input: RunToolRequest, expectedReads?: string, reuse = false, signal?: AbortSignal): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
     const workspace = this.#project(id).workspacePath;
     const read = await this.board(id, boardId), reading = read.board.nodes.find((node) => node.id === nodeId);
     const upstream = reading ? await this.#upstream(id, read.board, reading) : {};
@@ -569,6 +665,7 @@ export class CanvasStore {
       if (running && reuse) return { reused: "running" as const, job: running };
       if (running) throw new CanvasError("This node is already generating", 409);
       const resolved = await this.tools.prepare(toolId, input, id);
+      signal?.throwIfAborted();
       const inputRevision = revision(resolved), latest = nodeJobs.find((job) => job.status !== "cancelled");
       const currentAssetId = (node.data as { assetId?: string }).assetId;
       if (reuse && latest?.status === "succeeded" && latest.inputRevision === inputRevision && currentAssetId && latest.run?.files[0]?.assetId === currentAssetId) return { reused: "output" as const, job: await this.#reused(id, latest, upstream) };
@@ -584,104 +681,84 @@ export class CanvasStore {
     this.#track(id, this.#execute(id, job, prepared, controller));
     return publicJob(job);
   }
+  /** A node on a board, the first when none is named; undefined when there is no such node or canvas. */
+  async node(id: string, boardId: string | undefined, nodeId: string): Promise<AssetCanvasNode | undefined> {
+    const workspace = this.#project(id).workspacePath;
+    return withCanvasLock(workspace, async () => {
+      const index = await readCanvasIndex(workspace), board = boardId ?? index?.boards[0]?.id;
+      if (!board || !index?.boards.some((entry) => entry.id === board)) return undefined;
+      return (await this.#board(id, board)).board.nodes.find((node) => node.id === nodeId);
+    });
+  }
+  /**
+   * Puts a generation node on a board for the agent's media tools, making the
+   * canvas when there is none: a new node, laid out beside the others, or new
+   * settings for an existing one, whose output stays current until it
+   * generates again. `settings` gets a reference for each input file: the
+   * node it came from when the board has one, so the connection shows.
+   */
+  async placeGeneration<T extends MediaNodeType>(id: string, target: CanvasTarget, type: T, settings: MediaNodeSettings<T>): Promise<{ boardId: string; nodeId: string; reads: string }> {
+    const workspace = this.#project(id).workspacePath;
+    return withCanvasLock(workspace, async () => {
+      const index = await ensureCanvasIndex(workspace);
+      await ensureCanvasContract(workspace);
+      const boardId = target.boardId ?? index.boards[0]?.id;
+      if (!boardId) throw new CanvasError("The canvas has no board. Create one first.", 409);
+      const { board } = await this.#board(id, boardId);
+      const reference = async (file: string): Promise<AssetCanvasReference> => {
+        const media = await getWorkspaceMedia(workspace, file).catch((cause: unknown) => { throw new CanvasError(`${file}: ${cause instanceof Error ? cause.message : String(cause)}`); });
+        const { id: assetId } = await registerProjectAsset(workspace, { name: path.basename(media.relativePath), path: media.relativePath });
+        // A node can't read itself, and media nodes don't read plugin nodes; those inputs are named by asset ID.
+        const source = board.nodes.find((node) => node.id !== target.nodeId && node.type !== "plugin" && (node.data as { assetId?: string }).assetId === assetId);
+        return source ? { type: "node", nodeId: source.id } : { type: "library", assetId };
+      };
+      const existing = target.nodeId === undefined ? undefined : board.nodes.find((node) => node.id === target.nodeId);
+      if (target.nodeId !== undefined && !existing) throw new CanvasError(`Node ${target.nodeId} is not on board ${boardId}`, 404);
+      if (existing && existing.type !== type) throw new CanvasError(`Node ${existing.id} is a ${existing.type} node; this tool makes ${type} nodes`, 409);
+      if (existing && (await this.#loadJobs(id)).some((job) => job.status === "running" && job.context?.boardId === boardId && job.context.nodeId === existing.id))
+        throw new CanvasError("This node is already generating", 409);
+      const current = existing?.data as MediaNodeData<T> | undefined;
+      const data = await settings(reference, current);
+      // A node names its model; a description of it passed along, such as an inspected catalog entry, isn't stored.
+      const model = (data as { model?: ModelRef }).model;
+      if (model) (data as { model?: ModelRef }).model = { provider: model.provider, id: model.id };
+      const assetId = (current as { assetId?: string } | undefined)?.assetId;
+      const node: AssetCanvasNode = Object.assign({}, existing ?? { id: randomUUID(), type, position: { x: 0, y: 0 } },
+        target.title?.trim() ? { title: target.title.trim() } : {}, { data: { ...data, ...(assetId ? { assetId } : {}) } }) as AssetCanvasNode;
+      board.nodes = existing ? board.nodes.map((candidate) => candidate.id === node.id ? node : candidate) : [...board.nodes, node];
+      board.editorLayout = fitCanvasLayout(board.nodes, board.editorLayout);
+      board.nodes = board.nodes.map((candidate) => applyCanvasNodeLayout(candidate, board.editorLayout.nodes[candidate.id]!));
+      const written = await writeCanvasBoard(workspace, board);
+      await this.projects.touch(id);
+      return { boardId, nodeId: node.id, reads: nodeReads(written.board, node.id)! };
+    });
+  }
   /** With `reuse`, an agent request follows a run already in progress, or returns the node's current output when it came from identical settings, instead of paying for another generation. */
-  async generateNode(id: string, boardId: string, nodeId: string, reuse = false): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
+  /**
+   * `reads`: the node's settings as the caller placed them; another change since fails the call instead of
+   * generating what someone else asked for. `signal` is passed to `start`.
+   */
+  async generateNode(id: string, boardId: string, nodeId: string, reuse = false, options: { reads?: string; signal?: AbortSignal } = {}): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
     const project = this.#project(id), { board } = await this.board(id, boardId);
     const node = board.nodes.find((node) => node.id === nodeId);
     if (node?.type === "plugin") return this.#startPlugin(id, boardId, nodeId, reuse);
     // The request is built from this read; edits elsewhere on the board, such as another node's output, don't stop it.
     const revision = nodeReads(board, nodeId);
+    if (options.reads !== undefined && revision !== options.reads) throw new CanvasError(`Node ${nodeId} was changed by another call before it started. Read the board and call again.`, 409);
     if (!node || !["image", "video", "model-3d", "animate-3d", "audio"].includes(node.type)) throw new CanvasError("Choose a media generation node");
-    const manifest = await readCanvasAssets(project.workspacePath);
+    const manifest = await readProjectAssets(project.workspacePath);
     const assetId = (reference: Parameters<typeof resolveAssetCanvasAssetId>[1]): string => {
       const id = resolveAssetCanvasAssetId(board.nodes, reference);
       if (!id || !manifest.assets[id]) throw new CanvasError("A referenced node has no saved output. Generate it first.");
       return id;
     };
     const assetPath = (reference: Parameters<typeof assetId>[0]): string => manifest.assets[assetId(reference)]!.path;
-    const image = async (reference: Parameters<typeof assetId>[0]): Promise<PromptImage> => {
-      const source = await getWorkspaceMedia(project.workspacePath, manifest.assets[assetId(reference)]!.path);
-      if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(source.contentType)) throw new CanvasError("Reference images must be PNG, JPEG, WebP or GIF");
-      const bytes = await readFile(source.absolutePath);
-      // Generators take still pictures: a GIF, such as an animated sprite, is sent as its first frame.
-      if (source.contentType === "image/gif") {
-        const png = await sharp(bytes, { animated: false }).png().toBuffer().catch(() => { throw new CanvasError("Could not read the GIF reference image"); });
-        return { mediaType: "image/png", data: png.toString("base64") };
-      }
-      return { mediaType: source.contentType as PromptImage["mediaType"], data: bytes.toString("base64") };
-    };
-    if (node.type === "image" && node.data.backgroundRemoval) {
-      if (node.data.images.length !== 1 || !node.data.model) throw new CanvasError("Choose one source image and a background removal provider");
-      return this.start(id, boardId, nodeId, "remove-image-background", { model: node.data.model, image: await image(node.data.images[0]!) }, revision, reuse);
-    }
-    if (node.type === "animate-3d") {
-      if (!node.data.source || !node.data.actionIds.length) throw new CanvasError("Choose a source model and animation actions first");
-      return this.start(id, boardId, nodeId, "animate-3d", { model: node.data.model, options: node.data.options, path: assetPath(node.data.source), actionIds: node.data.actionIds, heightMeters: node.data.heightMeters }, revision, reuse);
-    }
-    if (node.type === "model-3d") {
-      const operation = node.data.operation ?? "image";
-      if (operation === "image" && !node.data.images.length) throw new CanvasError("Add a reference image before generating");
-      const linked = board.nodes.find((candidate) => candidate.id === node.data.promptSource?.nodeId);
-      const text = linked?.type === "text" ? linked.data.text : linked?.type === "document" ? (await this.read(id, linked.data.documentId))?.document.markdown : undefined;
-      const prompt = combineAssetCanvasPrompt(text, node.data.prompt ?? "");
-      const images = await Promise.all(node.data.images.map(async (reference) => {
-        const source = await image(reference);
-        if (source.mediaType === "image/webp") {
-          const png = await convertToPng(source.data, source.mediaType);
-          if (!png) throw new CanvasError("Could not convert the WebP reference image to PNG");
-          return { mediaType: "image/png" as const, data: png.data };
-        }
-        if (source.mediaType !== "image/png" && source.mediaType !== "image/jpeg") throw new CanvasError("3D generation requires PNG, JPEG or WebP reference images");
-        return source;
-      }));
-      return this.start(id, boardId, nodeId, "image-to-3d", { ...buildModel3DToolRequest(node.data, images, operation), operation, ...(prompt ? { prompt } : {}), ...(node.data.source ? { sourcePath: assetPath(node.data.source) } : {}), ...(node.data.options ? { options: node.data.options } : {}) }, revision, reuse);
-    }
-    if (node.type === "audio") {
-      const linked = board.nodes.find((candidate) => candidate.id === node.data.promptSource?.nodeId);
-      const linkedText = linked?.type === "text" ? linked.data.text : linked?.type === "document" ? (await this.read(id, linked.data.documentId))?.document.markdown : undefined;
-      const prompt = combineAssetCanvasPrompt(linkedText, node.data.prompt);
-      if (!prompt) throw new CanvasError("Add a prompt before generating audio");
-      return this.start(id, boardId, nodeId, "generate-audio", {
-        ...audioSettings(node.data), prompt,
-        ...(node.data.kind ? { kind: node.data.kind } : {}),
-        ...(node.data.model ? { model: node.data.model } : {}),
-        ...(node.data.durationSeconds !== undefined ? { durationSeconds: node.data.durationSeconds } : {}),
-        ...(node.data.loop !== undefined ? { loop: node.data.loop } : {}),
-        ...(node.data.instrumental !== undefined ? { instrumental: node.data.instrumental } : {}),
-      }, revision, reuse);
-    }
-    if (node.type !== "image" && node.type !== "video") throw new CanvasError("Unsupported generation node");
-    const linked = board.nodes.find((candidate) => candidate.id === node.data.promptSource?.nodeId);
-    const text = linked?.type === "text" ? linked.data.text : linked?.type === "document" ? (await this.read(id, linked.data.documentId))?.document.markdown : undefined;
-    const effect = node.type === "image" && node.data.effectBasePrompt !== undefined;
-    const localPrompt = node.type === "image"
-      ? effectLibraryPrompt(node.data.effectBasePrompt, node.data.effectColor, node.data.effectRhythm, node.data.prompt)
-      : node.data.prompt;
-    const prompt = combineAssetCanvasPrompt(text, localPrompt);
-    if (!prompt && (node.type !== "image" || !node.data.images.length)) throw new CanvasError("Add a prompt or reference image before generating");
-    if (node.type === "image") {
-      let imagePrompt = prompt;
-      if (node.data.presetId === "continuous-sequence" && node.data.actionDescription !== undefined) {
-        try { imagePrompt = resolveContinuousActionPrompt(prompt, node.data.actionDescription); }
-        catch (cause) { throw new CanvasError(cause instanceof Error ? cause.message : String(cause)); }
-      }
-      if (node.data.presetId === "continuous-sequence" && imagePrompt.includes("{USER_ACTION}")) throw new CanvasError("Enter an action description before generating");
-      if (node.data.quickReskinMode === "person-clothing" && node.data.images.length !== 2) throw new CanvasError("Quick reskin requires a person image and a clothing image");
-      if (node.data.presetId === "quick-reskin" && !node.data.quickReskinMode && node.data.images.length !== 1) throw new CanvasError("Quick reskin requires one source image");
-      const generatedPrompt = imagePrompt ? ((effect || node.data.promptExpanded) ? imagePrompt : canvasImagePresetPrompt(node.data.presetId, imagePrompt, node.data.materialStyle, node.data.images.length)) : "";
-      return this.start(id, boardId, nodeId, "generate-image", { prompt: generatedPrompt, resolution: node.data.resolution, aspectRatio: node.data.aspectRatio, ...(node.data.model ? { imageModel: node.data.model } : {}), ...(node.data.model && node.data.modelParams && Object.keys(node.data.modelParams).length ? { params: node.data.modelParams } : {}), ...(effect ? { transparentBackground: true } : {}), images: await Promise.all(node.data.images.map(image)) }, revision, reuse);
-    }
-    const referenceIds = node.data.references.map(assetId);
-    const catalog = await canvasAssetCatalog(project.workspacePath, manifest, referenceIds);
-    const references = referenceIds.map((id) => {
-      const asset = catalog.find((asset) => asset.id === id)!;
-      if (asset.mediaType !== "image") throw new CanvasError("Video generation currently accepts image references only");
-      return { type: "image" as const, path: asset.path };
+    const recipe = await nodeRecipe(node as MediaNode, assetPath, async (source) => {
+      const linked = board.nodes.find((candidate) => candidate.id === source?.nodeId);
+      return linked?.type === "text" ? linked.data.text : linked?.type === "document" ? (await this.read(id, linked.data.documentId))?.document.markdown : undefined;
     });
-    let resolvedPrompt: string;
-    try { resolvedPrompt = resolveVideoMentions(prompt, node.data.references, node.data.referenceMentions); }
-    catch (cause) { throw new CanvasError(cause instanceof Error ? cause.message : String(cause)); }
-    return this.start(id, boardId, nodeId, "generate-video", { prompt: resolvedPrompt, model: node.data.model, resolution: node.data.resolution, aspectRatio: node.data.aspectRatio, duration: node.data.duration, references, ...(node.data.referenceMode ? { referenceMode: node.data.referenceMode } : {}) }, revision, reuse);
+    const { toolId, request } = await mediaRequest(project.workspacePath, recipe);
+    return this.start(id, boardId, nodeId, toolId, request, revision, reuse, options.signal);
   }
   /**
    * Runs a node again, then each node after it that makes something, in
@@ -717,7 +794,7 @@ export class CanvasStore {
   }
   /** A finished job handed back for a run that would read the same: it now records what that run read. */
   async #reused(id: string, job: StoredJob, upstream: Record<string, string>): Promise<StoredJob> {
-    if (JSON.stringify(job.upstream ?? {}) !== JSON.stringify(upstream)) { job.upstream = upstream; await this.#saveJobs(id); }
+    if (JSON.stringify(job.upstream ?? {}) !== JSON.stringify(upstream)) { job.upstream = upstream; await this.#saveJob(id, job); }
     return job;
   }
   /** A job once it has finished, or nothing if it is gone or the store closes first. */
@@ -746,7 +823,7 @@ export class CanvasStore {
   }
   /** What a plugin node's code gets, and what identifies it for reuse: asset ids and text, not paths. */
   async #pluginInputs(id: string, board: CanvasBoard, node: Extract<AssetCanvasNode, { type: "plugin" }>, declared?: readonly string[]) {
-    const project = this.#project(id), manifest = await readCanvasAssets(project.workspacePath);
+    const project = this.#project(id), manifest = await readProjectAssets(project.workspacePath);
     const inputs: Record<string, CanvasPluginInput[]> = {}, signature: Record<string, string[]> = {};
     // Inputs an update of the plugin took away aren't read, so what they link to can't stop the run.
     for (const [key, references] of Object.entries(node.data.inputs).filter(([key]) => !declared || declared.includes(key))) {
@@ -811,7 +888,7 @@ export class CanvasStore {
       await this.#saveOutput(id, controller.signal, async () => {
         if (controller.signal.aborted) return;
         const project = this.#project(id), workspace = project.workspacePath, boardId = job.context!.boardId!;
-        const assetId = "path" in output ? (await registerCanvasAsset(workspace, { name: path.basename(output.path), path: output.path })).id : undefined;
+        const assetId = "path" in output ? (await registerProjectAsset(workspace, { name: path.basename(output.path), path: output.path })).id : undefined;
         if ((await readCanvasIndex(workspace))?.boards.some((board) => board.id === boardId)) {
           const detail = await readCanvasBoard(workspace, boardId), node = detail?.board.nodes.find((node) => node.id === job.context!.nodeId);
           if (detail && node?.type === "plugin" && node.data.node === request.node) {
@@ -821,12 +898,12 @@ export class CanvasStore {
           }
         }
         job.pluginOutput = assetId ? `asset:${assetId}` : `text:${revision("text" in output ? output.text : "")}`;
-        job.status = "succeeded"; await this.#saveJobs(id);
+        job.status = "succeeded"; await this.#saveJob(id, job);
       });
     } catch (cause) {
       // Output already saved to the node stays a success when only the history couldn't be written.
       if (job.status !== "succeeded") { job.status = controller.signal.aborted ? "cancelled" : "failed"; job.error = controller.signal.reason instanceof GenerationShutdown ? INTERRUPTED : cause instanceof Error ? cause.message : String(cause); }
-      try { await withCanvasLock(this.#project(id).workspacePath, () => this.#saveJobs(id)); } catch { /* Removed projects have no history to update. */ }
+      try { await withCanvasLock(this.#project(id).workspacePath, () => this.#saveJob(id, job)); } catch { /* Removed projects have no history to update. */ }
     } finally { this.#controllers.delete(job.id); }
   }
   #track(id: string, execution: Promise<void>) {
@@ -843,35 +920,29 @@ export class CanvasStore {
       const toolId = job.toolId;
       if (toolId === "plugin-node") throw new CanvasError("Plugin nodes run with their own execution");
       const run = await this.tools.runPrepared(toolId, prepared, controller.signal, { recoveryId: job.recoveryId ?? job.id, projectId: id }); controller.signal.throwIfAborted();
-      const output = run.files.find((file) => file.role === "audio") ?? run.files[0];
-      const content = output && await this.tools.file(run.id, output.name);
-      if (!output || !content) throw new CanvasError("Generation returned no file", 502);
       await this.#saveOutput(id, controller.signal, async () => {
         if (controller.signal.aborted) return;
         const project = this.#project(id), workspace = project.workspacePath, boardId = job.context!.boardId!;
-        const prompt = "prompt" in prepared && typeof prepared.prompt === "string" ? prepared.prompt.trim() : "";
-        output.assetId = (await addCanvasAsset(project, this.projects, output.title ?? output.name, { bytes: content.bytes }, {
-          origin: "generated", ...(prompt ? { prompt } : {}), ...(output.audio ? { audio: output.audio } : {}), ...(output.model3d ? { model3d: output.model3d } : {}),
-        })).id;
+        const { output } = await saveGeneratedMedia(project, this.projects, this.tools, run, "prompt" in prepared && typeof prepared.prompt === "string" ? prepared.prompt : undefined, controller.signal);
         if ((await readCanvasIndex(workspace))?.boards.some((board) => board.id === boardId)) {
           const detail = await readCanvasBoard(workspace, boardId), node = detail?.board.nodes.find((node) => node.id === job.context!.nodeId);
           const expectedType = ({ "generate-image": "image", "remove-image-background": "image", "generate-video": "video", "image-to-3d": "model-3d", "animate-3d": "animate-3d", "generate-audio": "audio" } as Partial<Record<ToolId, string>>)[toolId];
           if (detail && node && expectedType && node.type === expectedType) { Object.assign(node.data, { assetId: output.assetId }); await writeCanvasBoard(workspace, detail.board); }
         }
-        job.run = run; job.status = "succeeded"; await this.#saveJobs(id);
+        job.run = run; job.status = "succeeded"; await this.#saveJob(id, job);
       });
       await this.tools.removeRun(run.id).catch(() => {});
     } catch (cause) {
       // Output already saved to the node stays a success when only the history couldn't be written.
       if (job.status !== "succeeded") { job.status = controller.signal.aborted ? "cancelled" : "failed"; job.error = controller.signal.reason instanceof GenerationShutdown ? INTERRUPTED : cause instanceof Error ? cause.message : String(cause); }
-      try { await withCanvasLock(this.#project(id).workspacePath, () => this.#saveJobs(id)); } catch { /* Removed projects have no history to update. */ }
+      try { await withCanvasLock(this.#project(id).workspacePath, () => this.#saveJob(id, job)); } catch { /* Removed projects have no history to update. */ }
     } finally { this.#controllers.delete(job.id); }
   }
   async cancel(id: string, jobId: string): Promise<ToolJob> {
     return withCanvasLock(this.#project(id).workspacePath, async () => {
       const job = (await this.#loadJobs(id)).find((job) => job.id === jobId);
       if (!job) throw new CanvasError("Generation job not found", 404);
-      if (job.status === "running") { job.status = "cancelled"; job.error = job.toolId === "image-to-3d" || job.toolId === "animate-3d" || job.toolId === "remove-image-background" ? "Stopped waiting locally. The provider task may still be running." : "Generation cancelled"; this.#controllers.get(job.id)?.abort(); await this.#saveJobs(id); }
+      if (job.status === "running") { job.status = "cancelled"; job.error = job.toolId === "image-to-3d" || job.toolId === "animate-3d" || job.toolId === "remove-image-background" ? "Stopped waiting locally. The provider task may still be running." : "Generation cancelled"; this.#controllers.get(job.id)?.abort(); await this.#saveJob(id, job); }
       return publicJob(job);
     });
   }

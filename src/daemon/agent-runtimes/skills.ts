@@ -5,6 +5,7 @@ import {
   type AgentRuntimeId,
   type BuiltInAgentRuntimeId,
 } from "../../shared/agent-runtimes.js";
+import { SKILL_COVER_FILE } from "../../shared/skills.js";
 import { skillMentionRanges } from "../../shared/skill-mentions.js";
 
 const STAGED_SKILLS: Record<BuiltInAgentRuntimeId, string> = {
@@ -47,10 +48,16 @@ export async function stageSkills(
       continue;
     }
     names.add(name);
-    await cp(await realpath(directory), path.join(target, name), {
+    const real = await realpath(directory);
+    await cp(real, path.join(target, name), {
       recursive: true,
       dereference: false,
-      filter: async (source) => !(await lstat(source)).isSymbolicLink(),
+      filter: async (source) => {
+        const info = await lstat(source);
+        const relative = path.relative(real, source);
+        return !info.isSymbolicLink() && !(info.isDirectory() && relative === "preview")
+          && !(info.isFile() && SKILL_COVER_FILE.test(relative));
+      },
       force: true,
     });
     staged.push(name);

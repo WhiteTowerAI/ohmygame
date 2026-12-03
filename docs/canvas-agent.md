@@ -8,8 +8,22 @@ resource returns its current contents and revision, including external edits.
 
 The agent can initialize a canvas when design or asset work needs it, without
 requiring the user to open Design first.
-The agent shows final media deliverables on the relevant board, reusing existing
-nodes and asset IDs. Local media can reference existing project-relative paths.
+The agent's media tools (`generate_image`, `remove_image_background`,
+`generate_3d_asset`, `animate_3d_asset`, `generate_video`, `generate_audio`)
+put what they make on the canvas, making it first when there is none. Each call
+adds a generation node with its settings to the first board, or to `boardId`,
+laid out beside the others, with `title` as its label. The node is then
+generated as its own button would, so the run is in the canvas history and can
+be retried there. With `nodeId`, the call makes a new version of that node:
+the settings it gives replace the node's and the rest stay. An input file
+that a node on the board made is referenced through that node, so the
+connection shows. Any other file is recorded in `.ohmygame/assets.json` and
+referenced by its ID. The result gives the path and the board, node and asset
+IDs. A plugin's workspace keeps no canvas, so there the same settings make the
+file directly. Local media can reference existing project-relative paths.
+Before a 3D call, `inspect_media_models` with `media: "3d"` gives the model's
+face count range and texture support, and with `media: "animation"` the moves
+its library offers for a rig, by name.
 
 New Asset Canvas boards start empty. Asset presets come from the bottom-toolbar
 picker, grouped into preset packs. A pack is one style from one source; search
@@ -41,9 +55,10 @@ language later.
 An Image node whose model declares settings of its own (a plugin model's
 [`params`](media-provider-plugins.md)) shows choices next to the model and
 text or numbers as fields, and labels its reference slots when the model names
-them. The node saves only the settings changed from their defaults, as
-`data.modelParams`; choosing another model keeps those it also declares with a
-value that still fits.
+them. The node saves only the settings changed from their defaults, in `data.params`
+beside its `resolution` and `aspectRatio`, so a model can't name a setting of
+its own either of those. Choosing another model keeps those it also declares
+with a value that still fits.
 Canvases made by the Home templates of earlier versions still open as ordinary
 boards. Their introduction text nodes use `pixel-asset-template:<category>` to
 render localized guidance; their saved text also preserves the introduction for
@@ -65,10 +80,10 @@ Environment and object prompts do not receive human facial rules. References
 supply subject design and essential colors, even when the source is already
 pixel art; the pixel style determines rendering complexity. Portraits and
 reference-sheet close-ups keep the same pixel scale and detail budget.
-Check pixel art uses this 16-color budget for the new pixel presets. Earlier
-presets keep their saved coarse, classic, or detailed budget. For other images
-and selections with different budgets, the check reports color counts without
-a shared palette limit.
+Check pixel art uses the color budget a node's prompt states ("Use no more than
+16 colors"). Earlier presets keep their saved coarse, classic, or detailed
+budget. For other images and selections with different budgets, the check
+reports color counts without a shared palette limit.
 
 Subject consistency means retaining the hairstyle or head silhouette, body
 proportions, main costume shapes, primary color blocks, essential equipment,
@@ -89,13 +104,22 @@ tile sizes and atlas layouts override these defaults. Visible pixel block size
 comes from the complete logical canvas and actual output dimensions, with plain
 margins if needed to preserve square pixels, rather than fixed output-width hints.
 
-New preset image nodes store their expanded prompt. The Effects generator keeps
-its base prompt editable and adds the sprite-sheet and transparency instructions
-when it generates. Other unexpanded presets use the same pixel style. Images
-that earlier versions saved with `data.pixelStyle` keep it for palette checks.
-Saved, expanded prompts stay as edited; create a new preset node to use the
-updated defaults. Empty optional requests use reference-based instructions instead of unresolved placeholders;
-custom continuous actions still require an action description before generation.
+A preset writes its whole request into the image node's prompt when it adds the
+node, and generation sends the prompt as it is: a node holds what its model is
+asked. The Effects generator's prompt includes the sprite-sheet and
+transparency instructions, and the node sets `transparentBackground: true`.
+Images that earlier versions saved with `data.pixelStyle` keep it for palette
+checks. Saved prompts stay as edited; add the preset again to use the updated
+defaults. Empty optional requests use reference-based instructions instead of
+unresolved placeholders; a continuous-action prompt can't generate until its
+`{USER_ACTION}` is replaced with the action.
+
+Boards saved before this kept a preset's settings on the node (`presetId`,
+`promptExpanded`, `materialStyle`, `effectBasePrompt`, `effectColor`,
+`effectRhythm`, `actionDescription`) and expanded them when generating. They
+open with the prompt generation would have sent. A preset that wrapped the text
+a node linked to takes that text into the prompt and drops `promptSource`.
+canvas_check notes each node, and which ones lost a link.
 These are prompt targets:
 image generation does not enforce palette limits or guarantee logical dimensions.
 The animation presets include idle, walk, run, attack, hurt, and down. Walk and
@@ -123,11 +147,10 @@ canvas/
   boards/<board-id>.json
   documents/<document-id>.md
   tables/<table-id>.json
-  assets.json
-  editor/<board-id>.json
-  schemas/{index,board,layout,assets,table}.schema.json
-  jobs.json
-.ohmygame/media/   media the canvas generates or copies in
+  schemas/{index,board,table}.schema.json
+.ohmygame/assets.json   the project's media records, which the canvas refers to by ID
+.ohmygame/jobs/         generation history, one file per job
+.ohmygame/media/        media the canvas generates or copies in
 ```
 
 `index.json` names boards, documents and optional tables. A board contains stable node IDs,
@@ -139,7 +162,7 @@ Boards may also contain `group` nodes with `data.name` and the optional pixel
 density marker `data.pixelStyle`. A grouped node stores
 `parentId` pointing to a group on the same board, and its layout position is
 relative to that parent. Groups can be nested, but parent chains cannot form a
-cycle. Group frames have width and height in `editor/<board-id>.json`. The editor
+cycle. Group frames have width and height in the board file. The editor
 supports grouping selected nodes, ungrouping, dragging nodes between groups,
 copying group trees, and undo/redo. Deleting a group deletes its descendants.
 Copied nodes go on the system clipboard in the canvas's own format
@@ -164,7 +187,8 @@ Text nodes use their own selected model, falling back to the
 Document and Table AI offers the providers' language models and the models of
 coding agents that can run [sealed](coding-agents.md#sealed-turns), such as
 Claude Code's and Codex's. A coding agent's model offers its own effort levels,
-saved on a Text node as `nativeReasoningLevel` instead of `reasoningLevel`.
+saved on a Text node as `params.nativeReasoningLevel` instead of
+`params.reasoningLevel`.
 With no model at all, the picker points to Settings → Providers and Agents,
 and a generation answers 409 with `code: "no_text_model"`. A failure the
 person fixes themselves (signed out, quota, rate limit, access, setup) carries
@@ -200,9 +224,18 @@ left keeps the children fixed in canvas coordinates.
 Generation nodes use these semantic board fields (runtime state and visual size
 do not belong in the board file):
 
-- `audio`: `prompt`, optional `kind` (`speech`, `sound-effect`, `music`), `promptSource`, `model`, the model's audio
-  settings (such as `voiceId` and `speed`), `durationSeconds`, `loop`,
-  `instrumental`, and generated `assetId`.
+- `audio`: `prompt`, optional `kind` (`speech`, `sound-effect`, `music`), `promptSource`, `model`, `params`
+  (the model's audio settings, such as `voiceId` and `speed`, `durationSeconds`,
+  `loop` and `instrumental`), and generated `assetId`.
+
+Every generation node, and a Text node, keeps what it asks its model for in
+`data.params`: an image's `resolution`, `aspectRatio` and the model's own
+settings; a video's `resolution`, `aspectRatio` and `duration`; a 3D model's
+`targetPolycount`, `texture`, `pbr` and options such as `pose`; an animation's
+`heightMeters` and options; a Text node's reasoning level. Boards saved with
+these at the top of `data` open with them moved into `params`, asking the model
+for exactly what they asked before, and canvas_check asks for them to be saved
+that way.
 
 One audio node makes speech, sound effects and music. An optional `kind` selects
 the purpose and its default model; omit it for existing free-form or mixed audio.
@@ -224,10 +257,14 @@ on the board don't stop it, so parallel chains don't stop each other. Image
 references require a language model that accepts images. A node cannot reference
 itself or, for Document nodes, another node pointing to the same document.
 
-Positions, zoom and the width/height of text, document, table and group nodes live in
-`editor/`. Media and generation nodes size to their content: the editor ignores
-a width/height on them and canvas_check reports it. New nodes get positions
-automatically.
+Each node's `position`, and the width/height of text, document, table and group
+nodes, live in its board file. Media and generation nodes size to their content:
+the editor ignores a width/height on them and canvas_check reports it. A node
+without a position is placed automatically. Pan and zoom are not part of the
+project: the app keeps each board's view in `canvas-views.json` with the
+project's app data, and fits a board it hasn't shown to its nodes. A version 1
+board, whose layout lived in `editor/<board-id>.json`, is rewritten as one file
+the first time it opens, and its view is kept on that computer.
 The agent usually edits only the semantic files. Deleting a board or node
 keeps its documents, tables and media.
 
@@ -263,17 +300,27 @@ The hand tool also pans with a left drag. Right-click opens the context menu.
 Space in fields, editors, buttons and media controls keeps its normal behavior.
 Wheel panning and trackpad pinch zoom are available in either tool.
 
+Use the pencil in a node header, or **Rename** in its context menu, to edit
+its name in place. Double-click a group heading to rename it. Enter or leaving
+the field saves, and Escape cancels. Leaving an automatic name unchanged lets it keep
+following its source. **Copy node ID** in the context menu copies the stable ID.
+
 Canvas generation prompts use Enter to generate and Shift+Enter for a new line.
 Enter confirms an active input-method composition or a video `@` reference
 suggestion before it can generate. Text and document content keep ordinary
 multiline editing.
 
-`assets.json` maps asset IDs to readable names and project-relative paths.
+`.ohmygame/assets.json` maps asset IDs to readable names and project-relative
+paths, with how each file was made. It is the project's one record of its
+media: files the agent generates outside the canvas and files added in the
+Assets panel are there too, and a board refers to any of them by ID.
 Descriptions describe purpose; prompts record generation instructions.
 Neither is a verified description of image pixels. The agent reads local
 images when it needs to inspect appearance. The shared canvas reference type
-`library` resolves through this project manifest. `libraryAssetId`, which
-versions before the Library was removed recorded, is kept and not used.
+`library` resolves through these records. Projects from before beta.5.13 kept
+the canvas's entries in `canvas/assets.json`; they move into
+`.ohmygame/assets.json` under the same IDs when the project loads, and a file
+that can't be read stops the move and is left as it is.
 
 Canvas media downloads use the node's custom `title` as the filename, falling
 back to the original asset name when the title is blank or unusable. The preview
@@ -294,7 +341,7 @@ visible with diagnostics. External node changes enter the canvas undo history.
 
 Asset Canvas has **Canvas**, **Code** and **Assets** panels. Code shows the workspace
 files and stays accessible when canvas loading or saving fails. Assets lists the
-project's media and, as in a game, the asset sources of turned-on plugins; a
+project's media and, as in a game, the asset sources of the plugins on in it; a
 result added there goes in the project's media, ready for **From assets** on
 the canvas. Switching
 views keeps the canvas session, document generation state and local drafts.
@@ -446,7 +493,7 @@ and an explicit model choice; creation alone does not submit it. Model selection
 is separate from image generation defaults. The node has no prompt or output
 size controls and preserves its model if that provider becomes unavailable.
 Its stored image data adds `backgroundRemoval: true`, keeps `prompt` empty and
-uses one `images` reference. Required `resolution` and `aspectRatio` fields stay
+uses one `images` reference. Required `params.resolution` and `params.aspectRatio` stay
 in the file but do not resize processing output. Prompt sources and presets are
 rejected. Ordinary image nodes and **AI image cutout** retain their behavior.
 

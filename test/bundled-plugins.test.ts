@@ -24,8 +24,7 @@ describe("bundled plugins", () => {
     try {
       const beta = [...new Set(services.index.entries().filter((entry) => entry.manifest.beta && isAppWidePlugin(entry.manifest)).map((entry) => entry.id))].sort();
       expect(beta).toEqual([
-        "ohmygame/aseprite", "ohmygame/blender", "ohmygame/douyin-minigame",
-        "ohmygame/game-studio", "ohmygame/tiled", "ohmygame/web-game-studio", "ohmygame/wechat-minigame",
+        "ohmygame/aseprite", "ohmygame/blender", "ohmygame/douyin-minigame", "ohmygame/tiled", "ohmygame/wechat-minigame",
       ]);
       for (const id of beta) {
         const entry = services.index.get(id)!;
@@ -60,22 +59,6 @@ describe("bundled plugins", () => {
     }
   });
 
-  it("loads the built-in creation Skills, each suite for its own kind of project", async () => {
-    const services = await bundled();
-    try {
-      expect(names(services, "ohmygame/web-game-studio")).toEqual(["web-game"]);
-      expect(skillNames(services, "ohmygame/web-game-studio")).toEqual([
-        "game-playtest", "game-tuning", "game-ui-frontend", "phaser-2d-game", "react-three-fiber-game", "sprite-pipeline",
-        "three-webgl-game", "web-3d-asset-pipeline", "web-game-foundations", "web-game-studio",
-      ]);
-      expect(names(services, "ohmygame/game-studio")).toEqual(["general", "godot-game"]);
-      expect(skillNames(services, "ohmygame/game-studio")).toEqual(["game-foundations", "game-qa", "game-studio"]);
-      expect(services.grants.plugin("ohmygame/game-studio")?.enabled).toBe(true);
-    } finally {
-      await services.close();
-    }
-  });
-
   it("forgets a bundled plugin the app no longer brings", async () => {
     const store = path.join(await mkdtemp(path.join(tmpdir(), "ohmygame-bundled-gone-")), "store");
     const folders = async (names: string[]) => {
@@ -89,15 +72,15 @@ describe("bundled plugins", () => {
       return services;
     };
     // The update also moved the app, as installers that keep each version apart do.
-    const before = await folders(["game-studio", "tiled"]);
+    const before = await folders(["blender", "tiled"]);
     const first = await start(before);
     expect(first.index.get("ohmygame/tiled")).toBeDefined();
     await first.close();
     await rm(before, { recursive: true });
-    const second = await start(await folders(["game-studio"]));
+    const second = await start(await folders(["blender"]));
     try {
       expect(second.index.get("ohmygame/tiled")).toBeUndefined();
-      expect(second.index.get("ohmygame/game-studio")).toBeDefined();
+      expect(second.index.get("ohmygame/blender")).toBeDefined();
     } finally {
       await second.close();
     }

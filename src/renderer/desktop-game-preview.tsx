@@ -51,6 +51,15 @@ export function useNativeViewPlacement(element: RefObject<HTMLElement | null>, h
   const view = useRef(handle);
   view.current = handle;
   const synchronize = useRef<() => void>(() => {});
+  // The still showing now, so the one it replaces is freed at once: two set within a
+  // render would have the effect's cleanup see only the last, and leak the first.
+  const shownStill = useRef<string | undefined>(undefined);
+  const showStill = (url: string | undefined) => {
+    if (shownStill.current === url) return;
+    if (shownStill.current) URL.revokeObjectURL(shownStill.current);
+    shownStill.current = url;
+    setStill(url);
+  };
 
   useLayoutEffect(() => {
     // Cleanup belongs to this attachment, even after a render switches projects.
@@ -94,7 +103,7 @@ export function useNativeViewPlacement(element: RefObject<HTMLElement | null>, h
       const send = () => { if (last === serialized) void view.current.layout(layout).catch(() => {}); };
       const covered = shown && !layout.visible && view.current.wanted();
       shown = layout.visible;
-      if (layout.visible) setStill(undefined);
+      if (layout.visible) showStill(undefined);
       if (!covered) return send();
       const fresh = early && performance.now() - early.at < STILL_REUSE_MS;
       if (early && !fresh) discard(early.still);
@@ -110,7 +119,7 @@ export function useNativeViewPlacement(element: RefObject<HTMLElement | null>, h
           return;
         }
         clearTimeout(timer);
-        if (url) setStill(url);
+        if (url) showStill(url);
         hide();
       });
     };
@@ -143,7 +152,10 @@ export function useNativeViewPlacement(element: RefObject<HTMLElement | null>, h
     };
   }, dependencies);
 
-  useEffect(() => () => { if (still) URL.revokeObjectURL(still); }, [still]);
+  useEffect(() => () => {
+    if (shownStill.current) URL.revokeObjectURL(shownStill.current);
+    shownStill.current = undefined;
+  }, []);
   return { still, synchronize };
 }
 

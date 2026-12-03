@@ -143,6 +143,7 @@ import {
   BoltIcon as BoltBoldIcon,
   FolderWithFilesIcon as FolderWithFilesBoldIcon,
   HomeIcon as HomeBoldIcon,
+  LightbulbIcon as LightbulbBoldIcon,
   MenuDotsIcon as MenuDotsBoldIcon,
   PlugCircleIcon as PlugCircleBoldIcon,
   UsersGroupRoundedIcon as UsersGroupRoundedBoldIcon,
@@ -392,4 +393,5 @@ export const HouseBold = icon(HomeBoldIcon);
 export const FolderWithFilesBold = icon(FolderWithFilesBoldIcon);
 export const UsersGroupRoundedBold = icon(UsersGroupRoundedBoldIcon);
 export const PlugBold = icon(PlugCircleBoldIcon);
+export const LightbulbBold = icon(LightbulbBoldIcon);
 export const BoltBold = icon(BoltBoldIcon);

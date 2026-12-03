@@ -335,7 +335,8 @@ plugin API. Every kind's input also has `modelData` when the model has
   optional `default`. A select's option is its value, or `{ value, title }` to
   show a title, such as `{ "value": "low top-down", "title": "%view.low%" }`.
   The Image node shows choices next to the model and text or numbers as fields,
-  and saves only what the person changed (`data.modelParams`); the agent
+  and saves only what the person changed in `data.params`, beside the node's
+  own `resolution` and `aspectRatio`, which a model can't use as names; the agent
   passes `params` to `generate_image`, and `inspect_media_models` lists them.
   The adapter gets `params` with every setting the model declares, defaults
   filled in. The app refuses a request with a setting the model doesn't
@@ -1079,6 +1080,12 @@ and declares `beta: true`. The market record, index checksum and served logo
 also match the verified release. Provenance is published by the release workflow;
 the local verification here validates the registry signature, not SLSA provenance.
 
+`0.2.0` is the GitHub release from
+[official plugins #94](https://github.com/WhiteTowerAI/ohmygame-plugins/pull/94),
+which the app ships. Its archive size and SHA-256 match the signed index record.
+It drops `eleven_text_to_sound_v2` and `music_v1`, which ElevenLabs retired. A saved
+default naming one of them moves to the plugin unchanged and shows as unavailable.
+
 `ELEVENLABS_MIGRATION_PACKAGES` locks those actual published bytes. Preparation
 extracts them as disposable integration fixtures; they do not enter the
 preinstalled plugin index. The read-only package gate requires one matching
@@ -1387,7 +1394,7 @@ registry. Copy the app data and selected projects while the app is closed.
   review. Counts distinguish built-in and plugin MiniMax references and unknown
   model IDs. Existing schema and cross-node checks still apply; editor layout
   files are read as part of board validation, without saving normalized data.
-- Job inspection reads `canvas/jobs.json` without creating a canvas, marking
+- Job inspection reads `.ohmygame/jobs/` and a `canvas/jobs.json` not yet moved there, without creating a canvas, marking
   running jobs interrupted, or saving history. The application's ordinary load
   path still performs its existing interruption handling. Retry ownership comes
   from saved `input.model`, not the current board or display model; disagreement,

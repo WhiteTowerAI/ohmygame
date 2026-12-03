@@ -54,7 +54,7 @@ const UNTRUSTED =
 
 /**
  * Plugins' asset sources, for agents and the project's Assets. `search` reads
- * the sources of plugins the person turned on; a source's answer is kept for
+ * the sources of the plugins on in the project; a source's answer is kept for
  * its `cacheSeconds` and each conversation may ask a source only so often,
  * since many sites limit requests by address. `use` adds a result to the
  * project only after the person allows it, and a credit a license asks for
@@ -76,23 +76,28 @@ export class AssetSearch {
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** The answer as text for the agent; `conversation` keys the request limit. */
+  /**
+   * The answer as text for the agent, from the sources on in the project in
+   * `folder`; `conversation` keys the request limit.
+   */
   async search(
+    folder: string,
     conversation: string,
     input: AssetSearchInput,
     signal?: AbortSignal,
   ): Promise<string> {
-    const sources = await this.sources.list("en");
+    const sources = await this.sources.list(folder, "en");
     if (!input.source) return sourceList(sources);
     const source = sources.find((candidate) => candidate.id === input.source);
     if (!source)
       throw new Error(
         `No asset source ${input.source} is on. ${sourceList(sources)}`,
       );
-    return this.#source(conversation, source, input, signal);
+    return this.#source(folder, conversation, source, input, signal);
   }
 
   async #source(
+    folder: string,
     conversation: string,
     source: LibrarySource,
     input: AssetSearchInput,
@@ -105,7 +110,9 @@ export class AssetSearch {
       ...(input.collection ? { collection: input.collection } : {}),
       ...(input.cursor ? { cursor: input.cursor } : {}),
     };
+    // A project may carry its own copy of the plugin, which may answer differently.
     const key = JSON.stringify([
+      folder,
       request.source,
       request.query,
       request.media ?? null,
@@ -119,7 +126,7 @@ export class AssetSearch {
     else {
       this.#answers.delete(key);
       this.#count(`${conversation}\n${source.id}`, source, now);
-      results = await this.sources.search(request, signal);
+      results = await this.sources.search(folder, request, signal);
       const seconds = source.cacheSeconds ?? AGENT_SOURCE_CACHE_SECONDS;
       if (seconds > 0)
         this.#keep(key, { results, expires: now + seconds * 1000 });
@@ -141,7 +148,7 @@ export class AssetSearch {
     target: AssetUseTarget,
     signal?: AbortSignal,
   ): Promise<string> {
-    const source = (await this.sources.list("en")).find(
+    const source = (await this.sources.list(target.workspacePath, "en")).find(
       (candidate) => candidate.id === input.source,
     );
     if (!source) throw new Error(`No asset source ${input.source} is on.`);
@@ -187,6 +194,7 @@ export class AssetSearch {
       return `The person didn't allow adding ${item.name}. Don't ask again for it; generate an asset or pick another.`;
     signal?.throwIfAborted();
     const asset = await this.sources.add(
+      target,
       source.id,
       {
         id: item.id,
@@ -195,7 +203,6 @@ export class AssetSearch {
         ...(item.license ? { license: item.license } : {}),
         ...(item.url ? { url: item.url } : {}),
       },
-      target.projectId,
       signal,
     );
     return this.#copy(asset, target);
@@ -211,7 +218,7 @@ export class AssetSearch {
     item: SourceItemToAdd,
     signal?: AbortSignal,
   ): Promise<{ path: string; name: string }> {
-    const asset = await this.sources.add(source, item, target.projectId, signal);
+    const asset = await this.sources.add(target, source, item, signal);
     await this.#place(asset, target);
     return { path: asset.path, name: asset.name };
   }

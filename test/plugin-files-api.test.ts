@@ -503,10 +503,10 @@ describe("plugin page files protocol", () => {
     });
     const added = await add("ricochet.png", png, "acme/art", "an impact that bounces");
     expect(added.statusCode, added.body).toBe(201);
-    expect(added.json()).toEqual({ path: ".ohmygame/media/imported/ricochet.png", name: "ricochet.png", mediaType: "image" });
+    expect(added.json()).toEqual({ path: ".ohmygame/media/generated/ricochet.png", name: "ricochet.png", mediaType: "image" });
     expect(await readFile(path.join(project.workspacePath, added.json<{ path: string }>().path))).toEqual(png);
     const files = (await app.inject({ method: "GET", url: `/projects/${project.id}/files` })).json<Array<{ path: string }>>();
-    expect(files).toContainEqual(expect.objectContaining({ path: ".ohmygame/media/imported/ricochet.png", origin: "generated", prompt: "an impact that bounces" }));
+    expect(files).toContainEqual(expect.objectContaining({ path: ".ohmygame/media/generated/ricochet.png", origin: "generated", prompt: "an impact that bounces" }));
     // Named with its type, which its data is.
     expect((await add("ricochet")).json().error).toContain("named with their type");
     expect((await add("notes.txt")).statusCode).toBe(400);
@@ -560,11 +560,13 @@ describe("plugins a project carries", () => {
     await mkdir(path.join(copy, "ui"), { recursive: true });
     await writeFile(path.join(copy, "ui/panel.html"), "<p>mine</p>");
     await writeFile(path.join(copy, "native.js"), "export function activate() {}");
+    await mkdir(path.join(copy, "skills/mine"), { recursive: true });
+    await writeFile(path.join(copy, "skills/mine/SKILL.md"), "---\nname: mine\ndescription: The copy's own.\n---\nUse it.");
     // A copy needs no icon: only the Plugins page shows one.
     await writeFile(path.join(copy, ".ohmygame-plugin/plugin.json"), JSON.stringify({
       id: "acme/files", version: "1.0.0-mine", engines: { "ohmygame-api": "^2.2.0" }, displayName: "Files", description: "Uses files.",
       capabilities: { "project.files": "read" },
-      contributes: { panels: [{ id: "main", title: "Main", area: "right", entry: "./ui/panel.html" }] },
+      contributes: { panels: [{ id: "main", title: "Main", area: "right", entry: "./ui/panel.html" }], skills: "./skills" },
     }));
     const panel = async () => (await app.inject({ method: "GET", url: `/projects/${project.id}/plugin-panels` })).json<{ plugin: string; url?: string }[]>()
       .find((item) => item.plugin === "acme/files");
@@ -577,8 +579,9 @@ describe("plugins a project carries", () => {
     // Its panel's folder only, and only for the project that carries it.
     expect((await fetch(new URL("../native.js", url))).status).toBe(404);
     expect((await fetch(url.replace(project.id, randomUUID()))).status).toBe(404);
-    const listed = (await app.inject({ method: "GET", url: `/projects/${project.id}/plugins` })).json<{ plugins: { id: string; copy?: true; used?: string }[] }>();
-    expect(listed.plugins.find((item) => item.id === "acme/files")).toMatchObject({ copy: true, used: "1.0.0-mine" });
+    const listed = (await app.inject({ method: "GET", url: `/projects/${project.id}/plugins` })).json<{ plugins: { id: string; copy?: true; used?: string; skills?: string[] }[] }>();
+    // The copy's Skills, not the installed plugin's.
+    expect(listed.plugins.find((item) => item.id === "acme/files")).toMatchObject({ copy: true, used: "1.0.0-mine", skills: ["mine"] });
   });
 
   it("copies an installed plugin into the project, replaces or deletes the copy, each change undoable", async () => {

@@ -3360,10 +3360,8 @@ function skillCatalog(
     return {
       name,
       description,
-      ...(source ? {
-        pluginDisplayName: source.pluginDisplayName,
-        marketplaceDisplayName: source.marketplaceDisplayName,
-      } : {}),
+      ...(source?.pluginDisplayName ? { pluginDisplayName: source.pluginDisplayName } : {}),
+      ...(source?.marketplaceDisplayName ? { marketplaceDisplayName: source.marketplaceDisplayName } : {}),
     };
   });
 }

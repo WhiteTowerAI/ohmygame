@@ -3,7 +3,7 @@ import { Check, Errors } from "typebox/value";
 import { ASSET_CANVAS_SCHEMA } from "../src/shared/asset-canvas-schema.js";
 
 const canvas = (node: object) => ({
-  version: 1,
+  version: 2,
   viewport: { width: 960, height: 640 },
   nodes: [node],
   edges: [],
@@ -22,25 +22,25 @@ describe("Asset Canvas schema diagnostics", () => {
 
   it.each([[16, true], [17, false]] as const)("validates a board with %i image references", (count, accepted) => {
     expect(Check(ASSET_CANVAS_SCHEMA, canvas({ id: "image", type: "image", data: {
-      prompt: "Compose references", resolution: "1K", aspectRatio: "1:1",
+      prompt: "Compose references", params: { resolution: "1K", aspectRatio: "1:1" },
       images: Array.from({ length: count }, (_, index) => ({ type: "library", assetId: `image-${index}` })),
     } }))).toBe(accepted);
   });
 
   it("accepts a persisted Tripo V3.1 node above Meshy's polycount ceiling", () => {
     expect(Check(ASSET_CANVAS_SCHEMA, canvas({ id: "tripo", type: "model-3d", data: {
-      model: { provider: "tripo", id: "v3.1-20260211" }, targetPolycount: 1_200_000, texture: true, pbr: true, images: [],
+      model: { provider: "tripo", id: "v3.1-20260211" }, params: { targetPolycount: 1_200_000, texture: true, pbr: true }, images: [],
     } }))).toBe(true);
   });
 
   it.each([
     ["document", "documentId"],
     ["text", "instruction"],
-    ["image", "resolution"],
-    ["video", "duration"],
+    ["image", "params"],
+    ["video", "params"],
     ["audio", "prompt"],
-    ["model-3d", "targetPolycount"],
-    ["animate-3d", "heightMeters"],
+    ["model-3d", "params"],
+    ["animate-3d", "params"],
     ["asset", "mediaType"],
   ])(
     "reports missing %s fields without unrelated node errors",

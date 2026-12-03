@@ -62,13 +62,19 @@ function watchWorkspace(workspace: string, notify: Listener) {
             if (event === "rename") attach(name);
             if (name === "canvas") changed(...all);
             else changed("workspace");
-          } else if (name === PROJECT_DATA_DIRECTORY && event === "rename") attach(PROJECT_DATA_DIRECTORY);
+          } else if (name === PROJECT_DATA_DIRECTORY && event === "rename") {
+            // What the folder holds when it appears, such as the asset records and history, was never heard of.
+            attach(PROJECT_DATA_DIRECTORY);
+            changed("workspace", "jobs");
+          }
         } else if (folder === "assets") changed("workspace");
-        // Of OhMyGame's folder, only its media is the canvas's to hear about, the folder itself included.
-        else if (folder === PROJECT_DATA_DIRECTORY) { if (isProjectMediaPath(`${PROJECT_DATA_DIRECTORY}/${name}/`)) changed("workspace"); }
-        else if (name === "jobs.json") changed("jobs");
+        // Of OhMyGame's folder, only its media, their records and the generation history are the canvas's to hear about.
+        else if (folder === PROJECT_DATA_DIRECTORY) {
+          if (name === "jobs" || name.startsWith("jobs/")) changed("jobs");
+          else if (name === "assets.json" || isProjectMediaPath(`${PROJECT_DATA_DIRECTORY}/${name}/`)) changed("workspace");
+        }
         else if (/^(boards|editor)(\/[^/]+\.json)?$/.test(name)) changed("board");
-        else if (/^(documents|tables)(\/[^/]+\.(md|json))?$/.test(name) || name === "assets.json" || name === "index.json") changed("workspace");
+        else if (/^(documents|tables)(\/[^/]+\.(md|json))?$/.test(name) || name === "index.json") changed("workspace");
       });
       watches.set(folder, watcher);
       watcher.on("error", () => {
