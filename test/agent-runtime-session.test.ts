@@ -55,6 +55,20 @@ class ScriptedDriver implements NativeDriver {
     sink.compaction("start");
     sink.compaction("end", { summary: "compacted" });
   }
+  /** Background work the agent reports, which keeps an idle process alive. */
+  background = false;
+  hasBackgroundWork(): boolean {
+    return this.background;
+  }
+  /** Starts a turn of the agent's own, as Codex does when its background work ends; true if the session took it. */
+  startAgentTurn?: () => boolean;
+  agentScript?: (sink: NativeTurnSink, signal: AbortSignal) => Promise<NativeTurnOutcome>;
+  onAgentTurn(handler: (() => boolean) | undefined): void {
+    this.startAgentTurn = handler;
+  }
+  runAgentTurn(_readOnly: boolean, sink: NativeTurnSink, signal: AbortSignal): Promise<NativeTurnOutcome> {
+    return this.agentScript?.(sink, signal) ?? Promise.resolve({ status: "completed" });
+  }
   slowDispose?: () => Promise<void>;
   dispose(): void | Promise<void> {
     this.disposed = true;
@@ -148,6 +162,49 @@ function items(sessionManager: SessionManager): ThreadItem[] {
 }
 
 describe("coding agent sessions", () => {
+  it("shows a turn the agent started by itself as its own turn, with messages sent meanwhile after it", async () => {
+    const { manager, project, conversation, sessionManager, drivers, received } = setup([
+      async (_input, sink) => {
+        sink.nativeSession("native-1");
+        sink.textDone("a", "Worker started");
+        return { status: "completed" };
+      },
+      async (_input, sink) => {
+        sink.textDone("c", "Next done");
+        return { status: "completed" };
+      },
+    ]);
+    await manager.prompt(project, conversation, "Start the worker").result;
+    const driver = drivers[0]!;
+    let release!: () => void;
+    driver.agentScript = async (sink) => {
+      sink.text("b", "Worker finished");
+      await new Promise<void>((resolve) => { release = resolve; });
+      sink.textDone("b", "Worker finished");
+      return { status: "completed" };
+    };
+    expect(driver.startAgentTurn?.()).toBe(true);
+    // The conversation is busy while it runs, so the session takes no second one.
+    expect(driver.startAgentTurn?.()).toBe(false);
+    const started = received.filter((event) => event.type === "agent.started");
+    expect(started.at(-1)?.data).toEqual({ prompt: "", initiator: "agent" });
+    expect(manager.activeItems(project.id, conversation.summary.id).some((item) => item.type === "userMessage")).toBe(false);
+    expect(manager.prompt(project, conversation, "Next").queued).toBe(true);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release();
+    await vi.waitFor(() => expect(manager.isProjectBusy(project.id)).toBe(false));
+    expect(driver.inputs.map((input) => input.text)).toEqual(["Start the worker", "Next"]);
+    expect(received.filter((event) => event.type === "agent.started").map((event) => event.data.prompt)).toEqual(["Start the worker", "", "Next"]);
+    // On reload the turn stands apart from the one before it, with no message of the person's.
+    const turns = new Map<string, ThreadItem[]>();
+    for (const item of items(sessionManager)) turns.set(item.turnId, [...turns.get(item.turnId) ?? [], item]);
+    expect([...turns.values()].map((turn) => turn.map((item) => item.type === "userMessage" ? `user:${item.text}` : item.type === "agentMessage" ? `agent:${item.text}` : item.type))).toEqual([
+      ["user:Start the worker", "agent:Worker started"],
+      ["agent:Worker finished"],
+      ["user:Next", "agent:Next done"],
+    ]);
+  });
+
   it.each(
     (["codex-cli", "claude-code-cli"] as const).flatMap((runtime) =>
       [34, 0, undefined].map((tokensPerSecond) => ({ runtime, tokensPerSecond })),
@@ -417,6 +474,33 @@ describe("coding agent sessions", () => {
     expect(drivers[1]!.inputs.map((input) => input.text)).toEqual([
       "second request",
     ]);
+    session.dispose();
+  });
+
+  it("sends a message that met a turn the agent started by itself once that turn ends, even if it was stopped", async () => {
+    const { session, drivers } = fixture([]);
+    let release!: () => void;
+    drivers[0]!.agentScript = async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return { status: "aborted", resumable: true };
+    };
+    expect(drivers[0]!.startAgentTurn?.()).toBe(true);
+    const sent = session.prompt("waited");
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release();
+    await sent;
+    expect(drivers.flatMap((driver) => driver.inputs).map((input) => input.text)).toEqual([expect.stringContaining("waited")]);
+    session.dispose();
+  });
+
+  it("keeps an idle CLI running while it reports background work", async () => {
+    const { session, drivers } = fixture([], undefined, { idleTimeoutMs: 5 });
+    drivers[0]!.background = true;
+    await session.prompt("start the worker");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(drivers[0]!.disposed).toBe(false);
+    drivers[0]!.background = false;
+    await vi.waitFor(() => expect(drivers[0]!.disposed).toBe(true));
     session.dispose();
   });
 

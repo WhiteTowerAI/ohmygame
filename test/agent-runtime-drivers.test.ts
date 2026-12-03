@@ -3565,6 +3565,301 @@ describe("ACP adapter", () => {
     expect(environment).not.toContain("ELECTRON_RUN_AS_NODE");
   });
 
+  /** A fake codex-acp on ACP v2 whose main session is `root`; `prompt` plays each turn. */
+  function codexAcp(options: {
+    resume?: (answer: { reply: (result: unknown) => void; fail: (code: number, message: string, data?: unknown) => void }) => void;
+    prompt?: (turn: { message: Record<string, unknown>; update: (update: Record<string, unknown>) => void; reply: (result: unknown) => void; cli: FakeCli }) => void;
+  } = {}) {
+    const received: Record<string, unknown>[] = [];
+    const session = {
+      sessionId: "root",
+      configOptions: [
+        { configId: "model", category: "model", type: "select", currentValue: "smart", options: [{ value: "smart" }] },
+        { configId: "mode", category: "mode", type: "select", currentValue: "workspace-write", options: [{ value: "workspace-write" }, { value: "agent-full-access" }] },
+      ],
+    };
+    const clis = fakeCli((message, cli) => {
+      if (message.type === "spawned") return;
+      received.push(message);
+      const reply = (result: unknown) => cli.send({ jsonrpc: "2.0", id: message.id, result });
+      const fail = (code: number, text: string, data?: unknown) =>
+        cli.send({ jsonrpc: "2.0", id: message.id, error: { code, message: text, ...(data ? { data } : {}) } });
+      const update = (value: Record<string, unknown>) =>
+        cli.send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "root", update: value } });
+      switch (message.method) {
+        case "initialize":
+          return reply({ protocolVersion: 2, capabilities: { session: { mcp: { http: {} } } } });
+        case "session/new":
+          return reply(session);
+        case "session/resume":
+          return options.resume ? options.resume({ reply: () => reply(session), fail }) : reply(session);
+        case "session/set_config_option":
+          return reply({});
+        case "session/prompt":
+          return options.prompt?.({ message, update, reply, cli });
+      }
+    });
+    /** Sends a session update from the latest process, as Codex does between turns. */
+    const send = (update: Record<string, unknown>, sessionId = "root") =>
+      clis.at(-1)!.send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
+    return { received, clis, send };
+  }
+
+  async function codexAcpDriver(resume?: string): Promise<CodexAcpDriver> {
+    const driver = new CodexAcpDriver(await context({
+      model: "smart",
+      reasoningLevel: undefined,
+      env: { INITIAL_AGENT_MODE: "workspace-write" },
+      httpBridge: async () => ({ url: "http://127.0.0.1:1/mcp", token: "tok", revoke: () => {} }),
+      ...(resume ? { resume } : {}),
+    }), { name: "Codex", args: [], protocolVersion: 2 });
+    cleanup.push(() => driver.dispose());
+    return driver;
+  }
+
+  const recorded = (messageId: string) => ({ sessionUpdate: "user_message_chunk", messageId, content: { type: "text", text: "Hi" } });
+  const idle = (stopReason = "end_turn") => ({ sessionUpdate: "state_update", state: "idle", stopReason });
+  const said = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+
+  it("starts a new Codex conversation on codex-acp with the installed Codex", async () => {
+    const { clis } = codexAcp({
+      prompt: ({ update, reply }) => {
+        update(recorded("m1"));
+        reply({ messageId: "m1" });
+        update(said("ACP answer"));
+        update(idle());
+      },
+    });
+    vi.spyOn(discovery, "probeVersion").mockResolvedValue("0.172.0");
+    vi.spyOn(discovery, "probeAuth").mockResolvedValue({ status: "signed-in", billing: "subscription" });
+    vi.spyOn(discovery, "probeModels").mockResolvedValue({
+      models: [{ provider: "codex-cli", providerName: "Codex", id: "smart", name: "Smart", nativeReasoningLevels: [] }] as never,
+    });
+    const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-codex-acp-"));
+    cleanup.push(() => rm(directory, { recursive: true, force: true }));
+    const service = new AgentRuntimeService(directory, () => "http://127.0.0.1:9");
+    cleanup.push(() => service.close());
+    await service.load();
+    await service.update("codex-cli", { enabled: true, binaryPath: process.execPath });
+    const sessionManager = SessionManager.inMemory(directory);
+    // What a new Codex conversation records when it is created.
+    sessionManager.appendCustomEntry("ohmygame-codex-transport", { version: 1, transport: "acp" });
+    const session = await service.createSession({
+      runtime: "codex-cli",
+      model: "smart",
+      workspacePath: directory,
+      sessionManager,
+      tools: [],
+      skillDirectories: [],
+      instructions: "Fixture",
+      requestUserInput: async () => { throw new Error("Unexpected user input request"); },
+      requestApproval: async () => "deny",
+    });
+    cleanup.push(() => session.dispose());
+    await session.prompt("Hi");
+    expect(clis).toHaveLength(1);
+    expect(clis[0]!.args).toEqual([createRequire(import.meta.url).resolve("@agentclientprotocol/codex-acp")]);
+    expect(clis[0]!.env.CODEX_PATH).toBe(process.execPath);
+    expect(JSON.stringify(session.messages.at(-1))).toContain("ACP answer");
+  });
+
+  it("ends a Codex ACP turn only on the completion after Codex recorded its message", async () => {
+    codexAcp({
+      prompt: ({ update, reply }) => {
+        // A turn Codex started by itself ends just as this message goes in.
+        update(idle());
+        update(recorded("m1"));
+        reply({ messageId: "m1" });
+        setTimeout(() => {
+          update(said("Answer"));
+          update(idle());
+        }, 20);
+      },
+    });
+    const driver = await codexAcpDriver();
+    const recording = recordingSink();
+    await expect(driver.runTurn({ text: "Hi", images: [], readOnly: false }, recording.sink, new AbortController().signal))
+      .resolves.toEqual({ status: "completed" });
+    expect(recording.calls).toContain("text:text-0:Answer");
+  });
+
+  it("stops a Codex ACP turn that does not report its end without stopping Codex", async () => {
+    const { clis, send } = codexAcp({
+      prompt: ({ update, reply }) => {
+        update(recorded("m1"));
+        reply({ messageId: "m1" });
+      },
+    });
+    const driver = await codexAcpDriver();
+    const started = vi.fn(() => true);
+    driver.onAgentTurn(started);
+    const controller = new AbortController();
+    const running = driver.runTurn({ text: "Hi", images: [], readOnly: false }, recordingSink().sink, controller.signal);
+    await vi.waitFor(() => expect(clis).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    controller.abort();
+    await driver.interrupt();
+    await expect(running).resolves.toEqual({ status: "aborted", resumable: true });
+    expect(clis[0]!.exited).toBeFalsy();
+    // What the stopped turn still sends is not a turn Codex started.
+    send({ sessionUpdate: "state_update", state: "running" });
+    send(said("late"));
+    send(idle("cancelled"));
+    expect(started).not.toHaveBeenCalled();
+    send({ sessionUpdate: "state_update", state: "running" });
+    expect(started).toHaveBeenCalledOnce();
+  });
+
+  it("fails a Codex ACP turn whose session Codex closed, and opens the session again for the next", async () => {
+    let turns = 0;
+    const { clis, received } = codexAcp({
+      prompt: ({ update, reply }) => {
+        update(recorded(`m${++turns}`));
+        reply({ messageId: `m${turns}` });
+        if (turns === 1) update({ sessionUpdate: "state_update", state: "unknown" });
+        else update(idle());
+      },
+    });
+    const driver = await codexAcpDriver();
+    await expect(driver.runTurn({ text: "Hi", images: [], readOnly: false }, recordingSink().sink, new AbortController().signal))
+      .resolves.toEqual({ status: "failed", error: "Codex closed the session before the turn finished", resumable: true });
+    await expect(driver.runTurn({ text: "Again", images: [], readOnly: false }, recordingSink().sink, new AbortController().signal))
+      .resolves.toEqual({ status: "completed" });
+    expect(clis).toHaveLength(2);
+    expect(clis[0]!.exited).toBe(true);
+    expect(received.find((message) => message.method === "session/resume")?.params).toMatchObject({ sessionId: "root" });
+  });
+
+  it("fails a Codex ACP turn whose process exits, and shows its tasks as interrupted", async () => {
+    codexAcp({
+      prompt: ({ update, reply, cli }) => {
+        update(recorded("m1"));
+        reply({ messageId: "m1" });
+        update({ sessionUpdate: "subagent_update", sessionId: "worker", title: "Worker", state: { state: "running" } });
+        setTimeout(() => cli.exit(1), 10);
+      },
+    });
+    const driver = await codexAcpDriver();
+    await expect(driver.runTurn({ text: "Hi", images: [], readOnly: false }, recordingSink().sink, new AbortController().signal))
+      .resolves.toMatchObject({ status: "failed", resumable: true });
+    expect(driver.nativeActivity()?.tasks).toEqual([expect.objectContaining({ title: "Worker", status: "interrupted" })]);
+  });
+
+  it("continues from the conversation when Codex cannot open its session again, unless another client holds it", async () => {
+    const failure: { code: number; message: string; data?: unknown } = { code: -32603, message: "no rollout found for thread id root" };
+    codexAcp({ resume: ({ fail }) => fail(failure.code, failure.message, failure.data) });
+    const removed = await codexAcpDriver("root");
+    await expect(removed.runTurn({ text: "Hi", images: [], readOnly: false }, recordingSink().sink, new AbortController().signal))
+      .rejects.toBeInstanceOf(NativeSessionExpiredError);
+    Object.assign(failure, { code: -32600, message: "This Codex session is in use by another Codex client", data: { reason: "thread_active_writer" } });
+    const held = await codexAcpDriver("root");
+    await expect(held.runTurn({ text: "Hi", images: [], readOnly: false }, recordingSink().sink, new AbortController().signal))
+      .resolves.toMatchObject({ status: "failed", error: expect.stringContaining("in use by another Codex client") });
+  });
+
+  it("hands a turn Codex starts by itself to the conversation, with what it sent before it was taken", async () => {
+    const { send } = codexAcp({
+      prompt: ({ update, reply }) => {
+        update(recorded("m1"));
+        reply({ messageId: "m1" });
+        update(idle());
+      },
+    });
+    const driver = await codexAcpDriver();
+    await driver.runTurn({ text: "Start the worker", images: [], readOnly: false }, recordingSink().sink, new AbortController().signal);
+    let take = false;
+    const started = vi.fn(() => take);
+    driver.onAgentTurn(started);
+    // Declined: the conversation was busy, so its output is not kept for later.
+    send({ sessionUpdate: "state_update", state: "running" });
+    send(said("Ignored"));
+    send(idle());
+    expect(started).toHaveBeenCalledOnce();
+    take = true;
+    send({ sessionUpdate: "state_update", state: "running" });
+    send(said("The worker "));
+    send(said("finished"));
+    expect(started).toHaveBeenCalledTimes(2);
+    const recording = recordingSink();
+    const running = driver.runAgentTurn(false, recording.sink, new AbortController().signal);
+    send(idle());
+    await expect(running).resolves.toEqual({ status: "completed" });
+    expect(recording.calls.filter((call) => call.startsWith("text:"))).toEqual(["text:text-0:The worker ", "text:text-0:finished"]);
+    // One that ended before the conversation took it still shows.
+    send({ sessionUpdate: "state_update", state: "running" });
+    send(said("Quick"));
+    send(idle());
+    const quick = recordingSink();
+    await expect(driver.runAgentTurn(false, quick.sink, new AbortController().signal)).resolves.toEqual({ status: "completed" });
+    expect(quick.calls).toContain("text:text-0:Quick");
+  });
+
+  it("shows a Codex subagent's tool calls only in the turn that started it", async () => {
+    let turns = 0;
+    const command = (sessionId: string, toolCallId: string) => ({
+      sessionUpdate: "tool_call", toolCallId, title: `Run ${toolCallId}`, kind: "execute", status: "completed", rawInput: { command: toolCallId },
+    });
+    const { send } = codexAcp({
+      prompt: ({ update, reply }) => {
+        update(recorded(`m${++turns}`));
+        reply({ messageId: `m${turns}` });
+        if (turns === 1) {
+          update({ sessionUpdate: "subagent_update", sessionId: "worker", title: "Worker", state: { state: "running" } });
+          send(command("worker", "first-check"), "worker");
+          update(idle());
+        }
+      },
+    });
+    const driver = await codexAcpDriver();
+    const first = recordingSink();
+    await driver.runTurn({ text: "Start the worker", images: [], readOnly: false }, first.sink, new AbortController().signal);
+    expect([...first.results.keys()]).toEqual(["worker:first-check"]);
+
+    const second = recordingSink();
+    const running = driver.runTurn({ text: "Change the jump", images: [], readOnly: false }, second.sink, new AbortController().signal);
+    await vi.waitFor(() => expect(turns).toBe(2));
+    // The worker from the first turn, and one it starts, keep to Codex tasks.
+    send(command("worker", "later-check"), "worker");
+    send({ sessionUpdate: "subagent_update", sessionId: "nested", title: "Nested", state: { state: "running" } }, "worker");
+    send(command("nested", "nested-check"), "nested");
+    // One this turn starts shows here.
+    send({ sessionUpdate: "subagent_update", sessionId: "helper", title: "Helper", state: { state: "running" } });
+    send(command("helper", "jump-check"), "helper");
+    send(idle());
+    await running;
+    expect([...second.results.keys()]).toEqual(["helper:jump-check"]);
+    expect(driver.nativeActivity()?.tasks.map(({ title }) => title)).toEqual(expect.arrayContaining(["Worker", "Nested", "Helper"]));
+  });
+
+  it("withdraws a Codex ACP question when Codex cancels its request", async () => {
+    const { received, clis, send } = codexAcp({
+      prompt: ({ update, reply, cli }) => {
+        update(recorded("m1"));
+        reply({ messageId: "m1" });
+        cli.send({
+          jsonrpc: "2.0", id: 500, method: "elicitation/create", params: {
+            sessionId: "root", mode: "form",
+            requestedSchema: { properties: { color: { type: "string", title: "Which color?", oneOf: [{ const: "red", title: "Red" }] } } },
+          },
+        });
+      },
+    });
+    const driver = await codexAcpDriver();
+    const recording = recordingSink();
+    let asked: AbortSignal | undefined;
+    recording.sink.requestUserInput = (_input, { signal }) => {
+      asked = signal;
+      return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ cancelled: true, answers: [] }), { once: true }));
+    };
+    const running = driver.runTurn({ text: "Hi", images: [], readOnly: false }, recording.sink, new AbortController().signal);
+    await vi.waitFor(() => expect(asked).toBeDefined());
+    clis[0]!.send({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId: 500 } });
+    await vi.waitFor(() => expect(received.find((message) => message.id === 500)?.result).toEqual({ action: "cancel" }));
+    expect(asked!.aborted).toBe(true);
+    send(idle());
+    await expect(running).resolves.toEqual({ status: "completed" });
+  });
+
   it("keeps Codex ACP child approvals and terminals available after foreground completion", async () => {
     let sendUpdate!: (sessionId: string, update: Record<string, unknown>) => void;
     const received: Record<string, unknown>[] = [];

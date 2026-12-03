@@ -5,6 +5,9 @@ import { PROPOSED_PLAN_TOOL, record as asRecord } from "./driver-context.js";
 /** The `api` of assistant messages a coding agent's turn recorded in the shared session. */
 export const NATIVE_API = "ohmygame-native";
 
+/** Starts a turn the coding agent began by itself, with no message of the person's, in the shared session. */
+export const AGENT_TURN_ENTRY = "ohmygame-agent-turn";
+
 const MAX_RESULT = 2_000;
 const MAX_ARGUMENTS = 400;
 

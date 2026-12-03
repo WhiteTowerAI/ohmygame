@@ -1653,7 +1653,8 @@ export interface RuntimeEventData {
   /** The project's tuned values, or who listens for them, changed. */
   "preview.tuning": GameTuningState;
   "agent.nativeActivity.changed": { activity?: NativeActivity };
-  "agent.started": { prompt: string; source?: PromptSource; mentions?: PluginMention[]; images?: PromptImage[]; attachments?: ConversationAttachment[]; contexts?: PromptContextLabel[]; revision?: "last-turn" };
+  /** `initiator` says the coding agent began the turn by itself, with no message of the person's. */
+  "agent.started": { prompt: string; source?: PromptSource; initiator?: "agent"; mentions?: PluginMention[]; images?: PromptImage[]; attachments?: ConversationAttachment[]; contexts?: PromptContextLabel[]; revision?: "last-turn" };
   "checkpoint.created": { checkpointId: string };
   "checkpoint.completed": { checkpointId: string } & Pick<TurnChanges, "files" | "items">;
   "workspace.restored": { version: string; changed: string[]; recovery?: boolean; checkpointId?: string };

@@ -25,7 +25,7 @@ import type { RuntimeEventBus } from "../shared/events.js";
 import { terminalAgentItemId } from "../shared/turns.js";
 import type { AgentRuntimeId, ApprovalDecision, ApprovalRequestDetails } from "../shared/agent-runtimes.js";
 import { NATIVE_FAST_MODE_ENTRY, NATIVE_REASONING_ENTRY, savedConversationReasoningLevel, type StoredConversation } from "./conversations.js";
-import { replayNativeMessages } from "./agent-runtimes/replay.js";
+import { AGENT_TURN_ENTRY, replayNativeMessages } from "./agent-runtimes/replay.js";
 import { PROPOSED_PLAN_TOOL } from "./agent-runtimes/driver-context.js";
 import { invokedSkills } from "./agent-runtimes/skills.js";
 import {
@@ -57,7 +57,9 @@ export type NativeRetryDetails = Pick<Extract<ThreadItem, { type: "retry" }>, "a
 export type CodingSessionEvent = AgentSessionEvent
   | ({ type: "native_retry_start" } & NativeRetryDetails)
   | { type: "native_retry_recovered" }
-  | { type: "native_turn_error"; message: string };
+  | { type: "native_turn_error"; message: string }
+  /** The coding agent began a turn by itself; `done` settles when the run it starts is over. */
+  | { type: "agent_turn_start"; done: Promise<void> };
 
 export interface CodingSession {
   readonly messages: readonly unknown[];
@@ -243,6 +245,14 @@ export function conversationItems(
       if (item?.type === "agentMessage" && item.status === "failed") items[previous] = { ...item, error };
       else items.push({ id: entry.id, turnId, type: "agentMessage", text: "", status: "failed", error, timestamp: Date.parse(entry.timestamp) });
       turnFinished = true;
+      continue;
+    }
+    if (entry.type === "custom" && entry.customType === AGENT_TURN_ENTRY) {
+      if (record(entry.data)?.version !== 1) continue;
+      turnId = entry.id;
+      turnFinished = false;
+      storedPrompt = undefined;
+      checkpointId = undefined;
       continue;
     }
     if (entry.type === "custom" && entry.customType === "ohmygame-user-input") {
@@ -504,6 +514,8 @@ interface ActiveTurn {
   left?: readonly SessionEntry[];
   prompt: string;
   source?: PromptSource;
+  /** The coding agent began this turn by itself, so no message of the person's starts it. */
+  initiator?: "agent";
   mentions: PluginMention[];
   images: PromptImage[];
   references: PromptReference[];
@@ -1252,15 +1264,84 @@ export class AgentManager {
       throw cause;
     }
 
-    const error = lastAssistantError(managed.session.messages);
+    return this.#runCompleted(project.id, active, managed.session);
+  }
+
+  /** Ends a run whose session finished: failed if its last answer did. */
+  #runCompleted(projectId: string, active: ActiveTurn, session: CodingSession): AgentRunResult {
+    const error = lastAssistantError(session.messages);
     if (error) {
-      this.#markError(project.id, active, error);
+      this.#markError(projectId, active, error);
       throw new Error(error.message);
     }
-    this.#completeOpenItems(project.id, active, "completed");
-    this.#setState(project.id, active.conversationId, { status: "idle" });
-    this.events.publish(project.id, "agent.completed", {}, eventScope(active));
+    this.#completeOpenItems(projectId, active, "completed");
+    this.#setState(projectId, active.conversationId, { status: "idle" });
+    this.events.publish(projectId, "agent.completed", {}, eventScope(active));
     return "completed";
+  }
+
+  /**
+   * Shows a turn the coding agent began by itself, such as when its background
+   * work ended, as a turn of the conversation: it runs, can be stopped, and
+   * messages sent meanwhile wait for it. A turn of the conversation's own that
+   * is already open shows it instead.
+   */
+  #startAgentTurn(project: ProjectState, conversation: StoredConversation, done: Promise<void>): void {
+    const key = conversationKey(project.id, conversation.summary.id);
+    const managed = this.#sessions.get(key);
+    if (!managed || this.#activeTurns.has(key) || this.#closing) return;
+    const active: ActiveTurn = {
+      project,
+      projectId: project.id,
+      conversationId: conversation.summary.id,
+      turnId: randomUUID(),
+      prompt: "",
+      initiator: "agent",
+      mentions: [],
+      images: [],
+      references: [],
+      attachmentContext: "",
+      attachments: [],
+      mode: "normal",
+      conversation,
+      status: "running",
+      assistantItemIds: new Map(),
+      assistantTextNormalizers: new Map(),
+      completedAssistantIndexes: new Set(),
+      assistantSequence: 0,
+      thinkingSequence: 0,
+      preparingToolItemIds: new Map(),
+      toolItemIds: new Map(),
+      items: new Map(),
+      checkpoints: [],
+      // A message sent meanwhile is announced as the next turn when it starts.
+      userMessageStarted: true,
+    };
+    this.#activeTurns.set(key, active);
+    this.#setState(project.id, active.conversationId, { status: "running" });
+    const started = this.events.publish(project.id, "agent.started", { prompt: "", initiator: "agent" }, eventScope(active));
+    active.startedEventId = started.id;
+    active.startedAt = Date.parse(started.timestamp);
+    const execution = done.then(() => {
+      if (isCancelling(active)) {
+        this.#markCancelled(project.id, active);
+        return "cancelled" as const;
+      }
+      return this.#runCompleted(project.id, active, managed.session);
+    });
+    let run: Promise<AgentRunResult>;
+    run = execution.then(
+      async (result) => {
+        await this.#finishRun(project, active, run, result);
+        return result;
+      },
+      async (cause) => {
+        await this.#finishRun(project, active, run);
+        throw cause;
+      },
+    );
+    this.#runs.add(run);
+    void run.catch(() => {});
   }
 
   async cancel(projectId: string, conversationId: string, turnId: string): Promise<void> {
@@ -1624,6 +1705,7 @@ export class AgentManager {
     if (!active) return [];
     const timestamp = active.startedAt === undefined ? {} : { timestamp: active.startedAt };
     const contexts = promptContextLabels(active.attachmentContext);
+    if (active.initiator === "agent") return [...active.items.values()];
     return [{
       id: `${active.turnId}:user`,
       turnId: active.turnId,
@@ -1903,7 +1985,9 @@ export class AgentManager {
       await Promise.resolve(session.dispose()).catch(() => {});
       throw new Error("Agent manager is closing");
     }
-    const unsubscribe = session.subscribe((event) => this.#forwardEvent(project.id, conversation.summary.id, event));
+    const unsubscribe = session.subscribe((event) => event.type === "agent_turn_start"
+      ? this.#startAgentTurn(project, conversation, event.done)
+      : this.#forwardEvent(project.id, conversation.summary.id, event));
     const managed: ManagedSession = { session, unsubscribe, lastUsed: Date.now(), ...(session.runtime ? { runtimeRevision: runtimeRevisions.get(session.runtime) ?? 0 } : {}) };
     this.#sessions.set(key, managed);
     this.#idleSessionSweep ??= setInterval(() => this.#releaseIdleSessions(), IDLE_SESSION_SWEEP_MS);

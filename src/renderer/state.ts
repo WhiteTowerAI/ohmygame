@@ -160,7 +160,9 @@ export function reduceRuntimeEvent(state: RendererState, event: RuntimeEvent): R
       const replacementId = event.data.revision === "last-turn"
         ? state.turns.findLast((turn) => turn.items.some((item) => item.type === "userMessage"))?.id
         : undefined;
-      const turn = promptTurn(conversation.id, event.turnId, event.data, "inProgress", eventTime(event));
+      const turn = event.data.initiator === "agent"
+        ? { id: event.turnId, conversationId: conversation.id, status: "inProgress" as const, items: [] }
+        : promptTurn(conversation.id, event.turnId, event.data, "inProgress", eventTime(event));
       const previousTurns = state.turns.map((item) => item.status === "inProgress" && item.id !== event.turnId
         ? { ...item, status: "completed" as const, items: finalizeTurnItems(item.items, "completed") }
         : item);

@@ -21,7 +21,7 @@ import type { CodingSession, CodingSessionEvent, DeliverQuestionnaireAnswers, Na
 import { handoffSummary } from "./handoff.js";
 import { invokedSkills } from "./skills.js";
 import type { ProjectSkill } from "./project-skills.js";
-import { NATIVE_API } from "./replay.js";
+import { AGENT_TURN_ENTRY, NATIVE_API } from "./replay.js";
 import { PROPOSED_PLAN_TOOL } from "./driver-context.js";
 
 /** The custom entry that records which native session a conversation's branch continues. */
@@ -169,6 +169,13 @@ export interface NativeDriver {
     signal: AbortSignal,
   ): Promise<NativeTurnOutcome>;
   interrupt(): Promise<void>;
+  /**
+   * Hears when the agent starts a turn by itself, such as when its background
+   * work ends; the handler says whether the conversation takes it, and then
+   * runs it with `runAgentTurn`.
+   */
+  onAgentTurn?(handler: (() => boolean) | undefined): void;
+  runAgentTurn?(readOnly: boolean, sink: NativeTurnSink, signal: AbortSignal): Promise<NativeTurnOutcome>;
   hasBackgroundWork?(): boolean;
   nativeActivity?(): NativeActivity | undefined;
   answerNativeApproval?(requestId: string, decision: ApprovalDecision): boolean;
@@ -238,6 +245,8 @@ interface NativeRun {
   stopping?: Promise<void>;
   /** The driver had to be closed because the run did not stop in time. */
   forced?: boolean;
+  /** The run began with a turn the agent started by itself. */
+  agent?: true;
 }
 
 export class NativeCodingSession implements CodingSession {
@@ -284,10 +293,16 @@ export class NativeCodingSession implements CodingSession {
     // A branch with messages and no native session of this agent was held by another agent, or by this one before
     // an edit or a restore went back past where its session began.
     this.#handoff = !stored && hasMessages(this.sessionManager.getBranch());
-    this.#driver = options.createDriver(stored?.sessionId, {
-      model: options.model,
-      reasoningLevel: options.nativeReasoningLevel,
+    this.#driver = this.#createDriver(stored?.sessionId);
+  }
+
+  #createDriver(resume: string | undefined): NativeDriver {
+    const driver = this.options.createDriver(resume, {
+      model: this.options.model,
+      reasoningLevel: this.options.nativeReasoningLevel,
     });
+    driver.onAgentTurn?.(() => driver === this.#driver && this.#agentTurnStarted());
+    return driver;
   }
 
   nativeActivity(): NativeActivity | undefined {
@@ -313,7 +328,13 @@ export class NativeCodingSession implements CodingSession {
     options?: { images?: PromptImage[] },
   ): Promise<void> {
     if (this.#disposed) throw new Error("The agent session was closed");
-    if (this.#running) throw new Error("The agent is already running");
+    const running = this.#running;
+    if (running?.agent) {
+      // The agent began a turn by itself as this message was on its way: it comes after that turn.
+      await running.done;
+      return this.prompt(prompt, options);
+    }
+    if (running) throw new Error("The agent is already running");
     const controller = new AbortController();
     let settle!: () => void;
     const done = new Promise<void>((resolve) => {
@@ -350,6 +371,60 @@ export class NativeCodingSession implements CodingSession {
     // A failed snapshot stops the run before the agent sees the message, as it does for Pi.
     const failure = this.#checkpointFailure as { cause: unknown } | undefined;
     if (failure) throw failure.cause;
+  }
+
+  /** Takes a turn the agent started by itself, unless the conversation is busy. */
+  #agentTurnStarted(): boolean {
+    if (this.#running || this.#disposed || !this.#driver.runAgentTurn) return false;
+    const controller = new AbortController();
+    let settle!: () => void;
+    const done = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    this.#running = { controller, done, agent: true };
+    this.#emit({ type: "agent_turn_start", done });
+    void this.#runAgentTurn(controller.signal).finally(() => {
+      this.#running = undefined;
+      settle();
+      this.#scheduleIdleStop();
+      this.#emit({ type: "agent_settled", aborted: controller.signal.aborted });
+    });
+    return true;
+  }
+
+  async #runAgentTurn(signal: AbortSignal): Promise<void> {
+    clearTimeout(this.#idleTimer);
+    // Where the turn begins on reload, since no message of the person's begins it.
+    this.sessionManager.appendCustomEntry(AGENT_TURN_ENTRY, { version: 1 });
+    this.#storeNativeState("active");
+    const turn = new TurnRecorder(this, this.options.model);
+    let outcome: NativeTurnOutcome;
+    try {
+      outcome = await this.#driver.runAgentTurn!(this.#readOnly, turn.sink(), signal);
+    } catch (cause) {
+      outcome = signal.aborted
+        ? { status: "aborted" }
+        : { status: "failed", error: cause instanceof Error ? cause.message : String(cause) };
+    }
+    if (signal.aborted && outcome.status === "completed") outcome = { status: "aborted", resumable: true };
+    turn.finish(outcome);
+    this.#interrupted = outcome.status === "aborted";
+    if (outcome.status === "completed" || this.#canContinueAfter(outcome)) this.#storeNativeState("ready");
+    else await this.#resetContext();
+    // Messages sent while it ran waited for it, as they wait for a turn of the person's.
+    let next = outcome.status === "completed" ? this.#steering.shift() ?? this.#followUps.shift() : undefined;
+    if (outcome.status === "failed") {
+      this.#followUps = [];
+      this.#steering = [];
+    }
+    while (next && !signal.aborted) {
+      if (await this.#runMessage(next.text, next.images, signal)) {
+        this.#followUps = [];
+        this.#steering = [];
+        break;
+      }
+      next = this.#steering.shift() ?? this.#followUps.shift();
+    }
   }
 
   async followUp(prompt: string, images?: PromptImage[]): Promise<void> {
@@ -707,10 +782,7 @@ export class NativeCodingSession implements CodingSession {
       this.#scheduleIdleStop();
       return;
     }
-    this.#driver = this.options.createDriver(this.#nativeSessionId, {
-      model: this.options.model,
-      reasoningLevel: this.options.nativeReasoningLevel,
-    });
+    this.#driver = this.#createDriver(this.#nativeSessionId);
     this.#idleStop = Promise.resolve(idle.dispose()).catch(() => {});
   }
 
@@ -746,10 +818,7 @@ export class NativeCodingSession implements CodingSession {
     this.#interrupted = false;
     this.#pendingUserMessageId = undefined;
     await this.#driver.dispose();
-    this.#driver = this.options.createDriver(undefined, {
-      model: this.options.model,
-      reasoningLevel: this.options.nativeReasoningLevel,
-    });
+    this.#driver = this.#createDriver(undefined);
     this.#handoff = hasMessages(this.sessionManager.getBranch());
     this.#usage = undefined;
   }

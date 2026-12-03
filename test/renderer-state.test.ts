@@ -82,6 +82,13 @@ describe("rendererReducer", () => {
     ]);
   });
 
+  it("shows a turn the coding agent started by itself as running, with no message of the person's", () => {
+    const state = event(initialized(), runtimeEvent(1, "agent.started", { prompt: "", initiator: "agent" }));
+
+    expect(state.agent).toEqual({ status: "running" });
+    expect(state.turns).toEqual([turn("turn-1", "inProgress", [])]);
+  });
+
   it("keeps questionnaire lifecycle inside its ThreadItem", () => {
     let state = initialized();
     state = event(state, runtimeEvent(1, "agent.started", { prompt: "Plan" }));

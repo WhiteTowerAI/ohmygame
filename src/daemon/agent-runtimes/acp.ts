@@ -9,7 +9,7 @@ import {
   record,
   type DriverContext,
 } from "./driver-context.js";
-import { JsonRpcProcess, rpcErrorCode, type JsonRpcHandlers } from "./json-rpc-process.js";
+import { JsonRpcProcess, rpcErrorCode, rpcErrorData, type JsonRpcHandlers } from "./json-rpc-process.js";
 import {
   NativeSessionExpiredError,
   type NativeDriver,
@@ -30,6 +30,8 @@ const PROTOCOL_VERSION = 1;
 /** The error an agent returns when it needs signing in first. */
 const AUTH_REQUIRED = -32000;
 const ACP_CLIENT = { name: "ohmygame", title: "OhMyGame", version: "1" };
+/** How long a stopped Codex turn may take to report its end before the conversation stops waiting for it. */
+const STOP_GRACE_MS = 1_000;
 /** The one model of an agent that offers no choice of model. */
 export const ACP_DEFAULT_MODEL = "default";
 
@@ -308,6 +310,13 @@ interface AcpTurn {
   segment: number;
   open: Set<string>;
   complete?: (update: Record<string, unknown>) => void;
+  /**
+   * Codex recorded this turn's message, so its next idle ends this turn. An
+   * idle before then belongs to a turn Codex started or one already stopped.
+   */
+  inserted?: boolean;
+  /** An idle that came before Codex said whether it recorded the message; the answer decides whose it is. */
+  pendingIdle?: Record<string, unknown>;
   imports?: Promise<void>[];
   plans?: Map<string, string>;
   terminalOutput?: Map<string, string>;
@@ -318,6 +327,14 @@ interface AcpTurn {
   /** The steps of the agent's own plan last shown, so an unchanged one is not shown again. */
   shownPlan?: string;
   structuredPlanId?: string;
+}
+
+/** A turn Codex started by itself, until the conversation takes it. */
+interface AgentTurnStart {
+  /** The session updates it sent so far. */
+  updates: Record<string, unknown>[];
+  /** Its end, if it came first. */
+  idle?: Record<string, unknown>;
 }
 
 interface AcpState {
@@ -339,6 +356,8 @@ interface AcpState {
   listSkills: boolean;
   /** Whether a turn has heard the session's ID; the agent may start before any turn. */
   reported: boolean;
+  /** Codex closed or unloaded the session; the next turn starts the agent again and resumes it. */
+  closed?: boolean;
 }
 
 /**
@@ -382,8 +401,19 @@ export class AcpDriver implements NativeDriver {
   #loading = false;
   #sessionId?: string;
   #skills?: Promise<string[]>;
-  #children = new Map<string, { title: string; readOnly: boolean }>();
+  /**
+   * Codex's subagents. Each one's tool calls show in the turn that started it
+   * (`turn`), while that turn runs; afterwards Codex tasks shows its work.
+   */
+  #children = new Map<string, { title: string; readOnly: boolean; turn?: AcpTurn }>();
   readonly #activity?: AcpActivity;
+  /** A stopped turn that has not reported its end yet; what it still sends is not a turn of Codex's own. */
+  #draining = false;
+  /** Questions Codex may withdraw, by the id of the request that asked them. */
+  readonly #questions = new Map<string | number, AbortController>();
+  /** A turn Codex started by itself that the conversation has not taken yet: what it sent so far. */
+  #agentTurn?: AgentTurnStart;
+  #onAgentTurn?: () => boolean;
 
   constructor(
     private readonly context: DriverContext,
@@ -426,40 +456,20 @@ export class AcpDriver implements NativeDriver {
         ? new Promise<Record<string, unknown>>((resolve) => { turn.complete = resolve; })
         : undefined;
       submitted = true;
-      const accepted = await state.connection.request(
-        "session/prompt",
-        { sessionId: state.sessionId, prompt },
-        Infinity,
-      );
-      const response = completion ? await completion : accepted;
-      await Promise.all(turn.imports ?? []);
-      this.#closeText(turn);
-      for (const [id, markdown] of turn.plans ?? [])
-        if (markdown.trim()) sink.proposedPlan(id, markdown);
-      const usage = record(response.usage);
-      if (usage)
-        sink.spent({
-          input: count(usage.inputTokens),
-          output: count(usage.outputTokens),
-          cacheRead: count(usage.cachedReadTokens),
-          cacheWrite: count(usage.cachedWriteTokens),
-        });
-      switch (response.stopReason) {
-        case "cancelled":
-          return { status: "aborted", resumable: true };
-        case "error":
-          return { status: "failed", error: String(record(response.error)?.message ?? "Codex did not finish the turn"), resumable: true };
-        case "refusal":
-          return {
-            status: "failed",
-            error: `${this.agent.name} refused to continue this request`,
-          };
-        default:
-          // end_turn, or a limit of the agent's own: what it wrote stands.
-          return signal.aborted
-            ? { status: "aborted", resumable: true }
-            : { status: "completed" };
-      }
+      this.#draining = false;
+      const settled = (async () => {
+        const accepted = await state.connection.request(
+          "session/prompt",
+          { sessionId: state.sessionId, prompt },
+          Infinity,
+        );
+        // Codex reports the message before it answers, so an idle from here on is this turn's.
+        turn.inserted = true;
+        if (turn.pendingIdle) this.#endTurn(turn, turn.pendingIdle);
+        return completion ? await completion : accepted;
+      })();
+      const response = completion ? await this.#untilStopped(settled, signal) : await settled;
+      return await this.#outcome(turn, response);
     } catch (cause) {
       this.#closeText(turn);
       if (cause instanceof NativeSessionExpiredError) throw cause;
@@ -474,6 +484,119 @@ export class AcpDriver implements NativeDriver {
     } finally {
       if (this.#turn === turn) this.#turn = undefined;
     }
+  }
+
+  /**
+   * Runs the turn Codex started by itself, which the conversation took after
+   * `onAgentTurn`: what Codex sent before then comes first.
+   */
+  async runAgentTurn(
+    readOnly: boolean,
+    sink: NativeTurnSink,
+    signal: AbortSignal,
+  ): Promise<NativeTurnOutcome> {
+    const pending = this.#agentTurn;
+    this.#agentTurn = undefined;
+    const state = this.#state;
+    if (!pending || !state || this.#turn) return { status: "completed" };
+    const turn: AcpTurn = {
+      sink,
+      signal,
+      readOnly,
+      calls: new Map(),
+      bridgeCards: new Set(),
+      segment: 0,
+      open: new Set(),
+      inserted: true,
+    };
+    const completion = new Promise<Record<string, unknown>>((resolve) => { turn.complete = resolve; });
+    this.#turn = turn;
+    try {
+      if (!state.reported) {
+        state.reported = true;
+        sink.nativeSession(state.sessionId);
+      }
+      for (const params of pending.updates) this.#notification("session/update", params, true);
+      if (pending.idle) this.#endTurn(turn, pending.idle);
+      return await this.#outcome(turn, await this.#untilStopped(completion, signal));
+    } catch (cause) {
+      this.#closeText(turn);
+      if (signal.aborted) return { status: "aborted", resumable: true };
+      return { status: "failed", error: cause instanceof Error ? cause.message : String(cause), resumable: true };
+    } finally {
+      if (this.#turn === turn) this.#turn = undefined;
+    }
+  }
+
+  onAgentTurn(handler: (() => boolean) | undefined): void {
+    this.#onAgentTurn = handler;
+  }
+
+  /** What a turn that reported its end comes to. */
+  async #outcome(turn: AcpTurn, response: Record<string, unknown>): Promise<NativeTurnOutcome> {
+    const { sink, signal } = turn;
+    await Promise.all(turn.imports ?? []);
+    this.#closeText(turn);
+    for (const [id, markdown] of turn.plans ?? [])
+      if (markdown.trim()) sink.proposedPlan(id, markdown);
+    const usage = record(response.usage);
+    if (usage)
+      sink.spent({
+        input: count(usage.inputTokens),
+        output: count(usage.outputTokens),
+        cacheRead: count(usage.cachedReadTokens),
+        cacheWrite: count(usage.cachedWriteTokens),
+      });
+    switch (response.stopReason) {
+      case "cancelled":
+        return { status: "aborted", resumable: true };
+      case "error":
+        return { status: "failed", error: String(record(response.error)?.message ?? "Codex did not finish the turn"), resumable: true };
+      case "refusal":
+        return {
+          status: "failed",
+          error: `${this.agent.name} refused to continue this request`,
+        };
+      default:
+        // end_turn, or a limit of the agent's own: what it wrote stands.
+        return signal.aborted
+          ? { status: "aborted", resumable: true }
+          : { status: "completed" };
+    }
+  }
+
+  /**
+   * The turn's end, or once the person stops it, the end Codex reports within
+   * a moment. A turn still finishing after that ends here without stopping
+   * Codex, so the background work it runs carries on.
+   */
+  async #untilStopped(
+    settled: Promise<Record<string, unknown>>,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    let cleanup = () => {};
+    const stopped = new Promise<undefined>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const wait = () => {
+        timer = setTimeout(() => resolve(undefined), STOP_GRACE_MS);
+        timer.unref?.();
+      };
+      cleanup = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", wait);
+      };
+      if (signal.aborted) wait();
+      else signal.addEventListener("abort", wait, { once: true });
+    });
+    try {
+      const response = await Promise.race([settled, stopped]);
+      if (response) return response;
+    } finally {
+      cleanup();
+    }
+    settled.catch(() => {});
+    this.#draining = true;
+    return { stopReason: "cancelled" };
   }
 
   /** Starts the agent and its session; the session's first prompt still carries the instructions. */
@@ -520,6 +643,7 @@ export class AcpDriver implements NativeDriver {
     const state = this.#state ?? (await this.#starting?.catch(() => undefined));
     this.#state = undefined;
     this.#starting = undefined;
+    this.#agentTurn = undefined;
     if (!state) return;
     state.lifetime.abort();
     this.#activity?.disconnect();
@@ -528,8 +652,17 @@ export class AcpDriver implements NativeDriver {
   }
 
   #ready(): Promise<AcpState> {
-    if (this.#state?.connection.process.running) return Promise.resolve(this.#state);
-    return (this.#starting ??= this.#start().finally(() => {
+    const current = this.#state;
+    if (current?.connection.process.running && !current.closed) return Promise.resolve(current);
+    return (this.#starting ??= (async () => {
+      if (current?.closed) {
+        this.#state = undefined;
+        current.lifetime.abort();
+        this.#activity?.disconnect();
+        await current.connection.stop();
+      }
+      return this.#start();
+    })().finally(() => {
       this.#starting = undefined;
     }));
   }
@@ -573,6 +706,7 @@ export class AcpDriver implements NativeDriver {
           lifetime.abort();
           if (this.#state?.connection === connection) {
             this.#activity?.disconnect();
+            if (this.#agentTurn) this.#agentTurn.idle = { stopReason: "error", error: { message: failure } };
             this.#turn?.complete?.({ stopReason: "error", error: { message: failure } });
             this.#state = undefined;
           }
@@ -625,7 +759,9 @@ export class AcpDriver implements NativeDriver {
         } catch (cause) {
           const code = rpcErrorCode(cause);
           if (code === AUTH_REQUIRED) throw this.#signedOut();
-          if (v2 && code !== -32002) throw cause;
+          // Another Codex client holding the session is for the person to close; anything else
+          // Codex cannot open again (removed, or from an older Codex) continues from the conversation.
+          if (v2 && record(rpcErrorData(cause))?.reason === "thread_active_writer") throw cause;
           throw new NativeSessionExpiredError(
             cause instanceof Error ? cause.message : String(cause),
           );
@@ -807,9 +943,12 @@ export class AcpDriver implements NativeDriver {
     return prompt;
   }
 
-  #notification(method: string, params: Record<string, unknown>): void {
+  /** `replay` passes on what a turn Codex started sent before the conversation took it. */
+  #notification(method: string, params: Record<string, unknown>, replay = false): void {
     if (method === "$/cancel_request") {
       this.#activity?.cancelRequest(params.requestId);
+      if (typeof params.requestId === "string" || typeof params.requestId === "number")
+        this.#questions.get(params.requestId)?.abort();
       return;
     }
     if (method !== "session/update" || this.#loading) return;
@@ -823,20 +962,48 @@ export class AcpDriver implements NativeDriver {
     const update = record(params.update);
     if (!update) return;
     if (this.agent.protocolVersion === 2) {
-      noteUnhandledUpdate(this.agent.name, update.sessionUpdate);
-      this.#activity?.update(sessionId, update);
+      if (!replay) {
+        noteUnhandledUpdate(this.agent.name, update.sessionUpdate);
+        this.#activity?.update(sessionId, update);
+      }
       if (update.sessionUpdate === "subagent_update" && typeof update.sessionId === "string") {
         const previous = this.#children.get(update.sessionId);
+        // One Codex started in a turn the conversation has not taken yet belongs to that turn.
+        if (!turn && this.#agentTurn && !replay) this.#agentTurn.updates.push(params);
         this.#children.set(update.sessionId, {
           title: typeof update.title === "string" ? update.title : previous?.title ?? "Codex subagent",
           readOnly: previous?.readOnly ?? child?.readOnly ?? turn?.readOnly ?? true,
+          // A subagent of a subagent belongs where its parent does.
+          turn: previous ? previous.turn ?? (replay ? turn : undefined) : child ? child.turn : turn,
         });
         return;
       }
+      if (isRoot && (update.sessionUpdate === "user_message_chunk" || update.sessionUpdate === "user_message") && turn?.complete) {
+        // An idle before the message was recorded ended another turn.
+        turn.inserted = true;
+        turn.pendingIdle = undefined;
+      }
       if (update.sessionUpdate === "state_update") {
-        if (isRoot && update.state === "idle" && typeof update.stopReason === "string") {
-          if (turn && !turn.signal.aborted) this.#finishDetachedLaunches(turn);
-          turn?.complete?.(update);
+        if (!isRoot) return;
+        if (update.state === "idle" && typeof update.stopReason === "string") {
+          if (!turn && this.#agentTurn) {
+            this.#agentTurn.idle = update;
+            return;
+          }
+          if (!turn?.inserted) {
+            this.#draining = false;
+            if (turn?.complete) turn.pendingIdle = update;
+            return;
+          }
+          this.#endTurn(turn, update);
+        } else if (update.state === "unknown") {
+          // Codex closed or unloaded the session, so no end will come; the next turn opens it again.
+          this.#draining = false;
+          if (state) state.closed = true;
+          if (this.#agentTurn) this.#agentTurn.idle = { stopReason: "error", error: { message: `${this.agent.name} closed the session before the turn finished` } };
+          turn?.complete?.({ stopReason: "error", error: { message: `${this.agent.name} closed the session before the turn finished` } });
+        } else if (update.state === "running" && !turn && !this.#draining && !this.#agentTurn && !replay) {
+          this.#agentStarted();
         }
         return;
       }
@@ -856,6 +1023,12 @@ export class AcpDriver implements NativeDriver {
         state.choices.mode.current = update.currentModeId;
       return;
     }
+    if (!turn && this.#agentTurn && !replay) {
+      this.#agentTurn.updates.push(params);
+      return;
+    }
+    // A subagent another turn started shows its work in Codex tasks, not in this turn.
+    if (child && child.turn !== turn) return;
     if (!turn || turn.signal.aborted) return;
     switch (update.sessionUpdate) {
       case "terminal_update":
@@ -1032,6 +1205,18 @@ export class AcpDriver implements NativeDriver {
       call.bridged = true;
     }
     return call;
+  }
+
+  /** Codex started a turn by itself, such as when its background work ends: the conversation may take it. */
+  #agentStarted(): void {
+    const pending: AgentTurnStart = { updates: [] };
+    this.#agentTurn = pending;
+    if (!this.#onAgentTurn?.() && this.#agentTurn === pending) this.#agentTurn = undefined;
+  }
+
+  #endTurn(turn: AcpTurn, idle: Record<string, unknown>): void {
+    if (!turn.signal.aborted) this.#finishDetachedLaunches(turn);
+    turn.complete?.(idle);
   }
 
   #finishDetachedLaunches(turn: AcpTurn): void {
@@ -1222,12 +1407,19 @@ export class AcpDriver implements NativeDriver {
       });
     }
     if (!questions.length) return { action: "cancel" };
-    const result = await turn.sink.requestUserInput({ questions }, {
-      callId: `codex-acp:${requestId}`,
-      signal: turn.signal,
-      allowAutomatic: true,
-    });
-    if (result.cancelled || turn.signal.aborted || this.#turn !== turn) return { action: "cancel" };
+    const withdrawn = new AbortController();
+    this.#questions.set(requestId, withdrawn);
+    let result: Awaited<ReturnType<NativeTurnSink["requestUserInput"]>>;
+    try {
+      result = await turn.sink.requestUserInput({ questions }, {
+        callId: `codex-acp:${requestId}`,
+        signal: AbortSignal.any([turn.signal, withdrawn.signal]),
+        allowAutomatic: true,
+      });
+    } finally {
+      this.#questions.delete(requestId);
+    }
+    if (result.cancelled || withdrawn.signal.aborted || turn.signal.aborted || this.#turn !== turn) return { action: "cancel" };
     const content: Record<string, string> = {};
     for (const answer of result.answers) {
       const note = notes.get(answer.questionId);

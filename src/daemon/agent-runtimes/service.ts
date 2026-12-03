@@ -1114,7 +1114,7 @@ export class AgentRuntimeService {
           id,
           error: {
             code: -32001,
-            message: "No turn of this conversation is running",
+            message: "No turn of this conversation is running. OhMyGame tools work only while one runs; report what you need in your answer instead.",
           },
         });
         continue;
