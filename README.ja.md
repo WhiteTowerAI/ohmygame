@@ -37,7 +37,7 @@
 | macOS（Apple シリコン） | [OhMyGame for Mac](https://ohmygame.ai/download/mac)         |
 | Windows（x64）          | [OhMyGame for Windows](https://ohmygame.ai/download/windows) |
 
-過去のビルドとリリースノートは [Releases](https://github.com/WhiteTowerAI/ohmygame/releases) にあります。Windows 版はまだコード署名されていないため、初回インストール時に SmartScreen の警告が出ることがあります。Intel Mac と Linux は[ロードマップ](https://github.com/WhiteTowerAI/ohmygame/issues)に入っています。
+過去のビルドとリリースノートは [Releases](https://github.com/WhiteTowerAI/ohmygame/releases) にあります。Windows 版はまだコード署名されていないため、初回インストール時に SmartScreen の警告が出ることがあります。Intel Mac は[ロードマップ](https://github.com/WhiteTowerAI/ohmygame/issues)に入っています。Linux ではソースから AppImage をビルドできます。[ソースからビルド](#ソースからビルド)を参照してください。
 
 OhMyGame にはモデルが同梱されていません。初回起動時に、モデルプロバイダーか、すでに使っているコーディングエージェントを接続してください：[初回起動](https://ohmygame.ai/docs/first-run/)。
 
@@ -86,6 +86,8 @@ bun install --frozen-lockfile
 bun run dev            # Web レンダラー + ローカルデーモン
 bun run dev:desktop    # または Electron アプリ
 ```
+
+Linux x64 では、`bun run package:linux` で `release/` にインストール可能な AppImage がビルドされます。[デスクトップリリース](docs/desktop-releases.md#linux)を参照してください。
 
 ソースからビルドしたものはテレメトリを送信しません。ブランチ、チェック、任意のクラウド設定については [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。
 

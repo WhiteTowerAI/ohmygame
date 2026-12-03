@@ -284,8 +284,28 @@ electron-builder NSIS `makensis.exe`, and run
 isolated silent installers, real processes and a real file lock.
 
 For a local package build, export `DESKTOP_UPDATE_URL` before running
-`bun run package:mac` or `bun run package:win`. Development builds do not use
-the update feed.
+`bun run package:mac`, `bun run package:win` or `bun run package:linux`.
+Development builds do not use the update feed.
+
+### Linux
+
+`bun run package:linux` builds an x64 AppImage on Linux in `release/`, with the
+bundled Node.js runtime and the same `afterPack` startup check as the other
+platforms. `bun run package:linux:dir` stops at the unpacked app in
+`release/linux-unpacked`. The AppImage needs no root: make it executable and
+run it. With a feed URL, electron-builder also writes `latest-linux.yml`, which
+`electron-updater` reads to replace the AppImage in place.
+
+These scripts run electron-builder with Node rather than Bun: under Bun, its
+icon tool hangs while it converts `build/icon.icns` into the Linux icon sizes.
+
+Electron uses `desktopName` from `package.json` as the window's app_id and
+WM_CLASS on Linux. `linux.syncDesktopName` names the generated `.desktop` entry
+after it, so desktop environments match the running window to its entry.
+
+The release workflow does not build Linux yet, so official releases have no
+Linux download or `latest-linux.yml`. Background running and the system text
+editor remain macOS and Windows only.
 
 TypeBox is pinned to the same version as Pi so the desktop daemon shares one
 installation. The `beforePack` hook bundles its public runtime entry points

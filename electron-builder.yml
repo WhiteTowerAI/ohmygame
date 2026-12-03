@@ -87,6 +87,19 @@ nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
 
+linux:
+  # electron-builder derives the Linux icon sizes from the macOS icon set.
+  icon: build/icon.icns
+  category: Development
+  # AppImage runs without root on most distributions and updates itself
+  # through electron-updater, like the Windows and macOS packages.
+  target:
+    - AppImage
+  artifactName: OhMyGame-${version}-${arch}.${ext}
+  # Name the .desktop file after package.json's desktopName, which Electron
+  # uses as the window's app_id / WM_CLASS, so the running window matches it.
+  syncDesktopName: true
+
 publish:
   provider: generic
   url: ${env.DESKTOP_UPDATE_URL}
