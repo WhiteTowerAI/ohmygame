@@ -101,7 +101,7 @@
   "src/renderer/ui/form.css": {
     "color": 1,
     "radius": 3,
-    "shadow": 7
+    "shadow": 13
   },
   "src/renderer/ui/media.css": {
     "shadow": 1

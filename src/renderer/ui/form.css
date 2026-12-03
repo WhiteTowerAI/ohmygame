@@ -49,25 +49,21 @@
   min-width: 0;
   padding: 0 var(--space-2);
   border-radius: var(--radius-md);
-  /* A field is a step of fill, no outline; one step darker under the pointer,
-     and a hairline while typing. */
-  background: var(--color-hover);
+  background: var(--color-stage);
+  box-shadow: inset 0 0 0 1px var(--color-border);
   /* The lab's body is 13px; the app's isn't, so fields set their own size. */
   font-size: var(--text-md);
-  transition:
-    background var(--duration-fast),
-    box-shadow var(--duration-fast);
+  transition: box-shadow var(--duration-fast);
 }
 
 .ui-input:hover {
-  background: var(--color-selected);
+  box-shadow: inset 0 0 0 1px var(--color-border-strong);
 }
 
 /* Typing focus is a firmer hairline, not a colored ring: the caret already
    says where you are. Keyboard focus rings are for controls you tab to. */
 .ui-input:focus-within {
-  background: var(--color-hover);
-  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+  box-shadow: inset 0 0 0 1px var(--color-text-tertiary);
 }
 
 .ui-input:has([aria-invalid="true"]) {
@@ -133,23 +129,16 @@
   border: 0;
   border-radius: var(--radius-md);
   outline: none;
-  background: var(--color-hover);
+  background: var(--color-stage);
+  box-shadow: inset 0 0 0 1px var(--color-border);
   font: inherit;
   font-size: var(--text-md);
   line-height: 1.55;
   resize: vertical;
-  transition:
-    background var(--duration-fast),
-    box-shadow var(--duration-fast);
-}
-
-.ui-textarea:hover {
-  background: var(--color-selected);
 }
 
 .ui-textarea:focus {
-  background: var(--color-hover);
-  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+  box-shadow: inset 0 0 0 1px var(--color-text-tertiary);
 }
 
 /* checkbox and radio */
@@ -366,17 +355,20 @@
   padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-md);
-  background: var(--color-hover);
+  background: var(--color-stage);
+  box-shadow: inset 0 0 0 1px var(--color-border);
   color: var(--color-text);
   font-size: var(--text-md);
   text-align: left;
   cursor: pointer;
-  transition: background var(--duration-fast);
 }
 
-.ui-select:hover,
+.ui-select:hover {
+  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+}
+
 .ui-select[aria-expanded="true"] {
-  background: var(--color-selected);
+  box-shadow: inset 0 0 0 1px var(--color-text-tertiary);
 }
 
 .ui-select-md {

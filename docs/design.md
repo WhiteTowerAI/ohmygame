@@ -24,8 +24,8 @@ such as the pixel pup on first run.
 3. **Flat, layered with grey.** Surfaces are told apart by a step of grey
    and at most a 0.5px edge (`--shadow-edge`); resting cards carry no drop
    shadow. Shadows are for things that float: menus, popovers, dialogs and
-   the composer. Rows inside a card are divided by a hairline. Fields are a
-   step of fill; a hairline appears only while you type in one.
+   the composer. Rows inside a card are divided by a hairline. Fields (inputs,
+   dropdowns) keep a thin outline, firmer while you type.
 4. **Few colours, each with one meaning.**
    - `--color-ink` (near white in dark, near black in light) is the primary
      button: the one action a screen leads with.
@@ -102,9 +102,6 @@ with `ui-`, and `test/ui-components.test.tsx` covers them.
   in `settings-parts.tsx`): rows at least 44px tall, an icon, the title, one
   line of quiet meta ("API key · Language · Image" rather than a pill per
   fact), actions on the right.
-- **Fields** (`Input`, `SearchInput`, `Textarea`, `Select`) are a fill of
-  `--color-hover`, one step darker under the pointer, with a hairline while
-  focused.
 - **Menus** group by space rather than heavy rules and show shortcuts with
   `Kbd`.
 - **Dialogs** answer one question. Put the main choice first, fold advanced
