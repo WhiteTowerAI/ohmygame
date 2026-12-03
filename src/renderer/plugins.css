@@ -654,9 +654,13 @@
   min-width: 0;
 }
 
+/* Marks stay beside the name and the name gives way, so every row is one height. */
 .installed-plugin-title {
-  flex-wrap: wrap;
   font-size: var(--text-md);
+}
+
+.installed-plugin-title > :not(.installed-plugin-identity) {
+  flex-shrink: 0;
 }
 
 .installed-plugin-identity {

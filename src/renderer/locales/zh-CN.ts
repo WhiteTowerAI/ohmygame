@@ -1350,7 +1350,9 @@ const zhCN: typeof en = {
     uninstallProjectsTitle_one: "{{count}} 个项目在用",
     uninstallProjectsTitle_other: "{{count}} 个项目在用",
     uninstallProjectFilesTitle: "保留在项目里",
-    notInstalled: "没有安装这个插件。",
+    notFound: "找不到这个插件",
+    notFoundHint: "没有安装，市场里也没有。",
+    browse: "浏览插件",
   },
   pluginCapabilities: {
     sessions: "在后台读取所有项目的对话、发送消息和停止任务",

@@ -1369,7 +1369,9 @@ const en = {
     uninstallProjectsTitle_one: "{{count}} project uses it",
     uninstallProjectsTitle_other: "{{count}} projects use it",
     uninstallProjectFilesTitle: "Kept in projects",
-    notInstalled: "This plugin isn't installed.",
+    notFound: "Plugin not found",
+    notFoundHint: "It isn't installed or in the market.",
+    browse: "Browse plugins",
   },
   pluginCapabilities: {
     sessions: "Read conversations across projects, send messages and stop agents in the background",
