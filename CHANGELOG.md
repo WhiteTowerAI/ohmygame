@@ -14,6 +14,8 @@ Older versions are documented in
   ([#1303](https://github.com/WhiteTowerAI/ohmygame/pull/1303) by @dogxii)
 - Drop any folder or ZIP file onto Projects to import it, not only archives exported from OhMyGame.
   ([#1264](https://github.com/WhiteTowerAI/ohmygame/pull/1264) by @dogxii)
+- Two games made by Community creators join the examples in Explore: Cloud Step Farm and Toy Lanes.
+  ([#1321](https://github.com/WhiteTowerAI/ohmygame/pull/1321) by @xinyang6879)
 
 ### Changed
 
