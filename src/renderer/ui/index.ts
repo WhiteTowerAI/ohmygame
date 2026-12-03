@@ -28,6 +28,7 @@ export {
   useContextMenu,
   MenuAtPoint,
   Dialog,
+  useConfirm,
   DropdownMenu,
   Popover,
   Sheet,
@@ -64,3 +65,4 @@ export {
 export type { Category, Column } from "./display.js";
 export { SegmentedControl } from "./segmented-control.js";
 export type { SegmentedOption } from "./segmented-control.js";
+export type { ConfirmRequest } from "./overlay.js";
