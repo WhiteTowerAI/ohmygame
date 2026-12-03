@@ -13,8 +13,6 @@ import {
   House,
   HouseBold,
   InfoCircle,
-  Lightbulb,
-  LightbulbBold,
   LogIn,
   MessageCircle,
   PanelToggle,
@@ -23,6 +21,8 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Skill,
+  SkillBold,
   SlidersHorizontal,
   Spinner,
   UserRound,
@@ -318,7 +318,7 @@ const SECTIONS: { page: SidebarPage; label: () => string; icon: IconComponent; a
   { page: "home", label: () => t("sidebar.home"), icon: House, activeIcon: HouseBold },
   { page: "projects", label: () => t("sidebar.projects"), icon: FolderWithFiles, activeIcon: FolderWithFilesBold },
   { page: "community", label: () => t("sidebar.community"), icon: UsersGroupRounded, activeIcon: UsersGroupRoundedBold },
-  ...(SKILLS_ENTRY_VISIBLE ? [{ page: "skills" as const, label: () => t("sidebar.skills"), icon: Lightbulb, activeIcon: LightbulbBold }] : []),
+  ...(SKILLS_ENTRY_VISIBLE ? [{ page: "skills" as const, label: () => t("sidebar.skills"), icon: Skill, activeIcon: SkillBold }] : []),
   { page: "plugins", label: () => t("sidebar.plugins"), icon: Plug, activeIcon: PlugBold },
 ];
 

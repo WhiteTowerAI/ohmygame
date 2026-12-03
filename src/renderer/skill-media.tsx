@@ -3,7 +3,7 @@ import { mediaFileInfo } from "../shared/media-files.js";
 import type { InstalledSkill, SkillSource } from "../shared/skills.js";
 import { readSkillFile } from "./api.js";
 import { t } from "./i18n.js";
-import { Lightbulb } from "./icons.js";
+import { Skill } from "./icons.js";
 import { ModelPreview } from "./model-preview.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 
@@ -80,7 +80,7 @@ export function SkillMedia({ refTo, path, alt, compact = false }: { refTo: Skill
 
 /** An installed Skill's mark in a list: the same small tile for every Skill, its pictures stay on its page. */
 export function SkillIcon(): ReactNode {
-  return <span className="skill-icon" aria-hidden="true"><Lightbulb size="md" /></span>;
+  return <span className="skill-icon" aria-hidden="true"><Skill size="md" /></span>;
 }
 
 /** Where an installed Skill came from, in a few words. */
