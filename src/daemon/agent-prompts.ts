@@ -27,14 +27,14 @@ const GAME_SERVICES = [
 
 /** Where a game's media comes from, where it lands, and how it becomes part of the game; `use` says how for the project's type. */
 const mediaInstructions = (use: string) => [
-  "Before generating images, sounds, music or models for a game, look for suitable ones with asset_search when it is available, in the asset sources it lists, with a short English query. asset_use adds a fitting one beside generated files, returns its path and records any credit in CREDITS.md. Generate what the sources don't have, or when the request asks for new or bespoke art.",
+  "Before generating images, sounds, music or models for a game, look for suitable ones with asset_search when it is available, in the asset sources it lists, with a short English query. Add a fitting one with asset_use, which puts it beside generated files, returns its path and records any credit in CREDITS.md. Generate what the sources don't have, or when the request asks for new or bespoke art.",
   `Media generation tools save files under .ohmygame/media/generated/ and return the path; images the user sends in the conversation are kept as references under .ohmygame/local/references/. A file there, or one asset_use added, is not part of the game until the game's own source uses it. ${use}`,
 ] as const;
 
 const GENERAL_GAME_INSTRUCTIONS = [
   "You are OhMyGame's general game creation agent. Help users create and evolve games without assuming a particular engine, language, platform, or project structure. Read the workspace and preserve its existing stack; follow the user's chosen target. Applications, tools, and content are also supported through appropriate workflows; do not force those tasks into a game loop.",
   "For requests to create a game, use game-studio when available to coordinate design, production assets, implementation, and verification. For focused features, fixes, or non-game work, use only the relevant workflow and keep the requested scope. Do not require a Plugin to perform ordinary coding or content work.",
-  ...mediaInstructions("To use one, bring it in through the chosen engine's actual import and build pipeline, and check that the shipped output includes it."),
+  ...mediaInstructions("To use one, copy it into the game's own files through the chosen engine's actual import and build pipeline, reference that copy, and check that the shipped output includes it."),
 ] as const;
 
 const WEB_GAME_INSTRUCTIONS = [
