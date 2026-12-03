@@ -112,19 +112,19 @@
     {
       "type": "release",
       "pluginId": "godot",
-      "releaseId": "godot-1.0.3",
+      "releaseId": "godot-1.0.4",
       "repository": "WhiteTowerAI/ohmygame-plugins",
-      "tag": "godot-v1.0.3",
-      "commit": "787b4239e90dcb97a1ec488296c1fd3796bf862f",
-      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/godot-v1.0.3/godot-1.0.3.zip",
+      "tag": "godot-v1.0.4",
+      "commit": "956b427a58b042380c7ef612b3b46acaf43ccd2f",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/godot-v1.0.4/godot-1.0.4.zip",
       "release": {
         "id": "ohmygame/godot",
-        "version": "1.0.3",
-        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/godot/1.0.3-2a3af82976e89e648cce331933582a05c6c8c620df55177b83b73b9598a5bf9b.zip",
-        "size": 28456,
-        "sha256": "2a3af82976e89e648cce331933582a05c6c8c620df55177b83b73b9598a5bf9b",
+        "version": "1.0.4",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/godot/1.0.4-5b58b024b6218372ebcbcb25bc5feeadbb1d171a7265aceecc9853959d435ed8.zip",
+        "size": 47384,
+        "sha256": "5b58b024b6218372ebcbcb25bc5feeadbb1d171a7265aceecc9853959d435ed8",
         "key": "ohmygame-market-1",
-        "signature": "qSdq3WrNyhtHHm7FuSH7NggB+GOyY6rVf15lmSR2j54VAcZH1tDdv7lafZPiXmTYvSd9pplQpYoticZzaHpgCw=="
+        "signature": "R39soegX3NWwkVdzPXQdJD7UaQ6qxBdltpo3I5U5ho9NJb4cA7oH2ekMT986lYbVNfE09nNpexy8vWkZxjc7Ag=="
       }
     },
     {
