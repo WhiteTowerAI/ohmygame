@@ -45,6 +45,7 @@ import {
   RefreshCw,
   TriangleAlert,
   Duplicate,
+  Skill,
 } from "./icons.js";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type ReactNode, type RefObject } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -231,7 +232,7 @@ function CanvasGroupNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>
   </div>;
 }
 
-export function CanvasBoardEditor({ project, hidden = false, storage, documents, tables, assets: localAssets, onAssetsAdded, conflicted = false, overlay, noticeTarget, onSaveReady, onSyncReady, onResolveReady, onSyncFailedChange, onSelectionChange, expandedDocument }: {
+export function CanvasBoardEditor({ project, hidden = false, storage, documents, tables, assets: localAssets, onAssetsAdded, conflicted = false, overlay, noticeTarget, onSaveReady, onSyncReady, onResolveReady, onSyncFailedChange, onSelectionChange, onSaveStyleSkill, expandedDocument }: {
   project: ProjectState;
   hidden?: boolean;
   storage: CanvasBoardStorage;
@@ -250,6 +251,8 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
   /** Whether reading the board's latest changes from disk is failing. */
   onSyncFailedChange?: (failed: boolean) => void;
   onSelectionChange?: (nodes: AssetCanvasNode[]) => void;
+  /** Asks the agent to save the selected images' look as a Skill; the selection goes with the message. */
+  onSaveStyleSkill?: () => void;
   expandedDocument?: { id: string; nodeId?: string; busy?: boolean; onClose(): void };
 }) {
   const projectId = project.id;
@@ -2476,6 +2479,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
             onClose={() => setCanvasContextMenu(undefined)}
             onRegenerate={contextMenuNode && canRegenerateFrom(boardNodes, contextMenuNode.id) && !nodeBusy(contextMenuNode.id) ? () => void regenerateFrom(contextMenuNode.id) : undefined}
             onBatch={contextMenuNode && canRunWithImages(boardNodes, contextMenuNode.id) ? () => setBatchSourceId(contextMenuNode.id) : undefined}
+            onSaveStyleSkill={onSaveStyleSkill && contextMenuNode?.data.assetId && (contextMenuNode.type === "image" || contextMenuNode.data.mediaType === "image") ? onSaveStyleSkill : undefined}
             onRename={contextMenuNode ? () => setRenamingId(contextMenuNode.id) : undefined}
             onCopyId={contextMenuNode ? () => void Promise.resolve().then(() => navigator.clipboard.writeText(contextMenuNode.id))
               .then(() => toast({ title: t("common.copied"), tone: "success" }))
@@ -3120,6 +3124,7 @@ function AssetCanvasContextMenu({
   onCopyId,
   onRegenerate,
   onBatch,
+  onSaveStyleSkill,
   pluginTarget,
 }: {
   pluginCanvas: ProjectPluginCanvas;
@@ -3152,6 +3157,7 @@ function AssetCanvasContextMenu({
   onCopyId?: () => void;
   onRegenerate?: () => void;
   onBatch?: () => void;
+  onSaveStyleSkill?: () => void;
   /** The node, for the project's plugins' entries (`canvas.node`). */
   pluginTarget?: PluginCommandTarget;
 }) {
@@ -3214,6 +3220,7 @@ function AssetCanvasContextMenu({
         </div> : null}
       </div> : canSendToProject ? projectItem(t("assetCanvas.addToProject")) : documentItem(t("assetCanvas.addToDocument")),
     ],
+    [onSaveStyleSkill ? <button type="button" role="menuitem" key="style-skill" onClick={() => run(onSaveStyleSkill)}><Skill size="sm" /><span>{t("skillRequest.styleLabel")}</span></button> : null],
     pluginTarget ? nodeSlot.commands.map((command) => <button key={command.id} type="button" role="menuitem" disabled={nodeActionsDisabled} onClick={() => run(() => void nodeSlot.run(command, pluginTarget))}><Plug size="sm" /><span>{command.title}</span></button>) : [],
     [<button className="is-danger" type="button" role="menuitem" key="delete" disabled={nodeActionsDisabled} onClick={() => run(onDelete)}><Trash2 size="sm" /><span>{t("common.delete")}</span><kbd>{isMac() ? "⌫" : "Del"}</kbd></button>],
   ].map((section) => section.filter(Boolean)).filter((section) => section.length);

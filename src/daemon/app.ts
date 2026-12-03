@@ -447,7 +447,7 @@ const promptSchema = {
           additionalProperties: false,
           required: ["kind", "label", "text"],
           properties: {
-            kind: { enum: ["design-document", "canvas-board", "preview-element", "plugin-panel"] },
+            kind: { enum: ["design-document", "canvas-board", "preview-element", "plugin-panel", "skill-request"] },
             label: { type: "string", minLength: 1, maxLength: 200 },
             text: { type: "string", minLength: 1, maxLength: 16_000 },
           },
@@ -1517,11 +1517,15 @@ export function createApp(options: AppOptions = {}) {
       void pluginServices.copiesMayHaveAppeared(project.workspacePath).catch(() => {});
       void pruneCheckpoints(project);
     },
-    onTurnEnded: (project, end) => void pluginHooks.notify(project.workspacePath, "turn.completed", {
-      conversationId: end.conversationId,
-      status: end.status,
-      changes: end.changes.slice(0, HOOK_CHANGES_MAX).map(({ path, kind }) => ({ path, kind })),
-    }),
+    onTurnEnded: (project, end) => {
+      // An agent that wrote the project's own Skills, as when asked to save one: its sessions read them again.
+      if (end.changes.some(({ path }) => path.startsWith(".agents/skills/"))) agents.invalidateProjectSessions(project.id);
+      void pluginHooks.notify(project.workspacePath, "turn.completed", {
+        conversationId: end.conversationId,
+        status: end.status,
+        changes: end.changes.slice(0, HOOK_CHANGES_MAX).map(({ path, kind }) => ({ path, kind })),
+      });
+    },
   });
   const invalidatePluginSessions = () => {
     for (const project of projects.list()) agents.invalidateProjectSessions(project.id);
@@ -5270,7 +5274,9 @@ export function createApp(options: AppOptions = {}) {
       if (!conversation) return reply.code(404).send({ error: "Conversation not found" });
       let selectedModel = await conversations.model(project, conversation);
       if (selectedModel && !modelProviderEnabled(selectedModel.provider)) return reply.code(409).send({ error: "The selected provider is disabled. Enable it in Settings to continue." });
-      if (!request.body?.prompt?.trim() && !request.body?.images?.length && !request.body?.attachments?.length) return reply.code(400).send({ error: "Prompt or attachment is required" });
+      // A request to save a Skill says what to do by itself.
+      if (!request.body?.prompt?.trim() && !request.body?.images?.length && !request.body?.attachments?.length
+        && !request.body?.contexts?.some((context) => context.kind === "skill-request")) return reply.code(400).send({ error: "Prompt or attachment is required" });
       // A conversation started before any model was available runs on the one its picker shows now.
       if (!selectedModel && !agents.sessionRuntime(project.id, conversation.summary.id)) selectedModel = await startConversationOnDefault(project, conversation);
       let mentions;

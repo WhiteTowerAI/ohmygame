@@ -117,6 +117,8 @@ interface CodingWorkspaceProps {
   canvasOpen?: boolean;
   onDesignSaveReady?: (save: (() => Promise<void>) | undefined) => void;
   onDesignContextChange?: (context: import("../shared/contracts.js").PromptContext | undefined) => void;
+  /** Asks the agent to save the look of the images selected on the canvas as a Skill. */
+  onSaveStyleSkill?: () => void;
   onProjectUpdated?: (project: ProjectState) => void;
   /** The published game's page was renamed from the publish dialog. */
   onGameRenamed?: (renamed: GameRename) => void;
@@ -176,6 +178,7 @@ export function CodingWorkspace({
   canvasOpen = false,
   onDesignSaveReady,
   onDesignContextChange,
+  onSaveStyleSkill,
   onProjectUpdated,
   onGameRenamed,
   openFileRequest,
@@ -484,7 +487,7 @@ export function CodingWorkspace({
     canvas: project ? {
       toolbar: <div className="viewer-publish design-header-actions" ref={setDesignHeaderActions} />,
       body: <Suspense fallback={<Loading />}><CanvasWorkspace
-        project={project} documents={documents} onProjectUpdated={onProjectUpdated} headerActionsTarget={designHeaderActions} onSaveReady={registerCanvasSave} onContextChange={onDesignContextChange}
+        project={project} documents={documents} onProjectUpdated={onProjectUpdated} headerActionsTarget={designHeaderActions} onSaveReady={registerCanvasSave} onContextChange={onDesignContextChange} onSaveStyleSkill={onSaveStyleSkill}
       /></Suspense>,
     } : undefined,
     code: {

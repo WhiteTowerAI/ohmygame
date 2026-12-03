@@ -5,6 +5,7 @@ describe("Editor prompt context", () => {
   const contexts = [
     { kind: "canvas-board" as const, label: "Lobby", text: "The user has board \"lobby\" open." },
     { kind: "preview-element" as const, label: "<button> \"Go\"", text: "Picked." },
+    { kind: "skill-request" as const, label: "Save as Skill", text: "Save a Skill." },
   ];
 
   it("round-trips a block appended to a prompt", () => {
@@ -14,6 +15,7 @@ describe("Editor prompt context", () => {
     expect(promptContextLabels(`\n\n<local-attachments>\n{}\n</local-attachments>${block}`)).toEqual([
       { kind: "canvas-board", label: "Lobby" },
       { kind: "preview-element", label: "<button> \"Go\"" },
+      { kind: "skill-request", label: "Save as Skill" },
     ]);
   });
 
