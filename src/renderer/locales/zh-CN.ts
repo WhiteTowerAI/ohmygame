@@ -3234,7 +3234,6 @@ const zhCN: typeof en = {
     noMatchingProjects: "没有匹配的项目",
     noCompatibleProjects: "还没有兼容的项目",
     loadingPlugin: "正在加载插件",
-    included: "内置",
     tryNow: "立即试用",
     tryName: "试用 {{name}}",
     chooseProject: "选择项目",

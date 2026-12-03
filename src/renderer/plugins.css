@@ -772,13 +772,10 @@
   }
 }
 
+/* Too narrow for buttons beside the name: they go under it, not under the icon. ⋯ alone stays. */
 @container (max-width: 540px) {
-  .installed-plugin-document .plugin-head {
-    flex-wrap: wrap;
-  }
-
-  .installed-plugin-document .plugin-head-actions {
-    flex-basis: 100%;
+  .installed-plugin-document .plugin-head-actions:has(> .ui-button) {
+    grid-column: 2 / -1;
   }
 }
 
@@ -794,14 +791,10 @@
 }
 
 .plugin-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--space-4);
-}
-
-.plugin-head-copy {
-  flex: 1;
-  min-width: 0;
+  gap: var(--space-3) var(--space-4);
 }
 
 .plugin-head h1 {
@@ -824,9 +817,8 @@
 .plugin-head-actions {
   position: relative;
   display: flex;
-  flex: none;
   flex-wrap: wrap;
-  align-self: flex-start;
+  align-self: start;
   gap: var(--space-2);
 }
 
@@ -1210,13 +1202,20 @@
   gap: var(--space-2);
 }
 
+/* Each kind once, what it adds under one another. */
+.plugin-store-adds li > div {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
 .plugin-instructions {
   min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.plugin-store-adds span {
+.plugin-store-adds li > span {
   color: var(--color-text-tertiary);
 }
 

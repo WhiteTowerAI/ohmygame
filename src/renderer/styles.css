@@ -11672,14 +11672,14 @@ button.project-skill:hover strong,
   white-space: normal;
 }
 
-/* What a plugin asks for, one line per kind of access (plugin-consent-dialog.tsx). */
+/* What a plugin asks for, one line per kind of access (plugin-consent-dialog.tsx):
+   a gray group like the information beside it, hairlines starting after the icons. */
 .plugin-capability-list {
   display: grid;
   margin: var(--space-2) 0 0;
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
   list-style: none;
 }
 
@@ -11687,11 +11687,10 @@ button.project-skill:hover strong,
   display: flex;
   align-items: flex-start;
   gap: var(--space-3);
-  padding: 10px var(--space-3);
   font-size: var(--text-md);
 }
 
-.plugin-capability-list > li + li {
+.plugin-capability-list > li + li .plugin-capability-text {
   border-top: 1px solid var(--color-border);
 }
 
@@ -11701,6 +11700,7 @@ button.project-skill:hover strong,
   place-items: center;
   width: 20px;
   height: 20px;
+  margin-top: 10px;
   color: var(--color-text-secondary);
 }
 
@@ -11715,36 +11715,35 @@ button.project-skill:hover strong,
   gap: 6px;
 }
 
-.plugin-capability-items code.is-new {
-  box-shadow: inset 0 0 0 1px var(--color-accent);
-  color: var(--color-accent);
-}
-
 .plugin-capability-text {
   display: grid;
-  gap: 6px;
+  flex: 1;
+  gap: 2px;
   min-width: 0;
+  padding: 10px 0;
   line-height: 20px;
 }
 
+/* The hosts and programs, as plain text; one an update newly asks for is blue. */
 .plugin-capability-items {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 0 var(--space-3);
 }
 
 .plugin-capability-items code {
   max-width: 100%;
   overflow: hidden;
-  padding: 0 6px;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-raised);
   color: var(--color-text-secondary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.plugin-capability-items code.is-new {
+  color: var(--color-accent);
 }
 
 /* Beside the game, not over it: see GameTuningPanel. */

@@ -42,8 +42,13 @@ export function pluginAddRows(adds: StorePlugin["adds"]): PluginAddRow[] {
   return rows.map((row) => ({ ...row, id: `${row.kind}:${row.title}` }));
 }
 
+/** What a plugin adds: each kind once, with its titles under one another. */
 export function PluginAddsList({ rows }: { rows: readonly PluginAddRow[] }) {
+  const kinds = new Map<string, PluginAddRow[]>();
+  for (const row of rows) kinds.set(row.kind, [...kinds.get(row.kind) ?? [], row]);
   return <ul className="plugin-store-adds">
-    {rows.map((row) => <li key={row.id}><span>{row.kind}</span>{row.title}</li>)}
+    {[...kinds].map(([kind, items]) => <li key={kind}><span>{kind}</span>
+      <div>{items.map((row) => <div key={row.id}>{row.title}</div>)}</div>
+    </li>)}
   </ul>;
 }

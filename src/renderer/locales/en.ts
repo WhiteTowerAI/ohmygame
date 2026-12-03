@@ -3281,7 +3281,6 @@ const en = {
     noMatchingProjects: "No matching projects",
     noCompatibleProjects: "No compatible projects yet",
     loadingPlugin: "Loading plugin",
-    included: "Included",
     tryNow: "Try now",
     tryName: "Try {{name}}",
     chooseProject: "Choose a project",
