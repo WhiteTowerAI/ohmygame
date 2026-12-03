@@ -24,7 +24,7 @@ export function CanvasNodeResizer({
       minHeight={160}
       maxWidth={4096}
       maxHeight={4096}
-      color="var(--theme-accent)"
+      color="var(--color-ink)"
       handleClassName="canvas-node-resize-handle"
       lineClassName="canvas-node-resize-line"
       onResizeStart={runtime?.start}
