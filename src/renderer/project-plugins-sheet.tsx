@@ -6,6 +6,7 @@ import { ArrowLeft, History, MoreHorizontal } from "./icons.js";
 import { PluginIcon } from "./plugin-icons.js";
 import { PluginChanges } from "./project-plugin-contributions.js";
 import { useProjectSkills } from "./project-skills.js";
+import { SKILLS_ENTRY_VISIBLE } from "./skills-entry.js";
 import { Alert, Badge, Button, DropdownMenu, IconButton, Sheet, Skeleton, Switch, Tabs, type MenuEntry } from "./ui/index.js";
 
 export type SheetTab = "plugins" | "skills";
@@ -39,7 +40,7 @@ export function ProjectPluginsSheet({ projectId, open, initialTab = "plugins", b
   useEffect(() => {
     if (!open) return;
     setHistory(false);
-    setTab(initialTab);
+    setTab(SKILLS_ENTRY_VISIBLE ? initialTab : "plugins");
     setView(undefined);
     void load().catch((cause: unknown) => setError(message(cause)));
   }, [open, projectId]);
@@ -117,14 +118,14 @@ export function ProjectPluginsSheet({ projectId, open, initialTab = "plugins", b
         onChange={(next) => void change(plugin, next)} /> : null}
     </div>
   );
-  const skills = useProjectSkills(projectId, open, view?.plugins, onChanged);
+  const skills = useProjectSkills(projectId, open && SKILLS_ENTRY_VISIBLE, view?.plugins, onChanged);
 
   const pluginsTab = history ? <div className="project-plugins">
     <div><Button size="sm" variant="ghost" icon={<ArrowLeft size="sm" />} onClick={() => setHistory(false)}>{t("common.back")}</Button></div>
     <PluginChanges projectId={projectId} busy={busy} onUndone={() => {
       onUndone?.();
       void load().catch((cause: unknown) => setError(message(cause)));
-      skills.reload();
+      if (SKILLS_ENTRY_VISIBLE) skills.reload();
     }} />
   </div> : <div className="project-plugins">
     {error ? <Alert tone="danger" title={error} /> : null}
@@ -142,17 +143,17 @@ export function ProjectPluginsSheet({ projectId, open, initialTab = "plugins", b
   </div>;
 
   return (
-    <Sheet open={open} onClose={onClose} title={t("projectPlugins.title")}
+    <Sheet open={open} onClose={onClose} title={t(SKILLS_ENTRY_VISIBLE ? "projectPlugins.title" : "projectPlugins.pluginsTab")}
       footer={tab === "skills" ? skills.footer : history ? undefined : <>
         <span className="project-plugins-footer-start"><Button variant="ghost" icon={<History size="sm" />} onClick={() => setHistory(true)}>{t("pluginChanges.history")}</Button></span>
         {openPlugins ? <Button onClick={openPlugins}>{t("projectPlugins.manageAll")}</Button> : null}
       </>}>
-      <div className="project-plugins-tabs">
+      {SKILLS_ENTRY_VISIBLE ? <div className="project-plugins-tabs">
         <Tabs<SheetTab> variant="pills" label={t("projectPlugins.title")} value={tab} onChange={setTab} tabs={[
           { value: "plugins", label: t("projectPlugins.pluginsTab"), ...(view ? { count: onHere.length } : {}) },
           { value: "skills", label: "Skills", ...(skills.count !== undefined ? { count: skills.count } : {}) },
         ]} />
-      </div>
+      </div> : null}
       {tab === "plugins" ? pluginsTab : skills.content}
     </Sheet>
   );
