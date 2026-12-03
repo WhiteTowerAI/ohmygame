@@ -3,9 +3,7 @@ import { convertToPng } from "@earendil-works/pi-coding-agent";
 import sharp from "sharp";
 import type { AssetCanvasNode, AssetCanvasReference, AssetCanvasTextReference, ProjectState, PromptImage, RunToolRequest, RunVideoToolRequest, ToolId, ToolRun, ToolRunFile } from "../shared/contracts.js";
 import { audioSettings } from "../shared/audio.js";
-import { combineAssetCanvasPrompt, effectLibraryPrompt } from "../shared/asset-canvas.js";
-import { canvasImagePresetPrompt } from "../shared/canvas-image-presets.js";
-import { resolveContinuousActionPrompt } from "../shared/canvas-character-tools.js";
+import { combineAssetCanvasPrompt } from "../shared/asset-canvas.js";
 import { buildModel3DToolRequest } from "../shared/generation-config.js";
 import { imageModelParams, model3DOptions } from "../shared/canvas-node-params.js";
 import { resolveVideoMentions } from "../shared/video-references.js";
@@ -78,25 +76,14 @@ export async function nodeRecipe(
     } };
   }
   if (node.type !== "image" && node.type !== "video") throw new CanvasError("Unsupported generation node");
-  const text = await linked(node.data.promptSource);
-  const effect = node.type === "image" && node.data.effectBasePrompt !== undefined;
-  const localPrompt = node.type === "image"
-    ? effectLibraryPrompt(node.data.effectBasePrompt, node.data.effectColor, node.data.effectRhythm, node.data.prompt)
-    : node.data.prompt;
-  const prompt = combineAssetCanvasPrompt(text, localPrompt);
+  const prompt = combineAssetCanvasPrompt(await linked(node.data.promptSource), node.data.prompt);
   if (!prompt && (node.type !== "image" || !node.data.images.length)) throw new CanvasError("Add a prompt or reference image before generating");
   if (node.type === "image") {
-    let imagePrompt = prompt;
-    if (node.data.presetId === "continuous-sequence" && node.data.actionDescription !== undefined) {
-      try { imagePrompt = resolveContinuousActionPrompt(prompt, node.data.actionDescription); }
-      catch (cause) { throw new CanvasError(cause instanceof Error ? cause.message : String(cause)); }
-    }
-    if (node.data.presetId === "continuous-sequence" && imagePrompt.includes("{USER_ACTION}")) throw new CanvasError("Enter an action description before generating");
+    // A sequence template leaves this for the action it draws.
+    if (prompt.includes("{USER_ACTION}")) throw new CanvasError("Replace {USER_ACTION} in the prompt with the action before generating");
     if (node.data.quickReskinMode === "person-clothing" && node.data.images.length !== 2) throw new CanvasError("Quick reskin requires a person image and a clothing image");
-    if (node.data.presetId === "quick-reskin" && !node.data.quickReskinMode && node.data.images.length !== 1) throw new CanvasError("Quick reskin requires one source image");
-    const generatedPrompt = imagePrompt ? ((effect || node.data.promptExpanded) ? imagePrompt : canvasImagePresetPrompt(node.data.presetId, imagePrompt, node.data.materialStyle, node.data.images.length)) : "";
     const own = imageModelParams(node.data.params);
-    return { toolId: "generate-image", request: { prompt: generatedPrompt, resolution: node.data.params.resolution, aspectRatio: node.data.params.aspectRatio, ...(node.data.model ? { imageModel: node.data.model } : {}), ...(node.data.model && Object.keys(own).length ? { params: own } : {}), ...(effect ? { transparentBackground: true } : {}) }, images: node.data.images.map(path) };
+    return { toolId: "generate-image", request: { prompt, resolution: node.data.params.resolution, aspectRatio: node.data.params.aspectRatio, ...(node.data.model ? { imageModel: node.data.model } : {}), ...(node.data.model && Object.keys(own).length ? { params: own } : {}), ...(node.data.transparentBackground ? { transparentBackground: true } : {}) }, images: node.data.images.map(path) };
   }
   const references = node.data.references.map((reference) => ({ type: "image" as const, path: path(reference) }));
   let resolvedPrompt: string;

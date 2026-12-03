@@ -1452,10 +1452,8 @@ const zhCN: typeof en = {
     styleReference: "风格参考",
     uploadReference: "上传图片",
     libraryReference: "从素材选择",
-    quickReskinSource: "人物参考图",
     quickReskinPerson: "人物图",
     quickReskinClothing: "衣物图",
-    quickReskinPlaceholder: "可补充服装细节或修改要求",
     "pixel-art": {
       title: "像素风游戏素材",
       categories: { characters: "角色类", creatures: "生物类", environments: "场景类", items: "物品类" },
@@ -1489,18 +1487,15 @@ const zhCN: typeof en = {
       title: "角色序列",
       guide: "可使用或替换角色参考图。先在原有提示词开头填写指定动作或九格场景，再分别生成图集。",
       catalog: "序列类型效果预览",
-      promptLabel: "动作或场景描述",
       actionLabel: "指定动作",
       actionHint: "请先在此描述要生成的动作；同一角色固定站位，连续展示 12 帧。",
       instructions: "生成要求",
       "continuous-sequence": {
         short: "12 帧连续动作",
-        placeholder: "例如：角色从站立到挥剑，动作连贯，镜头固定",
         output: "生成 1 张 4 列 × 3 行、共 12 帧的连续动作图集；用于后续切帧，不直接生成动图。",
       },
       "consistent-sequence": {
         short: "9 格一致性画面",
-        placeholder: "按顺序描述各格场景，例如：进入森林、发现遗迹、点燃火把……保持同一角色",
         output: "生成 1 张 3 列 × 3 行、共 9 格的像素游戏场景图；各格保持主体身份、服装、比例、配色和像素尺寸一致。",
       },
     },
@@ -1519,7 +1514,6 @@ const zhCN: typeof en = {
     },
   },
   effectLibrary: {
-    effectPrompt: "特效提示词",
     title: "特效",
     effectSheet: "特效序列图",
     cardDescription: "打击、爆炸、刀光和拖尾",
@@ -3753,9 +3747,6 @@ const zhCN: typeof en = {
         "quick-reskin": "给角色试穿服装和皮肤。只生成一张图，不生成整套动作动画。",
       },
       nodeCount: "{{count}} 个节点",
-    },
-    characterTools: {
-      characterPlaceholder: "描述角色外观、服饰、配色和画风",
     },
     mediaTools: {
       "cropConfirm": "确认裁剪",

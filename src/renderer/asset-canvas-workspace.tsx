@@ -96,9 +96,9 @@ import {
   type VideoModel,
   type VideoGenerationReference,
 } from "../shared/contracts.js";
-import { createAssetGenerationNode, EFFECT_LIBRARY_DEFAULT_PROMPT_TEMPLATE, isTextGenerationReferenceNode, preferredImageOption, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
+import { createAssetGenerationNode, EFFECT_LIBRARY_DEFAULT_PROMPT_TEMPLATE, effectLibraryPrompt, isTextGenerationReferenceNode, preferredImageOption, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
 import { allActionsPrompt, continuousActionsPrompt } from "../shared/canvas-character-tools.js";
-import { canvasImagePresetPrompt, canvasMaterialStyle } from "../shared/canvas-image-presets.js";
+import { canvasImagePresetPrompt } from "../shared/canvas-image-presets.js";
 import { AUDIO_KINDS, audioSettings, type AudioKind, type AudioSettings, type AudioModel, type AudioProviderCatalogStatus } from "../shared/audio.js";
 import { getProjectPluginCanvas, getProjectPluginCanvasPreset, addCanvasMedia, addCanvasMediaFromProject, getWorkspaceAsset, getProjectCover, getProjectCoverState, listAudioModelCatalog, listImageModelCatalog, listModel3DOperations, listModel3DCatalog, listVideoModelCatalog, MODELS_CHANGED_EVENT, setProjectCover, importCanvasFile, createCanvasImportFolder } from "./api.js";
 import { canvasAssetDownloadName, downloadAssetBlob, canvasMedia, type CanvasMedia } from "./media-assets.js";
@@ -1102,7 +1102,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     const legacyEffectBoard = nodesRef.current.some((candidate) => candidate.type === "text" && candidate.data.instruction?.startsWith("effect-library"));
     const node = {
       ...configured,
-      ...(type === "image" && legacyEffectBoard ? { data: { ...configured.data, prompt: "", promptExpanded: true, effectBasePrompt: EFFECT_LIBRARY_DEFAULT_PROMPT_TEMPLATE, effectColor: "original" as const, effectRhythm: "sample" as const } } : {}),
+      ...(type === "image" && legacyEffectBoard ? { data: { ...configured.data, prompt: effectLibraryPrompt(EFFECT_LIBRARY_DEFAULT_PROMPT_TEMPLATE, "original", "sample", ""), transparentBackground: true as const } } : {}),
       selected: true,
     };
     setNodes((current) => [...current.map((candidate) => candidate.selected ? { ...candidate, selected: false } : candidate), node]);
@@ -1844,7 +1844,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
 
   async function uploadReferenceImages(node: AssetCanvasFlowNode, files: File[]): Promise<void> {
     if ((node.type !== "image" && node.type !== "model-3d") || files.length === 0 || uploadingNodeId) return;
-    const available = (node.type === "image" ? node.data.quickReskinMode === "person-clothing" ? 2 : node.data.presetId === "quick-reskin" ? 1 : imageReferenceLimit(node, imageModels) : (nodeModel3D(node, model3DModels)?.maxReferenceImages ?? MODEL_3D_MAX_REFERENCE_IMAGES)) - (node.data.images?.length ?? 0);
+    const available = (node.type === "image" ? node.data.quickReskinMode === "person-clothing" ? 2 : imageReferenceLimit(node, imageModels) : (nodeModel3D(node, model3DModels)?.maxReferenceImages ?? MODEL_3D_MAX_REFERENCE_IMAGES)) - (node.data.images?.length ?? 0);
     if (available <= 0) {
       setGenerationError({ nodeId: node.id, message: t("assetCanvas.noMoreReferences") });
       return;
@@ -2307,10 +2307,10 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     const referenceRuntime: ReferenceMediaNodeRuntime = {
       ...runtime,
       references: node.type === "image" ? imageReferenceViews(node, nodes, canvasAssets) : videoReferenceViews(node, nodes, canvasAssets),
-      maxReferences: node.type === "image" ? node.data.quickReskinMode === "person-clothing" ? Math.min(2, imageReferenceLimit(node, imageModels)) : node.data.presetId === "quick-reskin" ? 1 : imageReferenceLimit(node, imageModels) : videoReferenceLimit(selectedVideoModel(node, videoModels), node.data.referenceMode),
+      maxReferences: node.type === "image" ? node.data.quickReskinMode === "person-clothing" ? Math.min(2, imageReferenceLimit(node, imageModels)) : imageReferenceLimit(node, imageModels) : videoReferenceLimit(selectedVideoModel(node, videoModels), node.data.referenceMode),
       uploading: uploadingNodeId === node.id,
       accept: "image/png,image/jpeg,image/webp",
-      addLabel: node.type === "image" && node.data.presetId === "quick-reskin" ? t("assetCanvasTemplates.quickReskinSource") : t("assetCanvas.addReferences"),
+      addLabel: t("assetCanvas.addReferences"),
       onRemoveReference: (index) => {
         setSelectedAssetEdgeId(undefined);
         setNodes((current) => current.map((candidate) => candidate.id === node.id && candidate.type === "image"
@@ -2329,7 +2329,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
         ? { ...node.data, imageRuntime: { ...referenceRuntime,
           models: node.data.quickReskinMode === "person-clothing"
             ? imageModels.filter((model) => model.supportsReferenceImage && (model.maxReferenceImages ?? IMAGE_MAX_REFERENCE_IMAGES) >= 2)
-            : node.data.presetId === "quick-reskin" || isPixelWorkflow || node.data.sourceInput || node.data.presetId === "continuous-sequence" || node.data.presetId === "consistent-sequence" ? imageModels.filter((model) => model.supportsReferenceImage && model.maxReferenceImages !== 0) : imageModels,
+            : isPixelWorkflow || node.data.sourceInput ? imageModels.filter((model) => model.supportsReferenceImage && model.maxReferenceImages !== 0) : imageModels,
           ...(node.data.quickReskinMode === "person-clothing" ? { slotLabels: [t("assetCanvasTemplates.quickReskinPerson"), t("assetCanvasTemplates.quickReskinClothing")] } : {}),
           backgroundRemovalModels, providers: imageProviders, onUploadSourceImage: (file) => void uploadSourceImage(node, file), onSetSourceFile: (file) => void setSourceFile(node, file) } satisfies ImageNodeRuntime }
         : { ...node.data, videoRuntime: { ...referenceRuntime, models: videoModels, providers: videoProviders } satisfies VideoNodeRuntime },
@@ -3373,12 +3373,10 @@ function canvasPixelColorLimit(node: AssetCanvasFlowNode, byId: ReadonlyMap<stri
   }
 
   if (node.type !== "image") return undefined;
-  const { exampleImage, effectBasePrompt, presetId, materialStyle } = node.data;
-  if (effectBasePrompt !== undefined || exampleImage?.startsWith("classic/")
-    || canvasMaterialStyle(presetId, materialStyle) === "pixel"
-    || presetId === "character-sheet" || presetId === "quick-reskin" || presetId === "continuous-sequence" || presetId === "consistent-sequence")
-    return PIXEL_ART_COLORS;
-  return undefined;
+  // A pixel prompt states its colour budget.
+  const budget = node.data.prompt?.match(/Use no more than (\d+) colors/);
+  if (budget) return Number(budget[1]);
+  return node.data.exampleImage?.startsWith("classic/") ? PIXEL_ART_COLORS : undefined;
 }
 
 function toFlowNode(node: AssetCanvasNode, imageModels: ImageModel[], videoModels: VideoModel[], previous?: AssetCanvasFlowNode): AssetCanvasFlowNode {
@@ -3674,18 +3672,12 @@ function assetCanvasNodeData(node: AssetCanvasFlowNode, model3DModels?: readonly
     position: node.position,
     data: {
       ...(node.data.backgroundRemoval ? { backgroundRemoval: true as const } : {}),
+      ...(node.data.transparentBackground ? { transparentBackground: true as const } : {}),
       prompt: node.data.generationMode === "character-asset" ? canvasImagePresetPrompt("character-sheet", node.data.prompt ?? "", "pixel", 1)
         : node.data.generationMode === "continuous-actions" ? continuousActionsPrompt(node.data.prompt ?? "")
           : node.data.generationMode === "all-actions" ? allActionsPrompt(node.data.prompt ?? "") : node.data.prompt ?? "",
-      ...(node.data.presetId ? { presetId: node.data.presetId } : {}),
-      ...(node.data.promptExpanded || node.data.generationMode ? { promptExpanded: true } : {}),
-      ...(node.data.effectBasePrompt !== undefined ? { effectBasePrompt: node.data.effectBasePrompt } : {}),
-      ...(node.data.effectColor ? { effectColor: node.data.effectColor } : {}),
-      ...(node.data.effectRhythm ? { effectRhythm: node.data.effectRhythm } : {}),
       ...(node.data.pixelStyle ? { pixelStyle: node.data.pixelStyle } : {}),
-      ...(node.data.actionDescription !== undefined ? { actionDescription: node.data.actionDescription } : {}),
       ...(node.data.quickReskinMode ? { quickReskinMode: node.data.quickReskinMode } : {}),
-      ...(node.data.materialStyle && node.data.materialStyle !== canvasMaterialStyle(node.data.presetId) ? { materialStyle: node.data.materialStyle } : {}),
       ...(node.data.sourceInput ? { sourceInput: true } : {}),
       ...(node.data.sourceInputLabel ? { sourceInputLabel: node.data.sourceInputLabel } : {}),
       ...(node.data.promptSource ? { promptSource: node.data.promptSource } : {}),

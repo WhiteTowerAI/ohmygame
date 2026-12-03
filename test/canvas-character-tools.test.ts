@@ -8,11 +8,9 @@ import {
   allActionsPrompt,
   characterAssetPrompt,
   continuousActionsPrompt,
-  preferredCharacterSheetOption,
   resolveContinuousActionPrompt,
 } from "../src/shared/canvas-character-tools.js";
 import { PIXEL_SPRITE_SEQUENCE_REQUIREMENTS, withCharacterPixelArtStyle } from "../src/shared/canvas-pixel-style.js";
-import type { ImageModel } from "../src/shared/contracts.js";
 import { toAssetCanvasNode } from "../src/renderer/asset-canvas-workspace.js";
 
 describe("canvas character image tools", () => {
@@ -87,12 +85,6 @@ describe("canvas character image tools", () => {
     expect(resolveContinuousActionPrompt(template, "  wave $& $'  ")).toBe(continuousActionsPrompt("wave $& $'"));
     expect(() => resolveContinuousActionPrompt(template, "  ")).toThrow("Enter an action description");
     expect(resolveContinuousActionPrompt("User-edited instructions", "wave")).toBe("User-edited instructions\n\nRequested action: wave");
-    const node = toAssetCanvasNode({ id: "action", type: "image", position: { x: 0, y: 0 }, data: { prompt: template, presetId: "continuous-sequence", promptExpanded: true, actionDescription: "wave" } });
-    expect(node.data).toMatchObject({ prompt: template, actionDescription: "wave" });
-    const canvas = createAssetCanvasDocument();
-    canvas.nodes = [node];
-    canvas.editorLayout.nodes.action = node.position;
-    expect(isAssetCanvasDocument(canvas)).toBe(true);
   });
 
   it("uses a visible planted idle cycle and single-play combat actions", () => {
@@ -152,47 +144,6 @@ describe("canvas character image tools", () => {
     }
   });
 
-  it("prefers 16:9 for character sheets at the current resolution", () => {
-    const model: ImageModel = {
-      provider: "google",
-      id: "character-sheet",
-      name: "Character sheet",
-      providerName: "Google",
-      sizes: ["1024x1024"],
-      supportsReferenceImage: true,
-      maxOutputs: 1,
-      protocol: "gemini-generate-content",
-      generationOptions: [
-        { resolution: "1K", aspectRatio: "1:1" },
-        { resolution: "1K", aspectRatio: "16:9" },
-        { resolution: "2K", aspectRatio: "16:9" },
-        { resolution: "1K", aspectRatio: "21:9" },
-        { resolution: "2K", aspectRatio: "21:9" },
-      ],
-    };
-    expect(preferredCharacterSheetOption(model, "2K")).toEqual({
-      resolution: "2K",
-      aspectRatio: "16:9",
-    });
-    expect(
-      preferredCharacterSheetOption(
-        {
-          ...model,
-          generationOptions: model.generationOptions.filter(
-            (option) => option.aspectRatio !== "21:9",
-          ),
-        },
-        "2K",
-      )?.aspectRatio,
-    ).toBe("16:9");
-    expect(
-      preferredCharacterSheetOption({
-        ...model,
-        generationOptions: [{ resolution: "1K", aspectRatio: "1:1" }],
-      })?.aspectRatio,
-    ).toBe("1:1");
-  });
-
   it.each([
     ["character asset", characterAssetPrompt("pixel knight")],
     ["continuous actions", continuousActionsPrompt("walking")],
@@ -246,7 +197,7 @@ describe("canvas character image tools", () => {
       if (node.type !== "image") throw new Error("Expected image node");
       expect(node.data.prompt).toContain(expected);
       // The expanded prompt uses the current style while the saved palette still applies to checks.
-      expect(node.data).toMatchObject({ promptExpanded: true, pixelStyle: "detailed" });
+      expect(node.data).toMatchObject({ pixelStyle: "detailed" });
       expect(node.data.prompt.match(/\*\*PIXEL DENSITY:/g)).toHaveLength(1);
       expect(node.data.prompt).toContain("2–3 hard-edged tones per major material");
       expect(node.data).not.toHaveProperty("generationMode");

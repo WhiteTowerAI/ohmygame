@@ -95,12 +95,13 @@ describe("pixel asset workflows", () => {
         expect(examples.map((node) => node.type === "image" && node.data.exampleImage)).toEqual(["effects/classic/fire-hit", "effects/classic/fire-hit.gif"]);
         expect(examples[0]?.type === "image" && examples[0].data.prompt).toContain("fire impact");
         for (const node of examples) expect(pixelExampleImageUrl(node.type === "image" ? node.data.exampleImage : undefined), node.title).toBeDefined();
-        const generators = images.filter((node) => node.type === "image" && node.data.effectBasePrompt);
+        const generators = images.filter((node) => node.type === "image" && node.data.transparentBackground);
         expect(generators).toHaveLength(1);
         // Titled for any effect, though the prompt starts as a fire hit.
         expect(generators[0]?.title).toBe("Effect sheet");
         expect(texts[0]?.title).toBe("Effects · How to use");
-        expect(generators[0]).toMatchObject({ data: { effectColor: "original", effectRhythm: "sample", model: { id: "reference" } } });
+        // Its prompt holds the whole effect request, with the sample colours and rhythm.
+        expect(generators[0]).toMatchObject({ data: { prompt: expect.stringContaining("keep the sample rhythm"), model: { id: "reference" } } });
         // The four steps run left to right in the person's own group, the generator under the first.
         expect(notes).toHaveLength(4);
         expect(new Set(notes.map((step) => step.parentId))).toEqual(new Set([generators[0]!.parentId]));
@@ -148,7 +149,6 @@ describe("pixel asset workflows", () => {
       const output = workflow.nodes.find((node) => node.id === workflow.outputNodeId);
       expect(output?.type).toBe("image");
       if (output?.type === "image") {
-        expect(output.data.promptExpanded).toBe(true);
         expect(output.data.prompt).toContain("CLASSIC PIXELS");
         expect(output.title).toBe(preset.label);
         expect(output.data).not.toHaveProperty("pixelStyle");
@@ -213,7 +213,7 @@ describe("pixel asset workflows", () => {
   it("uses the character and action prompts in single-node workflows", () => {
     const character = createPixelAssetWorkflowNodes("character-sheet", [reference], "characters");
     expect(character.nodes).toHaveLength(1);
-    expect(character.nodes[0]).toMatchObject({ type: "image", data: { presetId: "character-sheet", params: { aspectRatio: "16:9" } } });
+    expect(character.nodes[0]).toMatchObject({ type: "image", data: { params: { aspectRatio: "16:9" } } });
     if (character.nodes[0]?.type === "image") {
       expect(character.nodes[0].data.prompt).toBe(withCharacterPixelArtStyle(characterAssetPrompt("")));
       expect(character.nodes[0].data.model).toEqual({ provider: "example", id: "reference" });

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { migrateNodeParams } from "../src/shared/canvas-node-params.js";
+import { migrateSavedNodes } from "../src/shared/canvas-preset-fields.js";
+import { canvasImagePresetPrompt } from "../src/shared/canvas-image-presets.js";
 import { nodeRecipe, type MediaNode } from "../src/daemon/media-generation.js";
 
 const model = { provider: "fal", id: "m" };
@@ -46,5 +48,24 @@ describe("node settings in params", () => {
       { params: { resolution: "1K", aspectRatio: "1:1", view: "side" } },
       { modelParams: "side", params: { resolution: "1K", aspectRatio: "1:1" } },
     ]);
+  });
+  it("writes preset settings into the prompt, taking in a linked text node, and keeps a link it can't read", () => {
+    const params = { resolution: "1K", aspectRatio: "1:1" };
+    const saved = { nodes: [
+      { id: "notes", type: "text", data: { text: "An ancient tree spirit", instruction: "" } },
+      { id: "linked", type: "image", data: { prompt: "guardian", presetId: "monster", materialStyle: "general", promptSource: { type: "node", nodeId: "notes" }, params, images: [] } },
+      { id: "elsewhere", type: "image", data: { prompt: "guardian", presetId: "monster", promptSource: { type: "node", nodeId: "doc" }, params, images: [] } },
+      { id: "ready", type: "image", data: { prompt: " As written ", presetId: "monster", promptExpanded: true, params, images: [] } },
+      // Settings this version doesn't know stay, so the board is still refused rather than changed.
+      { id: "typo", type: "image", data: { prompt: "Tower", presetId: "buildng", params, images: [] } },
+    ] };
+    const value = migrateSavedNodes(saved);
+    expect(value.nodes.slice(1).map((node) => node.data)).toEqual([
+      { prompt: canvasImagePresetPrompt("monster", "An ancient tree spirit\n\nguardian", "general"), params, images: [] },
+      { prompt: canvasImagePresetPrompt("monster", "guardian"), promptSource: { type: "node", nodeId: "doc" }, params, images: [] },
+      { prompt: "As written", params, images: [] },
+      { prompt: "Tower", presetId: "buildng", params, images: [] },
+    ]);
+    expect(migrateSavedNodes(value)).toBe(value);
   });
 });

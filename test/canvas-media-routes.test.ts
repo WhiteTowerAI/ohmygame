@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import Fastify from "fastify";
@@ -9,8 +9,8 @@ import { ToolRunner } from "../src/daemon/tools.js";
 import { projectToolMedia } from "../src/daemon/canvas-assets.js";
 import { readProjectAssets } from "../src/daemon/project-assets.js";
 import { MAX_ASSET_CANVAS_NODES } from "../src/shared/asset-canvas-schema.js";
-import { canvasImagePresetPrompt } from "../src/shared/canvas-image-presets.js";
-import { createAssetCanvasDocument } from "../src/shared/asset-canvas.js";
+import { canvasImagePresetPrompt, type CanvasImagePreset } from "../src/shared/canvas-image-presets.js";
+import { createAssetCanvasDocument, effectLibraryPrompt } from "../src/shared/asset-canvas.js";
 import { createPixelAssetWorkflowNodes } from "../src/renderer/asset-canvas-pixel-workflows.js";
 import { mp3Fixture } from "./audio-fixtures.js";
 import {
@@ -55,6 +55,12 @@ beforeEach(async () => {
 });
 /** Puts a file on the project's canvas, as an upload does. */
 const addAsset = (name: string, bytes: Uint8Array) => store.addAsset(project.id, name, { bytes });
+/** Writes nodes into a board's file as an earlier version saved them, which opening the board migrates. */
+async function writeLegacyNodes(boardId: string, nodes: unknown[]): Promise<void> {
+  const file = path.join(project.workspacePath, "canvas/boards", `${boardId}.json`);
+  await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), nodes, edges: [] }));
+}
+const startImage = () => vi.spyOn(store, "start").mockResolvedValue({ id: "image-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Image" });
 afterEach(async () => {
   vi.restoreAllMocks();
   await app.close();
@@ -85,26 +91,21 @@ it("keeps a density group from an earlier template across saving and reopening",
   const reopened = await store.board(project.id, boardId);
   expect(reopened.board.nodes).toHaveLength(document.nodes.length);
   expect(reopened.board.nodes.find((node) => node.id === "pixel-classic")).toMatchObject({ type: "group", data: { pixelStyle: "classic" } });
-  expect(reopened.board.nodes.find((node) => node.id === workflow.outputNodeId)).toMatchObject({ type: "image", data: { presetId: "tileset", promptExpanded: true } });
+  expect(reopened.board.nodes.find((node) => node.id === workflow.outputNodeId)).toMatchObject({ type: "image", data: { prompt: expect.stringContaining("TERRAIN TILESET") } });
 });
 
 it.each(["building", "terrain", "tileset"].flatMap((presetId) =>
-  (["pixel", "general"] as const).map((materialStyle) => ({ presetId, materialStyle })),
-))("saves the $materialStyle $presetId category and passes its prompt to generation", async ({ presetId, materialStyle }) => {
-  const workspace = await store.workspace(project.id);
-  const boardId = workspace.boards[0]!.id;
-  const current = await store.board(project.id, boardId);
-  const node = { id: "building", type: "image", position: { x: 0, y: 0 }, data: { prompt: "Castle", presetId, materialStyle, params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } };
-  const response = await app.inject({
-    method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`,
-    payload: { board: { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { building: node.position } } }, revision: current.revision },
-  });
-  expect(response.statusCode, response.body).toBe(200);
-  expect((await store.board(project.id, boardId)).board.nodes[0]?.data).toMatchObject({ materialStyle });
-  const start = vi.spyOn(store, "start").mockResolvedValue({ id: "style-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Castle" });
+  (["pixel", "general"] as const).map((materialStyle) => ({ presetId: presetId as CanvasImagePreset, materialStyle })),
+))("opens a saved $materialStyle $presetId node with its preset written into the prompt", async ({ presetId, materialStyle }) => {
+  const boardId = (await store.workspace(project.id)).boards[0]!.id;
+  await writeLegacyNodes(boardId, [{ id: "building", type: "image", position: { x: 0, y: 0 }, data: { prompt: "Castle", presetId, materialStyle, params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } }]);
+  const prompt = canvasImagePresetPrompt(presetId, "Castle", materialStyle, 0);
+  expect((await store.board(project.id, boardId)).board.nodes[0]?.data).toEqual({ prompt, params: { resolution: "1K", aspectRatio: "1:1" }, images: [] });
+  const start = startImage();
   await store.generateNode(project.id, boardId, "building");
   const input = start.mock.calls[0]![4];
   if (!("prompt" in input)) throw new Error("Expected an image generation prompt");
+  expect(input.prompt).toBe(prompt);
   expect(input.prompt).toContain("Castle");
   if (materialStyle === "pixel") {
     expect(input.prompt).toMatch(/pixel art/i);
@@ -119,59 +120,42 @@ it.each(["building", "terrain", "tileset"].flatMap((presetId) =>
 
 it.each(["coarse", "classic", "detailed"] as const)("generates an image that saved the %s density with the one pixel style", async (level) => {
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
-  const current = await store.board(project.id, boardId);
   const workflow = createPixelAssetWorkflowNodes("tileset", [], "nested");
   const output = workflow.nodes[0]!;
   if (output.type !== "image") throw new Error("Expected an image node");
-  // Earlier versions saved a density on the image and on the group around it.
-  output.data = { ...output.data, prompt: "Snow tiles", promptExpanded: false, pixelStyle: level } as typeof output.data;
-  const nodes = [
-    { id: "density", type: "group" as const, position: { x: 0, y: 0 }, width: 600, height: 720, data: { name: "Density", pixelStyle: level } },
-    { id: "nested", type: "group" as const, parentId: "density", position: { x: 0, y: 0 }, width: 540, height: 650, data: { name: "Nested workflow" } },
-    output,
-  ];
-  const board = { ...current.board, nodes, editorLayout: { ...current.board.editorLayout, nodes: Object.fromEntries(nodes.map((node) => [node.id, { ...node.position, ...(node.width ? { width: node.width } : {}), ...(node.height ? { height: node.height } : {}) }])) } };
-  await store.saveBoard(project.id, board, current.revision);
-  const start = vi.spyOn(store, "start").mockResolvedValue({ id: "density-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Tiles" });
+  // Earlier versions saved a density on the image and on the group around it, and a preset generation expanded.
+  await writeLegacyNodes(boardId, [
+    { id: "density", type: "group", position: { x: 0, y: 0 }, width: 600, height: 720, data: { name: "Density", pixelStyle: level } },
+    { id: "nested", type: "group", parentId: "density", position: { x: 0, y: 0 }, width: 540, height: 650, data: { name: "Nested workflow" } },
+    { ...output, data: { ...output.data, prompt: "Snow tiles", presetId: "tileset", promptExpanded: false, pixelStyle: level } },
+  ]);
+  const start = startImage();
   await store.generateNode(project.id, boardId, output.id);
   expect(start.mock.calls.at(-1)![4]).toMatchObject({ prompt: canvasImagePresetPrompt("tileset", "Snow tiles", undefined, 0) });
+  expect((await store.board(project.id, boardId)).board.nodes.find((node) => node.id === "density")).toMatchObject({ data: { pixelStyle: level } });
 });
 
-it.each(["character-sheet", "consistent-sequence"] as const)("sends an expanded %s prompt exactly as it appears in the image node", async (presetId) => {
+it.each(["character-sheet", "consistent-sequence"] as const)("sends a saved expanded %s prompt exactly as it appears in the image node", async (presetId) => {
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
-  const current = await store.board(project.id, boardId);
   const prompt = presetId === "consistent-sequence"
     ? canvasImagePresetPrompt(presetId, "A fox explores nine winter scenes")
     : "Create a character sheet with four panels. Render in pixel art.";
-  const node = {
-    id: "expanded-template-prompt",
-    type: "image",
-    position: { x: 0, y: 0 },
-    data: { prompt, promptExpanded: true, presetId, params: { resolution: "1K", aspectRatio: "16:9" }, images: [] },
-  };
-  const board = { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { [node.id]: node.position } } };
-  const saved = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board, revision: current.revision } });
-  expect(saved.statusCode, saved.body).toBe(200);
-
-  const start = vi.spyOn(store, "start").mockResolvedValue({ id: "expanded-prompt-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Template prompt" });
-  await store.generateNode(project.id, boardId, node.id);
+  await writeLegacyNodes(boardId, [{ id: "expanded-template-prompt", type: "image", position: { x: 0, y: 0 }, data: { prompt, promptExpanded: true, presetId, params: { resolution: "1K", aspectRatio: "16:9" }, images: [] } }]);
+  const start = startImage();
+  await store.generateNode(project.id, boardId, "expanded-template-prompt");
   const input = start.mock.calls[0]![4];
   if (!("prompt" in input)) throw new Error("Expected an image generation prompt");
   expect(input.prompt).toBe(prompt);
 });
 
-it("generates an effect from its saved base prompt without a supplementary prompt", async () => {
+it("generates a saved effect from its base prompt, with a transparent background", async () => {
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
-  const current = await store.board(project.id, boardId);
-  const node = {
-    id: "effect",
-    type: "image" as const,
-    position: { x: 0, y: 0 },
-    data: { prompt: "", effectBasePrompt: "Create a lightning burst.", effectColor: "ice-blue" as const, effectRhythm: "quick" as const, params: { resolution: "1K" as const, aspectRatio: "1:1" as const }, images: [] },
-  };
-  await store.saveBoard(project.id, { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { effect: node.position } } }, current.revision);
-  const start = vi.spyOn(store, "start").mockResolvedValue({ id: "effect-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Effects" });
-  await store.generateNode(project.id, boardId, node.id);
+  await writeLegacyNodes(boardId, [{ id: "effect", type: "image", position: { x: 0, y: 0 }, data: { prompt: "", effectBasePrompt: "Create a lightning burst.", effectColor: "ice-blue", effectRhythm: "quick", params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } }]);
+  expect((await store.board(project.id, boardId)).board.nodes[0]!.data).toEqual({
+    prompt: effectLibraryPrompt("Create a lightning burst.", "ice-blue", "quick", ""), transparentBackground: true, params: { resolution: "1K", aspectRatio: "1:1" }, images: [],
+  });
+  const start = startImage();
+  await store.generateNode(project.id, boardId, "effect");
   const input = start.mock.calls[0]![4];
   expect(input).toMatchObject({ transparentBackground: true });
   if (!("prompt" in input)) throw new Error("Expected an image generation prompt");
@@ -230,7 +214,7 @@ it("passes an empty image prompt when a reference provides the subject", async (
   expect(input.images).toHaveLength(1);
 });
 
-it.each(["prompt", "legacy field"])("requires a custom action entered through %s before generation", async (mode) => {
+it("requires the action in a sequence prompt before generation", async () => {
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
   const current = await store.board(project.id, boardId);
   const workflow = createPixelAssetWorkflowNodes("continuous-sequence", [], "animation-workflow");
@@ -249,49 +233,47 @@ it.each(["prompt", "legacy field"])("requires a custom action entered through %s
   }]));
   const board = { ...document, id: boardId };
   const saved = await store.saveBoard(project.id, board, current.revision);
-  const start = vi.spyOn(store, "start").mockResolvedValue({ id: "action-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Action" });
-  await expect(store.generateNode(project.id, boardId, node.id)).rejects.toThrow("Enter an action description");
+  const start = startImage();
+  await expect(store.generateNode(project.id, boardId, node.id)).rejects.toThrow("Replace {USER_ACTION} in the prompt");
   expect(start).not.toHaveBeenCalled();
   const action = "raise a shield, brace, then lower it $& $'";
-  if (mode === "legacy field") node.data.actionDescription = action;
-  else node.data.prompt = node.data.prompt.replace("{USER_ACTION}", () => action);
+  node.data.prompt = node.data.prompt.replace("{USER_ACTION}", () => action);
   node.data.images = [{ type: "library", assetId }];
   await store.saveBoard(project.id, board, saved.revision);
   await store.generateNode(project.id, boardId, node.id);
-  const input = start.mock.calls[0]![4];
-  expect(input).toMatchObject({ prompt: continuousActionsPrompt(action), images: expect.any(Array) });
+  expect(start.mock.calls[0]![4]).toMatchObject({ prompt: continuousActionsPrompt(action), images: expect.any(Array) });
 });
 
-it("requires one source image for quick reskin and sends it with the appearance prompt", async () => {
+it("opens an action saved beside a sequence template with it written into the prompt", async () => {
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
-  const current = await store.board(project.id, boardId);
-  const node = { id: "reskin", type: "image", position: { x: 0, y: 0 }, data: { prompt: "Red armor", presetId: "quick-reskin", params: { resolution: "1K", aspectRatio: "1:1" }, images: [] as Array<{ type: "library"; assetId: string }> } };
-  const board = { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { reskin: node.position } } };
-  const saved = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board, revision: current.revision } });
-  expect(saved.statusCode, saved.body).toBe(200);
-  await expect(store.generateNode(project.id, boardId, "reskin")).rejects.toThrow("Quick reskin requires one source image");
+  const action = "raise a shield, brace, then lower it $& $'";
+  const node = createPixelAssetWorkflowNodes("continuous-sequence", []).nodes[0]!;
+  await writeLegacyNodes(boardId, [{ ...node, data: { ...node.data, presetId: "continuous-sequence", promptExpanded: true, actionDescription: action, images: [{ type: "library", assetId }] } }]);
+  const start = startImage();
+  await store.generateNode(project.id, boardId, node.id);
+  expect(start.mock.calls[0]![4]).toMatchObject({ prompt: continuousActionsPrompt(action), images: expect.any(Array) });
+});
 
-  const next = await store.board(project.id, boardId);
-  node.data.images = [{ type: "library", assetId }];
-  const referenced = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board, revision: next.revision } });
-  expect(referenced.statusCode, referenced.body).toBe(200);
-  const start = vi.spyOn(store, "start").mockResolvedValue({ id: "reskin-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Red armor" });
+it("opens a saved quick reskin with its appearance prompt for the source it had", async () => {
+  const boardId = (await store.workspace(project.id)).boards[0]!.id;
+  await writeLegacyNodes(boardId, [{ id: "reskin", type: "image", position: { x: 0, y: 0 }, data: { prompt: "Red armor", presetId: "quick-reskin", params: { resolution: "1K", aspectRatio: "1:1" }, images: [{ type: "library", assetId }] } }]);
+  const start = startImage();
   await store.generateNode(project.id, boardId, "reskin");
   const input = start.mock.calls[0]![4];
   if (!("prompt" in input) || !("images" in input)) throw new Error("Expected image generation input");
+  expect(input.prompt).toBe(canvasImagePresetPrompt("quick-reskin", "Red armor", undefined, 1));
   expect(input.prompt).toContain("same subject, silhouette, pose");
   expect(input.prompt).toContain("Requested appearance changes: Red armor");
   expect(input.images).toHaveLength(1);
 });
 
-it("requires person and clothing references for the new quick reskin mode", async () => {
+it("sends a saved person and clothing quick reskin with both references", async () => {
   const clothingBytes = await sharp({
     create: { width: 8, height: 4, channels: 4, background: "blue" },
   }).png().toBuffer();
   const clothingAssetId = (await addAsset("clothing.png", clothingBytes)).id;
 
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
-  const current = await store.board(project.id, boardId);
   const node = {
     id: "reskin-new",
     type: "image",
@@ -307,11 +289,9 @@ it("requires person and clothing references for the new quick reskin mode", asyn
       ],
     },
   };
-  const board = { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { [node.id]: node.position } } };
-  const saved = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board, revision: current.revision } });
-  expect(saved.statusCode, saved.body).toBe(200);
-
-  const start = vi.spyOn(store, "start").mockResolvedValue({ id: "reskin-new-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Use a red jacket" });
+  // Saved by an earlier version, whose generation expanded the preset.
+  await writeLegacyNodes(boardId, [node]);
+  const start = startImage();
   await store.generateNode(project.id, boardId, node.id);
   const input = start.mock.calls[0]![4];
   if (!("prompt" in input) || !("images" in input)) throw new Error("Expected image generation input");

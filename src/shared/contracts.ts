@@ -696,17 +696,10 @@ export type AssetCanvasNode = (
     prompt: string;
     /** Dedicated processing: use one source and a background-removal model. */
     backgroundRemoval?: true;
-    presetId?: import("./canvas-image-presets.js").CanvasImagePreset;
-    promptExpanded?: boolean;
+    /** Asks the model for a transparent background, as effect sprite sheets do. */
+    transparentBackground?: true;
     /** Palette expectation saved by earlier pixel presets. */
     pixelStyle?: import("./canvas-pixel-style.js").PixelArtLevel;
-    /** Prompt parts managed by the Effect Library template. */
-    effectBasePrompt?: string;
-    effectColor?: "original" | "ice-blue" | "electric-purple" | "toxic-green" | "gold";
-    effectRhythm?: "sample" | "quick" | "extended";
-    /** User action substituted into an editable continuous-action template. */
-    actionDescription?: string;
-    materialStyle?: import("./canvas-image-presets.js").CanvasMaterialStyle;
     sourceInput?: boolean;
     sourceInputLabel?: string;
     quickReskinMode?: "person-clothing";

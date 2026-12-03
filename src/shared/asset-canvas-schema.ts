@@ -10,7 +10,6 @@ import { AUDIO_KINDS, AUDIO_PROMPT_MAX_LENGTH } from "./audio.js";
 import { AUDIO_SETTINGS_PROPERTIES } from "./audio-schema.js";
 import { EDITOR_LAYOUT_SCHEMA } from "./editor-layout-schema.js";
 import { MAX_ANIMATION_ACTIONS, MODEL_3D_MAX_POLYCOUNT, MODEL_3D_MAX_REFERENCE_IMAGES } from "./generation-config.js";
-import { CANVAS_IMAGE_PRESETS, CANVAS_MATERIAL_STYLES } from "./canvas-image-presets.js";
 import { PIXEL_ART_LEVELS } from "./canvas-pixel-style.js";
 
 export const MAX_ASSET_CANVAS_NODES = 2_000;
@@ -84,16 +83,10 @@ const nodes = [
     properties: {
       prompt: { type: "string" },
       backgroundRemoval: { const: true },
-      presetId: { enum: CANVAS_IMAGE_PRESETS },
-      promptExpanded: { type: "boolean" },
-      effectBasePrompt: { type: "string" },
-      effectColor: { enum: ["original", "ice-blue", "electric-purple", "toxic-green", "gold"] },
-      effectRhythm: { enum: ["sample", "quick", "extended"] },
+      transparentBackground: { const: true },
       // compat: since beta.5.11, remove from beta.7 and 2026-12-24. The pixel
       // density earlier versions saved on an image; it is kept for palette checks.
       pixelStyle: { enum: PIXEL_ART_LEVELS },
-      actionDescription: { type: "string" },
-      materialStyle: { enum: CANVAS_MATERIAL_STYLES },
       sourceInput: { type: "boolean" },
       sourceInputLabel: { type: "string", maxLength: 100 },
       quickReskinMode: { enum: ["person-clothing"] },

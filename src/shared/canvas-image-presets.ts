@@ -27,8 +27,7 @@ export const CANVAS_IMAGE_PRESETS = [
 
 export type CanvasImagePreset = (typeof CANVAS_IMAGE_PRESETS)[number];
 
-export const CANVAS_MATERIAL_STYLES = ["pixel", "general"] as const;
-export type CanvasMaterialStyle = (typeof CANVAS_MATERIAL_STYLES)[number];
+export type CanvasMaterialStyle = "pixel" | "general";
 
 export const QUICK_RESKIN_DEFAULT_PROMPT = withGlobalPixelStyle("Put the clothing from the clothing reference image on the person in the person image. Preserve the person's identity, proportions, pose, and composition. Adapt both references to the same selected pixel density and palette.");
 
