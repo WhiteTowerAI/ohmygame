@@ -118,18 +118,20 @@ export class AgentMediaModels {
   generationOff(usage: MediaModelUsage): boolean { return this.off(usage); }
 
   /**
-   * Refuses the agent a kind the person turned off. Audio without a kind counts as every kind its model
-   * makes, so a model that also makes a turned-off kind needs the kind named.
+   * Refuses the agent a kind the person turned off. Audio is checked on the model it would run on: the
+   * kind asked for when that model makes it, otherwise every kind the model makes.
    */
   async assertOn(usage: MediaModelUsage | { model?: ModelRef; kind?: AudioKind }): Promise<void> {
     if (typeof usage === "string") {
       if (this.off(usage)) throw new Error(generationOffMessage(usage));
       return;
     }
-    if (usage.kind || !usage.model) return this.assertOn(usage.kind ?? "speech");
-    const model = (await this.audio?.())?.models.find((candidate) => sameModel(candidate, usage.model!));
-    const blocked = (model?.capabilities.produces ?? ["speech"]).find((kind) => this.off(kind));
-    if (blocked) throw new Error(`${generationOffMessage(blocked)} To make another kind this model makes, set kind.`);
+    const catalog = await this.audio?.();
+    const model = catalog && selectAudioModel(catalog, usage.model, usage.kind, this.defaults());
+    const produces = model?.capabilities.produces ?? [usage.kind ?? "speech"];
+    const kinds = usage.kind && produces.includes(usage.kind) ? [usage.kind] : produces;
+    const blocked = kinds.find((kind) => this.off(kind));
+    if (blocked) throw new Error(`${generationOffMessage(blocked)}${kinds.length > 1 ? " To make another kind this model makes, set kind." : ""}`);
   }
 
   async #selection<K extends MediaKind>(media: K, kind?: AudioKind, signal?: AbortSignal): Promise<Selection<Models[K]>>;

@@ -153,8 +153,15 @@ export function createAgentTools(
   // Media lands on the canvas as a node and is generated as the node's own button would. A plugin's
   // workspace keeps no canvas, so there the same node settings make the file directly.
   const board = canvasStore && project.type !== "plugin" ? canvasStore : undefined;
-  const makeMedia = async <T extends MediaNodeType>(type: T, target: CanvasTarget, settings: MediaNodeSettings<T>, signal?: AbortSignal) => {
+  const makeMedia = async <T extends MediaNodeType>(type: T, target: CanvasTarget, given: MediaNodeSettings<T>, signal?: AbortSignal) => {
     signal?.throwIfAborted();
+    // Checked on the node's settings once a call's are merged in, as a node being redone keeps its own kind and model.
+    const settings: MediaNodeSettings<T> = async (reference, current) => {
+      const data = await given(reference, current);
+      const usage = nodeUsage({ type, data });
+      if (usage) await assertOn(usage);
+      return data;
+    };
     if (board) {
       const { reads, ...placed } = await board.placeGeneration(project.id, target, type, settings);
       const { job } = await runCanvasNode(board, project.id, placed.boardId, placed.nodeId, { reuse: false, reads }, signal);
@@ -834,7 +841,6 @@ export function createAgentTools(
         ...audioSettings(input), prompt: input.prompt, kind: input.kind, model: input.model,
         durationSeconds: input.durationSeconds, loop: input.loop, instrumental: input.instrumental,
       };
-      await assertOn({ kind: input.kind, model: input.model });
       const ignored = mediaModels ? mediaModels.ignored("audio", request, signal).catch(() => []) : Promise.resolve([]);
       const made = await makeMedia("audio", input, async (_reference, current) => {
         // A prompt of its own replaces the text the node read its prompt from; other settings left out stay.

@@ -479,7 +479,9 @@ describe("agent tools", () => {
     const noMusic = new AgentMediaModels(new MediaRequests({}), audioCatalog, () => undefined, undefined, (usage) => usage === "music");
     await expect(noMusic.assertOn({ model: music })).rejects.toThrow("Generating music is turned off");
     await expect(noMusic.assertOn({ model: voice })).resolves.toBeUndefined();
-    await expect(noMusic.assertOn({ kind: "speech", model: music })).resolves.toBeUndefined();
+    await expect(noMusic.assertOn({ kind: "speech", model: voice })).resolves.toBeUndefined();
+    // A kind its model doesn't make is dropped, so the model's own kinds are what count.
+    await expect(noMusic.assertOn({ kind: "speech", model: music })).rejects.toThrow("Generating music is turned off");
     expect(await noMusic.inspect("audio", { kind: "music" })).toMatchObject({ effective: null, generationOff: true });
     // Options the selected model doesn't declare are reported, using generation's own choice of model.
     expect(await models.ignored("audio", { prompt: "Rain", kind: "music", loop: true, pitch: 2, speed: 10 })).toEqual(["loop", "pitch", "speed"]);
@@ -720,6 +722,13 @@ describe("agent tools", () => {
     expect(result.details).toEqual({ artifact: { type: "audio", path: relativePath, mediaType: "audio/mpeg" } });
     expect(generate).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Welcome", kind: "speech", voiceId: "narrator", model }), undefined, expect.objectContaining({ begin: expect.any(Function) }));
     expect(await readdir(path.join(dataDirectory, "tools", "runs"))).toEqual([]);
+
+    // With music off and only a music model connected, a call naming no kind would make music: it is refused.
+    const music: AudioModel = { provider: "plugin.test", id: "music", name: "Music", providerName: "Test", protocol: "plugin", capabilities: { produces: ["music"], formats: ["mp3"] } };
+    const noMusic = new AgentMediaModels(new MediaRequests({}), async () => ({ models: [music], providers: [] }), () => undefined, undefined, (usage) => usage === "music");
+    const refusing = createAgentTools(project, runner, projects, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, noMusic).find(({ name }) => name === "generate_audio")!;
+    await expect(refusing.execute("call-music", { prompt: "Background score" }, undefined, undefined, {} as never)).rejects.toThrow("Generating music is turned off");
+    expect(generate).toHaveBeenCalledOnce();
   });
   it("registers standalone image and frame processing tools", async () => {
     const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-media-agent-tool-"));

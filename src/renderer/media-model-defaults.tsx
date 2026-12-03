@@ -111,7 +111,9 @@ function GlobalModelDefaultRow({ usage, catalog, off, disabled, onChange }: {
   const selectedModel = selected && catalog.models.find((model) => modelKey(model) === modelKey(selected));
   const first = catalog.models[0];
   const options = [
-    ...(first ? [{ value: "", label: t("mediaDefaults.automatic", { label: first.name }), icon: <ProviderMark provider={first.provider} name={first.providerName} /> }] : []),
+    // Kept with no model left, so an Off kind can still be set back to automatic.
+    first ? { value: "", label: t("mediaDefaults.automatic", { label: first.name }), icon: <ProviderMark provider={first.provider} name={first.providerName} /> }
+      : { value: "", label: t("mediaDefaults.automatic", { label: t("mediaDefaults.noModel") }) },
     { value: OFF, label: t("mediaDefaults.off") },
     ...(selected && !selectedModel ? [{ value: modelKey(selected), label: t("mediaDefaults.modelUnavailable", { id: selected.id }) }] : []),
     ...catalog.models.map((model) => ({ value: modelKey(model), label: model.name, description: model.providerName, icon: <ProviderMark provider={model.provider} name={model.providerName} /> })),
