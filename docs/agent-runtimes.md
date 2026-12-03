@@ -351,8 +351,14 @@ transport. A conversation created before the entry was introduced keeps the
 direct App Server driver for as long as its native context is supported. The
 pinned ACP adapter is patched to use Codex's named permission profiles for
 OhMyGame's workspace, planning, and full-access modes. Codex's workspace
-profile permits reads outside the workspace and scopes writes. Remove the
-patch when the pinned upstream adapter can select the same named profiles.
+profile permits reads outside the workspace and scopes writes. Remove that
+part of the patch when the pinned upstream adapter can select the same named
+profiles. The patch also removes `CODEX_CONFIG`, which carries the tool
+bridge's token, and Electron's `ELECTRON_RUN_AS_NODE` from the adapter's
+environment once it has read them, so neither reaches the commands Codex runs.
+Keep that part for as long as OhMyGame passes them through the environment.
+Task snapshots are published at most every 120 ms, or every second when only
+output changed, and the event buffer keeps only a conversation's latest one.
 
 These versions record real acceptance, not minimum versions or certification of
 all later releases. Discovery checks required protocol capabilities; real drivers

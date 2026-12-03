@@ -4,6 +4,9 @@ import type { RuntimeEvent, RuntimeEventData, RuntimeEventType } from "./contrac
 // A symbol cannot collide with a project ID.
 const ALL_PROJECTS = Symbol("all projects");
 
+/** Events that carry a conversation's whole state of something, so only the latest needs replaying. */
+const SNAPSHOT_EVENTS: ReadonlySet<RuntimeEventType> = new Set(["agent.nativeActivity.changed"]);
+
 export class RuntimeEventBus {
   readonly #emitter = new EventEmitter();
   readonly #events: RuntimeEvent[] = [];
@@ -32,6 +35,12 @@ export class RuntimeEventBus {
       data,
     } as RuntimeEvent<T>;
     const event = (this.projectEvent?.(rawEvent) ?? rawEvent) as RuntimeEvent<T>;
+    // A newer snapshot replaces the last one, so frequent snapshots don't push other events out.
+    if (SNAPSHOT_EVENTS.has(type)) {
+      const superseded = this.#events.findLastIndex((old) =>
+        old.type === type && old.projectId === projectId && old.conversationId === scope?.conversationId);
+      if (superseded >= 0) this.#events.splice(superseded, 1);
+    }
     // A projected event already has a bounded payload and preserves image references on replay.
     this.#events.push(event !== rawEvent || replayData === undefined ? event : { ...event, data: replayData } as RuntimeEvent<T>);
     if (this.#events.length > this.capacity) {

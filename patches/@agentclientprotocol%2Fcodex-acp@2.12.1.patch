@@ -1,5 +1,5 @@
 diff --git a/dist/index.js b/dist/index.js
-index 589f10b30568d15692ee2ff80a926cfbf05ef025..7c18f9791a2ccefaabfb7594b160ec2297204674 100755
+index 589f10b30568d15692ee2ff80a926cfbf05ef025..670efca1d10f530ff0923e3f6cd67cb2b1324ded 100755
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -43488,7 +43488,8 @@ var AgentMode = class _AgentMode {
@@ -32,3 +32,14 @@ index 589f10b30568d15692ee2ff80a926cfbf05ef025..7c18f9791a2ccefaabfb7594b160ec22
    );
    static DEFAULT_AGENT_MODE = _AgentMode.Agent;
    /** Only AIR gets the mode kind, in `_meta.jetbrains.air.kind`. */
+@@ -59069,6 +59072,10 @@ function startAcpServer() {
+   const authRequestString = process.env["DEFAULT_AUTH_REQUEST"];
+   const modelProvider = process.env["MODEL_PROVIDER"];
+   const config2 = configString ? JSON.parse(configString) : void 0;
++  // OhMyGame: the config carries the tool bridge's token, and Electron's ELECTRON_RUN_AS_NODE
++  // would make Electron apps fail; neither may reach the commands Codex runs.
++  delete process.env["CODEX_CONFIG"];
++  delete process.env["ELECTRON_RUN_AS_NODE"];
+   const hookConfig = prepareCodexHookConfig(config2);
+   const parsedAuthRequest = authRequestString ? JSON.parse(authRequestString) : void 0;
+   const defaultAuthRequest = parsedAuthRequest && isCodexAuthRequest(parsedAuthRequest) ? parsedAuthRequest : void 0;

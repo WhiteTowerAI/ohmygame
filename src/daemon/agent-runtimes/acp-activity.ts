@@ -15,6 +15,11 @@ interface Task extends Omit<NativeTask, "canCancel"> {
   stopping: boolean;
 }
 
+/** How soon a change of what tasks run, or of an approval, is published. */
+const STATE_PUBLISH_MS = 120;
+/** How soon new output alone is published. */
+const OUTPUT_PUBLISH_MS = 1_000;
+
 const taskId = (
   kind: NativeTask["kind"],
   sessionId: string,
@@ -48,6 +53,8 @@ export class AcpActivity {
     }
   >();
   #publishTimer?: ReturnType<typeof setTimeout>;
+  /** When the scheduled publish is due. */
+  #publishAt = 0;
   #closed = false;
 
   constructor(private readonly publish?: (activity?: NativeActivity) => void) {}
@@ -221,7 +228,8 @@ export class AcpActivity {
         )
           return;
         child.output = (child.output + content.text).slice(-4_000);
-        break;
+        this.#changed(OUTPUT_PUBLISH_MS);
+        return;
       }
       case "terminal_update":
       case "terminal_output_chunk": {
@@ -232,6 +240,7 @@ export class AcpActivity {
           sessionId,
           update.terminalId,
         );
+        const shown = { title: task.title, status: task.status, cancelOffered: task.cancelOffered };
         if (typeof update.command === "string")
           task.title = update.command.slice(0, 500);
         this.#capabilities(task, update);
@@ -258,6 +267,11 @@ export class AcpActivity {
           this.#finish(task, status);
         }
         if (!task.visible) return;
+        // Output alone, which a running command may write constantly, is published less often.
+        if (shown.title === task.title && shown.status === task.status && shown.cancelOffered === task.cancelOffered) {
+          this.#changed(OUTPUT_PUBLISH_MS);
+          return;
+        }
         break;
       }
       default:
@@ -363,12 +377,18 @@ export class AcpActivity {
     this.#changed();
   }
 
-  #changed(): void {
-    if (this.#closed || !this.publish || this.#publishTimer) return;
+  #changed(delay = STATE_PUBLISH_MS): void {
+    if (this.#closed || !this.publish) return;
+    const at = Date.now() + delay;
+    if (this.#publishTimer) {
+      if (this.#publishAt <= at) return;
+      clearTimeout(this.#publishTimer);
+    }
+    this.#publishAt = at;
     this.#publishTimer = setTimeout(() => {
       this.#publishTimer = undefined;
       this.publish?.(this.snapshot());
-    }, 120);
+    }, delay);
     this.#publishTimer.unref();
   }
 }

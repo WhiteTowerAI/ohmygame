@@ -1,6 +1,7 @@
 import { defineTool, SessionManager } from "@earendil-works/pi-coding-agent";
 import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -16,6 +17,7 @@ import { OpenCodeDriver } from "../src/daemon/agent-runtimes/opencode.js";
 import { createServer, type ServerResponse } from "node:http";
 import type { DriverContext, HttpBridgeHandlers } from "../src/daemon/agent-runtimes/driver-context.js";
 import { AcpDriver, CodexAcpDriver } from "../src/daemon/agent-runtimes/acp.js";
+import { AcpActivity } from "../src/daemon/agent-runtimes/acp-activity.js";
 import { setPluginAgentDefinitions } from "../src/daemon/agent-runtimes/definitions.js";
 import type {
   NativeToolResult,
@@ -3478,6 +3480,90 @@ describe("ACP adapter", () => {
     { optionId: "always", name: "Always allow edits in ohmygame/", kind: "allow_always" },
     { optionId: "no", name: "Reject", kind: "reject_once" },
   ];
+
+  it("keeps Codex ACP tasks, their approvals and what runs in the background", async () => {
+    const activity = new AcpActivity();
+    const child = (sessionId: string, state: Record<string, unknown>) =>
+      activity.update("root", { sessionUpdate: "subagent_update", sessionId, title: sessionId, capabilities: { cancel: {} }, state });
+    child("worker", { state: "running" });
+    activity.update("root", { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn", background: [{ type: "subagent", sessionId: "worker" }, { type: "terminal", terminalId: "dev" }] });
+    expect(activity.hasBackgroundWork).toBe(true);
+    expect(activity.backgroundChild("worker")).toBe(true);
+    expect(activity.backgroundTerminal("root", "dev")).toBe(true);
+
+    const request = { kind: "command" as const, tool: "Run checks", always: { scope: "session" as const, rules: ["Run checks"] } };
+    const answered = activity.ask("worker", 7, "worker", request);
+    const withdrawn = activity.ask("worker", 8, "worker", { kind: "command", tool: "Run tests" });
+    const [first, second] = activity.snapshot().approvals;
+    expect(activity.answer(first!.requestId, "allow-always")).toBe(true);
+    await expect(answered).resolves.toBe("allow-always");
+    expect(() => activity.answer(second!.requestId, "allow-always")).toThrow("only be allowed once");
+    activity.cancelRequest(8);
+    await expect(withdrawn).resolves.toBeUndefined();
+    // A task that is not running asks nothing.
+    await expect(activity.ask("unknown", 9, "x", request)).resolves.toBeUndefined();
+
+    // Hidden foreground terminals go first once more than 80 tasks are kept.
+    for (let index = 0; index < 85; index++)
+      activity.update("root", { sessionUpdate: "terminal_output_chunk", terminalId: `fg-${index}`, data: Buffer.from("x").toString("base64") });
+    expect(activity.backgroundTerminal("root", "dev")).toBe(true);
+    expect(activity.snapshot().tasks.map(({ title, kind }) => title ?? kind)).toEqual(["terminal", "worker"]);
+
+    const pending = activity.ask("worker", 10, "worker", request);
+    activity.disconnect();
+    await expect(pending).resolves.toBeUndefined();
+    expect(activity.hasBackgroundWork).toBe(false);
+    expect(activity.snapshot().tasks.map(({ status }) => status)).toEqual(["interrupted", "interrupted"]);
+  });
+
+  it("publishes Codex ACP task changes soon and output alone at most once a second", () => {
+    vi.useFakeTimers();
+    try {
+      const publish = vi.fn();
+      const activity = new AcpActivity(publish);
+      activity.update("root", { sessionUpdate: "subagent_update", sessionId: "worker", title: "Worker", state: { state: "running" } });
+      vi.advanceTimersByTime(120);
+      expect(publish).toHaveBeenCalledTimes(1);
+      for (let index = 0; index < 20; index++) {
+        activity.update("worker", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${index} ` } });
+        vi.advanceTimersByTime(100);
+      }
+      expect(publish).toHaveBeenCalledTimes(3);
+      expect(publish.mock.lastCall?.[0].tasks[0].output).toContain("18 ");
+      // A change of what runs does not wait behind output.
+      activity.update("worker", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "last" } });
+      activity.update("worker", { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+      vi.advanceTimersByTime(120);
+      expect(publish).toHaveBeenCalledTimes(4);
+      expect(publish.mock.lastCall?.[0].tasks[0]).toMatchObject({ status: "completed", output: expect.stringContaining("last") });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("keeps the bridge token and Electron's Node switch from what Codex runs", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-codex-acp-env-"));
+    cleanup.push(() => rm(directory, { recursive: true, force: true }));
+    const codex = path.join(directory, "codex");
+    const seen = path.join(directory, "env.txt");
+    await writeFile(codex, `#!/bin/sh\nenv > "${seen}.tmp" && mv "${seen}.tmp" "${seen}"\nsleep 5\n`, { mode: 0o755 });
+    const { spawn } = await import("node:child_process");
+    const adapter = spawn(process.execPath, [createRequire(import.meta.url).resolve("@agentclientprotocol/codex-acp")], {
+      env: {
+        PATH: process.env.PATH ?? "",
+        CODEX_PATH: codex,
+        CODEX_CONFIG: JSON.stringify({ mcp_servers: { ohmygame: { url: "http://127.0.0.1:1/mcp", http_headers: { Authorization: "Bearer secret" } } } }),
+        ELECTRON_RUN_AS_NODE: "1",
+        KEPT: "yes",
+      },
+      stdio: "ignore",
+    });
+    cleanup.push(() => { adapter.kill(); });
+    const environment = await vi.waitFor(() => readFile(seen, "utf8"), { timeout: 10_000, interval: 50 });
+    expect(environment).toContain("KEPT=yes");
+    expect(environment).not.toContain("CODEX_CONFIG");
+    expect(environment).not.toContain("ELECTRON_RUN_AS_NODE");
+  });
 
   it("keeps Codex ACP child approvals and terminals available after foreground completion", async () => {
     let sendUpdate!: (sessionId: string, update: Record<string, unknown>) => void;
