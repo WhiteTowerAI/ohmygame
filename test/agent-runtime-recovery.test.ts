@@ -7,7 +7,7 @@ import {
   readdir,
   readFile,
 } from "node:fs/promises";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import os from "node:os";
 import path from "node:path";
@@ -224,6 +224,54 @@ describe.skipIf(process.platform === "win32")("force-stopping a process tree", (
       return false;
     }
   };
+
+  it.skipIf(process.platform !== "darwin")("does not throw for a leader that died but was not reaped yet, whose group macOS refuses to signal", async () => {
+    // perl forks a child that leads its own group and exits; perl never reaps it.
+    const perl = spawn("perl", ["-e", '$| = 1; my $p = fork(); if (!$p) { setpgrp(0, 0); exit 0 } print "$p\\n"; sleep 30'], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    cleanup.push(async () => perl.kill("SIGKILL"));
+    const [line] = await once(perl.stdout!, "data");
+    const zombie = Number(String(line).trim());
+    await vi.waitFor(() =>
+      expect(execFileSync("/bin/ps", ["-o", "stat=", "-p", String(zombie)], { encoding: "utf8" })).toMatch(/^\s*Z/),
+    );
+    await expect(signalProcessTree(zombie, true, { leaderRunning: false })).resolves.toBe(true);
+  });
+
+  it.each([
+    ["holds only zombies", "Z", true],
+    ["holds only exiting processes", "RE", true],
+    ["still runs a process", "S", false],
+    ["cannot be listed", undefined, false],
+  ] as const)("treats a refused signal to the leader's group as done only when the group %s, still signalling the others", async (_case, stat, done) => {
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid) => {
+      if (pid === -4_000_000) throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+      return true;
+    });
+    cleanup.push(async () => kill.mockRestore());
+    vi.mocked(execFile).mockImplementation(((
+      _command: string,
+      _args: unknown,
+      _options: unknown,
+      callback: (error: Error | null, stdout: string) => void,
+    ) => {
+      if (stat)
+        callback(
+          null,
+          `4000000     1 4000000 ${stat}    Thu Dec  4 17:00:00 2026\n4000001     1 4000001 S    Thu Dec  4 17:00:01 2026\n`,
+        );
+      else callback(new Error("ps failed"), "");
+      return { stdin: { end() {} } };
+    }) as never);
+    // A detached descendant found before the leader exited; only a listed one can be confirmed.
+    const earlier = new Map([[4_000_001, [{ pid: 4_000_001, start: "Thu Dec  4 17:00:01 2026" }]]]);
+    const stopping = signalProcessTree(4_000_000, true, { earlier, leaderRunning: false });
+    if (done) await expect(stopping).resolves.toBe(true);
+    else await expect(stopping).rejects.toMatchObject({ code: "EPERM" });
+    expect(kill).toHaveBeenCalledWith(-4_000_000, "SIGKILL");
+    if (stat) expect(kill).toHaveBeenCalledWith(-4_000_001, "SIGKILL");
+  });
 
   it("kills descendants that lead their own process group", async () => {
     const { parent, child } = await parentOfDetachedChild();
