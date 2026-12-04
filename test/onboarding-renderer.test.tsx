@@ -26,6 +26,7 @@ const api = vi.hoisted(() => ({
   waitForRuntime: vi.fn(),
   listProviders: vi.fn(),
   listAgentRuntimes: vi.fn(),
+  readPluginAgentIcon: vi.fn(),
   updateAgentRuntime: vi.fn(),
   loginAgentRuntime: vi.fn(),
   recheckAgentRuntime: vi.fn(),
@@ -1355,6 +1356,23 @@ describe("two-step setup with coding agents", () => {
       "reasoningLevel",
     );
     expect(finish).toHaveBeenCalledWith("completed");
+  });
+
+  it("shows a plugin agent's own icon, not OhMyGame's", async () => {
+    const agy = { ...codex, id: "agent.ohmygame.antigravity-cli.agy", name: "Antigravity CLI", iconRevision: "1" } as unknown as typeof codex;
+    const plain = { ...codex, id: "agent.acme.plain.cli", name: "Plain CLI" } as unknown as typeof codex;
+    api.listAgentRuntimes.mockResolvedValue([codex, agy, plain]);
+    api.readPluginAgentIcon.mockResolvedValue(new Blob(["<svg/>"], { type: "image/svg+xml" }));
+    vi.stubGlobal("URL", Object.assign(Object.create(URL), URL, { createObjectURL: () => "blob:agy-icon", revokeObjectURL: () => {} }));
+    await showConnection(
+      <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
+    );
+    await act(async () => {});
+    expect(api.readPluginAgentIcon).toHaveBeenCalledWith(agy.id);
+    expect(rowMainButton("Antigravity CLI").querySelector("img")?.getAttribute("src")).toBe("blob:agy-icon");
+    // Without an icon of its own, an agent shows a terminal rather than OhMyGame's mark.
+    expect(rowMainButton("Plain CLI").querySelector("img")).toBeNull();
+    expect(rowMainButton("Plain CLI").querySelector(".settings-provider-mark svg")).not.toBeNull();
   });
 
   it("keeps provider setup available while CLI discovery is slow or fails", async () => {

@@ -40,7 +40,8 @@ import {
   listAgentRuntimes,
 } from "./api.js";
 import type { AgentRuntimeId, AgentRuntimeStatus } from "../shared/agent-runtimes.js";
-import { AgentMark, AgentSwitch, agentSummary } from "./coding-agents-settings.js";
+import { AgentSwitch, agentSummary } from "./coding-agents-settings.js";
+import { AgentMark } from "./agent-mark.js";
 import { AUDIO_VOICE_ID_MAX_LENGTH, AUDIO_VOICE_ID_PATTERN, findVolcengineTtsVoice, type AudioModel } from "../shared/audio.js";
 import { DoubaoVoiceOptions, DoubaoVoiceSample } from "./doubao-voices.js";
 import { PROVIDER_ICONS } from "./provider-icons.js";

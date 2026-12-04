@@ -29,7 +29,6 @@ import {
   recheckAgentRuntime,
   updateAgentRuntime,
 } from "./api.js";
-import { PROVIDER_ICONS } from "./provider-icons.js";
 import { CommandText } from "./command-text.js";
 import { ExternalLinkFallback, useExternalLink } from "./external-link.js";
 import { Badge, Button, Dialog, Field, IconButton, Input, RadioGroup, Switch } from "./ui/index.js";
@@ -38,7 +37,7 @@ import { AgentUsageDetails, AgentUsageInline } from "./agent-usage.js";
 import { t } from "./i18n.js";
 import { AgentAccountProfiles } from "./agent-account-profiles.js";
 import { pluginHash, pluginsSectionHash } from "./routes.js";
-import { usePluginIcon } from "./plugin-mark-icon.js";
+import { AgentMark } from "./agent-mark.js";
 
 type PermissionModeKey =
   | "claudeDefault"
@@ -562,18 +561,6 @@ function Diagnostic({
       </div>
       <ExternalLinkFallback url={link.failedUrl} />
     </>
-  );
-}
-
-/** An agent's logo: built in, the plugin's own, or a terminal. `iconRevision` is set when its plugin brings one. */
-export function AgentMark({ id, iconRevision }: { id: AgentRuntimeId; iconRevision?: string }) {
-  const pluginIcon = usePluginIcon(iconRevision ? id : undefined, iconRevision);
-  const icon = PROVIDER_ICONS[id] ?? (pluginIcon ? { src: pluginIcon, tone: "color" as const } : undefined);
-  return (
-    <span className={`settings-mark${icon ? ` is-${icon.tone}` : ""}`} aria-hidden="true">
-      {/* A plugin's icon loading keeps the space empty, rather than flashing the terminal. */}
-      {icon ? <img src={icon.src} alt="" /> : pluginIcon === undefined ? null : <Terminal size="md" />}
-    </span>
   );
 }
 
