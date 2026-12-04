@@ -850,3 +850,19 @@ button.project-name > svg {
   flex: none;
   color: var(--color-text-tertiary);
 }
+
+/* What an update changes, one fact a line, in its confirm. */
+.plugin-update-line {
+  display: block;
+}
+
+/* Next's plugin header has no icon column: the name takes the room, the actions sit at the end, and below it when narrow. */
+.plugin-page .plugin-head {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+@container (max-width: 540px) {
+  .installed-plugin-document .plugin-head-actions:has(> .ui-button) {
+    grid-column: 1 / -1;
+  }
+}

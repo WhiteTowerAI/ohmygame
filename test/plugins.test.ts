@@ -172,6 +172,58 @@ describe("installing", () => {
   });
 });
 
+describe("updating", () => {
+  afterEach(() => {
+    delete process.env.OMG_PLUGINS_DIR;
+  });
+
+  test("a plugin that comes with Next updates to the version this Next has, keeping its keys, and says what changes", async () => {
+    const shipped = path.join(home, "shipped");
+    process.env.OMG_PLUGINS_DIR = shipped;
+    writePlugin(path.join(shipped, "demo"), manifest);
+    await start();
+    await client().run("plugin_add", { source: "demo" }, { yes: true });
+    await client().run("plugin_config", { plugin: "demo", key: "apiKey", value: "sk-test" });
+    // Up to date: nothing to say yes to.
+    expect((await client().run("plugin_update", {})).text).toBe("demo 0.1.0 is the newest that comes with this Next.");
+
+    // A newer Next brings demo 0.2.0, which reaches one more host and has one more key.
+    writePlugin(path.join(shipped, "demo"), { ...manifest, version: "0.2.0", network: ["127.0.0.1", "example.test"], secrets: { ...manifest.secrets, region: "Where it runs" } });
+    expect((await client().run("plugin_list", {})).text).toContain("  0.2.0 comes with this Next: omg plugin update demo");
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", version: "0.1.0", update: "0.2.0" }] });
+    const preview = (await client().run("plugin_update", {}).catch((cause: unknown) => cause)) as ConfirmRequired;
+    expect(preview).toBeInstanceOf(ConfirmRequired);
+    expect(preview.confirm.text).toBe("Update demo 0.1.0 → 0.2.0, which comes with Next: A plugin for tests\nNow also reaches: example.test\nNew keys: region (Where it runs)\nIts keys and settings stay.");
+    expect(preview.confirm.data).toEqual({ updates: [{ name: "demo", from: "0.1.0", to: "0.2.0", source: "demo", network: { added: ["example.test"], removed: [] }, secrets: ["region"], programs: [] }] });
+    const updated = await client().run("plugin_update", { name: "demo" }, { yes: true });
+    expect(updated.text).toContain("Updated demo 0.1.0 → 0.2.0: 5 entries");
+    expect(updated.text).toContain("Needs region: omg plugin config demo region <value>");
+    expect((await client().run("plugin_config", { plugin: "demo" })).text).toContain("apiKey  set");
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", version: "0.2.0" }] });
+    expect((await client().run("plugin_list", {})).data).not.toMatchObject({ plugins: [{ update: expect.anything() }] });
+  });
+
+  test("a GitHub plugin updates to its latest release when named; a folder's is added again", async () => {
+    writePlugin(source, { ...manifest, version: "0.1.0" });
+    execFileSync("tar", ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
+    process.env.OMG_GITHUB_API = origin;
+    process.env.OMG_PLUGINS_DIR = path.join(home, "none");
+    await start();
+    await client().run("plugin_add", { source: "maker/demo@v1" }, { yes: true });
+    // Without a name only what comes with Next is looked at, so GitHub isn't asked.
+    expect((await client().run("plugin_update", {})).text).toBe("None of the installed plugins comes with Next; name one to update it from GitHub (omg plugin update <name>).");
+    expect((await client().run("plugin_update", { name: "demo" })).text).toBe("demo 0.1.0 is the newest release of maker/demo.");
+    writePlugin(source, { ...manifest, version: "0.3.0" });
+    execFileSync("tar", ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
+    expect((await client().run("plugin_update", { name: "demo" }, { yes: true })).text).toContain("Updated demo 0.1.0 → 0.3.0");
+    expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.demo).toMatchObject({ source: "maker/demo", version: "0.3.0" });
+
+    await client().run("plugin_add", { source }, { yes: true });
+    expect((await client().run("plugin_update", { name: "demo" })).text).toBe(`demo came from ${source}: add that folder again to update it (omg plugin add ${JSON.stringify(source)}).`);
+    await expect(client().run("plugin_update", { name: "nope" })).rejects.toMatchObject({ body: { code: "not_found" } });
+  });
+});
+
 describe("running", () => {
   beforeEach(async () => {
     await start();

@@ -9,7 +9,7 @@ import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ChevronLeft, Plus, Spinner, Trash2 } from "../icons.ts";
+import { ChevronLeft, Plus, RefreshCw, Spinner, Trash2 } from "../icons.ts";
 import { PageFrame, PageHeader, useSidebarLayout } from "../shell.tsx";
 import { Alert, Button, Dialog, Empty, Field, Input, useConfirm } from "../ui/index.ts";
 
@@ -35,6 +35,18 @@ interface Installed {
   keys: Record<string, boolean>;
   keyNotes: Record<string, string>;
   problems: string[];
+  /** A newer version that comes with this Next. */
+  update?: string;
+}
+
+/** What `omg plugin update` would change, from its preview. */
+interface Update {
+  name: string;
+  from: string;
+  to: string;
+  network: { added: string[]; removed: string[] };
+  secrets: string[];
+  programs: string[];
 }
 
 /** A plugin that comes with Next and isn't installed. */
@@ -97,7 +109,7 @@ export function Plugins({ selected }: { selected?: string }) {
                   <span className="installed-plugin-identity">
                     <span className="installed-plugin-name">{plugin.name}</span>
                   </span>
-                  <span className="plugin-mark-quiet">{plugin.problems.length ? t("plugins.problem") : needsKey(plugin) ? t("plugins.needsKey") : plugin.version}</span>
+                  <span className="plugin-mark-quiet">{plugin.problems.length ? t("plugins.problem") : needsKey(plugin) ? t("plugins.needsKey") : plugin.update ? t("plugins.updateAvailable") : plugin.version}</span>
                 </span>
                 {plugin.description ? (
                   <span className="installed-plugin-meta">
@@ -179,6 +191,37 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
       setFailed(failure(cause));
     }
   };
+  const [updating, setUpdating] = useState(false);
+  // What changes shows before it does, as `omg plugin update` without --yes.
+  const update = async () => {
+    setUpdating(true);
+    setFailed(undefined);
+    try {
+      let changes: Update | undefined;
+      try {
+        await engine.run("plugin_update", { name: plugin.name });
+      } catch (cause) {
+        if (!(cause instanceof ConfirmRequired)) throw cause;
+        changes = (cause.confirm.data as { updates: Update[] }).updates[0];
+      }
+      if (changes) {
+        const lines = [
+          ...(changes.network.added.length ? [t("plugins.updateReaches", { hosts: changes.network.added.join(", ") })] : []),
+          ...(changes.secrets.length ? [t("plugins.updateKeys", { keys: changes.secrets.join(", ") })] : []),
+          ...(changes.programs.length ? [t("plugins.updateRuns", { programs: changes.programs.join(", ") })] : []),
+          t("plugins.updateKeeps"),
+        ];
+        const description = lines.map((line) => <span key={line} className="plugin-update-line">{line}</span>);
+        if (!(await confirm({ title: t("plugins.updateTitle", { name: plugin.name, from: changes.from, to: changes.to }), description, confirmLabel: t("plugins.update") }))) return;
+        await engine.run("plugin_update", { name: plugin.name }, { yes: true });
+      }
+      await onChanged();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setUpdating(false);
+    }
+  };
   const keys = Object.keys(plugin.keys);
   return (
     <div className="plugin-page">
@@ -189,6 +232,11 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
         </div>
         {local ? (
           <div className="plugin-head-actions">
+            {plugin.update ? (
+              <Button icon={updating ? <Spinner size="sm" /> : <RefreshCw size="sm" />} disabled={updating} onClick={() => void update()}>
+                {t("plugins.updateTo", { version: plugin.update })}
+              </Button>
+            ) : null}
             <Button variant="ghost" icon={<Trash2 size="sm" />} onClick={() => void remove()}>
               {t("plugins.remove")}
             </Button>

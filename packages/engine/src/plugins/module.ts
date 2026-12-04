@@ -20,6 +20,7 @@ import { allowedHost, checkEntry, entryPrefix, type Manifest, MANIFEST, readMani
 import { findProgram, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, PluginProcess, toResult } from "./runner.ts";
 import { netFetch } from "../network.ts";
+import { newer } from "../update.ts";
 
 const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
@@ -284,6 +285,89 @@ export function pluginsModule(): EngineModule {
         manifest.entries ? "Its code runs on this computer and can read only its own folder; it isn't kept off the network. Install plugins you trust." : "It has no code.",
       ].join("\n");
 
+    type Staged = Awaited<ReturnType<typeof stage>>;
+    interface UpdatePlan {
+      name: string;
+      from: string;
+      to: string;
+      source: string;
+      /** Set when there's a newer version to put in place. */
+      staged?: Staged;
+      changes: { network: { added: string[]; removed: string[] }; secrets: string[]; programs: string[] };
+      /** Why there's nothing to do, when there isn't. */
+      note: string;
+    }
+
+    /** Where a plugin's newer version comes from: what comes with Next, its GitHub repository; a folder can't say. */
+    const updateSource = (name: string, installed: Installed): string | undefined => {
+      if (installed.source === name) return name;
+      const github = path.isAbsolute(installed.source) ? undefined : GITHUB.exec(installed.source);
+      return github ? `${github[1]}/${github[2]}` : undefined;
+    };
+
+    const updates = async (only: string | undefined, cwd: string | undefined): Promise<UpdatePlan[]> => {
+      const state = await readState();
+      if (only && !state.plugins[only]) throw new EngineError("not_found", `${only} isn't installed`, { next: "omg plugin list" });
+      const bundled = new Map((await bundledPlugins()).map((plugin) => [plugin.manifest.name, plugin.manifest]));
+      const plans: UpdatePlan[] = [];
+      try {
+        for (const [name, installed] of Object.entries(state.plugins)) {
+          if (only ? name !== only : installed.source !== name) continue;
+          const source = updateSource(name, installed);
+          const unchanged = { name, from: installed.version, to: installed.version, source: installed.source, changes: { network: { added: [], removed: [] }, secrets: [], programs: [] } };
+          if (!source) {
+            plans.push({ ...unchanged, note: `${name} came from ${installed.source}: add that folder again to update it (omg plugin add ${JSON.stringify(installed.source)}).` });
+            continue;
+          }
+          // What comes with Next is known without fetching anything.
+          if (source === name && !newer(bundled.get(name)?.version ?? "0", installed.version)) {
+            plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest that comes with this Next.` });
+            continue;
+          }
+          const staged = await stage(source, cwd);
+          const next = staged.manifest;
+          if (next.name !== name || !newer(next.version, installed.version)) {
+            await staged.cleanup();
+            plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this Next" : ` release of ${source}`}.` });
+            continue;
+          }
+          const earlier = loaded.get(name)?.manifest ?? (await readManifest(path.join(folder, name)).catch(() => undefined));
+          const had = (list: string[] | undefined) => new Set(list ?? []);
+          const network = had(earlier?.network);
+          plans.push({
+            name,
+            from: installed.version,
+            to: next.version,
+            source: staged.source,
+            staged,
+            changes: {
+              network: { added: next.network.filter((host) => !network.has(host)), removed: [...network].filter((host) => !next.network.includes(host)) },
+              secrets: Object.keys(next.secrets).filter((key) => !had(Object.keys(earlier?.secrets ?? {})).has(key)),
+              programs: Object.keys(next.programs).filter((program) => !had(Object.keys(earlier?.programs ?? {})).has(program)),
+            },
+            note: "",
+          });
+        }
+      } catch (cause) {
+        await Promise.all(plans.map((plan) => plan.staged?.cleanup()));
+        throw cause;
+      }
+      return plans;
+    };
+
+    const describeUpdate = (plan: UpdatePlan) => {
+      if (!plan.staged) return plan.note;
+      const { network, secrets, programs } = plan.changes;
+      return [
+        `Update ${plan.name} ${plan.from} → ${plan.to}${plan.source === plan.name ? ", which comes with Next" : ` from ${plan.source}`}: ${plan.staged.manifest.description}`,
+        ...(network.added.length ? [`Now also reaches: ${network.added.join(", ")}`] : []),
+        ...(network.removed.length ? [`No longer reaches: ${network.removed.join(", ")}`] : []),
+        ...(secrets.length ? [`New keys: ${secrets.map((key) => `${key} (${plan.staged!.manifest.secrets[key]})`).join("; ")}`] : []),
+        ...(programs.length ? [`Now runs: ${programs.join(", ")}`] : []),
+        "Its keys and settings stay.",
+      ].join("\n");
+    };
+
     /** Puts a staged plugin in place of any with its name and loads it. */
     const install = async (staged: { root: string; manifest: Manifest; source: string }) => {
       const { manifest } = staged;
@@ -353,6 +437,49 @@ export function pluginsModule(): EngineModule {
         },
       }),
       defineEntry({
+        name: "plugin_update",
+        command: ["plugin", "update"],
+        summary: "Update plugins: the ones that come with Next to the version this Next has, a GitHub one to its latest release",
+        description:
+          "Without a name, updates every plugin that comes with Next and has a newer version here (after `omg update`, say); with one, also a plugin from GitHub, to its latest release. A plugin installed from a folder is updated by adding the folder again. Shows what changes (version, hosts it reaches, keys, programs) and updates with --yes; its keys and settings stay.",
+        risk: "write",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({ name: Type.Optional(Type.String({ minLength: 1, description: "The plugin; every one that comes with Next by default" })) }),
+        preview: async (input, context) => {
+          const plans = await updates(input.name, context.cwd);
+          try {
+            if (!plans.some((plan) => plan.staged)) return undefined;
+            return {
+              text: plans.map(describeUpdate).join("\n\n"),
+              data: { updates: plans.filter((plan) => plan.staged).map(({ name, from, to, source, changes }) => ({ name, from, to, source, ...changes })) },
+            };
+          } finally {
+            await Promise.all(plans.map((plan) => plan.staged?.cleanup()));
+          }
+        },
+        run: async (input, context) => {
+          const plans = await updates(input.name, context.cwd);
+          try {
+            const updated: { name: string; from: string; to: string }[] = [];
+            const lines: string[] = [];
+            for (const plan of plans) {
+              if (!plan.staged) {
+                lines.push(plan.note);
+                continue;
+              }
+              const result = await exclusive(() => install(plan.staged!));
+              updated.push({ name: plan.name, from: plan.from, to: plan.to });
+              lines.push(result.text.replace(`Installed ${plan.name} `, `Updated ${plan.name} ${plan.from} → `));
+            }
+            const none = Object.keys((await readState()).plugins).length ? "None of the installed plugins comes with Next; name one to update it from GitHub (omg plugin update <name>)." : "No plugins installed.";
+            return { text: lines.join("\n") || none, data: { updated } };
+          } finally {
+            await Promise.all(plans.map((plan) => plan.staged?.cleanup()));
+          }
+        },
+      }),
+      defineEntry({
         name: "plugin_list",
         command: ["plugin", "list"],
         summary: "List installed plugins, their entries and which keys are set; --all adds the ones that come with Next",
@@ -363,13 +490,17 @@ export function pluginsModule(): EngineModule {
           const state = await readState();
           const setKeys = readKeys();
           const templates = await pluginTemplates(home);
+          // A newer version that comes with this Next (after `omg update`); GitHub releases aren't asked here.
+          const shipped = new Map((await bundledPlugins()).map((plugin) => [plugin.manifest.name, plugin.manifest.version]));
           const plugins = Object.entries(state.plugins).map(([name, installed]) => {
             const current = loaded.get(name);
+            const update = installed.source === name && newer(shipped.get(name) ?? "0", installed.version) ? shipped.get(name) : undefined;
             const secrets = current ? Object.keys(current.manifest.secrets) : [];
             return {
               name,
               version: installed.version,
               source: installed.source,
+              ...(update ? { update } : {}),
               ...(current ? { description: current.manifest.description, network: current.manifest.network, programs: Object.keys(current.manifest.programs), ...(current.manifest.ui ? { ui: true } : {}) } : {}),
               entries: current?.entries ?? [],
               templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
@@ -410,6 +541,7 @@ export function pluginsModule(): EngineModule {
             const unset = Object.entries(plugin.keys).filter(([, set]) => !set).map(([key]) => key);
             return [
               `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
+              ...(plugin.update ? [`  ${plugin.update} comes with this Next: omg plugin update ${plugin.name}`] : []),
               ...plugin.problems.map((problem) => `  problem: ${problem}`),
             ].join("\n");
           });

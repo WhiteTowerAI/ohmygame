@@ -42,18 +42,19 @@ export interface Cost {
 
 /**
  * A public entry must say what it would do before it does it; a paid one may say what it would cost. Any other may
- * preview too (installing a plugin): it then runs only with --yes.
+ * preview too (installing a plugin): it then runs only with --yes, unless the preview finds nothing to change and
+ * returns undefined (every plugin already up to date).
  */
 export type EntrySpec<S extends TObject> =
   | (EntrySpecBase<S> & { risk: "paid"; preview?: undefined; cost?(input: Static<S>, context: CallContext): Promise<Cost | undefined> })
-  | (EntrySpecBase<S> & { risk: Exclude<Risk, "public" | "paid">; preview?(input: Static<S>, context: CallContext): Promise<ConfirmBody> })
+  | (EntrySpecBase<S> & { risk: Exclude<Risk, "public" | "paid">; preview?(input: Static<S>, context: CallContext): Promise<ConfirmBody | undefined> })
   | (EntrySpecBase<S> & { risk: "public"; preview(input: Static<S>, context: CallContext): Promise<ConfirmBody> });
 
 export interface Entry {
   descriptor: EntryDescriptor;
   schema: TObject;
   run(input: unknown, context: CallContext): Promise<CallResult>;
-  preview?(input: unknown, context: CallContext): Promise<ConfirmBody>;
+  preview?(input: unknown, context: CallContext): Promise<ConfirmBody | undefined>;
   cost?(input: unknown, context: CallContext): Promise<Cost | undefined>;
 }
 

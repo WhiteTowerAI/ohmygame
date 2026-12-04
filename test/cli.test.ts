@@ -394,6 +394,8 @@ describe("with the engine", () => {
     mkdirSync(path.join(home, "pixel-sprites"));
     expect(omg("plugin", "add", "pixel-sprites")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install pixel-sprites 0.1.0, which comes with Next: Search") });
     expect(omg("plugin", "add", "pixel-sprites", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed pixel-sprites 0.1.0") });
+    // Up to date: it says so without asking for --yes.
+    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "pixel-sprites 0.1.0 is the newest that comes with this Next." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: { name: string; source: string }[]; available: { name: string }[] } } }).result;
     expect(after.data.plugins).toMatchObject([{ name: "pixel-sprites", source: "pixel-sprites" }]);
     expect(after.data.available.map((plugin) => plugin.name)).not.toContain("pixel-sprites");

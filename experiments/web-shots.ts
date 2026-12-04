@@ -7,10 +7,10 @@
 // playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, the Blender template's robot (a model with two clips) on its canvas, and a chat with the test entries' fake agent:
 // an earlier turn written into its record, then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole; with OMG_SHOTS_GODOT=1 there is
-// also space-rocks, a Godot project whose web build fails; with OMG_SHOTS_NO_AGENT=1 no agent is installed.
+// also space-rocks, a Godot project whose web build fails; with OMG_SHOTS_NO_AGENT=1 no agent is installed; with OMG_SHOTS_UPDATE=1 a newer pixel-sprites comes with Next.
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
@@ -29,7 +29,10 @@ const work = mkdtempSync(path.join(os.tmpdir(), "omg-web-shots-"));
 const bin = path.join(work, "bin");
 mkdirSync(bin);
 writeFileSync(path.join(bin, "godot"), `#!/bin/sh\nFAKE_GODOT_VERSION=4.6.1.stable.custom_build FAKE_GODOT_NO_TEMPLATES=1 exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-godot.ts"))} "$@"\n`, { mode: 0o755 });
-const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1",
+// The plugins that come with Next, from a copy, so OMG_SHOTS_UPDATE=1 can ship a newer pixel-sprites after it's installed.
+const shipped = path.join(work, "shipped");
+cpSync(path.join(root, "plugins"), shipped, { recursive: true });
+const env = { ...process.env, OMG_PLUGINS_DIR: shipped, PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1",
   // Neither Claude Code nor Codex on this computer, for the chat's install help.
   ...(process.env.OMG_SHOTS_NO_AGENT === "1" ? { OMG_TEST_ENTRIES: "", OMG_CLAUDE: path.join(work, "no-claude"), OMG_CODEX: path.join(work, "no-codex") } : {}) };
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();
@@ -41,7 +44,12 @@ try {
   }
   if (process.env.OMG_SHOTS_EMPTY !== "1") {
     // The example plugins, for /plugins; fal with its key set, the others without.
-    for (const plugin of ["fal", "openai", "pixel-sprites"]) omg(["plugin", "add", path.join(root, "plugins", plugin), "--yes"]);
+    for (const plugin of ["fal", "openai", "pixel-sprites"]) omg(["plugin", "add", plugin, "--yes"]);
+    if (process.env.OMG_SHOTS_UPDATE === "1") {
+      const file = path.join(shipped, "pixel-sprites", "omg-plugin.json");
+      const manifest = JSON.parse(readFileSync(file, "utf8")) as { version: string; network: string[] };
+      writeFileSync(file, JSON.stringify({ ...manifest, version: "0.2.0", network: [...manifest.network, "cdn.example.com"] }));
+    }
     if (process.env.OMG_SHOTS_GODOT === "1") {
       omg(["plugin", "add", path.join(root, "plugins", "godot"), "--yes"]);
       omg(["new", "space-rocks", "--template", "godot/2d"]);

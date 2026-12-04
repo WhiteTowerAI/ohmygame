@@ -155,7 +155,8 @@ export function createEngineServer(options: ServerOptions): Server {
 
     if (!askFirst && entry.preview && url.searchParams.get("yes") !== "1") {
       const confirm = await entry.preview(input, { ...base, signal: new AbortController().signal, progress: () => {} });
-      return send(response, HTTP_STATUS.confirm, { ok: false, confirm } satisfies CallResponse);
+      // Nothing to say yes to: it runs as it is.
+      if (confirm) return send(response, HTTP_STATUS.confirm, { ok: false, confirm } satisfies CallResponse);
     }
     options.onCall?.(entry.descriptor, cwd);
     const first = entry.descriptor.positional?.[0];
@@ -168,14 +169,17 @@ export function createEngineServer(options: ServerOptions): Server {
         if (askFirst) {
           const context = { ...base, signal, progress: () => {} };
           const preview = entry.preview ? await entry.preview(input, context) : undefined;
+          const nothingToAsk = entry.preview && !preview && entry.descriptor.risk !== "paid" && entry.descriptor.risk !== "public";
           // What it runs on, when the entry can tell; a card without it still asks, as for spending.
           const cost = entry.cost ? await entry.cost(input, context).catch(() => undefined) : undefined;
           const verb = entry.descriptor.risk === "public" ? "Make public" : entry.descriptor.risk !== "paid" ? "Allow" : cost?.free ? "Generate" : "Spend credits";
           const title = `${verb}: omg ${entry.descriptor.command.join(" ")}${subject ? ` "${subject.length > 80 ? `${subject.slice(0, 79)}…` : subject}"` : ""}`;
           const detail = preview?.text ?? (cost ? `${cost.model}. ${cost.note}` : undefined);
-          progress("Waiting for the person to answer in the chat");
-          const yes = await askFirst({ chat: chat!, cwd, entry: entry.descriptor, title, ...(detail ? { detail } : {}), signal });
-          if (!yes) throw new EngineError("failed", "The person said no in the chat. Don't try this again unless they ask for it.");
+          if (!nothingToAsk) {
+            progress("Waiting for the person to answer in the chat");
+            const yes = await askFirst({ chat: chat!, cwd, entry: entry.descriptor, title, ...(detail ? { detail } : {}), signal });
+            if (!yes) throw new EngineError("failed", "The person said no in the chat. Don't try this again unless they ask for it.");
+          }
         }
         return entry.run(input, { ...base, signal, progress, jobId });
       },
