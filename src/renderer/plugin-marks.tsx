@@ -7,11 +7,10 @@ import { Badge } from "./ui/index.js";
 // failed development build). Whose a plugin is and whether its source is
 // verified are not marks: they are in its information.
 
-export type PluginMark = "beta" | "installed" | "every-project" | "development" | "development-error" | "off" | "update" | "stopped" | "blocked";
+export type PluginMark = "beta" | "every-project" | "development" | "development-error" | "off" | "update" | "stopped" | "blocked";
 
 const LABELS = {
   beta: "plugins.beta",
-  installed: "plugins.installed",
   "every-project": "plugins.scopeEveryProjectShort",
   development: "plugins.inDevelopment",
   "development-error": "plugins.inDevelopment",

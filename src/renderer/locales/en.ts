@@ -3206,7 +3206,6 @@ const en = {
     updatesToReview_other: "{{count}} ask for something new; open each to review.",
     updatesFailed_one: "{{count}} couldn't be updated.",
     updatesFailed_other: "{{count}} couldn't be updated.",
-    installed: "Installed",
     addsFilter: "Contains",
     allContributions: "Anything",
     contributions: { projectType: "Project type", skills: "Skills", mcp: "MCP", service: "Service connection" },

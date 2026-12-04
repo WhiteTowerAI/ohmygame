@@ -4,8 +4,9 @@
    its height follows what is open, and what doesn't fit scrolls inside. It
    shows at once, with no motion: it opens often. */
 .discover-dialog-backdrop {
+  --discover-dialog-top: max(48px, 9vh);
   align-items: start;
-  padding: max(48px, 9vh) 40px 40px;
+  padding: var(--discover-dialog-top) 40px 40px;
   animation: none;
 }
 
@@ -14,8 +15,10 @@
   display: flex;
   flex-direction: column;
   width: min(840px, 100%);
-  min-height: min(420px, calc(100vh - max(48px, 9vh) - 40px));
-  max-height: calc(100vh - max(48px, 9vh) - 40px);
+  /* the room below its top, less the backdrop's bottom padding */
+  --discover-dialog-room: calc(100vh - var(--discover-dialog-top) - 40px);
+  min-height: min(420px, var(--discover-dialog-room));
+  max-height: var(--discover-dialog-room);
   border-radius: var(--radius-xl);
   background: var(--color-surface);
   box-shadow: var(--shadow-overlay);

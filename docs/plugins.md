@@ -41,8 +41,8 @@ picks (`PluginMonogram`), and `ohmygame-plugin check` warns about it.
 
 The marks beside a plugin's name are defined once (`src/renderer/plugin-marks.tsx`):
 quiet text labels (**Beta**, **In development**, **Update available**; in a
-list, plain text with no outline), red only when it needs the person (**Stopped**, **Blocked**, a development build
-that failed). Whose a plugin is isn't a mark. Nearly every plugin listed is
+list, plain text with no outline), red only when it needs the person
+(**Stopped**, **Blocked**, a development build that failed). Whose a plugin is isn't a mark. Nearly every plugin listed is
 OhMyGame's own (bundled, from its `@ohmygame` npm scope, or released from a
 `WhiteTowerAI/` repository), so Discover and Installed name a publisher, as
 `@publisher`, only for one that isn't, nor for the person's own; a plugin's
@@ -1873,8 +1873,8 @@ as `waiting: …`), so an app that is already the newest isn't offered it.
   installed plugin's (PNG, WebP or static SVG); a screenshot up to 1 MB as a
   PNG, JPEG or WebP. `GET /plugin-market/avatars/<id>` serves only an avatar
   the main index gives a repository, read from GitHub's avatar host
-  at 96 pixels, up to 256 KB, without following redirects. A community row and
-  the plugin's page show it once it arrives; neither waits on GitHub.
+  at 96 pixels, up to 256 KB, without following redirects. A community card
+  and the plugin's page show it once it arrives; neither waits on GitHub.
 
 ## More manifest fields
 

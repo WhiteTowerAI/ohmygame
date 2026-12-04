@@ -3160,7 +3160,6 @@ const zhCN: typeof en = {
     updatesToReview_other: "{{count}} 个需要新权限，请打开逐个确认。",
     updatesFailed_one: "{{count}} 个更新失败。",
     updatesFailed_other: "{{count}} 个更新失败。",
-    installed: "已安装",
     addsFilter: "包含",
     allContributions: "全部内容",
     contributions: { projectType: "项目类型", skills: "技能", mcp: "MCP", service: "服务连接" },

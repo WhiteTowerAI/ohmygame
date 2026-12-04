@@ -266,6 +266,14 @@
   height: 14px;
 }
 
+/* the handle stays on the line and is cut short; on the page it wraps in its column */
+.plugin-card-publisher .plugin-publisher-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .plugin-tile {
   display: grid;
   flex: none;
@@ -308,14 +316,6 @@
   height: 18px;
   border-radius: 50%;
   object-fit: cover;
-}
-
-/* a row's handle stays on its line; the page's wraps in its column */
-.plugin-card-publisher .plugin-publisher-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* Discover: a side list of All and the sections, beside what's picked */
@@ -496,11 +496,12 @@
   .plugins-rail {
     position: static;
     flex-direction: row;
+    --rail-fade: 32px;
     overflow-x: auto;
-    padding-right: calc(var(--space-6) + var(--space-2));
+    /* as wide as the fade, so the last item can scroll clear of it */
+    padding-right: var(--rail-fade);
     scrollbar-width: none;
-    /* the padding lets the last item scroll clear of the fade */
-    mask-image: linear-gradient(to right, var(--color-text) calc(100% - 32px), transparent);
+    mask-image: linear-gradient(to right, var(--color-text) calc(100% - var(--rail-fade)), transparent);
   }
 
   .plugins-rail-item {
@@ -726,7 +727,7 @@
   flex-shrink: 0;
 }
 
-/* A list's plain marks sit quietly at the end of the name's line, as Installed does in Discover. */
+/* A list's plain marks sit quietly at the end of the name's line; only alerts are badges. */
 .plugin-mark-quiet {
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
