@@ -43,7 +43,7 @@ export function CommunityPage({
   }, [scrollKey]);
   return (
     <PageFrame active="community" onNavigate={onNavigate}>
-      <main ref={scroller} className="sidebar-page community-page">
+      <main ref={scroller} className="sidebar-page community-page scroll-on-hover">
         <WindowDragRegion />
         <div className={`sidebar-page-inner community-page-body${wide ? " page-wide" : ""}`}>
           {onBack ? (
