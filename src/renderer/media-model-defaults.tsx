@@ -83,7 +83,7 @@ function ModelDefaultField({ usage, catalog, selected, off = false, globalOff = 
   const automaticLabel = catalog ? inherit ? t("mediaDefaults.useGlobal", { label: effectiveLabel }) : t("mediaDefaults.automatic", { label: effectiveLabel }) : effectiveLabel;
   const options: CanvasChipOption<string>[] = [
     { value: "", label: automaticLabel, shortLabel: effectiveLabel, ...(effective && !globalOff ? { mark: chipMark(effective) } : {}) },
-    { value: OFF, label: t("mediaDefaults.off"), mark: <Ban size="sm" className="media-default-off-mark" aria-hidden="true" /> },
+    { value: OFF, label: t("mediaDefaults.off"), mark: <Ban size="sm" className="media-default-off-mark" /> },
     ...(selected && !selectedModel ? [{ value: modelKey(selected), label: t("mediaDefaults.modelUnavailable", { id: selected.id }), group: selected.provider }] : []),
     ...(catalog?.models.map((model) => ({ value: modelKey(model), label: model.name, group: model.providerName, mark: chipMark(model) })) ?? []),
   ];
@@ -114,7 +114,7 @@ function GlobalModelDefaultRow({ usage, catalog, off, disabled, onChange }: {
     // Kept with no model left, so an Off kind can still be set back to automatic.
     first ? { value: "", label: t("mediaDefaults.automatic", { label: first.name }), icon: <ProviderMark provider={first.provider} name={first.providerName} /> }
       : { value: "", label: t("mediaDefaults.automatic", { label: t("mediaDefaults.noModel") }) },
-    { value: OFF, label: t("mediaDefaults.off"), icon: <Ban size="sm" className="media-default-off-mark" aria-hidden="true" /> },
+    { value: OFF, label: t("mediaDefaults.off"), icon: <Ban size="sm" className="media-default-off-mark" /> },
     ...(selected && !selectedModel ? [{ value: modelKey(selected), label: t("mediaDefaults.modelUnavailable", { id: selected.id }) }] : []),
     ...catalog.models.map((model) => ({ value: modelKey(model), label: model.name, description: model.providerName, icon: <ProviderMark provider={model.provider} name={model.providerName} /> })),
   ];

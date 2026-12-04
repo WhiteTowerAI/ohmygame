@@ -788,4 +788,4 @@ button.project-skill:hover strong,
   }
 }
 /* Off sits in the logos' column, quieter than them. */
-.media-default-off-mark { flex: none; color: var(--color-text-tertiary); }
+.media-default-off-mark { color: var(--color-text-tertiary); }
