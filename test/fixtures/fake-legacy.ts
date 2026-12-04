@@ -28,6 +28,7 @@ const note = (line: string) => appendFileSync(calls, `${line}\n`);
 const TOOLS = [
   { name: "list_projects", description: "List OhMyGame projects.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "list_background_removal_models", description: "List available background removal models.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+  { name: "generate_3d_asset", description: "Generate a 3D model.", inputSchema: { type: "object", properties: { prompt: { type: "string" } }, additionalProperties: false } },
   { name: "get_job", description: "Report a job.", inputSchema: { type: "object", properties: { jobId: { type: "string" } }, required: ["jobId"] } },
   { name: "wait_job", description: "Wait for a job.", inputSchema: { type: "object", properties: { jobId: { type: "string" }, timeoutSeconds: { type: "integer" } }, required: ["jobId"] } },
   { name: "cancel_job", description: "Cancel a job.", inputSchema: { type: "object", properties: { jobId: { type: "string" } }, required: ["jobId"] } },
@@ -84,7 +85,6 @@ async function settle(id: string, waitMs: number) {
 async function call(session: { projectId?: string }, name: string, args: Record<string, unknown>) {
   note(`${name} ${JSON.stringify(args)}`);
   if (name === "list_projects") return text(JSON.stringify({ projects }));
-  if (name === "list_background_removal_models") return text("[]");
   if (name === "wait_job") return settle(String(args.jobId), Math.min(Number(args.timeoutSeconds ?? 45), 45) * 1000);
   if (name === "get_job") return settle(String(args.jobId), 0);
   if (name === "cancel_job") {
@@ -94,6 +94,8 @@ async function call(session: { projectId?: string }, name: string, args: Record<
   }
   const project = projects.find((candidate) => candidate.id === session.projectId);
   if (!project) return text("No OhMyGame project is selected. Work in a project folder, or call list_projects and open_project.", true);
+  // Project tools in the real app, like most.
+  if (name === "list_background_removal_models") return text("[]");
   if (name === "asset_search") return text(`Tool asset_search is not available for project ${project.name} (web-game).`, true);
   if (name === "generate_image") {
     const prompt = String(args.prompt);

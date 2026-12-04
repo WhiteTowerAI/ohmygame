@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { writePicture } from "../packages/engine/src/index.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const binary = path.join(root, "crates/omg/target/debug/omg");
@@ -128,6 +129,17 @@ describe("with the engine", () => {
     expect(preview.code).toBe(0);
     expect(preview.stdout).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
     expect(await (await fetch(preview.stdout)).text()).toBe("<p>preview</p>");
+  });
+
+  test("omg new makes a project, and omg image cutout works in it", async () => {
+    expect(omg("new", "my-game")).toMatchObject({ code: 0, stdout: expect.stringContaining("Next: cd my-game && omg play") });
+    const game = path.join(home, "my-game");
+    const data = new Uint8Array(16 * 16 * 4);
+    for (let pixel = 0; pixel < 256; pixel++) data.set(pixel % 16 > 3 && pixel % 16 < 12 && pixel > 64 && pixel < 192 ? [0, 0, 255, 255] : [255, 0, 255, 255], pixel * 4);
+    await writePicture(path.join(game, "ship.png"), { width: 16, height: 16, data });
+    const cut = run({ home, cwd: game }, ["image", "cutout", "ship.png", "--trim"]);
+    expect(cut).toMatchObject({ code: 0, stdout: expect.stringContaining("Removed the #ff00ff background") });
+    expect(cut.stdout).toContain("ship-cutout.png, 8×8.");
   });
 
   test("a stopped engine starts again on the next command", () => {

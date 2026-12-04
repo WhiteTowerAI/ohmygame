@@ -40,7 +40,7 @@ afterEach(async () => {
 describe("legacy bridge", () => {
   test("the first run starts the daemon and its tools become commands", async () => {
     const list = await commands();
-    expect(list).toEqual(expect.arrayContaining(["gen image", "projects", "legacy mystery-tool", "legacy status"]));
+    expect(list).toEqual(expect.arrayContaining(["gen image", "gen 3d", "projects", "legacy mystery-tool", "legacy status"]));
     // Job tools are Next's own, and the folder picks the project.
     expect(list).not.toContain("legacy wait-job");
     const image = engine.catalog.get("legacy_generate_image")!.descriptor;
@@ -49,6 +49,7 @@ describe("legacy bridge", () => {
     expect(engine.catalog.get("legacy_mystery_tool")!.descriptor.description).toBe("Something new in the old app. Works like `omg gen image`.");
     // An empty list says why and what to do, instead of `[]`.
     expect((await client().run("legacy_list_projects", {})).text).toBe("No projects yet. `omg new <folder>` makes one; `omg init` makes this folder one.");
+    writeFileSync(path.join(game, "ohmygame.json"), "{}");
     expect((await client().run("legacy_list_background_removal_models", {})).text).toContain("`omg image cutout <file>`");
   });
 

@@ -4,7 +4,8 @@ import type { Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 
 const NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
-const WORD = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+// Command words may start with a digit (`gen 3d`), but not be only digits, which read as arguments.
+const WORD = /^(?![0-9]+$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** Words the CLI keeps for itself. */
 const RESERVED = new Set(["help", "call", "schema", "completion", "serve", "mcp", "setup", "version", "job", "__complete"]);
 /** Flags every command has; `--no-start` also rules out a boolean called `start`. */

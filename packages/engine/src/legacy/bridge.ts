@@ -48,6 +48,8 @@ const MAPPINGS: Record<string, Mapping | "hidden"> = {
       "No background removal model is set up. For a picture on a flat color, `omg image cutout <file>` removes the background on this computer for free. To use the models set up in the OhMyGame app, run `omg dev import-settings`.",
   },
   canvas_check: { command: ["canvas", "check"], risk: "read" },
+  canvas_read: { command: ["canvas", "read"], risk: "read" },
+  canvas_edit: { command: ["canvas", "edit"], risk: "write" },
   canvas_initialize: { command: ["canvas", "init"], risk: "write" },
   generate_canvas_media: { command: ["canvas", "gen"], risk: "paid" },
   asset_search: { command: ["assets", "search"], risk: "read", positional: ["query"] },

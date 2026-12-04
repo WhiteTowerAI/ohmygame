@@ -40,5 +40,8 @@ before changing anything.
 - Try things against real agents and the real old daemon in a folder under
   the system temp directory, never inside a git repository, and stop the
   engine and delete the folder afterwards (it may hold copied credentials).
+- When the legacy bridge or `test/fixtures/fake-legacy.ts` changes, run
+  `OMG_LEGACY_ROOT=<OhMyGame checkout> node experiments/legacy-smoke.ts`: the
+  same scenarios against the real old daemon. Fix the fake where they differ.
 - On macOS temp folders are symlinks (`/var` → `/private/var`); tests that
   compare paths use `realpathSync` on them.
