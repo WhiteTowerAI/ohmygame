@@ -96,6 +96,10 @@ pub fn engine_command(home: &Path) -> Result<Command, CliError> {
     })?;
     let mut command = Command::new(node());
     command.arg(entry).arg("serve").arg("--home").arg(home);
+    // Agents the engine runs in chats call this same omg, whatever their PATH says.
+    if let Ok(exe) = env::current_exe().and_then(fs::canonicalize) {
+        command.env("OMG_CLI", exe);
+    }
     Ok(command)
 }
 

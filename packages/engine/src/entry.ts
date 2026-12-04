@@ -11,6 +11,8 @@ export interface CallContext {
   progress(message: string, fraction?: number): void;
   /** The engine's home directory. */
   home: string;
+  /** The chat whose agent made this call, when one did. */
+  chat?: string;
   /** The job this call runs as; absent in previews. */
   jobId?: string;
 }

@@ -1,0 +1,111 @@
+// A stand-in for `claude -p --input-format stream-json --output-format stream-json`, written from what Claude Code
+// 2.1.336 sent in experiments/H9. What it does depends on words in the message:
+//   edit   writes notes.txt (no question: the chat runs in acceptEdits)
+//   run    asks to run a command (can_use_tool) and says what it was told
+//   spend  runs `$OMG_BIN test slow 10`, a paid entry, as Claude's Bash tool would, and says what omg printed
+//   slow   streams a line every 20 ms until interrupted
+//   die    quits with an error
+// Anything else: "You said: <message>". FAKE_CLAUDE_ARGS names a file to write its arguments to.
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { createInterface } from "node:readline";
+
+type Message = Record<string, any>;
+const args = process.argv.slice(2);
+if (process.env.FAKE_CLAUDE_ARGS) writeFileSync(process.env.FAKE_CLAUDE_ARGS, JSON.stringify(args));
+const resume = args.indexOf("--resume");
+const session = resume >= 0 ? args[resume + 1]! : randomUUID();
+const out = (message: Message): void => void process.stdout.write(`${JSON.stringify(message)}\n`);
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const waiting = new Map<string, (response: Message) => void>();
+let interrupted = false;
+let requests = 0;
+let messages = 0;
+
+function say(text: string, stream = true): void {
+  const id = `msg_${++messages}`;
+  if (stream) {
+    out({ type: "stream_event", event: { type: "message_start", message: { id } } });
+    // Claude Code streams a thinking block first; the complete message below leaves it out, so indexes differ.
+    out({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } } });
+    out({ type: "stream_event", event: { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } } });
+    for (const part of text.match(/.{1,6}/gs) ?? []) out({ type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: part } } });
+  }
+  out({ type: "assistant", message: { id, role: "assistant", content: [{ type: "text", text }] } });
+}
+
+function tool(name: string, input: Message, result: string, isError = false): void {
+  const id = `toolu_${++messages}`;
+  out({ type: "assistant", message: { id: `msg_${messages}`, role: "assistant", content: [{ type: "tool_use", id, name, input }] } });
+  out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: result, is_error: isError }] } });
+}
+
+const done = (subtype = "success"): void => void out({ type: "result", subtype, is_error: subtype !== "success", session_id: session, total_cost_usd: 0 });
+
+function ask(request: Message): Promise<Message> {
+  const id = `req-${++requests}`;
+  out({ type: "control_request", request_id: id, request: { subtype: "can_use_tool", ...request } });
+  return new Promise((resolve) => waiting.set(id, resolve));
+}
+
+async function turn(text: string): Promise<void> {
+  interrupted = false;
+  out({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "fake" });
+  if (text.includes("die")) {
+    process.stderr.write("boom: the fake ran out of luck\n");
+    process.exit(3);
+  }
+  if (text.includes("edit")) {
+    writeFileSync(path.join(process.cwd(), "notes.txt"), "notes\n");
+    tool("Write", { file_path: path.join(process.cwd(), "notes.txt"), content: "notes\n" }, "File created");
+    say("Wrote it.");
+    return done();
+  }
+  if (text.includes("run")) {
+    const input = { command: "rm -rf build", description: "Remove the build folder" };
+    const answer = await ask({ tool_name: "Bash", display_name: "Bash", input, description: "Remove the build folder", permission_suggestions: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "rm -rf build" }], behavior: "allow", destination: "session" }], tool_use_id: "toolu_ask" });
+    if (interrupted) return done("error_during_execution");
+    if (answer.behavior === "allow") tool("Bash", answer.updatedInput, "");
+    say(answer.behavior === "allow" ? `Allowed${answer.updatedPermissions ? " always" : ""}.` : `Denied: ${answer.message}`);
+    return done();
+  }
+  if (text.includes("spend")) {
+    const ran = spawnSync(process.env.OMG_BIN!, ["test", "slow", "10"], { encoding: "utf8" });
+    const said = `${ran.stdout}${ran.stderr}`.trim();
+    tool("Bash", { command: "omg test slow 10" }, said, ran.status !== 0);
+    say(`omg said: ${said}`);
+    return done();
+  }
+  if (text.includes("slow")) {
+    out({ type: "stream_event", event: { type: "message_start", message: { id: `msg_${++messages}` } } });
+    for (let line = 1; line <= 500 && !interrupted; line++) {
+      out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `${line}\n` } } });
+      await pause(20);
+    }
+    return done(interrupted ? "error_during_execution" : "success");
+  }
+  say(`You said: ${text}`);
+  done();
+}
+
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line) as Message;
+  if (message.type === "control_request") {
+    if (message.request.subtype === "interrupt") interrupted = true;
+    out({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: {} } });
+    // An interrupt also answers a question still open, as Claude Code cancels it.
+    if (interrupted)
+      for (const [id, resolve] of waiting) {
+        waiting.delete(id);
+        resolve({ behavior: "deny", message: "interrupted" });
+      }
+  } else if (message.type === "control_response") {
+    const resolve = waiting.get(message.response.request_id);
+    waiting.delete(message.response.request_id);
+    resolve?.(message.response.response);
+  } else if (message.type === "user") {
+    void turn(String(message.message.content));
+  }
+});

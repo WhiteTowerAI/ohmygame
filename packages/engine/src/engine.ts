@@ -13,7 +13,7 @@ import { EventLog } from "./events.ts";
 import { Jobs } from "./jobs.ts";
 import { Devices, Lan, lanEntries } from "./lan.ts";
 import type { EngineModule } from "./module.ts";
-import { createEngineServer, type RouteHandler } from "./server.ts";
+import { createEngineServer, type AskInChat, type RouteHandler } from "./server.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./web.ts";
 
 export const ENGINE_VERSION = "0.1.0-next";
@@ -109,7 +109,10 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   catalog.register(...webEntries(web, () => url));
   const account = new Account(home, config, options.fetch);
   catalog.register(...accountEntries(account, () => url, openBrowser));
-  const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, webDirectory: webDirectory(), routes };
+  let asker: AskInChat | undefined;
+  // Without a chat module there is no one to ask.
+  const askInChat: AskInChat = (request) => (asker ? asker(request) : Promise.resolve(false));
+  const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, webDirectory: webDirectory(), routes, askInChat };
   const server = createEngineServer({ ...shared, token, web, account });
   const lan: Lan = new Lan({
     devices: new Devices(home),
@@ -129,7 +132,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const { port } = server.address() as AddressInfo;
   url = `http://127.0.0.1:${port}`;
   const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
-  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, publish: (type, data) => void events.publish(type, data), activity: () => touch(), onCall: (listener) => void callListeners.push(listener), route: (name, handler) => void routes.set(name, handler), lan, account }));
+  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, publish: (type, data) => void events.publish(type, data), activity: () => touch(), onCall: (listener) => void callListeners.push(listener), route: (name, handler) => void routes.set(name, handler), askInChat: (handler) => void (asker = handler), lan, account }));
   writeCatalog();
   catalog.onChange = () => {
     writeCatalog();

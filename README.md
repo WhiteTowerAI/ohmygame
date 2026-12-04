@@ -102,8 +102,14 @@ to the project's latest chat; `omg chats`, `omg chat show`, `stop` and
 does on the event stream (`chat.status`, `chat.item`, `chat.delta`); when it
 needs a yes, a `confirm` item waits for whichever frontend answers first
 (`chat_answer`). Chats are kept in the project's `.ohmygame/chats/`, left out
-of git, previews and shares. Tests use a fake agent; Claude Code and Codex
-come next.
+of git, previews and shares.
+
+Claude Code (`--agent claude`, found on the PATH, in `~/.local/bin` or at
+`OMG_CLAUDE`) runs with your own settings and sign-in, in `acceptEdits` mode
+with `omg` allowed: it asks in the chat before other commands, and the engine
+asks there before anything an agent does from a chat spends credits or
+publishes, whatever flags it passes. An agent can't answer a chat's
+questions. Codex comes next.
 
 `omg` exits 0 ok, 1 failed, 2 usage, 3 unavailable, 4 sign-in needed,
 5 still running (prints the job), 6 outcome unknown, 7 needs `--yes`.

@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { CWD_HEADER, HTTP_STATUS, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
+import { CHAT_HEADER, CWD_HEADER, HTTP_STATUS, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
 import { Default } from "typebox/value";
 import type { EntryCatalog } from "./catalog.ts";
 import { EngineError, errorBody } from "./errors.ts";
@@ -40,9 +40,13 @@ export interface ServerOptions {
   routes?: Map<string, RouteHandler>;
   /** Set for the local network listener: paired devices, and the Host they must use. */
   lan?: Lan;
+  /** Asks the person in the chat a paid or public call came from; true when they said yes. */
+  askInChat?: AskInChat;
   /** Takes the browser back from signing in, at /auth/callback/<id>; this computer's listener only. */
   account?: Account;
 }
+
+export type AskInChat = (request: { chat: string; cwd: string | undefined; entry: EntryDescriptor; title: string; detail?: string; signal: AbortSignal }) => Promise<boolean>;
 
 export function createEngineServer(options: ServerOptions): Server {
   const expected = options.token ? Buffer.from(options.token) : undefined;
@@ -128,9 +132,13 @@ export function createEngineServer(options: ServerOptions): Server {
     options.catalog.validate(entry, input);
     const cwdHeader = request.headers[CWD_HEADER];
     const cwd = typeof cwdHeader === "string" && cwdHeader ? decodeURIComponent(cwdHeader) : undefined;
-    const base = { ...(cwd ? { cwd } : {}), home: options.home };
+    const chatHeader = request.headers[CHAT_HEADER];
+    const chat = typeof chatHeader === "string" && /^[a-z0-9]+$/.test(chatHeader) ? chatHeader : undefined;
+    const base = { ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}), home: options.home };
+    // An agent in a chat can't say yes for the person: spending and publishing wait for them in the chat.
+    const askFirst = chat && options.askInChat && (entry.descriptor.risk === "paid" || entry.descriptor.risk === "public") ? options.askInChat : undefined;
 
-    if (entry.preview && url.searchParams.get("yes") !== "1") {
+    if (!askFirst && entry.preview && url.searchParams.get("yes") !== "1") {
       const confirm = await entry.preview(input, { ...base, signal: new AbortController().signal, progress: () => {} });
       return send(response, HTTP_STATUS.confirm, { ok: false, confirm } satisfies CallResponse);
     }
@@ -139,7 +147,20 @@ export function createEngineServer(options: ServerOptions): Server {
     const value = first === undefined ? undefined : (input as Record<string, unknown>)[first];
     const subject = typeof value === "string" ? (value.length > 200 ? `${value.slice(0, 199)}…` : value) : undefined;
     const about = { ...(cwd && entry.descriptor.scope === "project" ? { cwd } : {}), ...(subject ? { subject } : {}) };
-    const state = options.jobs.start(name, (signal, progress, jobId) => entry.run(input, { ...base, signal, progress, jobId }), about);
+    const state = options.jobs.start(
+      name,
+      async (signal, progress, jobId) => {
+        if (askFirst) {
+          const preview = entry.preview ? await entry.preview(input, { ...base, signal, progress: () => {} }) : undefined;
+          const title = `${entry.descriptor.risk === "paid" ? "Spend credits" : "Make public"}: omg ${entry.descriptor.command.join(" ")}${subject ? ` "${subject.length > 80 ? `${subject.slice(0, 79)}…` : subject}"` : ""}`;
+          progress("Waiting for the person to answer in the chat");
+          const yes = await askFirst({ chat: chat!, cwd, entry: entry.descriptor, title, ...(preview ? { detail: preview.text } : {}), signal });
+          if (!yes) throw new EngineError("failed", "The person said no in the chat. Don't try this again unless they ask for it.");
+        }
+        return entry.run(input, { ...base, signal, progress, jobId });
+      },
+      about,
+    );
     return sendJob(response, await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS)));
   }
 

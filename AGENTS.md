@@ -61,6 +61,9 @@ before changing anything.
   shell) get a profile in the temp folder or have the folders this run made
   removed by name afterwards; `test/leftovers.ts` fails a test run that adds
   to the home folder or the login keychain.
+- A real Claude Code run in a temp folder leaves a folder named after it in
+  `~/.claude/projects/`, even with `--no-session-persistence`; delete it by
+  the temp folder's name when done (H1 left six until M6).
 - When a check decides the next step (commit, amend), read its exit status:
   `cmd | tail` reports `tail`'s.
 - On macOS temp folders are symlinks (`/var` → `/private/var`); tests that

@@ -116,6 +116,10 @@ writeFileSync(path.join(run, "result.json"), `${JSON.stringify(result, null, 2)}
 // Keep the game (not the engine home: it may hold copied settings).
 cpSync(game, path.join(run, "game"), { recursive: true });
 rmSync(work, { recursive: true, force: true });
+// Claude Code keeps a folder per working directory in ~/.claude/projects; the one for this run's folder goes too.
+const claudeProjects = path.join(os.homedir(), ".claude", "projects");
+for (const name of existsSync(claudeProjects) ? readdirSync(claudeProjects) : [])
+  if (name.includes(path.basename(work))) rmSync(path.join(claudeProjects, name), { recursive: true, force: true });
 console.log(JSON.stringify(result, null, 2));
 
 function claudeStats(events: Record<string, any>[]) {

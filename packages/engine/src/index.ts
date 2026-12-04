@@ -19,3 +19,4 @@ export { shareModule } from "./share/module.ts";
 export { buildGame, gameContents, writeZip, MAX_SHARE_BYTES, type GameContents } from "./share/pack.ts";
 export { chatModule, Chats, describeItem, type AgentDriver, type ChatOptions, type DriverSession, type DriverSink, type StartOptions } from "./chat/module.ts";
 export { fakeDriver } from "./chat/fake.ts";
+export { claudeDriver, claudePath, describeTool, type ClaudeOptions } from "./chat/claude.ts";

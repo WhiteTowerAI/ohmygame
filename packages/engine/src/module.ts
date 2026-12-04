@@ -3,7 +3,7 @@ import type { EntryDescriptor, EventType } from "@omg/protocol";
 import type { Config } from "./config.ts";
 import type { AccountAccess } from "./account.ts";
 import type { LanAccess } from "./lan.ts";
-import type { RouteHandler } from "./server.ts";
+import type { AskInChat, RouteHandler } from "./server.ts";
 
 /** What a module gets from the engine it extends. */
 export interface ModuleContext {
@@ -22,6 +22,8 @@ export interface ModuleContext {
   onCall(listener: (entry: EntryDescriptor, cwd: string | undefined) => void): void;
   /** Adds a read-only `GET /v1/<name>` route, signed in like the rest. Part of the protocol: document it. */
   route(name: string, handler: RouteHandler): void;
+  /** Answers paid and public calls made from a chat (the chat module). */
+  askInChat(handler: AskInChat): void;
   /** The local network listener, for serving paired devices too. */
   lan: LanAccess;
   /** The signed-in account, for calling the cloud. */

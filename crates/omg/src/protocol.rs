@@ -8,6 +8,8 @@ pub const PROTOCOL_VERSION: u64 = 1;
 pub const ENDPOINT_FILE: &str = "run/endpoint.json";
 pub const CATALOG_FILE: &str = "catalog.json";
 pub const CWD_HEADER: &str = "x-omg-cwd";
+/// Names the engine chat an agent runs in (from `OMG_CHAT`): its paid and public calls wait for the person there.
+pub const CHAT_HEADER: &str = "x-omg-chat";
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Endpoint {

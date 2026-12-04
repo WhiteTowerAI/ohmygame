@@ -201,6 +201,8 @@ export const HTTP_STATUS = {
 
 /** Header carrying the caller's working folder, percent-encoded UTF-8. */
 export const CWD_HEADER = "x-omg-cwd";
+/** Names the chat a coding agent runs in (its `OMG_CHAT`): paid and public calls wait for the person to answer there. */
+export const CHAT_HEADER = "x-omg-chat";
 /** Sent by a signed-in browser (cookie, no token) on every request; required on those that change things. */
 export const WEB_HEADER = "x-omg-web";
 

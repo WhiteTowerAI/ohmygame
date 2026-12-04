@@ -3,6 +3,7 @@
 // can answer the agent's questions. One agent process per chat, started when the chat is, stopped after a while
 // with nothing to do; the next message resumes the agent's own session.
 import { randomBytes } from "node:crypto";
+import path from "node:path";
 import type { ChatAnswer, ChatItem, ChatItemEvent, ChatStatus, ChatStatusEvent, ChatSummary, ChatDeltaEvent } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
@@ -139,6 +140,19 @@ export class Chats {
     }
   }
 
+  /** Asks the person during a turn; "no" when there is no turn, or when `signal` aborts first. */
+  ask(chat: Chat, request: { title: string; detail?: string; always: boolean }, signal?: AbortSignal): Promise<ChatAnswer> {
+    if (!chat.turn || signal?.aborted) return Promise.resolve("no");
+    this.#flush(chat);
+    const item = this.#add(chat, { kind: "confirm", title: request.title, always: request.always, ...(request.detail ? { detail: request.detail } : {}) });
+    this.#status(chat, "waiting");
+    chat.turn.progress(`Waiting for a yes: ${request.title} (omg chat answer ${item.id} yes --chat ${chat.meta.id})`);
+    return new Promise<ChatAnswer>((resolve) => {
+      chat.confirms.set(item.id, resolve);
+      signal?.addEventListener("abort", () => chat.confirms.has(item.id) && this.#answer(chat, item.id, "no", resolve), { once: true });
+    });
+  }
+
   /** Stops the current turn; questions still open are answered no. */
   stop(chat: Chat): boolean {
     if (!chat.turn || !chat.agent) return false;
@@ -184,7 +198,7 @@ export class Chats {
       {
         cwd: chat.project,
         ...(chat.meta.session ? { resume: chat.meta.session } : {}),
-        env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id },
+        env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
       },
       {
         session: (id) => {
@@ -213,14 +227,7 @@ export class Chats {
           this.#save(chat, changed);
           chat.turn?.progress(title);
         },
-        confirm: (request) => {
-          if (!live() || !chat.turn) return Promise.resolve("no");
-          this.#flush(chat);
-          const item = this.#add(chat, { kind: "confirm", title: request.title, always: request.always, ...(request.detail ? { detail: request.detail } : {}) });
-          this.#status(chat, "waiting");
-          chat.turn.progress(`Waiting for a yes: ${request.title} (omg chat answer ${item.id} yes --chat ${chat.meta.id})`);
-          return new Promise<ChatAnswer>((resolve) => chat.confirms.set(item.id, resolve));
-        },
+        confirm: (request) => (live() ? this.ask(chat, request) : Promise.resolve("no")),
         ended: (outcome) => {
           if (!live()) return;
           this.#flush(chat);
@@ -318,6 +325,12 @@ export class Chats {
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
+/** The folder of the omg that started the engine (`OMG_CLI`) first on the agent's PATH, so its `omg` reaches this engine. */
+function agentPath(): { PATH?: string } {
+  const cli = process.env.OMG_CLI;
+  return cli ? { PATH: [path.dirname(cli), process.env.PATH].filter(Boolean).join(path.delimiter) } : {};
+}
+
 const key = (project: string, id: string) => `${project}\0${id}`;
 const now = () => new Date().toISOString();
 const oneLine = (text: string, length: number) => {
@@ -359,6 +372,12 @@ export function chatModule(options: ChatOptions): EngineModule {
   return (context) => {
     const chats = new Chats(options, context);
     const project = (cwd: string | undefined) => projectRoot(cwd ?? process.cwd());
+    // Paid and public calls an agent makes from a chat wait for the person there.
+    context.askInChat(async (request) => {
+      const known = chats.find(await project(request.cwd), request.chat);
+      const answer = known ? await chats.ask(known, { title: request.title, ...(request.detail ? { detail: request.detail } : {}), always: false }, request.signal) : "no";
+      return answer !== "no";
+    });
     const named = async (cwd: string | undefined, id: string | undefined) => {
       const root = await project(cwd);
       const chat = chats.find(root, id);
@@ -453,6 +472,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           chat: chatInput,
         }),
         async run(input, call) {
+          if (call.chat) throw new EngineError("unauthorized", "Only the person answers questions in a chat; an agent in one can't.");
           const chat = await named(call.cwd, input.chat);
           const item = chats.answer(chat, input.question, input.answer);
           return { text: `Answered ${input.answer}: ${item.kind === "confirm" ? item.title : ""}`, data: { item } };

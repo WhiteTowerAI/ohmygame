@@ -1,7 +1,7 @@
 //! HTTP calls to the engine.
 
 use crate::output::{CliError, Exit};
-use crate::protocol::{Endpoint, CWD_HEADER};
+use crate::protocol::{Endpoint, CHAT_HEADER, CWD_HEADER};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -40,6 +40,10 @@ impl Client {
             .request(method, &format!("{}{}", self.endpoint.url, path))
             .set("authorization", &format!("Bearer {}", self.endpoint.token))
             .set("content-type", "application/json");
+        let request = match std::env::var("OMG_CHAT") {
+            Ok(chat) if !chat.is_empty() && chat.bytes().all(|byte| byte.is_ascii_alphanumeric()) => request.set(CHAT_HEADER, &chat),
+            _ => request,
+        };
         match std::env::current_dir() {
             Ok(cwd) => request.set(CWD_HEADER, &percent_encode(&cwd.to_string_lossy())),
             Err(_) => request,
