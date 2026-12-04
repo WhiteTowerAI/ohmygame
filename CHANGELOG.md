@@ -35,6 +35,8 @@ Older versions are documented in
   ([#1343](https://github.com/WhiteTowerAI/ohmygame/pull/1343) by @dogxii, [#1346](https://github.com/WhiteTowerAI/ohmygame/pull/1346) by @dogxii, [#1347](https://github.com/WhiteTowerAI/ohmygame/pull/1347) by @dogxii, [#1349](https://github.com/WhiteTowerAI/ohmygame/pull/1349) by @dogxii, [#1372](https://github.com/WhiteTowerAI/ohmygame/pull/1372) by @dogxii)
 - A Canvas document changed in two places at once keeps both edits when they touch different lines; only edits to the same lines are a conflict.
   ([#1376](https://github.com/WhiteTowerAI/ohmygame/pull/1376) by @dogxii)
+- Opening a plugin in Plugins → Discover shows it in a dialog over the cards; ← and → step to the next one, and Esc closes it.
+  ([#1371](https://github.com/WhiteTowerAI/ohmygame/pull/1371) by @dogxii)
 - A Community game's page shows views and likes the way its card does.
   ([#1348](https://github.com/WhiteTowerAI/ohmygame/pull/1348) by @dogxii)
 - Checkpoints of large projects are faster and hold up the app less.
