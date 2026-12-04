@@ -68,7 +68,7 @@ describe("PluginsSettings", () => {
   it("renders the plugin catalog", () => {
     const html = renderToStaticMarkup(<PluginsSettings onPluginChange={() => undefined} onTryPlugin={async () => undefined} />);
 
-    expect(html).toContain("<h1>Plugins</h1>");
+    expect(html).toContain("<h1 class=\"visually-hidden\">Plugins</h1>");
     expect(html).toContain("Loading plugins");
     expect(html).toContain('role="tablist"');
     expect(html).toContain('role="tabpanel"');

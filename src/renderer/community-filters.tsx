@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { t } from "./i18n.js";
 import type { CommunityGame } from "../shared/contracts.js";
 import { FilterChips, SearchInput, Select } from "./ui/index.js";
@@ -54,14 +55,15 @@ export function filterCommunityGames<T extends CommunityGame>(
 export function CommunityToolbar({
   value,
   onChange,
-  search = false,
   count,
+  children,
 }: {
   value: CommunityFilters;
   onChange: (filters: CommunityFilters) => void;
-  search?: boolean;
   /** How many games the filters leave, announced to screen readers. */
   count?: number;
+  /** The page's search and actions, after the filters. */
+  children?: ReactNode;
 }) {
   return (
     <div className="community-filters">
@@ -80,28 +82,26 @@ export function CommunityToolbar({
           { value: "likes", label: t("community.mostLiked") },
         ]}
       />
-      <span className="community-spacer" />
       {count !== undefined ? (
         // Read out as the filters change; the grid itself shows how many there are.
         <span className="visually-hidden" role="status">
           {t("community.gameCount", { count })}
         </span>
       ) : null}
-      <Select<CommunityFilters["period"]>
-        size="sm"
-        label={t("community.firstListed")}
-        value={value.period}
-        onChange={(period) => onChange({ ...value, period })}
-        options={[
-          { value: "all", label: t("community.anyTime") },
-          { value: "week", label: t("community.pastWeek") },
-          { value: "month", label: t("community.pastMonth") },
-        ]}
-      />
-      {search ? (
-        // A profile lists one creator's games, so its search is for games only.
-        <CommunitySearch size="sm" value={value} onChange={onChange} placeholder={t("community.searchGames")} />
-      ) : null}
+      {/* The time, search and actions keep together, so they move to the next row as one. */}
+      <div className="community-filters-end">
+        <Select<CommunityFilters["period"]>
+          label={t("community.firstListed")}
+          value={value.period}
+          onChange={(period) => onChange({ ...value, period })}
+          options={[
+            { value: "all", label: t("community.anyTime") },
+            { value: "week", label: t("community.pastWeek") },
+            { value: "month", label: t("community.pastMonth") },
+          ]}
+        />
+        {children}
+      </div>
     </div>
   );
 }
@@ -109,17 +109,14 @@ export function CommunityToolbar({
 export function CommunitySearch({
   value,
   onChange,
-  size,
   placeholder = t("community.searchPlaceholder"),
 }: {
   value: CommunityFilters;
   onChange: (filters: CommunityFilters) => void;
-  size?: "sm" | "md";
   placeholder?: string;
 }) {
   return (
     <SearchInput
-      size={size}
       value={value.search}
       onChange={(search) => onChange({ ...value, search })}
       label={t("community.search")}

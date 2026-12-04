@@ -285,6 +285,7 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
   const selectedId = installedSelection?.plugin.id;
   const selectedDraft = inInstalled && draftId ? workspaces.sessions?.find(session => session.id === draftId) : undefined;
   const showInstalledDetail = Boolean((selectedId || selectedDraft) && (!compact || pluginId));
+  const installedListed = installedGroups.length > 0 || showInstalledDetail;
   useEffect(() => {
     if (!inInstalled || !pluginId) return;
     setLastInstalledId(pluginId);
@@ -378,14 +379,14 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
       {updatedAll.failed.length ? updatedAll.failed.join("; ") : null}
     </Alert> : null}
     {/* Nothing to list: the panel says so across its width, with the next step. */}
-    {workspaces.error && !installedGroups.length && !showInstalledDetail ? <Alert tone="danger" title={t("pluginBuilder.loadFailed", { error: workspaces.error })} /> : null}
-    {!installedGroups.length && !showInstalledDetail ? tab === "mine"
+    {workspaces.error && !installedListed ? <Alert tone="danger" title={t("pluginBuilder.loadFailed", { error: workspaces.error })} /> : null}
+    {!installedListed ? tab === "mine"
       ? <Empty fill title={normalizedQuery ? t("plugins.noMatch") : t("plugins.noneMine")} description={normalizedQuery ? undefined : t("plugins.noneMineHint")}
         action={normalizedQuery ? undefined : <Button icon={<Sparkles size="sm" />} onClick={createWithAi}>{t("plugins.createWithAi")}</Button>} />
       : <Empty fill title={groups.length ? t("plugins.noMatch") : t("plugins.noneInstalled")} action={!groups.length
         ? <Button icon={<Package size="sm" />} onClick={() => setTab("discover")}>{t("plugins.discoverTab")}</Button> : undefined} />
     : null}
-    <div className="installed-plugins" data-compact={compact || undefined} hidden={!installedGroups.length && !showInstalledDetail}>
+    <div className="installed-plugins" data-compact={compact || undefined} hidden={!installedListed}>
       <aside ref={inventoryRef} className="installed-plugin-inventory" aria-label={t(`plugins.${listTab}Tab`)} hidden={compact && showInstalledDetail}>
         {workspaces.error ? <Alert tone="danger" title={t("pluginBuilder.loadFailed", { error: workspaces.error })} /> : null}
         {installedGroups.length ? installedGroups.map((group) => <section key={group.id} className="installed-plugin-group" aria-label={group.title}>
@@ -431,30 +432,33 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
   </>;
 
   const pageError = error ?? everyProject.error ?? pluginMenu.error;
-  return <section ref={pageRef} className="plugins-page">
+  // Only a plugin's own page reads at the narrow width; the cards and the list beside a plugin widen.
+  const ownPage = Boolean(page && !inInstalled && !split);
+  // A list beside a plugin takes the window's height, and each scrolls on its own.
+  const besideList = split || (phase === "ready" && inInstalled && installedListed);
+  return <section ref={pageRef} className={`plugins-page${ownPage ? "" : " page-wide"}${besideList ? " is-split" : ""}`}>
     {safeMode ? <div className="plugins-safe-mode"><Alert tone="danger" title={t("pluginSafeMode.title")} action={runtimeService
       ? <Button size="sm" onClick={() => restart(false)}>{t("pluginSafeMode.restartNormally")}</Button> : undefined}>
       {t("pluginSafeMode.hint")}
     </Alert></div> : null}
     {phase === "ready" && pageError ? <Alert tone="danger" title={pageError} /> : null}
-    {page && !inInstalled && !split ? <>
+    {ownPage ? <>
       <div className="plugins-back">
         <Button variant="ghost" icon={<ChevronLeft size="sm" />} onClick={showCatalog}>{t("plugins.title")}</Button>
       </div>
       {pluginPage()}
     </> : <>
-      <SidebarPageHeader title={t("plugins.title")} actions={<div className="plugins-toolbar">
+      <SidebarPageHeader title={t("plugins.title")} lead={<Tabs<PluginsTab> variant="pills" label={t("plugins.title")} value={tab} onChange={setTab} tabs={[
+        { value: "discover", label: t("plugins.discoverTab") },
+        { value: "installed", label: t("plugins.installedTab"), attention: toUpdate.length ? t("plugins.updatesAvailable") : undefined },
+        { value: "mine", label: t("plugins.mineTab"), attention: toUpdate.some(({ plugin }) => isMine(plugin)) ? t("plugins.updatesAvailable") : undefined },
+      ]} />} actions={<div className="plugins-toolbar">
         {/* One search for whichever tab is open. */}
         <SearchInput value={query} onChange={search} placeholder={t(tab === "installed" ? "plugins.searchInstalled" : tab === "mine" ? "plugins.searchMine" : "plugins.search")} label={t("plugins.searchLabel")} />
         <DropdownMenu placement="bottom-end" items={addItems} trigger={(props) => (
           <Button {...props} variant="primary" icon={<CirclePlus size="sm" />}>{t("plugins.add")}</Button>
         )} />
       </div>} />
-      <Tabs<PluginsTab> variant="pills" label={t("plugins.title")} value={tab} onChange={setTab} tabs={[
-        { value: "discover", label: t("plugins.discoverTab") },
-        { value: "installed", label: t("plugins.installedTab"), attention: toUpdate.length ? t("plugins.updatesAvailable") : undefined },
-        { value: "mine", label: t("plugins.mineTab"), attention: toUpdate.some(({ plugin }) => isMine(plugin)) ? t("plugins.updatesAvailable") : undefined },
-      ]} />
       <div className="plugins-panel" role="tabpanel" aria-label={t(`plugins.${tab}Tab`)}>
         {/* An open plugin's page says itself when it's loading, and keeps what's typed in it while the service reconnects. */}
         {split ? discoverTab : <>

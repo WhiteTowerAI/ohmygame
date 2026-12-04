@@ -189,7 +189,11 @@ without a position is placed automatically. Pan and zoom are not part of the
 project: the app keeps each board's view in `canvas-views.json` with the
 project's app data, and fits a board it hasn't shown to its nodes. A version 1
 board, whose layout lived in `editor/<board-id>.json`, is rewritten as one file
-the first time it opens, and its view is kept on that computer.
+the first time it opens, and its view is kept on that computer. A version 1
+board that arrives in a project made from an example or an imported archive
+keeps its nodes but not its view, which was made on another screen: it opens
+fitted. The first fit follows nodes that grow as their images and documents
+load, until they settle or the person moves the view.
 The agent usually edits only the semantic files. Deleting a board or node
 keeps its documents, tables and media.
 
