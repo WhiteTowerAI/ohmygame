@@ -523,6 +523,8 @@ it("serves the public contract from the daemon without the app token", async () 
     "generate_video",
     "generate_audio",
     "canvas_check",
+    "canvas_read",
+    "canvas_edit",
     "canvas_initialize",
     "generate_canvas_media",
     "game_use",

@@ -51,7 +51,7 @@ describe("canvas core operations", () => {
     // The node goes before what read it; the board is only checked at the end.
     expect(() => applyCanvasOps(before, [{ op: "remove-node", id: "brief" }, { op: "remove-edge", id: "brief-hero" }, { op: "update-node", id: "hero", patch: { data: { promptSource: null } } }])).not.toThrow();
     expect(() => applyCanvasOps(before, [{ op: "remove-node", id: "brief" }])).toThrow(/edge brief-hero references a missing Node/);
-    expect(() => applyCanvasOps(before, [{ op: "update-node", id: "hero", patch: { data: { params: { resolution: "8K" } } } }])).toThrow(/\/nodes\/1/);
+    expect(() => applyCanvasOps(before, [{ op: "update-node", id: "hero", patch: { data: { params: { resolution: "8K" } } } }])).toThrow(/^Node hero \/data/);
     expect(() => applyCanvasOps(before, [{ op: "update-node", id: "hero", patch: { width: 300 } }])).toThrow(/image nodes size to their content/);
     expect(() => applyCanvasOps(before, [{ op: "add-node", node: { ...text("loose"), position: undefined } as unknown as AssetCanvasNode }])).toThrow(/has no position/);
     for (const patch of [{ id: "other" }, { type: "image" }, JSON.parse('{"__proto__":{"x":1}}')]) {
