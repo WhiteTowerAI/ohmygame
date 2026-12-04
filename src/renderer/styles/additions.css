@@ -548,14 +548,15 @@ button.project-skill:hover strong,
   white-space: normal;
 }
 
-/* What a plugin asks for, one line per kind of access (plugin-consent-dialog.tsx):
-   a gray group like the information beside it, hairlines starting after the icons. */
+/* What a plugin asks for, one line per kind of access (plugin-consent-dialog.tsx),
+   in an outlined box with a line between kinds. */
 .plugin-capability-list {
   display: grid;
   margin: var(--space-2) 0 0;
-  padding: 0 var(--space-3);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-raised);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
   list-style: none;
 }
 
@@ -563,10 +564,11 @@ button.project-skill:hover strong,
   display: flex;
   align-items: flex-start;
   gap: var(--space-3);
+  padding: 10px var(--space-3);
   font-size: var(--text-md);
 }
 
-.plugin-capability-list > li + li .plugin-capability-text {
+.plugin-capability-list > li + li {
   border-top: 1px solid var(--color-border);
 }
 
@@ -576,7 +578,6 @@ button.project-skill:hover strong,
   place-items: center;
   width: 20px;
   height: 20px;
-  margin-top: 10px;
   color: var(--color-text-secondary);
 }
 
@@ -593,24 +594,25 @@ button.project-skill:hover strong,
 
 .plugin-capability-text {
   display: grid;
-  flex: 1;
-  gap: 2px;
+  gap: 6px;
   min-width: 0;
-  padding: 10px 0;
   line-height: 20px;
 }
 
-/* The hosts and programs, as plain text; one an update newly asks for is blue
-   and marked with a plus, like an added line. */
+/* The hosts and programs, each a tag; one an update newly asks for is outlined
+   in blue and marked with a plus, like an added line. */
 .plugin-capability-items {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 var(--space-3);
+  gap: 4px;
 }
 
 .plugin-capability-items code {
   max-width: 100%;
   overflow: hidden;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
   color: var(--color-text-secondary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -620,6 +622,8 @@ button.project-skill:hover strong,
 }
 
 .plugin-capability-items code.is-new {
+  outline: 1px solid var(--color-accent);
+  outline-offset: -1px;
   color: var(--color-accent);
 }
 
