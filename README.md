@@ -62,10 +62,11 @@ coding agent you already use: [first run](https://ohmygame.ai/docs/first-run/).
   Godot, Unity, Unreal Engine, Blender, Aseprite, Tiled, and platforms like
   WeChat and Douyin Mini Games. Or
   [make your own](https://ohmygame.ai/docs/plugins/make/).
-- **Add Skills of your own.** A Skill teaches the agent one kind of work, like a
-  pixel style or hit feel. Add one from GitHub, a folder, or a ZIP, for every
-  project or for one project, and see its pictures, video, and sound on its
-  page in **Skills**.
+- **Add Skills.** A Skill teaches the agent one kind of work, like a pixel
+  style or hit feel. Install one from **Discover** in **Skills**, or from
+  GitHub, a folder, or a ZIP, for every project or for one project. Save one
+  from a conversation that went well, and
+  [publish your own](https://ohmygame.ai/docs/skills/publish/).
 - **Bring your own agent.** Run OhMyGame on Claude Code, Codex, or OpenCode, or
   on any of 40+ model providers with your own keys. No per-run credits. It
   works the other way too: use the canvas, media generation, and playtesting
@@ -101,7 +102,8 @@ played online with friends with no server of your own. See
 Guides for using OhMyGame are at **[ohmygame.ai/docs](https://ohmygame.ai/docs/)**:
 [install](https://ohmygame.ai/docs/install/),
 [first run](https://ohmygame.ai/docs/first-run/),
-[models](https://ohmygame.ai/docs/models/), and
+[models](https://ohmygame.ai/docs/models/),
+[Skills](https://ohmygame.ai/docs/skills/), and
 [plugins](https://ohmygame.ai/docs/plugins/).
 
 Technical references live in this repo under [`docs/`](docs/README.md), such as
