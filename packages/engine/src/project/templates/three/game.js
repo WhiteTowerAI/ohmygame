@@ -1,6 +1,7 @@
 // A starting point with three.js (vendor/three.module.js, no network needed): move the cube with the arrow keys or
 // WASD, or hold and drag on a touch screen, and collect the spheres. Replace it with the real game; three.js docs:
-// https://threejs.org/docs
+// https://threejs.org/docs. For models (.glb), GLTFLoader is in vendor/addons:
+// import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import * as THREE from "three";
 
 const ARENA = 12;

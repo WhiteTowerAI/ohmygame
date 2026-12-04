@@ -312,6 +312,21 @@ describe("with the engine", () => {
     expect(readFileSync(path.join(game, "notes.txt"), "utf8")).toBe("hi");
   });
 
+  test("the Blender plugin's template plays its model without Blender", () => {
+    const blenderHome = path.join(home, "blender-home");
+    mkdirSync(blenderHome);
+    const there = (cwd: string, ...args: string[]) => run({ home: blenderHome, cwd }, args);
+    try {
+      expect(there(blenderHome, "plugin", "add", path.join(root, "plugins/blender"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed blender 0.1.0: 4 entries") });
+      expect(there(blenderHome, "new", "robot", "--template", "blender/three").stdout).toContain("Made robot from the Three.js + Blender template:");
+      const played = JSON.parse(there(path.join(blenderHome, "robot"), "play", "--json", "--settle", "800", "--step", "hold ArrowLeft 300").stdout);
+      expect(played.result.data).toMatchObject({ state: { loaded: true, animations: ["Idle", "Walk"] }, errors: [] });
+      expect(played.result.data.state.player.x).toBeLessThan(0);
+    } finally {
+      run({ home: blenderHome }, ["stop", "--no-start"]);
+    }
+  }, 60_000);
+
   test("omg doctor says what this computer lacks, and bundles a report without tokens", async () => {
     const doctorHome = path.join(home, "doctor-home");
     const plugin = path.join(doctorHome, "needs-tool");

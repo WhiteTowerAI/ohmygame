@@ -1,6 +1,6 @@
 # 插件
 
-一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](../experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)（模型商，要密钥）、[`plugins/fal/`](../plugins/fal/)（图片、视频、3D、音效，走 fal.ai 的队列）、[`plugins/openai/`](../plugins/openai/)（GPT Image）、[`plugins/pixel-sprites/`](../plugins/pixel-sprites/)（素材来源，下载数据到 `host.data`，带面板）、[`plugins/godot/`](../plugins/godot/)（引擎类：起 Godot、模板、网页导出）、[`plugins/aseprite/`](../plugins/aseprite/)（工具类：起 Aseprite 导出精灵表、跑 Lua 脚本）、[`plugins/tiled/`](../plugins/tiled/)（工具类加模板：Tiled 地图和读它的 Phaser 游戏）。
+一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](../experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)（模型商，要密钥）、[`plugins/fal/`](../plugins/fal/)（图片、视频、3D、音效，走 fal.ai 的队列）、[`plugins/openai/`](../plugins/openai/)（GPT Image）、[`plugins/pixel-sprites/`](../plugins/pixel-sprites/)（素材来源，下载数据到 `host.data`，带面板）、[`plugins/godot/`](../plugins/godot/)（引擎类：起 Godot、模板、网页导出）、[`plugins/aseprite/`](../plugins/aseprite/)（工具类：起 Aseprite 导出精灵表、跑 Lua 脚本）、[`plugins/tiled/`](../plugins/tiled/)（工具类加模板：Tiled 地图和读它的 Phaser 游戏）、[`plugins/blender/`](../plugins/blender/)（工具类加模板：`.blend` 导出 glTF，three.js 游戏）。
 
 ## omg-plugin.json
 
@@ -123,6 +123,8 @@ const call = (entry, input = {}) =>
 [`plugins/aseprite/`](../plugins/aseprite/)：`omg aseprite export <文件>` 把 `.aseprite` 导出成 `assets/` 里的 PNG 精灵表和 JSON（帧按序号命名的 hash 格式，Phaser 的 `load.aseprite` 加 `anims.createFromAseprite` 直接能用；默认紧排，`--grid` 等大格子，`--scale` 整数放大，`--trim`），导出后查每帧在图里、每个标签指向存在的帧；`script <lua>` 不开窗口跑 Lua 脚本（Aseprite 改图的正路，`--param` 给 `app.params`）；`open`、`status`。和旧版比：旧版是一份 Skill，教 Agent 自己找 Aseprite（含 Steam、Windows）、拼导出命令、自己检查；Next 把这些做进条目，Agent 只给文件名。没搬：Windows 上找 Aseprite。注意：macOS 上 Aseprite 不认 HOME，每次运行都会改写这个人的 `~/Library/Application Support/Aseprite/aseprite.ini`（批量模式不加最近文件），和他自己打开一样。
 
 [`plugins/tiled/`](../plugins/tiled/)：模板 `tiled/phaser`（`omg new <文件夹> --template tiled/phaser`）是一张 Tiled 的 JSON 地图 `maps/level.tmj` 加读它的 Phaser 平台跳跃：`ground` 层里属性 `solid` 的图块挡人，`objects` 层放玩家和金币，改地图不用改代码。`omg tiled export <地图>`：`.tmx` 用 Tiled 的 `--export-map json --embed-tilesets` 导出成 JSON（Phaser 只认嵌进去的图块集）；`.tmj` 本来就是游戏能读的，只检查。都查 Phaser 读得了：不是无限地图、图块集在文件里、图块集的图片在项目里。没装 Tiled 时 `.tmj` 照样查，`.tmx` 说去哪下。`open`、`status`。和旧版比：旧版是一份 Skill 加说明，教 Agent 自己找 Tiled、拼命令；Next 118 行条目加一个模板。没搬：Windows 上找 Tiled。真 Tiled 还没在本机跑过（见[真机清单](real-device.zh-CN.md#m7自己用-next-做一个游戏)第 7 行）。
+
+[`plugins/blender/`](../plugins/blender/)：`omg blender export <文件>.blend` 不开窗口跑 Blender，把整个场景导出成 `.glb`（默认放在 `.blend` 旁边、同名；应用修改器，每个动作一个动画片段，NLA 里的动作各自导出），再读回 `.glb` 说网格、三角形、材质和动画，三角形太多（20 万以上）提醒一句；`script <py>` 不开窗口跑 Python（`--file` 先打开一个 `.blend`，`--arg` 放在 `--` 后面），Python 出错就算失败；`open`、`status`。模板 `blender/three`：一个 Blender 做的小机器人（`models/hero.blend` 和导出的 `hero.glb`，有 Idle、Walk 两个动画），three.js 用 `GLTFLoader` 读，走路时放 Walk；GLTFLoader 也放进了引擎自带的 Three.js 模板（`vendor/addons/`，导入写 `three/addons/…`）。批量运行用出厂设置（`--factory-startup`），Blender 的用户文件夹指到插件自己的 `host.data`：在本机查过，Blender 5.0.1 这样跑不往这个人的 `~/Library/Application Support/Blender` 和程序包里写东西。`open` 用这个人自己的设置。旧版没有 Blender 插件。没搬：Windows 上找 Blender。
 
 ## 生成（M8）
 

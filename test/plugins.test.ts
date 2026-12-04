@@ -421,6 +421,56 @@ describe("the Tiled plugin", () => {
   });
 });
 
+describe("the Blender plugin", () => {
+  const PATH = process.env.PATH;
+  let log: string;
+  let bin: string;
+  beforeEach(() => {
+    // A fake blender first on the PATH, where the plugin looks for it.
+    bin = path.join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "blender"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-blender.ts"))} "$@"\n`, { mode: 0o755 });
+    log = path.join(home, "blender.log");
+    process.env.PATH = `${bin}${path.delimiter}${PATH}`;
+    process.env.FAKE_BLENDER_LOG = log;
+  });
+  afterEach(() => {
+    process.env.PATH = PATH;
+    for (const name of ["FAKE_BLENDER_LOG", "FAKE_BLENDER_EMPTY", "FAKE_BLENDER_HEAVY"]) delete process.env[name];
+  });
+
+  test("starts a three.js game on a Blender model, exports .blend files to .glb and runs scripts, in Blender's own settings folder", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    await client().run("plugin_add", { source: path.resolve("plugins/blender") }, { yes: true });
+    const folder = path.join(home, "robot");
+    await client(home).run("project_new", { folder, template: "blender/three" });
+    expect(["index.html", "game.js", "AGENTS.md", "models/hero.blend", "models/hero.glb", "vendor/three.module.js", "vendor/addons/loaders/GLTFLoader.js", "vendor/addons/utils/SkeletonUtils.js"].every((file) => existsSync(path.join(folder, file)))).toBe(true);
+    expect(existsSync(path.join(folder, "make-hero.py"))).toBe(false);
+    expect((await client(folder).run("blender_status", {})).text).toBe(`Blender 5.0.1 (hash a3db93c5b259 built 2025-12-16 01:51:40): ${path.join(bin, "blender")}`);
+
+    const exported = await client(folder).run("blender_export", { file: "models/hero.blend" });
+    expect(exported.text).toBe("Exported models/hero.blend to models/hero.glb (1 KB): 3 meshes, 1,240 triangles, 2 materials.\nAnimations: Idle, Walk.");
+    expect(exported.files).toEqual([path.join(folder, "models/hero.glb")]);
+    const call = readFileSync(log, "utf8").trim().split("\n").at(-1)!;
+    // Without its window, factory settings, Python errors failing the run, settings in the plugin's folder.
+    expect(call).toMatch(/^--background models\/hero\.blend --factory-startup --python-exit-code 1 --python-expr <code> -- models\/hero\.glb 1 1 \| .+\/blender-user$/);
+    expect(call.split(" | ")[1]!.startsWith(home)).toBe(true);
+    expect((await client(folder).run("blender_export", { file: "models/hero.blend", to: "out", name: "still", animations: false })).text).toBe("Exported models/hero.blend to out/still.glb (1 KB): 3 meshes, 1,240 triangles, 2 materials.\nNo animations.");
+    process.env.FAKE_BLENDER_HEAVY = "1";
+    expect((await client(folder).run("blender_export", { file: "models/hero.blend" })).text).toContain("250,000 triangles is a lot for a web game on a phone");
+    process.env.FAKE_BLENDER_EMPTY = "1";
+    await expect(client(folder).run("blender_export", { file: "models/hero.blend" })).rejects.toMatchObject({ body: { message: "models/hero.blend has no meshes to export; models/hero.glb is empty." } });
+    await expect(client(folder).run("blender_export", { file: "models/gone.blend" })).rejects.toMatchObject({ body: { message: "There is no models/gone.blend in this project." } });
+    await expect(client(folder).run("blender_export", { file: "../hero.blend" })).rejects.toMatchObject({ body: { message: expect.stringContaining("must be a path inside the project") } });
+
+    writeFileSync(path.join(folder, "grow.py"), "import bpy\n");
+    writeFileSync(path.join(folder, "broken.py"), "raise ValueError('no hero')\n");
+    expect((await client(folder).run("blender_script", { script: "grow.py", file: "models/hero.blend", arg: ["2"] })).text).toBe("Ran grow.py. It printed:\nran grow.py with models/hero.blend: 2");
+    await expect(client(folder).run("blender_script", { script: "broken.py" })).rejects.toMatchObject({ body: { message: expect.stringContaining("broken.py failed in Blender (exit 1):\nTraceback") } });
+    // Not "without Blender": the plugin also looks in /Applications, where a real one may be.
+  });
+});
+
 describe("the fal and OpenAI plugins", () => {
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();

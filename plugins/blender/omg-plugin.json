@@ -1,0 +1,23 @@
+{
+  "name": "blender",
+  "version": "0.1.0",
+  "description": "3D models with Blender: export .blend files to the glTF games load, run Blender's Python to make or change them, and a three.js template",
+  "programs": {
+    "blender": {
+      "about": "Blender 4.2 or later, from blender.org (on a Mac, into Applications)",
+      "find": [
+        "blender",
+        "/Applications/Blender.app/Contents/MacOS/Blender",
+        "~/Applications/Blender.app/Contents/MacOS/Blender",
+        "~/Library/Application Support/Steam/steamapps/common/Blender/Blender.app/Contents/MacOS/Blender",
+        "~/.steam/steam/steamapps/common/Blender/blender",
+        "/usr/bin/blender",
+        "/usr/local/bin/blender",
+        "/snap/bin/blender",
+        "/var/lib/flatpak/exports/bin/org.blender.Blender"
+      ]
+    }
+  },
+  "templates": "./templates",
+  "entries": "./entries.mjs"
+}
