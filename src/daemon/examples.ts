@@ -6,6 +6,7 @@ import { PROJECT_FILE_NAME } from "../shared/project-file.js";
 import { LoopbackFileServer } from "./loopback-file-server.js";
 import { ProjectWorkspaceError, type ProjectManager } from "./projects.js";
 import { ExampleDownloads, hasExampleEntrypoint } from "./example-downloads.js";
+import { fitCopiedCanvasViews } from "./canvas-workspace.js";
 
 export class ExampleError extends Error {
   constructor(message: string, readonly statusCode: 400 | 404 | 502, readonly code?: string, options?: ErrorOptions) {
@@ -149,6 +150,8 @@ export class ExampleStore {
           errorOnExist: !named,
         });
       }
+      // compat: since beta.5.13, remove from beta.7 and 2027-01-05, with fitCopiedCanvasViews. Examples are still version 1 boards.
+      await fitCopiedCanvasViews(project.workspacePath);
       await projects.setCover(project.id, await readFile(path.join(this.directory!, example.cover)), "auto");
       await projects.storeSettings(project.id);
       return await projects.refreshPreviewReadiness(project.id);

@@ -30,9 +30,14 @@ interface ConversationMenuProps {
 /** The daemon's title for a conversation nothing has named yet. */
 const UNTITLED_CONVERSATION = "New conversation";
 
-/** Shows an unnamed conversation's title in the app's language. */
+/** An unnamed conversation's title in the app's language. */
+export function conversationTitle(title: string): string {
+  return title === UNTITLED_CONVERSATION ? t("conversations.untitled") : title;
+}
+
 function localizedTitle(conversation: ConversationSummary): ConversationSummary {
-  return conversation.title === UNTITLED_CONVERSATION ? { ...conversation, title: t("conversations.untitled") } : conversation;
+  const title = conversationTitle(conversation.title);
+  return title === conversation.title ? conversation : { ...conversation, title };
 }
 
 export function ConversationMenu({
