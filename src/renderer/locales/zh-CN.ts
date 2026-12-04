@@ -937,8 +937,6 @@ const zhCN: typeof en = {
     startFromTemplate: "从模板开始",
     importFolder: "选择项目",
     allProjects: "全部项目",
-    toCommunity: "去社区",
-    communityPopular: "社区热门",
     projectType: "项目类型",
     firstTitle: "想做个什么游戏？",
     firstHint: "选一种开始，做的过程中随时能改。",

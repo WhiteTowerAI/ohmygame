@@ -100,15 +100,14 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
       onTabChange={tab => navigate(pluginsTabHash(tab), { replace: true, state: historyState() })} onTryPlugin={tryPlugin} /></Suspense>
   </SidebarPageLayout>;
   if (route.page === "home") {
-    return <Home onNavigate={navigateToSidebarPage} onOpen={openProject} onOpenGame={openGameFromHome} />;
+    return <Home onNavigate={navigateToSidebarPage} onOpen={openProject} />;
   }
   if (route.page === "community") {
     return <Suspense fallback={sidebarFallback("community")}><GamesPage onNavigate={navigateToSidebarPage} onOhMyGame={ohMyGame} /></Suspense>;
   }
   if (route.page === "community-profile") return <Suspense fallback={sidebarFallback("community")}><CommunityProfilePage authorId={route.authorId} onNavigate={navigateToSidebarPage} onBack={goToGames} onOpenGame={ohMyGame} /></Suspense>;
   if (route.page === "game") {
-    const fromHome = historyState().gameReturnTo === "home";
-    return <Suspense fallback={sidebarFallback(fromHome ? "home" : "community")}><GamePlayer gameId={route.gameId} onBack={fromHome ? goHome : goToGames} backTo={fromHome ? "home" : undefined} onNavigate={navigateToSidebarPage} onOhMyGame={ohMyGame} /></Suspense>;
+    return <Suspense fallback={sidebarFallback("community")}><GamePlayer gameId={route.gameId} onBack={goToGames} onNavigate={navigateToSidebarPage} onOhMyGame={ohMyGame} /></Suspense>;
   }
   if (route.page === "projects") return <Suspense fallback={sidebarFallback("projects")}><ProjectsPage projectType={route.projectType} query={route.query} sort={route.sort} onFiltersChange={(filters, replace) => navigate(projectsHash(filters), { replace })} onNavigate={navigateToSidebarPage} onOpenProject={openProject} /></Suspense>;
   if (route.page !== "project") return null;
@@ -181,15 +180,6 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
 
   function ohMyGame(gameId: string): void {
     navigate(gameHash(gameId));
-  }
-
-  // A game opened from Home's Community shelf returns to Home.
-  function openGameFromHome(gameId: string): void {
-    navigate(gameHash(gameId), { state: { gameReturnTo: "home" } });
-  }
-
-  function goHome(): void {
-    navigate(sidebarHash("home"), { replace: true });
   }
 
   function goToGames(): void {

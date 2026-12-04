@@ -217,8 +217,3 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-
-/* 社区热门: Community's own cards, in Home's columns. */
-.home-community .community-grid {
-  --community-columns: var(--project-shelf-columns);
-}
