@@ -133,14 +133,14 @@ person's own.
     something to tell (`marketFact`): **Community** and the publisher for one
     not OhMyGame's, and what a provider makes when that's more than one kind
     (**Image · Video**).
-  - A card opens the plugin's page without leaving Discover: the cards fold
-    into one list at the side, of the picked section or All, marking the open
-    one (`DiscoverList`), so the next plugin to compare is a click away; Installed's
-    list looks the same. The close button or Esc returns to the cards where
-    they were scrolled to. Esc leaves a field, a menu or a dialog to close
-    first. A window too narrow for both hides the list, and the close button
-    goes back; the page stays the same one, so a resize keeps what's typed in
-    it.
+  - A card opens the plugin's page in a dialog over the cards
+    (`DiscoverDialog`), so they stay where they were. It is one size in the
+    middle of the window and shows without motion, so stepping or opening
+    something in it moves nothing; what doesn't fit scrolls inside. ← and → step to the
+    plugin before or after it, in the picked section or All
+    (`discoverSequence`); the arrows in its corner do too, unless a field, a
+    menu or tabs have focus. The close button, Esc or a click outside
+    returns to the cards. Skills' Discover opens its cards the same way.
   - The page is the same whether the plugin is installed or
     not. One not installed is drawn from the index alone
     (`MarketPluginPage`): its name, marks, description and **Get** at the top;

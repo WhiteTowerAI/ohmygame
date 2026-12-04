@@ -6,6 +6,7 @@ import { t } from "./i18n.js";
 import { Skill } from "./icons.js";
 import { ModelPreview } from "./model-preview.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
+import "./plugins.css";
 
 /** An installed Skill, with the project it is in for one of a project's own. */
 export interface SkillRef {
@@ -78,9 +79,12 @@ export function SkillMedia({ refTo, path, alt, compact = false }: { refTo: Skill
   return <div className="skill-media skill-media-model"><ModelPreview source={url} label={alt || path} minHeight={compact ? 120 : 320} interactive={!compact} controls={!compact} /></div>;
 }
 
-/** An installed Skill's mark in a list: the same small tile for every Skill, its pictures stay on its page. */
-export function SkillIcon(): ReactNode {
-  return <span className="skill-icon" aria-hidden="true"><Skill size="md" /></span>;
+/**
+ * A Skill's or collection's mark: the tile a plugin's icon sits in, with the
+ * Skill mark or `icon` in it; its pictures stay on its page.
+ */
+export function SkillIcon({ large = false, icon }: { large?: boolean; icon?: ReactNode }): ReactNode {
+  return <span className={`plugin-tile skill-icon${large ? " plugin-tile-large" : ""}`} aria-hidden="true">{icon ?? <Skill size={large ? "lg" : "md"} />}</span>;
 }
 
 /** Where an installed Skill came from, in a few words. */

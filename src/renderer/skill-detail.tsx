@@ -7,11 +7,12 @@ import { skillDisplayName } from "./composer-mentions.js";
 import { appliesToLabels } from "./plugin-catalog.js";
 import { formatBytes } from "./format-bytes.js";
 import { language, t } from "./i18n.js";
-import { ChevronRight, FileText, Folder, MoreHorizontal, Play } from "./icons.js";
+import { ExternalLink, FileText, Folder, MoreHorizontal, Play } from "./icons.js";
 import { MarkdownContent } from "./markdown-content.js";
 import { usePluginTry, type TryPlugin } from "./plugin-try.js";
-import { resolveSkillPath, SkillMedia, skillSourceLabel, type SkillRef } from "./skill-media.js";
-import { Alert, Button, DropdownMenu, IconButton, Spinner, Tabs, type MenuEntry } from "./ui/index.js";
+import { PluginHead } from "./plugin-summary.js";
+import { resolveSkillPath, SkillIcon, SkillMedia, skillSourceLabel, type SkillRef } from "./skill-media.js";
+import { Alert, Badge, Button, DropdownMenu, IconButton, Spinner, Tabs, type MenuEntry } from "./ui/index.js";
 
 /** A SKILL.md's frontmatter, which the page shows as the name and description. */
 const FRONTMATTER = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)??---[ \t]*(?:\r?\n|$)/;
@@ -23,14 +24,20 @@ const README_MEDIA = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)|<(?:img
 
 type Section = "about" | "files";
 
-/** An installed Skill's page: its pictures, its README and its files, and where it is used. */
-export function SkillDetail({ skill, project, error, actions, onBack, onTryPlugin }: {
+/**
+ * An installed Skill's page, laid out as a plugin's: its name and next step,
+ * its pictures, its README and files, and what it is beside them.
+ */
+export function SkillDetail({ skill, project, logo, error, actions, update, onTryPlugin }: {
   skill: InstalledSkill;
+  /** Its collection's logo, in place of the Skill mark. */
+  logo?: ReactNode;
   /** The project it is in, for a project's own Skill. */
   project?: ProjectState;
   error?: string;
   actions: MenuEntry[];
-  onBack: () => void;
+  /** Its update from the market, when there is one: the head's first button. */
+  update?: ReactNode;
   onTryPlugin: TryPlugin;
 }): ReactNode {
   const refTo: SkillRef = useMemo(() => ({ skill, project: project?.id }), [skill.scope, skill.name, project?.id]);
@@ -87,26 +94,35 @@ export function SkillDetail({ skill, project, error, actions, onBack, onTryPlugi
     ? `https://github.com/${skill.source.repository}${skill.source.path ? `/tree/${skill.source.commit}/${skill.source.path}` : ""}`
     : undefined;
 
-  return <article className="skill-detail">
-    <nav className="skill-detail-breadcrumb" aria-label={t("ui.breadcrumb")}>
-      <button type="button" onClick={onBack}>{t("skills.title")}</button>
-      <ChevronRight size="sm" aria-hidden="true" />
-      <span>{name}</span>
-    </nav>
+  return <div className="plugin-page skill-page">
+    <PluginHead tile={logo ?? <SkillIcon large />} title={name} description={skill.description || t("skills.noDescription")}
+      badges={skill.on === false ? <Badge tone="outline">{t("skills.off")}</Badge> : undefined}>
+      <div className="plugin-head-actions" ref={tryIn.anchor}>
+        {update}
+        <Button variant={update ? "secondary" : "primary"} icon={<Play size="sm" />} onClick={() => {
+          if (project) void onTryPlugin({}, prompt, project.id);
+          else tryIn.open(prompt);
+        }}>{project ? t("skills.tryInProject") : t("skills.tryIn")}</Button>
+        <DropdownMenu placement="bottom-end" items={actions} trigger={(props) => (
+          <IconButton {...props} label={t("skills.more", { name })}><MoreHorizontal size="md" /></IconButton>
+        )} />
+        {tryIn.popover}
+      </div>
+    </PluginHead>
     {error ? <Alert tone="danger" title={error} /> : null}
-    <div className="skill-detail-layout">
-      <div className="skill-detail-main">
-        {big ? <div className="skill-gallery">
-          <div className="skill-gallery-stage"><SkillMedia key={big} refTo={refTo} path={big} /></div>
-          {gallery.length > 1 ? <div className="skill-gallery-strip" role="listbox" aria-label={t("skills.pictures")}>
-            {gallery.map((path) => <button key={path} type="button" role="option" aria-selected={path === big}
-              className="skill-gallery-thumb" title={path} onClick={() => setShown(path)}>
-              <SkillMedia refTo={refTo} path={path} compact />
-              {mediaFileInfo(path)?.mediaType === "video" ? <span className="skill-gallery-badge"><Play size="xs" /></span> : null}
-            </button>)}
-          </div> : null}
-        </div> : null}
-        <Tabs<Section> label={name} value={section} onChange={setSection} tabs={[
+    {big ? <div className="skill-gallery">
+      <div className="skill-gallery-stage"><SkillMedia key={big} refTo={refTo} path={big} /></div>
+      {gallery.length > 1 ? <div className="skill-gallery-strip" role="listbox" aria-label={t("skills.pictures")}>
+        {gallery.map((path) => <button key={path} type="button" role="option" aria-selected={path === big}
+          className="skill-gallery-thumb" title={path} onClick={() => setShown(path)}>
+          <SkillMedia refTo={refTo} path={path} compact />
+          {mediaFileInfo(path)?.mediaType === "video" ? <span className="skill-gallery-badge"><Play size="xs" /></span> : null}
+        </button>)}
+      </div> : null}
+    </div> : null}
+    <div className="plugin-layout">
+      <div className="plugin-main">
+        <Tabs<Section> variant="pills" label={name} value={section} onChange={setSection} tabs={[
           { value: "about", label: t("skills.about") },
           { value: "files", label: t("skills.files"), ...(files ? { count: files.entries.filter((entry) => entry.kind === "file").length } : {}) },
         ]} />
@@ -115,35 +131,21 @@ export function SkillDetail({ skill, project, error, actions, onBack, onTryPlugi
         {about && section === "about" ? <SkillMarkdown refTo={refTo} base="" text={about.text} /> : null}
         {files && section === "files" ? <SkillFiles refTo={refTo} entries={files.entries} truncated={files.truncated} selected={file ?? about?.file ?? "SKILL.md"} onSelect={setFile} /> : null}
       </div>
-      <aside className="skill-detail-side">
-        <header>
-          <h1>{name}</h1>
-          <p>{skill.description || t("skills.noDescription")}</p>
-        </header>
-        <div className="skill-detail-actions" ref={tryIn.anchor}>
-          <Button variant="primary" icon={<Play size="sm" />} onClick={() => {
-            if (project) void onTryPlugin({}, prompt, project.id);
-            else tryIn.open(prompt);
-          }}>{project ? t("skills.tryInProject") : t("skills.tryIn")}</Button>
-          <DropdownMenu placement="bottom-end" items={actions} trigger={(props) => (
-            <IconButton {...props} label={t("skills.more", { name })}><MoreHorizontal size="sm" /></IconButton>
-          )} />
-          {tryIn.popover}
-        </div>
-        <dl className="skill-detail-facts">
-          <div><dt>{t("skills.usedIn")}</dt><dd>{project ? project.name : t("skills.everyProject")}</dd></div>
-          {skill.on === false ? <div><dt>{t("skills.state")}</dt><dd>{t("skills.off")}</dd></div> : null}
-          {skill.projectTypes ? <div><dt>{t("skills.worksWith")}</dt><dd>{appliesToLabels(skill.projectTypes).join(" · ")}</dd></div> : null}
-          <div><dt>{t("skills.call")}</dt><dd><code>${skill.name}</code></dd></div>
-          {source ? <div><dt>{t("skills.source")}</dt><dd>{sourceLink
-            ? <a href={sourceLink} target="_blank" rel="noreferrer">{source}</a> : <span title={source}>{source}</span>}</dd></div> : null}
-          {skill.installedAt ? <div><dt>{t("skills.installed")}</dt><dd>{new Date(skill.installedAt).toLocaleDateString(language)}</dd></div> : null}
-          <div><dt>{t("skills.size")}</dt><dd>{formatBytes(skill.size)}</dd></div>
-          {skill.scripts ? <div><dt>{t("skills.scripts")}</dt><dd>{t("skills.scriptsHint")}</dd></div> : null}
+      <aside className="plugin-side" aria-label={t("pluginCatalog.information")}>
+        <h2>{t("pluginCatalog.information")}</h2>
+        <dl className="plugin-props">
+          <dt>{t("skills.usedIn")}</dt><dd>{project ? project.name : t("skills.everyProject")}</dd>
+          {skill.projectTypes ? <><dt>{t("skills.worksWith")}</dt><dd>{appliesToLabels(skill.projectTypes).join(" · ")}</dd></> : null}
+          <dt>{t("skills.call")}</dt><dd className="plugins-mono">${skill.name}</dd>
+          {source ? <><dt>{t("skills.source")}</dt><dd>{sourceLink
+            ? <a href={sourceLink} target="_blank" rel="noreferrer">{source}<ExternalLink size="xs" /></a> : <span title={source}>{source}</span>}</dd></> : null}
+          {skill.installedAt ? <><dt>{t("skills.installed")}</dt><dd>{new Date(skill.installedAt).toLocaleDateString(language, { year: "numeric", month: "short", day: "numeric" })}</dd></> : null}
+          <dt>{t("skills.size")}</dt><dd>{formatBytes(skill.size)}</dd>
+          {skill.scripts ? <><dt>{t("skills.scripts")}</dt><dd>{t("skills.scriptsHint")}</dd></> : null}
         </dl>
       </aside>
     </div>
-  </article>;
+  </div>;
 }
 
 /** Markdown from a Skill: its pictures, video and sound come from its folder, never from the web. */
