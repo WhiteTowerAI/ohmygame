@@ -314,10 +314,30 @@ try {
   }
   step("signing in by emailed code from the sidebar, a wrong code first, then out again (dark and light)");
 
-  // Chinese: picked in the account menu, kept for the next visit; a browser in Chinese starts in it.
+  // Settings, from the account menu: a default model, then the language.
   await page.click(".sidebar-account");
-  await page.click("[role=menuitemradio]:has-text('简体中文')");
+  await page.click("[role=menuitem]:has-text('Settings')");
+  await page.waitForURL(/\/settings$/);
+  await page.click("[role=combobox][aria-label=Image]");
+  await page.click("[role=option]:has-text('Codex Image')");
+  for (let tries = 0; tries < 50 && !omg(["config", "get", "gen.image"]).includes("codex/codex-image"); tries++) await page.waitForTimeout(100);
+  if (omg(["config", "get", "gen.image"]) !== "codex/codex-image") throw new Error("The default image model wasn't saved");
+  await page.screenshot({ path: path.join(out, "settings.png") });
+  await page.click("[role=combobox][aria-label=Image]");
+  await page.click("[role=option]:has-text('Automatic')");
+  for (let tries = 0; tries < 50 && omg(["config", "list"]).includes("gen.image = codex"); tries++) await page.waitForTimeout(100);
+  step("Settings: the account menu opens them; a default model is picked and put back to Automatic");
+
+  // Chinese: picked in Settings, kept for the next visit; a browser in Chinese starts in it.
+  await page.click("[role=combobox][aria-label=Language]");
+  await page.click("[role=option]:has-text('简体中文')");
   await page.waitForSelector("html[lang=zh-CN] .sidebar-account:has-text('登录')");
+  await page.waitForSelector("text=默认模型");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `zh-settings-${scheme}.png`) });
+  }
   await page.goto(new URL("/p/second", page.url()).href);
   await page.waitForSelector("[role=tab]:has-text('画布')");
   for (const scheme of ["dark", "light"] as const) {
@@ -329,17 +349,19 @@ try {
   await page.waitForSelector("text=新建项目");
   await page.screenshot({ path: path.join(out, "zh-projects.png") });
   await page.click(".sidebar-account");
-  await page.waitForSelector("[role=menuitemradio]:has-text('跟随系统')");
+  await page.waitForSelector("[role=menuitem]:has-text('设置')");
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "zh-account-menu.png") });
-  await page.click("[role=menuitemradio]:has-text('跟随系统')");
+  await page.click("[role=menuitem]:has-text('设置')");
+  await page.click("[role=combobox][aria-label=语言]");
+  await page.click("[role=option]:has-text('跟随系统')");
   await page.waitForSelector("html[lang=en] .sidebar-account:has-text('Sign in')");
   const chinese = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN", isMobile: true, hasTouch: true });
   await chinese.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
   await chinese.waitForSelector("html[lang=zh-CN]");
   await chinese.screenshot({ path: path.join(out, "zh-phone.png") });
   await chinese.close();
-  step("Chinese: the account menu switches the language and back to the system's; a browser in Chinese starts in it (dark, light, phone)");
+  step("Chinese: Settings switch the language and back to the system's; a browser in Chinese starts in it (dark, light, phone)");
 
   // Share asks to sign in first, right there.
   await page.goto(new URL("/p/second", page.url()).href);

@@ -1,5 +1,6 @@
 // The engine's settings: a few known keys in `<home>/config.json`, over the defaults a package was built with.
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
@@ -145,7 +146,9 @@ export function configEntries(config: Config): Entry[] {
       input: Type.Object({ key, value: Type.String({ minLength: 1, description: "The new value" }) }),
       async run(input, context) {
         const spec = CONFIG_KEYS[input.key] as KeySpec;
-        const value = spec.path ? path.resolve(context.cwd ?? process.cwd(), input.value) : input.value;
+        // A folder typed with ~, as people do (the web page has no shell to expand it).
+        const typed = spec.path && /^~(?=$|\/)/.test(input.value) ? path.join(os.homedir(), input.value.slice(1)) : input.value;
+        const value = spec.path ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
         config.set(input.key, value);
         const shadowed = config.get(input.key).from === "env";
         return {

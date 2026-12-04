@@ -1,0 +1,273 @@
+// Settings (/settings), from the account menu as in OhMyGame: its groups and rows (settings-parts.tsx), on one page
+// because Next has few settings: the language, the default model for each kind of media (`gen.<media>`), the model
+// providers' keys (plugins' keys, as on their plugin page) and where the OhMyGame app is (`legacy.root`). The rest
+// of `omg config` (sign-in and cloud addresses) is for development and stays on the command line. On a paired
+// phone, keys and the app's folder only show: neither belongs on the network.
+import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
+import { navigate } from "../app.tsx";
+import { engine, isLocal } from "../engine.ts";
+import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
+import { PageFrame } from "../shell.tsx";
+import { Alert, Button, Input, Select } from "../ui/index.ts";
+
+const MEDIA = ["image", "video", "3d", "audio"] as const;
+
+interface Listed {
+  name: string;
+  label?: string;
+  default?: boolean;
+}
+
+interface Provider {
+  name: string;
+  entries: string[];
+  keys: Record<string, boolean>;
+  keyNotes: Record<string, string>;
+}
+
+const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+
+/** One setting: what it is on the left, its control on the right (OhMyGame's SettingsRow). */
+function Row({ title, description, compact = false, children }: { title: ReactNode; description?: ReactNode; compact?: boolean; children?: ReactNode }) {
+  return (
+    <div className={`settings-row${compact ? " is-compact" : ""}`}>
+      <div className="settings-row-text">
+        <strong>{title}</strong>
+        {description ? <span>{description}</span> : null}
+      </div>
+      {children ? <div className="settings-row-control">{children}</div> : null}
+    </div>
+  );
+}
+
+/** A titled card of rows (OhMyGame's SettingsGroup). */
+function Group({ title, description, actions, children }: { title: string; description?: ReactNode; actions?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="settings-group" aria-label={title}>
+      <header>
+        <div>
+          <h2>{title}</h2>
+          {description ? <p>{description}</p> : null}
+        </div>
+        {actions ? <div className="settings-group-actions">{actions}</div> : null}
+      </header>
+      <div className="settings-card">{children}</div>
+    </section>
+  );
+}
+
+export function Settings() {
+  const local = isLocal();
+  const [models, setModels] = useState<Record<string, Listed[]>>();
+  const [chosen, setChosen] = useState<Record<string, string | undefined>>({});
+  const [providers, setProviders] = useState<Provider[]>();
+  const [app, setApp] = useState<string>();
+  const [failed, setFailed] = useState<string>();
+
+  const load = useCallback(async () => {
+    try {
+      const [listed, config, plugins, catalog] = await Promise.all([engine.run("models", {}), engine.run("config_list", {}), engine.run("plugin_list", {}).catch(() => undefined), engine.catalog()]);
+      // A provider is a plugin with keys whose entries make media.
+      const makers = new Set((catalog.entries as { name: string; provides?: string }[]).filter((entry) => entry.provides).map((entry) => entry.name));
+      setModels(Object.fromEntries((listed.data as { media: { media: string; models: Listed[] }[] }).media.map((list) => [list.media, list.models])));
+      const settings = (config.data as { settings: { key: string; value?: string; from: string }[] }).settings;
+      const value = (key: string) => settings.find((setting) => setting.key === key && setting.from !== "default")?.value;
+      setChosen(Object.fromEntries(MEDIA.map((media) => [media, value(`gen.${media}`)])));
+      setApp(value("legacy.root"));
+      setProviders(((plugins?.data as { plugins?: Provider[] } | undefined)?.plugins ?? []).filter((plugin) => Object.keys(plugin.keys).length && plugin.entries.some((entry) => makers.has(entry))));
+      setFailed(undefined);
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  }, []);
+  useEffect(() => void load(), [load]);
+
+  const change = async (key: string, value: string) => {
+    try {
+      if (value) await engine.run("config_set", { key, value }, { yes: true });
+      else await engine.run("config_unset", { key }, { yes: true });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
+
+  const [language, chooseLanguage] = useState<LanguageChoice>(languageChoice);
+  const languages: { value: LanguageChoice; label: string }[] = [
+    { value: "system", label: t("account.system") },
+    { value: "en", label: LANGUAGE_NAMES.en },
+    { value: "zh-CN", label: LANGUAGE_NAMES["zh-CN"] },
+  ];
+
+  return (
+    <PageFrame active="settings">
+      <div className="settings-body">
+        <h1 className="visually-hidden">{t("settings.title")}</h1>
+        {failed ? <Alert tone="danger" title={failed} /> : null}
+        <Group title={t("settings.general")}>
+          <Row title={t("account.language")} compact>
+            <Select
+              label={t("account.language")}
+              value={language}
+              options={languages}
+              onChange={(next) => {
+                chooseLanguage(next);
+                setLanguage(next);
+              }}
+            />
+          </Row>
+        </Group>
+        <Group title={t("settings.models")} description={t("settings.modelsHint")}>
+          {MEDIA.map((media) => {
+            const list = models?.[media] ?? [];
+            const current = chosen[media];
+            const automatic = list.find((model) => model.default);
+            const options = [
+              { value: "", label: t("settings.automatic") },
+              ...list.map((model) => ({ value: model.name, label: model.label ?? model.name })),
+              // Set to one this page doesn't list (the app's, or a plugin since removed): still shown.
+              ...(current && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
+            ];
+            return (
+              <Row
+                key={media}
+                compact
+                title={t(`settings.media.${media}`)}
+                description={current ? undefined : automatic ? t("settings.automaticIs", { model: automatic.label ?? automatic.name }) : list.length ? t("settings.appDefault") : t("settings.noModels")}
+              >
+                <Select label={t(`settings.media.${media}`)} value={current ?? ""} options={options} disabled={!models || (!list.length && !current)} onChange={(next) => void change(`gen.${media}`, next)} />
+              </Row>
+            );
+          })}
+        </Group>
+        <Group
+          title={t("settings.providers")}
+          description={t("settings.providersHint")}
+          actions={
+            <Button size="sm" variant="ghost" onClick={() => navigate("/plugins")}>
+              {t("plugins.title")}
+            </Button>
+          }
+        >
+          {providers?.length ? (
+            providers.flatMap((provider) =>
+              Object.entries(provider.keys).map(([key, set]) => (
+                <Row key={`${provider.name}.${key}`} title={Object.keys(provider.keys).length > 1 ? `${provider.name} · ${key}` : provider.name} description={provider.keyNotes[key]}>
+                  <KeyControl plugin={provider.name} name={key} set={set} local={local} onChanged={load} />
+                </Row>
+              )),
+            )
+          ) : (
+            <Row title={t("settings.noProviders")} description={t("settings.noProvidersHint")} />
+          )}
+        </Group>
+        <Group title={t("settings.app")} description={t("settings.appHint")}>
+          <Row title={t("settings.appFolder")} description={app ?? t("settings.appNone")}>
+            {local ? <FolderControl value={app} onChange={(next) => change("legacy.root", next)} /> : null}
+          </Row>
+        </Group>
+      </div>
+    </PageFrame>
+  );
+}
+
+/** A key in a row: set or not; a new one typed here goes to the engine and isn't shown again. */
+function KeyControl({ plugin, name, set, local, onChanged }: { plugin: string; name: string; set: boolean; local: boolean; onChanged: () => Promise<void> }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const save = async (next: string) => {
+    setBusy(true);
+    setFailed(undefined);
+    try {
+      await engine.run("plugin_config", { plugin, key: name, value: next });
+      setValue("");
+      setEditing(false);
+      await onChanged();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+    setBusy(false);
+  };
+  const state = <span className="settings-key-state">{set ? t("plugins.keySet") : t("plugins.keyNotSet")}</span>;
+  if (!local) return state;
+  if (set && !editing)
+    return (
+      <>
+        {state}
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(true)}>
+          {t("settings.change")}
+        </Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save("")}>
+          {t("plugins.clearKey")}
+        </Button>
+      </>
+    );
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (value.trim()) void save(value.trim());
+  };
+  return (
+    <form className="settings-key" onSubmit={submit}>
+      <Input
+        size="sm"
+        type="password"
+        aria-label={`${plugin} ${name}`}
+        aria-invalid={failed ? true : undefined}
+        title={failed}
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        placeholder={t("plugins.keyPlaceholder")}
+        autoComplete="off"
+        spellCheck={false}
+        disabled={busy}
+        autoFocus={editing}
+      />
+      <Button size="sm" type="submit" disabled={busy || !value.trim()}>
+        {t("plugins.save")}
+      </Button>
+      {editing ? (
+        <Button size="sm" variant="ghost" onClick={() => (setEditing(false), setValue(""))}>
+          {t("common.cancel")}
+        </Button>
+      ) : null}
+    </form>
+  );
+}
+
+/** The app's folder: typed, then saved; cleared to stop using the app. */
+function FolderControl({ value, onChange }: { value?: string; onChange: (next: string) => Promise<void> }) {
+  const [editing, setEditing] = useState(false);
+  const [typed, setTyped] = useState(value ?? "");
+  if (!editing)
+    return (
+      <>
+        <Button size="sm" variant="ghost" onClick={() => (setTyped(value ?? ""), setEditing(true))}>
+          {value ? t("settings.change") : t("settings.set")}
+        </Button>
+        {value ? (
+          <Button size="sm" variant="ghost" onClick={() => void onChange("")}>
+            {t("plugins.clearKey")}
+          </Button>
+        ) : null}
+      </>
+    );
+  return (
+    <form
+      className="settings-key"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void onChange(typed.trim()).then(() => setEditing(false));
+      }}
+    >
+      <Input size="sm" aria-label={t("settings.appFolder")} value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="~/Git/ohmygame" spellCheck={false} autoFocus />
+      <Button size="sm" type="submit" disabled={!typed.trim()}>
+        {t("plugins.save")}
+      </Button>
+      <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+        {t("common.cancel")}
+      </Button>
+    </form>
+  );
+}

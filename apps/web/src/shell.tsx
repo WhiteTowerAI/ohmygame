@@ -84,7 +84,7 @@ export function follow(event: React.MouseEvent, to: string): void {
   navigate(to);
 }
 
-export function PageFrame({ active, children }: { active: "projects" | "plugins"; children: ReactNode }) {
+export function PageFrame({ active, children }: { active: "projects" | "plugins" | "settings"; children: ReactNode }) {
   const { collapsed, narrow } = useSidebarLayout();
   const list = useProjects();
   return (

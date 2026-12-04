@@ -82,6 +82,9 @@ describe("with plugins", () => {
     expect((await client().run("gen_image", { prompt: "a ship", model: "pics/paint", aspectRatio: "16:9" })).data).toMatchObject({ model: "pics/paint", aspectRatio: "16:9" });
 
     // The setting picks the default.
+    // A folder setting takes ~ as a shell would, for the web page's settings.
+    expect((await client().run("config_set", { key: "legacy.root", value: "~/apps/ohmygame" })).data).toEqual({ key: "legacy.root", value: path.join(os.homedir(), "apps/ohmygame") });
+    await client().run("config_unset", { key: "legacy.root" });
     await client().run("config_set", { key: "gen.image", value: "pics/paint" });
     expect((await client().run("gen_image", { prompt: "a ship" })).data).toMatchObject({ model: "pics/paint" });
     expect((await client().run("models", { media: "image" })).text).toBe("image:\n  codex/codex-image  Codex Image\n  pics/sketch\n  pics/paint  (default)");

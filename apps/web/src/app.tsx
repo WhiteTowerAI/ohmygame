@@ -1,4 +1,4 @@
-// The routes: /login (from `omg open`), /pair (from `omg pair`), / (projects), /p/<project> and /plugins[/<name>].
+// The routes: /login (from `omg open`), /pair (from `omg pair`), / (projects), /p/<project>, /plugins[/<name>] and /settings.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { engine } from "./engine.ts";
 import { SignInHost } from "./pages/account.tsx";
@@ -7,6 +7,7 @@ import { Pair } from "./pages/pair.tsx";
 import { Project } from "./pages/project.tsx";
 import { Plugins } from "./pages/plugins.tsx";
 import { Projects } from "./pages/projects.tsx";
+import { Settings } from "./pages/settings.tsx";
 import { SignedOut } from "./pages/signed-out.tsx";
 
 function usePath(): string {
@@ -53,6 +54,8 @@ export function App() {
     <>
       {project ? (
         <Project key={project[1]} name={decodeURIComponent(project[1]!)} paid={paid} />
+      ) : path === "/settings" ? (
+        <Settings />
       ) : plugins ? (
         <Plugins selected={plugins[1] ? decodeURIComponent(plugins[1]) : undefined} />
       ) : (

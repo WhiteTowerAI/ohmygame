@@ -477,3 +477,58 @@ textarea.prompt-editor {
   flex-direction: column;
   gap: var(--space-3);
 }
+
+/* Settings: a key or a folder typed in its row. */
+.settings-key {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings-key > .ui-input {
+  width: 220px;
+}
+
+.settings-key-state {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+/* Settings on a phone: the page's own edge, and a row's control goes under its name. */
+@media (max-width: 720px) {
+  .settings-body {
+    padding: var(--space-4) 0 var(--space-8);
+  }
+
+  .settings-group > header {
+    flex-wrap: wrap;
+  }
+
+  .settings-row {
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
+  }
+
+  .settings-row-control {
+    max-width: 100%;
+  }
+
+  /* A key or a folder takes the row's width under its name. */
+  .settings-row:has(.settings-key, .settings-key-state) .settings-row-text {
+    flex-basis: 100%;
+  }
+
+  .settings-row:has(.settings-key) .settings-row-control {
+    flex: 1;
+  }
+
+  .settings-key {
+    flex: 1;
+  }
+
+  .settings-key > .ui-input {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+}
