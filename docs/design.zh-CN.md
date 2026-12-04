@@ -74,6 +74,19 @@
 - 弹层扁平：一圈细线、没有阴影、没有弹出动画（PawKit 的 Popover 默认都有，这里关掉）。
 - 账号这一块在页面加载一秒后才加载（和事件流一样），手机首屏不等它。命令行里登录或退出后，切回网页就会更新。
 
+## 分享（M4 任务 7）
+
+![](design/shots/share-dark.png)
+
+- 项目页顶栏「Share」在「Playtest」左边，次要按钮。点开是和账号一样的扁平弹层。
+- 没登录：弹层里直接登录（电脑上三种方式，手机上只有邮箱），登录完接着分享，不跳走。
+- 没分享过：游戏名、「Anyone with the link can play it. It won't be listed in the community.」、要上传多少文件多大，一个「Share」按钮。这就是引擎的预览（`share` 不带 `--yes`），按钮就是确认。
+- 分享过：二维码（白底黑点，暗色下也一样，手机相机好认）、链接和「Copy」、是否上架，再加「Share this version」。
+- 上传时按钮转圈，下面一行写引擎的进度（Building、Packing、Uploading）。
+- 手机（[截图](design/shots/share-phone-light.png)）：顶栏放不下「Projects /」，换成「‹」，游戏名留下。
+- 「Share」和账号一样页面加载一秒后才加载代码；在那之前点了，就立刻加载并打开。
+- 「Publish」（上架）没放进界面：上架是少数时候的事，先用 `omg publish`。
+
 ## 取舍
 
 - **一个强调色**（蓝紫，暗色更亮）：只用在「New game」「Playtest」和选中的标签上。绿色只用来表示「没有报错」。

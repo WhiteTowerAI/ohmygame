@@ -1,9 +1,17 @@
 // One project: the game itself, its last playtest, and its assets and files.
 import { Button, Spinner, Tabs, TabsContent, TabsList, TabsTrigger } from "@pawkit/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { navigate } from "../app.tsx";
-import { ago, fileUrl, isLocal, listProjects, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
+import { ago, fileUrl, isLocal, listProjects, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
 import { Bar } from "./parts.tsx";
+
+// With its popover and QR code, after the first screen, as the account is (H3), or at once when clicked before.
+let shareClicked!: () => void;
+const clicked = new Promise<void>((resolve) => (shareClicked = resolve));
+const Share = lazy(async () => {
+  await Promise.race([pageSettled, clicked]);
+  return { default: (await import("./share.tsx")).Share };
+});
 
 interface Playtest {
   at: string;
@@ -62,15 +70,18 @@ function Crumb({ name }: { name: string }) {
     <div className="min-w-0 truncate text-fg-2">
       <a
         href="/"
+        aria-label="Projects"
         className="hover:text-fg"
         onClick={(event) => {
           event.preventDefault();
           navigate("/");
         }}
       >
-        Projects
+        {/* On a phone the top bar has no room for the word: the game's name matters more. */}
+        <span className="max-[700px]:hidden">Projects</span>
+        <span className="hidden pr-1 max-[700px]:inline">‹</span>
       </a>
-      {" / "}
+      <span className="max-[700px]:hidden">{" / "}</span>
       <b className="font-semibold text-fg">{name}</b>
     </div>
   );
@@ -120,6 +131,8 @@ function Loaded({ project, paid }: { project: ProjectInfo; paid: Set<string> }) 
     loadContents();
   }, [client, loadPlaytest, loadContents, fail]);
 
+  const [shareWanted, setShareWanted] = useState(false);
+
   const playtestNow = async () => {
     setPlaying(true);
     setPlayError(undefined);
@@ -145,6 +158,15 @@ function Loaded({ project, paid }: { project: ProjectInfo; paid: Set<string> }) 
             </a>
           </Button>
         )}
+        <Suspense
+          fallback={
+            <Button variant="secondary" onClick={() => (setShareWanted(true), shareClicked())}>
+              Share
+            </Button>
+          }
+        >
+          <Share client={client} openAtFirst={shareWanted} />
+        </Suspense>
         <Button variant="primary" loading={playing} onClick={playtestNow}>
           Playtest
         </Button>

@@ -22,11 +22,13 @@ async function refresh(): Promise<void> {
   for (const listener of listeners) listener(known);
 }
 
-function useUser(): User | null | undefined {
+export function useUser(): User | null | undefined {
   const [user, setUser] = useState(known);
   useEffect(() => {
     listeners.add(setUser);
+    // Another component may have asked between this one's render and now.
     if (known === undefined) void refresh();
+    else setUser(known);
     // Signed in or out from the command line meanwhile.
     addEventListener("focus", refresh);
     return () => {
@@ -38,7 +40,7 @@ function useUser(): User | null | undefined {
 }
 
 const message = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? "The engine can't be reached.";
-const flat = "w-72 border border-hairline shadow-none data-[state=open]:animate-none data-[state=closed]:animate-none";
+export const flat = "w-72 border border-hairline shadow-none data-[state=open]:animate-none data-[state=closed]:animate-none";
 
 export function Account() {
   const user = useUser();
@@ -85,7 +87,7 @@ function SignIn() {
   );
 }
 
-function SignInForm() {
+export function SignInForm() {
   const [email, setEmail] = useState("");
   const [sentTo, setSentTo] = useState<string>();
   const [code, setCode] = useState("");

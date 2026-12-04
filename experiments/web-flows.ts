@@ -39,6 +39,31 @@ const auth = createServer((request, response) => {
   });
 });
 await new Promise<void>((resolve) => auth.listen(0, "127.0.0.1", resolve));
+// A fake cloud: games, versions and listing, no checks.
+const games = new Map<string, number>();
+const cloud = createServer((request, response) => {
+  request.resume();
+  request.on("end", () => {
+    const [, , , id, sub] = new URL(request.url!, "http://cloud").pathname.split("/");
+    const game = (gameId: string) => ({ id: gameId, publisherId: "u", title: "second", playUrl: `https://play.example/${gameId}/`, pageUrl: `https://ohmygame.example/g/${gameId}`, currentDeploymentId: null });
+    const send = (status: number, body: unknown) => {
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify(body));
+    };
+    if (request.method === "POST" && !id) {
+      const made = `game-${games.size + 1}`;
+      games.set(made, 0);
+      return send(201, game(made));
+    }
+    if (!id || !games.has(id)) return send(404, { error: { code: "not_found", message: "Game not found" } });
+    if (request.method === "POST" && sub === "deployments") {
+      games.set(id, games.get(id)! + 1);
+      return send(201, { game: game(id), deployment: { id: `d${games.get(id)}`, gameId: id, publishedAt: new Date().toISOString() } });
+    }
+    send(200, game(id));
+  });
+});
+await new Promise<void>((resolve) => cloud.listen(0, "127.0.0.1", resolve));
 const env: Record<string, string | undefined> = {
   ...process.env,
   OMG_HOME: path.join(work, "home"),
@@ -47,6 +72,7 @@ const env: Record<string, string | undefined> = {
   OMG_TEST_ENTRIES: "1",
   OMG_AUTH_URL: `http://127.0.0.1:${(auth.address() as AddressInfo).port}`,
   OMG_AUTH_KEY: "fake",
+  OMG_CLOUD_URL: `http://127.0.0.1:${(cloud.address() as AddressInfo).port}`,
 };
 if (!flags.includes("--lan")) env.OMG_LAN_ADDRESS = "127.0.0.1";
 else delete env.OMG_LAN_ADDRESS;
@@ -112,7 +138,35 @@ try {
   }
   step("signing in by emailed code from the top bar, a wrong code first, then out again (dark and light)");
 
+  // Share asks to sign in first, right there.
+  await page.goto(new URL("/p/second", page.url()).href);
+  await page.click("button:has-text('Share')");
+  await page.waitForSelector("text=Sign in to share your game.");
+  await page.fill("input[type=email]", "pat@example.com");
+  await page.click("button:has-text('Email me a code')");
+  await page.fill("input[aria-label=Code]", "123456");
+  await page.click("form button:has-text('Sign in')");
+  await page.waitForSelector("text=It won't be listed in the community.");
+  await page.waitForSelector("[aria-label='Account: Pat Example']");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.screenshot({ path: path.join(out, `share-preview-${scheme}.png`) });
+  }
+  await page.click("[data-slot=popover] button:has-text('Share')");
+  await page.waitForSelector("[aria-label='QR code of the link']");
+  if (!(await page.isVisible("text=ohmygame.example/g/game-1"))) throw new Error("The link isn't shown");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.screenshot({ path: path.join(out, `share-done-${scheme}.png`) });
+  }
+  await page.click("button:has-text('Share this version')");
+  await page.waitForSelector("button:has-text('Share this version'):not([aria-busy])");
+  if (games.get("game-1") !== 2) throw new Error(`Sharing again made ${games.get("game-1")} versions, not 2`);
+  step("Share signs in where it is, previews, shares with a link and QR code, and shares a new version (dark and light)");
+
   if (flags.includes("--lan")) {
+    // The phone signs in itself when the computer isn't.
+    omg(["logout"]);
     for (const [index, scheme] of (["dark", "light"] as const).entries()) {
       const pair = JSON.parse(omg(["pair", "--json"])).result.data as { url: string; code: string };
       const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, colorScheme: scheme, userAgent: IPHONE });
@@ -145,8 +199,21 @@ try {
       const after = (await state()).player.x;
       if (!(after > before + 40)) throw new Error(`Touch didn't move the player (x ${before} → ${after})`);
       await phone.screenshot({ path: path.join(out, `phone-project-${scheme}.png`), fullPage: true });
+      await phone.tap("button:has-text('Share')");
+      if (index === 0) {
+        await phone.waitForSelector("text=Sign in to share your game.");
+        if (await phone.isVisible("text=Continue with GitHub")) throw new Error("The phone offers a browser sign-in it can't finish");
+        await phone.fill("input[type=email]", "pat@example.com");
+        await phone.tap("button:has-text('Email me a code')");
+        await phone.fill("input[aria-label=Code]", "123456");
+        await phone.tap("form button:has-text('Sign in')");
+      }
+      await phone.waitForSelector("text=Share this version");
+      await phone.tap("button:has-text('Share this version')");
+      await phone.waitForSelector("button:has-text('Share this version'):not([aria-busy])");
+      await phone.screenshot({ path: path.join(out, `phone-share-${scheme}.png`) });
       await context.close();
-      step(`a phone pairs over ${new URL(pair.url).host} by ${index === 0 ? "QR link" : "typed code"} and plays the game by touch (${scheme})`);
+      step(`a phone pairs over ${new URL(pair.url).host} by ${index === 0 ? "QR link" : "typed code"}, plays the game by touch and shares it${index === 0 ? ", signing in by emailed code" : ""} (${scheme})`);
     }
     for (const name of ["iPhone", "iPhone 2"]) omg(["unpair", name]);
     if (!omg(["devices"]).startsWith("No paired devices")) throw new Error("Devices are left paired");
@@ -160,5 +227,6 @@ try {
     // Not running.
   }
   auth.close();
+  cloud.close();
   rmSync(work, { recursive: true, force: true });
 }
