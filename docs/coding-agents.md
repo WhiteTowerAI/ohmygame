@@ -409,8 +409,9 @@ conversation.
   result. Questions a subagent asks are answered empty.
 - **Background terminals.** A command still running when its turn ends
   becomes a terminal task, and its call in the turn shows that it carries on
-  in the background rather than as unfinished; a turn the person stopped
-  leaves its calls stopped. The command's end arrives later on the ended turn;
+  in the background rather than as unfinished. This includes a turn the
+  person stopped: as in Codex, stopping a turn does not stop its commands.
+  The command's end arrives later on the ended turn;
   the driver also checks `thread/backgroundTerminals/list`, since Codex can
   end a turn without reporting the end of a command whose shell already
   exited. **Stop task** terminates the command.

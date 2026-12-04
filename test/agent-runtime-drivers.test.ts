@@ -4294,14 +4294,14 @@ describe("Codex tasks", () => {
     expect(held.calls.indexOf("toolResult:serve:false")).toBeGreaterThan(held.calls.findIndex((call) => call.startsWith("toolCall:serve:")));
   });
 
-  it("leaves the calls of a stopped turn to settle as stopped", async () => {
+  it("settles a stopped turn's call whose command keeps running", async () => {
     const server = codexServer();
     const { turn, recorded } = await start();
     await vi.waitFor(() => expect(server.turns()).toBe(1));
     server.notify("item/started", { ...root, item: { type: "commandExecution", id: "dev", command: "npm run dev", status: "inProgress", processId: "41" } });
     server.notify("turn/completed", { threadId: "thread-1", turn: { id: "turn-1", status: "interrupted" } });
-    await turn;
-    expect(recorded.calls).not.toContain("toolResult:dev:false");
+    expect(await turn).toMatchObject({ status: "aborted" });
+    expect(recorded.calls).toContain("toolResult:dev:false");
   });
 
   it("offers a turn Codex starts by itself, with what it sent and asked before the conversation took it", async () => {

@@ -734,8 +734,8 @@ export class CodexDriver implements NativeDriver {
 
   /**
    * A command still running when its turn ends carries on as a task: its call
-   * started it, rather than being left unfinished. The calls of a turn the
-   * person stopped settle as stopped instead.
+   * started it, rather than being left unfinished. Stopping a turn leaves its
+   * commands running, as in Codex, so this holds for a stopped turn too.
    */
   #settleBackground(
     sink: NativeTurnSink,
@@ -744,7 +744,7 @@ export class CodexDriver implements NativeDriver {
     callId: (itemId: string) => string,
   ): void {
     const ended = record(params.turn);
-    if (typeof ended?.id !== "string" || ended.status === "interrupted") return;
+    if (typeof ended?.id !== "string") return;
     for (const itemId of this.#tasks?.backgroundCommands(threadId, ended.id) ?? [])
       sink.toolResult(callId(itemId), textResult(BACKGROUND_COMMAND), false);
   }
