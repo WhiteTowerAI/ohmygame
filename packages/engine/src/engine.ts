@@ -7,7 +7,7 @@ import { Account, accountEntries } from "./account.ts";
 import { EntryCatalog } from "./catalog.ts";
 import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./config.ts";
 import { coreEntries } from "./entries/core.ts";
-import { type CheckSource, doctorEntry } from "./entries/doctor.ts";
+import { type CheckSource, doctorBundleRoute, doctorEntry } from "./entries/doctor.ts";
 import { testEntries } from "./entries/testing.ts";
 import { installedVersion, installRoot, updateEntries } from "./update.ts";
 import { ENGINE_VERSION } from "./version.ts";
@@ -155,13 +155,15 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         ? { name: "Local network", status: "ok", detail: `phones on the same network reach this computer at ${address}` }
         : { name: "Local network", status: "warn", detail: "no local network address, so phones can't pair", fix: "Join a Wi-Fi or wired network, then run omg pair." },
       { name: "Account", status: "ok", detail: user ? `signed in${user.name ? ` as ${user.name}` : ""}` : "not signed in; only sharing and publishing need it (omg login)" },
-      ...(legacy && !existsSync(path.join(legacy, "package.json")) ? [{ name: "Old app", status: "fail" as const, detail: `legacy.root is ${legacy}, which isn't an OhMyGame checkout`, fix: "omg config unset legacy.root, or set it to the checkout." }] : []),
+      ...(legacy && !existsSync(path.join(legacy, "package.json")) ? [{ name: "Old app", status: "fail" as const, detail: `legacy.root is ${legacy}, which isn't an OhMyGame checkout`, fix: "Unset it, or set it to the checkout.", commands: [{ command: "omg config unset legacy.root" }] }] : []),
       update
-        ? { name: "Updates", status: "warn", detail: `omg ${update} is available`, fix: "omg update" }
+        ? { name: "Updates", status: "warn", detail: `omg ${update} is available`, commands: [{ command: "omg update" }] }
         : { name: "Updates", status: "ok", detail: root ? "no newer version found (looked for daily)" : "running from a source checkout; updates are for installed copies" },
     ] satisfies Check[];
   });
-  catalog.register(doctorEntry({ checks, config, version }));
+  const doctor = { checks, config, version, home };
+  catalog.register(doctorEntry(doctor));
+  routes.set("doctor-bundle", doctorBundleRoute(doctor));
   writeCatalog();
   catalog.onChange = () => {
     writeCatalog();

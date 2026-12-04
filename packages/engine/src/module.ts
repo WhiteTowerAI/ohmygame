@@ -10,8 +10,10 @@ export interface Check {
   name: string;
   status: "ok" | "warn" | "fail";
   detail: string;
-  /** What to do about it: a command or where to get something. */
+  /** What to do about it, in words. */
   fix?: string;
+  /** Commands that fix it, to copy; `label` says which, when there are several. */
+  commands?: { label?: string; command: string }[];
 }
 
 /** What a module gets from the engine it extends. */

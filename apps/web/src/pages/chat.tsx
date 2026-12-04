@@ -6,8 +6,9 @@ import type { ChatAnswer, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatModel, Ch
 import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ago, fileUrl, onEvents, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, DangerCircle, ExternalLink, FileText, History, type IconComponent, InfoCircle, Pencil, Plus, Search, Spinner, Stop, Terminal, Toolbox, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, ChevronDown, ChevronRight, DangerCircle, ExternalLink, FileText, History, type IconComponent, InfoCircle, Pencil, Plus, Search, Spinner, Stop, Terminal, Toolbox, WandSparkles, X } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
+import { CopyCommand } from "./parts.tsx";
 import { Button, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
 
 interface Agent {
@@ -489,12 +490,6 @@ function NoAgent({ agents, onCheck }: { agents: Agent[]; onCheck: () => void }) 
 }
 
 function InstallRow({ title, install }: { title: string; install: NonNullable<Agent["install"]> }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    await navigator.clipboard.writeText(install.command).catch(() => {});
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
   return (
     <div className="agent-install-row">
       <div className="agent-install-head">
@@ -504,12 +499,7 @@ function InstallRow({ title, install }: { title: string; install: NonNullable<Ag
           <ExternalLink size="sm" />
         </a>
       </div>
-      <div className="agent-install-command">
-        <code>{install.command}</code>
-        <IconButton size="sm" label={copied ? t("common.copied") : t("common.copy")} onClick={() => void copy()}>
-          {copied ? <Check size="md" /> : <Copy size="md" />}
-        </IconButton>
-      </div>
+      <CopyCommand command={install.command} />
     </div>
   );
 }

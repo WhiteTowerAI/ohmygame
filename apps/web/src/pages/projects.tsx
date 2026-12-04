@@ -6,8 +6,9 @@ import { ago, engine, type Project } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Plus, Spinner } from "../icons.ts";
 import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
-import { Button, Dialog, Empty, Field, Input, SearchInput, SegmentedControl, Select } from "../ui/index.ts";
+import { Alert, Button, Dialog, Empty, Field, Input, SearchInput, SegmentedControl, Select } from "../ui/index.ts";
 import { Generating } from "./parts.tsx";
+import { type Check, checkTitle } from "./settings.tsx";
 
 export function Projects({ paid }: { paid: Set<string> }) {
   const projects = useProjects();
@@ -39,6 +40,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
             </div>
           }
         />
+        <Missing />
         {!projects ? null : projects.length === 0 ? (
           <Empty
             title={t("projects.emptyTitle")}
@@ -258,5 +260,32 @@ function NewProject({ suggested, onClose }: { suggested: string; onClose: () => 
         </Field>
       </form>
     </Dialog>
+  );
+}
+
+/** A notice when this computer lacks something Next needs (`omg doctor`'s ✗), leading to the settings that say what. */
+function Missing() {
+  const [missing, setMissing] = useState<Check[]>([]);
+  useEffect(() => {
+    engine
+      .run("doctor", {})
+      .then((result) => setMissing((result.data as { checks: Check[] }).checks.filter((check) => check.status === "fail")))
+      .catch(() => {});
+  }, []);
+  if (!missing.length) return null;
+  return (
+    <div className="projects-missing">
+      <Alert
+        tone="danger"
+        title={t("projects.computerMissing")}
+        action={
+          <Button size="sm" onClick={() => navigate("/settings#computer")}>
+            {t("projects.computerMissingSee")}
+          </Button>
+        }
+      >
+        {missing.map((check) => checkTitle(check.name)).join(" · ")}
+      </Alert>
+    </div>
   );
 }

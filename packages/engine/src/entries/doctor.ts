@@ -9,6 +9,7 @@ import { CONFIG_KEYS, type Config, type ConfigKey } from "../config.ts";
 import { defineEntry, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { Check } from "../module.ts";
+import type { RouteHandler } from "../server.ts";
 import { writeZip } from "../share/pack.ts";
 
 export type CheckSource = () => Check[] | Promise<Check[]>;
@@ -47,57 +48,95 @@ async function tail(file: string, bytes: number): Promise<string | undefined> {
   }
 }
 
-export function doctorEntry(options: { checks: CheckSource[]; config: Config; version: string }): Entry {
+interface Doctor {
+  checks: CheckSource[];
+  config: Config;
+  version: string;
+  home: string;
+}
+
+/** Every check, in their order, with the report `omg doctor` prints. */
+export async function runChecks(sources: CheckSource[]): Promise<{ checks: Check[]; problems: number; report: string }> {
+  const results = await Promise.all(
+    sources.map((source) =>
+      Promise.resolve()
+        .then(source)
+        .catch((cause: unknown): Check[] => [{ name: "Check", status: "fail", detail: `couldn't check: ${cause instanceof Error ? cause.message : String(cause)}` }]),
+    ),
+  );
+  const checks = results.flat().sort((one, other) => rank(one) - rank(other));
+  const problems = checks.filter((check) => check.status !== "ok").length;
+  const lines = checks.flatMap((check) => [
+    `${MARK[check.status]} ${check.name}: ${check.detail}`,
+    ...(check.fix ? [`  ${check.fix}`] : []),
+    ...(check.commands ?? []).map((each) => `  ${each.label ? `${each.label}: ` : ""}${each.command}`),
+  ]);
+  const report = [...lines, "", problems ? `${problems} thing${problems === 1 ? "" : "s"} to look at.` : "Everything this checks is fine."].join("\n");
+  return { checks, problems, report };
+}
+
+/** Writes the diagnostic zip at `file` (not replacing one): the report, the end of the log, the settings, redacted. */
+async function writeBundle(doctor: Doctor, report: string, file: string): Promise<string[]> {
+  const endpoint = await readFile(path.join(doctor.home, "run/endpoint.json"), "utf8").then((text) => [String(JSON.parse(text).token ?? "")], () => []);
+  const settings = (Object.keys(CONFIG_KEYS) as ConfigKey[]).map((key) => {
+    const { value, from } = doctor.config.get(key);
+    return `${key} = ${value ?? "(unset)"}${from === "env" ? "  (from the environment)" : from === "default" ? "  (default)" : ""}`;
+  });
+  const log = await tail(path.join(doctor.home, "run/engine.log"), LOG_BYTES);
+  const about = `OhMyGame Next ${doctor.version}, ${process.platform}-${process.arch}, Node ${process.versions.node}, ${new Date().toISOString()}`;
+  const files: Record<string, string> = {
+    "doctor.txt": redact(`${about}\n\n${report}\n`, endpoint),
+    "settings.txt": redact(`${settings.join("\n")}\n`, endpoint),
+    ...(log ? { "engine.log": redact(log, endpoint) } : {}),
+  };
+  const staging = await mkdtemp(path.join(os.tmpdir(), "omg-doctor-"));
+  try {
+    for (const [name, text] of Object.entries(files)) await writeFile(path.join(staging, name), text);
+    await writeZip(staging, Object.entries(files).map(([name, text]) => ({ path: name, bytes: Buffer.byteLength(text) })), file).catch((cause: NodeJS.ErrnoException) => {
+      throw new EngineError("invalid_input", cause.code === "EEXIST" ? `${file} is already there; give another name.` : `Couldn't write ${file}: ${cause.message}`);
+    });
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+  return Object.keys(files);
+}
+
+/** GET /v1/doctor-bundle: the same zip, for the settings page to download. */
+export function doctorBundleRoute(doctor: Doctor): RouteHandler {
+  return async (_url, response) => {
+    const folder = await mkdtemp(path.join(os.tmpdir(), "omg-doctor-"));
+    try {
+      const file = path.join(folder, "bundle.zip");
+      await writeBundle(doctor, (await runChecks(doctor.checks)).report, file);
+      const name = `ohmygame-next-diagnostics-${new Date().toISOString().slice(0, 10)}.zip`;
+      response.writeHead(200, { "content-type": "application/zip", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store" });
+      response.end(await readFile(file));
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  };
+}
+
+export function doctorEntry(doctor: Doctor): Entry {
   return defineEntry({
     name: "doctor",
     command: ["doctor"],
     summary: "Check that this computer has what Next needs, and say how to fix what doesn't",
     description:
-      "One line each: the engine, the agents (Claude Code, Codex), the browser playtests use, the programs installed plugins start, the local network phones use, sign-in and updates; what's missing says how to get it. --bundle <file.zip> also writes this report, the end of the engine's log and the settings into a zip to send with a problem report, with tokens and keys taken out (file paths stay).",
+      "One line each: the engine, the agents (Claude Code, Codex), the browser playtests use, the programs installed plugins start, the local network phones use, sign-in and updates; what's missing says how to get it. --bundle <file.zip> also writes this report, the end of the engine's log and the settings into a zip to send with a problem report, with tokens and keys taken out (file paths stay). The settings page shows the same and downloads the same zip.",
     risk: "write",
     scope: "global",
     input: Type.Object({
       bundle: Type.Optional(Type.String({ minLength: 1, description: "A .zip to write the report, the engine's log and the settings into; not replaced if it exists" })),
     }),
     async run(input, context) {
-      const results = await Promise.all(
-        options.checks.map((source) =>
-          Promise.resolve()
-            .then(source)
-            .catch((cause: unknown): Check[] => [{ name: "Check", status: "fail", detail: `couldn't check: ${cause instanceof Error ? cause.message : String(cause)}` }]),
-        ),
-      );
-      const checks = results.flat().sort((one, other) => rank(one) - rank(other));
-      const problems = checks.filter((check) => check.status !== "ok").length;
-      const lines = checks.flatMap((check) => [`${MARK[check.status]} ${check.name}: ${check.detail}`, ...(check.fix ? [`  ${check.fix}`] : [])]);
-      const report = [...lines, "", problems ? `${problems} thing${problems === 1 ? "" : "s"} to look at.` : "Everything this checks is fine."].join("\n");
+      const { checks, problems, report } = await runChecks(doctor.checks);
       if (!input.bundle) return { text: report, data: { checks, problems } };
-
       const file = path.resolve(context.cwd ?? context.home, input.bundle.endsWith(".zip") ? input.bundle : `${input.bundle}.zip`);
-      const endpoint = await readFile(path.join(context.home, "run/endpoint.json"), "utf8").then((text) => [String(JSON.parse(text).token ?? "")], () => []);
-      const settings = (Object.keys(CONFIG_KEYS) as ConfigKey[]).map((key) => {
-        const { value, from } = options.config.get(key);
-        return `${key} = ${value ?? "(unset)"}${from === "env" ? "  (from the environment)" : from === "default" ? "  (default)" : ""}`;
-      });
-      const log = await tail(path.join(context.home, "run/engine.log"), LOG_BYTES);
-      const about = `OhMyGame Next ${options.version}, ${process.platform}-${process.arch}, Node ${process.versions.node}, ${new Date().toISOString()}`;
-      const files: Record<string, string> = {
-        "doctor.txt": redact(`${about}\n\n${report}\n`, endpoint),
-        "settings.txt": redact(`${settings.join("\n")}\n`, endpoint),
-        ...(log ? { "engine.log": redact(log, endpoint) } : {}),
-      };
-      const staging = await mkdtemp(path.join(os.tmpdir(), "omg-doctor-"));
-      try {
-        for (const [name, text] of Object.entries(files)) await writeFile(path.join(staging, name), text);
-        await writeZip(staging, Object.entries(files).map(([name, text]) => ({ path: name, bytes: Buffer.byteLength(text) })), file).catch((cause: NodeJS.ErrnoException) => {
-          throw new EngineError("invalid_input", cause.code === "EEXIST" ? `${file} is already there; give another name.` : `Couldn't write ${file}: ${cause.message}`);
-        });
-      } finally {
-        await rm(staging, { recursive: true, force: true });
-      }
+      const files = await writeBundle(doctor, report, file);
       return {
-        text: `${report}\n\nWrote ${file}: this report, ${log ? "the engine's log, " : ""}and the settings, with tokens and keys taken out. It still has file paths from this computer; look it over before sending it.`,
-        data: { checks, problems, bundle: file, files: Object.keys(files) },
+        text: `${report}\n\nWrote ${file}: this report, ${files.includes("engine.log") ? "the engine's log, " : ""}and the settings, with tokens and keys taken out. It still has file paths from this computer; look it over before sending it.`,
+        data: { checks, problems, bundle: file, files },
         files: [file],
       };
     },

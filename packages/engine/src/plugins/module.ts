@@ -461,7 +461,7 @@ export function pluginsModule(): EngineModule {
       return names.map((name): Check => {
         const current = loaded.get(name);
         const version = state.plugins[name]!.version;
-        if (!current || current.problems.length) return { name: `Plugin ${name}`, status: "fail", detail: `${version} didn't load: ${(current?.problems ?? ["not loaded"]).join("; ")}`, fix: `omg plugin remove ${name}, then add it again.` };
+        if (!current || current.problems.length) return { name: `Plugin ${name}`, status: "fail", detail: `${version} didn't load: ${(current?.problems ?? ["not loaded"]).join("; ")}`, fix: "Remove it and add it again.", commands: [{ command: `omg plugin remove ${name}` }] };
         const programs = Object.entries(current.manifest.programs).map(([program, spec]) => ({ program, spec, found: findProgram(spec) }));
         const missing = programs.filter((each) => !each.found);
         if (missing.length) return { name: `Plugin ${name}`, status: "warn", detail: `${version}; ${missing.map((each) => `${each.program} isn't on this computer`).join(", ")}, so the entries that start it fail`, fix: missing.map((each) => `${each.program}: ${each.spec.about}`).join("; ") };

@@ -504,6 +504,10 @@ textarea.prompt-editor {
     flex-wrap: wrap;
   }
 
+  .settings-group > header > div:first-child {
+    flex-basis: 100%;
+  }
+
   .settings-row {
     flex-wrap: wrap;
     gap: var(--space-2) var(--space-4);
@@ -580,7 +584,7 @@ textarea.prompt-editor {
   font-size: var(--text-xs);
 }
 
-.agent-install-command {
+.copy-command {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -589,11 +593,51 @@ textarea.prompt-editor {
   border-radius: var(--radius-md);
 }
 
-.agent-install-command code {
+.copy-command code {
   flex: 1;
   min-width: 0;
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   white-space: nowrap;
+}
+
+/* This computer (settings): a check's mark and name, then what to do about it. */
+.settings-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings-check.is-ok svg {
+  color: var(--color-success);
+}
+
+.settings-check.is-warn svg {
+  color: var(--color-warning);
+}
+
+.settings-check.is-fail svg {
+  color: var(--color-danger);
+}
+
+.settings-check-fix {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--color-text);
+}
+
+.settings-check-command {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+
+.settings-check-command > .copy-command {
+  max-width: 560px;
+}
+
+.projects-missing {
+  margin-bottom: var(--space-4);
 }

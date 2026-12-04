@@ -1,9 +1,10 @@
 // Pieces the pages share.
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { useGenerating } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Empty, Spinner } from "../ui/index.ts";
+import { Check, Copy } from "../icons.ts";
+import { Empty, IconButton, Spinner } from "../ui/index.ts";
 
 /** "2 generating", while paid jobs run anywhere. */
 export function Generating({ paid }: { paid: Set<string> }) {
@@ -35,5 +36,23 @@ export function Gate({ title, description, action }: { title: string; descriptio
     <main className="gate-page">
       <Empty fill art={<BrandLogo size={40} />} title={title} description={description} action={action} />
     </main>
+  );
+}
+
+/** A command to copy, in a line of its own. */
+export function CopyCommand({ command }: { command: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    await navigator.clipboard.writeText(command).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+  return (
+    <div className="copy-command">
+      <code>{command}</code>
+      <IconButton size="sm" label={copied ? t("common.copied") : t("common.copy")} onClick={() => void copy()}>
+        {copied ? <Check size="md" /> : <Copy size="md" />}
+      </IconButton>
+    </div>
   );
 }

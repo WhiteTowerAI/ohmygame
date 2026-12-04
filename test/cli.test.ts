@@ -366,6 +366,14 @@ describe("with the engine", () => {
       expect(log).not.toContain(token);
       expect(readFileSync(path.join(unpacked, "settings.txt"), "utf8")).toContain("legacy.root = (unset)");
       expect(there("doctor", "--bundle", "report.zip")).toMatchObject({ code: 2, stderr: expect.stringContaining("report.zip is already there; give another name.") });
+      // The settings page downloads the same zip.
+      const endpoint = JSON.parse(readFileSync(path.join(doctorHome, "run/endpoint.json"), "utf8")) as { url: string; token: string };
+      const download = await fetch(`${endpoint.url}/v1/doctor-bundle`, { headers: { authorization: `Bearer ${endpoint.token}` } });
+      expect([download.status, download.headers.get("content-type"), download.headers.get("content-disposition")]).toEqual([200, "application/zip", expect.stringMatching(/^attachment; filename="ohmygame-next-diagnostics-\d{4}-\d\d-\d\d\.zip"$/)]);
+      const downloaded = path.join(doctorHome, "downloaded");
+      expect((await unzip(Buffer.from(await download.arrayBuffer()), downloaded, { maxFiles: 10, maxBytes: 10_000_000 })).sort()).toEqual(["doctor.txt", "engine.log", "settings.txt"]);
+      expect(readFileSync(path.join(downloaded, "engine.log"), "utf8")).not.toContain(token);
+      expect((await fetch(`${endpoint.url}/v1/doctor-bundle`)).status).toBe(401);
     } finally {
       there("stop", "--no-start");
     }

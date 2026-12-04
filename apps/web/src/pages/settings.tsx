@@ -3,13 +3,16 @@
 // default model for each kind of media (`gen.<media>`), the model providers' keys (plugins' keys, as on their plugin
 // page) and where the OhMyGame app is (`legacy.root`). The rest of `omg config` (sign-in and cloud addresses) is for
 // development and stays on the command line. On a paired phone, keys and the app's folder only show: neither belongs
-// on the network.
+// on the network. "This computer" is `omg doctor`: what Next needs here, how to fix what's missing, and the
+// diagnostics zip to send with a problem report.
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal } from "../engine.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
 import { PageFrame } from "../shell.tsx";
+import { CircleCheck, CircleX, TriangleAlert } from "../icons.ts";
 import { Alert, Button, Input, Select } from "../ui/index.ts";
+import { CopyCommand } from "./parts.tsx";
 
 const MEDIA = ["image", "video", "3d", "audio"] as const;
 
@@ -128,6 +131,7 @@ export function Settings() {
             />
           ) : null}
         </Group>
+        <Computer local={local} />
         <Group title={t("settings.models")} description={t("settings.modelsHint")}>
           {MEDIA.map((media) => {
             const list = models?.[media] ?? [];
@@ -179,6 +183,91 @@ export function Settings() {
         </Group>
       </div>
     </PageFrame>
+  );
+}
+
+export interface Check {
+  name: string;
+  status: "ok" | "warn" | "fail";
+  detail: string;
+  fix?: string;
+  commands?: { label?: string; command: string }[];
+}
+
+/** A check's name in the page's language; the engine's own words for one it doesn't know. */
+export function checkTitle(name: string): string {
+  if (name.startsWith("Plugin ")) return t("settings.check.plugin", { name: name.slice("Plugin ".length) });
+  const key = { Engine: "engine", Agents: "agents", Playtests: "playtests", Plugins: "plugins", "Local network": "network", Account: "account", "Old app": "app", Updates: "updates" }[name];
+  return key ? t(`settings.check.${key}`) : name;
+}
+
+const MARKS = { ok: CircleCheck, warn: TriangleAlert, fail: CircleX };
+
+/** This computer: `omg doctor`'s checks, one row each, and its diagnostics zip (on this computer only). */
+function Computer({ local }: { local: boolean }) {
+  const [checks, setChecks] = useState<Check[]>();
+  const [checking, setChecking] = useState(false);
+  const check = useCallback(async () => {
+    setChecking(true);
+    try {
+      setChecks(((await engine.run("doctor", {})).data as { checks: Check[] }).checks);
+    } catch {
+      setChecks(undefined);
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+  useEffect(() => void check(), [check]);
+  // From the projects page's notice.
+  useEffect(() => {
+    if (checks && location.hash === "#computer") document.getElementById("computer")?.scrollIntoView({ block: "start" });
+  }, [checks]);
+  return (
+    <div id="computer">
+      <Group
+        title={t("settings.computer")}
+        description={t(local ? "settings.computerHintLocal" : "settings.computerHint")}
+        actions={
+          <>
+            <Button size="sm" variant="ghost" disabled={checking} onClick={() => void check()}>
+              {t("settings.checkAgain")}
+            </Button>
+            {local ? (
+              <Button size="sm" variant="ghost" onClick={() => (location.href = "/v1/doctor-bundle")}>
+                {t("settings.diagnostics")}
+              </Button>
+            ) : null}
+          </>
+        }
+      >
+        {(checks ?? []).map((item) => {
+          const Mark = MARKS[item.status];
+          return (
+            <Row
+              key={item.name}
+              title={
+                <span className={`settings-check is-${item.status}`}>
+                  <Mark size="md" aria-label={t(`settings.status.${item.status}`)} />
+                  {checkTitle(item.name)}
+                </span>
+              }
+              description={
+                <>
+                  {item.detail}
+                  {item.fix ? <span className="settings-check-fix">{item.fix}</span> : null}
+                  {item.commands?.map((each) => (
+                    <span key={each.command} className="settings-check-command">
+                      {each.label ? <span>{each.label}</span> : null}
+                      <CopyCommand command={each.command} />
+                    </span>
+                  ))}
+                </>
+              }
+            />
+          );
+        })}
+      </Group>
+    </div>
   );
 }
 

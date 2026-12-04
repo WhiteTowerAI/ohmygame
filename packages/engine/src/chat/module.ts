@@ -521,7 +521,8 @@ export function chatModule(options: ChatOptions): EngineModule {
       const agents = Object.entries(options.drivers).map(([id, driver]) => ({ id, driver, here: driver.installed?.() ?? true }));
       const here = agents.filter((agent) => agent.here).map((agent) => agent.driver.title);
       const missing = agents.filter((agent) => !agent.here);
-      if (!here.length) return [{ name: "Agents", status: "fail", detail: "neither is on this computer, so chats can't start", fix: missing.map((agent) => `${agent.driver.title}: ${agent.driver.install?.command ?? agent.driver.install?.url ?? "install it"}`).join("\n  ") }];
+      if (!here.length)
+        return [{ name: "Agents", status: "fail", detail: "neither is on this computer, so chats can't start", commands: missing.flatMap((agent) => (agent.driver.install ? [{ label: agent.driver.title, command: agent.driver.install.command }] : [])) }];
       return [
         { name: "Agents", status: "ok", detail: `${here.join(", ")}${missing.length ? ` (${missing.map((agent) => agent.driver.title).join(", ")} isn't installed; one is enough)` : ""}` },
       ];
