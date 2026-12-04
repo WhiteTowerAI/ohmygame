@@ -625,10 +625,13 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   }) : [];
   // While picking, each node says whether clicking it links, unlinks, or can't.
   const pickedCount = pickTarget ? board.nodes.filter((node) => withoutCanvasSource(pickTarget, node.id, picking?.handle)).length : 0;
+  const several = selected.length > 1;
   const shownFlow = useMemo(() => {
-    if (!pickTarget) return flow;
+    // A node selected with others keeps its form closed.
+    const marked = several ? flow.map((node) => node.selected ? { ...node, data: selectedWithOthers(node.data) } : node) : flow;
+    if (!pickTarget) return marked;
     const byId = new Map(board.nodes.map((node) => [node.id, node]));
-    return flow.map((shown) => {
+    return marked.map((shown) => {
       const node = byId.get(shown.id);
       if (!node) return shown;
       const name = canvasNodeTitle(node, content.documents.documents, actions.assets);
@@ -637,7 +640,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
       return { ...shown, className: linked ? "canvas-reference-selected" : eligible ? "canvas-reference-candidate" : "canvas-reference-unavailable",
         ariaLabel: t(linked ? "canvasInteraction.removeReference" : eligible ? "canvasInteraction.selectReference" : "canvasInteraction.unavailableReference", { name }) };
     });
-  }, [flow, board.nodes, pickTarget, picking?.handle, content, actions.assets]);
+  }, [flow, several, board.nodes, pickTarget, picking?.handle, content, actions.assets]);
   const expandedTextNode = expandedText ? board.nodes.find((node) => node.id === expandedText) : undefined;
   const menuNode = menu?.kind === "node" ? board.nodes.find((node) => node.id === menu.nodeId) : undefined;
   const menuAssetId = menuNode && "assetId" in menuNode.data && typeof menuNode.data.assetId === "string" ? menuNode.data.assetId : undefined;
@@ -788,8 +791,8 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
               {selectedGroup ? <GroupCanvasToolbarOverlay node={selectedGroup} nodes={flow} canExecute={groupNodes.length > 0 && !groupRunning}
                 onExecute={() => void runGroup(groupNodes)} onUngroup={ungroup} /> : null}
               {mediaType && !cropping ? <MediaCanvasToolbarOverlay node={selectedMedia[0]!.node} nodes={flow}
-                // Only a generation node has a form, which shows while it is selected.
-                formOpen={selectedMedia[0]!.node.type !== "asset"}
+                // Only a generation node has a form, which shows while it is the only node selected.
+                formOpen={!several && selectedMedia[0]!.node.type !== "asset"}
                 canvasElement={surface} mediaType={mediaType} isGif={isGif} canRemoveBackground={generation.catalogs.image.backgroundRemovalModels.length > 0}
                 imageCount={mediaType === "image" ? selectedMedia.length : 0} busy={toolBusy} onOpen={openTool}
                 onGroup={canGroup ? group : undefined} onUngroup={canUngroup ? ungroup : undefined} /> : null}
@@ -871,6 +874,14 @@ function groupRunNodes(nodes: readonly AssetCanvasNode[], groupId: string, defau
   const inside = canvasDescendantIds(nodes, new Set([groupId]));
   return orderedCanvasNodes(nodes).filter((node) => inside.has(node.id)
     && (node.type === "text" ? Boolean(node.data.instruction.trim() && (node.data.model ?? defaultTextModel)) : canvasNodeRuns(node)));
+}
+
+/** One marked copy per node data, so a node selected with others draws again only when its node or the count changes. */
+const markedData = new WeakMap<CanvasEditorFlowNode["data"], CanvasEditorFlowNode["data"]>();
+function selectedWithOthers(data: CanvasEditorFlowNode["data"]): CanvasEditorFlowNode["data"] {
+  let marked = markedData.get(data);
+  if (!marked) markedData.set(data, marked = { ...data, several: true });
+  return marked;
 }
 
 /** A node's image, video or audio file, which the media tools can work on. */

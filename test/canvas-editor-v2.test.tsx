@@ -198,6 +198,22 @@ describe("the new canvas editor", () => {
     expect(node("render").querySelector(".canvas-media-generation")).toBeNull();
   });
 
+  it("opens a node's form only while it is the only node selected", async () => {
+    act(() => event({ boardId: "main", from: "1", revision: "2", ops: [{ op: "update-node", id: "render", patch: { data: { assetId: "first" } } }] }));
+    detail = { ...detail, revision: "2" };
+    await flush();
+    const forms = () => ["brief", "render"].filter((id) => node(id).querySelector(".canvas-node-auxiliary"));
+    select("render");
+    expect(forms()).toEqual(["render"]);
+    expect(captured.media).toMatchObject({ mediaType: "image", formOpen: true });
+    select("brief");
+    expect(forms()).toEqual([]);
+    // The picture's toolbar sits where its form would be, so it knows the form is closed.
+    expect(captured.media).toMatchObject({ mediaType: "image", formOpen: false });
+    act(() => captured.props!.onNodesChange?.([{ type: "select", id: "render", selected: false }]));
+    expect(forms()).toEqual(["brief"]);
+  });
+
   it("marks a node out of date when what it read has changed since its run", async () => {
     act(() => event({ boardId: "main", from: "1", revision: "2", ops: [{ op: "update-node", id: "render", patch: { data: { assetId: "made" } } }] }));
     jobs = [job("render", "succeeded", { upstream: { brief: "an older brief" } })];

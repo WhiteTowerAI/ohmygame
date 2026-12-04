@@ -106,7 +106,7 @@ function runError(run: CanvasNodeRun): string | undefined {
 }
 
 /** Image, video, audio, 3D and animation nodes: the old editor's node and form, run through the daemon. */
-export function MediaBody({ node, selected, actions }: BodyProps) {
+export function MediaBody({ node, selected, formOpen, actions }: BodyProps) {
   const generation = useGeneration(), run = useCanvasNodeRun(generation.jobs, node.id);
   const { flow, nodes, documents } = useFormNodes(generation, node), change = useFormChange(generation, node, actions, run);
   const { catalogs, media } = generation;
@@ -131,7 +131,7 @@ export function MediaBody({ node, selected, actions }: BodyProps) {
     onAddPickedReference: (file) => generation.pick(node.id, file),
   });
   const asset = flow.data.assetId ? actions.assets.get(flow.data.assetId) : undefined;
-  const data: AssetCanvasFlowData = { ...flow.data, panelOpen: selected, nodeDetails: runDetails(versionDetails(actions.details(node), run, flow.data.assetId, actions, node.id), run), assetAspectRatio: mediaAspectRatio(asset), audioAsset: asset?.audio };
+  const data: AssetCanvasFlowData = { ...flow.data, panelOpen: formOpen, nodeDetails: runDetails(versionDetails(actions.details(node), run, flow.data.assetId, actions, node.id), run), assetAspectRatio: mediaAspectRatio(asset), audioAsset: asset?.audio };
   if (node.type === "image") return <ImageNode selected={selected} data={{ ...data, imageRuntime: { ...references(imageReferenceViews(flow, nodes, media), imageReferenceLimit(flow, catalogs.image.models), "images"), models: catalogs.image.models, backgroundRemovalModels: catalogs.image.backgroundRemovalModels, providers: catalogs.image.providers } }} />;
   if (node.type === "video") return <VideoNode selected={selected} data={{ ...data, videoRuntime: { ...references(videoReferenceViews(flow, nodes, media), videoReferenceLimit(selectedVideoModel(flow, catalogs.video.models), flow.data.referenceMode), "references"), models: catalogs.video.models, providers: catalogs.video.providers } }} />;
   if (node.type === "audio") return <AudioNode selected={selected} data={{ ...data, audioRuntime: { ...base, models: catalogs.audio.models.filter((model) => model.capabilities.produces.length), defaultModels: catalogs.audio.defaultModels, providers: catalogs.audio.providers } }} />;
@@ -157,7 +157,7 @@ export function MediaBody({ node, selected, actions }: BodyProps) {
 }
 
 /** A text node: its text, and the form below it that writes it with a model from what it reads. */
-export function TextBody({ node, selected, actions }: BodyProps) {
+export function TextBody({ node, selected, formOpen, actions }: BodyProps) {
   const generation = useGeneration(), run = useCanvasNodeRun(generation.jobs, node.id);
   const read = useFormNodes(generation, node), change = useFormChange(generation, node, actions, run);
   if (node.type !== "text") return null;
@@ -171,12 +171,12 @@ export function TextBody({ node, selected, actions }: BodyProps) {
     onGenerate: (model, effort) => generation.write(node.id, model, effort),
   };
   return <div onBlur={actions.settle}>
-    <TextNode selected={selected} data={{ ...read.flow.data, panelOpen: selected, textRuntime: runtime, resizeRuntime: actions.resize(node), nodeDetails: actions.details(node) }} />
+    <TextNode selected={selected} data={{ ...read.flow.data, panelOpen: formOpen, textRuntime: runtime, resizeRuntime: actions.resize(node), nodeDetails: actions.details(node) }} />
   </div>;
 }
 
 /** A plugin's node: its settings form, run through the daemon like the others. */
-export function PluginBody({ node, selected, actions }: BodyProps) {
+export function PluginBody({ node, selected, formOpen, actions }: BodyProps) {
   const generation = useGeneration(), run = useCanvasNodeRun(generation.jobs, node.id);
   const read = useFormNodes(generation, node), change = useFormChange(generation, node, actions, run);
   if (node.type !== "plugin") return null;
@@ -198,5 +198,5 @@ export function PluginBody({ node, selected, actions }: BodyProps) {
     onRemoveInput: (input, index) => change({ ...read.flow.data, inputs: { ...node.data.inputs, [input]: (node.data.inputs?.[input] ?? []).filter((_, position) => position !== index) } }),
     onGenerate: () => generation.generate(node.id),
   };
-  return <PluginNode selected={selected} data={{ ...read.flow.data, panelOpen: selected, pluginRuntime: runtime, nodeDetails: runDetails(versionDetails(actions.details(node), run, node.data.assetId, actions, node.id), run), assetAspectRatio: mediaAspectRatio(asset) }} />;
+  return <PluginNode selected={selected} data={{ ...read.flow.data, panelOpen: formOpen, pluginRuntime: runtime, nodeDetails: runDetails(versionDetails(actions.details(node), run, node.data.assetId, actions, node.id), run), assetAspectRatio: mediaAspectRatio(asset) }} />;
 }
