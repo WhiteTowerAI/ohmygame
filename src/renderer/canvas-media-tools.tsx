@@ -3,12 +3,11 @@ import { CanvasLayerEditor, CanvasVideoFrameEditor, type CanvasLayerSetting } fr
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Film, Image as ImageIcon, Spinner, Layers3, Widget, Scissors, Captions, X, type IconComponent } from "./icons.js";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { NodeToolbar, Position, useViewport } from "@xyflow/react";
-import { canvasAbsolutePosition } from "./canvas-groups.js";
+import { canvasAbsolutePosition, type Groupable } from "./canvas-groups.js";
 import { useWorkspaceAssetUrl } from "./use-workspace-asset-url.js";
 import { type CanvasMediaOperation } from "./canvas-api.js";
 import { Button, IconButton } from "./ui/index.js";
 import { t } from "./i18n.js";
-import { type AssetCanvasFlowNode } from "./asset-canvas-flow.js";
 import { CanvasAssetRecovery } from "./asset-canvas-nodes.js";
 
 /** The media toolbar above a selected image, video or audio node, and the dialogs its tools open. */
@@ -101,9 +100,11 @@ function MediaGridPicker({ onPick }: { onPick: (grid: MediaGridSize) => void }) 
   </div>;
 }
 
-export function MediaCanvasToolbarOverlay({ node, nodes, canvasElement, mediaType, imageCount, isGif, canRemoveBackground, busy, onOpen, onGroup, onUngroup }: {
-  node: AssetCanvasFlowNode;
-  nodes: readonly AssetCanvasFlowNode[];
+export function MediaCanvasToolbarOverlay({ node, nodes, formOpen, canvasElement, mediaType, imageCount, isGif, canRemoveBackground, busy, onOpen, onGroup, onUngroup }: {
+  node: Groupable;
+  nodes: readonly Groupable[];
+  /** Whether the node's form shows below it, which a toolbar below the node must clear. */
+  formOpen: boolean;
   canvasElement: RefObject<HTMLDivElement | null>;
   mediaType: "image" | "video" | "audio";
   imageCount: number;
@@ -133,7 +134,7 @@ export function MediaCanvasToolbarOverlay({ node, nodes, canvasElement, mediaTyp
     const observer = new ResizeObserver(measure);
     function measure(): void {
       const root = [...canvas!.querySelectorAll<HTMLElement>(".react-flow__node[data-id]")].find((element) => element.dataset.id === node.id);
-      const form = node.data.panelOpen ? root?.querySelector<HTMLElement>(".canvas-node-auxiliary") : undefined;
+      const form = formOpen ? root?.querySelector<HTMLElement>(".canvas-node-auxiliary") : undefined;
       const targets = [toolbar.current, root, form].filter((element): element is HTMLElement => Boolean(element));
       if (targets.length !== observed.length || targets.some((element, index) => element !== observed[index])) {
         observer.disconnect();
@@ -150,7 +151,7 @@ export function MediaCanvasToolbarOverlay({ node, nodes, canvasElement, mediaTyp
     mutations.observe(canvas, { childList: true, subtree: true });
     measure();
     return () => { observer.disconnect(); mutations.disconnect(); };
-  }, [canvasElement, mediaType, node.id, node.data.panelOpen, node.measured?.width, node.measured?.height, zoom]);
+  }, [canvasElement, mediaType, node.id, formOpen, node.measured?.width, node.measured?.height, zoom]);
   const screenTop = y + canvasAbsolutePosition(node, nodes).y * zoom;
   // Audio exposes one shortcut (transcribe); keeping it above the node avoids
   // colliding with the audio settings panel that expands beneath the composer.

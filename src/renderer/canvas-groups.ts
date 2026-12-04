@@ -1,7 +1,7 @@
 import type { AssetCanvasNode } from "../shared/contracts.js";
 import { isResizableCanvasNodeType, RESIZABLE_CANVAS_NODE_SIZES } from "../shared/canvas-node-layout.js";
 
-type Groupable = Pick<
+export type Groupable = Pick<
   AssetCanvasNode,
   "id" | "type" | "position" | "parentId" | "width" | "height"
 > & { measured?: { width?: number; height?: number } };

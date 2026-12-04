@@ -2088,8 +2088,9 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
                 onUngroup={ungroupSelection}
               /> : null}
               {selectedMediaType && selectedMediaNodes[0] && !cropNodeId ? <MediaCanvasToolbarOverlay
-                node={renderedNodes.find((node) => node.id === selectedMediaNodes[0]!.id)!}
+                node={selectedMediaNodes[0]}
                 nodes={nodes}
+                formOpen={Boolean(renderedNodes.find((node) => node.id === selectedMediaNodes[0]!.id)?.data.panelOpen)}
                 canvasElement={canvasElement}
                 mediaType={selectedMediaType}
                 isGif={selectedImageIsGif}
