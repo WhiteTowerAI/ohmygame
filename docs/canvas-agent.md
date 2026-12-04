@@ -41,6 +41,9 @@ and its clipboard format, so nodes copied in one editor paste in the other;
 pasted, duplicated and Option-dragged copies each arrive as one batch.
 Files dropped, pasted or uploaded go through the same import
 (`src/renderer/canvas-file-import.ts`), and each import arrives as one batch.
+A port adds a node that reads, or is read by, its node in one batch, and an
+input port picks references by clicking nodes. A plugin node's lines go to
+the input that reads each node.
 
 The agent can initialize a canvas when design or asset work needs it, without
 requiring the user to open Design first.

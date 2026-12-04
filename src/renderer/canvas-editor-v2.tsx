@@ -2,8 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createPortal } from "react-dom";
 import { applyNodeChanges, type Connection, type Edge, type NodeChange, type ReactFlowInstance } from "@xyflow/react";
 import type { AssetCanvasEdge, AssetCanvasNode, ProjectState } from "../shared/contracts.js";
-import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
-import { canvasDiffOps, mergePatch, type CanvasBoardContent } from "../shared/canvas-core/ops.js";
+import { canvasNodeTitle, type CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
+import { canvasDiffOps, mergePatch, type CanvasBoardContent, type CanvasOp } from "../shared/canvas-core/ops.js";
 import { canvasReadsAs, withCanvasSource, withoutCanvasSource } from "../shared/canvas-core/references.js";
 import { canvasNodeSourceIds, staleCanvasNodes } from "../shared/canvas-chains.js";
 import { RESIZABLE_CANVAS_NODE_SIZES, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
@@ -16,12 +16,13 @@ import type { CanvasTables } from "./canvas-table-node.js";
 import { nodeReferences } from "./canvas-generation-nodes.js";
 import { applyRememberedSettings, createFlowNode, toAssetCanvasNode } from "./canvas-node-flow.js";
 import { CANVAS_EDITOR_NODE_TYPES, CanvasNodeActionsContext, type CanvasEditorFlowNode, type CanvasNodeActions } from "./canvas-node-registry.js";
-import { EditorCanvas, isTextEntry, undoShortcut, type CanvasContextMenuState } from "./editor-canvas.js";
-import { CanvasInteractions, CANVAS_CONNECTION_DRAG_THRESHOLD, CANVAS_REFERENCE_EDGE_TYPES } from "./canvas-node-interactions.js";
+import { CanvasContextMenu, EditorCanvas, isTextEntry, undoShortcut, type CanvasContextMenuState } from "./editor-canvas.js";
+import { CanvasInteractions, CANVAS_CONNECTION_DRAG_THRESHOLD, CANVAS_REFERENCE_EDGE_TYPES, type CanvasPortType } from "./canvas-node-interactions.js";
+import { placeInOpenSpace, snapCanvasPosition } from "./canvas-alignment.js";
 import { canvasAbsolutePosition, canvasDescendantIds, canvasDropGroup, canvasSelectionRoots, expandCanvasGroups, orderedCanvasNodes, reparentCanvasNode } from "./canvas-groups.js";
 import { getCanvasBoard, saveCanvasBoardView, sendCanvasOps } from "./canvas-api.js";
 import { addCanvasMediaFromProject, getWorkspaceAsset } from "./api.js";
-import { AssetCanvasAddControl, AssetCanvasContextMenu, canvasNodeTarget, type CanvasNodeCreationLeaf } from "./canvas-menus.js";
+import { AssetCanvasAddControl, AssetCanvasContextMenu, canvasCreationGroups, canvasNodeTarget, isCanvasNodeCreationLeaf, type CanvasNodeCreationLeaf } from "./canvas-menus.js";
 import { importCanvasFiles, type DroppedFolder } from "./canvas-file-import.js";
 import { clipboardFiles, hasTransferredFiles, pasteNativeFiles, transferredFiles, type TransferredFile } from "./file-transfer.js";
 import { FolderImportDialog } from "./asset-canvas-nodes.js";
@@ -33,10 +34,11 @@ import { followCanvasChanges, followCanvasOps } from "./canvas-sync.js";
 import { workspaceVersion } from "./workspace-version.js";
 import { NodeToolbar, Position } from "@xyflow/react";
 import { Empty, Loading, Button, useToast } from "./ui/index.js";
-import { Layers3, Spinner, TriangleAlert, Upload, X } from "./icons.js";
+import { Layers3, MousePointer2, Spinner, TriangleAlert, Upload, X } from "./icons.js";
 import { t } from "./i18n.js";
 
 const EDGE_PREFIX = "reads:";
+type CanvasNodeType = Extract<CanvasNodeCreationLeaf["action"], { kind: "node" }>["type"];
 const readsEdgeId = (target: string, source: string) => `${EDGE_PREFIX}${target}:${source}`;
 
 /**
@@ -198,10 +200,10 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   const selection = JSON.stringify(selected.map((node) => node.data.node));
   useEffect(() => { onSelectionChange?.(JSON.parse(selection) as AssetCanvasNode[]); }, [selection, onSelectionChange]);
 
-  /** Adds nodes, which become the selection. */
-  function addNodes(nodes: readonly AssetCanvasNode[], edges: readonly AssetCanvasEdge[] = []): void {
+  /** Adds nodes, which become the selection, with `changes` to other nodes in the same batch. */
+  function addNodes(nodes: readonly AssetCanvasNode[], edges: readonly AssetCanvasEdge[] = [], changes: readonly CanvasOp[] = []): void {
     selectNext.current = new Set(nodes.filter((node) => !node.parentId).map((node) => node.id));
-    apply([...nodes.map((node) => ({ op: "add-node" as const, node })), ...edges.map((edge) => ({ op: "add-edge" as const, edge }))]);
+    apply([...nodes.map((node) => ({ op: "add-node" as const, node })), ...edges.map((edge) => ({ op: "add-edge" as const, edge })), ...changes]);
   }
   const [importing, setImporting] = useState(false);
   const [folderPrompt, setFolderPrompt] = useState<{ folders: DroppedFolder[]; answer: (choice: "folder" | "files" | undefined) => void }>();
@@ -300,18 +302,13 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
     const current = store.state().board;
     commit({ nodes: placed(kept).filter((node) => !groups.has(node.id)), edges: current.edges.filter((edge) => !groups.has(edge.source) && !groups.has(edge.target)) });
   }
-  function add({ action }: CanvasNodeCreationLeaf, position: { x: number; y: number }): void {
-    if (store.state().board.nodes.length >= MAX_ASSET_CANVAS_NODES) { report(t("assetCanvas.nodeLimit")); return; }
+  /** A new node for a menu item, with a new file first for a document or table; undefined when that fails. */
+  async function newNode(action: CanvasNodeCreationLeaf["action"], position: { x: number; y: number }): Promise<AssetCanvasNode | undefined> {
     const id = crypto.randomUUID();
-    if (action.kind === "plugin") { addNodes([{ id, type: "plugin", position, data: { node: action.node, params: {}, inputs: {} } }]); return; }
+    if (action.kind === "plugin") return { id, type: "plugin", position, data: { node: action.node, params: {}, inputs: {} } };
     const { type } = action, size = isResizableCanvasNodeType(type) ? RESIZABLE_CANVAS_NODE_SIZES[type] : undefined;
-    // A document or table node shows a new file, made first.
-    if (type === "document" || type === "table") {
-      void (type === "document" ? content.documents.add() : content.tables.add()).then((file) => {
-        if (file) addNodes([type === "document" ? { id, type, position, ...size, data: { documentId: file } } : { id, type, position, ...size, data: { tableId: file } }]);
-      });
-      return;
-    }
+    if (type === "document") { const file = await content.documents.add(); return file ? { id, type, position, ...size, data: { documentId: file } } : undefined; }
+    if (type === "table") { const file = await content.tables.add(); return file ? { id, type, position, ...size, data: { tableId: file } } : undefined; }
     // A new node starts with the last settings chosen for its type, or the project's default model.
     const { catalogs, text } = generation;
     const flow = applyRememberedSettings(createFlowNode(type, position, catalogs.image.models, catalogs.video.models, text.defaultModel), generation.remembered()[type], {
@@ -319,8 +316,62 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
       ...(catalogs.image.defaultModel ? { defaultImageModel: catalogs.image.defaultModel } : {}), ...(catalogs.video.defaultModel ? { defaultVideoModel: catalogs.video.defaultModel } : {}),
       defaultAudioModels: catalogs.audio.defaultModels, ...(catalogs.model3D.defaultModel ? { defaultModel3D: catalogs.model3D.defaultModel } : {}),
     });
-    addNodes([{ ...toAssetCanvasNode(flow, catalogs.model3D.models), ...size }]);
+    return { ...toAssetCanvasNode(flow, catalogs.model3D.models), ...size };
   }
+  function add({ action }: CanvasNodeCreationLeaf, position: { x: number; y: number }): void {
+    if (store.state().board.nodes.length >= MAX_ASSET_CANVAS_NODES) { report(t("assetCanvas.nodeLimit")); return; }
+    void newNode(action, position).then((node) => { if (node) addNodes([node]); }, (cause: unknown) => report(errorMessage(cause)));
+  }
+  const [port, setPort] = useState<{ nodeId: string; type: CanvasPortType; position: { x: number; y: number }; handle?: string }>();
+  /** Adds a node of `type` beside the port's node: reading it from an output port, read by it from an input port. */
+  function addConnected(type: CanvasNodeType, from: NonNullable<typeof port>): void {
+    setPort(undefined);
+    if (store.state().board.nodes.length >= MAX_ASSET_CANVAS_NODES) { report(t("assetCanvas.nodeLimit")); return; }
+    const shown = flowRef.current, anchor = shown.find((node) => node.id === from.nodeId);
+    if (!anchor) return;
+    const at = canvasAbsolutePosition(anchor, shown), width = isResizableCanvasNodeType(type) ? RESIZABLE_CANVAS_NODE_SIZES[type].width : 440;
+    // Near the port's node, without covering other nodes or the forms below them.
+    const position = placeInOpenSpace(
+      snapCanvasPosition({ x: from.type === "source" ? at.x + (anchor.measured?.width ?? 440) + 120 : at.x - width - 120, y: at.y }), { width, height: 460 },
+      shown.map((node) => ({ ...canvasAbsolutePosition(node, shown), width: node.measured?.width ?? 440, height: (node.measured?.height ?? 400) + 160 })),
+    );
+    void newNode({ kind: "node", type }, position).then((node) => {
+      const current = store.state().board.nodes.find((candidate) => candidate.id === from.nodeId);
+      if (!node || !current) return;
+      if (from.type === "source") {
+        const patch = withCanvasSource(node, current);
+        addNodes([patch ? { ...node, data: mergePatch(node.data as Record<string, unknown>, patch)[0] } as AssetCanvasNode : node]);
+      } else {
+        const patch = withCanvasSource(current, node, from.handle);
+        addNodes([node], [], patch ? [{ op: "update-node", id: current.id, patch: { data: patch } }] : []);
+      }
+    }, (cause: unknown) => report(errorMessage(cause)));
+  }
+  /** The node whose references are being picked by clicking other nodes, and the input they go to on a plugin node. */
+  const [picking, setPicking] = useState<{ nodeId: string; handle?: string }>();
+  const canPick = (id: string) => { const node = store.state().board.nodes.find((candidate) => candidate.id === id); return Boolean(node && !["asset", "file", "table", "group"].includes(node.type)); };
+  function startPicking(nodeId: string, handle?: string): void {
+    if (!canPick(nodeId)) return;
+    setPort(undefined); setMenu(undefined);
+    setPicking({ nodeId, ...(handle ? { handle } : {}) });
+    setFlow((current) => current.map((node) => (node.id === nodeId) === Boolean(node.selected) ? node : { ...node, selected: node.id === nodeId }));
+    surface.current?.focus();
+  }
+  /** Links the picked node to the one clicked, or unlinks it when it already reads it. */
+  function pick(sourceId: string): void {
+    const nodes = store.state().board.nodes, target = nodes.find((node) => node.id === picking?.nodeId), source = nodes.find((node) => node.id === sourceId);
+    if (!picking || !target || !source || source.id === target.id) return;
+    const patch = withoutCanvasSource(target, source.id, picking.handle) ?? withCanvasSource(target, source, picking.handle);
+    if (patch) actions.change(target.id, { data: patch });
+  }
+  const pickTarget = picking ? board.nodes.find((node) => node.id === picking.nodeId) : undefined;
+  useEffect(() => {
+    if (!picking) return;
+    if (!pickTarget) { setPicking(undefined); return; }
+    const finish = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.isComposing) { event.preventDefault(); setPicking(undefined); } };
+    window.addEventListener("keydown", finish);
+    return () => window.removeEventListener("keydown", finish);
+  }, [picking, pickTarget]);
   /** These nodes and what their groups hold, each placed on the board itself when its group isn't among them. */
   function copied(ids: ReadonlySet<string>): CanvasClipboard {
     const { nodes, edges } = store.state().board, all = canvasDescendantIds(nodes, ids);
@@ -359,7 +410,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   const pastePosition = () => pointer.current && instance.current ? instance.current.screenToFlowPosition(pointer.current) : center();
   function connect(connection: Connection): void {
     const current = store.state().board, source = current.nodes.find((node) => node.id === connection.source), target = current.nodes.find((node) => node.id === connection.target);
-    const patch = source && target ? withCanvasSource(target, source) : undefined;
+    const patch = source && target ? withCanvasSource(target, source, connection.targetHandle ?? undefined) : undefined;
     if (patch && target) actions.change(target.id, { data: patch });
   }
   function disconnect(edgeId: string): void {
@@ -367,12 +418,35 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
       apply([{ op: "remove-edge", id: edgeId }]);
       return;
     }
-    const [targetId, sourceId] = edgeId.slice(EDGE_PREFIX.length).split(":");
-    const target = store.state().board.nodes.find((node) => node.id === targetId), patch = target && sourceId ? withoutCanvasSource(target, sourceId) : undefined;
+    const [targetId, sourceId, ...input] = edgeId.slice(EDGE_PREFIX.length).split(":");
+    const target = store.state().board.nodes.find((node) => node.id === targetId), patch = target && sourceId ? withoutCanvasSource(target, sourceId, input.length ? input.join(":") : undefined) : undefined;
     if (patch && target) actions.change(target.id, { data: patch });
   }
-  const menuNode = menu?.kind === "node" ? board.nodes.find((node) => node.id === menu.nodeId) : undefined;
   const pluginCanvas = useMemo(() => ({ nodes: [...generation.plugins] }), [generation.plugins]);
+  const portNode = port ? board.nodes.find((node) => node.id === port.nodeId) : undefined;
+  // The node types that can read the port's node, or that it can read through this port.
+  const portOptions = port && portNode ? canvasCreationGroups(pluginCanvas).flatMap((group) => group.items.filter(isCanvasNodeCreationLeaf)).flatMap(({ action, label, icon }) => {
+    if (action.kind !== "node" || action.type === "table") return [];
+    const candidate = { id: "", type: action.type, position: { x: 0, y: 0 }, data: {} } as AssetCanvasNode;
+    const reads = port.type === "source" ? canvasReadsAs(portNode, candidate) : canvasReadsAs(candidate, portNode, port.handle);
+    return reads ? [{ type: action.type, label, icon }] : [];
+  }) : [];
+  // While picking, each node says whether clicking it links, unlinks, or can't.
+  const pickedCount = pickTarget ? board.nodes.filter((node) => withoutCanvasSource(pickTarget, node.id, picking?.handle)).length : 0;
+  const shownFlow = useMemo(() => {
+    if (!pickTarget) return flow;
+    const byId = new Map(board.nodes.map((node) => [node.id, node]));
+    return flow.map((shown) => {
+      const node = byId.get(shown.id);
+      if (!node) return shown;
+      const name = canvasNodeTitle(node, content.documents.documents, actions.assets);
+      if (node.id === pickTarget.id) return { ...shown, className: "canvas-reference-target", ariaLabel: name };
+      const linked = Boolean(withoutCanvasSource(pickTarget, node.id, picking?.handle)), eligible = !linked && Boolean(canvasReadsAs(node, pickTarget, picking?.handle));
+      return { ...shown, className: linked ? "canvas-reference-selected" : eligible ? "canvas-reference-candidate" : "canvas-reference-unavailable",
+        ariaLabel: t(linked ? "canvasInteraction.removeReference" : eligible ? "canvasInteraction.selectReference" : "canvasInteraction.unavailableReference", { name }) };
+    });
+  }, [flow, board.nodes, pickTarget, picking?.handle, content, actions.assets]);
+  const menuNode = menu?.kind === "node" ? board.nodes.find((node) => node.id === menu.nodeId) : undefined;
   const expanded = expandedDocument ? content.document(expandedDocument.id) : undefined;
   const expandedNode = expandedDocument?.nodeId ? board.nodes.find((node) => node.id === expandedDocument.nodeId && node.type === "document") : undefined;
   const surface = useRef<HTMLDivElement>(null);
@@ -404,7 +478,13 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   useEffect(() => () => clearTimeout(viewTimer.current), []);
 
   return <CanvasInteractions.Provider value={{
-    portsDisabled: false, openPort: () => {}, pickReferences: () => {}, canPickReferences: () => false,
+    portsDisabled: Boolean(picking),
+    openPort: (nodeId, type, position, handle) => {
+      setMenu(undefined);
+      setFlow((current) => current.map((node) => (node.id === nodeId) === Boolean(node.selected) ? node : { ...node, selected: node.id === nodeId }));
+      setPort({ nodeId, type, position, ...(handle ? { handle } : {}) });
+    },
+    pickReferences: startPicking, canPickReferences: canPick,
     disconnect, canDisconnect: () => true,
   }}>
     <CanvasGenerationContext.Provider value={generation}><CanvasNodeActionsContext.Provider value={actions}>
@@ -456,8 +536,14 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
             {overlay}
             {dropActive ? <div className="canvas-file-drop-overlay"><Upload size="md" /><span>{t("assetCanvas.dropFiles")}</span></div>
               : importing ? <div className="canvas-file-import-status" role="status"><Spinner size="sm" /><span>{t("assetCanvas.importing")}</span></div> : null}
+            {picking && pickTarget ? <div className="canvas-reference-mode nodrag nowheel" role="region" aria-label={t("canvasInteraction.referenceMode")}>
+              <MousePointer2 size="sm" />
+              <div><strong role="status">{t("canvasInteraction.referenceMode")}</strong><span>{t("canvasInteraction.referenceModeHint", { count: pickedCount })}</span></div>
+              <Button size="sm" variant="ghost" onClick={() => void instance.current?.fitView({ nodes: [{ id: pickTarget.id }], maxZoom: 1, duration: 200, padding: 0.5 })}>{t("canvasInteraction.returnToNode")}</Button>
+              <Button size="sm" variant="primary" onClick={() => setPicking(undefined)}>{t("common.done")}</Button>
+            </div> : null}
             <EditorCanvas<CanvasEditorFlowNode>
-              nodes={flow}
+              nodes={shownFlow}
               edges={edges}
               nodeTypes={CANVAS_EDITOR_NODE_TYPES}
               edgeTypes={CANVAS_REFERENCE_EDGE_TYPES}
@@ -467,11 +553,14 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
               onInit={(flowInstance) => { instance.current = flowInstance; }}
               addControl={<AssetCanvasAddControl project={project} pluginCanvas={pluginCanvas} boardId={store.boardId} importing={importing}
                 onAdd={add} onAddAsset={addMedia} onUpload={(files, position) => importFiles(files.map((file) => ({ file })), position)} />}
-              onOpenMenu={setMenu}
-              addOnDoubleClick
+              onOpenMenu={(opened) => { if (!picking) setMenu(opened); }}
+              addOnDoubleClick={!picking}
               emptyHint={{ title: t("assetCanvas.emptyTitle"), description: t("assetCanvas.emptyHint") }}
-              deleteKeyCode={["Backspace", "Delete"]}
-              onNodesChange={(changes: NodeChange<CanvasEditorFlowNode>[]) => setFlow((current) => applyNodeChanges(changes.filter((change) => change.type !== "remove"), current))}
+              deleteKeyCode={picking ? null : ["Backspace", "Delete"]}
+              // While picking references, a click links a node instead of selecting it.
+              onNodesChange={(changes: NodeChange<CanvasEditorFlowNode>[]) => setFlow((current) => applyNodeChanges(changes.filter((change) => change.type !== "remove" && !(picking && change.type === "select")), current))}
+              onNodeClick={(_event, node) => { if (picking) pick(node.id); }}
+              onPaneClick={() => setPort(undefined)}
               onDelete={({ nodes, edges: lines }) => {
                 // Removing a node takes what reads it and its lines with it; other lines are cut on their own.
                 const gone = new Set(nodes.map((node) => node.id));
@@ -480,13 +569,13 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
               }}
               onNodeDragStart={(event, _node, dragged) => startDrag(event, dragged)}
               onNodeDragStop={(_event, _node, dragged) => finishDrag(dragged)}
-              onNodeDoubleClick={(_event, node) => { if (node.type === "group") setRenaming(node.id); }}
+              onNodeDoubleClick={(_event, node) => { if (!picking && node.type === "group") setRenaming(node.id); }}
               onConnect={connect}
               isValidConnection={(connection) => {
                 const nodes = store.state().board.nodes, source = nodes.find((node) => node.id === connection.source), target = nodes.find((node) => node.id === connection.target);
-                return Boolean(source && target && source.id !== target.id && canvasReadsAs(source, target));
+                return Boolean(source && target && source.id !== target.id && canvasReadsAs(source, target, connection.targetHandle ?? undefined));
               }}
-              onMoveStart={() => setMenu(undefined)}
+              onMoveStart={() => { setMenu(undefined); setPort(undefined); }}
               onMoveEnd={(_event, viewport) => saveView(viewport)}
               onInitialFit={saveView}
               {...(view ? { defaultViewport: view } : { fitViewOnLoad: true })}
@@ -500,6 +589,12 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
             </EditorCanvas>
           </div>
         </div>
+        {port && portNode ? <CanvasContextMenu screenPosition={port.position} label={t(port.type === "target" ? "canvasInteraction.addContext" : "canvasInteraction.continueFromNode")} onClose={() => setPort(undefined)}>
+          <div className="canvas-context-menu-label">{t(port.type === "target" ? "canvasInteraction.addContext" : "canvasInteraction.continueFromNode")}</div>
+          {port.type === "target" && canPick(port.nodeId) ? <button type="button" role="menuitem" onClick={() => startPicking(port.nodeId, port.handle)}><MousePointer2 size="sm" /><span>{t("canvasInteraction.canvasReference")}</span></button> : null}
+          {portOptions.map(({ type, label, icon: Icon }) => <button key={type} type="button" role="menuitem" onClick={() => addConnected(type, port)}><Icon size={14} /><span>{label}</span></button>)}
+          {!portOptions.length ? <span>{t("canvasInteraction.noCompatibleNodes")}</span> : null}
+        </CanvasContextMenu> : null}
         {menu ? <AssetCanvasContextMenu
           pluginCanvas={pluginCanvas}
           menu={menu}
@@ -578,6 +673,11 @@ export function formOffset(form: DOMRect, surface: DOMRect, toolbar?: DOMRect): 
 /** The lines the board shows: what each node reads, and the board's own edges. */
 function readsEdges(board: CanvasBoardContent): Edge[] {
   const ids = new Set(board.nodes.map((node) => node.id));
-  const reads = board.nodes.flatMap((node) => canvasNodeSourceIds(node).filter((source) => ids.has(source)).map((source) => ({ id: readsEdgeId(node.id, source), source, target: node.id, type: "reference" })));
+  const reads = board.nodes.flatMap((node): Edge[] => {
+    // A plugin node's line goes to the input that reads the node.
+    if (node.type === "plugin") return Object.entries(node.data.inputs ?? {}).flatMap(([input, list]) => canvasNodeSourceIds({ type: "plugin", data: { inputs: { [input]: list } } } as Pick<AssetCanvasNode, "type" | "data">)
+      .filter((source) => ids.has(source)).map((source) => ({ id: `${readsEdgeId(node.id, source)}:${input}`, source, target: node.id, targetHandle: input, type: "reference" })));
+    return canvasNodeSourceIds(node).filter((source) => ids.has(source)).map((source) => ({ id: readsEdgeId(node.id, source), source, target: node.id, type: "reference" }));
+  });
   return [...reads, ...board.edges.map((edge) => ({ ...edge, type: "reference" }))];
 }
