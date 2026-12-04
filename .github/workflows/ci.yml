@@ -15,6 +15,63 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which platforms this run needs. macOS runners are the few the organization
+  # shares, and waiting for them took most of a run's time.
+  # - A pull request runs every platform, unless it changes only docs/ and
+  #   Markdown files at the root: then Ubuntu alone. Some tests read README
+  #   and docs/plugins.md, and build:renderer reads CHANGELOG.md, so Ubuntu
+  #   still runs the tests and the build.
+  # - A push to dev was checked on every platform as its pull request; it runs
+  #   Ubuntu, and the Windows build that saves the Windows dependency cache
+  #   pull requests into dev restore.
+  # - A push to main, the release, runs every platform.
+  scope:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      tests: ${{ steps.scope.outputs.tests }}
+      builds: ${{ steps.scope.outputs.builds }}
+    steps:
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          scope=all
+          if [ "$EVENT" = push ] && [ "$REF" = refs/heads/dev ]; then
+            scope=dev
+          elif [ "$EVENT" = pull_request ]; then
+            if files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename'); then
+              # Nothing outside docs/ and root Markdown, or no files at all.
+              if ! printf '%s\n' "$files" | grep -v -E '^(docs/|[^/]+\.md$)' | grep -q .; then
+                scope=docs
+              fi
+            else
+              echo "::warning::Could not list the pull request's files; running every platform."
+            fi
+          fi
+          ubuntu='{"os":"ubuntu-latest","shard":1,"shards":2},{"os":"ubuntu-latest","shard":2,"shards":2}'
+          case "$scope" in
+            all)
+              # The same tests take about twice as long on Windows, the slowest check.
+              tests="[$ubuntu,"'{"os":"macos-15","shard":1,"shards":2},{"os":"macos-15","shard":2,"shards":2},{"os":"windows-latest","shard":1,"shards":3},{"os":"windows-latest","shard":2,"shards":3},{"os":"windows-latest","shard":3,"shards":3}]'
+              builds='["macos-15","windows-latest"]' ;;
+            dev)
+              tests="[$ubuntu]"
+              builds='["windows-latest"]' ;;
+            docs)
+              tests="[$ubuntu]"
+              builds='[]' ;;
+          esac
+          echo "Scope: $scope"
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
+          echo "builds=$builds" >> "$GITHUB_OUTPUT"
+
   ubuntu-build:
     runs-on: ubuntu-latest
     steps:
@@ -48,19 +105,11 @@ jobs:
 
   platform-tests:
     name: platform-tests (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    needs: scope
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
-        shard: [1, 2]
-        shards: [2]
-        # The same tests take about twice as long on Windows, the slowest check.
-        exclude:
-          - os: windows-latest
-        include:
-          - { os: windows-latest, shard: 1, shards: 3 }
-          - { os: windows-latest, shard: 2, shards: 3 }
-          - { os: windows-latest, shard: 3, shards: 3 }
+        include: ${{ fromJSON(needs.scope.outputs.tests) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,10 +117,12 @@ jobs:
       - run: bun run test -- --shard=${{ matrix.shard }}/${{ matrix.shards }}
 
   platform-build:
+    needs: scope
+    if: ${{ needs.scope.outputs.builds != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        os: ${{ fromJSON(needs.scope.outputs.builds) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,12 +157,13 @@ jobs:
           retention-days: 14
 
   # Keep the existing check status red if a build or test shard fails or skips.
+  # The builds may skip only when the scope asked for none.
   check:
-    needs: [ubuntu-build, platform-tests, platform-build]
+    needs: [scope, ubuntu-build, platform-tests, platform-build]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Check job results
         env:
-          SUCCESS: ${{ needs.ubuntu-build.result == 'success' && needs.platform-tests.result == 'success' && needs.platform-build.result == 'success' }}
+          SUCCESS: ${{ needs.scope.result == 'success' && needs.ubuntu-build.result == 'success' && needs.platform-tests.result == 'success' && (needs.platform-build.result == 'success' || (needs.platform-build.result == 'skipped' && needs.scope.outputs.builds == '[]')) }}
         run: test "$SUCCESS" = true
