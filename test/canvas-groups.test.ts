@@ -13,6 +13,7 @@ import {
 } from "../src/renderer/asset-canvas-clipboard.js";
 import {
   clampCanvasGroupResize,
+  clampCanvasGroupResizeChanges,
   canvasAbsolutePosition,
   canvasDescendantIds,
   canvasDropGroup,
@@ -73,6 +74,25 @@ describe("canvas groups", () => {
     const protruding = { ...child, position: { x: -20, y: 90 } };
     expect(clampCanvasGroupResize(inner, [outer, inner, protruding], { x: 50, y: 60, width: 490, height: 400 }).width).toBe(490);
     expect(clampCanvasGroupResize(inner, [outer, inner, protruding], { x: 50, y: 60, width: 279, height: 400 }).width).toBe(280);
+  });
+  it("keeps a group being resized around what it holds, and its children where they were", () => {
+    const frame = group("frame", 100, 100);
+    const child = { ...text("child", 80, 90, "frame"), width: 300, height: 190 };
+    // Dragging the left edge past the child stops at the child; the child stays where it was on the board.
+    expect(clampCanvasGroupResizeChanges([
+      { type: "position", id: "frame", position: { x: 300, y: 100 } },
+      { type: "dimensions", id: "frame", dimensions: { width: 300, height: 400 }, resizing: true },
+      { type: "position", id: "child", position: { x: 80, y: 90 } },
+    ], [frame, child])).toEqual([
+      { type: "position", id: "frame", position: { x: 180, y: 100 } },
+      { type: "dimensions", id: "frame", dimensions: { width: 420, height: 400 }, resizing: true },
+      { type: "position", id: "child", position: { x: 0, y: 90 } },
+    ]);
+    // Growing isn't held back, and the resize ends at the size it was last given.
+    const growing = { type: "dimensions" as const, id: "frame", dimensions: { width: 900, height: 400 }, resizing: true };
+    expect(clampCanvasGroupResizeChanges([growing], [frame, child])).toEqual([growing]);
+    expect(clampCanvasGroupResizeChanges([{ type: "dimensions", id: "frame", dimensions: { width: 10, height: 10 }, resizing: false }], [{ ...frame, resizing: true }, child]))
+      .toEqual([{ type: "dimensions", id: "frame", dimensions: { width: 500, height: 400 }, resizing: false }]);
   });
   it("places a block in the nearest empty area instead of over existing nodes", () => {
     const source = { ...text("source", 0, 0), width: 440, height: 400 };
@@ -251,4 +271,17 @@ it("runs a group's nodes after what they read, three at a time, and fails what r
   expect(started.indexOf("b")).toBeGreaterThan(started.indexOf("a"));
   expect(started).not.toContain("c");
   expect(failures).toEqual(["b: No model", expect.stringMatching(/^c: /)]);
+  // Nodes that read each other in a circle have no order to run in.
+  expect(canvasGroupExecutionPlan([text("x", "y"), text("y", "x")])).toBeUndefined();
+});
+
+it("starts nothing more once a group run is stopped, as when the board closes", async () => {
+  const text = (id: string): AssetCanvasNode => ({ id, type: "text", title: id, position: { x: 0, y: 0 }, data: { text: "", instruction: "Write" } });
+  const controller = new AbortController(), started: string[] = [];
+  const failures = await runCanvasGroup(canvasGroupExecutionPlan(["a", "b", "c", "d", "e"].map(text))!, async (node) => {
+    started.push(node.id);
+    controller.abort();
+  }, controller.signal);
+  expect(started).toEqual(["a"]);
+  expect(failures).toEqual([]);
 });

@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { AssetCanvasNode } from "../src/shared/contracts.js";
 import { createAssetCanvasDocument, isAssetCanvasDocument } from "../src/shared/asset-canvas.js";
 import { MAX_TEXT_NODE_REFERENCES } from "../src/shared/asset-canvas-schema.js";
-import { connectCanvasNodes, disconnectCanvasReference, connectionRelation, removeNodesAndReferences } from "../src/renderer/asset-canvas-workspace.js";
-import { toAssetCanvasNode } from "../src/renderer/canvas-node-flow.js";
+import type { ImageModel } from "../src/shared/contracts.js";
+import type { ProjectCanvasNode } from "../src/shared/plugins.js";
+import { canvasCanLink } from "../src/renderer/canvas-links.js";
+import { toAssetCanvasNode, toFlowNode } from "../src/renderer/canvas-node-flow.js";
 import { createCanvasClipboard, duplicateCanvasSelection, parseCanvasClipboard } from "../src/renderer/asset-canvas-clipboard.js";
 import { canvasChainRuns } from "../src/shared/canvas-chains.js";
-import { mergeCanvasDocument } from "../src/shared/canvas-workspace.js";
+import { mergePatch } from "../src/shared/canvas-core/ops.js";
+import { withCanvasSource, withoutCanvasSource } from "../src/shared/canvas-core/references.js";
 import { imageModelsForProvider } from "../src/daemon/image-models.js";
 
 const position = { x: 0, y: 0 };
@@ -15,6 +18,12 @@ const source = { id: "brief", type: "text" as const, position, data: { text: "A 
 const document = { id: "document", type: "document" as const, position, data: { documentId: "rules", references: [ref(source.id)] } } satisfies AssetCanvasNode;
 const image = { id: "image", type: "image" as const, position, data: { prompt: "forest", params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } } satisfies AssetCanvasNode;
 const text = { id: "text", type: "text" as const, position, data: { text: "", instruction: "Summarize", references: [ref(source.id), ref(document.id), ref(image.id)] } } satisfies AssetCanvasNode;
+/** Whether `to` can read `from`, through `input` on a plugin node. */
+function canLink(from: AssetCanvasNode, to: AssetCanvasNode, { input, imageModels = [], pluginNodes = [] }: { input?: string; imageModels?: ImageModel[]; pluginNodes?: ProjectCanvasNode[] } = {}): boolean {
+  return canvasCanLink(toFlowNode(from, imageModels, []), toFlowNode(to, imageModels, []), input, { nodes: [], media: [], imageModels, model3DModels: [], pluginNodes });
+}
+/** `node` once `patch` changes its data. */
+const patched = (node: AssetCanvasNode, patch: Record<string, unknown> | undefined) => ({ ...node, data: mergePatch(node.data as Record<string, unknown>, patch!)[0] }) as AssetCanvasNode;
 function canvas(nodes: AssetCanvasNode[]) {
   const canvas = createAssetCanvasDocument();
   canvas.nodes = nodes;
@@ -33,15 +42,16 @@ describe("Text and Document node references", () => {
   });
 
   it.each(["text", "document"] as const)("connects valid sources to %s with duplicate, self and capacity checks", (type) => {
-    const target = type === "text" ? { ...text, data: { ...text.data, references: [] } } : { ...document, data: { ...document.data, references: [] } };
+    const target = (type === "text" ? { ...text, data: { ...text.data, references: [] } } : { ...document, data: { ...document.data, references: [] } }) as AssetCanvasNode;
     for (const candidate of [source, image, { ...document, id: "other-doc", data: { documentId: "other" } }]) {
-      expect(connectionRelation(candidate, target, "out", [], [], [])).toBe("text-reference");
+      expect(canLink(candidate, target)).toBe(true);
     }
-    expect(connectionRelation(target, target, "out", [], [], [])).toBeUndefined();
-    expect(connectionRelation(source, { ...target, data: { ...target.data, references: [ref(source.id)] } }, "out", [], [], [])).toBeUndefined();
-    expect(connectionRelation(source, { ...target, data: { ...target.data, references: Array.from({ length: MAX_TEXT_NODE_REFERENCES }, (_, i) => ref(`ref-${i}`)) } }, "out", [], [], [])).toBeUndefined();
-    expect(connectionRelation({ id: "video", type: "asset", position, data: { assetId: "movie", mediaType: "video" } }, target, "out", [], [], [])).toBeUndefined();
-    if (type === "document") expect(connectionRelation({ ...document, id: "alias" }, target, "out", [], [], [])).toBeUndefined();
+    expect(canLink(target, target)).toBe(false);
+    const reading = (references: ReturnType<typeof ref>[]) => ({ ...target, data: { ...target.data, references } }) as AssetCanvasNode;
+    expect(canLink(source, reading([ref(source.id)]))).toBe(false);
+    expect(canLink(source, reading(Array.from({ length: MAX_TEXT_NODE_REFERENCES }, (_, i) => ref(`ref-${i}`))))).toBe(false);
+    expect(canLink({ id: "video", type: "asset", position, data: { assetId: "movie", mediaType: "video" } }, target)).toBe(false);
+    if (type === "document") expect(canLink({ ...document, id: "alias" }, target)).toBe(false);
   });
 
   it.each(["missing", "self", "same-document", "audio", "duplicate", "over-limit"])("rejects %s references in persisted boards", (invalid) => {
@@ -59,16 +69,10 @@ describe("Text and Document node references", () => {
     expect(isAssetCanvasDocument(canvas(nodes))).toBe(false);
   });
 
-  it("removes deleted sources from both text and document references and from merged remote edits", () => {
-    const nodes = [source, document, image, text];
-    const flow = removeNodesAndReferences(nodes, new Set([source.id]));
-    expect(flow.find((node) => node.id === document.id)?.data.references).toEqual([]);
-    expect(flow.find((node) => node.id === text.id)?.data.references).toEqual([ref(document.id), ref(image.id)]);
-    const base = canvas(nodes), local = structuredClone(base), remote = structuredClone(base);
-    remote.nodes = remote.nodes.filter((node) => node.id !== source.id);
-    const merged = mergeCanvasDocument(base, local, remote)!;
-    expect(merged.nodes.find((node) => node.id === document.id)?.data).toMatchObject({ references: [] });
-    expect(isAssetCanvasDocument(merged)).toBe(true);
+  it("drops a removed source from both text and document references", () => {
+    expect(patched(document, withoutCanvasSource(document, source.id)).data).toMatchObject({ references: [] });
+    expect(patched(text, withoutCanvasSource(text, source.id)).data).toMatchObject({ references: [ref(document.id), ref(image.id)] });
+    expect(withoutCanvasSource(image, source.id)).toBeUndefined();
   });
 
   it("copies internal references and drops links outside the selection", () => {
@@ -92,7 +96,7 @@ describe("Image node reference capacity", () => {
         images: Array.from({ length: count }, (_, index) => ({ type: "library" as const, assetId: `reference-${index}` })),
       } };
       const candidate = { ...image, id: "new-reference" };
-      expect(connectionRelation(candidate, target, "out", [], [], models)).toBe(accepted ? "image-reference" : undefined);
+      expect(canLink(candidate, target, { imageModels: models })).toBe(accepted);
     },
   );
 });
@@ -106,17 +110,15 @@ it("counts the generations a chain can run, leaving out what makes nothing", () 
   expect(canvasChainRuns(nodes, "gone")).toBe(0);
 });
 
-it("disconnects only the chosen semantic reference and preserves library inputs and unrelated links", () => {
+it("disconnects only the chosen source and preserves library inputs and unrelated links", () => {
   const distinct = { ...image, id: "target", data: { ...image.data, images: [{ type: "library" as const, assetId: "kept" }], promptSource: ref(source.id) } };
-  const next = connectCanvasNodes([source, image, distinct], image.id, distinct.id, "image-reference");
-  expect(next[2]!.data.images).toEqual([{ type: "library", assetId: "kept" }, ref(image.id)]);
-  const removed = disconnectCanvasReference(next, distinct.id, image.id, "media-image");
-  expect(removed[2]!.data.images).toEqual([{ type: "library", assetId: "kept" }]);
-  expect(removed[2]!.data.promptSource).toEqual(ref(source.id));
-  expect(removed[1]).toBe(image);
-  const promptRemoved = disconnectCanvasReference(removed, distinct.id, source.id, "media-prompt");
-  expect(promptRemoved[2]!.data.promptSource).toBeUndefined();
-  expect(promptRemoved[2]!.data.images).toEqual([{ type: "library", assetId: "kept" }]);
+  const next = patched(distinct, withCanvasSource(distinct, image));
+  expect(next.data).toMatchObject({ images: [{ type: "library", assetId: "kept" }, ref(image.id)] });
+  const removed = patched(next, withoutCanvasSource(next, image.id));
+  expect(removed.data).toMatchObject({ images: [{ type: "library", assetId: "kept" }], promptSource: ref(source.id) });
+  const promptRemoved = patched(removed, withoutCanvasSource(removed, source.id));
+  expect(promptRemoved.data).toMatchObject({ images: [{ type: "library", assetId: "kept" }] });
+  expect(promptRemoved.data).not.toHaveProperty("promptSource");
 });
 
 it("connects plugin node inputs by port and media, and keeps them through save, removal and disconnection", () => {
@@ -125,22 +127,21 @@ it("connects plugin node inputs by port and media, and keeps them through save, 
     inputs: [{ id: "base", title: "Base", accepts: "image" as const }, { id: "layers", title: "Layers", accepts: "image" as const, multiple: true }, { id: "note", title: "Note", accepts: "text" as const, optional: true }],
   };
   const plugin = { id: "blend", type: "plugin" as const, position, data: { node: definition.id, params: { strength: 2 }, inputs: {} as Record<string, Array<ReturnType<typeof ref>>> } };
-  // Without its plugin a node takes nothing; with it, a drop fills the port it lands on, else the first that fits.
-  expect(connectionRelation(image, plugin, "out", [], [], [])).toBeUndefined();
-  expect(connectionRelation(image, plugin, "out", [], [], [], [], [], [definition])).toBe("plugin-input:base");
-  expect(connectionRelation(image, plugin, "out", [], [], [], [], [], [definition], "layers")).toBe("plugin-input:layers");
-  expect(connectionRelation(image, plugin, "out", [], [], [], [], [], [definition], "note")).toBeUndefined();
-  expect(connectionRelation(source, plugin, "out", [], [], [], [], [], [definition])).toBe("plugin-input:note");
-  let flow = connectCanvasNodes([source, image, plugin], image.id, plugin.id, "plugin-input:base");
-  const connected = flow[2]!;
-  // A single input that is full passes the next image to the multiple one; the same source isn't added twice.
-  expect(connectionRelation({ ...image, id: "other" }, connected, "out", [], [], [], [], [], [definition])).toBe("plugin-input:layers");
-  expect(connectionRelation(image, connected, "out", [], [], [], [], [], [definition], "base")).toBeUndefined();
-  expect(toAssetCanvasNode(connected)).toEqual({ ...plugin, data: { ...plugin.data, inputs: { base: [ref(image.id)] } } });
-  expect(isAssetCanvasDocument(canvas([source, image, toAssetCanvasNode(connected)]))).toBe(true);
-  flow = connectCanvasNodes(flow, source.id, plugin.id, "plugin-input:note");
-  expect(removeNodesAndReferences(flow, new Set([image.id])).find((node) => node.id === plugin.id)!.data.inputs).toEqual({ base: [], note: [ref(source.id)] });
-  expect(disconnectCanvasReference(flow, plugin.id, source.id, "plugin-input:note")[2]!.data.inputs).toEqual({ base: [ref(image.id)], note: [] });
-  // After an update drops the note input, the next connection drops what the node kept for it.
-  expect(connectCanvasNodes(flow, image.id, plugin.id, "plugin-input:layers", ["base", "layers"])[2]!.data.inputs).toEqual({ base: [ref(image.id)], layers: [ref(image.id)] });
+  const pluginNodes = [definition];
+  // Without its plugin a node takes nothing; with it, each input takes only its own kind of file.
+  expect(canLink(image, plugin, { input: "base" })).toBe(false);
+  expect(canLink(image, plugin, { input: "base", pluginNodes })).toBe(true);
+  expect(canLink(image, plugin, { input: "layers", pluginNodes })).toBe(true);
+  expect(canLink(image, plugin, { input: "note", pluginNodes })).toBe(false);
+  expect(canLink(source, plugin, { input: "note", pluginNodes })).toBe(true);
+  const connected = patched(plugin, withCanvasSource(plugin, image, "base"));
+  expect(connected.data).toEqual({ ...plugin.data, inputs: { base: [ref(image.id)] } });
+  // A single input takes one source, a multiple one more; the same source isn't added twice.
+  expect(canLink({ ...image, id: "other" }, connected, { input: "base", pluginNodes })).toBe(false);
+  expect(canLink({ ...image, id: "other" }, connected, { input: "layers", pluginNodes })).toBe(true);
+  expect(withCanvasSource(connected, image, "base")).toBeUndefined();
+  expect(isAssetCanvasDocument(canvas([source, image, connected]))).toBe(true);
+  const noted = patched(connected, withCanvasSource(connected, source, "note"));
+  expect(patched(noted, withoutCanvasSource(noted, image.id)).data).toMatchObject({ inputs: { base: [], note: [ref(source.id)] } });
+  expect(patched(noted, withoutCanvasSource(noted, source.id, "note")).data).toMatchObject({ inputs: { base: [ref(image.id)], note: [] } });
 });

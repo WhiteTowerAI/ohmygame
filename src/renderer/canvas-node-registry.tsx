@@ -25,7 +25,7 @@ export interface CanvasNodeActions {
 export const CanvasNodeActionsContext = createContext<CanvasNodeActions | undefined>(undefined);
 
 /**
- * The flow node of the new editor: React Flow places it; `data.node` is the board's node, the same object until it changes.
+ * The board's flow node: React Flow places it; `data.node` is the board's node, the same object until it changes.
  * `several` marks a node selected with others, whose form stays closed.
  */
 export type CanvasEditorFlowNode = Node<{ node: AssetCanvasNode; several?: true }, AssetCanvasNodeType>;
@@ -49,7 +49,7 @@ function AssetBody({ node, selected, actions }: BodyProps) {
   }} />;
 }
 
-/** What each node type brings to the new editor. */
+/** What each node type brings to the board. */
 const BODIES: Record<AssetCanvasNodeType, ComponentType<BodyProps>> = {
   text: TextBody, group: GroupBody, asset: AssetBody, document: DocumentBody, table: TableBody, file: FileBody, plugin: PluginBody,
   image: MediaBody, video: MediaBody, audio: MediaBody, "model-3d": MediaBody, "animate-3d": MediaBody,

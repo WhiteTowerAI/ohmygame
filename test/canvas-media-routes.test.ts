@@ -17,6 +17,7 @@ import {
   characterAssetPrompt,
   continuousActionsPrompt,
 } from "../src/shared/canvas-character-tools.js";
+import { writeBoard, sendBoard } from "./canvas-generation.js";
 
 const { registerCanvasRoutes } = await import("../src/daemon/canvas-routes.js");
 
@@ -172,12 +173,12 @@ it("saves an image model's settings on its node and sends them with the request"
     data: { prompt: "a knight", model: { provider: "plugin.acme.flow.flow", id: "sprite" }, params: { resolution: "1K" as const, aspectRatio: "1:1" as const, view: "side", directions: 8, outline: false }, images: [] },
   };
   const board = { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { [node.id]: node.position } } };
-  const saved = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board, revision: current.revision } });
+  const saved = await sendBoard(app, `/projects/${project.id}/canvas`, board);
   expect(saved.statusCode, saved.body).toBe(200);
   expect((await store.board(project.id, boardId)).board.nodes[0]!.data).toMatchObject({ params: { view: "side", directions: 8, outline: false } });
   // Settings are plain values by key; a nested value isn't one.
   const nested = { ...board, nodes: [{ ...node, data: { ...node.data, params: { ...node.data.params, view: { side: true } } } }] };
-  const refused = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board: nested, revision: (await store.board(project.id, boardId)).revision } });
+  const refused = await sendBoard(app, `/projects/${project.id}/canvas`, nested as unknown as typeof board);
   expect(refused.statusCode).toBe(400);
 
   const start = vi.spyOn(store, "start").mockResolvedValue({ id: "model-settings-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Knight" });
@@ -200,7 +201,7 @@ it("passes an empty image prompt when a reference provides the subject", async (
     },
   };
   const board = { ...current.board, nodes: [node], editorLayout: { ...current.board.editorLayout, nodes: { [node.id]: node.position } } };
-  const saved = await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`, payload: { board, revision: current.revision } });
+  const saved = await sendBoard(app, `/projects/${project.id}/canvas`, board);
   expect(saved.statusCode, saved.body).toBe(200);
 
   const start = vi.spyOn(store, "start").mockResolvedValue({ id: "reference-subject-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Character" });
@@ -223,14 +224,14 @@ it("requires the action in a sequence prompt before generation", async () => {
     ...(entry.height ? { height: entry.height } : {}),
   }]));
   const board = { ...document, id: boardId };
-  const saved = await store.saveBoard(project.id, board, current.revision);
+  const saved = await writeBoard(store, project.id, board, current.revision);
   const start = startImage();
   await expect(store.generateNode(project.id, boardId, node.id)).rejects.toThrow("Replace {USER_ACTION} in the prompt");
   expect(start).not.toHaveBeenCalled();
   const action = "raise a shield, brace, then lower it $& $'";
   node.data.prompt = node.data.prompt.replace("{USER_ACTION}", () => action);
   node.data.images = [{ type: "library", assetId }];
-  await store.saveBoard(project.id, board, saved.revision);
+  await writeBoard(store, project.id, board, saved.revision);
   await store.generateNode(project.id, boardId, node.id);
   expect(start.mock.calls[0]![4]).toMatchObject({ prompt: continuousActionsPrompt(action), images: expect.any(Array) });
 });
@@ -334,11 +335,7 @@ it.each([
         nodes: { source: source.position, generated: generated.position },
       },
     };
-    const response = await app.inject({
-      method: "PUT",
-      url: `/projects/${project.id}/canvas/boards/${boardId}`,
-      payload: { board, revision: current.revision },
-    });
+    const response = await sendBoard(app, `/projects/${project.id}/canvas`, board);
     expect(response.statusCode, response.body).toBe(200);
   },
 );

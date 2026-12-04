@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AssetCanvasNode } from "../src/shared/contracts.js";
-import { CANVAS_CLIPBOARD_TYPE, canvasClipboardOutside, createCanvasClipboard, duplicateAssetCanvasNode, duplicateCanvasSelection, parseCanvasClipboard, readCanvasClipboard, writeCanvasClipboard, writeImageClipboard } from "../src/renderer/asset-canvas-clipboard.js";
+import { CANVAS_CLIPBOARD_TYPE, canvasClipboardOutside, createCanvasClipboard, duplicateCanvasSelection, parseCanvasClipboard, readCanvasClipboard, writeCanvasClipboard, writeImageClipboard } from "../src/renderer/asset-canvas-clipboard.js";
+
+/** One node copied on its own. */
+const duplicateNode = (node: AssetCanvasNode, position: { x: number; y: number }, id = "copy") => duplicateCanvasSelection([node], [], position, () => id).nodes[0]!;
 
 describe("Asset Canvas clipboard", () => {
   it("preserves readable node sizes and shared table references through copy/paste", () => {
     const node: AssetCanvasNode = { id: "table", type: "table", position: { x: 10, y: 20 }, width: 900, height: 500, data: { tableId: "balance" } };
     const copied = parseCanvasClipboard(JSON.stringify(createCanvasClipboard("project", [node], [])))!;
-    expect(duplicateAssetCanvasNode(copied.nodes[0]!, { x: 200, y: 100 }, "copy")).toMatchObject({ id: "copy", width: 900, height: 500, data: { tableId: "balance" } });
+    expect(duplicateNode(copied.nodes[0]!, { x: 200, y: 100 }, "copy")).toMatchObject({ id: "copy", width: 900, height: 500, data: { tableId: "balance" } });
     copied.nodes[0]!.width = -1;
     expect(parseCanvasClipboard(JSON.stringify(copied))).toBeUndefined();
   });
@@ -21,7 +24,7 @@ describe("Asset Canvas clipboard", () => {
       position: { x: 100, y: 200 },
       data: { text: "Opening", instruction: "Write a title" },
     };
-    const duplicate = duplicateAssetCanvasNode(source, { x: 123, y: 238 }, "copy");
+    const duplicate = duplicateNode(source, { x: 123, y: 238 }, "copy");
 
     expect(duplicate).toEqual({ ...source, id: "copy", position: { x: 120, y: 240 } });
     expect(duplicate.data).not.toBe(source.data);
@@ -40,7 +43,7 @@ describe("Asset Canvas clipboard", () => {
       },
     };
 
-    const duplicate = duplicateAssetCanvasNode(source, { x: 20, y: 20 }, "copy");
+    const duplicate = duplicateNode(source, { x: 20, y: 20 }, "copy");
 
     expect(duplicate.type === "image" && duplicate.data.promptSource).toBeUndefined();
     expect(duplicate.type === "image" && duplicate.data.images).toEqual([{ type: "library", assetId: "library" }]);
@@ -50,8 +53,8 @@ describe("Asset Canvas clipboard", () => {
     const connected: AssetCanvasNode = { id: "animate", type: "animate-3d", position: { x: 0, y: 0 }, data: { source: { type: "node", nodeId: "model" }, params: { heightMeters: 1.7 }, actionIds: [0] } };
     const library: AssetCanvasNode = { ...connected, data: { ...connected.data, source: { type: "library", assetId: "hero" } } };
 
-    expect(duplicateAssetCanvasNode(connected, { x: 0, y: 0 }, "copy").data).toEqual({ params: { heightMeters: 1.7 }, actionIds: [0] });
-    expect(duplicateAssetCanvasNode(library, { x: 0, y: 0 }, "copy").data).toEqual(library.data);
+    expect(duplicateNode(connected, { x: 0, y: 0 }, "copy").data).toEqual({ params: { heightMeters: 1.7 }, actionIds: [0] });
+    expect(duplicateNode(library, { x: 0, y: 0 }, "copy").data).toEqual(library.data);
   });
 
   it("keeps a 3D model's settings and Library inputs but none of its node inputs", () => {
@@ -66,16 +69,16 @@ describe("Asset Canvas clipboard", () => {
     const library: AssetCanvasNode = { ...model, data: { ...model.data, source: { type: "library", assetId: "mesh-asset" } } };
     const { promptSource: _promptSource, source: _source, ...settings } = model.data;
 
-    expect(duplicateAssetCanvasNode(model, { x: 0, y: 0 }, "copy")).toEqual({ ...model, id: "copy", data: { ...settings, images: [{ type: "library", assetId: "style" }] } });
-    expect(duplicateAssetCanvasNode(library, { x: 0, y: 0 }, "copy").data).toMatchObject({ source: { type: "library", assetId: "mesh-asset" } });
+    expect(duplicateNode(model, { x: 0, y: 0 }, "copy")).toEqual({ ...model, id: "copy", data: { ...settings, images: [{ type: "library", assetId: "style" }] } });
+    expect(duplicateNode(library, { x: 0, y: 0 }, "copy").data).toMatchObject({ source: { type: "library", assetId: "mesh-asset" } });
   });
 
   it("keeps shared documents and tables but drops a document's references", () => {
     const document: AssetCanvasNode = { id: "doc", type: "document", position: { x: 0, y: 0 }, data: { documentId: "design", references: [{ type: "node", nodeId: "art" }] } };
     const table: AssetCanvasNode = { id: "table", type: "table", position: { x: 0, y: 0 }, data: { tableId: "balance" } };
 
-    expect(duplicateAssetCanvasNode(document, { x: 0, y: 0 }, "copy").data).toEqual({ documentId: "design", references: [] });
-    expect(duplicateAssetCanvasNode(table, { x: 0, y: 0 }, "copy").data).toEqual({ tableId: "balance" });
+    expect(duplicateNode(document, { x: 0, y: 0 }, "copy").data).toEqual({ documentId: "design", references: [] });
+    expect(duplicateNode(table, { x: 0, y: 0 }, "copy").data).toEqual({ tableId: "balance" });
   });
 
   it("round-trips a selection and remaps its internal links and edges", () => {
@@ -99,7 +102,7 @@ describe("Asset Canvas clipboard", () => {
     const copy = duplicateCanvasSelection([image, model, animation], [], { x: 20, y: 20 }, (() => { let i = 0; return () => `copy-${++i}`; })());
     expect(copy.nodes[1]!.data).toMatchObject({ images: [{ type: "node", nodeId: "copy-1" }] });
     expect(copy.nodes[2]!.data).toMatchObject({ source: { type: "node", nodeId: "copy-2" } });
-    expect(duplicateAssetCanvasNode(model, { x: 0, y: 0 }).data).toMatchObject({ images: [] });
+    expect(duplicateNode(model, { x: 0, y: 0 }).data).toMatchObject({ images: [] });
   });
 
   it("rejects corrupt clipboard graphs and non-canvas text", () => {

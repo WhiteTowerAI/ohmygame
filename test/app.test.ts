@@ -13,7 +13,8 @@ import type { CodingSession } from "../src/daemon/agent.js";
 import { CHECKPOINT_ENTRY, TURN_END_ENTRY } from "../src/daemon/checkpoint-extension.js";
 import { ConversationManager } from "../src/daemon/conversations.js";
 import { MODEL_3D_MODELS } from "../src/shared/generation-config.js";
-import { generateOnCanvas } from "./canvas-generation.js";
+import type { CanvasBoard } from "../src/shared/canvas-workspace.js";
+import { generateOnCanvas, sendBoard } from "./canvas-generation.js";
 import { bundledWithStudios } from "./studio-plugins.js";
 
 const apps: ReturnType<typeof createApp>[] = [];
@@ -2165,10 +2166,7 @@ describe("Asset Canvas projects", () => {
     const workspace = (await app.inject(`/projects/${projectId}/canvas/workspace`)).json();
     return (await app.inject(`/projects/${projectId}/canvas/boards/${workspace.boards[0].id}`)).json();
   }
-  async function saveCanvas(app: Awaited<ReturnType<typeof createApp>>, projectId: string, board: { id: string }) {
-    const current = await getCanvas(app, projectId);
-    return app.inject({ method: "PUT", url: `/projects/${projectId}/canvas/boards/${board.id}`, payload: { board, revision: current.revision } });
-  }
+  const saveCanvas = (app: Awaited<ReturnType<typeof createApp>>, projectId: string, board: CanvasBoard) => sendBoard(app, `/projects/${projectId}/canvas`, board);
 
   it("stores Asset Canvas boards in the shared canvas directory", async () => {
     const app = await createCanvasApp("ohmygame-asset-canvas-");
@@ -2192,14 +2190,11 @@ describe("Asset Canvas projects", () => {
       expect.objectContaining({ id: "image", type: "image", data: expect.objectContaining({ prompt: "A lantern" }) }),
     ]);
 
-    // Saving the board unchanged, or only moving the view, is not editing the project.
+    // Moving the view is not editing the project.
     const edited = (await app.inject(`/projects/${project.id}`)).json().updatedAt;
     expect(edited).toEqual(expect.any(String));
-    const reordered = Object.fromEntries(Object.entries((await getCanvas(app, project.id)).board).reverse());
-    expect((await saveCanvas(app, project.id, reordered as { id: string })).statusCode).toBe(200);
-    const panned = (await getCanvas(app, project.id)).board, boardFile = path.join(project.workspacePath, `canvas/boards/${panned.id}.json`), bytes = await readFile(boardFile, "utf8");
-    delete panned.editorLayout.fitView; panned.editorLayout.viewport = { x: 300, y: 200, zoom: 2 };
-    expect((await saveCanvas(app, project.id, panned)).statusCode).toBe(200);
+    const boardId = (await getCanvas(app, project.id)).board.id, boardFile = path.join(project.workspacePath, `canvas/boards/${boardId}.json`), bytes = await readFile(boardFile, "utf8");
+    expect((await app.inject({ method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}/view`, payload: { x: 300, y: 200, zoom: 2 } })).statusCode).toBe(204);
     expect((await app.inject(`/projects/${project.id}`)).json().updatedAt).toBe(edited);
     // The view is kept on this computer, not in the project.
     expect(await readFile(boardFile, "utf8")).toBe(bytes);

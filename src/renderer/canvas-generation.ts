@@ -49,8 +49,8 @@ const EMPTY: Loaded = {
 };
 
 /**
- * The model catalogs, read again when settings change models, and every 30 seconds while a cloud 3D provider's
- * availability can change. The old editor reads them with its board; this goes with it in PR 9.
+ * The model catalogs, read again when settings change models, and every 30 seconds and when the window returns
+ * while a cloud 3D provider's availability can change.
  */
 export function useCanvasModelCatalogs(project: Pick<ProjectState, "mediaModelDefaults">): CanvasModelCatalogs {
   const [loaded, setLoaded] = useState(EMPTY);
@@ -68,9 +68,17 @@ export function useCanvasModelCatalogs(project: Pick<ProjectState, "mediaModelDe
       void model3D();
     };
     refresh();
-    const timer = setInterval(() => { if (cloud.current && document.visibilityState !== "hidden") void model3D(); }, 30_000);
+    // A cloud provider's availability is read again while the window shows, one read at a time.
+    let polling = false;
+    const poll = () => {
+      if (polling || !cloud.current || document.visibilityState === "hidden") return;
+      polling = true;
+      void model3D().finally(() => { polling = false; });
+    };
+    const timer = setInterval(poll, 30_000);
     window.addEventListener(MODELS_CHANGED_EVENT, refresh);
-    return () => { active = false; clearInterval(timer); window.removeEventListener(MODELS_CHANGED_EVENT, refresh); };
+    document.addEventListener("visibilitychange", poll);
+    return () => { active = false; clearInterval(timer); window.removeEventListener(MODELS_CHANGED_EVENT, refresh); document.removeEventListener("visibilitychange", poll); };
   }, []);
   // The project object changes with any of its fields; its defaults rarely do.
   const defaultsKey = JSON.stringify(project.mediaModelDefaults ?? {});
@@ -154,9 +162,10 @@ export class CanvasJobs {
     });
   }
 
-  /** A job the daemon just answered with, before its list has it. */
+  /** A job the daemon just answered with, before its list has it; the list may already say how it ended. */
   put(job: ToolJob): void {
-    if (job.context?.nodeId) this.update(job.context.nodeId, { job });
+    const nodeId = job.context?.nodeId, known = nodeId ? this.run(nodeId).job : undefined;
+    if (nodeId && !(known?.id === job.id && known.status !== "running")) this.update(nodeId, { job });
   }
 
   /** Changes what this window knows of one node's run. */
@@ -209,7 +218,7 @@ export const CanvasGenerationContext = createContext<CanvasGeneration | undefine
 const TYPED = new Set(["prompt", "instruction", "text", "lyrics", "negativePrompt", "style"]);
 
 /**
- * The merge patch that makes `node` what the old editor's form `data` describes, and whether it only changes
+ * The merge patch that makes `node` what the form's `data` describes, and whether it only changes
  * typed text. The forms keep some settings apart from `params`; `toAssetCanvasNode` puts them back.
  */
 export function canvasFormPatch(node: AssetCanvasNode, data: AssetCanvasFlowData, catalogs: CanvasModelCatalogs): { patch: Record<string, unknown>; typed: boolean } | undefined {
@@ -265,6 +274,8 @@ export function useCanvasGeneration({ project, store, content, assets, apply, on
       const field = find(id)?.type === "video" ? "references" : "images";
       edit(id, (data) => ({ ...data, [field]: [...(data[field] ?? []), ...entries.map((entry): AssetCanvasReference => ({ type: "library", assetId: entry.id }))] }));
     };
+    // What a run reads is on disk before it starts: this board's changes, and the documents and tables it links.
+    const saved = () => Promise.all([store.flush(), content.documents.flush()]);
     return {
       projectId, store, catalogs, text, jobs, media, content, plugins,
       generate: async (id) => {
@@ -272,7 +283,7 @@ export function useCanvasGeneration({ project, store, content, assets, apply, on
         if (run.starting || run.job?.status === "running") return;
         jobs.update(id, { starting: true, error: undefined });
         try {
-          await store.flush();
+          await saved();
           jobs.put(await generateCanvasMedia(projectId, boardId, id, version));
         } catch (cause) { fail(id, cause); } finally { jobs.update(id, { starting: false }); }
       },
@@ -281,7 +292,7 @@ export function useCanvasGeneration({ project, store, content, assets, apply, on
         if (run.starting || run.job?.status === "running") return;
         jobs.update(id, { starting: true, error: undefined });
         try {
-          await store.flush();
+          await saved();
           jobs.put((await regenerateCanvasFrom(projectId, boardId, id, version)).job);
         } catch (cause) { fail(id, cause); } finally { jobs.update(id, { starting: false }); }
       },
@@ -297,7 +308,7 @@ export function useCanvasGeneration({ project, store, content, assets, apply, on
         if (!instruction) { jobs.update(id, { error: t("assetCanvas.instructionRequired") }); return; }
         jobs.update(id, { starting: true, error: undefined });
         try {
-          await store.flush();
+          await saved();
           const result = await generateCanvasText(projectId, instruction, model, effort, { boardId, nodeId: id }, version);
           edit(id, (data) => ({ ...data, text: result.text, textModel: result.model, ...textEffortData(effort) }));
         } catch (cause) { fail(id, cause); } finally { jobs.update(id, { starting: false }); }

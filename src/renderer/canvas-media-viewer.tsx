@@ -63,7 +63,7 @@ export function CanvasAssetViewer({ asset, name, onDownload, onCopyImage, onSend
 }
 
 /** The project cover made from a board's image or video, as WebP; undefined for an SVG or a file it can't show. */
-export async function projectCoverBlob(source: AssetCanvasCoverSource, assets: readonly CanvasMedia[], content: (asset: CanvasMedia) => Promise<Blob>): Promise<Blob | undefined> {
+async function projectCoverBlob(source: AssetCanvasCoverSource, assets: readonly CanvasMedia[], content: (asset: CanvasMedia) => Promise<Blob>): Promise<Blob | undefined> {
   const asset = assets.find((candidate) => candidate.id === source.assetId);
   if (!asset || (asset.mediaType !== "image" && asset.mediaType !== "video") || asset.contentType === "image/svg+xml" || asset.name.toLowerCase().endsWith(".svg")) return undefined;
   return mediaBlobToWebP(await content(asset), asset.mediaType);

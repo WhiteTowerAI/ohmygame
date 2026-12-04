@@ -5,7 +5,6 @@ import path from "node:path";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { CanvasMarkdownDocument } from "../shared/canvas-document.js";
 import { isCanvasDocument } from "../shared/canvas-document-schema.js";
-import { isCanvasBoard, type CanvasBoard } from "../shared/canvas-workspace.js";
 import { MAX_ASSET_CANVAS_NODES } from "../shared/asset-canvas-schema.js";
 import { CANVAS_OPS_SCHEMA, type CanvasOp } from "../shared/canvas-core/ops.js";
 import { Check } from "typebox/value";
@@ -122,10 +121,6 @@ export function registerCanvasRoutes(app: FastifyInstance, options: {
       if (detail.revision && request.query.knownRevision === detail.revision) return reply.code(204).send();
       return detail;
     } catch (cause) { return failure(cause, reply); }
-  });
-  app.put<{ Params: { projectId: string; boardId: string }; Body: { board: CanvasBoard; revision: string } }>(boardRoute, { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
-    if (!isCanvasBoard(request.body?.board) || request.body.board.id !== request.params.boardId || typeof request.body.revision !== "string") return reply.code(400).send({ error: "Invalid canvas board update" });
-    try { return await store.saveBoard(request.params.projectId, request.body.board, request.body.revision); } catch (cause) { return failure(cause, reply); }
   });
   // Fastify's validator strips properties a oneOf branch doesn't list, so the operations are checked here.
   app.post<{ Params: { projectId: string; boardId: string }; Body: { ops: CanvasOp[]; batch?: string } }>(`${boardRoute}/ops`, {

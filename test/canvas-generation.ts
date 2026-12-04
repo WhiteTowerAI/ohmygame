@@ -1,7 +1,9 @@
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { expect } from "vitest";
 import { createAssetGenerationNode, type AssetCanvasStarter } from "../src/shared/asset-canvas.js";
-import type { CanvasBoardDetail, CanvasWorkspaceDetail } from "../src/shared/canvas-workspace.js";
+import type { CanvasBoard, CanvasBoardDetail, CanvasWorkspaceDetail } from "../src/shared/canvas-workspace.js";
+import { canvasDiffOps } from "../src/shared/canvas-core/ops.js";
+import type { CanvasStore } from "../src/daemon/canvas-workspace.js";
 import type { AssetCanvasNode, AssetCanvasReference, ToolJob } from "../src/shared/contracts.js";
 
 type Data<T extends AssetCanvasStarter> = Extract<AssetCanvasNode, { type: T }>["data"];
@@ -34,13 +36,10 @@ export async function generateOnCanvas<T extends AssetCanvasStarter>(
   const base = `/projects/${projectId}/canvas`;
   const workspace = (await app.inject({ method: "GET", url: `${base}/workspace`, headers })).json<CanvasWorkspaceDetail>();
   const boardUrl = `${base}/boards/${workspace.boards[0]!.id}`;
-  const board = (await app.inject({ method: "GET", url: boardUrl, headers })).json<CanvasBoardDetail>();
   const node = createAssetGenerationNode(type, { x: 0, y: 0 });
   const { params, ...settings } = typeof data === "function" ? await data(projectId) : data;
   Object.assign(node.data, settings, params ? { params: { ...node.data.params, ...params } } : {});
-  board.board.nodes.push(node);
-  board.board.editorLayout.nodes[node.id] = node.position;
-  const saved = await app.inject({ method: "PUT", url: boardUrl, headers, payload: board });
+  const saved = await app.inject({ method: "POST", url: `${boardUrl}/ops`, headers, payload: { ops: [{ op: "add-node", node }] } });
   // A node the board refuses to save never generates; its response is the refusal.
   const response = saved.statusCode === 200
     ? await app.inject({ method: "POST", url: `${boardUrl}/nodes/${node.id}/generate`, headers })
@@ -74,4 +73,20 @@ export async function canvasReference(app: FastifyInstance, projectId: string, i
   const uploaded = await app.inject({ method: "POST", url: `/projects/${projectId}/canvas/assets?${query}`, headers: { ...headers, "content-type": "application/octet-stream" }, payload: Buffer.from(image.data, "base64") });
   expect(uploaded.statusCode, uploaded.body).toBe(201);
   return { type: "library", assetId: uploaded.json<{ id: string }>().id };
+}
+
+/**
+ * Makes a project's board `board`, as the editor does: the operations that turn the board on disk into it. With
+ * `revision`, the board on disk must still be that one.
+ */
+export async function writeBoard(store: Pick<CanvasStore, "board" | "applyOps">, projectId: string, board: CanvasBoard, revision?: string): Promise<CanvasBoardDetail> {
+  if (revision !== undefined && (await store.board(projectId, board.id)).revision !== revision) throw Object.assign(new Error("The board changed."), { statusCode: 409 });
+  const written = await store.applyOps(projectId, board.id, async (current) => canvasDiffOps(current, board));
+  return { board: written.board, revision: written.revision };
+}
+
+/** Sends the operations that turn the board at `${base}/boards/:id` into `board`, as the editor does. */
+export async function sendBoard(app: FastifyInstance, base: string, board: CanvasBoard): Promise<LightMyRequestResponse> {
+  const current = (await app.inject(`${base}/boards/${board.id}`)).json<CanvasBoardDetail>();
+  return app.inject({ method: "POST", url: `${base}/boards/${board.id}/ops`, payload: { ops: canvasDiffOps(current.board, board) } });
 }

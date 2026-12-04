@@ -12,6 +12,8 @@ export interface CanvasBoardState {
   board: CanvasBoardContent;
   canUndo: boolean;
   canRedo: boolean;
+  /** Why the board couldn't be read again, as when its file was left invalid; the board shown is the last one read. */
+  readError?: string;
 }
 
 interface Batch { id: string; ops: CanvasOp[]; state: "waiting" | "sending" | "sent"; coalesce?: string }
@@ -48,6 +50,7 @@ export class CanvasBoardStore {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #stall: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
+  #readError: string | undefined;
 
   constructor(transport: CanvasBoardTransport, initial: { board: CanvasBoardContent; revision: string }, onError: (message: string) => void) {
     this.#transport = transport;
@@ -110,18 +113,28 @@ export class CanvasBoardStore {
     } else if (!this.#seen.includes(event.revision)) void this.refresh();
   }
 
-  /** Reads the board again, as after its file changed, once the change being sent has arrived. */
+  /**
+   * Reads the board again, as after its file changed, once the change being sent has arrived. When it can't be
+   * read, `readError` says why until a later read succeeds.
+   */
   refresh(): Promise<void> {
     this.#loading ??= (async () => {
       try {
         await this.#sending;
         const loaded = await this.#transport.load(this.#revision);
-        if (!loaded || this.#closed) return;
+        if (this.#closed) return;
+        const failed = this.#readError !== undefined;
+        this.#readError = undefined;
+        if (!loaded) { if (failed) this.#show(this.#state.board); return; }
         this.#confirmed = loaded.board;
         this.#advance(loaded.revision);
         // What was sent is on disk now.
         this.#pending = this.#pending.filter((batch) => batch.state === "waiting");
         this.#rebase();
+      } catch (cause) {
+        if (this.#closed) return;
+        this.#readError = cause instanceof Error ? cause.message : String(cause);
+        this.#show(this.#state.board);
       } finally { this.#loading = undefined; }
     })();
     return this.#loading;
@@ -228,6 +241,6 @@ export class CanvasBoardStore {
   }
 
   #snapshot(board: CanvasBoardContent): CanvasBoardState {
-    return { board, canUndo: this.#undo.length > 0, canRedo: this.#redo.length > 0 };
+    return { board, canUndo: this.#undo.length > 0, canRedo: this.#redo.length > 0, ...(this.#readError ? { readError: this.#readError } : {}) };
   }
 }

@@ -7,7 +7,7 @@ import type { CanvasTables } from "./canvas-table-node.js";
 export type CanvasDocument = CanvasWorkspaceDetail["documents"][number];
 
 /**
- * The workspace's documents and tables as the new editor's node bodies read them. The workspace makes both
+ * The workspace's documents and tables as the board's node bodies read them. The workspace makes both
  * objects again on each render; a body follows only its own document, so typing in one doesn't draw the others.
  * Their actions reach the workspace through refs, so a body may call them from the last render it drew in.
  */

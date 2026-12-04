@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { findCanvasAlignmentGuides, snapCanvasPosition } from "../src/renderer/canvas-alignment.js";
+import { findCanvasAlignmentGuides, placeInOpenSpace, snapCanvasPosition } from "../src/renderer/canvas-alignment.js";
 
 describe("canvas alignment guides", () => {
   it("snaps positions to the canvas grid", () => {
     expect(snapCanvasPosition({ x: 104, y: 196 })).toEqual({ x: 100, y: 200 });
+  });
+
+  it("places a new node below what it would cover, on the grid", () => {
+    const occupied = [{ x: 560, y: 0, width: 440, height: 401 }, { x: 560, y: 500, width: 440, height: 300 }];
+    const placed = placeInOpenSpace({ x: 560, y: 0 }, { width: 440, height: 460 }, occupied);
+    expect(placed.x).toBe(560);
+    expect(placed.y).toBeGreaterThan(800);
+    expect(placed.y % 10).toBe(0);
+    expect(placeInOpenSpace({ x: 0, y: 0 }, { width: 440, height: 460 }, occupied)).toEqual({ x: 0, y: 0 });
   });
 
   it("reports exact center alignment without changing node positions", () => {

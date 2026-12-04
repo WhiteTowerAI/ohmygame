@@ -9,7 +9,7 @@ import { Button, Dialog } from "./ui/index.js";
 import { Layers3, Play } from "./icons.js";
 import { t } from "./i18n.js";
 
-/** Running a group, a chain again from a node, or a chain once per picked image: what both editors share. */
+/** Running a group, a chain again from a node, or a chain once per picked image. */
 
 /** At most this many of a group's nodes run at once. */
 const GROUP_GENERATION_CONCURRENCY = 3;

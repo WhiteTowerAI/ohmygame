@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyCanvasOps, CanvasOpError, type CanvasBoardContent, type CanvasOp } from "../src/shared/canvas-core/ops.js";
-import type { AssetCanvasNode } from "../src/shared/contracts.js";
+import type { AssetCanvasDocument, AssetCanvasNode } from "../src/shared/contracts.js";
 import type { CanvasOpsEvent } from "../src/shared/canvas-workspace.js";
 import { CanvasBoardStore, type CanvasBoardTransport } from "../src/renderer/canvas-board-store.js";
+import { importOldCanvasDraft } from "../src/renderer/canvas-old-drafts.js";
+import { observeWorkspaceVersion } from "../src/renderer/workspace-version.js";
+import { createAssetCanvasDocument } from "../src/shared/asset-canvas.js";
 
 const text = (id: string, x = 0): AssetCanvasNode => ({ id, type: "text", position: { x, y: 0 }, data: { text: id, instruction: "" } });
 
@@ -101,6 +104,18 @@ describe("canvas board store", () => {
     expect(textOf(store, "notes")).toBe("Hi!");
   });
 
+  it("undoes only its own change, keeping what the agent changed in the same node since", async () => {
+    const daemon = new Daemon(), store = await daemon.open(), agent = await daemon.open();
+    store.apply([{ op: "update-node", id: "brief", patch: { position: { x: 400, y: 400 } } }]);
+    await settle(); daemon.deliver();
+    agent.apply([{ op: "update-node", id: "brief", patch: { title: "Agent title" } }]);
+    await settle(); daemon.deliver();
+    store.undo();
+    await settle(); daemon.deliver();
+    expect(daemon.board.nodes[0]).toMatchObject({ title: "Agent title", position: { x: 0, y: 0 } });
+    expect(store.state().canUndo).toBe(false);
+  });
+
   it("drops a change that no longer applies after another window's, and says why", async () => {
     const daemon = new Daemon(), errors: string[] = [], one = await daemon.open(errors), other = await daemon.open();
     other.apply([{ op: "remove-node", id: "notes" }]);
@@ -126,6 +141,19 @@ describe("canvas board store", () => {
     expect(ids(store)).toEqual(["notes", "outside"]);
   });
 
+  it("keeps showing the board while its file can't be read, and says why until it can", async () => {
+    const daemon = new Daemon(), transport = daemon.transport(), load = transport.load;
+    const store = await CanvasBoardStore.open(transport, () => {});
+    transport.load = async () => { throw new Error("canvas/boards/main.json: Unexpected end of JSON input"); };
+    store.receive({ boardId: "main", from: "99", revision: "100", ops: [] });
+    await settle();
+    expect(store.state().readError).toBe("canvas/boards/main.json: Unexpected end of JSON input");
+    expect(ids(store)).toEqual(["brief", "notes"]);
+    transport.load = load;
+    await store.refresh();
+    expect(store.state().readError).toBeUndefined();
+  });
+
   it("keeps what this window hasn't sent when the board is read again", async () => {
     const daemon = new Daemon(), store = await daemon.open();
     store.apply([{ op: "update-node", id: "brief", patch: { data: { text: "Typing" } } }], { coalesce: "text:brief" });
@@ -145,5 +173,72 @@ describe("canvas board store", () => {
     await settle();
     expect(errors).toEqual(["The board has no node notes"]);
     expect(ids(store)).toEqual(["brief"]);
+  });
+});
+
+describe("edits the old board editor kept in this browser", () => {
+  const key = "canvas-board:project:main";
+  let entries: Map<string, string>;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    observeWorkspaceVersion("project", "0");
+    entries = new Map();
+    vi.stubGlobal("localStorage", { getItem: (name: string) => entries.get(name) ?? null, removeItem: (name: string) => { entries.delete(name); } });
+  });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+  /** A board as the old editor kept it, with its nodes' places in its layout too. */
+  const kept = (nodes: unknown[]) => {
+    const board = createAssetCanvasDocument();
+    board.nodes = nodes as AssetCanvasDocument["nodes"];
+    board.editorLayout.nodes = Object.fromEntries((nodes as AssetCanvasNode[]).map((node) => [node.id, node.position]));
+    return board;
+  };
+
+  it("go on the board as one change where they still apply, and are then forgotten", async () => {
+    const daemon = new Daemon();
+    const base = kept([text("brief"), text("notes", 400)]);
+    const local = kept([{ ...text("brief"), title: "Hero brief" }, { ...text("notes", 400), title: "Old notes" }, text("idea", 800)]);
+    entries.set(key, JSON.stringify({ base, local }));
+    // Since the draft was kept, the notes were removed on disk; the draft's change to them is left out.
+    daemon.edit((board) => ({ ...board, nodes: board.nodes.filter((node) => node.id !== "notes") }));
+    const store = await daemon.open();
+    importOldCanvasDraft("project", "main", store);
+    await settle();
+    expect(daemon.sent).toEqual([[{ op: "add-node", node: text("idea", 800) }, { op: "update-node", id: "brief", patch: { title: "Hero brief" } }]]);
+    expect(entries.has(key)).toBe(false);
+    // It undoes as one change.
+    daemon.deliver();
+    store.undo();
+    expect(ids(store)).toEqual(["brief"]);
+    expect(store.state().board.nodes[0]).not.toHaveProperty("title");
+  });
+
+  it("bring nodes of earlier types up to date", async () => {
+    const daemon = new Daemon();
+    entries.set(key, JSON.stringify({ base: kept([]), local: kept([
+      { id: "theme", type: "music", position: { x: 0, y: 400 }, data: { prompt: "harbor theme", instrumental: true, lyrics: "la" } },
+      { id: "character", type: "image", position: { x: 400, y: 400 }, data: { prompt: "pixel knight", generationMode: "character-asset", params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } },
+    ]) }));
+    const store = await daemon.open();
+    importOldCanvasDraft("project", "main", store);
+    const [theme, character] = store.state().board.nodes.slice(2);
+    expect(theme).toMatchObject({ type: "audio", data: { prompt: "harbor theme", params: { instrumental: true } } });
+    expect(theme!.data).not.toHaveProperty("lyrics");
+    expect(character!.data).toMatchObject({ prompt: expect.stringContaining("production-oriented 2D pixel art game character") });
+    expect(character!.data).not.toHaveProperty("generationMode");
+  });
+
+  it("stay where they are when they can't be read, and come only from the board's own workspace", async () => {
+    const daemon = new Daemon(), store = await daemon.open();
+    entries.set(key, "{not json");
+    importOldCanvasDraft("project", "main", store);
+    expect(entries.get(key)).toBe("{not json");
+    // A draft from before the project was restored belongs to another copy of its files.
+    observeWorkspaceVersion("project", "restored");
+    entries.set(key, JSON.stringify({ base: kept([]), local: kept([text("idea", 800)]) }));
+    importOldCanvasDraft("project", "main", store);
+    await settle();
+    expect(daemon.sent).toEqual([]);
+    expect(entries.has(key)).toBe(true);
   });
 });

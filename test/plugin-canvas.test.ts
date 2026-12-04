@@ -9,7 +9,7 @@ import type { ProjectPluginCanvas } from "../src/shared/plugins.js";
 import { validatePluginManifest } from "../src/shared/plugin-manifest.js";
 import { canvasBatchCopies } from "../src/renderer/asset-canvas-clipboard.js";
 import { canvasChainHasCycle, canvasChainTextStep, staleCanvasNodes } from "../src/shared/canvas-chains.js";
-import { canvasNodeLayout } from "../src/shared/canvas-node-layout.js";
+import { sendBoard } from "./canvas-generation.js";
 
 const fixtures: { app: ReturnType<typeof createApp>; directories: string[] }[] = [];
 afterEach(async () => {
@@ -93,8 +93,7 @@ async function setup() {
   const run = async (nodes: AssetCanvasNode[], id: string) => {
     const detail = (await app.inject({ method: "GET", url: boardUrl })).json<CanvasBoardDetail>();
     detail.board.nodes = [image, ...nodes];
-    detail.board.editorLayout.nodes = Object.fromEntries(detail.board.nodes.map((node) => [node.id, node.position]));
-    const saved = await app.inject({ method: "PUT", url: boardUrl, payload: detail });
+    const saved = await sendBoard(app, base, detail.board);
     expect(saved.statusCode, saved.body).toBe(200);
     const started = await app.inject({ method: "POST", url: `${boardUrl}/nodes/${id}/generate` });
     expect(started.statusCode, started.body).toBe(202);
@@ -177,8 +176,7 @@ describe("plugin canvas nodes", () => {
     const describe = plugin("describe", "acme/frames:describe", {}, { source: [{ type: "node", nodeId: "copy" }] });
     const saved = (await app.inject({ method: "GET", url: boardUrl })).json<CanvasBoardDetail>();
     saved.board.nodes = [image, copy, describe];
-    saved.board.editorLayout.nodes = Object.fromEntries(saved.board.nodes.map((node) => [node.id, node.position]));
-    expect((await app.inject({ method: "PUT", url: boardUrl, payload: saved })).statusCode).toBe(200);
+    expect((await sendBoard(app, base, saved.board)).statusCode).toBe(200);
     const jobs = async () => (await app.inject({ method: "GET", url: `${base}/jobs` })).json<ToolJob[]>();
     const board = async () => (await app.inject({ method: "GET", url: boardUrl })).json<CanvasBoardDetail>();
     const latest = (all: ToolJob[]) => Object.fromEntries([...all].reverse().map((job) => [job.context!.nodeId, job.upstream]));
@@ -199,7 +197,7 @@ describe("plugin canvas nodes", () => {
     const other = await upload("villain");
     const detail = await board();
     detail.board.nodes = detail.board.nodes.map((node) => node.id === "hero" ? { ...node, data: { ...node.data, assetId: other.id } } as AssetCanvasNode : node);
-    expect((await app.inject({ method: "PUT", url: boardUrl, payload: detail })).statusCode).toBe(200);
+    expect((await sendBoard(app, base, detail.board)).statusCode).toBe(200);
     current = (await board()).board;
     expect(staleCanvasNodes(current.nodes, latest(await jobs()))).toEqual(new Set(["copy", "describe"]));
     expect((await app.inject({ method: "POST", url: `${boardUrl}/nodes/copy/regenerate` })).statusCode).toBe(202);
@@ -221,7 +219,7 @@ describe("plugin canvas nodes", () => {
     // A failure stops the chain before what reads it.
     const broken = await board();
     broken.board.nodes = broken.board.nodes.map((node) => node.id === "copy" ? { ...node, data: { ...node.data, params: { escape: true } } } as AssetCanvasNode : node);
-    expect((await app.inject({ method: "PUT", url: boardUrl, payload: broken })).statusCode).toBe(200);
+    expect((await sendBoard(app, base, broken.board)).statusCode).toBe(200);
     expect((await app.inject({ method: "POST", url: `${boardUrl}/nodes/copy/regenerate` })).statusCode).toBe(202);
     await settle(count + 1);
     await new Promise((resolve) => setTimeout(resolve, 600));
@@ -258,8 +256,7 @@ describe("plugin canvas nodes", () => {
 
     const saved = (await app.inject({ method: "GET", url: boardUrl })).json<CanvasBoardDetail>();
     saved.board.nodes = [image, copy, describe, ...copies];
-    saved.board.editorLayout.nodes = Object.fromEntries(saved.board.nodes.map((node) => [node.id, canvasNodeLayout(node)]));
-    const put = await app.inject({ method: "PUT", url: boardUrl, payload: saved });
+    const put = await sendBoard(app, base, saved.board);
     expect(put.statusCode, put.body).toBe(200);
     for (const start of starts) expect((await app.inject({ method: "POST", url: `${boardUrl}/nodes/${start}/regenerate` })).statusCode).toBe(202);
     const jobs = async () => (await app.inject({ method: "GET", url: `${base}/jobs` })).json<ToolJob[]>();

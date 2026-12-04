@@ -3396,7 +3396,6 @@ const zhCN: typeof en = {
     untitledBoard: "未命名画板",
     newBoard: "新建画板",
     boardOptions: "画板选项：{{name}}",
-    newEditor: "新编辑器（预览）",
     assetCanvasWorkspace: "素材画布工作区",
     designWorkspace: "设计工作区",
     actionFailed: "无法完成这个操作。",
@@ -3411,8 +3410,6 @@ const zhCN: typeof en = {
     useDisk: "使用磁盘上的版本",
     keepMine: "保留我的版本",
     tablesSaveFailed: "无法保存表格，草稿已保留。",
-    boardConflict:
-      "画板在其他地方被修改了。草稿已保留，请选择一个版本以继续保存。",
     moveUp: "上移",
     moveDown: "下移",
     deleteBoard: "删除画板",
@@ -3425,8 +3422,6 @@ const zhCN: typeof en = {
     documentNotFound: "找不到文档",
     document: "文档",
     selectDocument: "选择文档",
-    boardEditedElsewhere: "画板在其他地方被修改了。保存前请先选择一个版本。",
-    reloadBeforeSaving: "保存前请重新加载画布。你的修改会保留在本次会话中。",
     timeout: "本地画布服务响应超时，请重试。",
   },
   canvasDocs: {
@@ -3744,7 +3739,6 @@ const zhCN: typeof en = {
     emptyHint: "双击空白处添加，或把图片、音频、模型拖进来。",
     loadFailed: "无法加载画布。{{error}}",
     reload: "重新加载画布",
-    saveFailed: "无法保存画布，草稿已保留。",
     transferFailed: "部分项目无法导入或粘贴。",
     copyNodeId: "复制节点 ID",
     groupTooLarge: "所选节点超出分组最大尺寸（4096 × 4096），请先将节点移近。",

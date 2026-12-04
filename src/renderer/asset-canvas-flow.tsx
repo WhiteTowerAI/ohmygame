@@ -141,17 +141,17 @@ export interface ReferenceMediaNodeRuntime extends MediaNodeRuntime {
 
 export type ReferenceStripRuntime = Omit<ReferenceMediaNodeRuntime, "generating" | "error" | "onChange" | "onGenerate" | "onCancel">;
 
-export interface ImageNodeRuntime extends ReferenceMediaNodeRuntime {
+interface ImageNodeRuntime extends ReferenceMediaNodeRuntime {
   backgroundRemovalModels?: BackgroundRemovalModel[];
   models: ImageModel[];
   providers: MediaProviderStatus[];
 }
-export interface VideoNodeRuntime extends ReferenceMediaNodeRuntime {
+interface VideoNodeRuntime extends ReferenceMediaNodeRuntime {
   models: VideoModel[];
   providers: MediaProviderStatus[];
 }
 
-export interface AudioNodeRuntime extends MediaNodeRuntime {
+interface AudioNodeRuntime extends MediaNodeRuntime {
   defaultModels?: Partial<Record<AudioKind, ModelRef>>;
   models: AudioModel[];
   providers: AudioProviderCatalogStatus[];
@@ -163,7 +163,7 @@ export interface Model3DNodeRuntime extends ReferenceMediaNodeRuntime {
   providers: MediaProviderStatus[];
 }
 
-export interface Animate3DNodeRuntime extends ReferenceMediaNodeRuntime {
+interface Animate3DNodeRuntime extends ReferenceMediaNodeRuntime {
   models: Model3DModel[];
 }
 
