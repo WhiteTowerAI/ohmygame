@@ -13,6 +13,8 @@
 //     lib/omg/engine/node_modules/@ohmygame/game-sdk/  the game SDK's browser client and guide, for `omg sdk setup`
 //     OhMyGame Next.app          with --desktop, on macOS; bin/omg-desktop elsewhere. Finds bin/omg beside it
 //
+// On macOS, OMG_CODESIGN_IDENTITY (and OMG_NOTARY_*) sign and notarize it: scripts/sign.ts.
+//
 // Why this shape: experiments/H6/RESULT.md. Then it tries the package in a temp home with no Node on the PATH,
 // through a symlink to bin/omg as the installer makes, and deletes the temp folder.
 import { spawnSync } from "node:child_process";
@@ -22,6 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { ENGINE_VERSION } from "../packages/engine/src/version.ts";
+import { signMac } from "./sign.ts";
 
 const { values } = parseArgs({ options: { out: { type: "string" }, desktop: { type: "boolean" }, "no-smoke": { type: "boolean" }, version: { type: "string" } } });
 // What `omg update` compares: this package's version, in lib/omg/VERSION and beside the archive.
@@ -91,6 +94,8 @@ if (missing.length) step(`No default for ${missing.join(", ")}: people set them 
 
 const app = path.join(root, "OhMyGame Next.app");
 if (values.desktop) desktop();
+// The team's Developer ID, when the build has one (scripts/sign.ts); ad hoc otherwise.
+if (process.platform === "darwin") for (const line of signMac(root, existsSync(app) ? { app } : {})) step(`  ${line}`);
 
 step("Packing");
 const archive = path.join(out, `${name}.tar.gz`);

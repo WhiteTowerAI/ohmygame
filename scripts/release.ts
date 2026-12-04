@@ -9,8 +9,8 @@
 //       against its SHA-256 and version, adds install.sh, and writes SHA256SUMS: the folder is then what the
 //       Release holds, and what install.sh and `omg update` download from (OMG_DOWNLOAD_URL can name it to try).
 //
-// Signing isn't here: the macOS app is signed ad hoc, which Gatekeeper refuses on a download. The workflow makes a
-// draft Release; the maintainer signs and notarizes with the team's certificate before publishing it.
+// Signing is the package's (scripts/sign.ts, when the team's Developer ID is given). The workflow makes a draft
+// Release; the maintainer publishes it.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";

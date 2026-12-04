@@ -59,9 +59,12 @@ installed engine looks once a day and `omg status` says when there is one.
 Releasing: set the version in `packages/engine/src/version.ts` and
 `crates/omg/Cargo.toml`, commit, and push a tag `v<version>`. The Release
 workflow packages macOS (arm64, x64, with the app) and Linux (arm64, x64) and
-puts them, `install.sh` and `SHA256SUMS` on a draft Release. Sign and notarize
-the macOS packages, then publish it: install.sh and `omg update` read the
-newest published Release. `scripts/release.ts` is what the workflow runs; to
+puts them, `install.sh` and `SHA256SUMS` on a draft Release; publish it, and
+install.sh and `omg update` read it. The macOS packages are signed with the
+team's Developer ID and notarized when the repository has the secrets listed
+at the top of `.github/workflows/release.yml` (`scripts/sign.ts` does it, from
+`OMG_CODESIGN_IDENTITY` and `OMG_NOTARY_*`); without them they are signed ad
+hoc, which install.sh is fine with but a browser download of the app isn't. `scripts/release.ts` is what the workflow runs; to
 try it here, `bun run release package --tag v<version> --out <folder>`, then
 `bun run release collect <folder> --tag v<version> --platforms darwin-arm64`
 and `OMG_DOWNLOAD_URL=<folder> sh install.sh`.

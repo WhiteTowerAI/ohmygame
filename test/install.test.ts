@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ENGINE_VERSION } from "../packages/engine/src/version.ts";
+import { type Ran, signMac } from "../scripts/sign.ts";
 
 const script = path.resolve(import.meta.dirname, "../install.sh");
 const name = `omg-${process.platform}-${process.arch === "x64" ? "x64" : "arm64"}`;
@@ -164,5 +165,52 @@ describe("scripts/release.ts collect, what the Release workflow puts on a Releas
     makePackage(ENGINE_VERSION);
     expect(release("--tag", tag)).toMatchObject({ status: 1, stderr: expect.stringMatching(/has no omg-[a-z0-9-]+\.tar\.gz/) });
     expect(existsSync(path.join(downloads, "SHA256SUMS"))).toBe(false);
+  });
+});
+
+describe("scripts/sign.ts, the release's macOS signing", () => {
+  const root = "/build/omg-darwin-arm64";
+  const app = `${root}/OhMyGame Next.app`;
+  /** Answers as codesign, ditto and notarytool do; `node` is what codesign says about lib/omg/node. */
+  function tools(answers: { node: string; notarized: string }) {
+    const calls: string[] = [];
+    const run = (command: string, args: string[]): Ran => {
+      calls.push(`${command} ${args.map((arg) => (arg.includes("omg-sign-") ? path.basename(arg) : arg)).join(" ")}`);
+      if (command === "codesign" && args[0] === "-dvv") return { status: 0, stdout: "", stderr: answers.node };
+      if (args[0] === "notarytool" && args[1] === "submit") return { status: answers.notarized === "Accepted" ? 0 : 1, stdout: JSON.stringify({ id: "abc-123", status: answers.notarized }), stderr: "" };
+      if (args[0] === "notarytool" && args[1] === "log") return { status: 0, stdout: '{"issues":[{"message":"The binary is not signed."}]}', stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    return { calls, run };
+  }
+  const env = { OMG_CODESIGN_IDENTITY: "Developer ID Application: Example (TEAM1)", OMG_NOTARY_KEY: "/keys/AuthKey.p8", OMG_NOTARY_KEY_ID: "KEY1", OMG_NOTARY_ISSUER: "issuer-1" };
+  const sign = "--force --options runtime --timestamp --sign Developer ID Application: Example (TEAM1)";
+
+  test("without an identity it leaves the ad hoc signatures", () => {
+    const { calls, run } = tools({ node: "", notarized: "Accepted" });
+    expect(signMac(root, { app, env: {}, run })).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  test("signs omg and the app with the hardened runtime, keeps Node's own signature, notarizes and staples", () => {
+    const { calls, run } = tools({ node: "Authority=Developer ID Application: Node.js Foundation (HX7739G8FX)\nAuthority=Apple Root CA", notarized: "Accepted" });
+    expect(signMac(root, { app, env, run })).toEqual(["lib/omg/node keeps its signature (Developer ID Application: Node.js Foundation (HX7739G8FX))", "signed bin/omg", "signed OhMyGame Next.app", "notarized (abc-123)", "stapled the ticket to OhMyGame Next.app"]);
+    expect(calls).toEqual([
+      `codesign -dvv ${root}/lib/omg/node`,
+      `codesign ${sign} ${root}/bin/omg`,
+      `codesign ${sign} ${app}`,
+      `codesign --verify --strict ${root}/bin/omg`,
+      `codesign --verify --strict ${app}`,
+      `ditto -c -k --keepParent ${root} omg-darwin-arm64.zip`,
+      "xcrun notarytool submit omg-darwin-arm64.zip --key /keys/AuthKey.p8 --key-id KEY1 --issuer issuer-1 --wait --output-format json",
+      `xcrun stapler staple ${app}`,
+    ]);
+  });
+
+  test("signs a Node that has no Developer ID with V8's entitlements, and says why Apple refused", () => {
+    const { calls, run } = tools({ node: "code object is not signed at all", notarized: "Invalid" });
+    expect(() => signMac(root, { env, run })).toThrow('Apple didn\'t notarize the package (Invalid):\n{"issues":[{"message":"The binary is not signed."}]}');
+    expect(calls[1]).toBe(`codesign ${sign} --entitlements node.entitlements ${root}/lib/omg/node`);
+    expect(calls.at(-1)).toBe("xcrun notarytool log abc-123 --key /keys/AuthKey.p8 --key-id KEY1 --issuer issuer-1");
   });
 });
