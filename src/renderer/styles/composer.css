@@ -548,6 +548,12 @@
   align-items: flex-start;
 }
 
+/* In a project the box starts at about one line, not three, and grows as the
+   text does; Home keeps its taller start. */
+.prompt-box-project .prompt-box-input {
+  min-height: 40px;
+}
+
 .prompt-box-editor {
   display: grid;
   flex: 1;
