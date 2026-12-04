@@ -1,37 +1,30 @@
 // Projects: a folder with ohmygame.json. `omg init` marks one, `omg new` makes
 // a small playable start. The engine owns both; the old app learns of a
 // project when a bridged command first needs it.
-import { existsSync } from "node:fs";
 import { cp, readdir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
+import { findProject, PROJECT_FILE, PROJECT_FILE_TEXT } from "./paths.ts";
+import { ProjectRegistry } from "./registry.ts";
 
-export const PROJECT_FILE = "ohmygame.json";
-/** What `init` writes. The old app reads the same file and calls a web game "general". */
-export const PROJECT_FILE_TEXT = `${JSON.stringify({ type: "general" }, null, 2)}\n`;
+export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
+
 const TEMPLATE = path.join(import.meta.dirname, "template");
 
-/** The nearest folder from `cwd` up with ohmygame.json, if any. */
-export async function findProject(cwd: string): Promise<string | undefined> {
-  const start = await realpath(cwd).catch(() => {
-    throw new EngineError("invalid_input", `No such folder: ${cwd}`);
-  });
-  for (let folder = start; ; folder = path.dirname(folder)) {
-    if (existsSync(path.join(folder, PROJECT_FILE))) return folder;
-    if (path.dirname(folder) === folder) return undefined;
-  }
-}
-
-/** The project folder for `cwd`: the nearest folder with ohmygame.json, else `cwd` itself. */
-export async function projectRoot(cwd: string): Promise<string> {
-  return (await findProject(cwd)) ?? (await realpath(cwd));
-}
-
 export function projectModule(): EngineModule {
-  return ({ catalog }) => {
+  return ({ home, catalog, log, onCall }) => {
+    const registry = new ProjectRegistry(home);
+    const remember = (root: string, force = false) => registry.record(root, { force }).catch((cause: unknown) => log(`projects: ${cause instanceof Error ? cause.message : String(cause)}`));
+    // Working in a project with any project command makes it known.
+    onCall((entry, cwd) => {
+      if (entry.scope !== "project" || !cwd) return;
+      void findProject(cwd)
+        .then((root) => (root ? remember(root) : undefined))
+        .catch(() => {});
+    });
     catalog.register(
       defineEntry({
         name: "project_init",
@@ -44,9 +37,13 @@ export function projectModule(): EngineModule {
         async run(_input, context) {
           const cwd = context.cwd ?? process.cwd();
           const found = await findProject(cwd);
-          if (found) return { text: `${found} is already a project.`, data: { root: found, created: false } };
+          if (found) {
+            await remember(found, true);
+            return { text: `${found} is already a project.`, data: { root: found, created: false } };
+          }
           const root = await realpath(cwd);
           await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT, { flag: "wx" });
+          await remember(root, true);
           return { text: `Made ${path.basename(root)} a project.`, data: { root, created: true } };
         },
       }),
@@ -73,10 +70,39 @@ export function projectModule(): EngineModule {
           await cp(TEMPLATE, root, { recursive: true });
           await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
           const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
+          await remember(await realpath(root), true);
           return {
             text: `Made ${input.folder}: ${files.join(", ")}.\nNext: cd ${/\s/.test(input.folder) ? JSON.stringify(input.folder) : input.folder} && omg play`,
             data: { root: await realpath(root), files },
           };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_list",
+        command: ["projects"],
+        summary: "List the projects made or worked in here, most recent first",
+        description: "Projects made with `omg new` or `omg init`, or worked in with a project command, newest use first. A project whose folder was moved or deleted is marked missing; --forget-missing drops those from the list (the folders are not touched).",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({
+          forgetMissing: Type.Boolean({ default: false, description: "Drop projects whose folders are gone" }),
+        }),
+        async run(input) {
+          const forgotten = input.forgetMissing ? await registry.forgetMissing() : 0;
+          const projects = await registry.list();
+          const ago = (iso: string) => {
+            const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
+            return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`;
+          };
+          const lines = projects.map((project) => `${project.name}  ${project.root}  ${project.missing ? "missing" : ago(project.lastUsedAt)}`);
+          const notes = [
+            ...(forgotten ? [`Forgot ${forgotten} missing project${forgotten === 1 ? "" : "s"}.`] : []),
+            ...(registry.unreadable ? [`${path.join(home, "projects.json")} is from another version and was left as it is; this list is not saved.`] : []),
+          ];
+          const text = projects.length ? [...lines, ...notes].join("\n") : ["No projects yet. `omg new <folder>` makes one; `omg init` makes this folder one.", ...notes].join("\n");
+          return { text, data: { projects } };
         },
       }),
     );

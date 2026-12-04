@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
-import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint } from "@omg/protocol";
+import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor } from "@omg/protocol";
 import { EntryCatalog } from "./catalog.ts";
 import { Config, configEntries } from "./config.ts";
 import { coreEntries } from "./entries/core.ts";
@@ -83,7 +83,17 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     idleTimer.unref();
   };
 
-  const server = createEngineServer({ catalog, jobs, events, token, home, onActivity: touch, settled });
+  const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
+  const callListeners: ((entry: EntryDescriptor, cwd: string | undefined) => void)[] = [];
+  const onCall = (entry: EntryDescriptor, cwd: string | undefined) => {
+    for (const listener of callListeners)
+      try {
+        listener(entry, cwd);
+      } catch (cause) {
+        log(`call listener failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+  };
+  const server = createEngineServer({ catalog, jobs, events, token, home, onActivity: touch, settled, onCall });
   try {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -96,8 +106,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const { port } = server.address() as AddressInfo;
   const url = `http://127.0.0.1:${port}`;
   const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
-  const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
-  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, activity: () => touch() }));
+  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, activity: () => touch(), onCall: (listener) => void callListeners.push(listener) }));
   writeCatalog();
   catalog.onChange = () => {
     writeCatalog();

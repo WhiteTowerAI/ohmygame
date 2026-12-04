@@ -1,0 +1,118 @@
+// The projects this engine has seen: made with `omg new`/`init`, or worked in
+// with a project command. Kept in <home>/projects.json; a project's own files
+// stay in its folder, so a folder moved away is only marked missing.
+import { existsSync } from "node:fs";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { PROJECT_FILE } from "./paths.ts";
+
+export interface ProjectRecord {
+  root: string;
+  addedAt: string;
+  lastUsedAt: string;
+}
+
+export interface ProjectListing extends ProjectRecord {
+  name: string;
+  /** The folder or its ohmygame.json is gone. */
+  missing: boolean;
+  /** The last screenshot of the latest playtest, if any. */
+  cover?: string;
+}
+
+const FILE = "projects.json";
+/** Use more often than this is not written down again. */
+const TOUCH_EVERY_MS = 60_000;
+
+export class ProjectRegistry {
+  readonly #file: string;
+  #records: Map<string, ProjectRecord> | undefined;
+  /** The file is there but this version can't read it: never write over it. */
+  #unreadable = false;
+  #writing: Promise<void> = Promise.resolve();
+
+  constructor(home: string) {
+    this.#file = path.join(home, FILE);
+  }
+
+  async #load(): Promise<Map<string, ProjectRecord>> {
+    if (this.#records) return this.#records;
+    let records: ProjectRecord[] = [];
+    let text: string | undefined;
+    try {
+      text = await readFile(this.#file, "utf8");
+    } catch {
+      // No file yet.
+    }
+    if (text !== undefined) {
+      try {
+        const document = JSON.parse(text) as { version?: number; projects?: ProjectRecord[] };
+        if (document.version !== 1 || !Array.isArray(document.projects)) throw new Error("unknown version");
+        records = document.projects;
+      } catch {
+        this.#unreadable = true;
+      }
+    }
+    this.#records = new Map(records.map((record) => [record.root, record]));
+    return this.#records;
+  }
+
+  #save(records: Map<string, ProjectRecord>): Promise<void> {
+    if (this.#unreadable) return Promise.resolve();
+    const text = `${JSON.stringify({ version: 1, projects: [...records.values()] }, null, 2)}\n`;
+    // One write at a time, each complete: written beside, then moved over.
+    this.#writing = this.#writing.then(async () => {
+      await mkdir(path.dirname(this.#file), { recursive: true });
+      const temporary = `${this.#file}.${process.pid}.tmp`;
+      await writeFile(temporary, text, { mode: 0o600 });
+      await rename(temporary, this.#file);
+    });
+    return this.#writing;
+  }
+
+  /** Notes that `root` was made or used now. */
+  async record(root: string, options: { force?: boolean } = {}): Promise<void> {
+    const records = await this.#load();
+    const now = new Date();
+    const known = records.get(root);
+    if (known && !options.force && now.getTime() - Date.parse(known.lastUsedAt) < TOUCH_EVERY_MS) return;
+    records.set(root, { root, addedAt: known?.addedAt ?? now.toISOString(), lastUsedAt: now.toISOString() });
+    await this.#save(records);
+  }
+
+  /** Set when projects.json couldn't be read: changes are kept in memory only. */
+  get unreadable(): boolean {
+    return this.#unreadable;
+  }
+
+  /** Newest use first. */
+  async list(): Promise<ProjectListing[]> {
+    const records = [...(await this.#load()).values()].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt));
+    return Promise.all(
+      records.map(async (record) => {
+        const missing = !existsSync(path.join(record.root, PROJECT_FILE));
+        const cover = missing ? undefined : await latestShot(record.root);
+        return { ...record, name: path.basename(record.root), missing, ...(cover ? { cover } : {}) };
+      }),
+    );
+  }
+
+  /** Forgets the projects whose folders are gone; returns how many. */
+  async forgetMissing(): Promise<number> {
+    const records = await this.#load();
+    const gone = [...records.keys()].filter((root) => !existsSync(path.join(root, PROJECT_FILE)));
+    for (const root of gone) records.delete(root);
+    if (gone.length) await this.#save(records);
+    return gone.length;
+  }
+}
+
+async function latestShot(root: string): Promise<string | undefined> {
+  const runs = path.join(root, ".ohmygame", "playtest");
+  const names = (await readdir(runs).catch(() => [] as string[])).sort().reverse();
+  for (const name of names) {
+    const shots = (await readdir(path.join(runs, name)).catch(() => [] as string[])).filter((file) => /^\d+\.png$/.test(file));
+    if (shots.length) return path.join(runs, name, shots.sort((a, b) => Number.parseInt(b) - Number.parseInt(a))[0]!);
+  }
+  return undefined;
+}

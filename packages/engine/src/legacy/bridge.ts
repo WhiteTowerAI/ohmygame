@@ -31,7 +31,7 @@ interface Mapping {
 
 /** How each old tool appears in Next. Tools not listed here appear under `omg legacy`. */
 const MAPPINGS: Record<string, Mapping | "hidden"> = {
-  list_projects: { command: ["projects"], risk: "read", scope: "global", empty: "No projects yet. `omg new <folder>` makes one; `omg init` makes this folder one." },
+  list_projects: { command: ["legacy", "projects"], risk: "read", scope: "global", empty: "The OhMyGame app has no projects yet. It learns of a project the first time a command that needs it runs there." },
   get_project: { command: ["project", "show"], risk: "read" },
   project_guide: { command: ["project", "guide"], risk: "read", positional: ["topic"] },
   inspect_media_models: { command: ["models"], risk: "read", positional: ["media"] },

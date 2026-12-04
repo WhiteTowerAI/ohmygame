@@ -49,10 +49,11 @@ const expect = (condition: boolean, why: string) => {
 try {
   await step("the daemon starts and its tools become commands", async () => {
     const response = await fetch(`${engine.url}/v1/catalog?settle=120000`, { headers: { authorization: `Bearer ${engine.token}` } });
-    const commands = ((await response.json()) as { entries: { command: string[] }[] }).entries.map((entry) => entry.command.join(" "));
-    for (const wanted of ["gen image", "projects", "image bg-models", "models", "legacy status"]) expect(commands.includes(wanted), `missing \`${wanted}\``);
+    const entries = ((await response.json()) as { entries: { command: string[]; experimental?: boolean }[] }).entries;
+    const commands = entries.map((entry) => entry.command.join(" "));
+    for (const wanted of ["gen image", "legacy projects", "image bg-models", "models", "legacy status"]) expect(commands.includes(wanted), `missing \`${wanted}\``);
     // Tools the bridge has no name for yet: worth mapping or hiding.
-    const unmapped = commands.filter((command) => command.startsWith("legacy ") && !["legacy status", "legacy stop"].includes(command));
+    const unmapped = entries.filter((entry) => entry.experimental && entry.command[0] === "legacy").map((entry) => entry.command.join(" "));
     return `${commands.length} commands; unmapped: ${unmapped.join(", ") || "none"}`;
   });
 

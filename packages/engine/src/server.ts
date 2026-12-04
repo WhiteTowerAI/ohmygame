@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { CWD_HEADER, HTTP_STATUS, PROTOCOL_VERSION, type CallResponse, type ErrorBody, type JobState } from "@omg/protocol";
+import { CWD_HEADER, HTTP_STATUS, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
 import { Default } from "typebox/value";
 import type { EntryCatalog } from "./catalog.ts";
 import { EngineError, errorBody } from "./errors.ts";
@@ -23,6 +23,8 @@ export interface ServerOptions {
   onActivity?: () => void;
   /** Resolves when modules have finished loading their entries, or after `ms`. */
   settled?: (ms: number) => Promise<void>;
+  /** Called as each call starts. */
+  onCall?: (entry: EntryDescriptor, cwd: string | undefined) => void;
 }
 
 export function createEngineServer(options: ServerOptions): Server {
@@ -86,6 +88,7 @@ export function createEngineServer(options: ServerOptions): Server {
       const confirm = await entry.preview(input, { ...base, signal: new AbortController().signal, progress: () => {} });
       return send(response, HTTP_STATUS.confirm, { ok: false, confirm } satisfies CallResponse);
     }
+    options.onCall?.(entry.descriptor, cwd);
     const state = options.jobs.start(name, (signal, progress, jobId) => entry.run(input, { ...base, signal, progress, jobId }));
     return sendJob(response, await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS)));
   }

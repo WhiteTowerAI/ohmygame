@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { request as httpRequest } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -133,6 +134,32 @@ describe("projects", () => {
     expect(readdirSync(path.join(plain, "inner"))).toEqual([]);
   });
 
+  test("the engine lists the projects made or worked in, newest first, and marks missing ones", async () => {
+    expect((await client(home).run("project_list", {})).text).toContain("No projects yet.");
+    const plain = path.join(home, "plain");
+    mkdirSync(plain);
+    await client(plain).run("project_init", {});
+    await client(home).run("project_new", { folder: "fresh" });
+    // A project command in a project's subfolder makes it known too.
+    await client(path.join(game, "src")).run("preview", {});
+    await delay(100);
+    const listed = (await client(home).run("project_list", {})).data as { projects: { name: string; root: string; missing: boolean }[] };
+    expect(listed.projects.map((project) => project.name)).toEqual(["game", "fresh", "plain"]);
+    rmSync(plain, { recursive: true });
+    expect((await client(home).run("project_list", {})).text).toMatch(/plain .* missing/);
+    expect((await client(home).run("project_list", { forgetMissing: true })).text).toContain("Forgot 1 missing project.");
+    expect(JSON.parse(readFileSync(path.join(home, "projects.json"), "utf8")).projects).toHaveLength(2);
+  });
+
+  test("a projects.json from another version is never overwritten", async () => {
+    await engine.close();
+    writeFileSync(path.join(home, "projects.json"), '{"version":2,"projects":{}}');
+    engine = await startEngine({ home, modules: [projectModule(), previewModule()] });
+    await client().run("project_init", {});
+    expect((await client().run("project_list", {})).text).toContain("is from another version and was left as it is");
+    expect(readFileSync(path.join(home, "projects.json"), "utf8")).toBe('{"version":2,"projects":{}}');
+  });
+
   test("new makes a game that plays, and won't write over files", async () => {
     const made = await client(home).run("project_new", { folder: "my game" });
     expect(made.text).toBe('Made my game: .gitignore, game.js, index.html, ohmygame.json.\nNext: cd "my game" && omg play');
@@ -140,6 +167,9 @@ describe("projects", () => {
     const data = result.data as { title: string; errors: string[]; failedRequests: string[]; state: { score: number; player: { x: number } } };
     expect(data).toMatchObject({ title: "New game", errors: [], failedRequests: [], state: { score: expect.any(Number) } });
     expect(data.state.player.x).toBeGreaterThan(480 - 12 + 20);
+    // The latest playtest's last screenshot is the project's cover.
+    const listed = (await client(home).run("project_list", {})).data as { projects: { name: string; cover?: string }[] };
+    expect(listed.projects.find((project) => project.name === "my game")?.cover).toBe((result.data as { screenshots: string[] }).screenshots.at(-1));
     await expect(client(home).run("project_new", { folder: "game" })).rejects.toMatchObject({ body: { code: "conflict" } });
   }, 60_000);
 });
