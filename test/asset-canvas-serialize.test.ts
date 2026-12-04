@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createAssetCanvasDocument, isAssetCanvasDocument, validateAssetCanvasDocument, withoutContentNodeSizes } from "../src/shared/asset-canvas.js";
-import { canvasHistoryKey, model3DViewLabels, toAssetCanvasNode } from "../src/renderer/asset-canvas-workspace.js";
+import { canvasHistoryKey } from "../src/renderer/asset-canvas-workspace.js";
+import { model3DViewLabels, toAssetCanvasNode } from "../src/renderer/canvas-node-flow.js";
 import type { Model3DModel } from "../src/shared/contracts.js";
 import { model3DModel } from "../src/shared/custom-models.js";
 import { MODEL_3D_PRESETS } from "../src/shared/model3d-presets.js";

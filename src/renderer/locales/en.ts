@@ -3695,6 +3695,8 @@ const en = {
       plugins: "Plugins",
     },
     stale: "Out of date",
+    queued: "Queued",
+    failed: "Failed",
     staleHint: "What this node reads has changed since it ran. Click to choose whether to run it and the nodes after it again.",
     regenerateFrom: "Regenerate from here",
     regenerateTitle: "Run this node and the ones after it?",
