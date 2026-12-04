@@ -17,10 +17,12 @@ import {
   canvasDescendantIds,
   canvasDropGroup,
   expandCanvasGroups,
+  canvasGroupExecutionPlan,
   findCanvasFreeArea,
   orderedCanvasNodes,
   reparentCanvasNode,
 } from "../src/renderer/canvas-groups.js";
+import { runCanvasGroup } from "../src/renderer/canvas-chain-runs.js";
 
 const group = (
   id: string,
@@ -231,4 +233,22 @@ it("excludes descendants selected across unselected intermediate groups", async 
       (node) => node.id,
     ),
   ).toEqual(["outer"]);
+});
+
+it("runs a group's nodes after what they read, three at a time, and fails what reads a failed node", async () => {
+  const text = (id: string, reads?: string): AssetCanvasNode => ({ id, type: "text", title: id, position: { x: 0, y: 0 }, data: { text: "", instruction: "Write", ...(reads ? { references: [{ type: "node", nodeId: reads }] } : {}) } });
+  const plan = canvasGroupExecutionPlan([text("a"), text("b", "a"), text("c", "b"), text("d"), text("e"), text("f")])!;
+  let running = 0, most = 0;
+  const started: string[] = [];
+  const failures = await runCanvasGroup(plan, async (node) => {
+    started.push(node.id);
+    most = Math.max(most, ++running);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    running--;
+    if (node.id === "b") throw new Error("No model");
+  }, new AbortController().signal);
+  expect(most).toBe(3);
+  expect(started.indexOf("b")).toBeGreaterThan(started.indexOf("a"));
+  expect(started).not.toContain("c");
+  expect(failures).toEqual(["b: No model", expect.stringMatching(/^c: /)]);
 });
