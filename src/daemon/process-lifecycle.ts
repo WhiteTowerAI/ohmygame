@@ -43,6 +43,8 @@ interface ProcessRow {
   pid: number;
   ppid: number;
   pgid: number;
+  /** `ps` state: Z marks a zombie, and E (macOS) a process trying to exit. */
+  stat: string;
   start: string;
 }
 
@@ -52,19 +54,22 @@ function listProcesses(): Promise<ProcessRow[] | undefined> {
     try {
       execFile(
         "/bin/ps",
-        ["-A", "-o", "pid=,ppid=,pgid=,lstart="],
+        ["-A", "-o", "pid=,ppid=,pgid=,stat=,lstart="],
         { encoding: "utf8", timeout: 2_000, maxBuffer: 16 * 1024 * 1024 },
         (error, stdout) => {
           if (error) return resolve(undefined);
           const rows: ProcessRow[] = [];
           for (const line of stdout.split("\n")) {
-            const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+            const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(
+              line,
+            );
             if (match)
               rows.push({
                 pid: Number(match[1]),
                 ppid: Number(match[2]),
                 pgid: Number(match[3]),
-                start: match[4]!,
+                stat: match[4]!,
+                start: match[5]!,
               });
           }
           resolve(rows);
@@ -108,6 +113,13 @@ function groupsBelow(
   return groups;
 }
 
+/** Whether group `pgid` still has a process that is neither a zombie nor exiting; undefined when `ps` fails. */
+async function groupRunning(pgid: number): Promise<boolean | undefined> {
+  return (await listProcesses())?.some(
+    (row) => row.pgid === pgid && !/^Z|E/.test(row.stat),
+  );
+}
+
 /** See `groupsBelow`; empty on Windows or when `ps` fails. */
 export async function descendantGroups(pid: number): Promise<DescendantGroups> {
   if (process.platform === "win32") return new Map();
@@ -119,7 +131,10 @@ export async function descendantGroups(pid: number): Promise<DescendantGroups> {
  * On other platforms a forced stop also kills the groups of the leader's
  * descendants, which a graceful stop leaves to the process itself. `earlier`
  * names groups found before the leader could exit and orphan them; each is
- * killed only while one of the same processes is still in it.
+ * killed only while one of the same processes is still in it. A descendant's
+ * group that refuses the signal is skipped; the leader's own only when `ps`
+ * shows nothing but zombies or exiting processes left in it, and otherwise
+ * throws once every other group was signalled.
  */
 export async function signalProcessTree(
   pid: number,
@@ -163,15 +178,26 @@ export async function signalProcessTree(
       if (alive) targets.add(group);
     }
   }
+  let refused: unknown;
   for (const group of targets) {
     try {
       process.kill(-group, force ? "SIGKILL" : "SIGTERM");
     } catch (error) {
-      // EPERM: a descendant's group may hold processes run as another user.
       const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ESRCH" && (group === pid || code !== "EPERM")) throw error;
+      if (code === "ESRCH") continue;
+      // EPERM: a descendant's group may hold processes run as another user.
+      // macOS also reports it for a group left with only zombies, such as a
+      // leader that died before Node reaped it.
+      if (
+        code === "EPERM" &&
+        (group !== pid || (await groupRunning(group)) === false)
+      )
+        continue;
+      if (group === pid && code === "EPERM") refused = error;
+      else throw error;
     }
   }
+  if (refused) throw refused;
   return true;
 }
 
