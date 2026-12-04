@@ -9,6 +9,8 @@ import { defineEntry, type CallContext, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { LegacyDaemon, sourceCommand, type LegacyRunning } from "./daemon.ts";
+import { copyFile, mkdir } from "node:fs/promises";
+import { projectRoot } from "../preview/module.ts";
 import { defaultAppFolder, importSettings } from "./import-settings.ts";
 import { LegacyMcpClient, type McpTool, type McpToolResult } from "./mcp.ts";
 
@@ -18,6 +20,8 @@ interface Mapping {
   scope?: Scope;
   positional?: string[];
   experimental?: boolean;
+  /** Makes a media file: gets `--save-as` to copy it where the game wants it. */
+  saves?: boolean;
 }
 
 /** How each old tool appears in Next. Tools not listed here appear under `omg legacy`. */
@@ -26,12 +30,12 @@ const MAPPINGS: Record<string, Mapping | "hidden"> = {
   get_project: { command: ["project", "show"], risk: "read" },
   project_guide: { command: ["project", "guide"], risk: "read", positional: ["topic"] },
   inspect_media_models: { command: ["models"], risk: "read", positional: ["media"] },
-  generate_image: { command: ["gen", "image"], risk: "paid", positional: ["prompt"] },
-  generate_video: { command: ["gen", "video"], risk: "paid", positional: ["prompt"] },
-  generate_3d_asset: { command: ["gen", "3d"], risk: "paid", positional: ["prompt"] },
-  animate_3d_asset: { command: ["gen", "animate"], risk: "paid", positional: ["modelPath"] },
-  generate_audio: { command: ["gen", "audio"], risk: "paid", positional: ["prompt"] },
-  remove_image_background: { command: ["image", "remove-bg"], risk: "paid", positional: ["sourcePath"] },
+  generate_image: { command: ["gen", "image"], risk: "paid", positional: ["prompt"], saves: true },
+  generate_video: { command: ["gen", "video"], risk: "paid", positional: ["prompt"], saves: true },
+  generate_3d_asset: { command: ["gen", "3d"], risk: "paid", positional: ["prompt"], saves: true },
+  animate_3d_asset: { command: ["gen", "animate"], risk: "paid", positional: ["modelPath"], saves: true },
+  generate_audio: { command: ["gen", "audio"], risk: "paid", positional: ["prompt"], saves: true },
+  remove_image_background: { command: ["image", "remove-bg"], risk: "paid", positional: ["sourcePath"], saves: true },
   list_background_removal_models: { command: ["image", "bg-models"], risk: "read" },
   canvas_check: { command: ["canvas", "check"], risk: "read" },
   canvas_initialize: { command: ["canvas", "init"], risk: "write" },
@@ -52,6 +56,9 @@ const MAPPINGS: Record<string, Mapping | "hidden"> = {
 };
 
 const NO_PROJECT = "No OhMyGame project is selected";
+const SAVE_AS = "saveAs";
+// The old tools say "Generated image saved to <path>" or "Saved <path>", relative to the project.
+const SAVED = /(?:\bsaved to |^Saved )(\S+?)[.,;]?(?=\s|$)/m;
 const NOT_AVAILABLE = /^Tool (\w+) is not available for project [^.]*\.?\s*(.*)$/s;
 const STILL_RUNNING = /still running as job ([\w-]+)\./;
 const SETUP = "omg config set legacy.root <path to an OhMyGame checkout>";
@@ -145,6 +152,11 @@ function toolEntry(tool: McpTool, client: LegacyMcpClient): Entry | undefined {
     experimental: true,
   };
   const schema = rename(tool.inputSchema) as Record<string, unknown>;
+  if (known.saves)
+    schema.properties = {
+      ...(schema.properties as object),
+      [SAVE_AS]: { type: "string", minLength: 1, description: "Also copy the result to this path in the project, e.g. assets/player.png" },
+    };
   const properties = (schema.properties ?? {}) as Record<string, unknown>;
   const description = rename(tool.description ?? tool.name) as string;
   const entry = defineEntry({
@@ -157,7 +169,11 @@ function toolEntry(tool: McpTool, client: LegacyMcpClient): Entry | undefined {
     positional: (known.positional ?? []).filter((name) => name in properties) as never[],
     input: { type: "object", ...schema } as unknown as ReturnType<typeof Type.Object>,
     ...(known.experimental ? { experimental: true } : {}),
-    run: (input, context) => callTool(client, tool.name, input, context, known.risk === "paid"),
+    run: async (input, context) => {
+      const { [SAVE_AS]: saveAs, ...rest } = input as Record<string, unknown>;
+      const result = await callTool(client, tool.name, rest, context, known.risk === "paid");
+      return typeof saveAs === "string" ? saveCopy(result, saveAs, context.cwd) : result;
+    },
   });
   return entry;
 }
@@ -185,6 +201,27 @@ async function callTool(client: LegacyMcpClient, name: string, input: unknown, c
     }
   }
   return toResult(result);
+}
+
+/** Copies what a generation saved (named in its text) to where the caller wants it, inside the project. */
+async function saveCopy(result: CallResult, saveAs: string, cwd: string | undefined): Promise<CallResult> {
+  const saved = SAVED.exec(result.text)?.[1];
+  if (!cwd || !saved) return { ...result, text: `${result.text}\nCould not find the saved file, so no copy was made at ${saveAs}.` };
+  const root = await projectRoot(cwd);
+  const source = path.resolve(root, saved);
+  let target = path.resolve(cwd, saveAs);
+  const inside = (file: string) => file.startsWith(`${root}${path.sep}`);
+  if (!inside(target)) throw new EngineError("invalid_input", `--save-as must be inside the project (${root}); the result is still at ${saved}.`);
+  const extension = path.extname(source);
+  const asked = path.extname(target);
+  let note = "";
+  if (asked.toLowerCase() !== extension.toLowerCase()) {
+    target = `${target.slice(0, target.length - asked.length)}${extension}`;
+    if (asked) note = ` (the file is ${extension}, not ${asked})`;
+  }
+  await mkdir(path.dirname(target), { recursive: true });
+  await copyFile(source, target);
+  return { ...result, text: `${result.text}\nCopied to ${path.relative(cwd, target)}${note}.`, files: [...(result.files ?? []), target] };
 }
 
 function runningJob(result: McpToolResult): string | undefined {

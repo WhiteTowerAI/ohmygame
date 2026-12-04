@@ -30,8 +30,9 @@ words joined with `_` (`omg gen image` is `gen_image`, `omg job wait` is
 - Generate: `omg gen image "pixel-art spaceship, side view, transparent background" --aspect-ratio 1:1`.
   Also `omg gen audio`, `omg gen video`, `omg gen 3d`, `omg gen animate`,
   `omg image remove-bg <file>`.
-- The output names the saved file (under `.ohmygame/media/generated/`). Use
-  that path in the game; move or rename it in the project as the code needs.
+- Put the result where the game loads it with `--save-as`:
+  `omg gen image "…" --save-as assets/ship.png`. The output names both files;
+  the extension follows the real file type, so use the name it prints.
 - Several assets: start each with `--wait 0` (each prints a job id at once),
   then `omg job wait <id>` for each. They generate side by side.
 - Objects (for example a specific model) go in as JSON:

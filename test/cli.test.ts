@@ -161,7 +161,7 @@ describe("with the legacy bridge", () => {
     expect(outside.code).toBe(1);
     expect(outside.stderr).toContain("next: omg init");
     expect(legacy("init")).toMatchObject({ code: 0, stdout: "Made game a web-game project." });
-    expect(legacy("gen", "image", "a cat", "--aspect-ratio", "16:9")).toMatchObject({ code: 0, stdout: "Saved assets/image.png in game" });
+    expect(legacy("gen", "image", "a cat", "--aspect-ratio", "16:9")).toMatchObject({ code: 0, stdout: "Generated image saved to assets/image.png in game" });
     expect(legacy("gen", "image", "--help").stdout).toContain("Risk: paid");
   });
 

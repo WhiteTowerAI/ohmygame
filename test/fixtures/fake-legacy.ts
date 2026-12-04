@@ -85,7 +85,12 @@ async function call(session: { projectId?: string }, name: string, args: Record<
   if (name === "generate_image") {
     const prompt = String(args.prompt);
     if (prompt.includes("fail")) return text("The provider refused the prompt", true);
-    if (!prompt.includes("slow")) return { ...text(`Saved assets/image.png in ${project.name}`), structuredContent: { files: ["assets/image.png"], prompt } };
+    if (!prompt.includes("slow")) {
+      // Like the real tool: the file is in the project, the text names it.
+      mkdirSync(path.join(project.workspacePath, "assets"), { recursive: true });
+      writeFileSync(path.join(project.workspacePath, "assets", "image.png"), `png:${prompt}`);
+      return { ...text(`Generated image saved to assets/image.png in ${project.name}`), structuredContent: { files: ["assets/image.png"], prompt } };
+    }
     const id = randomUUID();
     const ms = Number(/slow(\d+)/.exec(prompt)?.[1] ?? 1500);
     const job = { status: "running" as const, done: Promise.resolve(), text: `Saved assets/slow.png in ${project.name}` } as { status: "running" | "succeeded" | "cancelled"; done: Promise<void>; text: string };
@@ -150,6 +155,8 @@ const server = createServer(async (request, response) => {
     if (existing) return send(200, existing);
     const project = { id: randomUUID(), name: input.name, type: input.type, workspacePath };
     projects.push(project);
+    // The real app writes the project file too.
+    writeFileSync(path.join(workspacePath, "ohmygame.json"), `${JSON.stringify({ type: input.type })}\n`);
     return send(201, project);
   }
   send(404, { error: "Not found" });

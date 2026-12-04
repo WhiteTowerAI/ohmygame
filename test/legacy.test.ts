@@ -49,13 +49,27 @@ describe("legacy bridge", () => {
     expect(engine.catalog.get("legacy_mystery_tool")!.descriptor.description).toBe("Something new in the old app. Works like `omg gen image`.");
   });
 
+  test("--save-as copies a generation into the project, keeping its extension", async () => {
+    await commands();
+    await client().run("project_init", {});
+    const image = engine.catalog.get("legacy_generate_image")!.descriptor;
+    expect((image.input as { properties: Record<string, unknown> }).properties.saveAs).toBeTruthy();
+    mkdirSync(path.join(game, "src"));
+    const result = await client(path.join(game, "src")).run("legacy_generate_image", { prompt: "a cat", saveAs: "../sprites/cat.jpg" });
+    expect(result.text).toContain("Copied to ../sprites/cat.png (the file is .png, not .jpg).");
+    expect(readFileSync(path.join(game, "sprites/cat.png"), "utf8")).toBe("png:a cat");
+    expect(result.files).toEqual([path.join(game, "sprites/cat.png")]);
+    expect(calls().some((line) => line.includes("saveAs"))).toBe(false);
+    await expect(client().run("legacy_generate_image", { prompt: "a cat", saveAs: "../elsewhere.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+  });
+
   test("project commands need a project, which init makes", async () => {
     await commands();
     await expect(client().run("legacy_generate_image", { prompt: "a cat" })).rejects.toMatchObject({ body: { code: "conflict", next: "omg init" } });
     expect((await client().run("project_init", {})).text).toBe("Made 我的游戏 a web-game project.");
     expect((await client().run("project_init", {})).text).toBe("我的游戏 is already a project.");
     const result = await client().run("legacy_generate_image", { prompt: "a cat", aspectRatio: "16:9" });
-    expect(result).toMatchObject({ text: "Saved assets/image.png in 我的游戏", data: { files: ["assets/image.png"] } });
+    expect(result).toMatchObject({ text: "Generated image saved to assets/image.png in 我的游戏", data: { files: ["assets/image.png"] } });
     // A folder inside the project counts too.
     mkdirSync(path.join(game, "src"));
     expect((await client(path.join(game, "src")).run("legacy_generate_image", { prompt: "a dog" })).text).toContain("我的游戏");
