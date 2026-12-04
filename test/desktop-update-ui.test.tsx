@@ -190,7 +190,7 @@ it("shows one update action and keeps download and restart controls tied to thei
 
   await act(async () => notify({ ...available, status: { type: "installing", version: "0.0.0-beta.4.7" } }));
   expect(action()).toBeNull();
-  expect(container.textContent).toContain("Preparing a safe restart...");
+  expect(container.textContent).toContain("Preparing a safe restart…");
   // Nothing to click, but the sidebar says it's happening, so Restart doesn't seem to have done nothing.
   expect(sidebarItem()?.tagName).toBe("SPAN");
   expect(sidebarItem()?.getAttribute("role")).toBe("status");

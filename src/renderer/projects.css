@@ -17,9 +17,10 @@
   gap: var(--space-2);
 }
 
+/* The search gives way to the controls before the row wraps. */
 .projects-search {
-  width: 240px;
-  max-width: 100%;
+  flex: 1 1 160px;
+  max-width: 240px;
 }
 
 .projects-search .ui-input {
@@ -38,9 +39,12 @@
   overflow-wrap: anywhere;
 }
 
+/* Four across, five on a wide page, three and two as it narrows: the cards
+   grow with the page between steps. */
 .projects-grid {
+  --project-columns: 4;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(var(--project-columns), minmax(0, 1fr));
   gap: var(--space-6) var(--space-4);
   padding-bottom: var(--space-6);
 }
@@ -87,7 +91,23 @@
   font-size: var(--text-sm);
 }
 
+@container projects (min-width: 1200px) {
+  .projects-grid {
+    --project-columns: 5;
+  }
+}
+
+@container projects (max-width: 760px) {
+  .projects-grid {
+    --project-columns: 3;
+  }
+}
+
 @container projects (max-width: 560px) {
+  .projects-grid {
+    --project-columns: 2;
+  }
+
   .projects-list {
     --projects-list-columns: 56px minmax(0, 1fr) 32px;
   }
@@ -102,8 +122,10 @@
     display: none;
   }
 
+  /* Too narrow for one row: the search takes the first, the controls the next. */
   .projects-search {
-    width: 100%;
+    flex-basis: 100%;
+    max-width: none;
   }
 }
 

@@ -55,12 +55,16 @@ describe("ModelSelector", () => {
     expect(html).not.toContain("disabled=\"\"");
   });
 
-  it("stays disabled when no models are available", () => {
-    const html = renderToStaticMarkup(
+  it("offers to connect a model when none are available, and stays disabled while they load", () => {
+    const none = renderToStaticMarkup(
       <ModelSelector models={[]} onChange={() => undefined} onReasoningChange={() => undefined} />,
     );
-
-    expect(html).toContain("disabled=\"\"");
+    expect(none).toContain("Connect a model");
+    expect(none).not.toContain("disabled=\"\"");
+    const loading = renderToStaticMarkup(
+      <ModelSelector models={[]} status="loading" onChange={() => undefined} onReasoningChange={() => undefined} />,
+    );
+    expect(loading).toContain("disabled=\"\"");
   });
 
   it("keeps the current conversation model named when it is hidden from the menu", () => {

@@ -6,7 +6,7 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ZipFile } from "yazl";
 import { stageSkills } from "../src/daemon/agent-runtimes/skills.js";
-import { PreinstalledSkillManager } from "../src/daemon/preinstalled-skills.js";
+import { keepRetiredPluginOff, PreinstalledSkillManager } from "../src/daemon/preinstalled-skills.js";
 import { SkillLibrary, SkillLibraryError, type SkillGitHub } from "../src/daemon/skill-library.js";
 import { registerSkillRoutes } from "../src/daemon/skill-routes.js";
 import { validateProjectFile } from "../src/shared/project-file.js";
@@ -428,7 +428,11 @@ describe("preinstalled Skills", () => {
   async function setup(options: { off?: string[]; prepared?: string } = {}) {
     const data = await temporary();
     const library = new SkillLibrary(path.join(data, "skill-library"));
-    const plugins = { off: vi.fn(async (id: string) => options.off?.includes(id) ?? false), uninstall: vi.fn(async (_id: string) => {}) };
+    const plugins = {
+      off: vi.fn(async (id: string) => options.off?.includes(id) ?? false),
+      keepOffWhereInherited: vi.fn(async (_id: string) => {}),
+      uninstall: vi.fn(async (_id: string) => {}),
+    };
     const start = () => new PreinstalledSkillManager(options.prepared ?? prepared, data);
     return { data, library, plugins, start };
   }
@@ -465,6 +469,37 @@ describe("preinstalled Skills", () => {
     await library.setOn(folder, "phaser-2d-game", true, "general");
     expect(JSON.parse(await readFile(path.join(folder, "ohmygame.json"), "utf8")).skills).toEqual({ "phaser-2d-game": true });
     expect(await on()).toEqual(["phaser-2d-game"]);
+    expect(plugins.keepOffWhereInherited.mock.calls).toEqual([["ohmygame/web-game-studio"]]);
+  });
+
+  it("keeps a retired plugin off in the projects that left it to the every-project switch", async () => {
+    const id = "ohmygame/web-game-studio";
+    const { library, plugins, start } = await setup();
+    expect(await start().seed(library, plugins)).toEqual([]);
+    // Off for every project, on in one: the others followed the switch, one with no file yet, one unreadable,
+    // one carrying its own copy, and one whose folder is gone, which doesn't stop the rest.
+    const [on, followed, bare, broken, forked] = await Promise.all([temporary(), temporary(), temporary(), temporary(), temporary()]);
+    const gone = path.join(await temporary(), "gone");
+    await mkdir(path.join(forked, ".ohmygame", "plugins", "ohmygame", "web-game-studio"), { recursive: true });
+    await writeFile(path.join(on, "ohmygame.json"), JSON.stringify({ type: "general", plugins: { [id]: true } }));
+    await writeFile(path.join(followed, "ohmygame.json"), JSON.stringify({ type: "general", plugins: { "ohmygame/godot": false } }));
+    await writeFile(path.join(broken, "ohmygame.json"), "{");
+    const read = async (folder: string) => JSON.parse(await readFile(path.join(folder, "ohmygame.json"), "utf8"));
+    const godot = await temporary();
+    await keepRetiredPluginOff(id, [
+      ...[gone, on, followed, bare, broken, forked].map((folder) => ({ folder, initial: { type: "general" } })),
+      { folder: godot, initial: { type: "ohmygame/godot:godot-game", plugins: { "ohmygame/godot": "1.0.3" } } },
+    ]);
+    expect(await read(godot)).toMatchObject({ type: "ohmygame/godot:godot-game", plugins: { "ohmygame/godot": "1.0.3", [id]: false } });
+    expect((await read(on)).plugins).toEqual({ [id]: true });
+    expect((await read(followed)).plugins).toEqual({ "ohmygame/godot": false, [id]: false });
+    expect(await read(bare)).toMatchObject({ type: "general", plugins: { [id]: false } });
+    expect(await readFile(path.join(broken, "ohmygame.json"), "utf8")).toBe("{");
+    await expect(readFile(path.join(forked, "ohmygame.json"), "utf8")).rejects.toThrow();
+    const enabled = async (folder: string) => (await library.list(folder)).global.filter((item) => item.on).map((item) => item.name).sort();
+    expect(await enabled(on)).toEqual(await names(library));
+    expect(await enabled(followed)).toEqual(await inCollection("game-studio"));
+    expect(await enabled(bare)).toEqual(await inCollection("game-studio"));
   });
 
   it("doesn't bring back what the person removed, and updates only an untouched copy it installed", async () => {

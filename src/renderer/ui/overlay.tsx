@@ -18,7 +18,7 @@ import {
 import { createPortal } from "react-dom";
 import { Check, Search, X } from "../icons.js";
 import { t } from "../i18n.js";
-import { IconButton } from "./button.js";
+import { Button, IconButton } from "./button.js";
 import { Kbd } from "./display.js";
 import "./overlay.css";
 
@@ -596,6 +596,55 @@ export function Dialog({
     </div>,
     document.body,
   );
+}
+
+export interface ConfirmRequest {
+  title: ReactNode;
+  description?: ReactNode;
+  confirmLabel: string;
+  /** Deleting or otherwise losing work. */
+  danger?: boolean;
+}
+
+/**
+ * Asks before an action in the app's own dialog, in place of `window.confirm`:
+ * `if (!(await confirm({ ... }))) return;`. Render the returned dialog once.
+ */
+export function useConfirm(): [confirm: (request: ConfirmRequest) => Promise<boolean>, dialog: ReactNode] {
+  const [pending, setPending] = useState<{ request: ConfirmRequest; resolve: (confirmed: boolean) => void }>();
+  const confirm = useCallback((request: ConfirmRequest) => new Promise<boolean>((resolve) => {
+    setPending((current) => {
+      current?.resolve(false);
+      return { request, resolve };
+    });
+  }), []);
+  // A dialog still open when its owner goes away answers no.
+  const latest = useRef(pending);
+  latest.current = pending;
+  useEffect(() => () => latest.current?.resolve(false), []);
+  const settle = (confirmed: boolean) => {
+    pending?.resolve(confirmed);
+    setPending(undefined);
+  };
+  const dialog = (
+    <Dialog
+      open={!!pending}
+      size="sm"
+      onClose={() => settle(false)}
+      title={pending?.request.title}
+      description={pending?.request.description}
+      footer={
+        <>
+          {/* Enter shouldn't lose work, so a danger confirm starts on Cancel. */}
+          <Button autoFocus={!!pending?.request.danger} onClick={() => settle(false)}>{t("common.cancel")}</Button>
+          <Button variant={pending?.request.danger ? "danger" : "primary"} autoFocus={!pending?.request.danger} onClick={() => settle(true)}>
+            {pending?.request.confirmLabel}
+          </Button>
+        </>
+      }
+    />
+  );
+  return [confirm, dialog];
 }
 
 export interface Command {

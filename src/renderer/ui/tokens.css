@@ -151,8 +151,11 @@
   --icon-size-md: 16px;
   --icon-size-lg: 20px;
 
-  /* the widest a page's content runs (Home, Settings, Plugins), centred */
+  /* the widest a page's content runs (Settings, a plugin's or a game's page), centred */
   --page-width: 1056px;
+  /* pages of cards (Home, Projects, Community, Plugins) widen to this on big
+     screens; their rows keep at most four cards, which grow with the page */
+  --page-width-wide: 1400px;
 
   /* layers */
   --z-above: 1;
