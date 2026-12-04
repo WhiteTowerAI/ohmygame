@@ -84,7 +84,7 @@ export function ExampleShelf({ examples, covers, showType = false, onOpenProject
             <button className="home-whats-new-item" type="button" onClick={(event) => {
               playTrigger.current = event.currentTarget;
               setPlaying(example);
-            }} aria-label={t("examples.playName", { name: example.name })} title={example.description}>
+            }} aria-label={t("examples.playName", { name: example.name })}>
               <span className="home-whats-new-icon home-explore-cover" aria-hidden="true">
                 {covers[example.id] ? <img src={covers[example.id]} alt="" /> : null}
                 <span className="home-explore-play"><Play size="sm" />{t("examples.play")}</span>
