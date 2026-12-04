@@ -342,7 +342,7 @@ user-visible timeout policy and deliberately unsupported input types.
 | Runtime     | Interactive transport and tools                                                        | Real acceptance version |
 | ----------- | -------------------------------------------------------------------------------------- | --------------------- |
 | Claude Code | Long-lived stream-json stdin/stdout; control requests and MCP tool callbacks           | 2.1.302               |
-| Codex       | App Server JSON-RPC; native `dynamicTools`, approval responses, thread/turn lifecycle; subagent threads and background terminals as Codex tasks | 0.163.0; 0.172.0 for Codex tasks |
+| Codex       | App Server JSON-RPC; native `dynamicTools`, approval responses, thread/turn lifecycle; subagent threads and background terminals as Codex tasks | 0.172.0 |
 | OpenCode    | Private authenticated `serve --stdio`; v2 HTTP API, SSE events, daemon MCP endpoint | 2.1.0 |
 
 Codex tasks come from App Server notifications: `subAgentActivity` and
