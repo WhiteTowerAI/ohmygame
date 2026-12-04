@@ -878,6 +878,53 @@
   opacity: 0.4;
 }
 
+/* The agent's own subagents and terminals, in the queue's rows. */
+.native-tasks-toggle {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: var(--color-text-tertiary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.native-tasks-chevron {
+  transition: transform var(--duration-fast);
+}
+
+.native-tasks-toggle[aria-expanded="true"] .native-tasks-chevron {
+  transform: rotate(90deg);
+}
+
+.native-task:is(.is-running, .is-stopping) .message-queue-marker {
+  color: var(--color-accent);
+}
+
+.native-task:is(.is-failed, .is-interrupted) .message-queue-marker {
+  color: var(--color-danger);
+}
+
+.native-task:not(.is-running, .is-stopping) .message-queue-text {
+  color: var(--color-text-tertiary);
+}
+
+.native-task-output {
+  flex: none;
+  max-height: 120px;
+  margin: 0 0 var(--space-1) calc(var(--space-2) + 12px + var(--space-2));
+  overflow: auto;
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-stage);
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .icon-button {
   display: inline-grid;
   flex: 0 0 auto;

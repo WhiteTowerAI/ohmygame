@@ -1,5 +1,5 @@
 import { publicationOf, withRename, type GameRename } from "../shared/publish-v1.js";
-import type { ConversationAgentSettings, ConversationAgentState, ConversationDetail, ConversationSummary, PendingPrompt, ProjectState, PublicationState, PromptContextLabel, ScheduledMessage, RuntimeEvent, ThreadItem, Turn, TurnStatus } from "../shared/contracts.js";
+import type { ConversationAgentSettings, ConversationAgentState, ConversationDetail, ConversationSummary, NativeActivity, PendingPrompt, ProjectState, PublicationState, PromptContextLabel, ScheduledMessage, RuntimeEvent, ThreadItem, Turn, TurnStatus } from "../shared/contracts.js";
 import { finalizeTurnItems } from "../shared/turns.js";
 
 export type ConnectionStatus = "connecting" | "open" | "reconnecting";
@@ -14,6 +14,7 @@ export interface RendererState {
   turns: Turn[];
   pendingPrompts: PendingPrompt[];
   scheduledMessages: ScheduledMessage[];
+  nativeActivity?: NativeActivity;
   lastEventId: number;
   eventEpoch?: string;
   notice?: string;
@@ -57,6 +58,7 @@ export function rendererReducer(state: RendererState, action: RendererAction): R
       turns: appendSteeringTurns(detail.turns, detail.conversation.id, steering),
       pendingPrompts: detail.pendingPrompts.filter((item) => !item.steering),
       scheduledMessages: detail.scheduledMessages,
+      nativeActivity: detail.nativeActivity,
       notice: undefined,
       lastEventId: detail.cursor,
       eventEpoch: detail.eventEpoch,
@@ -158,7 +160,9 @@ export function reduceRuntimeEvent(state: RendererState, event: RuntimeEvent): R
       const replacementId = event.data.revision === "last-turn"
         ? state.turns.findLast((turn) => turn.items.some((item) => item.type === "userMessage"))?.id
         : undefined;
-      const turn = promptTurn(conversation.id, event.turnId, event.data, "inProgress", eventTime(event));
+      const turn = event.data.initiator === "agent"
+        ? { id: event.turnId, conversationId: conversation.id, status: "inProgress" as const, items: [] }
+        : promptTurn(conversation.id, event.turnId, event.data, "inProgress", eventTime(event));
       const previousTurns = state.turns.map((item) => item.status === "inProgress" && item.id !== event.turnId
         ? { ...item, status: "completed" as const, items: finalizeTurnItems(item.items, "completed") }
         : item);
@@ -192,6 +196,8 @@ export function reduceRuntimeEvent(state: RendererState, event: RuntimeEvent): R
         pendingPrompts: state.pendingPrompts.filter((item) => item.turnId !== event.turnId),
         turns: state.turns.filter((turn) => turn.id !== event.turnId || !turn.steering),
       };
+    case "agent.nativeActivity.changed":
+      return { ...next, notice: state.notice, nativeActivity: event.data.activity };
     case "scheduled.changed":
       return { ...next, scheduledMessages: event.data.messages };
     case "item.started":

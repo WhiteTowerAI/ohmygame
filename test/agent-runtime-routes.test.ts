@@ -288,6 +288,17 @@ describe("coding agent routes", () => {
       ).toBe(400);
   });
 
+  it("refuses to stop a Codex task of a conversation with no running agent, or one that does not exist", async () => {
+    const { call } = await start();
+    const project = (await call<ProjectState>("POST", "/projects", {})).body;
+    const chat = (await call<ConversationSummary>("POST", `/projects/${project.id}/conversations`, {})).body;
+    const cancel = (projectId: string, conversationId: string) =>
+      call<{ error: string }>("POST", `/projects/${projectId}/conversations/${conversationId}/native-tasks/task-1/cancel`);
+    expect(await cancel(project.id, chat.id)).toEqual({ status: 409, body: { error: "The agent has no active native tasks" } });
+    expect((await cancel(project.id, "missing")).status).toBe(404);
+    expect((await cancel("missing", chat.id)).status).toBe(404);
+  });
+
   it.skipIf(process.platform === "win32")("isolates Codex account homes, login, catalogs, usage and shared servers", async () => {
     const identity = vi.spyOn(codexPool, "codexServerIdentity");
     const { call, dataDirectory } = await start();

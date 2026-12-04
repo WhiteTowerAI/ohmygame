@@ -5,7 +5,7 @@ import type {
   SessionManager,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { AgentModel, AgentUsageLimit } from "../../shared/contracts.js";
+import type { AgentModel, AgentUsageLimit, NativeActivity } from "../../shared/contracts.js";
 import {
   ACCOUNT_RUNTIME_IDS,
   AGENT_RUNTIME_IDS,
@@ -150,6 +150,8 @@ export interface NativeSessionRequest {
   snapshotBeforeMessage?: () => Promise<string>;
   turnNotice?: () => Promise<string | undefined>;
   requestUserInput: NativeTurnSink["requestUserInput"];
+  /** Hears what the agent runs apart from its turns: subagents, background commands and their approvals. */
+  onNativeActivity?: (activity?: NativeActivity) => void;
   requestApproval(
     details: ApprovalRequestDetails,
     toolCallId: string,
@@ -740,6 +742,7 @@ export class AgentRuntimeService {
       binaryPath: binary.path,
       workspacePath: request.workspacePath,
       env,
+      ...(request.onNativeActivity ? { onNativeActivity: request.onNativeActivity } : {}),
       privateDirectory: folder.path,
       processDirectory: path.join(this.#root, "processes"),
       instructions: nativeAgentInstructions(request.instructions),

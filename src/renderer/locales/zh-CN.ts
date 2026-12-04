@@ -2210,6 +2210,23 @@ const zhCN: typeof en = {
       probeFailed: "检查时 {{name}} 没有响应。",
     },
   },
+  nativeActivity: {
+    title: "Codex 任务",
+    subagent: "子 Agent",
+    terminal: "后台终端",
+    finishedCount_one: "{{count}} 项已结束",
+    finishedCount_other: "{{count}} 项已结束",
+    stop: "停止任务",
+    output: "输出",
+    status: {
+      running: "运行中",
+      stopping: "正在停止",
+      completed: "已完成",
+      failed: "失败",
+      cancelled: "已取消",
+      interrupted: "已中断",
+    },
+  },
   approval: {
     label: "授权请求",
     theAgent: "Agent",

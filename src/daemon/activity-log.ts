@@ -64,6 +64,7 @@ export class ActivityLog {
           {
             ...scope,
             ...(event.data.revision ? { revision: event.data.revision } : {}),
+            ...(event.data.initiator ? { initiator: event.data.initiator } : {}),
             images: event.data.images?.length ?? 0,
             attachments: event.data.attachments?.length ?? 0,
             plugins: event.data.mentions?.map((mention) => mention.name) ?? [],

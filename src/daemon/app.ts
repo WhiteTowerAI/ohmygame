@@ -1408,6 +1408,7 @@ export function createApp(options: AppOptions = {}) {
       turnNotice: () => readWorkspaceNotice(project),
       requestUserInput: (input, { callId, signal, ...options }) => agents.askQuestionnaire(project.id, conversation.summary.id, callId, input, signal, { persist: true, ...options }),
       requestApproval: (details, toolCallId, signal) => agents.askApproval(project.id, conversation.summary.id, toolCallId, details, signal),
+      onNativeActivity: (activity) => events.publish(project.id, "agent.nativeActivity.changed", { activity }, { conversationId: conversation.summary.id }),
       skills: () => skills.catalog,
       projectSkills: skills.projectSkills,
     });
@@ -4967,6 +4968,7 @@ export function createApp(options: AppOptions = {}) {
           ...prompt, images: prompt.images.map((image) => conversationImages.project(project.id, image)),
         })),
         scheduledMessages: scheduledMessages.list(project.id, conversation.summary.id),
+        nativeActivity: agents.nativeActivity(project.id, conversation.summary.id),
       } satisfies ConversationDetail;
     },
   );
@@ -5537,6 +5539,22 @@ export function createApp(options: AppOptions = {}) {
       if (!conversation) return reply.code(404).send({ error: "Conversation not found" });
       try {
         agents.answerApproval(project.id, conversation.summary.id, request.params.requestId, request.body.decision);
+        return reply.code(204).send();
+      } catch (cause) {
+        return reply.code(409).send({ error: cause instanceof Error ? cause.message : String(cause) });
+      }
+    },
+  );
+
+  app.post<{ Params: { projectId: string; conversationId: string; taskId: string } }>(
+    "/projects/:projectId/conversations/:conversationId/native-tasks/:taskId/cancel",
+    async (request, reply) => {
+      const project = projects.get(request.params.projectId);
+      if (!project) return reply.code(404).send({ error: "Project not found" });
+      const conversation = await conversations.get(project, request.params.conversationId);
+      if (!conversation) return reply.code(404).send({ error: "Conversation not found" });
+      try {
+        await agents.cancelNativeTask(project.id, conversation.summary.id, request.params.taskId);
         return reply.code(204).send();
       } catch (cause) {
         return reply.code(409).send({ error: cause instanceof Error ? cause.message : String(cause) });
