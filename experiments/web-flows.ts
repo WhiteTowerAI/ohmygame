@@ -16,7 +16,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
-import { launchBrowser } from "../packages/engine/src/index.ts";
+import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
 import { fakeAuth, fakeCloud } from "../test/fakes.ts";
 
 const [out, ...flags] = process.argv.slice(2);
@@ -85,6 +85,25 @@ try {
   await page.waitForSelector("text=You said: hello there");
   if ((await page.inputValue(field)) !== "") throw new Error("The field kept the sent message");
   step("Chat: a message gets the agent's reply");
+
+  await page.click("button[aria-label=Model]");
+  await page.waitForSelector("[role=menuitemradio]:has-text('Fake Large')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "chat-models.png") });
+  await page.click("[role=menuitemradio]:has-text('Fake Large')");
+  await page.waitForSelector(".model-selector-name:has-text('Fake Large')");
+  // A blue square, as if picked from the + button.
+  const square = path.join(work, "square.png");
+  await writePicture(square, { width: 32, height: 32, data: new Uint8Array(32 * 32 * 4).map((_, index) => [79, 91, 213, 255][index % 4]!) });
+  await page.setInputFiles(".composer input[type=file]", square);
+  await page.waitForSelector(".composer-image img");
+  await page.screenshot({ path: path.join(out, "chat-picture.png") });
+  await page.fill(field, "which model");
+  await page.press(field, "Enter");
+  await page.waitForSelector("text=Model: fake-large");
+  await page.waitForSelector(".user-message-images img");
+  if (await page.locator(".composer-image").count()) throw new Error("The sent picture stayed in the composer");
+  step("Chat: the model menu changes the chat's model; a picture goes with the message");
 
   await page.fill(field, "use a tool, then ask");
   await page.press(field, "Enter");

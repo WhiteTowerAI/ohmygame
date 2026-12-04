@@ -2,13 +2,13 @@
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
 import type { EngineClient } from "@omg/client";
-import type { ChatAnswer, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
-import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ago, onEvents, useNow } from "../engine.ts";
+import type { ChatAnswer, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatModel, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
+import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ago, fileUrl, onEvents, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, ChevronDown, ChevronRight, DangerCircle, FileText, History, type IconComponent, InfoCircle, Pencil, Search, Spinner, Stop, Terminal, Toolbox, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, ChevronDown, ChevronRight, DangerCircle, FileText, History, type IconComponent, InfoCircle, Pencil, Plus, Search, Spinner, Stop, Terminal, Toolbox, WandSparkles, X } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
-import { Button, DropdownMenu, Empty, IconButton } from "../ui/index.ts";
+import { Button, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
 
 interface Agent {
   name: string;
@@ -24,6 +24,9 @@ export function useChat(client: EngineClient, root: string) {
   /** The chat shown; undefined while writing the first message of a new one. */
   const [current, setCurrent] = useState<string>();
   const [newAgent, setNewAgent] = useState<string>();
+  /** The model picked for the next message: a new chat's, or a change to the shown chat's. Undefined: as it is. */
+  const [picked, setPicked] = useState<{ chat?: string; model: string }>();
+  const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>({});
   const [items, setItems] = useState<ChatItem[]>([]);
   const [status, setStatus] = useState<ChatStatus>("off");
   const [failed, setFailed] = useState<string>();
@@ -101,18 +104,34 @@ export function useChat(client: EngineClient, root: string) {
   const chat = chats?.find((candidate) => candidate.id === current);
   const agent = chat?.agent ?? newAgent ?? agents[0]?.name;
   const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
+  const model = picked && picked.chat === current ? picked.model : chat?.model;
 
-  const send = async (text: string) => {
+  // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while.
+  const loadModels = useCallback(() => {
+    if (!agent || models[agent]) return;
+    setModels((known) => ({ ...known, [agent]: "loading" }));
+    client.run("chat_models", { agent }).then(
+      (result) => setModels((known) => ({ ...known, [agent]: (result.data as { models: ChatModel[] }).models })),
+      () => setModels((known) => ({ ...known, [agent]: "failed" })),
+    );
+  }, [client, agent, models]);
+
+  /** `images`: data: URLs; the engine keeps them in the chat's folder. */
+  const send = async (text: string, images: string[] = []) => {
     setFailed(undefined);
     try {
       let id = current;
       if (!id) {
-        const started = (await client.run("chat_start", agent ? { agent } : {})).data as ChatSummary;
+        const started = (await client.run("chat_start", { ...(agent ? { agent } : {}), ...(model ? { model } : {}) })).data as ChatSummary;
         setChats((list) => [started, ...(list ?? [])]);
         setCurrent((id = started.id));
       }
+      // A model changed in the menu goes with the message; the chat keeps it for the next ones.
+      const change = model && model !== chats?.find((candidate) => candidate.id === id)?.model ? model : undefined;
       // Its reply comes through the event stream; the job runs until the turn ends.
-      await client.call("chat_send", { text, chat: id }, { wait: 0 });
+      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(change ? { model: change } : {}) }, { wait: 0 });
+      if (change) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, model: change } : candidate)));
+      setPicked(undefined);
     } catch (cause) {
       fail(cause);
       throw cause;
@@ -126,9 +145,17 @@ export function useChat(client: EngineClient, root: string) {
     open: setCurrent,
     /** A new chat starts with the next message. */
     startNew: () => setCurrent(undefined),
+    root,
     agent,
     agentTitle,
-    chooseAgent: setNewAgent,
+    chooseAgent: (name: string) => {
+      setNewAgent(name);
+      setPicked(undefined);
+    },
+    model,
+    models: agent ? models[agent] : undefined,
+    loadModels,
+    chooseModel: (id: string) => setPicked({ chat: current, model: id }),
     items,
     status,
     failed,
@@ -209,6 +236,13 @@ export function ChatPane({ state }: { state: ChatState }) {
                 <Steps key={entry[0]!.id} steps={entry} />
               ) : entry.kind === "user" ? (
                 <div key={entry.id} className="user-input">
+                  {entry.images?.length ? (
+                    <div className="user-message-images">
+                      {entry.images.map((file, number) => (
+                        <img key={file} src={fileUrl(state.root, file)} alt={t("chat.picture", { number: number + 1 })} />
+                      ))}
+                    </div>
+                  ) : null}
                   <div className="user-message">{entry.text}</div>
                 </div>
               ) : entry.kind === "agent" ? (
@@ -357,10 +391,34 @@ function Working({ since }: { since?: string }) {
 }
 
 /** OhMyGame's prompt box: the text, then the agent in the model selector's place, then send or stop. */
+const PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+const MAX_PICTURES = 4;
+const MAX_PICTURE_BYTES = 5 * 1024 * 1024;
+
+interface Picture {
+  id: string;
+  file: File;
+  url: string;
+}
+
+const dataUrl = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+
+/** OhMyGame's prompt box: what to say, pictures to send with it, the agent and its model, Send or Stop. */
 function Composer({ state, busy }: { state: ChatState; busy: boolean }) {
   const [text, setText] = useState("");
+  const [pictures, setPictures] = useState<Picture[]>([]);
+  const [notice, setNotice] = useState<string>();
+  const [dropping, setDropping] = useState(false);
   const [sending, setSending] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const depth = useRef(0);
   // Grows with what is written; the editor's own max-height caps it.
   useLayoutEffect(() => {
     const element = field.current;
@@ -368,16 +426,39 @@ function Composer({ state, busy }: { state: ChatState; busy: boolean }) {
     element.style.height = "auto";
     element.style.height = `${element.scrollHeight}px`;
   }, [text]);
+  // The previews' object URLs go with the composer.
+  const shown = useRef(pictures);
+  shown.current = pictures;
+  useEffect(() => () => shown.current.forEach((picture) => URL.revokeObjectURL(picture.url)), []);
+
+  const add = (files: File[]) => {
+    const fitting = files.filter((file) => PICTURE_TYPES.includes(file.type));
+    if (fitting.length < files.length) return setNotice(t("chat.picturesOnly"));
+    if (fitting.some((file) => file.size > MAX_PICTURE_BYTES)) return setNotice(t("chat.pictureTooLarge"));
+    if (pictures.length + fitting.length > MAX_PICTURES) return setNotice(t("chat.tooManyPictures", { count: MAX_PICTURES }));
+    setNotice(undefined);
+    setPictures((list) => [...list, ...fitting.map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }))]);
+  };
+  const remove = (id: string) =>
+    setPictures((list) => {
+      const gone = list.find((picture) => picture.id === id);
+      if (gone) URL.revokeObjectURL(gone.url);
+      return list.filter((picture) => picture.id !== id);
+    });
+
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     const message = text.trim();
     if (!message || busy || sending) return;
     setSending(true);
     try {
-      await state.send(message);
+      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))));
       setText("");
+      pictures.forEach((picture) => URL.revokeObjectURL(picture.url));
+      setPictures([]);
+      setNotice(undefined);
     } catch {
-      // Said in the timeline; the text stays to try again.
+      // Said in the timeline; the text and pictures stay to try again.
     }
     setSending(false);
   };
@@ -387,11 +468,55 @@ function Composer({ state, busy }: { state: ChatState; busy: boolean }) {
       void submit();
     }
   };
-  // Each chat keeps the agent it started with; a new one can pick.
-  const agentChoice = state.chat ? undefined : state.agents.length > 1;
+  const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
+  const drop = {
+    onDragEnter: (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      depth.current += 1;
+      setDropping(true);
+    },
+    onDragOver: (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    },
+    onDragLeave: (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      depth.current = Math.max(0, depth.current - 1);
+      if (!depth.current) setDropping(false);
+    },
+    onDrop: (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      depth.current = 0;
+      setDropping(false);
+      add([...event.dataTransfer.files]);
+    },
+    onPaste: (event: ClipboardEvent) => {
+      const files = [...event.clipboardData.files];
+      if (!files.length) return;
+      event.preventDefault();
+      add(files);
+    },
+  };
+
   return (
     <div className="composer">
-      <form className="prompt-box prompt-box-project" onSubmit={submit}>
+      <form className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
+        {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropPictures")}</div> : null}
+        {pictures.length ? (
+          <div className="composer-images" aria-label={t("chat.pictures")}>
+            {pictures.map((picture, number) => (
+              <div key={picture.id} className="composer-image" title={picture.file.name}>
+                <img src={picture.url} alt={t("chat.picture", { number: number + 1 })} />
+                <button type="button" onClick={() => remove(picture.id)} title={t("chat.removePicture")} aria-label={t("chat.removePicture")}>
+                  <X size="xs" />
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
         <div className="prompt-box-input">
           <div className="prompt-box-editor">
             <textarea
@@ -406,27 +531,34 @@ function Composer({ state, busy }: { state: ChatState; busy: boolean }) {
             />
           </div>
         </div>
+        {notice && (
+          <p className="composer-notice" role="alert">
+            {notice}
+          </p>
+        )}
         <div className="prompt-box-toolbar">
-          <div className="prompt-box-leading" />
+          <div className="prompt-box-leading">
+            {/* One thing to add, so the + picks pictures at once; OhMyGame's opens a menu of several. */}
+            <button className="icon-button composer-attach-button" type="button" onClick={() => picker.current?.click()} disabled={pictures.length >= MAX_PICTURES} aria-label={t("chat.addPictures")} title={t("chat.addPictures")}>
+              <Plus size="md" />
+            </button>
+            <input
+              ref={picker}
+              className="visually-hidden"
+              type="file"
+              accept={PICTURE_TYPES.join(",")}
+              multiple
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(event) => {
+                add([...(event.target.files ?? [])]);
+                event.target.value = "";
+                field.current?.focus();
+              }}
+            />
+          </div>
           <div className="prompt-box-actions">
-            <div className="model-selector">
-              {agentChoice ? (
-                <DropdownMenu
-                  placement="top-start"
-                  items={state.agents.map((option) => ({ label: option.title, checked: option.name === state.agent, radio: true, onSelect: () => state.chooseAgent(option.name) }))}
-                  trigger={(props) => (
-                    <button {...props} type="button" className="model-selector-trigger" aria-label={t("chat.agent")}>
-                      <span className="model-selector-name">{state.agentTitle}</span>
-                      <ChevronDown className="model-selector-caret" aria-hidden="true" size="sm" />
-                    </button>
-                  )}
-                />
-              ) : (
-                <button type="button" className="model-selector-trigger" disabled title={state.chat ? t("chat.keepsAgent") : undefined}>
-                  <span className="model-selector-name">{state.agentTitle}</span>
-                </button>
-              )}
-            </div>
+            <ModelSelector state={state} />
             {busy ? (
               <button className="icon-button stop-button" type="button" onClick={state.stop} title={t("chat.stop")} aria-label={t("chat.stop")}>
                 <Stop size="sm" />
@@ -439,6 +571,62 @@ function Composer({ state, busy }: { state: ChatState; busy: boolean }) {
           </div>
         </div>
       </form>
+    </div>
+  );
+}
+
+/**
+ * The agent and its model, in one menu where OhMyGame has its model picker. A new chat picks its agent here; a chat
+ * keeps its agent, but its model can change for the next message. The models come from the agent's own program.
+ */
+function ModelSelector({ state }: { state: ChatState }) {
+  const { models, model } = state;
+  const list = Array.isArray(models) ? models : [];
+  const current = list.find((option) => option.id === model) ?? (model ? undefined : list.find((option) => option.default));
+  const name = current?.title ?? model ?? t("chat.defaultModel");
+  const items: MenuEntry[] = [];
+  if (!state.chat && state.agents.length > 1)
+    items.push(
+      { heading: t("chat.agent") },
+      ...state.agents.map((option) => ({ label: option.title, checked: option.name === state.agent, radio: true, onSelect: () => state.chooseAgent(option.name) })),
+      "separator",
+    );
+  items.push({ heading: t("chat.modelOf", { agent: state.agentTitle }) });
+  if (models === "loading" || models === undefined) items.push({ label: t("chat.loadingModels"), disabled: true });
+  else if (models === "failed") items.push({ label: t("chat.modelsFailed"), disabled: true });
+  else if (!list.length) items.push({ label: t("chat.noModels"), disabled: true });
+  else
+    items.push(
+      ...list.map((option) => ({
+        label: option.title,
+        description: option.description,
+        checked: option === current,
+        radio: true,
+        onSelect: () => state.chooseModel(option.id),
+      })),
+    );
+  return (
+    <div className="model-selector">
+      <DropdownMenu
+        placement="top-start"
+        items={items}
+        trigger={(props) => (
+          <button
+            {...props}
+            onClick={() => {
+              state.loadModels();
+              props.onClick();
+            }}
+            type="button"
+            className="model-selector-trigger"
+            aria-label={t("chat.model")}
+            title={state.chat ? undefined : state.agentTitle}
+          >
+            <span className="model-selector-name">{name}</span>
+            <ChevronDown className="model-selector-caret" aria-hidden="true" size="sm" />
+          </button>
+        )}
+      />
     </div>
   );
 }

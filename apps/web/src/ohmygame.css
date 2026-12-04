@@ -1816,6 +1816,23 @@ button {
   white-space: pre-wrap;
 }
 
+.user-message-images {
+  display: flex;
+  max-width: 100%;
+  align-self: flex-end;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.user-message-images img {
+  display: block;
+  width: 112px;
+  height: 112px;
+  border-radius: var(--radius-md);
+  object-fit: cover;
+}
+
 .assistant-message {
   margin: 0;
   color: #e6e8eb;
@@ -2375,6 +2392,30 @@ summary.work-summary:hover {
   flex: 0 0 auto;
 }
 
+.composer-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 34px;
+  margin: 0 0 var(--space-2);
+  padding: 4px 4px 4px var(--space-2);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-warning) 12%, transparent);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.composer-notice > svg {
+  flex: none;
+  color: var(--color-warning);
+}
+
+.composer-notice > span {
+  flex: 1;
+  min-width: 0;
+}
+
 .prompt-box {
   position: relative;
   display: grid;
@@ -2387,6 +2428,30 @@ summary.work-summary:hover {
   background: var(--color-surface-raised);
   text-align: left;
   box-shadow: var(--menu-shadow);
+}
+
+.prompt-box-drop-overlay {
+  position: absolute;
+  z-index: 4;
+  inset: 5px;
+  display: grid;
+  place-items: center;
+  border: 1px dashed
+    color-mix(in srgb, var(--composer-accent) 72%, var(--color-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--composer-surface) 88%, transparent);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  pointer-events: none;
+}
+
+.prompt-box-drop-active {
+  border-color: color-mix(
+    in srgb,
+    var(--composer-accent) 70%,
+    var(--composer-border)
+  );
 }
 
 .prompt-box-project {
@@ -2497,6 +2562,62 @@ summary.work-summary:hover {
   .prompt-box-actions .model-selector {
     max-width: 180px;
   }
+}
+
+.composer-attach-button {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.composer-attach-button:hover:not(:disabled),
+.composer-attach-button[aria-expanded="true"] {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.composer-images {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.composer-image {
+  position: relative;
+  width: 52px;
+  height: 52px;
+}
+
+.composer-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-md);
+  object-fit: cover;
+}
+
+.composer-image button {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #2b2d33;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.composer-image button:hover {
+  color: var(--color-text);
 }
 
 .icon-button {
@@ -2751,6 +2872,11 @@ summary.work-summary:hover {
   background: var(--color-hover);
   color: var(--color-text-tertiary);
   opacity: 1;
+}
+
+:root[data-appearance="light"] .composer-image button {
+  border-color: var(--color-border);
+  background: var(--color-hover);
 }
 
 :root[data-appearance="light"] .viewer-stage {
