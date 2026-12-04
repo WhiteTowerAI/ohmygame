@@ -116,5 +116,14 @@ to the chat. An agent can't answer a chat's questions. Answering `always` to
 a spending question lets that command spend for the rest of the chat (until
 the engine restarts); publishing asks every time.
 
+The canvas (experimental) is OhMyGame's own: the same `canvas/` files, so a
+project opens in both. While generation comes from the OhMyGame app's daemon,
+that daemon writes them: `omg canvas read` summarizes the canvas, `omg canvas
+edit` changes boards, `omg canvas gen` runs nodes, and `omg gen image` puts
+what it makes on a board. `omg canvas board` gives a frontend one board whole
+(nodes, lines, the files they made, each node's latest run), and from then on
+`canvas.changed` says when the project's canvas files change, whoever changed
+them.
+
 `omg` exits 0 ok, 1 failed, 2 usage, 3 unavailable, 4 sign-in needed,
 5 still running (prints the job), 6 outcome unknown, 7 needs `--yes`.

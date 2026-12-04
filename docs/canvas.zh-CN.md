@@ -72,6 +72,7 @@
 
 - 引擎第一次给某个项目回答 `canvas_board` 时，开始监听它的 `canvas/` 和 `.ohmygame/jobs/`。文件改了，等 100 ms 不再变，就发一次事件；能看出是哪块画板时带上 `board`。
 - 一直监听到引擎停。一次最多监听 20 个项目，超了就停掉最久没读的那个。
+- 实现上监听整个项目文件夹（`recursive`），再只认画布的文件：`canvas/` 下的文件、`.ohmygame/jobs/*.json`、`.ohmygame/assets.json`。只有文件夹名的通知不算，macOS 会把文件夹的创建单独报一次。旧版写盘时先写 `<文件>.<uuid>.tmp` 再改名，`.tmp` 也不算。Linux 上 `recursive` 要给每个子文件夹各开一个监听，项目里有 `node_modules` 时会多花一些，等 Linux 上真用了再看。
 - 网页收到事件，重新调一次 `canvas_board`。不推送增量：画板最多 2,000 个节点，本机读一次也就几毫秒，这样就不需要一份和旧 daemon 对得上的操作日志。
 
 ### 生成和确认

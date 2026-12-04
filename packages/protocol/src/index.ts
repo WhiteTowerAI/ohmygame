@@ -116,6 +116,7 @@ export const EVENT_TYPES = [
   "chat.status",
   "chat.item",
   "chat.delta",
+  "canvas.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -175,6 +176,46 @@ export interface ChatDeltaEvent {
   /** Where `text` starts in the item's text: a client that already has more (it read the chat meanwhile) skips what it has. */
   offset: number;
   text: string;
+}
+
+/**
+ * A project's canvas as `canvas_board` reads it from OhMyGame's canvas files (`docs/canvas.zh-CN.md`). Nodes and
+ * edges are as the board file has them; the node kinds and their data are OhMyGame's, so they stay loosely typed.
+ */
+export interface CanvasBoardData {
+  boards: { id: string; name: string }[];
+  /** The board asked for, or the first; absent when there is none. */
+  board?: { id: string; name: string; nodes: CanvasNode[]; edges: CanvasEdge[] };
+  /** The files the board's nodes made (their current versions), by asset id. */
+  assets: Record<string, { path: string; name: string }>;
+  /** Each node's latest generation. */
+  runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; at: string }>;
+  /** Files that couldn't be read, said for a person. What could be read is still there. */
+  issues: string[];
+}
+export interface CanvasNode {
+  id: string;
+  /** image, video, audio, model-3d, animate-3d, text, document, table, file, group, plugin… */
+  type: string;
+  position: { x: number; y: number };
+  width?: number;
+  height?: number;
+  parentId?: string;
+  title?: string;
+  description?: string;
+  data: Record<string, unknown>;
+}
+/** `target` reads `source`. */
+export interface CanvasEdge {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: string;
+}
+/** `canvas.changed`'s data: a project's canvas files changed; read it again. `board` when one board's file did. */
+export interface CanvasChangedEvent {
+  project: string;
+  board?: string;
 }
 
 /** Written by a running engine; readable only by its user. */

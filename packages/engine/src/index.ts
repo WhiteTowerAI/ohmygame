@@ -12,6 +12,7 @@ export { legacyModule, type LegacyOptions } from "./legacy/bridge.ts";
 export { previewModule, Previews } from "./preview/module.ts";
 export { findBrowser, launchBrowser } from "./preview/browser.ts";
 export { cutoutFile, imageModule } from "./image/module.ts";
+export { canvasModule, readCanvas } from "./canvas/module.ts";
 export { cutout, readPicture, writePicture, type Picture } from "./image/cutout.ts";
 export { findProject, projectModule, projectRoot } from "./project/module.ts";
 export { Account, type AccountAccess, type AccountUser } from "./account.ts";
