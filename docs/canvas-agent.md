@@ -327,7 +327,8 @@ output are never used as document Markdown.
 The agent reads and changes boards with two tools instead of writing their
 files; the system prompt, `canvas/AGENTS.md` and the `ohmygame-studio` Skill
 teach them. A project's `canvas/AGENTS.md` written before them has its lines
-about writing files and running `canvas_check` replaced when the canvas opens.
+about writing files, laying out nodes and groups, and running `canvas_check`
+replaced or removed when the canvas opens.
 
 - `canvas_read` gives the canvas in brief: boards, documents and tables, and per
   node its ID, type, title, gist, the file it made, whether it is generating, its
