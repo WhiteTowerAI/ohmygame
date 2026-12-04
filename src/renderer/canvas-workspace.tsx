@@ -189,7 +189,11 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
         await flush();
         let createdId: string | undefined;
         if (dialog.type === "create") { const next = await createCanvasBoard(project.id, name.trim(), writeVersion); createdId = next.boards.at(-1)!.id; }
-        else if (dialog.type === "rename") await changeCanvasBoard(project.id, dialog.id!, { name: name.trim() }, writeVersion);
+        else if (dialog.type === "rename") {
+          // The field shows default names in the app's language; saving it unchanged keeps the stored name.
+          const current = workspace?.boards.find((board) => board.id === dialog.id)?.name;
+          if (current === undefined || name.trim() !== canvasBoardLabel(current)) await changeCanvasBoard(project.id, dialog.id!, { name: name.trim() }, writeVersion);
+        }
         else await deleteCanvasBoard(project.id, dialog.id!, writeVersion);
         await docsRef.current.refresh();
         if (createdId) setActiveId(createdId);
