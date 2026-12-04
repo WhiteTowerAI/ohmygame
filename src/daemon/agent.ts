@@ -150,6 +150,7 @@ export function conversationItems(
   entries: readonly SessionEntry[],
   markInterrupted = true,
   clearedBefore?: number,
+  includeFullToolOutput = false,
 ): ThreadItem[] {
   const items: ThreadItem[] = [];
   const tools = new Map<string, Extract<ThreadItem, { type: "dynamicToolCall" | "mcpToolCall" }>>();
@@ -410,7 +411,7 @@ export function conversationItems(
       if (tool) {
         tool.status = message.isError ? "failed" : "completed";
         tool.timestamp = timestamp;
-        const result = toolOutput(message);
+        const result = toolOutput(message, includeFullToolOutput);
         if (result.output) tool.output = result.output;
         if (result.truncated) tool.truncated = true;
         if (result.artifact) tool.artifact = result.artifact;
@@ -2940,7 +2941,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-function toolOutput(result: unknown): Pick<
+function toolOutput(result: unknown, includeFullOutput = false): Pick<
   Extract<ThreadItem, { type: "dynamicToolCall" }>,
   "output" | "truncated" | "artifact" | "images" | "webSearch" | "lineChanges" | "fileDiff" | "exitCode"
 > {
@@ -2961,7 +2962,7 @@ function toolOutput(result: unknown): Pick<
     ? textContent((result as { content?: unknown }).content)
     : stringify(result);
   if (!value) return media;
-  if (value.length <= MAX_TOOL_OUTPUT) return { output: value, ...media };
+  if (includeFullOutput || value.length <= MAX_TOOL_OUTPUT) return { output: value, ...media };
   return { output: boundToolOutput(value), truncated: true, ...media };
 }
 
@@ -3169,7 +3170,8 @@ export async function createPiSession(
       const entries = historyEntries();
       // The current request often contains the query phrase. Search the turns before it.
       const current = entries.findLastIndex((entry) => entry.type === "message" && entry.message.role === "user");
-      return conversationItems(current < 0 ? entries : entries.slice(0, current), false);
+      // Recall pages the saved output, including the middle hidden by the timeline's preview.
+      return conversationItems(current < 0 ? entries : entries.slice(0, current), false, undefined, true);
     }) : undefined;
   let toolController = new AbortController();
   /** This turn's context, which the run starting now hears beside the person's message. */

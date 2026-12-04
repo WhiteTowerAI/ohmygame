@@ -145,15 +145,30 @@ describe("handoff and branch history", () => {
       item("decision", "Revise the save-slot format."),
       { id: "revised", turnId: "decision", type: "agentMessage", text: "Use the private marker.", status: "completed" },
       { id: "typecheck", turnId: "decision", type: "dynamicToolCall", toolCallId: "check", tool: "bash",
-        status: "completed", exitCode: 0, arguments: { command: "bun run typecheck" }, output: "unbounded output" },
+        status: "completed", exitCode: 0, arguments: { command: "bun run typecheck" }, output: "unbounded output".repeat(100) },
       { id: "build", turnId: "decision", type: "dynamicToolCall", toolCallId: "build", tool: "bash",
         status: "failed", exitCode: 1, arguments: { command: "bun run build:renderer" } },
+      { id: "custom", turnId: "decision", type: "dynamicToolCall", toolCallId: "custom", tool: "bash",
+        status: "completed", arguments: { command: "node scripts/verify-layout.mjs" }, output: "4 layouts passed\ntoken=never-share-this" },
     ];
     const handoff = codingAgentHandoff(history, false);
-    expect(handoff).toContain("typecheck: completed, exit code 0 [typecheck]");
-    expect(handoff).toContain("build:renderer: failed, exit code 1 [build]");
-    expect(handoff).toContain("[revised] Reply to: Revise the save-slot format.");
-    expect(handoff).not.toMatch(/bun run|unbounded output|private marker/);
+    expect(handoff).toMatch(/Historical command \[typecheck\].*typecheck: completed, exit code 0.*Output omitted/);
+    expect(handoff).toMatch(/Historical command \[build\].*build:renderer: failed, exit code 1/);
+    expect(handoff).toMatch(/Historical command \[custom\].*verify-layout.*exit code unknown.*4 layouts passed/);
+    expect(handoff).toContain("[revised] Earlier reply — Turn 1 — Revise the save-slot format.");
+    const small = codingAgentHandoff(history, false, 470);
+    expect(historicalText(small).length).toBeLessThanOrEqual(470);
+    expect(small).toContain("recall_history({list:true})");
+    expect(handoff).not.toMatch(/bun run|unbounded output|private marker|never-share-this/);
+    const commandHistory = [
+      ...history,
+      ...Array.from({ length: 6 }, (_, index): ThreadItem => ({
+        id: `other-${index}`, turnId: "decision", type: "dynamicToolCall", toolCallId: `other-${index}`, tool: "bash",
+        status: "completed", arguments: { command: `node scripts/other-${index}.mjs` },
+      })),
+    ];
+    const omitted = codingAgentHandoff(commandHistory, false).split("Omitted earlier records")[1];
+    expect(omitted).toContain('[custom] Command "node scripts/verify-layout.mjs"');
     expect(codingAgentHandoff(history, false, 4_000, new Set(["Use the private marker."]))).not.toContain("[revised]");
   });
 
@@ -176,9 +191,14 @@ describe("handoff and branch history", () => {
     const found = await run({ query: "NEEDLE" });
     expect(found.matches.map((match: { id: string }) => match.id)).toEqual(["long", "match-5", "match-4", "match-3", "match-2"]);
     expect((await run({ query: "needle", beforeId: found.nextBeforeId })).matches).toHaveLength(2);
+    const activity = await run({ list: true });
+    expect(activity.matches.map((match: { id: string }) => match.id)).toEqual(["long", "match-5", "match-4", "match-3", "match-2"]);
+    expect((await run({ list: true, beforeId: activity.nextBeforeId })).matches).toHaveLength(2);
+    expect((await run({ list: true, turn: 3 })).matches).toMatchObject([{ id: "match-2", turn: 3 }]);
     const first = await run({ id: "long" });
     const second = await run({ id: "long", offset: first.nextOffset });
     expect(first.text + second.text).toBe(long);
+    expect(first.totalChars).toBe(long.length);
     expect(first.nextOffset).toBe(2_999);
     expect(second.nextOffset).toBeNull();
     await expect(run({ id: "private" })).rejects.toThrow("not available");
@@ -186,7 +206,7 @@ describe("handoff and branch history", () => {
     await expect(run({ id: "long" })).rejects.toThrow("not available");
   });
 
-  it.each(["early plan", "revised decision"])("carries an %s into real Pi tool execution", async (scenario) => {
+  it.each(["early plan", "revised decision", "custom command log"])("carries an %s into real Pi tool execution", async (scenario) => {
     const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-replay-"));
     const manager = SessionManager.inMemory(directory);
     const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
@@ -195,6 +215,8 @@ describe("handoff and branch history", () => {
       manager.appendMessage({ ...native(content), model: "gpt-6.1-sol", usage, stopReason } as unknown as AssistantMessage);
     const marker = "latest-agreed-marker";
     const early = scenario === "early plan";
+    const fromLog = scenario === "custom command log";
+    let oldCheckId: string | undefined;
     manager.appendMessage({ ...user("Agree on a plan before doing the scene reviews."), role: "user" });
     if (early) {
       appendNative([{ type: "toolCall", id: "plan", name: "proposed_plan",
@@ -202,6 +224,12 @@ describe("handoff and branch history", () => {
       manager.appendMessage({ role: "toolResult", toolCallId: "plan", toolName: "proposed_plan",
         content: [text("Plan delivered.")], isError: false, timestamp: 2 });
       manager.appendMessage({ ...user("Approved. Do the scene reviews first."), role: "user" });
+    } else if (fromLog) {
+      const record = appendNative([{ type: "toolCall", id: "verify", name: "bash",
+        arguments: { command: "node scripts/verify-save.mjs" } }], "toolUse");
+      oldCheckId = `${record}:tool:verify`;
+      manager.appendMessage({ role: "toolResult", toolCallId: "verify", toolName: "bash", isError: false, timestamp: 2,
+        details: { exitCode: 0 }, content: [text(`${"x".repeat(6_500)}\nResult: ${marker}\n${"y".repeat(6_500)}`)] });
     } else {
       appendNative([text("Initial save-slot-format: old-marker")]);
       manager.appendMessage({ ...user("Replace the save-slot-format choice before continuing."), role: "user" });
@@ -210,7 +238,7 @@ describe("handoff and branch history", () => {
     for (let index = 0; index < 13; index++) appendNative([text(`Scene ${index} reviewed.`)]);
     appendNative([{ type: "toolCall", id: "cli-bash", name: "bash", arguments: { command: "old command" } }], "toolUse");
     manager.appendMessage({ role: "toolResult", toolCallId: "cli-bash", toolName: "bash",
-      content: [text("native tool output to omit")], isError: false, timestamp: 2 });
+      content: [text("native tool output to omit ".repeat(20))], isError: false, timestamp: 2 });
 
     try {
       const runtime = await ModelRuntime.create({ authPath: path.join(directory, "auth.json"), modelsPath: null, refreshOnCreate: false });
@@ -221,7 +249,7 @@ describe("handoff and branch history", () => {
         const call = received.length;
         received.push(context.messages.slice());
         const content: AssistantMessage["content"] = !early && call === 0
-          ? [{ type: "toolCall", id: "search", name: "recall_history", arguments: { query: "save-slot-format" } }]
+          ? [{ type: "toolCall", id: "search", name: "recall_history", arguments: fromLog ? { id: oldCheckId!, offset: 6_000 } : { query: "save-slot-format" } }]
           : call === (early ? 0 : 1)
             ? [{ type: "toolCall", id: "write", name: "write", arguments: { path: "proof.txt", content: marker } }]
             : [{ type: "text", text: "Written." }];
@@ -243,12 +271,16 @@ describe("handoff and branch history", () => {
         expect(first).toContain("look it up before acting");
         // The original request is still in Pi's context, so the handoff does not repeat it.
         expect(first).not.toContain("Original request");
-        expect(JSON.stringify(received)).not.toMatch(/old command|native tool output to omit/);
+        expect(first).not.toContain("native tool output to omit");
         if (early) {
           expect(first).toContain(marker);
+        } else if (fromLog) {
+          expect(first).not.toContain(marker);
+          expect(first).toMatch(/Historical command.*verify-save.*Output omitted/s);
+          expect(JSON.stringify(received[1])).toContain(`Result: ${marker}`);
         } else {
           expect(first).not.toContain(marker);
-          expect(first).toMatch(/Omitted earlier replies.*Replace the save-slot-format/s);
+          expect(first).toMatch(/Omitted earlier records.*Replace the save-slot-format/s);
           const search = received[1]?.find((message) => message.role === "toolResult" && message.toolCallId === "search");
           const result = search?.role === "toolResult" ? search.content.find((block) => block.type === "text") : undefined;
           expect(JSON.parse(result?.text.split("\n")[1] ?? "{}")).toMatchObject({

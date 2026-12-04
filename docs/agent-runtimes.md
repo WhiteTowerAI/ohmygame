@@ -255,10 +255,11 @@ Pi receives one attributed handoff before continuing (`replay.ts`, `history.ts`)
 It includes the original request if needed, the latest proposed plan, explicit
 answers, recorded check outcomes, and a few changed files. It also includes
 recent CLI replies and an index of older replies with item IDs for recall.
-A recorded command exit code is included when available. Older records can
-still show that the tool completed or failed. The handoff excludes raw
-commands, tool outputs and reasoning. Pi uses its own tools and verifies
-their results.
+Recorded checks include bounded command labels, tool statuses, item IDs and
+exit codes when available. A short saved result can travel as a quotation.
+Long output stays in history, and the index points to useful omitted
+commands, plans, choices and replies. Pi attributes historical results to
+the earlier agent and verifies the results of its own tools.
 
 The handoff budget accounts for the selected model window and estimates the
 input already in context. It falls back to 12,000 characters without a known
@@ -268,8 +269,10 @@ handoff to full-context requests while the CLI history remains in its context.
 
 When a conversation contains CLI history, Pi can search the active branch
 before the current request with `recall_history` and read saved chat items by
-ID. Results are bounded and can be paged. The tool exposes visible chat
-items only. Plans retain their recorded status as proposals until the user's
+ID. It can browse earlier turns with `list: true` and an optional turn
+number, without a search keyword. Reads page through the original saved
+text, including output beyond the chat preview. The tool exposes visible
+chat items only. Plans retain their recorded status as proposals until the user's
 messages establish what to carry out.
 
 ### Chat branches
