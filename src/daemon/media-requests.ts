@@ -1,6 +1,7 @@
 import { preferredImageOption } from "../shared/asset-canvas.js";
 import type { ImageAspectRatio, ImageModel, ImageResolution, MediaModelCatalog, ModelRef, RunImageToolRequest, RunVideoToolRequest, VideoModel } from "../shared/contracts.js";
 import { videoReferenceAspectRatios } from "../shared/video-references.js";
+import { DEFAULT_IMAGE_NODE_CONFIG } from "../shared/generation-config.js";
 import { defaultSeedanceReferenceMode, isSeedanceProviderId } from "./seedance-models.js";
 import { ToolRunError } from "./tools.js";
 
@@ -11,6 +12,9 @@ export type MediaCatalogReaders = { [K in GenerationMedia]?: (signal?: AbortSign
 export function sameModel(left: ModelRef, right: ModelRef): boolean {
   return left.provider === right.provider && left.id === right.id;
 }
+
+/** Just the model's name, for a request or a node; a catalog entry chosen as the fallback carries its whole description. */
+const modelRef = ({ provider, id }: ModelRef): ModelRef => ({ provider, id });
 
 /** A request's own model, else the project's default, else the global default. Callers then fall back to the first connected model. */
 export function preferredModel(explicit?: ModelRef, projectDefault?: ModelRef, globalDefault?: ModelRef): ModelRef | undefined {
@@ -91,7 +95,9 @@ export class MediaRequests {
 
   /** Undefined when no image model is chosen or connected. */
   async image(input: RunImageToolRequest, projectDefault?: ModelRef, signal?: AbortSignal): Promise<RunImageToolRequest | undefined> {
-    const partial = input.size === undefined && (input.resolution === undefined) !== (input.aspectRatio === undefined);
+    // A request without a size gets both dimensions, as a canvas node sends them: reference images need them.
+    const references = "images" in input && input.images !== undefined;
+    const partial = input.size === undefined && (input.resolution === undefined || input.aspectRatio === undefined);
     let ref = preferredModel(input.imageModel, projectDefault, this.globalDefault?.("image"));
     let models: readonly ImageModel[] | undefined;
     if (!ref || partial) {
@@ -100,14 +106,18 @@ export class MediaRequests {
       ref ??= catalog?.defaultModel ?? models[0];
     }
     if (!ref) return undefined;
-    const request: RunImageToolRequest = { ...input, imageModel: { ...ref } };
+    const request: RunImageToolRequest = { ...input, imageModel: modelRef(ref) };
     const model = partial ? models?.find((candidate) => sameModel(candidate, ref)) : undefined;
     if (!model) return request;
     const support = imageDimensionSupport(model);
     if (!support.resolution && !support.aspectRatio) {
+      // The model sets its own size; with references it is sent a node's default pair, which it ignores.
+      if (references) return { ...request, ...DEFAULT_IMAGE_NODE_CONFIG } as RunImageToolRequest;
       const { resolution: _resolution, aspectRatio: _aspectRatio, ...rest } = request;
       return rest as RunImageToolRequest;
     }
+    // A model that lists only sizes keeps the default size when nothing was asked for.
+    if (input.resolution === undefined && input.aspectRatio === undefined && !references && !model.generationOptions.length) return request;
     return { ...request, ...completeImageDimensions(model, input) } as RunImageToolRequest;
   }
 
@@ -117,6 +127,6 @@ export class MediaRequests {
     const ref = preferredModel(input.model, projectDefault, this.globalDefault?.("video") ?? catalog?.defaultModel) ?? catalog?.models[0];
     if (!ref) return undefined;
     const model = catalog?.models.find((candidate) => sameModel(candidate, ref));
-    return model ? completeVideoOptions(model, { ...input, model: ref }) : { ...input, model: { ...ref } };
+    return model ? completeVideoOptions(model, { ...input, model: modelRef(ref) }) : { ...input, model: modelRef(ref) };
   }
 }

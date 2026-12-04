@@ -4,6 +4,7 @@ import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/daemon/app.js";
+import { ArtifactBuilder } from "../src/daemon/publish/archive.js";
 import type { ProjectState, PublishResult } from "../src/shared/contracts.js";
 import { isLocalDebugEnabled, isLoopbackHostname, LOCAL_DEBUG_ACCESS_TOKEN, LOCAL_DEBUG_USER } from "../src/shared/local-debug.js";
 
@@ -31,6 +32,21 @@ describe("local debug mode", () => {
   it("restricts the debug fallback to loopback hosts", () => {
     for (const host of ["localhost", "127.0.0.1", "::1", "[::1]"]) expect(isLoopbackHostname(host)).toBe(true);
     for (const host of ["0.0.0.0", "192.168.1.10", "ohmygame.ai", "localhost.example"]) expect(isLoopbackHostname(host)).toBe(false);
+  });
+
+  it("records a successful deployment even if deleting its temporary ZIP reports an error", async () => {
+    const { app, project } = await runtime();
+    await writeFile(path.join(project.workspacePath, "index.html"), "Game");
+    const create = ArtifactBuilder.prototype.createLocal;
+    using archive = vi.spyOn(ArtifactBuilder.prototype, "createLocal").mockImplementation(async function (this: ArtifactBuilder, ...args) {
+      const result = await create.apply(this, args);
+      return { ...result, dispose: async () => { await result.dispose(); throw new Error("file busy"); } };
+    });
+    const response = await publish(app, project.id);
+    expect(archive).toHaveBeenCalledOnce();
+    expect(response.statusCode).toBe(201);
+    const stored = (await app.inject({ method: "GET", url: `/projects/${project.id}` })).json().publication;
+    expect(stored.deploymentId).toBe(response.json<PublishResult>().deployment.id);
   });
 
   it("publishes a playable snapshot with cover and Community metadata without a cloud service", async () => {
@@ -143,6 +159,23 @@ describe("local debug mode", () => {
     expect((await remove()).statusCode).toBe(204);
     expect((await remove()).statusCode).toBe(404);
     expect((await app.inject({ url })).json().comments).toEqual([]);
+  });
+
+  it("renames the debug account and its games through the daemon's account routes", async () => {
+    const { app, project } = await runtime();
+    await writeFile(path.join(project.workspacePath, "index.html"), "Game");
+    const { game } = (await publish(app, project.id)).json<PublishResult>();
+    const headers = { "x-publish-access-token": LOCAL_DEBUG_ACCESS_TOKEN };
+    expect((await app.inject({ url: "/account/profile" })).statusCode).toBe(401);
+    expect((await app.inject({ url: "/account/profile", headers })).json()).toEqual({ id: LOCAL_DEBUG_USER.id, displayName: LOCAL_DEBUG_USER.name });
+    for (const displayName of ["  ", "OhMyGame 官方", "a".repeat(25)]) {
+      const refused = await app.inject({ method: "PATCH", url: "/account/profile", headers, payload: { displayName } });
+      expect(refused.statusCode).toBe(400);
+      expect(refused.json()).toMatchObject({ code: "invalid_name" });
+    }
+    const renamed = await app.inject({ method: "PATCH", url: "/account/profile", headers, payload: { displayName: "  Ada   L. " } });
+    expect(renamed.json()).toEqual({ id: LOCAL_DEBUG_USER.id, displayName: "Ada L." });
+    expect((await app.inject({ url: `/community/games/${game.id}` })).json().author.displayName).toBe("Ada L.");
   });
 
   it("updates one Community entry while preserving earlier snapshots", async () => {

@@ -119,11 +119,22 @@ Explicit Undo, Reapply and Restore can restore `.gitignore` alongside other
 project files. This is internal snapshot storage rather than a user-facing Git
 workflow. File modes retain only whether a file is executable.
 
+A snapshot reads again only the files whose size, times or identity changed
+since the last snapshot, and verifies again only the stored objects whose files
+changed since they were last found whole. The store notes both in
+`checkpoints/ohmygame-stat-cache.json`, and trusts neither for two seconds after
+a change. Objects are verified again once after the computer restarts, because a
+power cut can damage a file without changing its size or times. Each workspace
+folder and the folders above it are checked before the folder is listed and
+again after everything in it is read, so a folder replaced by a link fails the
+snapshot.
+
 Snapshots include creative project files and workspace asset metadata. They
 exclude `node_modules` and `.git` anywhere, and these paths at the workspace root:
 `dist`, `build`, `out`, `.godot`, `.ohmygame/local`, `.ohmygame/build`, the
-project's cover and logo in `.ohmygame/`, `.ohmygame-install-pending`, and
-`canvas/jobs.json`.
+project's cover and logo in `.ohmygame/`, `.ohmygame-install-pending`, and the
+generation history in `.ohmygame/jobs` (and `canvas/jobs.json`, where projects
+from before beta.5.13 kept it).
 
 Snapshots also leave out what the workspace's `.gitignore` files ignore, at any
 depth, with Git's rules: the deepest `.gitignore` that matches a path decides,

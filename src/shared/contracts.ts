@@ -140,6 +140,20 @@ export type MediaModelUsage = (typeof MEDIA_MODEL_USAGES)[number];
 /** Missing entries inherit the global default for that kind of generation. */
 export type MediaModelDefaults = Partial<Record<MediaModelUsage, ModelRef>>;
 
+/**
+ * Whether the agent may generate this kind of media. A project's own model or "off" wins; otherwise
+ * the global setting applies. The person's own canvas nodes still generate either way.
+ */
+export function isMediaGenerationOff(
+  usage: MediaModelUsage,
+  project: { mediaModelDefaults?: MediaModelDefaults; mediaGenerationOff?: readonly MediaModelUsage[] } | undefined,
+  globalOff: readonly MediaModelUsage[],
+): boolean {
+  if (project?.mediaGenerationOff?.includes(usage)) return true;
+  if (project?.mediaModelDefaults?.[usage]) return false;
+  return globalOff.includes(usage);
+}
+
 export interface ProviderSummary extends ModelProviderSummary {
   /** Saved sign-in status for a local CLI provider. */
   authStatus?: AgentRuntimeAuthStatus;
@@ -580,6 +594,8 @@ export interface ProjectState extends ProjectPreviewSettings {
   /** Device preset selected when a Web Game preview starts. */
   previewViewport?: PreviewViewport;
   mediaModelDefaults?: MediaModelDefaults;
+  /** Kinds of media the agent doesn't generate in this project, whatever the global setting. */
+  mediaGenerationOff?: MediaModelUsage[];
   /** Internal OhMyGame data kept separately from a user-selected workspace. */
   storagePath?: string;
   /** Whether OhMyGame owns the workspace directory or only references it. */
@@ -630,7 +646,7 @@ export interface AssetCanvasEditorLayout {
   version: 1;
   nodes: Record<string, AssetCanvasNodeLayout>;
   viewport: { x: number; y: number; zoom: number };
-  /** Fit a remixed board once its nodes are measured, then save the new viewport. */
+  /** Fit a board this computer hasn't shown yet once its nodes are measured, then save the new viewport. */
   fitView?: boolean;
   view: "canvas";
 }
@@ -669,8 +685,13 @@ export interface AssetCanvasTextGenerationResponse {
   model: AgentModelRef;
 }
 
+/** An image node's size and shape, then the model's own settings changed from their defaults; models can't name theirs `resolution` or `aspectRatio`. */
+export type ImageNodeParams = { resolution: ImageResolution; aspectRatio: ImageAspectRatio } & ImageModelParams;
+/** An audio node's settings for its model. */
+export type AudioNodeParams = import("./audio.js").AudioSettings & { durationSeconds?: number; loop?: boolean; instrumental?: boolean };
+
 export type AssetCanvasNode = (
-  | { id: string; type: "group"; position: AssetCanvasPosition; data: { name: string; /** The density assigned by an earlier Home template. */ pixelStyle?: import("./canvas-pixel-style.js").PixelArtLevel } }
+  | { id: string; type: "group"; position: AssetCanvasPosition; data: { name: string } }
   | { id: string; type: "table"; position: AssetCanvasPosition; data: { tableId: string } }
   /** Any other project file or folder, by project-relative path. */
   | { id: string; type: "file"; position: AssetCanvasPosition; data: { path: string; directory?: true } }
@@ -678,71 +699,47 @@ export type AssetCanvasNode = (
   | { id: string; type: "asset"; position: AssetCanvasPosition; data: {
     assetId: string;
     mediaType: "image" | "video" | "audio" | "model";
-    examplePrompt?: string;
   } }
   | { id: string; type: "text"; position: AssetCanvasPosition; data: {
     text: string;
     instruction: string;
     model?: AgentModelRef;
-    reasoningLevel?: AgentReasoningLevel;
-    /** A coding agent's own effort, for its model. */
-    nativeReasoningLevel?: string;
+    params?: TextEffort;
     references?: AssetCanvasTextReference[];
   } }
   | { id: string; type: "image"; position: AssetCanvasPosition; data: {
     prompt: string;
     /** Dedicated processing: use one source and a background-removal model. */
     backgroundRemoval?: true;
-    presetId?: import("./canvas-image-presets.js").CanvasImagePreset;
-    promptExpanded?: boolean;
-    /** Palette expectation saved by earlier pixel presets. */
-    pixelStyle?: import("./canvas-pixel-style.js").PixelArtLevel;
-    /** Prompt parts managed by the Effect Library template. */
-    effectBasePrompt?: string;
-    effectColor?: "original" | "ice-blue" | "electric-purple" | "toxic-green" | "gold";
-    effectRhythm?: "sample" | "quick" | "extended";
-    /** User action substituted into an editable continuous-action template. */
-    actionDescription?: string;
-    materialStyle?: import("./canvas-image-presets.js").CanvasMaterialStyle;
-    sourceInput?: boolean;
-    sourceInputLabel?: string;
-    quickReskinMode?: "person-clothing";
+    /** Asks the model for a transparent background, as effect sprite sheets do. */
+    transparentBackground?: true;
     // compat: since beta.5.3, remove from beta.7 and 2026-12-04. Read only by normalizeLegacyCharacterModes.
     /** Legacy drafts only; new nodes store the expanded prompt. */
     generationMode?: "character-asset" | "continuous-actions" | "all-actions";
     promptSource?: AssetCanvasTextReference;
     model?: ImageModelRef;
-    /** The model's own settings the person changed from their defaults. */
-    modelParams?: ImageModelParams;
-    resolution: ImageResolution;
-    aspectRatio: ImageAspectRatio;
+    params: ImageNodeParams;
     images: AssetCanvasReference[];
     assetId?: string;
-    /** Bundled example image id shown until the node has an asset. */
-    exampleImage?: string;
   } }
   | { id: string; type: "video"; position: AssetCanvasPosition; data: {
     prompt: string;
     promptSource?: AssetCanvasTextReference;
     model?: VideoModelRef;
-    resolution: VideoResolution;
-    aspectRatio: VideoAspectRatio;
-    duration: number;
+    params: { resolution: VideoResolution; aspectRatio: VideoAspectRatio; duration: number };
     references: AssetCanvasReference[];
     referenceMode?: VideoReferenceMode;
     referenceMentions?: Record<string, AssetCanvasReference>;
     assetId?: string;
   } }
-  | { id: string; type: "audio"; position: AssetCanvasPosition; data: import("./audio.js").AudioSettings & {
+  | { id: string; type: "audio"; position: AssetCanvasPosition; data: {
     /** Optional purpose; absent keeps existing free-form audio nodes unchanged. */
     kind?: import("./audio.js").AudioKind;
     /** The words a model that reads text speaks, or a description of the audio; a linked Text or Document node adds to it. */
     prompt: string;
     promptSource?: AssetCanvasTextReference;
     model?: ModelRef;
-    durationSeconds?: number;
-    loop?: boolean;
-    instrumental?: boolean;
+    params?: AudioNodeParams;
     assetId?: string;
   } }
   | { id: string; type: "model-3d"; position: AssetCanvasPosition; data: {
@@ -750,20 +747,16 @@ export type AssetCanvasNode = (
     prompt?: string;
     promptSource?: AssetCanvasTextReference;
     source?: AssetCanvasReference;
-    options?: Model3DOptions;
     model?: Model3DModelRef;
-    targetPolycount: number;
-    texture: boolean;
-    pbr: boolean;
+    params: { targetPolycount: number; texture: boolean; pbr: boolean } & Model3DOptions;
     images: AssetCanvasReference[];
     assetId?: string;
   } }
   | { id: string; type: "animate-3d"; position: AssetCanvasPosition; data: {
     model?: Model3DModelRef;
-    options?: Model3DOptions;
+    params: { heightMeters: number } & Model3DOptions;
     /** The source GLB: a 3D output node, or a model Asset node. */
     source?: AssetCanvasReference;
-    heightMeters: number;
     /** Actions from the connection's action library, in clip order. */
     actionIds: Model3DActionId[];
     assetId?: string;
@@ -790,8 +783,8 @@ export interface AssetCanvasEdge {
 }
 
 export interface AssetCanvasDocument {
-  version: 1;
-  /** Hydrated editor state, persisted separately in canvas/editor/<board-id>.json. */
+  version: 2;
+  /** The editor's view of the nodes, built from their positions, and the view this computer last showed. */
   editorLayout: AssetCanvasEditorLayout;
   viewport: { width: number; height: number };
   nodes: AssetCanvasNode[];
@@ -858,11 +851,12 @@ export interface PromptReference {
 
 /**
  * Editor context sent with a prompt, such as the Design document, a canvas
- * board, an element picked in the game's preview, or a plugin's panel. The agent reads `text`; the
- * conversation shows only the label.
+ * board, an element picked in the game's preview, a plugin's panel, or a
+ * request to save a Skill. The agent reads `text`; the conversation shows
+ * only the label.
  */
 export interface PromptContext {
-  kind: "design-document" | "canvas-board" | "preview-element" | "plugin-panel";
+  kind: "design-document" | "canvas-board" | "preview-element" | "plugin-panel" | "skill-request";
   label: string;
   text: string;
 }
@@ -908,6 +902,8 @@ export interface PendingPrompt {
   references: PromptReference[];
   images: PromptImage[];
   attachments: ConversationAttachment[];
+  /** The editor context it carries, by label. */
+  contexts?: PromptContextLabel[];
   steering?: boolean;
 }
 
@@ -1434,6 +1430,8 @@ export const IMAGE_RESOLUTIONS = ["512", "1K", "2K", "4K"] as const;
 export type ImageResolution = (typeof IMAGE_RESOLUTIONS)[number];
 export const IMAGE_ASPECT_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"] as const;
 export type ImageAspectRatio = (typeof IMAGE_ASPECT_RATIOS)[number];
+/** The aspect ratio of each legacy size, for models that take a resolution and an aspect ratio instead, such as Seedream. */
+export const IMAGE_SIZE_ASPECT_RATIOS: Record<ImageSize, ImageAspectRatio> = { "1024x1024": "1:1", "1536x1024": "3:2", "1024x1536": "2:3" };
 export const IMAGE_OUTPUT_COUNTS = [1, 2, 3, 4] as const;
 export type ImageOutputCount = (typeof IMAGE_OUTPUT_COUNTS)[number];
 

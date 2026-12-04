@@ -46,8 +46,8 @@ The settings file looks like this:
 }
 ```
 
-It holds the name, preview and run settings, media model defaults and
-appearance: the keys listed in `PROJECT_SETTING_KEYS`. A key is present only
+It holds the name, preview and run settings, media model defaults, the media
+kinds turned off for the agent (`mediaGenerationOff`) and appearance: the keys listed in `PROJECT_SETTING_KEYS`. A key is present only
 when the project sets it. The type is the one `ohmygame.json` names. `kind`
 names the app's type where that file doesn't tell it: `web-game` or
 `asset-canvas`, which it calls `general` (no `kind` is a General project), and
@@ -72,8 +72,8 @@ root. An older OhMyGame cannot import an archive of the current layout.
 - Build output and caches at the workspace root: `dist`, `build`, `out` and
   `.godot`. A game's own `levels/build/` stays.
 - OhMyGame's files for this computer, apart from the automatic cover, plugin
-  builds and the Canvas job queue at the workspace root: `.ohmygame/local`,
-  `.ohmygame/build` and `canvas/jobs.json`.
+  builds and the generation history at the workspace root: `.ohmygame/local`,
+  `.ohmygame/build` and `.ohmygame/jobs` (`canvas/jobs.json` before beta.5.13).
 - Environment files wherever they are: every name starting with `.env`.
 - Symbolic links.
 - Conversations, checkpoints and publish information, which live outside the
@@ -107,7 +107,6 @@ memory. Import then works like **Duplicate**:
 
 - the project gets a new id and is stored in OhMyGame's data folder;
 - publish information is never imported;
-- Canvas generation history in `canvas/jobs.json` is bound to the new id;
 - an archive of an Interactive Story, a type OhMyGame no longer has, imports
   as a web game; see [persistence](runtime.md#persistence);
 - the cover is restored with its mode; one that is too large or not a WebP
@@ -132,7 +131,8 @@ extracted files. Version control and dependencies inside an archive are
 skipped, as are `.ohmygame/local` and `.ohmygame/build` apart from the
 automatic cover, at the root or in the one folder it holds, and Finder's
 `__MACOSX/`. Other files, such as a hand-made archive's
-`canvas/jobs.json` or `.env`, are imported as they are.
+`.ohmygame/jobs` or `.env`, are imported as they are; generation history in a
+project's folder is that project's, so it needs no change.
 
 ### Other ZIP files
 

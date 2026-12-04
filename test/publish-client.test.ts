@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getGlobalDispatcher, type Dispatcher } from "undici/index.js";
 import { RemotePublisher, RemotePublishError } from "../src/daemon/publish/client.js";
 import { ProjectManager } from "../src/daemon/projects.js";
@@ -29,7 +29,7 @@ describe("Publish v1 client contract", () => {
     });
     const publisher = new RemotePublisher({ apiUrl: "https://publish.ohmygame.test/", fetch: fetcher });
 
-    await expect(publisher.publish(project(), artifact, "access-token", { title: "Game", description: "Description" }))
+    await expect(publisher.publish(project(), await uploadFixture(artifact), "access-token", { title: "Game", description: "Description" }))
       .resolves.toMatchObject({ game: { id: "game-1", deploymentId: "deployment-1" }, deployment: { id: "deployment-1" } });
 
     expect(requests.map((request) => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
@@ -57,6 +57,25 @@ describe("Publish v1 client contract", () => {
     } finally { dispatch.mockRestore(); }
   });
 
+  it("replays the same file and idempotency key when a deployment upload is retried", async () => {
+    const original = Buffer.from("replay this ZIP");
+    const archive = await uploadFixture(original);
+    const keys: string[] = [];
+    const fetcher: typeof fetch = async (url, init) => {
+      if (!String(url).endsWith("/deployments")) return Response.json(game());
+      const request = new Request(url, init);
+      keys.push(request.headers.get("idempotency-key")!);
+      const form = await request.formData();
+      const file = form.get("artifact") as File;
+      expect(Buffer.from(await file.arrayBuffer())).toEqual(original);
+      expect(JSON.parse(String(form.get("metadata")))).toEqual({ artifactBytes: original.length, artifactSha256: archive.sha256 });
+      return keys.length === 1 ? new Response("", { status: 503 }) : Response.json({ game: game(), deployment: deployment() });
+    };
+    const publisher = new RemotePublisher({ apiUrl: "https://publish.ohmygame.test", fetch: fetcher });
+    await publisher.publish(project(), archive, "token", { title: "Game" });
+    expect(keys).toEqual(Array(2).fill(`publish-project-1-initial-${archive.sha256}`));
+  });
+
   it("creates the game before building, so the build can name it", async () => {
     const requests: string[] = [];
     const fetcher: typeof fetch = async (input, init) => {
@@ -71,7 +90,7 @@ describe("Publish v1 client contract", () => {
     await publisher.publish(project(), async (gameId) => {
       built.push(gameId);
       requests.push("build");
-      return Buffer.from("zip");
+      return uploadFixture(Buffer.from("zip"));
     }, "token", { title: "Game" });
     expect(built).toEqual(["game-1"]);
     expect(requests.indexOf("build")).toBe(requests.indexOf("PUT /v1/games/game-1") + 1);
@@ -94,102 +113,50 @@ describe("Publish v1 client contract", () => {
       return Response.json({ ...game(), currentDeploymentId: "deployment-old" });
     };
     const publisher = new RemotePublisher({ apiUrl: "https://publish.ohmygame.test", fetch: fetcher });
-    await publisher.publish({ ...project(), publication: { gameId: "game-1", deploymentId: "deployment-old", playUrl: "https://play.example", publishedAt: new Date(0).toISOString() } }, Buffer.from("zip"), "token", { title: "Updated" });
+    await publisher.publish({ ...project(), publication: { gameId: "game-1", deploymentId: "deployment-old", playUrl: "https://play.example", publishedAt: new Date(0).toISOString() } }, await uploadFixture(Buffer.from("zip")), "token", { title: "Updated" });
     expect(requests.some(request => request.url.endsWith("/listing"))).toBe(false);
     expect(requests.map(request => request.method)).toEqual(["GET", "PUT", "POST"]);
   });
 
-  it("persists one anonymous credential across restarts and renews it after account merge", async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-community-visitor-"));
-    try {
-      const visitorTokenFile = path.join(directory, "visitor.json");
-      let sessions = 0;
-      let retired = false;
-      const requests: Request[] = [];
-      const fetcher: typeof fetch = async (input, init) => {
-        const request = new Request(input, init);
-        requests.push(request);
-        if (request.url.endsWith("/v1/community/visitor")) return Response.json({ visitorToken: `visitor-${++sessions}` });
-        if (request.url.endsWith("/v1/community/visitor/merge")) { retired = true; return new Response(null, { status: 204 }); }
-        const visitor = request.headers.get("x-community-visitor");
-        if (retired && visitor === "visitor-1") return Response.json({ error: { code: "visitor_invalid", message: "Expired" } }, { status: 401 });
-        if (request.method === "PUT") return Response.json({ viewCount: 3, likeCount: 1, liked: true });
-        return Response.json([]);
-      };
-      const options = { apiUrl: "https://cloud.example", fetch: fetcher, visitorTokenFile };
-      const publisher = new RemotePublisher(options);
-      await Promise.all([publisher.community(true), publisher.community(true)]);
-      expect(sessions).toBe(0);
-      await Promise.all([publisher.setLike("game-1", undefined, true), publisher.setLike("game-1", undefined, true)]);
-      expect(sessions).toBe(1);
-      expect(JSON.parse(await readFile(visitorTokenFile, "utf8"))).toEqual({ apiUrl: options.apiUrl, visitorToken: "visitor-1" });
-      if (process.platform !== "win32") expect((await stat(visitorTokenFile)).mode & 0o777).toBe(0o600);
-      const restarted = new RemotePublisher(options);
-      await restarted.setLike("game-1", undefined, true);
-      expect(sessions).toBe(1);
-      expect(requests.at(-1)?.headers.get("authorization")).toBeNull();
-      await restarted.community(true, "account-token");
-      expect(requests.at(-1)?.headers.get("authorization")).toBe("Bearer account-token");
-      expect(requests.at(-1)?.headers.get("x-community-visitor")).toBeNull();
-      expect(requests.find(request => request.url.endsWith("/merge"))?.headers.get("x-community-visitor")).toBe("visitor-1");
-      await expect(readFile(visitorTokenFile)).rejects.toMatchObject({ code: "ENOENT" });
-      await restarted.community(true);
-      expect(sessions).toBe(1);
-      await restarted.setLike("game-1", undefined, true);
-      expect(sessions).toBe(2);
-      expect(requests.at(-1)?.headers.get("x-community-visitor")).toBe("visitor-2");
-      await new RemotePublisher({ ...options, apiUrl: "https://another-cloud.example" }).setLike("game-1", undefined, true);
-      expect(sessions).toBe(3);
-    } finally { await rm(directory, { recursive: true, force: true }); }
-  });
-
-  it.each([429, 502, 503])("reads the public catalog without issuing a visitor when issuance would return %s", async (status) => {
-    const requests: string[] = [];
-    const publisher = new RemotePublisher({ apiUrl: "https://cloud.example", fetch: async (input) => {
-      requests.push(String(input));
-      return String(input).endsWith("/visitor") ? Response.json({ error: { code: "unavailable", message: "Unavailable" } }, { status }) : Response.json([]);
-    } });
-    await expect(publisher.community(true)).resolves.toEqual([]);
-    expect(requests).toEqual(["https://cloud.example/v1/community/games?metrics=true"]);
-  });
-
-  it("drops an expired visitor for public reads and renews it only for a mutation", async () => {
-    let sessions = 0;
+  it("likes only with an account and never asks for an anonymous visitor", async () => {
+    const requests: Request[] = [];
     const publisher = new RemotePublisher({ apiUrl: "https://cloud.example", fetch: async (input, init) => {
-      if (String(input).endsWith("/visitor")) return Response.json({ visitorToken: `visitor-${++sessions}` });
-      if (init?.method !== "PUT" && new Headers(init?.headers).has("x-community-visitor")) return Response.json({ error: { code: "visitor_invalid", message: "Expired" } }, { status: 401 });
-      return Response.json(init?.method === "PUT" ? { viewCount: 0, likeCount: 1, liked: true } : []);
+      const request = new Request(input, init);
+      requests.push(request);
+      return Response.json(request.method === "PUT" ? { viewCount: 3, likeCount: 1, liked: true } : []);
     } });
-    await publisher.setLike("game", undefined, true);
+    await expect(publisher.setLike("game-1", undefined, true)).rejects.toMatchObject({ statusCode: 401, code: "authentication_required", message: "Sign in to like games." });
     await expect(publisher.community(true)).resolves.toEqual([]);
-    expect(sessions).toBe(1);
-    await publisher.setLike("game", undefined, true);
-    expect(sessions).toBe(2);
+    await expect(publisher.setLike("game-1", "account-token", true)).resolves.toMatchObject({ likeCount: 1, liked: true });
+    expect(requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+      "GET /v1/community/games",
+      "PUT /v1/community/games/game-1/like",
+    ]);
+    expect(requests[0].headers.get("authorization")).toBeNull();
+    expect(requests[1].headers.get("authorization")).toBe("Bearer account-token");
+    expect(requests.some(request => request.headers.has("x-community-visitor"))).toBe(false);
   });
 
-  it("preserves pending likes on a failed merge, keeps reads available, and acknowledges one concurrent merge", async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-merge-retry-"));
-    try {
-      const visitorTokenFile = path.join(directory, "visitor.json");
-      let limited = true;
-      let merges = 0;
-      const publisher = new RemotePublisher({ apiUrl: "https://cloud.example", visitorTokenFile, fetch: async (input, init) => {
-        if (String(input).endsWith("/visitor")) return Response.json({ visitorToken: "visitor-1" });
-        if (String(input).endsWith("/merge")) {
-          merges++;
-          return limited ? Response.json({ error: { code: "rate_limited", message: "Limited" } }, { status: 429 }) : new Response(null, { status: 204 });
-        }
-        return Response.json(init?.method === "PUT" ? { viewCount: 0, likeCount: 1, liked: true } : []);
-      } });
-      await publisher.setLike("game", undefined, true);
-      await expect(publisher.community(true, "account")).resolves.toEqual([]);
-      await expect(publisher.myGames("account")).resolves.toEqual([]);
-      expect(JSON.parse(await readFile(visitorTokenFile, "utf8")).visitorToken).toBe("visitor-1");
-      limited = false;
-      await Promise.all([publisher.community(true, "account"), publisher.community(true, "account")]);
-      expect(merges).toBe(3); // Two failed reads, one shared successful attempt.
-      await expect(readFile(visitorTokenFile)).rejects.toMatchObject({ code: "ENOENT" });
-    } finally { await rm(directory, { recursive: true, force: true }); }
+  it("reads and renames the account's profile through the Cloud's account routes", async () => {
+    const requests: Request[] = [];
+    const publisher = new RemotePublisher({ apiUrl: "https://cloud.example", fetch: async (input, init) => {
+      const request = new Request(input, init);
+      requests.push(request);
+      if (request.method === "GET") return Response.json({ data: { id: "user-1", displayName: "玩家 1234" } });
+      const { displayName } = await request.json() as { displayName: string };
+      return displayName === "Bo"
+        ? Response.json({ error: "rate_limited", message: "You can change your name 5 times a day. Try again tomorrow." }, { status: 429 })
+        : Response.json({ data: { id: "user-1", displayName } });
+    } });
+    await expect(publisher.accountProfile("account-token")).resolves.toEqual({ id: "user-1", displayName: "玩家 1234" });
+    await expect(publisher.renameAccount("account-token", "Ada")).resolves.toEqual({ id: "user-1", displayName: "Ada" });
+    // The account routes answer errors flat, not nested as the publish routes do.
+    await expect(publisher.renameAccount("account-token", "Bo")).rejects.toMatchObject({ statusCode: 429, code: "rate_limited", message: "You can change your name 5 times a day. Try again tomorrow." });
+    expect(requests.map(request => `${request.method} ${new URL(request.url).pathname} ${request.headers.get("authorization")}`)).toEqual([
+      "GET /api/profile Bearer account-token",
+      "PATCH /api/profile Bearer account-token",
+      "PATCH /api/profile Bearer account-token",
+    ]);
   });
 
   it("names a game's page through the Cloud and carries the page address", async () => {
@@ -213,7 +180,7 @@ describe("Publish v1 client contract", () => {
       "PUT /v1/games/game-1/name",
     ]);
     expect(await requests[1]!.json()).toEqual({ name: "zombie-run" });
-    const published = await publisher.publish({ ...project(), publication: { gameId: "game-1", deploymentId: "old", playUrl: named.playUrl, publishedAt: "" } }, Buffer.from("zip"), "access-token", { title: "Game" });
+    const published = await publisher.publish({ ...project(), publication: { gameId: "game-1", deploymentId: "old", playUrl: named.playUrl, publishedAt: "" } }, await uploadFixture(Buffer.from("zip")), "access-token", { title: "Game" });
     expect(published.game).toMatchObject({ name: "zombie-run", pageUrl: named.pageUrl, playUrl: named.playUrl });
   });
 
@@ -289,6 +256,15 @@ describe("Publish v1 client contract", () => {
     }));
   });
 });
+
+async function uploadFixture(bytes: Buffer) {
+  const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-publish-fixture-"));
+  const dispose = () => rm(directory, { recursive: true, force: true });
+  onTestFinished(dispose);
+  const file = path.join(directory, "game.zip");
+  await writeFile(file, bytes);
+  return { file, byteLength: bytes.byteLength, sha256: createHash("sha256").update(bytes).digest("hex"), dispose };
+}
 
 function project(): ProjectState {
   return {

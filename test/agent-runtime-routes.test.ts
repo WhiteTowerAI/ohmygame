@@ -164,6 +164,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   if (m.method === "initialize") return reply({ protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } });
   if (m.method === "session/new") return reply({ sessionId: "fake-session", configOptions: [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "fake-model", options: [{ value: "fake-model", name: "Fake model" }] }] });
   if (m.method === "session/prompt") {
+    require("node:fs").writeFileSync(__filename + ".prompt", JSON.stringify(m.params.prompt));
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: m.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ACP reply" } } } });
     return reply({ stopReason: "end_turn" });
   }
@@ -244,10 +245,18 @@ describe("coding agent routes", () => {
     expect((await call("POST", `/agent-runtimes/${id}/login`)).body).toEqual({ command: "fake-acp login" });
 
     const project = (await call<ProjectState>("POST", "/projects", {})).body;
+    const localSkill = path.join(dataDirectory, "scope-pixel");
+    await mkdir(localSkill);
+    await writeFile(path.join(localSkill, "SKILL.md"), "---\nname: scope-pixel\ndescription: Draw pixels.\n---\nUse the palette.");
+    expect((await call("POST", "/skills", { scope: "project", project: project.id, source: { type: "directory", path: localSkill } })).status).toBe(201);
     const chat = (await call<ConversationSummary>("POST", `/projects/${project.id}/conversations`, { model: { provider: id, id: "fake-model" } })).body;
     const base = `/projects/${project.id}/conversations/${chat.id}`;
-    expect(await call("POST", `${base}/turns`, { prompt: "Hello" })).toMatchObject({ status: 202 });
+    expect(await call("POST", `${base}/turns`, { prompt: "Use $scope-pixel" })).toMatchObject({ status: 202 });
     await vi.waitFor(async () => expect(JSON.stringify((await call<ConversationDetail>("GET", base)).body)).toContain("ACP reply"), { timeout: 10_000 });
+
+    const prompt: Array<{ text?: string }> = JSON.parse(await readFile(executable + ".prompt", "utf8"));
+    const instruction = prompt.find((item) => item.text?.startsWith("Read and follow these Skills"));
+    expect(instruction?.text).toContain("/scope-pixel/SKILL.md");
 
     expect((await call("PUT", "/plugin-store/acme/fake-acp/every-project", { on: false })).status).toBe(204);
     await vi.waitFor(async () =>

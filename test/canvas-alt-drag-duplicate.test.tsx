@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Node } from "@xyflow/react";
 import type { EditorCanvas } from "../src/renderer/editor-canvas.js";
 import type { CanvasBoardStorage } from "../src/renderer/canvas-board-storage.js";
+import type { CanvasNodeDetails } from "../src/renderer/canvas-node-label.js";
 import type { CanvasDocuments } from "../src/renderer/canvas-document-node.js";
 import type {
   AssetCanvasDocument,
@@ -529,7 +530,7 @@ it.each([0, 1])(
 
 it("asks how many generations to run before Out of date runs a chain", async () => {
   await unmount();
-  const image = (id: string, assetId: string, images: Array<{ type: "node"; nodeId: string }>): AssetCanvasNode => ({ id, type: "image", position: { x: 0, y: 0 }, data: { prompt: id, resolution: "1K", aspectRatio: "1:1", images, assetId } });
+  const image = (id: string, assetId: string, images: Array<{ type: "node"; nodeId: string }>): AssetCanvasNode => ({ id, type: "image", position: { x: 0, y: 0 }, data: { prompt: id, params: { resolution: "1K", aspectRatio: "1:1" }, images, assetId } });
   const board = createAssetCanvasDocument();
   board.nodes = [image("source", "new", []), image("hero", "hero-output", [{ type: "node", nodeId: "source" }]), image("poster", "poster-output", [{ type: "node", nodeId: "hero" }])];
   board.editorLayout.nodes = Object.fromEntries(board.nodes.map((node) => [node.id, node.position]));
@@ -1187,7 +1188,7 @@ describe("canvas grouping interactions", () => {
         data: {
           source: { type: "node", nodeId: model.id },
           actionIds: [],
-          heightMeters: 1.8,
+          params: { heightMeters: 1.8 },
         },
       };
       const independent = imageNode("independent");
@@ -1310,24 +1311,8 @@ describe("canvas grouping interactions", () => {
         flowNode(group.id),
       ),
     );
-    const input = document.querySelector<HTMLInputElement>(
-      'input[maxlength="120"]',
-    )!;
-    expect(input).not.toBeNull();
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        "value",
-      )!.set!.call(input, "Characters");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () =>
-      input
-        .closest("form")!
-        .dispatchEvent(
-          new Event("submit", { bubbles: true, cancelable: true }),
-        ),
-    );
+    const { rename } = flowNode(group.id).data.nodeDetails as CanvasNodeDetails;
+    await act(async () => rename!("Characters"));
     await settle();
     expect(flowNode(group.id).data.name).toBe("Characters");
     await shortcut("z");

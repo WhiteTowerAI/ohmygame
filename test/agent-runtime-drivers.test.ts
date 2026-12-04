@@ -2221,7 +2221,8 @@ describe("Codex adapter", () => {
     expect(clis).toHaveLength(1);
     await vi.waitFor(() => expect(unsubscribed).toEqual([first, second]));
     await vi.waitFor(() => expect(clis[0]!.exited).toBe(true), { timeout: 6_000 });
-    await expect(stat(directory)).rejects.toThrow();
+    // The folder goes only after the process has stopped, and the idle timer awaits nobody; the next conversation waits for it.
+    await vi.waitFor(() => expect(stat(directory)).rejects.toThrow(), { timeout: 5_000 });
   });
 
   it("projects quota windows from initial limits and live updates", async () => {

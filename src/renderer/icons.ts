@@ -79,6 +79,7 @@ import {
   LightbulbIcon,
   LoginIcon,
   MagicWandIcon,
+  MagicWand2Icon,
   MagnifierIcon,
   MaximizeIcon,
   MinimizeIcon,
@@ -143,6 +144,7 @@ import {
   BoltIcon as BoltBoldIcon,
   FolderWithFilesIcon as FolderWithFilesBoldIcon,
   HomeIcon as HomeBoldIcon,
+  MagicWand2Icon as MagicWand2BoldIcon,
   MenuDotsIcon as MenuDotsBoldIcon,
   PlugCircleIcon as PlugCircleBoldIcon,
   UsersGroupRoundedIcon as UsersGroupRoundedBoldIcon,
@@ -326,6 +328,8 @@ export const LayoutGrid = icon(Widget4Icon);
 export const Library = icon(LibraryIcon);
 export const Leaf = icon(LeafIcon);
 export const Lightbulb = icon(LightbulbIcon);
+/** Skills: a wand with a star. */
+export const Skill = icon(MagicWand2Icon);
 export const List = icon(HamburgerMenuIcon);
 export const LogIn = icon(LoginIcon);
 export const Maximize = icon(MaximizeIcon);
@@ -392,4 +396,5 @@ export const HouseBold = icon(HomeBoldIcon);
 export const FolderWithFilesBold = icon(FolderWithFilesBoldIcon);
 export const UsersGroupRoundedBold = icon(UsersGroupRoundedBoldIcon);
 export const PlugBold = icon(PlugCircleBoldIcon);
+export const SkillBold = icon(MagicWand2BoldIcon);
 export const BoltBold = icon(BoltBoldIcon);

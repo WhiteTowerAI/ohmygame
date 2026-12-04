@@ -3,8 +3,10 @@ import { canvasNodeAssetIds } from "../shared/canvas-assets.js";
 import { resolveAssetCanvasAssetId } from "../shared/asset-canvas.js";
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 import { inspectCanvasBoard, readCanvasIndex, readCanvasDocument } from "./canvas-workspace.js";
-import { canvasAssetCatalog, readCanvasAssets } from "./canvas-assets.js";
+import { canvasAssetCatalog } from "./canvas-assets.js";
+import { readProjectAssets } from "./project-assets.js";
 import { resolveWorkspaceEntry } from "./workspace.js";
+import { readCanvasFile } from "./canvas-files.js";
 
 export interface CanvasCheckIssue { file: string; message: string }
 export interface CanvasCheckResult { ok: boolean; issues: CanvasCheckIssue[] }
@@ -20,12 +22,13 @@ export async function checkCanvasWorkspace(workspace: string): Promise<CanvasChe
     if (!issues.length) issues.push({ file: "canvas/index.json", message: "No canvas workspace exists. Create index.json and the files it references." });
     return { ok: false, issues };
   }
-  const manifest = await inspect("canvas/assets.json", () => readCanvasAssets(workspace));
-  const assets = new Map<string, CanvasAssetCatalogEntry>();
-  if (manifest) for (const id of Object.keys(manifest.assets)) {
-    const result = await inspect(`canvas/assets.json /assets/${id}`, () => canvasAssetCatalog(workspace, manifest, [id]));
-    if (result?.[0]) assets.set(id, result[0]);
-  }
+  const registry = await inspect(".ohmygame/assets.json", () => readProjectAssets(workspace));
+  // Only what the boards use is checked; the project records other media too.
+  const assets = new Map<string, CanvasAssetCatalogEntry | undefined>();
+  const inspectAsset = async (id: string) => {
+    if (!registry?.assets[id] || assets.has(id)) return;
+    assets.set(id, (await inspect(`.ohmygame/assets.json /assets/${id}`, () => canvasAssetCatalog(workspace, registry, [id])))?.[0]);
+  };
   for (const document of index.documents) await inspect(`canvas/documents/${document.id}.md`, () => readCanvasDocument(workspace, document.id));
   for (const table of index.tables ?? []) await inspect(`canvas/tables/${table.id}.json`, () => readCanvasTable(workspace, table.id));
   const tableIds = new Set((index.tables ?? []).map((table) => table.id));
@@ -33,12 +36,17 @@ export async function checkCanvasWorkspace(workspace: string): Promise<CanvasChe
   for (const entry of index.boards) {
     const file = `canvas/boards/${entry.id}.json`, inspected = await inspect(file, () => inspectCanvasBoard(workspace, entry.id)), detail = inspected?.detail;
     if (!detail) { if (!issues.some((issue) => issue.file === file)) issues.push({ file, message: "Board file is missing" }); continue; }
-    for (const message of inspected.issues) issues.push({ file: `canvas/editor/${entry.id}.json`, message });
-    for (const message of inspected.boardIssues) issues.push({ file, message });
+    for (const message of inspected.issues) issues.push({ file, message });
+    // compat: since beta.5.13, remove from beta.7 and 2027-01-05. Instructions written before boards held their own layout.
+    if (!inspected.legacyView && await readCanvasFile(workspace, `editor/${entry.id}.json`).then((text) => text !== undefined, () => true))
+      issues.push({ file: `canvas/editor/${entry.id}.json`, message: `No longer read: set each node's position, and width/height for text, document, table and group nodes, in ${file}` });
     for (const node of detail.board.nodes) if (node.type === "document" && !documentIds.has(node.data.documentId)) issues.push({ file, message: `Node ${node.id}: unknown document ${node.data.documentId}` });
     for (const node of detail.board.nodes) if (node.type === "table" && !tableIds.has(node.data.tableId)) issues.push({ file, message: `Node ${node.id}: unknown table ${node.data.tableId}` });
     for (const node of detail.board.nodes) if (node.type === "file") await resolveWorkspaceEntry(workspace, node.data.path).catch((cause: unknown) => issues.push({ file, message: `Node ${node.id}: file ${node.data.path}: ${cause instanceof Error ? cause.message : String(cause)}` }));
-    if (manifest) for (const id of canvasNodeAssetIds(detail.board.nodes)) if (!manifest.assets[id]) issues.push({ file, message: `Asset ${id} is not registered in canvas/assets.json` });
+    if (registry) for (const id of canvasNodeAssetIds(detail.board.nodes)) {
+      if (!registry.assets[id]) issues.push({ file, message: `Asset ${id} is not recorded in .ohmygame/assets.json` });
+      else await inspectAsset(id);
+    }
     for (const node of detail.board.nodes) {
       // What a plugin node takes and makes is the plugin's to say; it is checked when the node runs.
       if (node.type === "plugin") continue;

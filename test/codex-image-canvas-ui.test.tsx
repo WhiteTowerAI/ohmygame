@@ -90,8 +90,8 @@ it.each([
   const node = createAssetGenerationNode("image", { x: 0, y: 0 });
   if (node.type !== "image") throw new Error("Expected image node");
   node.data.prompt = "Combine the references";
-  node.data.resolution = "4K";
-  node.data.aspectRatio = "16:9";
+  node.data.params.resolution = "4K";
+  node.data.params.aspectRatio = "16:9";
   board.nodes = [node];
   board.editorLayout.nodes = { [node.id]: node.position };
   const storage: CanvasBoardStorage = {

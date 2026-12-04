@@ -1,0 +1,161 @@
+{
+  "version": 1,
+  "skills": [
+    {
+      "collection": "web-game-studio",
+      "release": {
+        "name": "game-playtest",
+        "version": "528d84b3b9a40d22",
+        "url": "https://skills.ohmygame.ai/skills/packages/game-playtest/528d84b3b9a40d22-0101a2687e809044080a2e8e0d32d9f75f14f1f68f2120f30d6f4371c64cfa2c.zip",
+        "size": 2095,
+        "sha256": "0101a2687e809044080a2e8e0d32d9f75f14f1f68f2120f30d6f4371c64cfa2c",
+        "key": "ohmygame-skills-1",
+        "signature": "sWarZc+lHbWLb3RVq5v/i9be9YpT+DmowlxxpITkbAOlGKv5IWA+3klbxPx4Y77DuKph8VYUfJHhEO0jqzm0Bg=="
+      }
+    },
+    {
+      "collection": "web-game-studio",
+      "release": {
+        "name": "game-tuning",
+        "version": "eb390f36fb07ebcf",
+        "url": "https://skills.ohmygame.ai/skills/packages/game-tuning/eb390f36fb07ebcf-e655522a3ed0a328bc426f0f8b435142012446c06dcb0d2be6ad1e61c09ea84c.zip",
+        "size": 1549,
+        "sha256": "e655522a3ed0a328bc426f0f8b435142012446c06dcb0d2be6ad1e61c09ea84c",
+        "key": "ohmygame-skills-1",
+        "signature": "GC2fXy2m3aJ9r1emU+8ua6V7aBJ4JSNqvnUdbd+73bIaybp6/cpq3pbajeZXNsNRIP5Z2wiTPwKsGPppglSSCw=="
+      }
+    },
+    {
+      "collection": "web-game-studio",
+      "release": {
+        "name": "game-ui-frontend",
+        "version": "50f45fa2ab63b89e",
+        "url": "https://skills.ohmygame.ai/skills/packages/game-ui-frontend/50f45fa2ab63b89e-a1f7fa8bd1b76707ea961bdb5d75afe93c6781104af3fd6d4f189d396cfb88a9.zip",
+        "size": 1701,
+        "sha256": "a1f7fa8bd1b76707ea961bdb5d75afe93c6781104af3fd6d4f189d396cfb88a9",
+        "key": "ohmygame-skills-1",
+        "signature": "IXA3lxeodvghOc5RhC6bZbX6gzIpK98hxAOokeV5WuDoiqORR4ojWsFxDZTc0yRPh7CKFGoGoy2gwWTR8wUiCg=="
+      }
+    },
+    {
+      "collection": "web-game-studio",
+      "release": {
+        "name": "phaser-2d-game",
+        "version": "4c24d96c66988f20",
+        "url": "https://skills.ohmygame.ai/skills/packages/phaser-2d-game/4c24d96c66988f20-05a3d70e56b7aef2b29baee8657475046f494d02ad19445f32b6bf0143ce4e79.zip",
+        "size": 1130,
+        "sha256": "05a3d70e56b7aef2b29baee8657475046f494d02ad19445f32b6bf0143ce4e79",
+        "key": "ohmygame-skills-1",
+        "signature": "9C0CjvCXM0/wcOIfrVgBdBUldXZ74oBHbw9/vW1yxSbh4XcaX9vBPaLkDgTTTsM3g0NP5OraQNTyGNbOV2/tAQ=="
+      }
+    },
+    {
+      "collection": "web-game-studio",
+      "release": {
+        "name": "react-three-fiber-game",
+        "version": "c6bb512d336f3744",
+        "url": "https://skills.ohmygame.ai/skills/packages/react-three-fiber-game/c6bb512d336f3744-c0de39f1390c91eed89a5f2220c6cc184ec036a995c925f316ae12cf4d542be9.zip",
+        "size": 1092,
+        "sha256": "c0de39f1390c91eed89a5f2220c6cc184ec036a995c925f316ae12cf4d542be9",
+        "key": "ohmygame-skills-1",
+        "signature": "A7CMQab6vKy7NhhBQmExGtZ1Jm4qBL9HstLhji4fhIZWvJ++9RHO+wPyWycH3Tx4nF1qrn9blOOS8t8Y5N/mDw=="
+      }
+    },
+    {
+      "collection": "web-game-studio",
+      "release": {
+        "name": "sprite-pipeline",
+        "version": "2353e95f009f455d",
+        "url": "https://skills.ohmygame.ai/skills/packages/sprite-pipeline/2353e95f009f455d-3e5cbc78368854243b2e8e9a2ad79c90e170c2d5b9f5183d420399e694fe60ee.zip",
+        "size": 1292,
+        "sha256": "3e5cbc78368854243b2e8e9a2ad79c90e170c2d5b9f5183d420399e694fe60ee",
+        "key": "ohmygame-skills-1",
+        "signature": "hORGUGBhDUILOOhx3uC9grCCTBWfppS3rMQUSdolJ2GetH4A5Ki/ZVsnPByDP1GS+sCSg+bTI5MTmRXqjxZ8Bw=="
+      }
+    },
+    {
+      "collection": "web-game-studio",
+      "release": {
+        "name": "three-webgl-game",
+        "version": "d6f99c0e20a2be5b",
+        "url": "https://skills.ohmygame.ai/skills/packages/three-webgl-game/d6f99c0e20a2be5b-001296d005c39347bd8e97d087eb57dd639c8685569e095d2530e8d4594993f0.zip",
+        "size": 1243,
+        "sha256": "001296d005c39347bd8e97d087eb57dd639c8685569e095d2530e8d4594993f0",
+        "key": "ohmygame-skills-1",
+        "signature": "/Qs4Wh1ziHwK7T3CeTkShD8ggMR0QPsM8f2QnyKXS29kZ8ZgDk9VG7LpYiZp5c0tflY/VQ9DdUKANlWLUAJfBQ=="
+      }
+    },
+    {
+      "collection": "web-game-studio",
+      "release": {
+        "name": "web-3d-asset-pipeline",
+        "version": "d4a73e456a5e3518",
+        "url": "https://skills.ohmygame.ai/skills/packages/web-3d-asset-pipeline/d4a73e456a5e3518-b0372e7c4c0f4cfa849f927ad9f70f572914fc8c9619420aaac5fd68c34545c8.zip",
+        "size": 1356,
+        "sha256": "b0372e7c4c0f4cfa849f927ad9f70f572914fc8c9619420aaac5fd68c34545c8",
+        "key": "ohmygame-skills-1",
+        "signature": "Fq72/TO4li4JrWOm3DERmLRrFWEOkVRGq+CTGK6BtxBplnaisaJEnBiV9MQI33e9blS4qJ+GA5vMpRH1jq0RAg=="
+      }
+    },
+    {
+      "collection": "web-game-studio",
+      "release": {
+        "name": "web-game-foundations",
+        "version": "f450ef985c3977b4",
+        "url": "https://skills.ohmygame.ai/skills/packages/web-game-foundations/f450ef985c3977b4-6224ee55b35ba0f04eef426d1e202377a7f45daaf3fb48ae0b97323f88f2a012.zip",
+        "size": 2317,
+        "sha256": "6224ee55b35ba0f04eef426d1e202377a7f45daaf3fb48ae0b97323f88f2a012",
+        "key": "ohmygame-skills-1",
+        "signature": "u/y4WKdgkxNfOwWZqkvPHTRPX/uFq1WOiCbmkMKmXXDZLmbkI5arL9ap/qT56eK/DjSVIuEpxvR+N0nthz6sDg=="
+      }
+    },
+    {
+      "collection": "web-game-studio",
+      "release": {
+        "name": "web-game-studio",
+        "version": "0cf4db73c5c53332",
+        "url": "https://skills.ohmygame.ai/skills/packages/web-game-studio/0cf4db73c5c53332-1dc779bf89055f6d48f6c6d1291ad821714cc77e63b55d70cc95db8209369e9a.zip",
+        "size": 3036,
+        "sha256": "1dc779bf89055f6d48f6c6d1291ad821714cc77e63b55d70cc95db8209369e9a",
+        "key": "ohmygame-skills-1",
+        "signature": "okpYyW+BOx9XjobOmgo+kv4BR7groXjHO+mieqy3AGma8bsvusDlQVAPi/SytHumaLwQqVmBJ/5U7fLw3LQWDg=="
+      }
+    },
+    {
+      "collection": "game-studio",
+      "release": {
+        "name": "game-foundations",
+        "version": "f24092385cdf6b85",
+        "url": "https://skills.ohmygame.ai/skills/packages/game-foundations/f24092385cdf6b85-5335ab0bfd37acde82b288a3c0f1b8821e4f46bfac14315a8b612ac4f7d0d49b.zip",
+        "size": 1807,
+        "sha256": "5335ab0bfd37acde82b288a3c0f1b8821e4f46bfac14315a8b612ac4f7d0d49b",
+        "key": "ohmygame-skills-1",
+        "signature": "ItZ1MebnL9P7Z0Kjf8Dy59v1DMnr9TAqogxC8bSlmRFehs38mDFeHw+JO66yhK126CCasitEnOLbXr4VoglRBA=="
+      }
+    },
+    {
+      "collection": "game-studio",
+      "release": {
+        "name": "game-qa",
+        "version": "0203f22084ef6822",
+        "url": "https://skills.ohmygame.ai/skills/packages/game-qa/0203f22084ef6822-c864328aff135c800e32f498aa353b633bc091e137abe0b59ca84864ec0748dd.zip",
+        "size": 1519,
+        "sha256": "c864328aff135c800e32f498aa353b633bc091e137abe0b59ca84864ec0748dd",
+        "key": "ohmygame-skills-1",
+        "signature": "9WJ1l9PaNy+6K3ecWinBOq7gYpXbQvp7uAsNnOyFboRHP7Q0Gh+PD0rGKPqhJghwiZQ/2mWOUGDVEueb+e8YBg=="
+      }
+    },
+    {
+      "collection": "game-studio",
+      "release": {
+        "name": "game-studio",
+        "version": "36cb1de89591c945",
+        "url": "https://skills.ohmygame.ai/skills/packages/game-studio/36cb1de89591c945-71b0f436f961601a8977be5c147466fb00836449a457d85b2a762dd484de30b5.zip",
+        "size": 2502,
+        "sha256": "71b0f436f961601a8977be5c147466fb00836449a457d85b2a762dd484de30b5",
+        "key": "ohmygame-skills-1",
+        "signature": "ERt8UlzqKROU8RVUqTfUDAsM12gWirnuKwQZ7bHQMt2KvOd8CghJ1fz80s/LZmuBlEpOJSypsS8mGeLJEskKAw=="
+      }
+    }
+  ]
+}

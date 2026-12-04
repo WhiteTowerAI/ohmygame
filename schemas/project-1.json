@@ -34,6 +34,16 @@
       },
       "description": "Per-project plugin switches. An enabled plugin uses the current installation.",
       "additionalProperties": false
+    },
+    "skills": {
+      "type": "object",
+      "patternProperties": {
+        "^[a-z0-9]+(?:-[a-z0-9]+)*$": {
+          "type": "boolean"
+        }
+      },
+      "description": "Per-project switches for the Skills installed for every project: false turns one off here.",
+      "additionalProperties": false
     }
   },
   "additionalProperties": true

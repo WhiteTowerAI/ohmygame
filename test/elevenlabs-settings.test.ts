@@ -453,7 +453,8 @@ describe("ElevenLabs settings migration rehearsal", () => {
 // Exercise the actual released archive; shared rejection coverage stays in
 // the existing MiniMax/Seedance suites.
 describe("reviewed ElevenLabs package", () => {
-  const pin = ELEVENLABS_MIGRATION_PACKAGES[0];
+  // The release the app ships; its origin is the market's GitHub release.
+  const pin = ELEVENLABS_MIGRATION_PACKAGES.at(-1)!;
   async function installed(
     check: (directory: string, root: string) => Promise<void>,
   ) {
@@ -485,10 +486,9 @@ describe("reviewed ElevenLabs package", () => {
         path.join(directory, "plugin-store/origins.json"),
         JSON.stringify({
           [`${pin.id}@${pin.version}`]: {
-            type: "npm",
-            package: pin.package,
-            version: pin.version,
-            registry: "npmjs",
+            type: "github",
+            repository: "WhiteTowerAI/ohmygame-plugins",
+            release: `elevenlabs-v${pin.version}`,
           },
         }),
       );
@@ -511,7 +511,7 @@ describe("reviewed ElevenLabs package", () => {
       await rm(directory, { recursive: true, force: true });
     }
   }
-  it("accepts reviewed installed bytes and all seven model identities without preinstalling or mutating the profile", async () => {
+  it("accepts reviewed installed bytes and the mapped model identities without preinstalling or mutating the profile", async () => {
     await installed(async (directory, root) => {
       const before = await bytes(directory);
       expect(await elevenlabsMigrationPackageIssue(directory)).toBeUndefined();
@@ -525,14 +525,23 @@ describe("reviewed ElevenLabs package", () => {
       expect(provider.id).toBe("elevenlabs");
       expect(provider.apiKey).toBe("apiKey");
       expect(manifest.configuration.apiKey.type).toBe("secret");
-      expect(
-        provider.media.audio.models.map(
-          (model: { id: string; kinds: string[] }) => ({
-            id: model.id,
-            kinds: model.kinds,
-          }),
+      const models = provider.media.audio.models.map(
+        (model: { id: string; kinds: string[] }) => ({
+          id: model.id,
+          kinds: model.kinds,
+        }),
+      );
+      // ElevenLabs retired these; a saved default naming one stays unavailable.
+      const retired = ["eleven_text_to_sound_v2", "music_v1"];
+      expect(models).toEqual(
+        expect.arrayContaining(
+          ELEVENLABS_MIGRATION_MAPPINGS[0].audioModels.filter(
+            (model) => !retired.includes(model.id),
+          ),
         ),
-      ).toEqual(ELEVENLABS_MIGRATION_MAPPINGS[0].audioModels);
+      );
+      for (const id of retired)
+        expect(models.map((model: { id: string }) => model.id)).not.toContain(id);
       expect(
         provider.media.audio.models.find(
           (model: { id: string }) => model.id === "scribe_v2",

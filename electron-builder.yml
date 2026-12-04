@@ -26,6 +26,8 @@ files:
   - dist/renderer/**/*
   # Renderer source maps go to Sentry, not into the package, even if their upload failed.
   - "!dist/renderer/**/*.map"
+  # Release CI archives the dependency symbols separately from the app.
+  - "!node_modules/**/*.{js,cjs,mjs,ts,cts,mts}.map"
   - "!node_modules/typebox/build/**/*.mjs"
   # recheck falls back without its Java backend, which cannot run from the ASAR.
   - "!node_modules/recheck-jar/**"

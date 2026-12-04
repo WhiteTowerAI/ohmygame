@@ -165,6 +165,15 @@ Right-clicking a connection offers **Manage**, **Enabled** and, except for
 OhMyGame's free models, Codex and plugins' providers, **Delete**, which asks
 what its page's delete asks and removes it from the list.
 
+Settings → Providers also lists the coding agent CLIs, under **Agents**
+ahead of every provider group, because the model picker shows them beside
+providers and many people work through one. They appear under All, Language,
+a matching search and, when on and not signed out, Added, which counts them.
+A row has a provider's switch, the same one Agents shows, and its settings
+button opens the agent's page under Agents, where the rest is set up, since
+agents bring their own accounts. An agent that isn't installed has
+**Installation guide** instead.
+
 Settings → Providers leads with **Default models** once something is
 connected: the chat model (chosen in Agents; the row opens them), which also
 writes Canvas text, ideas, project names and plugins' answers, and one compact
@@ -174,6 +183,15 @@ a search box, filters (**All**, **Added** with how many, then each
 capability) that turn the groups into one list, and a **Custom** button for a
 custom provider. With nothing connected, that list is the whole page, headed
 **Connect a provider to start**, without Added.
+
+Each media use can also be **Off**, globally there or per project under
+Canvas's **Default models**. Off is for the agent: its generation tools,
+`generate_canvas_media` and `inspect_media_models` refuse that kind and tell it
+to use project files, asset sources or placeholders made in code. The person's
+own canvas nodes still generate. A project's own model or Off wins over the
+global setting; choosing a model or automatic turns a kind back on. It is stored
+as `mediaGenerationOff`, a list of uses, in the provider preferences and in a
+project's settings (`isMediaGenerationOff` in `src/shared/contracts.ts`).
 
 Vendors that now come as official plugins (Meshy, Tripo, MiniMax, Seedream and
 Seedance, Doubao Speech, ElevenLabs; `src/shared/vendor-plugins.ts`) are
@@ -612,9 +630,11 @@ OhMyGame's own files in the workspace are in `.ohmygame/`:
 ```text
 .ohmygame/
 ├── .gitignore        leaves local/ and build/ out of the project's repository
-├── assets.json       prompts, previews, origins and sources of assets,
-│                     and which way generated 3D models face
+├── assets.json       one record per asset under the ID the canvas uses: name,
+│                     path, prompt, preview, origin, source and 3D model facts
 ├── asset-previews/   preview images of generated assets
+├── jobs/             generation history, one file per job: every success and
+│                     the newest 80 failures; not in snapshots or archives
 ├── media/            media OhMyGame generated (generated/) or copied in from
 │                     elsewhere (imported/) for the game to use
 ├── cover.webp        uploaded cover, retained while automatic mode is enabled
@@ -790,15 +810,18 @@ project link opened without an entry page returns to Projects. The Projects URL
 preserves its type filter, search (`q`), and name sorting (`sort=name`) when
 returning or refreshing.
 
-Pages outside a project share one sidebar: Search, Home, Projects,
-Community, Plugins, **Quick access**, and the account. A link to the Library
+Pages outside a project share one sidebar: the brand with a Search icon at
+its end, Home, Projects, Community, Skills, Plugins, **Quick access**, and the
+account. Collapsed, Search heads the icons. Skills lists the
+Skills installed for every project and for each project, and those plugins
+bring ([skills.md](skills.md#the-skills-page)). A link to the Library
 page, which was removed, opens Home.
 
 ### Assets and their sources
 
 A project's **Assets** panel lists its media: what it generated, what was
 uploaded or recorded, and what was added from elsewhere. Each
-[asset source](plugins.md#asset-sources) a turned-on plugin offers gets a tab
+[asset source](plugins.md#asset-sources) of a plugin on in the project gets a tab
 beside **This project** (`src/renderer/asset-source-browser.tsx`), searched
 with the panel's search box. Nothing from a source is downloaded until the
 person adds it; then it is copied into the project's
@@ -926,7 +949,6 @@ example revision under its data directory, so downloaded examples can be played
 or remixed offline. When the bundled catalog switches revisions, the daemon
 removes older revision caches in the background at startup. Remixed projects
 keep their own workspace copies.
-Asset presets are available in the canvas.
 
 ![New project dialog showing Web Game and the available project types](assets/new-project-dialog.webp)
 
@@ -942,11 +964,11 @@ once, with the prompt as its first message: the type comes from the dialog,
 the plugins from the prompt box, the name from the prompt, and the folder from
 Settings → General → Project location. With no model connected, a row in the
 box leads to Settings → Providers and sending waits. The new-project dialog (name, type and folder) opens only when
-something needs the person: a type's plugin asking for access, a chosen type
-that is no longer available, plugins that fail to load, or creating failing or
-being cancelled. The dialog waits while it is made. **Blank project** creates
-an empty project of the selected type the same way, with the default name and
-folder, and opens it; the name can change later. **Choose project** (desktop app) picks an existing folder,
+something needs the person: a chosen type that is no longer available, plugins
+that fail to load, or creating failing or being cancelled. The dialog waits
+while it is made. **Blank project** creates an empty project of the selected
+type right away, with the default name and folder, and opens it (any error
+stays in the dialog without opening a second one; the name can change later). **Choose project** (desktop app) picks an existing folder,
 opening its project if it already has one; both sit at the dialog's foot. The
 dialog offers every project type, narrowed to those the prompt's plugins
 support. The type switcher adds the enabled plugins that set up their own
@@ -1120,6 +1142,17 @@ model opens it in a dialog, where the model can be turned and played. Results
 are not repeated under the response; open a finished turn's work to see them.
 The files remain in the project's media (`.ohmygame/media/generated/`), and
 the conversation keeps their references.
+
+Project asset tiles and the media picker load previews within 160 pixels of the
+viewport. The daemon fits large still JPEG, PNG and WebP files into a 320-pixel
+WebP thumbnail. Still images already within that size are also compressed when
+their files exceed 32 KiB and a new encoding saves bytes. MP4, MOV and WebM
+tiles request a JPEG of the first frame. When the bounded decoder cannot
+provide one, the tile shows a video icon.
+Animated images and other image formats keep their original preview.
+Opening a tile reads the original file. Each gallery reuses up to 96 recent
+image previews (4 MiB total) and releases their display URLs when they leave
+view. The gallery drops its cache when it closes or changes project.
 
 In chat and project assets, a model tile shows a small cube
 until its rendered frame is ready. You can open the model at any time. On
@@ -1381,7 +1414,13 @@ description, and cover in the dialog to publish and get the share link.
 Published ZIPs may be up to 100 MiB. The matching Cloud API accepts up to
 200 MiB per file, 1 GiB after extraction, and 2,000 entries. Deploy the Cloud
 limit update before releasing the client; older services still reject larger
-uploads. Deployment uploads have a ten-minute timeout per attempt.
+uploads. Deployment uploads have a ten-minute timeout per attempt. The daemon
+writes the ZIP to the profile's `cache/game-archives/` directory and computes its
+size and SHA-256 during that write. Retries read the same file. Publishing
+releases it when the request finishes. A build download releases it when the
+stream closes, including when the client disconnects. After a crash, the next
+daemon that acquires this profile's lock removes leftover game ZIPs before
+accepting requests.
 
 The dialog shows what publishes before it does
 (`GET /projects/:projectId/publish/contents`, `publishContents` in
@@ -1434,6 +1473,21 @@ publication details open, and loading the owner's games
 (`GET /community/me/games`) brings every publication up to date. The name can
 only be changed once `pageUrl` is a `/g/<name>` page. The Cloud's rules are in its `docs/publish-v1.md`.
 
+### Account name
+
+The name and picture an account shows in Community, on its games and in games
+it signs in to come from the Cloud's account profile, not from the sign-in's
+own metadata (see `docs/accounts.md` in ohmygame-cloud). The daemon forwards
+`GET /account/profile` and `PATCH /account/profile` `{ displayName }` to the
+Cloud's `/api/profile` with the token in `x-publish-access-token`; the local
+debug account keeps its name in the daemon while it runs. Settings › Account
+shows the profile and has **Change name**, which checks the name with
+`src/shared/account-names.ts`, a copy of the Cloud's rules (1–24 characters,
+nothing invisible, nothing that reads as OhMyGame, 5 changes a day). Until the
+profile loads, or with a Cloud that predates profiles, the app shows the
+GitHub or Google name, else "OhMyGame Creator"; it never shows the email
+address as a name.
+
 ### Community and creator profiles
 
 ![Creator profile with published game covers](assets/community-profile.webp)
@@ -1485,7 +1539,7 @@ them; writing one needs an account (`POST` with `accessToken` and `body`, plain
 text up to 500 characters), and signed-out viewers see a sign-in button instead.
 The commenter can delete their own comment, and the game's creator any comment on
 their game (`DELETE /community/comments/:commentId`). Reads go to the Cloud
-without an account or visitor credential. Hidden games show no comments. Local
+without an account. Hidden games show no comments. Local
 debug publishing keeps comments in memory for the daemon session. The website's
 game page shows the same comments read-only.
 
@@ -1532,7 +1586,7 @@ The Cloud play server considers GET requests for
 web Community players with the same `playUrl`. Lists, covers, assets, other HTML
 pages, HEAD requests, missing files, and explicit preloads do not add views.
 The client reads the latest metrics after the game iframe loads; it does not
-send a view mutation or create a Community visitor identity. Cloud uses a
+send a view mutation. Cloud uses a
 separate signed play cookie for a 10-minute per-browser/game cooldown, a 60-second
 IP/User-Agent fallback for new or unavailable cookies, and a generous shared IP
 quota. Repeated or excessive entries still open normally without adding counts.
@@ -1549,22 +1603,16 @@ in the Cloud Publish contract.
 
 ![Game details display cumulative opens from embedded and shared play](assets/community-view-count.png)
 
-Likes work directly on Community cards without sign-in, support undo, and are
-unique per visitor or account and work. The daemon stores a signed visitor
-credential in `community-visitor.json` under its data directory, scoped to the
-Cloud API URL and readable only by the current user on POSIX systems. It is
-never sent to game frames. Public browsing does not create it; the first anonymous
-like does. Signing in explicitly merges that visitor's likes into the account,
-deduplicates existing likes, and clears the credential after acknowledgement.
-Failed merges preserve the credential for retry without blocking public reads;
-signing out creates a new identity only on the next anonymous mutation.
-A completed like updates the card,
-sort order, and profile total together, even when an earlier refresh is still
-in flight. Clearing application data resets the visitor identity; it does not
-remove likes already stored by Cloud. This is browser/app identity, not a
-hardware device guarantee. Cloud applies shared IP and identity rate limits.
+Likes need an account, like comments: a signed-out player who presses a like
+on a card or a game opens sign-in instead. Likes support undo and are unique per
+account and work. A completed like updates the card, sort order, and profile
+total together, even when an earlier refresh is still in flight. Cloud applies
+shared network and account rate limits.
 
-![Signed-out players can like games directly from Community cards](assets/community-anonymous-like.png)
+Releases before 2026-12 liked anonymously with a visitor credential saved in
+`community-visitor.json` under the daemon's data directory. Cloud no longer
+counts those likes, and the daemon deletes the file at start; that cleanup goes
+in 2027-06.
 
 Community reads opt in to metrics with `?metrics=true`; older service responses
 without metrics show unavailable counts. Cloud access tokens are forwarded
@@ -1573,9 +1621,7 @@ same flows through temporary debug snapshots.
 
 Hosted use requires the Cloud play-count migration and matching API/client rollout.
 The old unique-viewer endpoint and schema are removed. See the Cloud contract
-for deployment and cache-purge instructions. Anonymous likes additionally need
-the anonymous-likes migration and server-side visitor secret; older Cloud
-deployments still allow public browsing but cannot accept anonymous likes.
+for deployment and cache-purge instructions.
 
 The Publish v1 contract is in the
 [`ohmygame-cloud` repository](https://github.com/WhiteTowerAI/ohmygame-cloud/blob/main/docs/publish-v1.md).

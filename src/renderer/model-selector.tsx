@@ -311,7 +311,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
                   return (
                     <button key={group.provider} type="button" role="tab" aria-selected={selected} aria-label={group.providerName} title={group.providerName} onClick={() => browse(group.provider)}>
                       <ProviderMark provider={group.provider} name={group.providerName} />
-                      {selected ? group.providerName : null}
+                      {selected ? <span className="model-picker-tab-name">{group.providerName}</span> : null}
                     </button>
                   );
                 })}

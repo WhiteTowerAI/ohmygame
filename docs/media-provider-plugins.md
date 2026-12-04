@@ -50,8 +50,7 @@ current settings and starts a new task. Small task receipts remain under
 canvas import or job persistence can fail. A new direct agent call is a new task
 and must not replace an uncertain submission. No generation defaults are changed.
 
-Existing image nodes retain their behavior; existing AI image cutout remains a
-prompted redraw. Older canvas readers reject the new field instead of silently
+Existing image nodes retain their behavior. Older canvas readers reject the new field instead of silently
 turning processing into generation. No compatibility migration is needed because
 absence of the field still means generation.
 
@@ -335,7 +334,8 @@ plugin API. Every kind's input also has `modelData` when the model has
   optional `default`. A select's option is its value, or `{ value, title }` to
   show a title, such as `{ "value": "low top-down", "title": "%view.low%" }`.
   The Image node shows choices next to the model and text or numbers as fields,
-  and saves only what the person changed (`data.modelParams`); the agent
+  and saves only what the person changed in `data.params`, beside the node's
+  own `resolution` and `aspectRatio`, which a model can't use as names; the agent
   passes `params` to `generate_image`, and `inspect_media_models` lists them.
   The adapter gets `params` with every setting the model declares, defaults
   filled in. The app refuses a request with a setting the model doesn't
@@ -597,12 +597,33 @@ API 2.38 accepts `statusOnlyOnError: true`. An absent status still requires vali
 audio. An explicit status must be an integer in `successCodes`. JSONL streams
 and adapters without this option require an integer status in every object.
 
+For JSON lines that name each line's type instead of giving a status code, API
+2.39 accepts `eventField` in place of `statusField` and `successCodes`:
+
+```js
+decode: {
+  format: "jsonl",
+  audioField: "audio",
+  messageField: ["error", "message"],
+  eventField: "event",
+  audioEvent: "audio",
+  errorEvent: "error",
+  finalEvent: "final" // optional
+}
+```
+
+Every line needs a string event type. Only lines of the `audioEvent` type carry
+audio; others, such as `ready` or `alignment`, are metadata. A line of the
+`errorEvent` type fails the response with its message. When `finalEvent` is
+given, a stream that ends without it is cut short and fails. The event names are
+different from each other, and the event path can't overlap the audio path.
+
 The host decodes audio outside the sandbox and saves a single owned file before confirming the
 paid receipt. JSON lines may cross network chunks; a final line needs no newline.
 Audio is capped at 64 MiB, encoded input at its Base64 size (or twice the decoded size for hex) plus 8 MiB of framing,
 and non-audio metadata at 8 KiB. Empty/invalid/truncated responses, rejected status,
 invalid UTF-8 and exceeded limits fail without saving partial audio. A stream with
-no vendor completion marker is complete only when its HTTP body ends cleanly;
+no vendor completion marker (`finalEvent`) is complete only when its HTTP body ends cleanly;
 this API does not invent a stronger vendor guarantee.
 
 The response still exposes `file()`; file bytes never enter the VM or journal
@@ -1079,6 +1100,12 @@ and declares `beta: true`. The market record, index checksum and served logo
 also match the verified release. Provenance is published by the release workflow;
 the local verification here validates the registry signature, not SLSA provenance.
 
+`0.2.0` is the GitHub release from
+[official plugins #94](https://github.com/WhiteTowerAI/ohmygame-plugins/pull/94),
+which the app ships. Its archive size and SHA-256 match the signed index record.
+It drops `eleven_text_to_sound_v2` and `music_v1`, which ElevenLabs retired. A saved
+default naming one of them moves to the plugin unchanged and shows as unavailable.
+
 `ELEVENLABS_MIGRATION_PACKAGES` locks those actual published bytes. Preparation
 extracts them as disposable integration fixtures; they do not enter the
 preinstalled plugin index. The read-only package gate requires one matching
@@ -1186,6 +1213,12 @@ entry have been verified. Local acceptance has passed for Ark image/video
 generation and restart recovery, and for BytePlus credentials and video. The
 application must still complete transactional migration and reference/job
 handling before switching existing built-in providers.
+
+`0.2.0`, the GitHub release from
+[official plugins #96](https://github.com/WhiteTowerAI/ohmygame-plugins/pull/96)
+that the app ships, adds Seed Audio 1.5 speech to the Ark provider and keeps the
+image and video models unchanged. Its archive size and SHA-256 match the signed
+index record, and its package digest is pinned beside 0.1.0's.
 
 The application pins that release's npm SHA-512 and indexed directory digest in
 `src/daemon/seedance-migration-package.ts`. Its read-only package preflight accepts
@@ -1387,7 +1420,7 @@ registry. Copy the app data and selected projects while the app is closed.
   review. Counts distinguish built-in and plugin MiniMax references and unknown
   model IDs. Existing schema and cross-node checks still apply; editor layout
   files are read as part of board validation, without saving normalized data.
-- Job inspection reads `canvas/jobs.json` without creating a canvas, marking
+- Job inspection reads `.ohmygame/jobs/` and a `canvas/jobs.json` not yet moved there, without creating a canvas, marking
   running jobs interrupted, or saving history. The application's ordinary load
   path still performs its existing interruption handling. Retry ownership comes
   from saved `input.model`, not the current board or display model; disagreement,
@@ -1887,6 +1920,13 @@ requires a matching managed installation from npm or an official market release,
 and existing app-wide permission grants. Changed files, unreviewed versions,
 disabled/project-only installs and missing grants hold migration; the gate does
 not install, enable, grant or write settings. Profiles with a deferred migration retain the native audio services.
+
+The app ships 0.2.0, the GitHub release from
+[official plugins #97](https://github.com/WhiteTowerAI/ohmygame-plugins/pull/97),
+pinned beside 0.1.1. It requires API 2.39 and adds Speech Synthesis 3.0 as a
+second provider, `seed-tts-3`, which the migration doesn't touch. The first
+provider and its models are unchanged. Its archive size and SHA-256 match the
+signed index record.
 
 ### Doubao / Volcengine settings inspection
 

@@ -8,16 +8,16 @@ import path from "node:path";
 import { isPreviewViewport, MEDIA_MODEL_USAGES } from "../shared/contracts.js";
 import { hasGamePage, withRename, type GameRename } from "../shared/publish-v1.js";
 import { parseProjectAppearance } from "../shared/project-appearance.js";
-import type { MediaModelDefaults, ProjectAppearance, PreviewViewport, ProjectCoverMode, ProjectCoverState, ProjectOrigin, ProjectPackageManager, ProjectRunSettings, ProjectState, ProjectType, PublicationState, ToolJob } from "../shared/contracts.js";
+import type { MediaModelDefaults, MediaModelUsage, ProjectAppearance, PreviewViewport, ProjectCoverMode, ProjectCoverState, ProjectOrigin, ProjectPackageManager, ProjectRunSettings, ProjectState, ProjectType, PublicationState } from "../shared/contracts.js";
 import { defaultProjectName } from "../shared/project-names.js";
 import { buildsWebPreview, isProjectType, isWebRuntimeProjectType, PLUGIN_PROJECT_KINDS, projectEngaged, supportsWebPreview } from "../shared/project-runtime.js";
-import { deleteAssetMetadata, readAssetMetadata, renameAssetMetadata, writeAssetMetadata } from "./asset-metadata.js";
+import { projectAssetAt, readProjectAssets, registerProjectAsset, removeProjectAssets, renameProjectAssets } from "./project-assets.js";
+import type { ProjectAsset } from "../shared/project-assets.js";
 import { getWorkspaceMedia, resolveWorkspaceDirectory, resolveWorkspaceEntry } from "./workspace.js";
 import { legacyLibrary, type LegacyLibrary } from "./legacy-story-assets.js";
 import { isProjectPackageManager } from "./package-manager.js";
-import { removeCanvasAssetReferences, renameCanvasAssetPaths } from "./canvas-workspace.js";
-import { readCanvasAssets } from "./canvas-assets.js";
-import { readCanvasFile, writeCanvasJson } from "./canvas-files.js";
+import { removeCanvasAssetReferences, renameCanvasDocumentLinks } from "./canvas-workspace.js";
+import { canvasViewStorage } from "./canvas-views.js";
 import { writeAudioCompanions } from "./audio-files.js";
 import type { AudioAssetData } from "../shared/audio.js";
 import { ProjectCovers } from "./project-covers.js";
@@ -54,6 +54,7 @@ interface ProjectMetadata extends ProjectPreviewSettings {
   workspacePath?: string;
   publication?: PublicationState;
   mediaModelDefaults?: MediaModelDefaults;
+  mediaGenerationOff?: MediaModelUsage[];
   appearance?: ProjectAppearance;
   /** Where a project from elsewhere came from; missing for one made here. */
   origin?: ProjectOrigin;
@@ -61,7 +62,7 @@ interface ProjectMetadata extends ProjectPreviewSettings {
   engagedAt?: string;
 }
 
-type MetadataChanges = Partial<Pick<ProjectMetadata, "engagedAt" | "pluginType" | "name" | "nameSource" | "updatedAt" | "webPreviewEnabled" | "startupDirectory" | "startupScript" | "packageManager" | "previewPath" | "previewViewport" | "publication" | "mediaModelDefaults" | "appearance" | keyof ProjectPreviewSettings>>;
+type MetadataChanges = Partial<Pick<ProjectMetadata, "engagedAt" | "pluginType" | "name" | "nameSource" | "updatedAt" | "webPreviewEnabled" | "startupDirectory" | "startupScript" | "packageManager" | "previewPath" | "previewViewport" | "publication" | "mediaModelDefaults" | "mediaGenerationOff" | "appearance" | keyof ProjectPreviewSettings>>;
 
 
 export class ProjectWorkspaceError extends Error {
@@ -108,13 +109,17 @@ function assertEditableWorkspacePath(value: string): void {
   if (!plugin && parts[0] === "canvas") throw new ProjectAssetError("Manage Canvas documents and boards in Design", 409);
 }
 
+/** A smaller picture of a media file, such as a 3D model's. */
+type MediaPreview = { bytes: Uint8Array; extension: "png" | "jpg" };
+
 export class ProjectManager {
   readonly #projects = new Map<string, ProjectState>();
   readonly #metadataWrites = new Map<string, Promise<unknown>>();
   /** Where each project's settings are now; see `writeProject`. */
   readonly #settings = new Map<string, SettingsSource>();
   readonly #covers = new ProjectCovers();
-  readonly #assetMetadataWrites = new Map<string, Promise<unknown>>();
+  /** Adds that pick a free name beside the others, one at a time. */
+  readonly #mediaWrites = new Map<string, Promise<unknown>>();
   readonly #workspaceWrites = new Map<string, Promise<unknown>>();
   readonly #projectsDirectory: string;
   readonly #locationFile: string;
@@ -368,12 +373,14 @@ export class ProjectManager {
     return project;
   }
 
-  async setMediaModelDefaults(id: string, defaults: MediaModelDefaults): Promise<ProjectState> {
+  /** A kind is either following the global setting, set to a model, or off: `off` names the kinds turned off. */
+  async setMediaModelDefaults(id: string, defaults: MediaModelDefaults, off: readonly MediaModelUsage[] = []): Promise<ProjectState> {
     const project = this.#projects.get(id);
     if (!project) throw new Error(`Project not found: ${id}`);
-    if (!validMediaModelDefaults(defaults)) throw new Error("Invalid generation model defaults");
+    if (!validMediaModelDefaults(defaults) || !validMediaGenerationOff(off) || off.some((usage) => defaults[usage])) throw new Error("Invalid generation model defaults");
     await this.#save(project, {
       mediaModelDefaults: Object.keys(defaults).length ? structuredClone(defaults) : undefined,
+      mediaGenerationOff: off.length ? MEDIA_MODEL_USAGES.filter((usage) => off.includes(usage)) : undefined,
       updatedAt: new Date().toISOString(),
     });
     return project;
@@ -415,6 +422,7 @@ export class ProjectManager {
       ...(source.previewPath ? { previewPath: source.previewPath } : {}),
       ...(source.previewViewport ? { previewViewport: source.previewViewport } : {}),
       ...(source.mediaModelDefaults ? { mediaModelDefaults: structuredClone(source.mediaModelDefaults) } : {}),
+      ...(source.mediaGenerationOff ? { mediaGenerationOff: [...source.mediaGenerationOff] } : {}),
       ...(source.appearance ? { appearance: structuredClone(source.appearance) } : {}),
       // A copy of a project from elsewhere runs no sooner than the project did.
       ...(source.origin ? { origin: source.origin } : {}),
@@ -429,7 +437,6 @@ export class ProjectManager {
           return path.basename(sourcePath) !== "node_modules" && relative !== AGENT_ATTACHMENTS_DIRECTORY;
         },
       });
-      await bindCanvasHistory(path.join(duplicateDirectory, "workspace"), duplicateId);
       this.#settings.set(duplicateId, await this.#writeProject(duplicateDirectory, path.join(duplicateDirectory, "workspace"), metadata, "pending"));
     } catch (error) {
       await rm(duplicateDirectory, { recursive: true, force: true });
@@ -487,7 +494,6 @@ export class ProjectManager {
       await rename(workspacePath, path.join(staging, "workspace"));
       await migrateProjectLayout(path.join(staging, "workspace"));
       this.#settings.set(id, await this.#writeProject(staging, path.join(staging, "workspace"), metadata, "pending"));
-      await bindCanvasHistory(path.join(staging, "workspace"), id);
       await rename(staging, this.#projectDirectory(id));
     } catch (error) {
       await rm(staging, { recursive: true, force: true });
@@ -651,9 +657,9 @@ export class ProjectManager {
     contents: Uint8Array,
     metadata: {
       prompt?: string;
-      preview?: { bytes: Uint8Array; extension: "png" | "jpg" };
-      /** Which way a 3D model faces, for processing it later. */
-      forwardAxis?: "+X" | "+Z";
+      preview?: MediaPreview;
+      /** What is known of a 3D model, such as which way it faces, for processing it later. */
+      model3d?: ProjectAsset["model3d"];
     } = {},
   ): Promise<string> {
     const project = this.#projects.get(id);
@@ -675,30 +681,36 @@ export class ProjectManager {
     }
     const assetPath = relativePath.split(path.sep).join("/");
     const normalizedPrompt = metadata.prompt?.trim();
-    let previewPath: string | undefined;
-    if (metadata.preview) {
-      await ensureDirectory(path.join(project.workspacePath, PROJECT_DATA_DIRECTORY), true);
-      await ensureDirectory(path.join(project.workspacePath, ...ASSET_PREVIEWS_DIRECTORY.split("/")), true);
-      previewPath = `${ASSET_PREVIEWS_DIRECTORY}/${path.parse(fileName).name}.${metadata.preview.extension}`;
-      const previewDestination = path.join(project.workspacePath, ...previewPath.split("/"));
-      const previewTemporary = `${previewDestination}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(previewTemporary, metadata.preview.bytes, { flag: "wx" });
-        await rename(previewTemporary, previewDestination);
-      } finally {
-        await rm(previewTemporary, { force: true });
-      }
-    }
-    await this.#writeAssetMetadata(id, () => writeAssetMetadata(project.workspacePath, assetPath, {
+    const previewPath = metadata.preview && await this.#writePreview(project, assetPath, metadata.preview);
+    await registerProjectAsset(project.workspacePath, {
+      name: fileName,
+      path: assetPath,
       origin: "generated",
       purpose: "asset",
       ...(normalizedPrompt ? { prompt: normalizedPrompt } : {}),
-      ...(previewPath ? { previewPath } : {}),
-      ...(metadata.forwardAxis ? { axis: metadata.forwardAxis } : {}),
-    }));
+      ...(previewPath ? { preview: previewPath } : {}),
+      ...(metadata.model3d ? { model3d: metadata.model3d } : {}),
+    }, true);
     await this.touch(id);
     if (!unchanged) this.#assetAdded(project, { path: assetPath, origin: "generated", ...(normalizedPrompt ? { prompt: normalizedPrompt } : {}) });
     return assetPath;
+  }
+
+  /** Saves a smaller picture of a media file, such as a 3D model's, returning its path. */
+  async #writePreview(project: ProjectState, assetPath: string, preview: MediaPreview): Promise<string> {
+    await ensureDirectory(path.join(project.workspacePath, PROJECT_DATA_DIRECTORY), true);
+    await ensureDirectory(path.join(project.workspacePath, ...ASSET_PREVIEWS_DIRECTORY.split("/")), true);
+    // Media names repeat once a file is renamed or removed; a preview's name never does, so it can't replace another's.
+    const previewPath = `${ASSET_PREVIEWS_DIRECTORY}/${path.posix.parse(assetPath).name}-${randomUUID().slice(0, 8)}.${preview.extension}`;
+    const destination = path.join(project.workspacePath, ...previewPath.split("/"));
+    const temporary = `${destination}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, preview.bytes, { flag: "wx" });
+      await rename(temporary, destination);
+    } finally {
+      await rm(temporary, { force: true });
+    }
+    return previewPath;
   }
 
   #assetAdded(project: ProjectState, asset: Parameters<NonNullable<ProjectManager["onAssetAdded"]>>[1]): void {
@@ -712,7 +724,8 @@ export class ProjectManager {
   async generatedAssetPrompt(id: string, assetPath: string): Promise<string | undefined> {
     const project = this.#projects.get(id);
     if (!project) throw new Error(`Project not found: ${id}`);
-    return (await readAssetMetadata(project.workspacePath)).prompts[assetPath];
+    const assets = await readProjectAssets(project.workspacePath).then((registry) => registry.assets, () => ({}));
+    return projectAssetAt(assets, assetPath)?.[1].prompt;
   }
 
   /**
@@ -725,7 +738,10 @@ export class ProjectManager {
     id: string,
     name: string,
     source: { file: string } | { bytes: Uint8Array },
-    options: { origin?: "generated" | "imported"; placement?: "asset" | "reference"; prompt?: string; audio?: AudioAssetData; source?: string } = {},
+    options: {
+      origin?: "generated" | "imported"; placement?: "asset" | "reference"; prompt?: string; audio?: AudioAssetData; source?: string;
+      preview?: MediaPreview; model3d?: ProjectAsset["model3d"];
+    } = {},
   ): Promise<string> {
     const project = this.#projects.get(id);
     if (!project) throw new ProjectAssetError("Project not found", 404);
@@ -737,21 +753,27 @@ export class ProjectManager {
       const same = await readFile(path.join(project.workspacePath, ...kept.split("/"))).then((bytes) => Buffer.from(source.bytes).equals(bytes), () => false);
       if (same) return kept;
     }
-    const assetPath = await this.#writeAssetMetadata(id, async () => {
+    const assetPath = await this.#serialize(id, this.#mediaWrites, async () => {
       const added = await this.#storeImportedAsset(id, name, (temporary) => "file" in source
         ? copyFile(source.file, temporary, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
         : writeFile(temporary, source.bytes, { flag: "wx" }),
-      placement === "reference" ? CONVERSATION_REFERENCES_DIRECTORY.split("/") : mediaFolder("imported"));
+      placement === "reference" ? CONVERSATION_REFERENCES_DIRECTORY.split("/") : mediaFolder(origin));
       if (options.audio) await writeAudioCompanions(path.join(project.workspacePath, added), options.audio);
       // A sound copied from another project keeps what its generation recorded beside it.
       else if ("file" in source && await lstat(`${source.file}.audio.json`).then((stats) => stats.isFile(), () => false))
         await copyFile(`${source.file}.audio.json`, path.join(project.workspacePath, `${added}.audio.json`), constants.COPYFILE_EXCL);
-      await writeAssetMetadata(project.workspacePath, added, {
+      const preview = options.preview && await this.#writePreview(project, added, options.preview);
+      await registerProjectAsset(project.workspacePath, {
+        name: path.posix.basename(added),
+        path: added,
         origin: origin === "generated" ? "generated" : "uploaded",
         purpose: placement === "reference" ? "reference" : "asset",
         ...(prompt ? { prompt } : {}),
         ...(options.source ? { source: options.source } : {}),
-      });
+        ...(options.audio ? { audio: options.audio } : {}),
+        ...(preview ? { preview } : {}),
+        ...(options.model3d ? { model3d: options.model3d } : {}),
+      }, true);
       return added;
     });
     if (placement === "asset") this.#assetAdded(project, { path: assetPath, origin, ...(prompt ? { prompt } : {}) });
@@ -762,11 +784,11 @@ export class ProjectManager {
   async sourcedMedia(id: string, source: string): Promise<string | undefined> {
     const project = this.#projects.get(id);
     if (!project) throw new ProjectAssetError("Project not found", 404);
-    const { sources } = await readAssetMetadata(project.workspacePath);
-    for (const [assetPath, recorded] of Object.entries(sources)) {
-      if (recorded !== source) continue;
-      const entry = await lstat(path.join(project.workspacePath, ...assetPath.split("/"))).catch(() => undefined);
-      if (entry?.isFile()) return assetPath;
+    const { assets } = await readProjectAssets(project.workspacePath).catch(() => ({ assets: {} }));
+    for (const asset of Object.values(assets)) {
+      if (asset.source !== source) continue;
+      const entry = await lstat(path.join(project.workspacePath, ...asset.path.split("/"))).catch(() => undefined);
+      if (entry?.isFile()) return asset.path;
     }
     return undefined;
   }
@@ -889,13 +911,19 @@ export class ProjectManager {
         if (!caseOnly || existing.isSymbolicLink() || await realpath(destination) !== source.absolutePath) throw new ProjectAssetError("A file or folder with that name already exists", 409);
       } catch (cause) { if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause; }
       await rename(source.absolutePath, destination);
-      try {
-        await renameCanvasAssetPaths(project.workspacePath, source.relativePath, renamedPath);
-        await this.#writeAssetMetadata(id, () => renameAssetMetadata(project.workspacePath, source.relativePath, renamedPath));
-      } catch (cause) {
+      // Documents link only to recorded media, so only a recorded file's links need following.
+      const recorded = await renameProjectAssets(project.workspacePath, source.relativePath, renamedPath).catch(async (cause: unknown) => {
         await rename(destination, source.absolutePath);
-        await renameCanvasAssetPaths(project.workspacePath, renamedPath, source.relativePath);
         throw cause;
+      });
+      if (recorded) {
+        try {
+          await renameCanvasDocumentLinks(project.workspacePath, source.relativePath, renamedPath);
+        } catch (cause) {
+          await rename(destination, source.absolutePath);
+          await renameProjectAssets(project.workspacePath, renamedPath, source.relativePath);
+          throw cause;
+        }
       }
       await this.touch(id);
       return renamedPath;
@@ -909,14 +937,15 @@ export class ProjectManager {
     await this.#mutateWorkspace(id, async () => {
       const source = await resolveWorkspaceEntry(project.workspacePath, entryPath);
       assertEditableWorkspacePath(source.relativePath);
-      const manifest = await readCanvasAssets(project.workspacePath);
-      const canvasIds = Object.entries(manifest.assets).filter(([, asset]) => asset.path === source.relativePath || asset.path.startsWith(`${source.relativePath}/`)).map(([assetId]) => assetId);
+      // Records this version can't read are left as they are; the file still goes.
+      const { assets } = await readProjectAssets(project.workspacePath).catch(() => ({ assets: {} as Record<string, never> }));
+      const assetIds = Object.entries(assets).filter(([, asset]) => asset.path === source.relativePath || asset.path.startsWith(`${source.relativePath}/`)).map(([assetId]) => assetId);
       const removed = `${source.absolutePath}.${randomUUID()}.removed`;
       await rename(source.absolutePath, removed);
       let previewPaths: string[];
       try {
-        await removeCanvasAssetReferences(project.workspacePath, canvasIds);
-        previewPaths = await this.#writeAssetMetadata(id, () => deleteAssetMetadata(project.workspacePath, source.relativePath));
+        await removeCanvasAssetReferences(project.workspacePath, canvasViewStorage(project), assetIds);
+        previewPaths = (await removeProjectAssets(project.workspacePath, source.relativePath)).previews;
       } catch (cause) {
         await rename(removed, source.absolutePath);
         throw cause;
@@ -929,10 +958,6 @@ export class ProjectManager {
       }
       await this.touch(id);
     });
-  }
-
-  async #writeAssetMetadata<T>(id: string, operation: () => Promise<T>): Promise<T> {
-    return this.#serialize(id, this.#assetMetadataWrites, operation);
   }
 
   async #mutateWorkspace<T>(id: string, operation: () => Promise<T>): Promise<T> {
@@ -1050,6 +1075,8 @@ export class ProjectManager {
     else delete project.previewViewport;
     if (metadata.mediaModelDefaults) project.mediaModelDefaults = metadata.mediaModelDefaults;
     else delete project.mediaModelDefaults;
+    if (metadata.mediaGenerationOff) project.mediaGenerationOff = metadata.mediaGenerationOff;
+    else delete project.mediaGenerationOff;
     if (metadata.publication) project.publication = metadata.publication;
     else delete project.publication;
     if (metadata.origin) project.origin = metadata.origin;
@@ -1177,6 +1204,7 @@ function projectState(
     ...(metadata.previewPath ? { previewPath: metadata.previewPath } : {}),
     ...(metadata.previewViewport ? { previewViewport: metadata.previewViewport } : {}),
     ...(metadata.mediaModelDefaults ? { mediaModelDefaults: metadata.mediaModelDefaults } : {}),
+    ...(metadata.mediaGenerationOff ? { mediaGenerationOff: metadata.mediaGenerationOff } : {}),
     storagePath,
     workspaceLocation: metadata.workspacePath ? "external" : "managed",
     workspaceAvailable,
@@ -1460,6 +1488,7 @@ function parseMetadata(value: unknown, id: string, fallbackUpdatedAt: string): L
     (parsed.previewViewport === undefined || isPreviewViewport(parsed.previewViewport)) &&
     (parsed.workspacePath === undefined || (typeof parsed.workspacePath === "string" && path.isAbsolute(parsed.workspacePath))) &&
     (parsed.mediaModelDefaults === undefined || validMediaModelDefaults(parsed.mediaModelDefaults)) &&
+    (parsed.mediaGenerationOff === undefined || validMediaGenerationOff(parsed.mediaGenerationOff)) &&
     (parsed.publication === undefined || validPublication(parsed.publication)) &&
     (parsed.appearance === undefined || parseProjectAppearance(parsed.appearance) !== undefined) &&
     (parsed.origin === undefined || isProjectOrigin(parsed.origin)) &&
@@ -1495,6 +1524,7 @@ function parseMetadata(value: unknown, id: string, fallbackUpdatedAt: string): L
         ...(workspacePath ? { workspacePath } : {}),
         ...(parsed.publication ? { publication: parsed.publication } : {}),
         ...(parsed.mediaModelDefaults ? { mediaModelDefaults: parsed.mediaModelDefaults } : {}),
+        ...(parsed.mediaGenerationOff?.length ? { mediaGenerationOff: parsed.mediaGenerationOff } : {}),
         ...(appearance && Object.keys(appearance).length ? { appearance } : {}),
         ...(parsed.origin ? { origin: parsed.origin } : {}),
         ...(parsed.engagedAt ? { engagedAt: parsed.engagedAt } : {}),
@@ -1524,6 +1554,7 @@ function metadataFor(project: ProjectState): ProjectMetadata {
     ...(project.previewPath ? { previewPath: project.previewPath } : {}),
     ...(project.previewViewport ? { previewViewport: project.previewViewport } : {}),
     ...(project.mediaModelDefaults ? { mediaModelDefaults: project.mediaModelDefaults } : {}),
+    ...(project.mediaGenerationOff ? { mediaGenerationOff: project.mediaGenerationOff } : {}),
     ...(project.workspaceLocation === "external" ? { workspacePath: project.workspacePath } : {}),
     ...(project.publication ? { publication: project.publication } : {}),
     ...(project.appearance ? { appearance: project.appearance } : {}),
@@ -1764,32 +1795,6 @@ function parseFolderSettings(text: string): ProjectSettings | "unreadable" {
   }
 }
 
-/**
- * Binds copied Canvas generation history to the project that now owns it.
- * Canvas rejects history recorded for another project; node IDs, status,
- * settings and outputs stay intact.
- */
-async function bindCanvasHistory(workspacePath: string, projectId: string): Promise<void> {
-  let jobs: unknown;
-  try {
-    // Retry inputs can contain inline images, exceeding the board-file limit.
-    const history = await readCanvasFile(workspacePath, "jobs.json", Infinity);
-    if (history === undefined) return;
-    jobs = JSON.parse(history) as unknown;
-  } catch {
-    // History that cannot be read stays as copied; Canvas reports it when opened.
-    return;
-  }
-  if (!Array.isArray(jobs)) return;
-  await writeCanvasJson(workspacePath, "jobs.json", (jobs as (ToolJob | null)[]).map((job) => {
-    if (!job?.context || typeof job.context !== "object") return job;
-    // A retry trusts its input's record of what plugins changed; a copied one can't bring its own.
-    const input = (job as { input?: unknown }).input;
-    const { requestedPrompt: _, pluginChanges: __, ...asked } = input && typeof input === "object" ? input as Record<string, unknown> : {};
-    return { ...job, context: { ...job.context, projectId }, ...(input && typeof input === "object" ? { input: asked } : {}) };
-  }));
-}
-
 async function exists(target: string): Promise<boolean> {
   try {
     await access(target);
@@ -1877,6 +1882,10 @@ function validPublication(value: unknown): value is PublicationState {
     (publication.description === undefined || typeof publication.description === "string") &&
     (publication.name === undefined || typeof publication.name === "string") &&
     (publication.pageUrl === undefined || typeof publication.pageUrl === "string");
+}
+
+function validMediaGenerationOff(value: unknown): value is MediaModelUsage[] {
+  return Array.isArray(value) && new Set(value).size === value.length && value.every((usage) => (MEDIA_MODEL_USAGES as readonly unknown[]).includes(usage));
 }
 
 function validMediaModelDefaults(value: unknown): value is MediaModelDefaults {

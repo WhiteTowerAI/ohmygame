@@ -20,7 +20,7 @@ let capabilities: ConversationCapabilities = { plugins: [], skills: [] };
 const createProject = vi.fn(async () => created);
 const createConversation = vi.fn(async () => ({ id: "first" }));
 const getHomeComposerCapabilities = vi.fn(async () => capabilities);
-// Godot's type is the app's own, so only the other plugin type is added to the menu.
+const getProjectFolderType = vi.fn(async (): Promise<{ type?: string }> => ({}));
 const listProjectTypes = vi.fn(async () => [
   { id: "general", title: "General" },
   { id: "ohmygame/godot:godot-game", title: "Godot game", plugin: { id: "ohmygame/godot", version: "1.0.0" } },
@@ -33,6 +33,7 @@ vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   ...(await original<typeof import("../src/renderer/api.js")>()),
   getHomeComposerCapabilities,
   listProjectTypes,
+  getProjectFolderType,
   waitForRuntime: async () => undefined,
   setProjectPlugin,
   createProject,
@@ -104,9 +105,9 @@ describe("new project dialog", () => {
     expect(typeSelect().textContent).toBe("Web Game");
     expect(await typeOptions()).toEqual([
       "Web Game",
-      "Asset Canvas",
-      "Godot",
       "General Game",
+      "Asset Canvas",
+      "Godot game",
       "Tile Map",
     ]);
     const dialog = document.querySelector('[role="dialog"]')!.textContent;
@@ -143,12 +144,12 @@ describe("new project dialog", () => {
       document.querySelector<HTMLInputElement>('[role="dialog"] input')!
         .placeholder,
     ).toBe("Named from the first message");
-    expect(typeSelect().textContent).toBe("Godot");
+    expect(typeSelect().textContent).toBe("Godot game");
     // Only the types it works in; a plugin's type is a General project, so it works there too.
-    expect(await typeOptions()).toEqual(["Godot", "General Game", "Tile Map"]);
+    expect(await typeOptions()).toEqual(["General Game", "Godot game", "Tile Map"]);
 
     await act(async () => button("Create and start").click());
-    expect(createProject).toHaveBeenCalledWith({ type: "godot-game" });
+    expect(createProject).toHaveBeenCalledWith({ projectType: "ohmygame/godot:godot-game" });
     expect(createConversation).toHaveBeenCalledWith("maze");
     expect(onCreated).toHaveBeenCalledWith(created, {
       conversationId: "first",
@@ -263,7 +264,8 @@ describe("new project dialog", () => {
     root = createRoot(container);
     listProjectTypes.mockResolvedValueOnce([]);
     await act(async () => root.render(<ProjectCreateDialog direct firstMessage={message} onClose={() => {}} onCreated={() => {}} />));
-    expect(typeSelect().textContent).toBe("Web Game");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Choose another type");
+    expect(button("Create and start").disabled).toBe(true);
     expect(createProject).not.toHaveBeenCalled();
 
     // Leaving while it is created does not pull the person back to it.
@@ -320,15 +322,15 @@ describe("new project dialog", () => {
     expect(createProject).toHaveBeenCalledWith({ type: "web-game" });
   });
 
-  it("turns on the Godot plugin chosen on Home in the app's Godot type, which does not turn it on", async () => {
+  it("uses the plugin's type for a legacy Godot choice and lets creation turn on the owner", async () => {
     capabilities = { plugins: [{ ...godotPlugin, projectTypes: [...godotPlugin.projectTypes], off: true }], skills: [] };
     await act(async () => root.render(
       <ProjectCreateDialog firstMessage={{ prompt: "@Godot Make a maze", mentions: [godot], attachments: [], mode: "normal", type: "godot-game" }}
         onClose={() => {}} onCreated={() => {}} />,
     ));
     await act(async () => button("Create and start").click());
-    expect(createProject).toHaveBeenCalledWith({ type: "godot-game" });
-    expect(setProjectPlugin).toHaveBeenCalledWith("maze", "ohmygame/godot", true);
+    expect(createProject).toHaveBeenCalledWith({ projectType: "ohmygame/godot:godot-game" });
+    expect(setProjectPlugin).not.toHaveBeenCalled();
   });
 
   it("waits for the plugins before creating, so the type follows the starting plugin", async () => {
@@ -348,7 +350,7 @@ describe("new project dialog", () => {
       button("Create and start").click();
     });
     expect(createProject).toHaveBeenCalledTimes(1);
-    expect(createProject).toHaveBeenCalledWith({ type: "godot-game" });
+    expect(createProject).toHaveBeenCalledWith({ projectType: "ohmygame/godot:godot-game" });
   });
 
   it("offers a retry when the plugins fail to load", async () => {
@@ -361,7 +363,7 @@ describe("new project dialog", () => {
     capabilities = { plugins: [{ ...godotPlugin, projectTypes: [...godotPlugin.projectTypes] }], skills: [] };
     await act(async () => button("Retry").click());
     expect(document.querySelector('[role="dialog"] [role="alert"]')).toBeNull();
-    expect(typeSelect().textContent).toBe("Godot");
+    expect(typeSelect().textContent).toBe("Godot game");
     expect(button("Create and start").disabled).toBe(false);
   });
 
@@ -378,6 +380,42 @@ describe("new project dialog", () => {
     await render();
     expect(location()?.textContent).toBe("/Users/me/Games");
     expect(hint()).toContain("A new folder named after the project is made here.");
+  });
+
+  it("waits for the imported folder's type before creating it", async () => {
+    let identified!: (value: { type: string }) => void;
+    getProjectFolderType.mockReturnValueOnce(new Promise((resolve) => { identified = resolve; }));
+    const folder = "/Users/me/Games/godot";
+    await act(async () => root.render(<ProjectCreateDialog initialWorkspacePath={folder} onClose={() => {}} onCreated={() => {}} />));
+    expect(button("Create").disabled).toBe(true);
+    await act(async () => button("Create").click());
+    expect(createProject).not.toHaveBeenCalled();
+    await act(async () => identified({ type: "godot-game" }));
+    expect(typeSelect().textContent).toBe("Godot game");
+    await act(async () => button("Create").click());
+    expect(createProject).toHaveBeenCalledWith({ projectType: "ohmygame/godot:godot-game", workspacePath: folder });
+  });
+
+  it("can retry a failed folder inspection without creating it as the default type", async () => {
+    getProjectFolderType.mockRejectedValueOnce(new Error("folder unreadable")).mockResolvedValueOnce({ type: "godot-game" });
+    await act(async () => root.render(<ProjectCreateDialog direct initialWorkspacePath="/games/godot" onClose={() => {}} onCreated={() => {}} />));
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("folder unreadable");
+    expect(button("Create").disabled).toBe(true);
+    await act(async () => button("Retry").click());
+    expect(typeSelect().textContent).toBe("Godot game");
+    expect(button("Create").disabled).toBe(false);
+    expect(createProject).not.toHaveBeenCalled();
+  });
+
+  it("keeps the person's type choice when a folder lookup finishes later", async () => {
+    let identified!: (value: { type: string }) => void;
+    getProjectFolderType.mockReturnValueOnce(new Promise((resolve) => { identified = resolve; }));
+    await act(async () => root.render(<ProjectCreateDialog initialWorkspacePath="/games/mixed" onClose={() => {}} onCreated={() => {}} />));
+    await act(async () => typeSelect().click());
+    const general = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent?.startsWith("General Game"))!;
+    await act(async () => general.click());
+    await act(async () => identified({ type: "godot-game" }));
+    expect(typeSelect().textContent).toBe("General Game");
   });
 
   it("opens a blank project without a conversation", async () => {

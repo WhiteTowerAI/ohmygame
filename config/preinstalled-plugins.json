@@ -58,19 +58,19 @@
     {
       "type": "release",
       "pluginId": "doubao-voice",
-      "releaseId": "doubao-voice-0.1.1",
+      "releaseId": "doubao-voice-0.2.0",
       "repository": "WhiteTowerAI/ohmygame-plugins",
-      "tag": "doubao-voice-v0.1.1",
-      "commit": "02c0fb3798d085d4a436e9cab57a0cf6f185323b",
-      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/doubao-voice-v0.1.1/doubao-voice-0.1.1.zip",
+      "tag": "doubao-voice-v0.2.0",
+      "commit": "1711efa9a2914ada71031aae26ea801277e475c5",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/doubao-voice-v0.2.0/doubao-voice-0.2.0.zip",
       "release": {
         "id": "ohmygame/doubao-voice",
-        "version": "0.1.1",
-        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/doubao-voice/0.1.1-cdedf9a62d7a6d72fcaf4257eee489fecea4ba07a1242bc5e0ae4a443f31e533.zip",
-        "size": 16673,
-        "sha256": "cdedf9a62d7a6d72fcaf4257eee489fecea4ba07a1242bc5e0ae4a443f31e533",
+        "version": "0.2.0",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/doubao-voice/0.2.0-677ff3a86a6e2502d9bb68780d1a587eb781e3956010665d22373bf42eb1d849.zip",
+        "size": 19307,
+        "sha256": "677ff3a86a6e2502d9bb68780d1a587eb781e3956010665d22373bf42eb1d849",
         "key": "ohmygame-market-1",
-        "signature": "oN3YFbZn5uHmlFgXmAAB4nba4pKbLqejSWdxL1JI0EcsmHBwc+CBivMVUUS2QYT4Byr30HnQ2M4pNo/G+88JBw=="
+        "signature": "IwEwPjX7omdzjI8e6O/RV/JczXkeLenNEBP7S53ZhalTGn1prpgprqmhqX9dLxEK2y7Vhxj0ANx4m1u7iM00Bg=="
       }
     },
     {
@@ -94,55 +94,37 @@
     {
       "type": "release",
       "pluginId": "elevenlabs",
-      "releaseId": "elevenlabs-0.1.0",
+      "releaseId": "elevenlabs-0.2.0",
       "repository": "WhiteTowerAI/ohmygame-plugins",
-      "tag": "elevenlabs-v0.1.0",
-      "commit": "787b4239e90dcb97a1ec488296c1fd3796bf862f",
-      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/elevenlabs-v0.1.0/elevenlabs-0.1.0.zip",
+      "tag": "elevenlabs-v0.2.0",
+      "commit": "0679ea757e722a45bd910cb8e9ca2ea84dfdc124",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/elevenlabs-v0.2.0/elevenlabs-0.2.0.zip",
       "release": {
         "id": "ohmygame/elevenlabs",
-        "version": "0.1.0",
-        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/elevenlabs/0.1.0-41d25ba9b3ef4c23471d34e04bcd12a647f6b0ae6f9362418b8d20de0c2e5d95.zip",
-        "size": 12843,
-        "sha256": "41d25ba9b3ef4c23471d34e04bcd12a647f6b0ae6f9362418b8d20de0c2e5d95",
+        "version": "0.2.0",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/elevenlabs/0.2.0-54c42a21100262649682a19af7711d9c215091e101bf9856f812698ae0883535.zip",
+        "size": 13027,
+        "sha256": "54c42a21100262649682a19af7711d9c215091e101bf9856f812698ae0883535",
         "key": "ohmygame-market-1",
-        "signature": "ajYti7K2Flkoer9oSBnwLp0SVUqHL2uDpanRc1MMEfV0FM3Q/nGR3MLUyC2SckzlXtDa+C+KnOtp/nmftRrHBA=="
-      }
-    },
-    {
-      "type": "release",
-      "pluginId": "game-studio",
-      "releaseId": "game-studio-0.1.3",
-      "repository": "WhiteTowerAI/ohmygame-plugins",
-      "tag": "game-studio-v0.1.3",
-      "commit": "8646665e6385df9eb4d82dc13714af0388a04210",
-      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/game-studio-v0.1.3/game-studio-0.1.3.zip",
-      "release": {
-        "id": "ohmygame/game-studio",
-        "version": "0.1.3",
-        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/game-studio/0.1.3-9b0015db25af4e85d73ea8c8cebb9f57d38cefad90e67013929f2c48a17ce873.zip",
-        "size": 14000,
-        "sha256": "9b0015db25af4e85d73ea8c8cebb9f57d38cefad90e67013929f2c48a17ce873",
-        "key": "ohmygame-market-1",
-        "signature": "Lo9tM7hmSmXo6V/U/2H1qR9CNEMzVx6U86JrmezXUdtUJ8t7TbiIKSTzwxL+XgEJ7rO0dEZUxoJCyOsuu9dnCg=="
+        "signature": "XRQyVWp88iRBiOs6Yv6jQpZNYyCVGMjKYF7GudNhIOt9ALXfNIXuwfaCW2EtMzyDIpXOLBrV9R9R3llxwYP/Aw=="
       }
     },
     {
       "type": "release",
       "pluginId": "godot",
-      "releaseId": "godot-1.0.3",
+      "releaseId": "godot-1.0.4",
       "repository": "WhiteTowerAI/ohmygame-plugins",
-      "tag": "godot-v1.0.3",
-      "commit": "787b4239e90dcb97a1ec488296c1fd3796bf862f",
-      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/godot-v1.0.3/godot-1.0.3.zip",
+      "tag": "godot-v1.0.4",
+      "commit": "956b427a58b042380c7ef612b3b46acaf43ccd2f",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/godot-v1.0.4/godot-1.0.4.zip",
       "release": {
         "id": "ohmygame/godot",
-        "version": "1.0.3",
-        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/godot/1.0.3-2a3af82976e89e648cce331933582a05c6c8c620df55177b83b73b9598a5bf9b.zip",
-        "size": 28456,
-        "sha256": "2a3af82976e89e648cce331933582a05c6c8c620df55177b83b73b9598a5bf9b",
+        "version": "1.0.4",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/godot/1.0.4-5b58b024b6218372ebcbcb25bc5feeadbb1d171a7265aceecc9853959d435ed8.zip",
+        "size": 47384,
+        "sha256": "5b58b024b6218372ebcbcb25bc5feeadbb1d171a7265aceecc9853959d435ed8",
         "key": "ohmygame-market-1",
-        "signature": "qSdq3WrNyhtHHm7FuSH7NggB+GOyY6rVf15lmSR2j54VAcZH1tDdv7lafZPiXmTYvSd9pplQpYoticZzaHpgCw=="
+        "signature": "R39soegX3NWwkVdzPXQdJD7UaQ6qxBdltpo3I5U5ho9NJb4cA7oH2ekMT986lYbVNfE09nNpexy8vWkZxjc7Ag=="
       }
     },
     {
@@ -202,19 +184,19 @@
     {
       "type": "release",
       "pluginId": "seedance",
-      "releaseId": "seedance-0.1.0",
+      "releaseId": "seedance-0.2.0",
       "repository": "WhiteTowerAI/ohmygame-plugins",
-      "tag": "seedance-v0.1.0",
-      "commit": "787b4239e90dcb97a1ec488296c1fd3796bf862f",
-      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/seedance-v0.1.0/seedance-0.1.0.zip",
+      "tag": "seedance-v0.2.0",
+      "commit": "a65fde1d519654a981ac697e881cb647cf554723",
+      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/seedance-v0.2.0/seedance-0.2.0.zip",
       "release": {
         "id": "ohmygame/seedance",
-        "version": "0.1.0",
-        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/seedance/0.1.0-128b66459e1961c60120769fe7661f31723aedf20307baf09a7a32eaf8a7062c.zip",
-        "size": 14291,
-        "sha256": "128b66459e1961c60120769fe7661f31723aedf20307baf09a7a32eaf8a7062c",
+        "version": "0.2.0",
+        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/seedance/0.2.0-c4c4a7efb530eb546c216567e785f97fe1bcfbdd9e1ce3123274583a616d36d8.zip",
+        "size": 15863,
+        "sha256": "c4c4a7efb530eb546c216567e785f97fe1bcfbdd9e1ce3123274583a616d36d8",
         "key": "ohmygame-market-1",
-        "signature": "fggo9tjNCyDnp0L2R0nNFFDDD/vmdxT1YwxvDmwrdRmS3mKrga0BERS5HfqiLCS4wOGaqGdj4/okQe1ttB3ABA=="
+        "signature": "uC2yzS2t2M8yTWOiVIiDaxK/F+GDw53BHTm9T0iOQNerVIR4q8l7Y3ahPT8leFuN4Bus+KbxE/vFUKugPhsOCw=="
       }
     },
     {
@@ -305,24 +287,6 @@
         "sha256": "70cb3e30b9e7298706bba8c5d956217e44b0e579355d9799c038fe053d8d8632",
         "key": "ohmygame-market-1",
         "signature": "XKr6yio6MW7yBUIJvL3qyFJeIWp8SEnknktWI32daa7U0C8FP8GO3CaCEXb8/APr+bjp/m/UYWOO5QPVKUnHCA=="
-      }
-    },
-    {
-      "type": "release",
-      "pluginId": "web-game-studio",
-      "releaseId": "web-game-studio-0.1.2",
-      "repository": "WhiteTowerAI/ohmygame-plugins",
-      "tag": "web-game-studio-v0.1.2",
-      "commit": "787b4239e90dcb97a1ec488296c1fd3796bf862f",
-      "github": "https://github.com/WhiteTowerAI/ohmygame-plugins/releases/download/web-game-studio-v0.1.2/web-game-studio-0.1.2.zip",
-      "release": {
-        "id": "ohmygame/web-game-studio",
-        "version": "0.1.2",
-        "url": "https://plugins.ohmygame.ai/plugins/packages/ohmygame/web-game-studio/0.1.2-57573a649e8bd9f7c9c403e19bd7be51a4fc7f86963e08a9b2a0c3711a4d940c.zip",
-        "size": 24131,
-        "sha256": "57573a649e8bd9f7c9c403e19bd7be51a4fc7f86963e08a9b2a0c3711a4d940c",
-        "key": "ohmygame-market-1",
-        "signature": "JiwT7+x/I6peMdiR+PZjgDQe252SxoZICz03zroMOUMM8TGS3yADeI7xCNeAl44Xc5kPtSCdz2wbBh6Odq+iCA=="
       }
     },
     {

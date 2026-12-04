@@ -4,7 +4,6 @@ import type { CanvasDocumentDetail, CanvasDocumentGenerationRequest, CanvasDocum
 import type { CanvasBoardDetail, CanvasWorkspaceDetail, CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 import type { CanvasMediaOperation } from "../shared/media-tools.js";
-import type { PixelArtCheckBatch } from "../shared/pixel-art-check.js";
 import { request } from "./api.js";
 import type { WorkspaceRequestInit } from "./workspace-version.js";
 import { t } from "./i18n.js";
@@ -48,8 +47,7 @@ export type CanvasMediaResult =
   | { kind: "asset"; asset: CanvasAssetCatalogEntry }
   | { kind: "assets"; assets: CanvasAssetCatalogEntry[] }
   | { kind: "download"; path: string; name: string; mediaType: string; frameCount?: number }
-  | { kind: "text"; text: string }
-  | { kind: "pixel-check"; checks: PixelArtCheckBatch };
+  | { kind: "text"; text: string };
 export const runCanvasMedia = (id: string, input: CanvasMediaRequest): Promise<CanvasMediaResult> => request(`${base(id)}/media`, { method: "POST", body: JSON.stringify(input) });
 
 export const createCanvasTable = (id: string, title: string, version?: string): Promise<CanvasTableDetail> => canvasRequest(`${base(id)}/tables`, { method: "POST", body: JSON.stringify({ title }), workspaceVersion: version });
