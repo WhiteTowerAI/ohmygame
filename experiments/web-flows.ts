@@ -57,14 +57,23 @@ const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebK
 writeFileSync(env.OMG_CODEX!, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-codex.ts"))} "$@"\n`, { mode: 0o755 });
 
 try {
-  omg(["new", "first"]);
   const browser = await launchBrowser();
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.on("pageerror", (error) => console.error(`page error: ${error.message}`));
 
+  // No project yet: the first steps, with the agent (the test entries' fake one) already there.
   await page.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
+  await page.waitForSelector(".first-steps li.is-done:has-text('Install Claude Code or Codex')");
+  await page.click(".first-steps button:has-text('Open an example')");
+  await page.waitForSelector(".ui-dialog [aria-checked=true]:has-text('Example'), .ui-dialog [aria-pressed=true]:has-text('Example'), .ui-dialog [aria-selected=true]:has-text('Example')");
+  await page.keyboard.press("Escape");
+  step("No project yet: the first steps mark the agent as installed, and Open an example opens New project on the examples");
+
+  omg(["new", "first"]);
+  await page.reload();
   await page.waitForSelector("text=first");
-  step("omg open signs in and lists the project");
+  if (await page.locator(".first-steps").count()) throw new Error("The first steps stayed after the first project");
+  step("omg open signs in and lists the project; the first steps are gone");
 
   await page.click("text=New project");
   const suggested = await page.inputValue(".ui-dialog input");

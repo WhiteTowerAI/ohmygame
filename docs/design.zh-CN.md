@@ -15,7 +15,7 @@
 - 顶栏只有：标识、生成中的任务数（有任务时才出现）、「New game」。没有页面标题、没有搜索（项目多了再加）。
 - 一行最多 5 张卡片。卡片 = 封面 + 名字 + 最近使用时间。封面是最近一次试玩的最后一张截图（`omg projects` 的 `cover`），没试玩过就是空的灰块，写「Not played yet」。
 - 文件夹不见了的项目：封面变淡，写「Folder missing」；不在主界面放删除按钮，`omg projects --forget-missing` 已经够用，界面里放进卡片的右键菜单。
-- 空状态（[截图](design/shots/empty-dark.png)）：四格线框图、一句话、一个按钮，并给出 Agent 用的命令 `omg new my-game`。界面和 Agent 做的是同一件事。
+- 空状态是「做第一个游戏」三步（M15）：装 Claude Code 或 Codex（`omg doctor` 的 Agents 通过就打勾，没装就列出各自的安装命令，回到页面时再查一次）、打开一个示例（打开「新建项目」并选好「示例」）、在项目对话里说要做什么。不另开引导页；有了第一个项目，项目列表代替它，它就不再出现。没有项目时，顶上的「缺东西」提示不再重复 Agents 这一条。
 - 手机（[截图](design/shots/projects-phone-dark.png)）：两列。
 
 ### 项目页（`/p/<项目>`）

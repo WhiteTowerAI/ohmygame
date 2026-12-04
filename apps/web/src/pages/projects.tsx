@@ -4,24 +4,26 @@ import { type DragEvent, type FormEvent, useEffect, useRef, useState } from "rea
 import { navigate } from "../app.tsx";
 import { ago, engine, type Project, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { Archive, FolderOpen, MoreHorizontal, Plus, Spinner } from "../icons.ts";
+import { Archive, Check as Tick, FolderOpen, MoreHorizontal, Plus, Spinner } from "../icons.ts";
 import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { Alert, Button, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, SegmentedControl, Select } from "../ui/index.ts";
 import { filesInEntry, filesInPicked } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
-import { Generating } from "./parts.tsx";
+import { CopyCommand, Generating } from "./parts.tsx";
 import { type Check, checkTitle } from "./settings.tsx";
 
 export function Projects({ paid }: { paid: Set<string> }) {
   const projects = useProjects();
   const [query, setQuery] = useState("");
   // The project rail's + comes here as /?new.
-  const [creating, setCreating] = useState(() => {
+  const [creating, setCreating] = useState<false | "template" | "example">(() => {
     const asked = new URLSearchParams(location.search).has("new");
     if (asked) history.replaceState(null, "", "/");
-    return asked;
+    return asked && "template";
   });
+  const checks = useChecks();
+  const empty = projects?.length === 0;
 
   const shown = projects?.filter((project) => project.name.toLowerCase().includes(query.trim().toLowerCase()));
   return (
@@ -37,22 +39,16 @@ export function Projects({ paid }: { paid: Set<string> }) {
           actions={
             <div className="projects-controls">
               <Generating paid={paid} />
-              <Button variant="primary" icon={<Plus size="sm" />} onClick={() => setCreating(true)}>
+              <Button variant="primary" icon={<Plus size="sm" />} onClick={() => setCreating("template")}>
                 {t("sidebar.newProject")}
               </Button>
             </div>
           }
         />
-        <Missing />
-        {!projects ? null : projects.length === 0 ? (
-          <Empty
-            title={t("projects.emptyTitle")}
-            description={
-              <>
-                {t("projects.emptyDescription")} <code>omg new my-game</code>
-              </>
-            }
-          />
+        {/* With no project yet, the first steps say what's missing for chats themselves. */}
+        <Missing checks={checks?.filter((check) => !(empty && check.name === "Agents"))} />
+        {!projects ? null : empty ? (
+          <FirstSteps agents={checks?.find((check) => check.name === "Agents")} onStart={setCreating} />
         ) : shown!.length === 0 ? (
           <Empty title={t("projects.noMatch", { query: query.trim() })} />
         ) : (
@@ -63,7 +59,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
           </div>
         )}
       </div>
-      {creating && projects && <NewProject suggested={suggestFolder(projects)} onClose={() => setCreating(false)} />}
+      {creating && projects && <NewProject suggested={suggestFolder(projects)} start={creating} onClose={() => setCreating(false)} />}
     </PageFrame>
   );
 }
@@ -160,13 +156,13 @@ type Source = { name: string; zip: File } | { name: string; files: PickedFile[] 
 
 const fileSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
-function NewProject({ suggested, onClose }: { suggested: string; onClose: () => void }) {
+function NewProject({ suggested, start, onClose }: { suggested: string; start: "template" | "example"; onClose: () => void }) {
   const [folder, setFolder] = useState(suggested);
   const [templates, setTemplates] = useState<Template[]>();
   const [template, setTemplate] = useState<string>();
   const [examples, setExamples] = useState<Example[]>([]);
   const [example, setExample] = useState<string>();
-  const [from, setFrom] = useState<"template" | "example" | "file">("template");
+  const [from, setFrom] = useState<"template" | "example" | "file">(start);
   const [source, setSource] = useState<Source>();
   const [over, setOver] = useState(false);
   const zipInput = useRef<HTMLInputElement>(null);
@@ -204,8 +200,16 @@ function NewProject({ suggested, onClose }: { suggested: string; onClose: () => 
   useEffect(() => {
     void engine
       .run("project_examples", {})
-      .then((result) => setExamples((result.data as { examples: Example[] }).examples))
-      .catch(() => {});
+      .then((result) => {
+        const listed = (result.data as { examples: Example[] }).examples;
+        setExamples(listed);
+        // Opened for an example: the first is picked, or templates when this engine has none.
+        if (start === "example") {
+          if (listed[0]) pickExample(listed[0].id);
+          else setFrom("template");
+        }
+      })
+      .catch(() => start === "example" && setFrom("template"));
   }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -382,15 +386,25 @@ function NewProject({ suggested, onClose }: { suggested: string; onClose: () => 
   );
 }
 
-/** A notice when this computer lacks something Next needs (`omg doctor`'s ✗), leading to the settings that say what. */
-function Missing() {
-  const [missing, setMissing] = useState<Check[]>([]);
+/** `omg doctor`'s checks, asked again when the person comes back to the page (from installing an agent, say). */
+function useChecks(): Check[] | undefined {
+  const [checks, setChecks] = useState<Check[]>();
   useEffect(() => {
-    engine
-      .run("doctor", {})
-      .then((result) => setMissing((result.data as { checks: Check[] }).checks.filter((check) => check.status === "fail")))
-      .catch(() => {});
+    const check = () =>
+      void engine
+        .run("doctor", {})
+        .then((result) => setChecks((result.data as { checks: Check[] }).checks))
+        .catch(() => {});
+    check();
+    addEventListener("focus", check);
+    return () => removeEventListener("focus", check);
   }, []);
+  return checks;
+}
+
+/** A notice when this computer lacks something Next needs (`omg doctor`'s ✗), leading to the settings that say what. */
+function Missing({ checks }: { checks: Check[] | undefined }) {
+  const missing = checks?.filter((check) => check.status === "fail") ?? [];
   if (!missing.length) return null;
   return (
     <div className="projects-missing">
@@ -406,5 +420,57 @@ function Missing() {
         {missing.map((check) => checkTitle(check.name)).join(" · ")}
       </Alert>
     </div>
+  );
+}
+
+/** No project yet: the three steps to a first game, in place of the empty list; a first project ends them. */
+function FirstSteps({ agents, onStart }: { agents: Check | undefined; onStart: (from: "example") => void }) {
+  const ready = agents?.status === "ok";
+  const steps = [
+    {
+      title: t("projects.firstAgent"),
+      done: ready,
+      body: ready ? (
+        <p>{t("projects.firstAgentReady")}</p>
+      ) : (
+        <>
+          <p>{t("projects.firstAgentHint")}</p>
+          {agents?.commands?.map((command) => (
+            <div key={command.command} className="first-step-command">
+              {command.label && <span>{command.label}</span>}
+              <CopyCommand command={command.command} />
+            </div>
+          ))}
+        </>
+      ),
+    },
+    {
+      title: t("projects.firstStart"),
+      body: (
+        <>
+          <p>{t("projects.firstStartHint")}</p>
+          <Button onClick={() => onStart("example")}>{t("projects.firstStartAction")}</Button>
+        </>
+      ),
+    },
+    { title: t("projects.firstSay"), body: <p>{t("projects.firstSayHint")}</p> },
+  ];
+  return (
+    <section className="first-steps" aria-labelledby="first-steps-title">
+      <h2 id="first-steps-title">{t("projects.firstTitle")}</h2>
+      <ol>
+        {steps.map((step, index) => (
+          <li key={step.title} className={step.done ? "is-done" : undefined}>
+            <span className="first-step-mark" aria-hidden="true">
+              {step.done ? <Tick size="sm" /> : index + 1}
+            </span>
+            <div className="first-step-body">
+              <strong>{step.title}</strong>
+              {step.body}
+            </div>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
