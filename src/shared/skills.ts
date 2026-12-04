@@ -135,7 +135,7 @@ export interface MarketSkill {
   publisher: string;
   /** The GitHub repository it's published from, `owner/repo`. */
   repository?: string;
-  /** The publisher's GitHub avatar. */
+  /** The publisher's GitHub id, for their avatar from `/skills/market/avatars/:id`. */
   avatar?: string;
   description: string;
   categories: string[];

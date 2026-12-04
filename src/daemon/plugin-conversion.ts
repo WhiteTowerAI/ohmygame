@@ -375,7 +375,7 @@ async function copyLinked(text: string, { root, folder, destination, named }: {
 }
 
 /** `SKILL.md` with its frontmatter naming the Skill as its folder is named, and a description. */
-function frontmatter(text: string, name: string, description: string | undefined): string {
+export function frontmatter(text: string, name: string, description: string | undefined): string {
   const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---(?:[ \t]*\r?\n|$)/.exec(text);
   const newline = text.includes("\r\n") ? "\r\n" : "\n";
   // Through the YAML structure, so block scalars and quoted keys stay valid.

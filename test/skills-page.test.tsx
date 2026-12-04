@@ -28,6 +28,7 @@ const api = {
   listMarketSkills: vi.fn(async () => market),
   listSkillUpdates: vi.fn(async () => updates),
   readMarketAsset: vi.fn(async () => new Blob(["png"])),
+  readSkillMarketAvatar: vi.fn(async () => new Blob(["png"])),
   installMarketSkill: vi.fn(async () => ({ installed: [skill("lead"), skill("helper")], notes: [] })),
   updateMarketSkill: vi.fn(async () => ({ installed: [skill("hit-feel")], notes: [] })),
 };
@@ -304,7 +305,7 @@ describe("SkillsPage", () => {
     await act(async () => inList("Kit").click());
     expect(title()).toBe("Kit");
     expect(open()!.querySelector('.skills-open-section[aria-label="Installs with"]')?.textContent).toBe("Installs withHelperhelper description");
-    expect(open()!.querySelector(".skills-open-props")?.textContent).toBe("Call it with$kitSize2 KB");
+    expect(open()!.querySelector(".skills-open-props")?.textContent).toBe("Publisher@ohmygameCall it with$kitSize2 KB");
     await act(async () => open()!.querySelector<HTMLButtonElement>(".skills-open-back")!.click());
 
     await act(async () => button("Install collection", open()!)!.click());
@@ -313,14 +314,53 @@ describe("SkillsPage", () => {
     const { ApiError } = await vi.importActual<typeof import("../src/renderer/api.js")>(path.resolve("src/renderer/api.ts"));
     api.installMarketSkill.mockRejectedValueOnce(new ApiError("Kit is in Star Miner already.", 409, "skill-taken"));
     await act(async () => targets[1]!.click());
-    expect(api.installMarketSkill).toHaveBeenCalledWith({ id: "ohmygame/kit", collection: true }, { scope: "project", project: "p1" }, false);
+    expect(api.installMarketSkill).toHaveBeenCalledWith({ id: "ohmygame/kit", collection: true }, { scope: "project", project: "p1" }, undefined);
     const ask = [...document.querySelectorAll('[role="dialog"]')].find((each) => each !== open())!;
     expect(ask.textContent).toContain("Replace Kit?");
     await act(async () => button("Replace and install", ask)!.click());
-    expect(api.installMarketSkill).toHaveBeenLastCalledWith({ id: "ohmygame/kit", collection: true }, { scope: "project", project: "p1" }, true);
+    expect(api.installMarketSkill).toHaveBeenLastCalledWith({ id: "ohmygame/kit", collection: true }, { scope: "project", project: "p1" }, "replace");
     expect(api.installMarketSkill).toHaveBeenCalledTimes(2);
     expect(onOpenSkill).toHaveBeenCalledWith({ scope: "project", name: "kit", project: "p1" });
     expect(open()).toBeNull();
+  });
+
+  it("shows who published a community Skill, finds it by them, and installs it beside a Skill of its name", async () => {
+    market = {
+      status: "ok",
+      categories: [{ id: "assets", name: "Assets" }],
+      collections: [],
+      skills: [marketSkill("pixel-16"), marketSkill("pixel-16", { id: "alice/pixel-16", publisher: "alice", repository: "alice/skills", avatar: "1" })],
+    };
+    await render();
+    const cards = () => [...host.querySelectorAll(".skills-card")];
+    expect(cards().length).toBe(2);
+    // OhMyGame's needs no byline; another publisher's has one, with their avatar.
+    expect(cards().map((card) => card.querySelector(".skills-card-publisher")?.textContent ?? "")).toEqual(["", "@alice"]);
+    expect(api.readSkillMarketAvatar).toHaveBeenCalledWith("1");
+    const search = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await type(search, "alice");
+    expect(cards().length).toBe(1);
+    await type(search, "");
+
+    await act(async () => cards()[1]!.querySelector<HTMLButtonElement>(".skills-card-open")!.click());
+    const open = document.querySelector<HTMLElement>(".discover-dialog")!;
+    expect(open.querySelector(".skills-open-props")?.textContent).toBe("Publisher@aliceRepositoryalice/skillsCall it with$pixel-16Size2 KB");
+    expect(open.querySelector<HTMLAnchorElement>(".skills-open-props a")?.href).toBe("https://github.com/alice/skills");
+
+    // Our pixel-16 is there: Alice's goes beside it under her name, or replaces it.
+    const { ApiError } = await vi.importActual<typeof import("../src/renderer/api.js")>(path.resolve("src/renderer/api.ts"));
+    api.installMarketSkill.mockRejectedValueOnce(new ApiError("There is already a Skill named pixel-16.", 409, "skill-taken", ["pixel-16"]));
+    await act(async () => button("Install", open)!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>(".ui-popover-menu [role^='menuitem']")!.click());
+    const ask = [...document.querySelectorAll('[role="dialog"]')].find((each) => each !== open)!;
+    expect(ask.textContent).toContain("You already have a Skill named pixel-16");
+    expect(ask.textContent).toContain("Keep both installs this one as pixel-16-alice.");
+    expect(button("Replace and install", ask)).toBeDefined();
+    api.installMarketSkill.mockResolvedValueOnce({ installed: [skill("pixel-16-alice", { source: { type: "market", id: "alice/pixel-16", version: "a".repeat(16) } })], notes: [] });
+    await act(async () => button("Keep both", ask)!.click());
+    expect(api.installMarketSkill).toHaveBeenLastCalledWith({ id: "alice/pixel-16" }, { scope: "global" }, "rename");
+    // It opens under the name it was installed as, not ours.
+    expect(onOpenSkill).toHaveBeenLastCalledWith({ scope: "global", name: "pixel-16-alice" });
   });
 
   it("updates a market Skill from Installed, asking first when its files were changed", async () => {
@@ -329,7 +369,7 @@ describe("SkillsPage", () => {
     await render();
     // The tab marks that an update is waiting.
     expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("InstalledUpdates available");
-    expect(facts()).toMatchObject({ Source: "Skills market" });
+    expect(facts()).toMatchObject({ Source: "Skills market · ohmygame/hit-feel" });
     expect(rows().map((each) => Boolean(button("Update", each)))).toEqual([true, false, false]);
     // The open Skill's page offers it too.
     expect(button("Update", host.querySelector(".plugin-head")!)).toBeDefined();

@@ -2976,6 +2976,11 @@ const en = {
     lead: "Main",
     partOf: "Part of",
     replaceTitle: "Replace {{name}}?",
+    takenTitle_one: "You already have a Skill named {{name}}",
+    takenTitle_other: "You already have Skills named {{names}}",
+    keepBoth: "Keep both",
+    keepBothHint_one: "Keep both installs this one as {{name}}.",
+    keepBothHint_other: "Keep both installs these as {{names}}.",
   },
   discoverDialog: {
     previous: "Previous",
