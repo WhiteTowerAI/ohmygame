@@ -9,7 +9,7 @@ export type SidebarPage =
   | "plugins"
   | "community";
 
-export type SettingsSection = "general" | "account" | "billing" | "appearance" | "providers" | "agents" | "web-search" | "network" | "connections" | "mcp-server" | "usage" | "about";
+export type SettingsSection = "general" | "account" | "billing" | "appearance" | "providers" | "agents" | "web-search" | "network" | "connections" | "mcp-server" | "about";
 export type AppNavigationTarget = SidebarPage | "settings";
 export type ProjectSort = "updated" | "name";
 export interface ProjectListFilters {
@@ -73,7 +73,9 @@ export function parseAppRoute(hash: string): AppRoute {
       return { page: "skills" };
     }
   }
-  const settingsMatch = /^#\/settings(?:\/(general|account|billing|appearance|providers|agents|web-search|network|connections|mcp-server|usage|about))?$/.exec(hash);
+  const settingsMatch = /^#\/settings(?:\/(general|account|billing|appearance|providers|agents|web-search|network|connections|mcp-server|about))?$/.exec(hash);
+  // compat: since beta.5.14, remove from beta.7 and 2027-01-04. Usage moved into Account.
+  if (hash === "#/settings/usage") return { page: "settings", section: "account" };
   if (settingsMatch) return { page: "settings", section: (settingsMatch[1] as SettingsSection | undefined) ?? DEFAULT_SETTINGS_SECTION };
   const providersMatch = /^#\/settings\/providers\?kind=(language|image|video|3d|audio)$/.exec(hash);
   if (providersMatch?.[1]) return { page: "settings", section: "providers", kind: providersMatch[1] as ProviderCapability };

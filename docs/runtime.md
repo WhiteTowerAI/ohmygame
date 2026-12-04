@@ -1492,7 +1492,8 @@ own metadata (see `docs/accounts.md` in ohmygame-cloud). The daemon forwards
 `GET /account/profile` and `PATCH /account/profile` `{ displayName }` to the
 Cloud's `/api/profile` with the token in `x-publish-access-token`; the local
 debug account keeps its name in the daemon while it runs. Settings › Account
-shows the profile and has **Change name**, which checks the name with
+shows the profile; the pencil by the name edits it in place (Enter or leaving
+the field saves, Escape keeps the old name), checking it with
 `src/shared/account-names.ts`, a copy of the Cloud's rules (1–24 characters,
 nothing invisible, nothing that reads as OhMyGame, 5 changes a day). Until the
 profile loads, or with a Cloud that predates profiles, the app shows the

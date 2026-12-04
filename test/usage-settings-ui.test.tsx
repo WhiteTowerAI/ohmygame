@@ -7,8 +7,9 @@ import { localDate, type UsageStats } from "../src/shared/usage-stats.js";
 
 const getUsageStats = vi.fn<() => Promise<UsageStats>>();
 let authState: unknown = { status: "signed-out" };
+let rename: ((name: string) => Promise<void>) | undefined;
 vi.doMock(path.resolve("src/renderer/auth.tsx"), () => ({
-  useAuth: () => ({ state: authState, openSignIn: vi.fn() }),
+  useAuth: () => ({ state: authState, openSignIn: vi.fn(), signOut: vi.fn(async () => {}), rename }),
 }));
 vi.doMock(path.resolve("src/renderer/api.ts"), async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -22,6 +23,7 @@ let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
   vi.clearAllMocks();
   authState = { status: "signed-out" };
+  rename = undefined;
   localStorage.clear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   container = document.createElement("div");
@@ -40,7 +42,7 @@ async function renderUsage(): Promise<void> {
   await act(async () =>
     root.render(
       <SettingsPage
-        section="usage"
+        section="account"
         onLeave={() => {}}
         onSectionChange={() => {}}
       />,
@@ -66,7 +68,7 @@ const usage = (rows: Partial<UsageStats["rows"][number]>[]): UsageStats => ({
   })),
 });
 
-it("shows token use on its own page even when signed out", async () => {
+it("shows token use under Account even when signed out", async () => {
   getUsageStats.mockResolvedValue(
     usage([
       {
@@ -81,7 +83,8 @@ it("shows token use on its own page even when signed out", async () => {
 
   await renderUsage();
 
-  expect(container.textContent).not.toContain("Not signed in");
+  // The way to sign in sits above, and the usage shows all the same.
+  expect(container.textContent).toContain("Not signed in");
   expect(container.textContent).toContain("Token usage");
   expect(container.textContent).toContain("10.5K");
   expect(container.textContent).toContain("90% from cache");
@@ -241,4 +244,38 @@ it("puts the signed-in person's name on the card unless they hide it", async () 
 
   expect(card().textContent).not.toContain("Ada Lovelace");
   expect(card().textContent).toContain("OhMyGame");
+});
+
+it("edits the account's name in place: Escape puts it back, Enter saves it, an input method's Enter doesn't", async () => {
+  getUsageStats.mockResolvedValue(usage([]));
+  authState = { status: "signed-in", user: { id: "u1", name: "Ada", email: "ada@example.com" } };
+  rename = vi.fn(async () => {});
+  await renderUsage();
+  expect(container.textContent).toContain("ada@example.com");
+  expect(container.textContent).not.toContain("Signed in as");
+  const pencil = () => container.querySelector<HTMLButtonElement>('button[aria-label="Change name"]')!;
+  const field = () => container.querySelector<HTMLInputElement>(".settings-account-input input");
+  const type = (value: string) => act(async () => {
+    const input = field()!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const press = (key: string, isComposing = false) => act(async () => { field()!.dispatchEvent(new KeyboardEvent("keydown", { key, isComposing, bubbles: true })); });
+
+  await act(async () => pencil().click());
+  await type("Grace");
+  await press("Escape");
+  expect(field()).toBeNull();
+  expect(container.querySelector(".settings-account-name strong")?.textContent).toBe("Ada");
+  expect(rename).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(pencil());
+
+  await act(async () => pencil().click());
+  await type("  Grace  Hopper ");
+  await press("Enter", true);
+  expect(rename).not.toHaveBeenCalled();
+  expect(field()).not.toBeNull();
+  await press("Enter");
+  expect(rename).toHaveBeenCalledWith("Grace Hopper");
+  expect(field()).toBeNull();
 });

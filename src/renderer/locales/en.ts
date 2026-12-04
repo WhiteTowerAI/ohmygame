@@ -225,7 +225,6 @@ const en = {
     nav: {
       providers: "Providers",
       agents: "Agents",
-      usage: "Usage",
       account: "Account",
       appearance: "Appearance",
       webSearch: "Web Search",
@@ -279,20 +278,16 @@ const en = {
       openSystemSettings: "Open System Settings",
     },
     account: {
-      signedInAs: "Signed in as",
       loading: "Loading account",
       signedOut: "Not signed in",
       signedOutHint: "Sign in to publish games and use OhMyGame Cloud.",
-      signedInWith: "Signed in as {{email}}",
       changeName: "Change name",
       name: "Name",
-      nameHint: "Shown on your games and in games you sign in to.",
       nameLong: "Use 24 characters or fewer.",
       nameCharacters: "Remove the hidden or control characters.",
       nameReserved: "That name is kept for OhMyGame.",
       nameRateLimited: "You can change your name 5 times a day. Try again tomorrow.",
       signInMethods: "Sign-in methods",
-      signInMethodsHint: "Link GitHub or Google to this account on the web.",
       manage: "Manage",
     },
     about: {

@@ -226,7 +226,6 @@ const zhCN: typeof en = {
     nav: {
       providers: "服务商",
       agents: "Agent",
-      usage: "用量",
       account: "账户",
       appearance: "外观",
       webSearch: "联网搜索",
@@ -280,20 +279,16 @@ const zhCN: typeof en = {
       openSystemSettings: "打开系统设置",
     },
     account: {
-      signedInAs: "当前登录",
       loading: "正在载入账户",
       signedOut: "未登录",
       signedOutHint: "登录后可以发布游戏、使用 OhMyGame Cloud。",
-      signedInWith: "当前登录：{{email}}",
       changeName: "修改名字",
       name: "名字",
-      nameHint: "显示在你发布的游戏上，以及你登录的游戏里。",
       nameLong: "名字最多 24 个字符。",
       nameCharacters: "请删除不可见字符或控制字符。",
       nameReserved: "这个名字为 OhMyGame 保留。",
       nameRateLimited: "每天最多改 5 次名字，请明天再试。",
       signInMethods: "登录方式",
-      signInMethodsHint: "在网页上为这个账号绑定 GitHub 或 Google。",
       manage: "管理",
     },
     about: {

@@ -54,7 +54,7 @@ import {
 const RANGES: readonly UsageRange[] = ["7d", "30d", "all"];
 const whole = new Intl.NumberFormat(language);
 
-/** Agents' token use on this machine, Settings → Usage, signed in or not. */
+/** Agents' token use on this machine, in Settings → Account, signed in or not. */
 export function TokenUsage() {
   const [stats, setStats] = useState<UsageStats>();
   const [error, setError] = useState<string>();
