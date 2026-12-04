@@ -257,9 +257,9 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 界面里能和 Claude Code、Codex 对话，让它们通过目录做游戏（H9）；画布从没有到能编辑。引擎里不写 Agent：对话是驱动现成 Agent 的一个客户端，Agent 照旧通过 `omg` 用引擎。
 
-- [x] **1. H9 调研**：旧版应用内对话有哪些功能（会话、流式输出、工具调用怎么显示、附件、选模型、停止、审批），哪些真的常用；比较驱动方式：Claude Agent SDK、`claude -p` 的 stream-json、Codex app-server；驱动放在哪（引擎模块只转发，还是单独的进程；网页和手机都连不了本机进程）；Agent 要确认的操作怎么到网页和手机上。写 `experiments/H9/RESULT.md` 和决定。2026-12-04 完成：Claude 用 stream-json、Codex 用 app-server，驱动是引擎模块，确认走 `chat.confirm`，见 [结果](../experiments/H9/RESULT.md)。
-- [ ] **2. 对话的条目和事件**：`chat_start`、`chat_send`、`chat_stop`、`chats`；消息、工具调用、等确认作为事件流出；会话存在项目的 `.ohmygame/chats/`；`omg chat` 也能用。先用假的 Agent 测。
-- [ ] **3. 接上 Claude Code**：按 H9 选的方式；`public`、`paid` 的确认回到对话里让人点。
+- [x] **1. H9 调研**：旧版应用内对话有哪些功能（会话、流式输出、工具调用怎么显示、附件、选模型、停止、审批），哪些真的常用；比较驱动方式：Claude Agent SDK、`claude -p` 的 stream-json、Codex app-server；驱动放在哪（引擎模块只转发，还是单独的进程；网页和手机都连不了本机进程）；Agent 要确认的操作怎么到网页和手机上。写 `experiments/H9/RESULT.md` 和决定。2026-12-04 完成：Claude 用 stream-json、Codex 用 app-server，驱动是引擎模块，确认是对话里的一条 `confirm`，见 [结果](../experiments/H9/RESULT.md)。
+- [x] **2. 对话的条目和事件**：`chat_start`、`chat_send`、`chat_stop`、`chats`；消息、工具调用、等确认作为事件流出；会话存在项目的 `.ohmygame/chats/`；`omg chat` 也能用。先用假的 Agent 测。2026-12-04 完成：`chats`、`chat start/send/stop/answer/show`，事件 `chat.status`、`chat.item`、`chat.delta`；问题是一条 `confirm`；Agent 闲 10 分钟停，下条消息续上它的会话；预览不给读对话记录。
+- [ ] **3. 接上 Claude Code**：按 H9 选的方式；`public`、`paid` 的确认回到对话里让人点（`OMG_CHAT` 请求头）；对话里的 Agent 不能自己 `chat answer` 自己的问题。
 - [ ] **4. 接上 Codex**：同上。
 - [ ] **5. 网页里的对话**：项目页的对话面板：流式消息、工具调用折叠、停止、确认；手机上也能用；亮暗两色截图。
 - [ ] **6. H9 对比**：H1 的三个任务在网页对话里各做一遍（Claude Code、Codex），和 H1 的命令行数字、旧版应用内对话比；写进 H9 结果。

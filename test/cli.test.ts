@@ -145,6 +145,15 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["playtests"]).stdout).toBe("No playtests yet. `omg play` runs one.");
   });
 
+  test("omg chat sends a message and shows the chat", () => {
+    const game = path.join(home, "chat-game");
+    mkdirSync(game);
+    writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
+    expect(run({ home, cwd: game }, ["chat", "send", "use a tool"])).toMatchObject({ code: 0, stdout: "· Ran omg status\nFake agent: You said: use a tool" });
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/^Chat [a-z0-9]+ with Fake agent \(idle\): use a tool\nYou: use a tool\n/);
+    expect(run({ home, cwd: game }, ["chat", "answer", "7", "yes"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no question 7") });
+  });
+
   test("omg pair shows a QR code and a code; omg devices lists none until one pairs", () => {
     const paired = omg("pair");
     expect(paired).toMatchObject({ code: 0, stdout: expect.stringMatching(/█[\s\S]*open http:\/\/127\.0\.0\.1:\d+\/pair and type [2-9A-Z]{4}-[2-9A-Z]{4}\./) });

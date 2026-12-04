@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { EngineRunningError, startEngine } from "./engine.ts";
+import { chatModule } from "./chat/module.ts";
+import { fakeDriver } from "./chat/fake.ts";
 import { legacyModule } from "./legacy/bridge.ts";
 import { imageModule } from "./image/module.ts";
 import { previewModule } from "./preview/module.ts";
@@ -28,13 +30,14 @@ const idleMinutes = Number(values["idle-timeout"] ?? 0);
 
 // No top-level await: a CommonJS bundle (Node's single executables) must be able to run this.
 async function main(): Promise<void> {
+  const testEntries = process.env.OMG_TEST_ENTRIES === "1";
   try {
     const engine = await startEngine({
       home,
       port: Number(values.port ?? 0),
       idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
-      testEntries: process.env.OMG_TEST_ENTRIES === "1",
-      modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule()],
+      testEntries,
+      modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule(), chatModule({ drivers: testEntries ? { fake: fakeDriver } : {} })],
     });
     process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void engine.close());

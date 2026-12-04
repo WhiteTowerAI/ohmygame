@@ -107,7 +107,16 @@ export type CallResponse =
   | { ok: false; confirm: ConfirmBody }
   | { ok: false; error: ErrorBody };
 
-export const EVENT_TYPES = ["engine.ready", "job.started", "job.progress", "job.finished", "catalog.changed"] as const;
+export const EVENT_TYPES = [
+  "engine.ready",
+  "job.started",
+  "job.progress",
+  "job.finished",
+  "catalog.changed",
+  "chat.status",
+  "chat.item",
+  "chat.delta",
+] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
 export interface EngineEvent {
@@ -116,6 +125,54 @@ export interface EngineEvent {
   type: EventType;
   at: string;
   data: unknown;
+}
+
+/** A chat with a coding agent (Claude Code, Codex) that the engine drives for a project. */
+export interface ChatSummary {
+  id: string;
+  /** The project folder. */
+  project: string;
+  /** Which agent, e.g. `claude`. */
+  agent: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  status: ChatStatus;
+}
+
+/** `waiting`: a confirm item needs an answer. `off`: no agent process right now; the next message starts one. */
+export type ChatStatus = "off" | "idle" | "working" | "waiting";
+export type ChatAnswer = "yes" | "always" | "no";
+
+/** One thing in a chat. Items keep their id when they change (a tool finishing, a confirm answered). */
+export type ChatItem = { id: string; at: string } & (
+  | { kind: "user"; text: string }
+  | { kind: "agent"; text: string }
+  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed" }
+  /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */
+  | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer }
+  /** Said by the engine: stopped, the agent quit, an error. */
+  | { kind: "note"; text: string }
+);
+
+/** `chat.status`'s data. */
+export interface ChatStatusEvent {
+  chat: string;
+  project: string;
+  status: ChatStatus;
+}
+/** `chat.item`'s data: an item added or changed. */
+export interface ChatItemEvent {
+  chat: string;
+  project: string;
+  item: ChatItem;
+}
+/** `chat.delta`'s data: more text for an agent item still being written. */
+export interface ChatDeltaEvent {
+  chat: string;
+  project: string;
+  item: string;
+  text: string;
 }
 
 /** Written by a running engine; readable only by its user. */

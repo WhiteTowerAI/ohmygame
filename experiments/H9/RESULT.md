@@ -9,7 +9,7 @@
 
 - **Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，都直接驱动本机装好的 CLI。** 不用 Claude Agent SDK。
 - **驱动是引擎里的一个模块。** 每个对话一个 CLI 子进程，事件走引擎现有的事件流，网页、手机和 `omg chat` 都看同一份。
-- **确认只有一条路：引擎发 `chat.confirm` 事件，谁先答算谁的。** 要确认的有两类：
+- **确认只有一条路：对话里出现一条 `confirm`（`chat.item` 事件），谁先答算谁的。** 要确认的有两类：
   - Agent 自己要问的：写文件、跑命令。
   - `omg` 自己的 `paid`/`public` 条目：在对话里，`--yes` 不再算数，要人点。
 - **第一版只做常用的那几样**，旧版的其他功能先不搬（见下）。
@@ -84,14 +84,14 @@
 
 一个事件，一个条目：
 
-1. 需要确认时，引擎发 `chat.confirm` 事件：`{chat, request, kind, title, detail, choices}`。网页、手机、`omg chat` 都显示成一张卡片。
-2. 谁先用 `chat_answer {chat, request, answer: "yes" | "always" | "no"}` 答了，就算谁的。之后引擎发 `chat.answered`，其他地方的卡片跟着收起。
+1. 需要确认时，对话里加一条 `confirm`（发 `chat.item` 事件）：`{id, title, detail, always}`，对话状态变成 `waiting`。网页、手机、`omg chat` 都显示成一张卡片。
+2. 谁先用 `chat_answer {chat, question, answer: "yes" | "always" | "no"}` 答了，就算谁的。那条 `confirm` 带上回答再发一次，其他地方的卡片跟着收起。
 3. 没人答就一直等。停止这一轮的话，按「不」处理。
 
 需要确认的有两类：
 
 - **Agent 自己要问的：** Claude 的 `can_use_tool`、Codex 的 `requestApproval`，驱动翻译成上面那个事件。
-- **`omg` 自己的 `paid`/`public` 条目：** 驱动起 Agent 时带上 `OMG_CHAT=<对话 id>`（Codex 的 `omg mcp` 用 `-c mcp_servers.<名字>.env.OMG_CHAT=…` 传进去），`omg` 把它放进请求头。引擎看到这个头，就不认 `yes=1`：先发 `chat.confirm`，内容是条目自己的预演，等人答。答「不」的话，这次调用返回「对方没同意」。这样 Agent 什么都不用学，Skill 也不用改。这不是安全边界，Agent 是这个人自己的工具，目的是让花钱和公开这两件事经人点头。
+- **`omg` 自己的 `paid`/`public` 条目：** 驱动起 Agent 时带上 `OMG_CHAT=<对话 id>`（Codex 的 `omg mcp` 用 `-c mcp_servers.<名字>.env.OMG_CHAT=…` 传进去），`omg` 把它放进请求头。引擎看到这个头，就不认 `yes=1`：先在对话里加一条 `confirm`，内容是条目自己的预演，等人答。答「不」的话，这次调用返回「对方没同意」。这样 Agent 什么都不用学，Skill 也不用改。这不是安全边界，Agent 是这个人自己的工具，目的是让花钱和公开这两件事经人点头。
 
 默认权限：Claude 用 `acceptEdits`，再放行 `Bash(omg:*)`；Codex 用 `workspace-write` 沙箱加 `on-request`。这样，项目里改文件不问；花钱、公开由引擎问；其他命令由 Agent 自己问。人以后可以在设置里改。
 

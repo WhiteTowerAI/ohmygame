@@ -1,0 +1,204 @@
+// Chats (M6): entries, events and the record in .ohmygame/chats/, driven by the scripted fake agent.
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { chatModule, fakeDriver, previewModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
+import type { ChatItem, ChatSummary, EngineEvent, JobState } from "../packages/protocol/src/index.ts";
+
+let temp: string;
+let project: string;
+let engine: RunningEngine;
+let client: EngineClient;
+
+async function start(idleMs = 60_000) {
+  engine = await startEngine({ home: path.join(temp, "home"), modules: [previewModule(), chatModule({ drivers: { fake: fakeDriver }, idleMs })] });
+  client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+}
+
+beforeEach(async () => {
+  temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-chat-")));
+  project = path.join(temp, "game");
+  mkdirSync(project);
+  writeFileSync(path.join(project, "ohmygame.json"), "{}\n");
+  await start();
+});
+
+afterEach(async () => {
+  await engine.close();
+  rmSync(temp, { recursive: true, force: true });
+});
+
+type Turn = { chat: ChatSummary; items: ChatItem[] };
+const send = async (text: string, extra: Record<string, unknown> = {}) => (await client.run("chat_send", { text, ...extra })).data as Turn;
+const sendLater = async (text: string, extra: Record<string, unknown> = {}) => {
+  const response = await client.call("chat_send", { text, ...extra }, { wait: 0 });
+  if (!("job" in response)) throw new Error(`Expected a running job, got ${JSON.stringify(response)}`);
+  return response.job;
+};
+/** How a turn sent with `sendLater` ended. */
+const finished = async (job: JobState): Promise<{ status: string; text?: string }> => {
+  const response = await client.job(job.id, 10_000);
+  if ("result" in response) return { status: "succeeded", text: response.result.text };
+  if ("error" in response) return { status: response.error.code, text: response.error.message };
+  if ("job" in response && response.job.status !== "running") return { status: response.job.status };
+  throw new Error("The turn didn't end");
+};
+const failure = (work: Promise<unknown>) =>
+  work.then(
+    () => {
+      throw new Error("Expected it to fail");
+    },
+    (cause: unknown) => {
+      if (!(cause instanceof EngineCallError)) throw cause;
+      return cause.body;
+    },
+  );
+const texts = (items: ChatItem[]) => items.map((item) => `${item.kind}:${"text" in item ? item.text : "title" in item ? item.title : ""}`);
+
+/** Engine events from the start, until `until` matches one. */
+async function eventsUntil(until: (event: EngineEvent) => boolean): Promise<EngineEvent[]> {
+  const controller = new AbortController();
+  const seen: EngineEvent[] = [];
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  for await (const event of client.events({ signal: controller.signal })) {
+    seen.push(event);
+    if (until(event)) break;
+  }
+  clearTimeout(timer);
+  controller.abort();
+  return seen.filter((event) => event.type.startsWith("chat."));
+}
+/** Waits until the project's latest chat is idle again. */
+async function idle(): Promise<void> {
+  for (let tries = 0; tries < 200; tries++) {
+    const { chats } = (await client.run("chats")).data as { chats: ChatSummary[] };
+    if (chats[0]?.status === "idle") return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("The chat never went idle");
+}
+const status = (value: string) => (event: EngineEvent) => event.type === "chat.status" && (event.data as { status: string }).status === value;
+const itemOf = (kind: string) => (event: EngineEvent) => event.type === "chat.item" && (event.data as { item: ChatItem }).item.kind === kind;
+
+describe("chats", () => {
+  test("a message gets the agent's reply as a result, as events and in the project's record", async () => {
+    const turn = await send("hello there");
+    expect(turn.chat).toMatchObject({ agent: "fake", title: "hello there", status: "idle", project });
+    expect(texts(turn.items)).toEqual(["user:hello there", "agent:You said: hello there"]);
+
+    // Everything a frontend needs to follow along: the item appears, its text streams in, then it is complete.
+    let replied = false;
+    const events = await eventsUntil((event) => (replied ||= itemOf("agent")(event)) && status("idle")(event));
+    const shapes = events.map((event) => {
+      const data = event.data as { item?: ChatItem | string; text?: string; status?: string };
+      if (event.type === "chat.delta") return `delta:${data.text}`;
+      if (event.type === "chat.status") return `status:${data.status}`;
+      const item = data.item as ChatItem;
+      return `item:${texts([item])[0]}`;
+    });
+    expect(shapes).toEqual([
+      "status:idle", // the agent started
+      "item:user:hello there",
+      "status:working",
+      "item:agent:",
+      "delta:You said: ",
+      "delta:hello there",
+      "item:agent:You said: hello there",
+      "status:idle",
+    ]);
+
+    const file = path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`);
+    const lines = readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(lines[0].meta).toMatchObject({ version: 1, id: turn.chat.id, agent: "fake" });
+    expect(lines.filter((line) => line.item).map((line) => texts([line.item])[0])).toEqual(["user:hello there", "agent:You said: hello there"]);
+
+    const list = (await client.run("chats")).data as { chats: ChatSummary[]; agents: { name: string }[] };
+    expect(list.chats.map((chat) => chat.id)).toEqual([turn.chat.id]);
+    expect(list.agents.map((agent) => agent.name)).toEqual(["fake"]);
+    expect((await client.run("chat_show")).text).toBe(`Chat ${turn.chat.id} with Fake agent (idle): hello there\nYou: hello there\nFake agent: You said: hello there`);
+
+    // The next message goes to the same chat; --agent starts another.
+    expect((await send("again")).chat.id).toBe(turn.chat.id);
+    expect((await send("new one", { agent: "fake" })).chat.id).not.toBe(turn.chat.id);
+  });
+
+  test("tool calls show as items, and a question waits for whoever answers first", async () => {
+    const { data } = await client.run("chat_start", {});
+    const chat = (data as ChatSummary).id;
+    const job = await sendLater("use a tool, then ask");
+    const events = await eventsUntil(status("waiting"));
+    const question = (events.find(itemOf("confirm"))!.data as { item: ChatItem }).item;
+    expect(question).toMatchObject({ kind: "confirm", title: "Write notes.txt", always: true });
+    const waiting = await client.job(job.id);
+    expect("job" in waiting && waiting.job.progress?.message).toContain(`omg chat answer ${question.id} yes --chat ${chat}`);
+
+    expect((await client.run("chat_answer", { question: question.id, answer: "always" })).text).toBe("Answered always: Write notes.txt");
+    const done = await finished(job);
+    expect(done.text).toBe("  · Ran omg status\n  ? [3] Write notes.txt (notes.txt in the project): always\nFake agent: Got always.\nFake agent: You said: use a tool, then ask");
+    expect(await failure(client.run("chat_answer", { question: question.id, answer: "no" }))).toMatchObject({ code: "conflict", message: `Question ${question.id} was already answered always.` });
+    expect(await failure(client.run("chat_answer", { question: "99", answer: "yes" }))).toMatchObject({ code: "not_found" });
+  });
+
+  test("stopping ends the turn, by entry or by cancelling the job; questions left open are answered no", async () => {
+    const slow = await sendLater("slow please");
+    await eventsUntil((event) => event.type === "chat.delta");
+    expect(await failure(send("not now"))).toMatchObject({ code: "conflict", next: expect.stringContaining("omg chat stop") });
+    expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
+    const stopped = await finished(slow);
+    expect(stopped.status).toBe("succeeded");
+    expect(stopped.text).toMatch(/^Fake agent: 1\n.*\n {2}— Stopped\.$/s);
+
+    const cancelled = await sendLater("slow again");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await client.cancel(cancelled.id);
+    expect((await finished(cancelled)).status).toBe("cancelled");
+    await idle();
+
+    const asking = await sendLater("ask me");
+    await eventsUntil(itemOf("confirm"));
+    await client.run("chat_stop");
+    expect((await finished(asking)).text).toMatch(/^ {2}\? \[\d+\] Write notes\.txt \(notes\.txt in the project\): no\n {2}— Stopped\.$/);
+    expect((await client.run("chat_stop")).data).toMatchObject({ stopped: false });
+  });
+
+  test("an agent that quits is started again on the next message, resuming its session", async () => {
+    const first = await send("hi");
+    expect(await failure(send("crash now"))).toMatchObject({ code: "failed", message: "The fake agent crashed." });
+    expect((await client.run("chats")).data).toMatchObject({ chats: [{ id: first.chat.id, status: "off" }] });
+    const again = await send("back?");
+    expect(texts(again.items)).toEqual(["user:back?", expect.stringMatching(/^agent:Resumed fake-\d+\.$/), "agent:You said: back?"]);
+  });
+
+  test("an idle agent stops, and the next message resumes it", async () => {
+    await engine.close();
+    await start(50);
+    await send("hi");
+    await eventsUntil(status("off"));
+    expect(texts((await send("still there?")).items)[1]).toMatch(/^agent:Resumed fake-\d+\.$/);
+  });
+
+  test("chats outlive the engine; the record skips a line cut short", async () => {
+    const turn = await send("remember me");
+    await engine.close();
+    appendFileSync(path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`), '{"item": {"id": "9", "ki');
+    await start();
+    expect((await client.run("chats")).data).toMatchObject({ chats: [{ id: turn.chat.id, status: "off", title: "remember me" }] });
+    expect((await client.run("chat_show")).text).toContain("Fake agent: You said: remember me");
+    expect(texts((await send("and now?")).items)[1]).toMatch(/^agent:Resumed fake-\d+\.$/);
+  });
+
+  test("without chats or agents it says what to do; previews don't serve the record", async () => {
+    expect(await failure(client.run("chat_show"))).toMatchObject({ code: "not_found", next: 'omg chat send "<message>"' });
+    expect(await failure(client.run("chat_start", { agent: "nobody" }))).toMatchObject({ code: "invalid_input", message: "No agent nobody; choose fake." });
+    expect((await client.run("chats")).text).toBe('No chats yet. Start one with omg chat send "<message>".');
+
+    const turn = await send("secret");
+    const { data } = await client.run("preview");
+    const url = (data as { url: string }).url;
+    expect((await fetch(new URL(`.ohmygame/chats/${turn.chat.id}.jsonl`, url))).status).toBe(404);
+    expect((await fetch(new URL("ohmygame.json", url))).status).toBe(200);
+  });
+});

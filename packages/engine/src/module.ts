@@ -1,5 +1,5 @@
 import type { EntryCatalog } from "./catalog.ts";
-import type { EntryDescriptor } from "@omg/protocol";
+import type { EntryDescriptor, EventType } from "@omg/protocol";
 import type { Config } from "./config.ts";
 import type { AccountAccess } from "./account.ts";
 import type { LanAccess } from "./lan.ts";
@@ -14,6 +14,8 @@ export interface ModuleContext {
   log(message: string): void;
   /** Marks entries still loading; `GET /v1/catalog?settle=ms` waits for them. */
   loading(work: Promise<unknown>): void;
+  /** Puts an event on the stream every frontend follows. */
+  publish(type: EventType, data: unknown): void;
   /** Counts as use, so the engine doesn't stop for being idle (e.g. a preview being played). */
   activity(): void;
   /** Hears every call as it starts (after its input is checked), with the caller's folder. */

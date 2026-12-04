@@ -16,8 +16,8 @@ Newest first. Each entry: the decision, why, and what it replaces.
   and pairs phones. It translates and forwards, with no model calls and no
   tool loop, so agents still use the engine through `omg`. Our record lives
   in `.ohmygame/chats/`; the agent keeps its own context and resumes it.
-- **One way to confirm: a `chat.confirm` event answered by `chat_answer`,
-  first answer wins.** It carries the agent's own permission requests and,
+- **One way to confirm: a `confirm` item on the event stream (`chat.item`),
+  answered by `chat_answer`, first answer wins.** It carries the agent's own permission requests and,
   for calls made from a chat (`OMG_CHAT`, forwarded by `omg` as a header),
   the `paid`/`public` entries' previews: there `--yes` doesn't count and the
   person decides. A UX rule, not a security boundary.

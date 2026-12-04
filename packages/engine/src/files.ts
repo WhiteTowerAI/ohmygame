@@ -41,6 +41,8 @@ export async function serveFile(root: string, url: string, response: ServerRespo
     return fail(400, "Bad path");
   }
   let file = path.join(root, pathname);
+  // Chats can hold anything a person pasted; frontends read them through the chat entries.
+  if (path.relative(root, file).split(path.sep).slice(0, 2).join("/") === ".ohmygame/chats") return fail(404, "Not found");
   // Only files inside the project, even through symlinks.
   const inside = (candidate: string) => candidate === root || candidate.startsWith(`${root}${path.sep}`);
   if (!inside(file)) return fail(404, "Not found");

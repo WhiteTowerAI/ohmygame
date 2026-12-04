@@ -129,7 +129,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const { port } = server.address() as AddressInfo;
   url = `http://127.0.0.1:${port}`;
   const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
-  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, activity: () => touch(), onCall: (listener) => void callListeners.push(listener), route: (name, handler) => void routes.set(name, handler), lan, account }));
+  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, publish: (type, data) => void events.publish(type, data), activity: () => touch(), onCall: (listener) => void callListeners.push(listener), route: (name, handler) => void routes.set(name, handler), lan, account }));
   writeCatalog();
   catalog.onChange = () => {
     writeCatalog();

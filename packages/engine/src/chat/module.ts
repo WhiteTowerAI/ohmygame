@@ -1,0 +1,480 @@
+// Chats with coding agents (M6, H9): the engine drives Claude Code or Codex for a project and puts what they
+// say and do on the event stream, so the web UI, a phone and `omg chat` all follow the same chat and any of them
+// can answer the agent's questions. One agent process per chat, started when the chat is, stopped after a while
+// with nothing to do; the next message resumes the agent's own session.
+import { randomBytes } from "node:crypto";
+import type { ChatAnswer, ChatItem, ChatItemEvent, ChatStatus, ChatStatusEvent, ChatSummary, ChatDeltaEvent } from "@omg/protocol";
+import { Type } from "typebox";
+import { defineEntry } from "../entry.ts";
+import { EngineError } from "../errors.ts";
+import type { EngineModule, ModuleContext } from "../module.ts";
+import { projectRoot } from "../project/module.ts";
+import type { AgentDriver, DriverSession } from "./driver.ts";
+import { appendItem, appendMeta, chatExists, createChat, listChats, readChat, type ChatMeta } from "./store.ts";
+
+export type { AgentDriver, DriverSession, DriverSink, StartOptions } from "./driver.ts";
+
+/** Without a message, an agent process stops after this long. */
+const IDLE_MS = 10 * 60_000;
+const TITLE_LENGTH = 60;
+
+export interface ChatOptions {
+  /** The agents chats can use, by name; the first is the default. */
+  drivers: Record<string, AgentDriver>;
+  idleMs?: number;
+}
+
+interface Turn {
+  /** Items added or changed during it, by id. */
+  items: Map<string, ChatItem>;
+  progress(message: string): void;
+  done(error?: string): void;
+}
+
+/** A chat the engine has touched since it started. */
+class Chat {
+  readonly project: string;
+  meta: ChatMeta;
+  readonly items: Map<string, ChatItem>;
+  updatedAt: string;
+  status: ChatStatus = "off";
+  agent?: { session: DriverSession; ids: Map<string, string> };
+  turn?: Turn;
+  readonly confirms = new Map<string, (answer: ChatAnswer) => void>();
+  /** Agent replies still being written: our item id → text so far. */
+  readonly open = new Map<string, string>();
+  idle?: NodeJS.Timeout;
+
+  constructor(project: string, meta: ChatMeta, items: ChatItem[], updatedAt: string) {
+    this.project = project;
+    this.meta = meta;
+    this.items = new Map(items.map((item) => [item.id, item]));
+    this.updatedAt = updatedAt;
+  }
+
+  summary(): ChatSummary {
+    const { id, agent, title, createdAt } = this.meta;
+    return { id, project: this.project, agent, title, createdAt, updatedAt: this.updatedAt, status: this.status };
+  }
+}
+
+export class Chats {
+  readonly #drivers: Record<string, AgentDriver>;
+  readonly #idleMs: number;
+  readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log">;
+  readonly #chats = new Map<string, Chat>();
+
+  constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log">) {
+    this.#drivers = options.drivers;
+    this.#idleMs = options.idleMs ?? IDLE_MS;
+    this.#context = context;
+  }
+
+  get agents(): string[] {
+    return Object.keys(this.#drivers);
+  }
+
+  list(project: string): ChatSummary[] {
+    const stored = listChats(project).map((chat) => this.#chats.get(key(project, chat.meta.id))?.summary() ?? summaryOf(project, chat.meta, chat.updatedAt));
+    return stored.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  /** The chat named, or the project's latest; undefined when the project has none. */
+  find(project: string, id?: string): Chat | undefined {
+    if (id === undefined) {
+      const latest = listChats(project)[0];
+      return latest && this.find(project, latest.meta.id);
+    }
+    const known = this.#chats.get(key(project, id));
+    if (known) return known;
+    if (!chatExists(project, id)) throw new EngineError("not_found", `No chat ${id} in ${project}`, { next: "omg chats" });
+    const stored = readChat(project, id);
+    if (!stored) throw new EngineError("failed", `Chat ${id} was saved by a newer OhMyGame, or is damaged; it is left as it is.`);
+    const chat = new Chat(project, stored.meta, stored.items, stored.updatedAt);
+    this.#chats.set(key(project, id), chat);
+    return chat;
+  }
+
+  /** Makes a chat and starts its agent, so the first message doesn't wait for the agent to start. */
+  start(project: string, agent = this.agents[0], title = ""): Chat {
+    if (!agent || !this.#drivers[agent])
+      throw new EngineError("invalid_input", this.agents.length ? `No agent ${agent}; choose ${this.agents.join(" or ")}.` : "No coding agent can be used for chats yet.");
+    const id = randomBytes(4).toString("hex");
+    const meta = createChat(project, { id, agent, title, createdAt: new Date().toISOString() });
+    const chat = new Chat(project, meta, [], meta.createdAt);
+    this.#chats.set(key(project, id), chat);
+    this.#ensureAgent(chat);
+    return chat;
+  }
+
+  /** Sends the person's message; resolves when the agent's turn ends, with what changed during it. */
+  async send(chat: Chat, text: string, progress: (message: string) => void, signal: AbortSignal): Promise<{ items: ChatItem[]; error?: string }> {
+    if (chat.turn) throw new EngineError("conflict", "The agent is still on the last message. Wait for it, or stop it first.", { next: `omg chat stop --chat ${chat.meta.id}` });
+    if (!chat.meta.title) {
+      chat.meta.title = oneLine(text, TITLE_LENGTH);
+      appendMeta(chat.project, chat.meta.id, { title: chat.meta.title });
+    }
+    const agent = this.#ensureAgent(chat);
+    clearTimeout(chat.idle);
+    const finished = new Promise<{ items: ChatItem[]; error?: string }>((resolve) => {
+      const items = new Map<string, ChatItem>();
+      chat.turn = {
+        items,
+        progress,
+        done: (error) => {
+          chat.turn = undefined;
+          resolve({ items: [...items.values()], ...(error ? { error } : {}) });
+        },
+      };
+    });
+    this.#add(chat, { kind: "user", text });
+    this.#status(chat, "working");
+    const stop = () => this.stop(chat);
+    signal.addEventListener("abort", stop, { once: true });
+    agent.session.send(text);
+    try {
+      return await finished;
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
+
+  /** Stops the current turn; questions still open are answered no. */
+  stop(chat: Chat): boolean {
+    if (!chat.turn || !chat.agent) return false;
+    chat.agent.session.stop();
+    for (const [id, answer] of chat.confirms) this.#answer(chat, id, "no", answer);
+    return true;
+  }
+
+  answer(chat: Chat, id: string, answer: ChatAnswer): ChatItem {
+    const item = chat.items.get(id);
+    if (item?.kind !== "confirm") throw new EngineError("not_found", `Chat ${chat.meta.id} has no question ${id}.`);
+    const resolve = chat.confirms.get(id);
+    if (!resolve) throw new EngineError("conflict", item.answer ? `Question ${id} was already answered ${item.answer}.` : `Question ${id} is no longer waiting.`);
+    if (answer === "always" && !item.always) throw new EngineError("invalid_input", `Question ${id} can't be always allowed; answer yes or no.`);
+    return this.#answer(chat, id, answer, resolve);
+  }
+
+  async close(): Promise<void> {
+    await Promise.allSettled([...this.#chats.values()].map((chat) => this.#closeAgent(chat)));
+  }
+
+  #answer(chat: Chat, id: string, answer: ChatAnswer, resolve: (answer: ChatAnswer) => void): ChatItem {
+    chat.confirms.delete(id);
+    const item = this.#change(chat, id, (item) => ({ ...item, answer }) as ChatItem);
+    if (chat.turn && chat.confirms.size === 0) this.#status(chat, "working");
+    resolve(answer);
+    return item;
+  }
+
+  #ensureAgent(chat: Chat): { session: DriverSession; ids: Map<string, string> } {
+    if (chat.agent) return chat.agent;
+    const driver = this.#drivers[chat.meta.agent];
+    if (!driver) throw new EngineError("unavailable", `This chat's agent, ${chat.meta.agent}, can't be used here.`);
+    const ids = new Map<string, string>();
+    const handle = { session: undefined as unknown as DriverSession, ids };
+    // Reports from a process that has since been replaced are dropped. Drivers may report while starting.
+    const live = () => chat.agent === handle;
+    chat.agent = handle;
+    const ours = (item: string) => ids.get(item) ?? ids.set(item, String(chat.items.size + 1)).get(item)!;
+    let session: DriverSession;
+    try {
+      session = driver.start(
+      {
+        cwd: chat.project,
+        ...(chat.meta.session ? { resume: chat.meta.session } : {}),
+        env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id },
+      },
+      {
+        session: (id) => {
+          if (!live() || chat.meta.session === id) return;
+          chat.meta.session = id;
+          appendMeta(chat.project, chat.meta.id, { session: id });
+        },
+        text: (item, delta) => {
+          if (!live()) return;
+          const id = ours(item);
+          if (!chat.open.has(id)) {
+            this.#flush(chat);
+            chat.open.set(id, "");
+            this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
+          }
+          const text = chat.open.get(id)! + delta;
+          chat.open.set(id, text);
+          this.#context.publish("chat.delta", { chat: chat.meta.id, project: chat.project, item: id, text: delta } satisfies ChatDeltaEvent);
+          chat.turn?.progress(oneLine(text.split("\n").filter(Boolean).at(-1) ?? "", 80));
+        },
+        tool: (item, title, status, detail) => {
+          if (!live()) return;
+          this.#flush(chat);
+          const id = ours(item);
+          const changed: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail } : {}) };
+          this.#save(chat, changed);
+          chat.turn?.progress(title);
+        },
+        confirm: (request) => {
+          if (!live() || !chat.turn) return Promise.resolve("no");
+          this.#flush(chat);
+          const item = this.#add(chat, { kind: "confirm", title: request.title, always: request.always, ...(request.detail ? { detail: request.detail } : {}) });
+          this.#status(chat, "waiting");
+          chat.turn.progress(`Waiting for a yes: ${request.title} (omg chat answer ${item.id} yes --chat ${chat.meta.id})`);
+          return new Promise<ChatAnswer>((resolve) => chat.confirms.set(item.id, resolve));
+        },
+        ended: (outcome) => {
+          if (!live()) return;
+          this.#flush(chat);
+          if (outcome.stopped) this.#add(chat, { kind: "note", text: "Stopped." });
+          if (outcome.error) this.#add(chat, { kind: "note", text: outcome.error });
+          this.#status(chat, "idle");
+          chat.turn?.done(outcome.error);
+          this.#idleLater(chat);
+        },
+        exited: (error) => {
+          if (!live()) return;
+          this.#flush(chat);
+          chat.agent = undefined;
+          for (const [id, resolve] of chat.confirms) this.#answer(chat, id, "no", resolve);
+          if (error) this.#add(chat, { kind: "note", text: error });
+          clearTimeout(chat.idle);
+          this.#status(chat, "off");
+          chat.turn?.done(error ?? "The agent stopped.");
+        },
+      },
+      );
+    } catch (cause) {
+      chat.agent = undefined;
+      throw cause;
+    }
+    handle.session = session;
+    this.#status(chat, "idle");
+    this.#idleLater(chat);
+    return chat.agent;
+  }
+
+  #idleLater(chat: Chat): void {
+    clearTimeout(chat.idle);
+    chat.idle = setTimeout(() => void this.#closeAgent(chat), this.#idleMs);
+    chat.idle.unref();
+  }
+
+  async #closeAgent(chat: Chat): Promise<void> {
+    clearTimeout(chat.idle);
+    const agent = chat.agent;
+    if (!agent) return;
+    if (chat.turn) this.stop(chat);
+    this.#flush(chat);
+    chat.agent = undefined;
+    chat.turn?.done("The agent was stopped.");
+    this.#status(chat, "off");
+    await agent.session.close().catch((cause: unknown) => this.#context.log(`chat ${chat.meta.id}: ${cause instanceof Error ? cause.message : String(cause)}`));
+  }
+
+  /** Saves the agent's replies still being written, so the record has them before anything after them. */
+  #flush(chat: Chat): void {
+    for (const [id, text] of chat.open) {
+      const item = chat.items.get(id);
+      if (item) this.#save(chat, { ...item, text } as ChatItem);
+    }
+    chat.open.clear();
+  }
+
+  #add(chat: Chat, item: DistributiveOmit<ChatItem, "id" | "at">): ChatItem {
+    const full = { ...item, id: String(chat.items.size + 1), at: now() } as ChatItem;
+    this.#save(chat, full);
+    return full;
+  }
+
+  #change(chat: Chat, id: string, change: (item: ChatItem) => ChatItem): ChatItem {
+    const item = change(chat.items.get(id)!);
+    this.#save(chat, item);
+    return item;
+  }
+
+  #remember(chat: Chat, item: ChatItem): ChatItem {
+    chat.items.set(item.id, item);
+    chat.turn?.items.set(item.id, item);
+    chat.updatedAt = item.at;
+    this.#context.activity();
+    return item;
+  }
+
+  #save(chat: Chat, item: ChatItem): void {
+    this.#remember(chat, item);
+    appendItem(chat.project, chat.meta.id, item);
+    this.#publishItem(chat, item);
+  }
+
+  #publishItem(chat: Chat, item: ChatItem): void {
+    this.#context.publish("chat.item", { chat: chat.meta.id, project: chat.project, item } satisfies ChatItemEvent);
+  }
+
+  #status(chat: Chat, status: ChatStatus): void {
+    if (chat.status === status) return;
+    chat.status = status;
+    this.#context.publish("chat.status", { chat: chat.meta.id, project: chat.project, status } satisfies ChatStatusEvent);
+  }
+}
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+const key = (project: string, id: string) => `${project}\0${id}`;
+const now = () => new Date().toISOString();
+const oneLine = (text: string, length: number) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > length ? `${line.slice(0, length - 1)}…` : line;
+};
+
+/** `2026-12-04 21:51` in this computer's time zone. */
+function localTime(iso: string): string {
+  const date = new Date(iso);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
+function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
+  const { id, agent, title, createdAt } = meta;
+  return { id, project, agent, title, createdAt, updatedAt, status: "off" };
+}
+
+/** A chat as text: what people and agents read. */
+export function describeItem(item: ChatItem, agent: string): string {
+  switch (item.kind) {
+    case "user":
+      return `You: ${item.text}`;
+    case "agent":
+      return `${agent}: ${item.text}`;
+    case "tool":
+      return `  · ${item.title}${item.status === "running" ? " (running)" : item.status === "failed" ? " (failed)" : ""}`;
+    case "confirm":
+      return `  ? [${item.id}] ${item.title}${item.detail ? ` (${item.detail})` : ""}: ${item.answer ?? "waiting"}`;
+    case "note":
+      return `  — ${item.text}`;
+  }
+}
+
+const chatInput = Type.Optional(Type.String({ pattern: "^[a-z0-9]+$", description: "Which chat; the project's latest by default (see `omg chats`)" }));
+
+export function chatModule(options: ChatOptions): EngineModule {
+  return (context) => {
+    const chats = new Chats(options, context);
+    const project = (cwd: string | undefined) => projectRoot(cwd ?? process.cwd());
+    const named = async (cwd: string | undefined, id: string | undefined) => {
+      const root = await project(cwd);
+      const chat = chats.find(root, id);
+      if (!chat) throw new EngineError("not_found", "This project has no chats yet.", { next: 'omg chat send "<message>"' });
+      return chat;
+    };
+    const agentInput = Type.Optional(Type.String({ description: `Which agent: ${chats.agents.join(", ") || "none yet"}; ${chats.agents[0] ?? "none"} by default` }));
+    const titleOf = (agent: string) => options.drivers[agent]?.title ?? agent;
+
+    context.catalog.register(
+      defineEntry({
+        name: "chats",
+        command: ["chats"],
+        summary: "List this project's chats with coding agents",
+        risk: "read",
+        scope: "project",
+        experimental: true,
+        input: Type.Object({}),
+        async run(_input, call) {
+          const list = chats.list(await project(call.cwd));
+          const text = list.length
+            ? list.map((chat) => `${chat.id}  ${chat.agent.padEnd(8)}  ${chat.status.padEnd(7)}  ${localTime(chat.updatedAt)}  ${chat.title || "(no messages)"}`).join("\n")
+            : 'No chats yet. Start one with omg chat send "<message>".';
+          return { text, data: { chats: list, agents: chats.agents.map((name) => ({ name, title: titleOf(name) })) } };
+        },
+      }),
+      defineEntry({
+        name: "chat_start",
+        command: ["chat", "start"],
+        summary: "Start a chat with a coding agent in this project",
+        description: "Makes a chat and starts its agent, ready for the first message. Chats are kept in .ohmygame/chats/ in the project.",
+        risk: "write",
+        scope: "project",
+        experimental: true,
+        input: Type.Object({ agent: agentInput }),
+        async run(input, call) {
+          const chat = chats.start(await project(call.cwd), input.agent);
+          return { text: `Started chat ${chat.meta.id} with ${titleOf(chat.meta.agent)}.`, data: chat.summary() };
+        },
+      }),
+      defineEntry({
+        name: "chat_send",
+        command: ["chat", "send"],
+        summary: "Send a message to a chat's agent and wait for its reply",
+        description:
+          "Sends the message to the chat (the project's latest, or a new one with --agent when there is none) and waits until the agent's turn ends. Its reply, tool calls and questions are also events (chat.item, chat.delta) for every frontend. When the agent asks for a yes, answer with `omg chat answer`. Cancelling the job stops the turn.",
+        risk: "write",
+        scope: "project",
+        experimental: true,
+        positional: ["text"],
+        input: Type.Object({
+          text: Type.String({ minLength: 1, description: "The message" }),
+          chat: chatInput,
+          agent: agentInput,
+        }),
+        async run(input, call) {
+          const root = await project(call.cwd);
+          const chat = (input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat)) ?? chats.start(root, input.agent);
+          const turn = await chats.send(chat, input.text, (message) => call.progress(message), call.signal);
+          const agent = titleOf(chat.meta.agent);
+          const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent));
+          const text = said.length ? said.join("\n") : `${agent} said nothing.`;
+          if (turn.error && !turn.items.some((item) => item.kind === "agent")) throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${chat.meta.id}` });
+          return { text, data: { chat: chat.summary(), items: turn.items } };
+        },
+      }),
+      defineEntry({
+        name: "chat_stop",
+        command: ["chat", "stop"],
+        summary: "Stop what a chat's agent is doing",
+        risk: "write",
+        scope: "project",
+        experimental: true,
+        input: Type.Object({ chat: chatInput }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          const stopped = chats.stop(chat);
+          return { text: stopped ? `Stopping chat ${chat.meta.id}.` : `Chat ${chat.meta.id} wasn't doing anything.`, data: { stopped, chat: chat.summary() } };
+        },
+      }),
+      defineEntry({
+        name: "chat_answer",
+        command: ["chat", "answer"],
+        summary: "Answer a chat agent's question: yes, always or no",
+        risk: "write",
+        scope: "project",
+        experimental: true,
+        positional: ["question", "answer"],
+        input: Type.Object({
+          question: Type.String({ pattern: "^[0-9]+$", description: "The question's number, as `omg chat show` lists it" }),
+          answer: Type.Union([Type.Literal("yes"), Type.Literal("always"), Type.Literal("no")], { description: "yes, always (don't ask again for this), or no" }),
+          chat: chatInput,
+        }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          const item = chats.answer(chat, input.question, input.answer);
+          return { text: `Answered ${input.answer}: ${item.kind === "confirm" ? item.title : ""}`, data: { item } };
+        },
+      }),
+      defineEntry({
+        name: "chat_show",
+        command: ["chat", "show"],
+        summary: "Show a chat: messages, tool calls and questions",
+        risk: "read",
+        scope: "project",
+        experimental: true,
+        input: Type.Object({ chat: chatInput }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          const agent = titleOf(chat.meta.agent);
+          const items = [...chat.items.values()].map((item) => (item.kind === "agent" && chat.open.has(item.id) ? { ...item, text: chat.open.get(item.id)! } : item));
+          const head = `Chat ${chat.meta.id} with ${agent} (${chat.status})${chat.meta.title ? `: ${chat.meta.title}` : ""}`;
+          return { text: [head, ...items.map((item) => describeItem(item, agent))].join("\n"), data: { chat: chat.summary(), items } };
+        },
+      }),
+    );
+    return { stop: () => chats.close() };
+  };
+}
