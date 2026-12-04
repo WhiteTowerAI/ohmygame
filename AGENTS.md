@@ -57,5 +57,11 @@ before changing anything.
   `security` sent to a keychain path that doesn't exist writes to the login
   keychain instead. Afterwards `security find-generic-password -s "OhMyGame
   Next"` must exit 44.
+- Programs that keep data in `~/Library` (Electron, WebKit, so the desktop
+  shell) get a profile in the temp folder or have the folders this run made
+  removed by name afterwards; `test/leftovers.ts` fails a test run that adds
+  to the home folder or the login keychain.
+- When a check decides the next step (commit, amend), read its exit status:
+  `cmd | tail` reports `tail`'s.
 - On macOS temp folders are symlinks (`/var` → `/private/var`); tests that
   compare paths use `realpathSync` on them.
