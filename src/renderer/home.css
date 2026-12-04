@@ -5,14 +5,7 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  scrollbar-color: transparent transparent;
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
-}
-
-/* Long pages show their scrollbar only while the pointer is over them. */
-.home-page:hover {
-  scrollbar-color: var(--color-border-strong) transparent;
 }
 
 .home-body {
@@ -191,29 +184,10 @@
   gap: var(--space-6) var(--space-4);
 }
 
-/* 新建游戏: one card per type, three across; from where a row of four or
-   five keeps each card past 220px (new-game.css shortens its words there),
-   every type in one row rather than a row and a half. */
+/* 新建游戏: one card per type, as many across as keep each past 260px, so
+   their words stay; one column more or fewer at a time as the page changes. */
 .home-new-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   gap: var(--space-4);
-}
-
-@container project-shelf (min-width: 960px) {
-  .home-new-grid:not(:has(> :nth-child(5))) {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-@container project-shelf (min-width: 1200px) {
-  .home-new-grid:not(:has(> :nth-child(6))) {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-  }
-}
-
-@container project-shelf (max-width: 640px) {
-  .home-new-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }

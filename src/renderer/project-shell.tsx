@@ -2090,7 +2090,7 @@ export function ProjectShell({
     {confirmDialog}
     {instructionsOpen && projectId && conversation ? <ConversationInstructionsDialog projectId={projectId} conversationId={conversation.id} onClose={() => setInstructionsOpen(false)} /> : null}
     {createPortal(<section className="agent-pane" aria-label={t("workspace.agent")}>
-      <div className="agent-body" ref={timeline} onScroll={(event) => {
+      <div className="agent-body scroll-on-hover" ref={timeline} onScroll={(event) => {
         const element = event.currentTarget;
         const below = element.scrollHeight - element.scrollTop - element.clientHeight;
         followTimeline.current = below < 80;

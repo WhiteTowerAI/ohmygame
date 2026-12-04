@@ -47,14 +47,8 @@
   padding: var(--space-6);
   outline: none;
   overscroll-behavior: contain;
-  /* its scrollbar shows only while the pointer is over it */
-  scrollbar-color: transparent transparent;
   /* A long path or address in a description wraps rather than running under the side column. */
   overflow-wrap: anywhere;
-}
-
-.discover-dialog-body:hover {
-  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 /* A plugin's page in it: its head clear of the controls, and one column when narrow. */

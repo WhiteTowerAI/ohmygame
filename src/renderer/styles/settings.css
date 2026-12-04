@@ -1016,9 +1016,7 @@ select.settings-search-input {
   min-height: 0;
   overflow: auto;
   padding: 0 36px 48px;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
 }
 
 .sidebar-page-inner {

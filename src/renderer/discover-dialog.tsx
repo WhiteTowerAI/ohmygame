@@ -44,7 +44,7 @@ export function DiscoverDialog({ label, position, total, onStep, onClose, childr
         <IconButton size="sm" label={t("common.close")} onClick={onClose}><X size="sm" /></IconButton>
       </div>
       {/* Focused first, so the arrows step at once and no button shows a ring. */}
-      <div className="discover-dialog-body" tabIndex={-1} data-modal-initial-focus>{children}</div>
+      <div className="discover-dialog-body scroll-on-hover" tabIndex={-1} data-modal-initial-focus>{children}</div>
     </div>
   </div>, document.body);
 }

@@ -89,13 +89,6 @@
   color: var(--color-text);
   font-size: var(--text-md);
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
-}
-
-/* Long reading areas show their scrollbar only while the pointer is over them. */
-.settings-scroll:hover {
-  scrollbar-color: var(--color-border-strong) transparent;
 }
 
 /* The content column: 720 wide, 40 from the section list. */

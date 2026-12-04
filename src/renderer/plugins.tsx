@@ -360,7 +360,7 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
         ? <Button icon={<Package size="sm" />} onClick={() => setTab("discover")}>{t("plugins.discoverTab")}</Button> : undefined} />
     : null}
     <div className="installed-plugins" data-compact={compact || undefined} hidden={!installedListed}>
-      <aside ref={inventoryRef} className="installed-plugin-inventory" aria-label={t(`plugins.${listTab}Tab`)} hidden={compact && showInstalledDetail}>
+      <aside ref={inventoryRef} className="installed-plugin-inventory scroll-on-hover" aria-label={t(`plugins.${listTab}Tab`)} hidden={compact && showInstalledDetail}>
         {workspaces.error ? <Alert tone="danger" title={t("pluginBuilder.loadFailed", { error: workspaces.error })} /> : null}
         {installedGroups.length ? installedGroups.map((group) => <section key={group.id} className="installed-plugin-group" aria-label={group.title}>
           {groupHeadings || group.id === "updates" ? <div className="installed-plugin-group-head">
@@ -396,9 +396,9 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
         }}>{t(`plugins.${listTab}Tab`)}</Button> : null}
         {groups.filter(({ plugin }) => opened.has(plugin.id) || (showInstalledDetail && plugin.id === selectedId)).map((group) => <Activity
           key={group.plugin.id} mode={showInstalledDetail && group.plugin.id === selectedId ? "visible" : "hidden"}>
-          <div className="installed-plugin-document">{editor(group, true)}</div>
+          <div className="installed-plugin-document scroll-on-hover">{editor(group, true)}</div>
         </Activity>)}
-        {selectedDraft && showInstalledDetail ? <div className="installed-plugin-document"><PluginDraftPage key={selectedDraft.id} session={selectedDraft}
+        {selectedDraft && showInstalledDetail ? <div className="installed-plugin-document scroll-on-hover"><PluginDraftPage key={selectedDraft.id} session={selectedDraft}
           onDeleted={() => draftDeleted(selectedDraft.id)} onError={(cause) => setError(errorMessage(cause))} /></div> : null}
       </section>
     </div>

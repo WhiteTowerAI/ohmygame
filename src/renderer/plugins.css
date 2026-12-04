@@ -770,17 +770,6 @@
   container-type: inline-size;
 }
 
-/* The list's and the plugin's scrollbars show only while the pointer is over what they scroll. */
-.installed-plugin-inventory,
-.installed-plugin-document {
-  scrollbar-color: transparent transparent;
-}
-
-.installed-plugin-inventory:hover,
-.installed-plugin-document:hover {
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-}
-
 .installed-plugin-document {
   flex: 1;
   min-height: 0;
