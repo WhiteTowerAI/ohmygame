@@ -15,7 +15,7 @@ function run(options: { home: string; cwd?: string; env?: Record<string, string>
   const result = spawnSync(binary, args, {
     cwd: options.cwd ?? options.home,
     encoding: "utf8",
-    env: { ...process.env, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", ...options.env },
+    env: { ...process.env, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env },
     timeout: 30_000,
   });
   return { code: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
@@ -143,6 +143,12 @@ describe("with the engine", () => {
     expect(cut.stdout).toContain("ship-cutout.png, 8×8.");
     expect(run({ home, cwd: game }, ["project", "assets"]).stdout).toMatch(/In the game \(2\):\n {2}ship-cutout\.png {2}image/);
     expect(run({ home, cwd: game }, ["playtests"]).stdout).toBe("No playtests yet. `omg play` runs one.");
+  });
+
+  test("omg pair shows a QR code and a code; omg devices lists none until one pairs", () => {
+    const paired = omg("pair");
+    expect(paired).toMatchObject({ code: 0, stdout: expect.stringMatching(/█[\s\S]*open http:\/\/127\.0\.0\.1:\d+\/pair and type [2-9A-Z]{4}-[2-9A-Z]{4}\./) });
+    expect(omg("devices").stdout).toBe("No paired devices. `omg pair` pairs a phone.");
   });
 
   test("a stopped engine starts again on the next command", () => {

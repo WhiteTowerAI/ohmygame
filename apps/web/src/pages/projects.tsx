@@ -53,7 +53,7 @@ function ProjectCard({ project }: { project: Project }) {
   );
   const body = (
     <>
-      <div className={`aspect-[16/10] overflow-hidden rounded-[10px] bg-fill ${project.missing ? "opacity-35" : ""}`}>{cover}</div>
+      <div className={`aspect-[16/10] overflow-hidden rounded-[10px] bg-fill ${project.cover ? "outline -outline-offset-1 outline-hairline" : ""} ${project.missing ? "opacity-35" : ""}`}>{cover}</div>
       <div className="mt-2 truncate text-[15px] font-medium">{project.name}</div>
       <div className={`truncate text-[13px] ${project.missing ? "text-fg-3" : "text-fg-2"}`}>
         {project.missing ? "Folder missing" : project.cover ? ago(project.lastUsedAt) : "Not played yet"}
@@ -138,7 +138,7 @@ function NewGame({ suggested, onCancel }: { suggested: string; onCancel: () => v
         value={folder}
         onChange={(event) => setFolder(event.target.value)}
         onKeyDown={(event) => event.key === "Escape" && onCancel()}
-        className="w-[min(380px,50vw)]"
+        className="field w-[min(380px,50vw)]"
       />
       <Button type="button" variant="ghost" onClick={onCancel}>
         Cancel

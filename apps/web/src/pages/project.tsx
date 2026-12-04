@@ -2,7 +2,7 @@
 import { Button, Spinner, Tabs, TabsContent, TabsList, TabsTrigger } from "@pawkit/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { navigate } from "../app.tsx";
-import { ago, fileUrl, listProjects, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
+import { ago, fileUrl, isLocal, listProjects, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
 import { Bar } from "./parts.tsx";
 
 interface Playtest {
@@ -109,7 +109,11 @@ function Loaded({ project, paid }: { project: ProjectInfo; paid: Set<string> }) 
   useEffect(() => {
     void client
       .run("preview", {})
-      .then((result) => setPreview((result.data as { url: string }).url))
+      .then((result) => {
+        const { url, lanUrl } = result.data as { url: string; lanUrl?: string };
+        // A paired phone can't reach this computer's 127.0.0.1.
+        setPreview(isLocal() ? url : (lanUrl ?? url));
+      })
       .catch(fail);
     void loadPlaytest();
     loadContents();

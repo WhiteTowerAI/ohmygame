@@ -37,18 +37,22 @@ export class WebAccess {
 
   /** Whether the request carries a session cookie this engine gave out, from a page this engine served. */
   allows(request: IncomingMessage): boolean {
-    const session = cookie(request, SESSION_COOKIE);
-    if (!session || !this.#sessions.has(session)) return false;
-    // Same-origin only: an Origin, when sent, must be this engine.
-    const origin = request.headers.origin;
-    if (origin && origin !== `http://${request.headers.host}`) return false;
-    // Changes need the header: a cross-site page can't send it without a CORS preflight the engine never approves.
-    // Reads may come from <img>, which can't send it.
-    return request.method === "GET" || request.headers[WEB_HEADER] === "1";
+    const session = readCookie(request, SESSION_COOKIE);
+    return !!session && this.#sessions.has(session) && browserMayAsk(request);
   }
 }
 
-function cookie(request: IncomingMessage, name: string): string | undefined {
+/** The rules for a browser signed in by cookie, beyond the cookie itself. */
+export function browserMayAsk(request: IncomingMessage): boolean {
+  // Same-origin only: an Origin, when sent, must be the address the page came from.
+  const origin = request.headers.origin;
+  if (origin && origin !== `http://${request.headers.host}`) return false;
+  // Changes need the header: a cross-site page can't send it without a CORS preflight the engine never approves.
+  // Reads may come from <img>, which can't send it.
+  return request.method === "GET" || request.headers[WEB_HEADER] === "1";
+}
+
+export function readCookie(request: IncomingMessage, name: string): string | undefined {
   for (const part of (request.headers.cookie ?? "").split(";")) {
     const [key, ...value] = part.trim().split("=");
     if (key === name) return value.join("=");

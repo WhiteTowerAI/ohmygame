@@ -21,3 +21,12 @@
 .dark .checker {
   background: repeating-conic-gradient(#27272b 0 25%, #1c1c1f 0 50%) 0 0 / 16px 16px;
 }
+
+/* Fields are outlined, not filled (docs/design.zh-CN.md). */
+.field {
+  background: transparent;
+  border: 1px solid var(--color-hairline);
+}
+.field:focus-visible {
+  border-color: var(--color-accent);
+}

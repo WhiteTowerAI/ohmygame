@@ -5,6 +5,11 @@ import { useEffect, useRef, useState } from "react";
 
 export const engine = new EngineClient({ url: "" });
 
+/** Opened on this computer, not from a paired device on the network. */
+export function isLocal(): boolean {
+  return location.hostname === "127.0.0.1" || location.hostname === "localhost";
+}
+
 /** A client for one project's entries: they act on the folder a call comes from. */
 export function projectClient(root: string): EngineClient {
   return new EngineClient({ url: "", cwd: root });

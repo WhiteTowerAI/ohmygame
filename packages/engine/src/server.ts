@@ -6,6 +6,7 @@ import type { EntryCatalog } from "./catalog.ts";
 import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
 import type { Jobs } from "./jobs.ts";
+import { deviceCookie, type Lan } from "./lan.ts";
 import { serveApp, sessionCookie, type WebAccess } from "./web.ts";
 
 /** A read-only route a module adds under /v1/, behind the same sign-in as the rest. */
@@ -21,7 +22,8 @@ export interface ServerOptions {
   catalog: EntryCatalog;
   jobs: Jobs;
   events: EventLog;
-  token: string;
+  /** The engine token; the local network listener has none and takes paired devices only. */
+  token?: string;
   home: string;
   /** Called on every request, so an idle engine can stop itself. */
   onActivity?: () => void;
@@ -35,15 +37,17 @@ export interface ServerOptions {
   webDirectory?: string;
   /** GET /v1/<name> routes from modules. */
   routes?: Map<string, RouteHandler>;
+  /** Set for the local network listener: paired devices, and the Host they must use. */
+  lan?: Lan;
 }
 
 export function createEngineServer(options: ServerOptions): Server {
-  const expected = Buffer.from(options.token);
+  const expected = options.token ? Buffer.from(options.token) : undefined;
   const authorized = (request: IncomingMessage) => {
     const header = request.headers.authorization ?? "";
     const given = Buffer.from(header.startsWith("Bearer ") ? header.slice(7) : "");
-    if (given.length === expected.length && timingSafeEqual(given, expected)) return true;
-    return options.web?.allows(request) ?? false;
+    if (expected && given.length === expected.length && timingSafeEqual(given, expected)) return true;
+    return (options.web?.allows(request) ?? false) || (options.lan?.allowsCall(request) ?? false);
   };
 
   return createServer((request, response) => {
@@ -57,8 +61,10 @@ export function createEngineServer(options: ServerOptions): Server {
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? "/", "http://engine");
     const parts = url.pathname.split("/").filter(Boolean);
+    // On the network, only the address phones were given: a page on another name that resolves here (DNS rebinding) gets nothing.
+    if (options.lan && request.headers.host !== options.lan.host) return fail(response, new EngineError("not_found", "Unknown host"));
     if (parts[0] !== "v1") {
-      if (request.method === "GET" && options.web) return serveApp(options.webDirectory, url.pathname, response);
+      if (request.method === "GET" && (options.web || options.lan)) return serveApp(options.webDirectory, url.pathname, response);
       return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
     }
     if (request.method === "GET" && parts[1] === "health" && parts.length === 2)
@@ -70,8 +76,21 @@ export function createEngineServer(options: ServerOptions): Server {
       response.setHeader("set-cookie", sessionCookie(session));
       return send(response, 200, { ok: true });
     }
+    if (request.method === "POST" && parts[1] === "pair" && parts.length === 2 && options.lan) {
+      const { code } = (JSON.parse((await readBody(request)) || "{}") ?? {}) as { code?: unknown };
+      if (typeof code !== "string" || !options.lan.codes.redeem(code))
+        return fail(response, new EngineError("unauthorized", "This code was used, has expired or is wrong. Run `omg pair` on the computer for a new one."));
+      const { device, token } = options.lan.devices.add(request.headers["user-agent"]);
+      response.setHeader("set-cookie", deviceCookie(token));
+      return send(response, 200, { ok: true, device });
+    }
     if (!authorized(request))
-      return fail(response, new EngineError("unauthorized", "Missing or wrong engine token. The engine may have restarted; read its endpoint again.", { retryable: true }));
+      return fail(
+        response,
+        options.lan
+          ? new EngineError("unauthorized", "This device isn't paired. Run `omg pair` on the computer and scan the code.")
+          : new EngineError("unauthorized", "Missing or wrong engine token. The engine may have restarted; read its endpoint again.", { retryable: true }),
+      );
 
     const route = `${request.method} ${parts.slice(1, 2).join("/")}`;
     if (route === "GET catalog" && parts.length === 2) {

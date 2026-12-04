@@ -4,6 +4,20 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **Phones pair per device and reach the engine on the local network only
+  while one is paired.** `omg pair` starts a listener on this computer's
+  private IPv4 address and shows a QR code and an 8-character code (5
+  minutes, once; 5 wrong codes in a row drop all open codes). A paired
+  device gets its own long-lived HttpOnly cookie; the engine keeps only its
+  SHA-256 in `<home>/devices.json`, along with the port, so phones find the
+  engine again after a restart. The listener refuses the engine token, any
+  Host but its own address (DNS rebinding), and applies the web UI's
+  origin and header rules. Previews get a second address there, for paired
+  devices only. The engine doesn't stop for being idle while a device is
+  paired; `omg unpair` of the last one stops listening. Plain HTTP on the
+  network is a known gap: pair on networks you trust; HTTPS needs a
+  certificate story (later, with M5's installer).
+
 - **The web UI signs in with a one-time code turned into a cookie, and gets
   images from a documented read-only route.** `omg open` opens
   `/login#<code>`; the page trades the code for an HttpOnly, SameSite=Strict

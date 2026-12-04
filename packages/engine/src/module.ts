@@ -1,6 +1,7 @@
 import type { EntryCatalog } from "./catalog.ts";
 import type { EntryDescriptor } from "@omg/protocol";
 import type { Config } from "./config.ts";
+import type { LanAccess } from "./lan.ts";
 import type { RouteHandler } from "./server.ts";
 
 /** What a module gets from the engine it extends. */
@@ -18,6 +19,8 @@ export interface ModuleContext {
   onCall(listener: (entry: EntryDescriptor, cwd: string | undefined) => void): void;
   /** Adds a read-only `GET /v1/<name>` route, signed in like the rest. Part of the protocol: document it. */
   route(name: string, handler: RouteHandler): void;
+  /** The local network listener, for serving paired devices too. */
+  lan: LanAccess;
 }
 
 /** A part of the engine that adds entries and may own processes, such as the legacy bridge. */

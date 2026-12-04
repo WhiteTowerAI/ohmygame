@@ -43,6 +43,10 @@ before changing anything.
 - A web UI change: `bun run build:web && node experiments/web-shots.ts <out>
   [path ...]` renders it signed in, light and dark, against sample projects;
   look at both before calling it done.
+- Tests never listen on the real local network: engines in tests get
+  `lanAddress: () => "127.0.0.1"` or `OMG_LAN_ADDRESS=127.0.0.1`. Checking
+  pairing on the real address belongs in a temp home, unpaired and deleted
+  afterwards.
 - When the legacy bridge or `test/fixtures/fake-legacy.ts` changes, run
   `OMG_LEGACY_ROOT=<OhMyGame checkout> node experiments/legacy-smoke.ts`: the
   same scenarios against the real old daemon. Fix the fake where they differ.

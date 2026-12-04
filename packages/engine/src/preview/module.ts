@@ -1,10 +1,11 @@
 // Previews: the engine serves a project's folder on 127.0.0.1 so a browser,
 // `omg play` or a phone (later) can open the game. One server per project.
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { serveFile } from "../files.ts";
+import type { LanAccess } from "../lan.ts";
 import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
 import { listPlaytests, parseSteps, play, type PlayReport, STEP_HELP } from "./play.ts";
@@ -12,58 +13,104 @@ import { listPlaytests, parseSteps, play, type PlayReport, STEP_HELP } from "./p
 export interface Preview {
   url: string;
   root: string;
+  /** For paired devices, while the engine is on the local network. */
+  lanUrl?: string;
+}
+
+interface Listening {
+  server: Server;
+  url: string;
 }
 
 export class Previews {
-  readonly #servers = new Map<string, { server: Server; url: string }>();
+  readonly #servers = new Map<string, Listening>();
+  readonly #lanServers = new Map<string, Listening>();
   readonly #onRequest: () => void;
+  readonly #lan: LanAccess | undefined;
 
-  constructor(onRequest: () => void = () => {}) {
+  constructor(onRequest: () => void = () => {}, lan?: LanAccess) {
     this.#onRequest = onRequest;
+    this.#lan = lan;
+    // Previews follow the engine onto the network and off it.
+    lan?.onChange(() => void this.#followLan());
   }
 
   async open(root: string): Promise<Preview> {
-    const known = this.#servers.get(root);
-    if (known) return { url: known.url, root };
-    const server = createServer((request, response) => {
-      this.#onRequest();
-      void serveFile(root, request.url ?? "/", response);
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => resolve());
-    });
-    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-    this.#servers.set(root, { server, url });
-    return { url, root };
+    if (!this.#servers.has(root)) this.#servers.set(root, await this.#listen(root, "127.0.0.1"));
+    await this.#openOnLan(root);
+    return this.get(root)!;
   }
 
   get(root: string): Preview | undefined {
     const known = this.#servers.get(root);
-    return known && { url: known.url, root };
+    const lan = this.#lanServers.get(root);
+    return known && { url: known.url, root, ...(lan ? { lanUrl: lan.url } : {}) };
   }
 
   list(): Preview[] {
-    return [...this.#servers].map(([root, { url }]) => ({ url, root }));
+    return [...this.#servers.keys()].map((root) => this.get(root)!);
   }
 
   async close(root: string): Promise<boolean> {
     const known = this.#servers.get(root);
     if (!known) return false;
     this.#servers.delete(root);
-    known.server.closeAllConnections();
-    await new Promise<void>((resolve) => known.server.close(() => resolve()));
+    await Promise.all([stop(known), this.#closeOnLan(root)]);
     return true;
   }
 
   async closeAll(): Promise<void> {
     await Promise.all([...this.#servers.keys()].map((root) => this.close(root)));
   }
+
+  async #listen(root: string, address: string, allows?: (request: IncomingMessage) => boolean): Promise<Listening> {
+    const server = createServer((request, response) => {
+      if (allows && !allows(request)) {
+        response.writeHead(401, { "content-type": "text/plain; charset=utf-8" });
+        response.end("This device isn't paired. Run `omg pair` on the computer.");
+        return;
+      }
+      this.#onRequest();
+      void serveFile(root, request.url ?? "/", response);
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, address, () => resolve());
+    });
+    return { server, url: `http://${address}:${(server.address() as AddressInfo).port}/` };
+  }
+
+  /** On the network, only paired devices, and only at this address (not another name resolving here). */
+  async #openOnLan(root: string): Promise<void> {
+    const lan = this.#lan;
+    const address = lan?.address();
+    if (!lan || !address || this.#lanServers.has(root)) return;
+    let host = "";
+    const listening = await this.#listen(root, address, (request) => request.headers.host === host && lan.allows(request));
+    host = new URL(listening.url).host;
+    this.#lanServers.set(root, listening);
+  }
+
+  async #closeOnLan(root: string): Promise<void> {
+    const listening = this.#lanServers.get(root);
+    this.#lanServers.delete(root);
+    if (listening) await stop(listening);
+  }
+
+  async #followLan(): Promise<void> {
+    await Promise.all([...this.#lanServers.keys()].map((root) => this.#closeOnLan(root)));
+    if (this.#lan?.address()) await Promise.all([...this.#servers.keys()].map((root) => this.#openOnLan(root).catch(() => {})));
+  }
+}
+
+function stop({ server }: Listening): Promise<void> {
+  server.closeAllConnections();
+  return new Promise<void>((resolve) => server.close(() => resolve()));
 }
 
 export function previewModule(): EngineModule {
-  return ({ catalog, activity }) => {
-    const previews = new Previews(activity);
+  return ({ catalog, activity, lan }) => {
+    const previews = new Previews(activity, lan);
     catalog.register(
       defineEntry({
         name: "preview",

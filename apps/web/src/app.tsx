@@ -1,7 +1,8 @@
-// The routes: /login (from `omg open`), / (projects) and /p/<project>.
+// The routes: /login (from `omg open`), /pair (from `omg pair`), / (projects) and /p/<project>.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { engine } from "./engine.ts";
 import { Login } from "./pages/login.tsx";
+import { Pair } from "./pages/pair.tsx";
 import { Project } from "./pages/project.tsx";
 import { Projects } from "./pages/projects.tsx";
 import { SignedOut } from "./pages/signed-out.tsx";
@@ -28,7 +29,7 @@ export function App() {
   const [paid, setPaid] = useState(new Set<string>());
 
   useEffect(() => {
-    if (path === "/login") return;
+    if (path === "/login" || path === "/pair") return;
     // Any signed-in read tells whether the cookie is still good; the engine forgets it when it restarts.
     // Signed out answers with an error body instead of entries.
     engine.catalog().then(
@@ -41,6 +42,7 @@ export function App() {
   }, [path]);
 
   if (path === "/login") return <Login onDone={() => navigate("/")} />;
+  if (path === "/pair") return <Pair onDone={() => navigate("/")} />;
   if (signedIn === undefined) return null;
   if (!signedIn) return <SignedOut />;
   const project = /^\/p\/([^/]+)\/?$/.exec(path);

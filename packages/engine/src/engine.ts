@@ -10,6 +10,7 @@ import { testEntries } from "./entries/testing.ts";
 import type { Entry } from "./entry.ts";
 import { EventLog } from "./events.ts";
 import { Jobs } from "./jobs.ts";
+import { Devices, Lan, lanEntries } from "./lan.ts";
 import type { EngineModule } from "./module.ts";
 import { createEngineServer, type RouteHandler } from "./server.ts";
 import { WebAccess, webDirectory, webEntries } from "./web.ts";
@@ -28,6 +29,8 @@ export interface EngineOptions {
   entries?: Entry[];
   /** Parts that add entries and own processes, such as the legacy bridge. */
   modules?: EngineModule[];
+  /** This computer's address on the local network; by default found from its network interfaces. */
+  lanAddress?: () => string | undefined;
 }
 
 export interface RunningEngine {
@@ -78,7 +81,8 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     if (!options.idleTimeoutMs) return;
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
-      if (jobs.running) touch();
+      // A paired phone can't start the engine again: stay up for it.
+      if (jobs.running || (lan.listening && lan.devices.list().length > 0)) touch();
       else void close();
     }, options.idleTimeoutMs);
     idleTimer.unref();
@@ -98,7 +102,14 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const routes = new Map<string, RouteHandler>();
   let url = "";
   catalog.register(...webEntries(web, () => url));
-  const server = createEngineServer({ catalog, jobs, events, token, home, onActivity: touch, settled, onCall, web, webDirectory: webDirectory(), routes });
+  const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, webDirectory: webDirectory(), routes };
+  const server = createEngineServer({ ...shared, token, web });
+  const lan: Lan = new Lan({
+    devices: new Devices(home),
+    makeServer: () => createEngineServer({ ...shared, lan }),
+    ...(options.lanAddress ? { address: options.lanAddress } : {}),
+  });
+  catalog.register(...lanEntries(lan));
   try {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -111,7 +122,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const { port } = server.address() as AddressInfo;
   url = `http://127.0.0.1:${port}`;
   const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
-  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, activity: () => touch(), onCall: (listener) => void callListeners.push(listener), route: (name, handler) => void routes.set(name, handler) }));
+  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, activity: () => touch(), onCall: (listener) => void callListeners.push(listener), route: (name, handler) => void routes.set(name, handler), lan }));
   writeCatalog();
   catalog.onChange = () => {
     writeCatalog();
@@ -120,12 +131,15 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const endpoint: Endpoint = { protocolVersion: PROTOCOL_VERSION, url, token, pid: process.pid, startedAt: new Date(startedAt).toISOString() };
   writePrivate(path.join(home, ENDPOINT_FILE), JSON.stringify(endpoint));
   events.publish("engine.ready", { url, pid: process.pid });
+  // Paired devices find the engine where they left it.
+  if (lan.devices.list().length) await lan.start().catch((cause: unknown) => log(`local network: ${cause instanceof Error ? cause.message : String(cause)}`));
   touch();
 
   async function shutdown(): Promise<void> {
     clearTimeout(idleTimer);
     for (const job of jobs.list()) if (job.status === "running") jobs.cancel(job.id);
     await Promise.allSettled(modules.map((module) => module.stop()));
+    await lan.stop();
     rmSync(path.join(home, ENDPOINT_FILE), { force: true });
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
