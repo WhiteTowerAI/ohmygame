@@ -66,6 +66,14 @@ describe("legacy bridge", () => {
     await expect(client().run("legacy_generate_image", { prompt: "x", aspectRatio: "4:3" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
   });
 
+  test("tools the project can't use say why, in Next's words", async () => {
+    expect(await commands()).not.toContain("game use");
+    await client().run("project_init", {});
+    await expect(client().run("legacy_asset_search", { query: "ship" })).rejects.toMatchObject({
+      body: { code: "unavailable", message: "omg assets search can't be used in this project. It needs an asset source plugin turned on in OhMyGame." },
+    });
+  });
+
   test("tool errors keep their message", async () => {
     await commands();
     await client().run("project_init", {});

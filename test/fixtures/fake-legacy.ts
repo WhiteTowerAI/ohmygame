@@ -33,6 +33,8 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  { name: "asset_search", description: "Search asset sources.", inputSchema: { type: "object", properties: { query: { type: "string" } } } },
+  { name: "game_use", description: "Play the game in the desktop app.", inputSchema: { type: "object", properties: {} } },
   { name: "mystery_tool", description: "Something new in the old app. Works like generate_image.", inputSchema: { type: "object", properties: {} } },
 ];
 
@@ -79,6 +81,7 @@ async function call(session: { projectId?: string }, name: string, args: Record<
   }
   const project = projects.find((candidate) => candidate.id === session.projectId);
   if (!project) return text("No OhMyGame project is selected. Work in a project folder, or call list_projects and open_project.", true);
+  if (name === "asset_search") return text(`Tool asset_search is not available for project ${project.name} (web-game).`, true);
   if (name === "generate_image") {
     const prompt = String(args.prompt);
     if (prompt.includes("fail")) return text("The provider refused the prompt", true);

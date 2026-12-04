@@ -32,6 +32,8 @@ words joined with `_` (`omg gen image` is `gen_image`, `omg job wait` is
   `omg image remove-bg <file>`.
 - The output names the saved file (under `.ohmygame/media/generated/`). Use
   that path in the game; move or rename it in the project as the code needs.
+- Several assets: start each with `--wait 0` (each prints a job id at once),
+  then `omg job wait <id>` for each. They generate side by side.
 - Objects (for example a specific model) go in as JSON:
   `--input '{"imageModel":{"provider":"…","id":"…"}}'`.
 

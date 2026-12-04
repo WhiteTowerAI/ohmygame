@@ -38,10 +38,11 @@ const MAPPINGS: Record<string, Mapping | "hidden"> = {
   generate_canvas_media: { command: ["canvas", "gen"], risk: "paid" },
   asset_search: { command: ["assets", "search"], risk: "read", positional: ["query"] },
   web_fetch: { command: ["web", "fetch"], risk: "read", scope: "global", positional: ["url"] },
-  game_use: { command: ["game", "use"], risk: "write", experimental: true },
-  panel_screenshot: { command: ["panel", "screenshot"], risk: "read", experimental: true },
   fork_plugin: { command: ["plugin", "fork"], risk: "write", experimental: true },
-  // Needs the desktop app's browser.
+  // These need the desktop app's windows; every H1 agent tried game_use and failed.
+  // Next gets its own headless playtest in M2.
+  game_use: "hidden",
+  panel_screenshot: "hidden",
   browser_use: "hidden",
   // The working folder picks the project, and jobs are Next's own.
   open_project: "hidden",
@@ -51,6 +52,7 @@ const MAPPINGS: Record<string, Mapping | "hidden"> = {
 };
 
 const NO_PROJECT = "No OhMyGame project is selected";
+const NOT_AVAILABLE = /^Tool (\w+) is not available for project [^.]*\.?\s*(.*)$/s;
 const STILL_RUNNING = /still running as job ([\w-]+)\./;
 const SETUP = "omg config set legacy.root <path to an OhMyGame checkout>";
 
@@ -199,6 +201,13 @@ function toResult(result: McpToolResult): CallResult {
   if (result.isError) {
     if (text.includes(NO_PROJECT))
       throw new EngineError("conflict", "This folder is not an OhMyGame project.", { next: "omg init" });
+    const unavailable = NOT_AVAILABLE.exec(text);
+    if (unavailable) {
+      const mapping = MAPPINGS[unavailable[1]!];
+      const command = mapping && mapping !== "hidden" ? `omg ${mapping.command.join(" ")}` : unavailable[1];
+      const why = unavailable[2] || (unavailable[1] === "asset_search" ? "It needs an asset source plugin turned on in OhMyGame." : "");
+      throw new EngineError("unavailable", `${command} can't be used in this project.${why ? ` ${why}` : ""}`);
+    }
     throw new EngineError("failed", text || "The OhMyGame tool failed");
   }
   const images = (result.content ?? []).filter((part) => part.type === "image").length;
