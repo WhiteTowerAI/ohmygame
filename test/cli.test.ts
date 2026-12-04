@@ -1,6 +1,6 @@
 // The real `omg` binary against a real engine it starts itself, in a temp home.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -158,6 +158,42 @@ describe("with the engine", () => {
     expect(status.code).toBe(0);
     expect(JSON.parse(status.stdout).result.data.pid).not.toBe(before);
   });
+});
+
+describe("installed as `bun run package` lays it out", () => {
+  test("omg finds the bundled engine, its Node and the built-in defaults from its real location", () => {
+    // bin/omg linked from elsewhere, lib/omg/node, lib/omg/engine/{main.mjs,defaults.json}; no Node on the PATH.
+    const installed = path.join(home, "package");
+    const engine = path.join(installed, "lib/omg/engine");
+    mkdirSync(path.join(engine, "node_modules"), { recursive: true });
+    mkdirSync(path.join(installed, "bin"));
+    mkdirSync(path.join(home, "link"));
+    execFileSync("bun", ["build", path.join(root, "packages/engine/src/main.ts"), "--target=node", "--format=esm", "--external", "playwright-core", "--outfile", path.join(engine, "main.mjs")], { stdio: "ignore" });
+    symlinkSync(realpathSync(path.join(root, "packages/engine/node_modules/playwright-core")), path.join(engine, "node_modules/playwright-core"));
+    writeFileSync(path.join(engine, "defaults.json"), JSON.stringify({ "cloud.url": "https://cloud.example.test", "legacy.root": "/ignored" }));
+    copyFileSync(binary, path.join(installed, "bin/omg"));
+    symlinkSync(process.execPath, path.join(installed, "lib/omg/node"));
+    symlinkSync(path.join(installed, "bin/omg"), path.join(home, "link/omg"));
+
+    const own = { home: path.join(home, "package-home"), env: { OMG_NODE: "", OMG_ENGINE: "", OMG_CLOUD_URL: "", PATH: "/usr/bin:/bin" } };
+    const omgThere = (...args: string[]) => {
+      const result = spawnSync(path.join(home, "link/omg"), args, { cwd: home, encoding: "utf8", env: { ...process.env, OMG_HOME: own.home, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...own.env }, timeout: 30_000 });
+      return { code: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
+    };
+    try {
+      const status = omgThere("status", "--json");
+      expect(status).toMatchObject({ code: 0 });
+      const pid = JSON.parse(status.stdout).result.data.pid;
+      expect(execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" })).toMatch(new RegExp(`^${path.join(installed, "lib/omg/node")} ${path.join(engine, "main.mjs")} serve`));
+      expect(omgThere("config", "list").stdout).toContain("cloud.url = https://cloud.example.test  (default)\nauth.url = (unset)");
+      expect(omgThere("config", "list").stdout).toContain("legacy.root = (unset)");
+      expect(omgThere("config", "set", "cloud.url", "https://mine.example.test").stdout).toBe("cloud.url = https://mine.example.test");
+      expect(omgThere("config", "get", "cloud.url").stdout).toBe("https://mine.example.test");
+      expect(omgThere("config", "unset", "cloud.url").stdout).toBe("cloud.url back to its default, https://cloud.example.test");
+    } finally {
+      omgThere("stop", "--no-start");
+    }
+  }, 60_000);
 });
 
 describe("with the legacy bridge", () => {

@@ -34,6 +34,12 @@ cd some/game && bun run omg init && bun run omg gen image "a pixel spaceship"
 The engine keeps its state in `~/.ohmygame-next` (or `OMG_HOME`) and stops
 after 30 idle minutes; `omg stop` stops it now.
 
+`bun run package` builds one folder for this platform, and a `.tar.gz` of it,
+in `dist/`: `bin/omg`, a copy of Node and the bundled engine, which needs
+nothing else installed. It then tries the result in a temp home. Set
+`OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY` and `OMG_DEFAULT_CLOUD_URL`
+while building to give the package defaults for the three settings below.
+
 ## Layout
 
 | Path | What |
@@ -42,6 +48,7 @@ after 30 idle minutes; `omg stop` stops it now.
 | `packages/engine` | The engine: catalog, jobs, events, HTTP server |
 | `packages/client` | TypeScript client for web UI, MCP adapter and scripts |
 | `crates/omg` | The `omg` CLI, generated from the catalog |
+| `scripts/` | `package.ts`: the folder people install |
 | `experiments/` | One folder per hypothesis, with its result |
 | `docs/` | Plan, decisions, research |
 
@@ -64,7 +71,9 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `GET /auth/callback/<id>` | Where the browser comes back after `omg login github` (this computer only) |
 
 Signing in and sharing need three settings, the public values OhMyGame's
-builds use: `omg config set auth.url …`, `auth.key …` and `cloud.url …`.
+builds use: `omg config set auth.url …`, `auth.key …` and `cloud.url …`. A
+package built with defaults has them already; `omg config set` still wins,
+and `omg config unset` goes back to the default.
 
 `omg` exits 0 ok, 1 failed, 2 usage, 3 unavailable, 4 sign-in needed,
 5 still running (prints the job), 6 outcome unknown, 7 needs `--yes`.

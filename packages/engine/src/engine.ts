@@ -5,7 +5,7 @@ import path from "node:path";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor } from "@omg/protocol";
 import { Account, accountEntries } from "./account.ts";
 import { EntryCatalog } from "./catalog.ts";
-import { Config, configEntries } from "./config.ts";
+import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./config.ts";
 import { coreEntries } from "./entries/core.ts";
 import { testEntries } from "./entries/testing.ts";
 import type { Entry } from "./entry.ts";
@@ -34,6 +34,8 @@ export interface EngineOptions {
   lanAddress?: () => string | undefined;
   /** For talking to the sign-in service; tests pass a fake. */
   fetch?: typeof fetch;
+  /** Settings' defaults; by default what the package was built with. */
+  defaults?: ConfigDefaults;
 }
 
 export interface RunningEngine {
@@ -63,7 +65,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const closed = new Promise<void>((resolve) => (resolveClosed = resolve));
   const close = () => (closing ??= shutdown());
 
-  const config = new Config(home);
+  const config = new Config(home, options.defaults ?? builtInDefaults());
   const pending = new Set<Promise<unknown>>();
   const loading = (work: Promise<unknown>) => {
     const settledWork = work.catch(() => {}).finally(() => pending.delete(settledWork));

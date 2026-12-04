@@ -20,7 +20,8 @@
     "check": "bun run typecheck && bun run lint && bun run test:cli && bun run test",
     "bench": "node experiments/H3/bench.ts",
     "bench:web": "bun run build:web && node experiments/H3/web.ts",
-    "build:web": "bun run --cwd apps/web build"
+    "build:web": "bun run --cwd apps/web build",
+    "package": "node scripts/package.ts"
   },
   "devDependencies": {
     "@types/node": "^24.3.0",

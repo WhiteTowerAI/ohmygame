@@ -149,6 +149,18 @@ describe("legacy bridge", () => {
     expect(alive(pid)).toBe(false);
   });
 
+  test("a checkout that isn't there fails the command, not the engine", async () => {
+    await engine.close();
+    engine = await startEngine({ home, modules: [legacyModule({ command: { command: [process.execPath, fake], cwd: path.join(home, "missing") } })] });
+    let legacy = (await client().run("legacy_status", {})).data as { running: boolean; lastError?: string };
+    for (let tries = 0; !legacy.lastError && tries < 40; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      legacy = (await client().run("legacy_status", {})).data as typeof legacy;
+    }
+    expect(legacy).toMatchObject({ running: false, lastError: expect.stringContaining("Could not start the OhMyGame daemon") });
+    expect((await client().run("status", {})).text).toContain("Engine ");
+  });
+
   test("without a checkout, legacy commands say how to set one up", async () => {
     await engine.close();
     const bare = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-legacy-bare-")));

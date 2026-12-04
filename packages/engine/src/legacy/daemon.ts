@@ -84,17 +84,21 @@ export class LegacyDaemon {
     });
     closeSync(log);
     this.#child = child;
-    child.once("exit", () => {
+    const forget = () => {
       if (this.#child === child) {
         this.#child = undefined;
         this.#starting = undefined;
       }
-    });
-    const exited = new Promise<never>((_, reject) =>
+    };
+    child.once("exit", forget);
+    // A missing program or folder: without a listener this would bring the engine down.
+    child.once("error", forget);
+    const exited = new Promise<never>((_, reject) => {
       child.once("exit", (code, signal) =>
         reject(new EngineError("unavailable", `The OhMyGame daemon exited while starting (${signal ?? `code ${code}`}). See ${logFile}.`, { retryable: true })),
-      ),
-    );
+      );
+      child.once("error", (cause) => reject(new EngineError("unavailable", `Could not start the OhMyGame daemon in ${cwd}: ${cause.message}`, { next: "omg config set legacy.root <OhMyGame checkout>" })));
+    });
     exited.catch(() => {});
     const url = `http://127.0.0.1:${port}`;
     const deadline = Date.now() + (this.#options.startTimeoutMs ?? 90_000);

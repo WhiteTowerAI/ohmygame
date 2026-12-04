@@ -1,4 +1,4 @@
-// The engine's settings: a few known keys in `<home>/config.json`.
+// The engine's settings: a few known keys in `<home>/config.json`, over the defaults a package was built with.
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Type } from "typebox";
@@ -11,6 +11,8 @@ interface KeySpec {
   env?: string;
   /** A path: relative values are resolved against the caller's folder. */
   path?: boolean;
+  /** A package may ship a default for it (`defaults.json`). */
+  builtIn?: boolean;
 }
 
 export const CONFIG_KEYS = {
@@ -22,26 +24,46 @@ export const CONFIG_KEYS = {
   "cloud.url": {
     description: "OhMyGame's cloud (publish API) address, where `omg share` uploads",
     env: "OMG_CLOUD_URL",
+    builtIn: true,
   },
   "auth.url": {
     description: "The sign-in service (Supabase Auth) address, e.g. https://<project>.supabase.co",
     env: "OMG_AUTH_URL",
+    builtIn: true,
   },
   "auth.key": {
     description: "The sign-in service's public (publishable) key",
     env: "OMG_AUTH_KEY",
+    builtIn: true,
   },
 } satisfies Record<string, KeySpec>;
 
 export type ConfigKey = keyof typeof CONFIG_KEYS;
 const KEYS = Object.keys(CONFIG_KEYS) as ConfigKey[];
+export type ConfigDefaults = Partial<Record<ConfigKey, string>>;
+
+/** The file `bun run package` writes next to the bundled engine; none when running from source. */
+export const DEFAULTS_FILE = "defaults.json";
+
+/** Defaults the package was built with: `defaults.json` beside the engine, only for keys that allow one. */
+export function builtInDefaults(folder = import.meta.dirname): ConfigDefaults {
+  let values: Record<string, unknown>;
+  try {
+    values = JSON.parse(readFileSync(path.join(folder, DEFAULTS_FILE), "utf8")) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+  return Object.fromEntries(KEYS.filter((key) => (CONFIG_KEYS[key] as KeySpec).builtIn && typeof values[key] === "string" && values[key]).map((key) => [key, values[key] as string]));
+}
 
 export class Config {
   readonly #file: string;
+  readonly #defaults: ConfigDefaults;
   readonly #listeners = new Set<(key: ConfigKey) => void>();
 
-  constructor(home: string) {
+  constructor(home: string, defaults: ConfigDefaults = {}) {
     this.#file = path.join(home, "config.json");
+    this.#defaults = defaults;
   }
 
   #read(): Partial<Record<ConfigKey, string>> {
@@ -53,11 +75,13 @@ export class Config {
   }
 
   /** The value in effect, and where it comes from. */
-  get(key: ConfigKey): { value: string | undefined; from: "env" | "file" | "unset" } {
+  get(key: ConfigKey): { value: string | undefined; from: "env" | "file" | "default" | "unset" } {
     const env = (CONFIG_KEYS[key] as KeySpec).env;
     if (env && process.env[env]) return { value: process.env[env], from: "env" };
     const value = this.#read()[key];
-    return value === undefined ? { value: undefined, from: "unset" } : { value, from: "file" };
+    if (value !== undefined) return { value, from: "file" };
+    const fallback = this.#defaults[key];
+    return fallback === undefined ? { value: undefined, from: "unset" } : { value: fallback, from: "default" };
   }
 
   set(key: ConfigKey, value: string | undefined): void {
@@ -88,7 +112,7 @@ export function configEntries(config: Config): Entry[] {
       async run() {
         const settings = KEYS.map((name) => ({ key: name, ...config.get(name), description: CONFIG_KEYS[name].description }));
         const text = settings
-          .map((setting) => `${setting.key} = ${setting.value ?? "(unset)"}${setting.from === "env" ? `  (from ${(CONFIG_KEYS[setting.key] as KeySpec).env})` : ""}`)
+          .map((setting) => `${setting.key} = ${setting.value ?? "(unset)"}${setting.from === "env" ? `  (from ${(CONFIG_KEYS[setting.key] as KeySpec).env})` : setting.from === "default" ? "  (default)" : ""}`)
           .join("\n");
         return { text, data: { settings } };
       },
@@ -136,7 +160,8 @@ export function configEntries(config: Config): Entry[] {
       input: Type.Object({ key }),
       async run(input) {
         config.set(input.key, undefined);
-        return { text: `${input.key} removed`, data: { key: input.key } };
+        const { value, from } = config.get(input.key);
+        return { text: from === "default" ? `${input.key} back to its default, ${value}` : `${input.key} removed`, data: { key: input.key } };
       },
     }),
   ];

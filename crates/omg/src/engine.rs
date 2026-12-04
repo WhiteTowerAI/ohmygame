@@ -61,23 +61,33 @@ pub fn reconnect(home: &Path) -> Result<Endpoint, CliError> {
     connect(home, true)
 }
 
+/// A file of the installed package (`bin/omg` and `lib/omg/...`), found from this binary's real location (`bin/omg` may be a symlink).
+fn installed(relative: &str) -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let exe = fs::canonicalize(&exe).unwrap_or(exe);
+    let path = exe.parent()?.parent()?.join(relative);
+    path.exists().then_some(path)
+}
+
 /// The engine program: `OMG_ENGINE`, the copy installed next to this binary, or the repository's source.
 pub fn engine_entry() -> Option<PathBuf> {
     if let Some(path) = env::var_os("OMG_ENGINE").filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(path));
     }
-    if let Ok(exe) = env::current_exe() {
-        let installed = exe.parent().map(|dir| dir.join("../lib/omg/engine/main.mjs"));
-        if let Some(path) = installed.filter(|path| path.exists()) {
-            return Some(path);
-        }
+    if let Some(path) = installed("lib/omg/engine/main.mjs") {
+        return Some(path);
     }
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/engine/src/main.ts");
     source.exists().then_some(source)
 }
 
+/// The Node that runs the engine: `OMG_NODE`, the one installed next to this binary, or `node` on the PATH.
 pub fn node() -> String {
-    env::var("OMG_NODE").ok().filter(|value| !value.is_empty()).unwrap_or_else(|| "node".to_owned())
+    if let Some(node) = env::var("OMG_NODE").ok().filter(|value| !value.is_empty()) {
+        return node;
+    }
+    let name = if cfg!(windows) { "lib/omg/node.exe" } else { "lib/omg/node" };
+    installed(name).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| "node".to_owned())
 }
 
 pub fn engine_command(home: &Path) -> Result<Command, CliError> {

@@ -4,6 +4,16 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **A package's defaults live in `defaults.json` beside the bundled engine,
+  under the stored setting and the environment.** Written by `bun run
+  package` from `OMG_DEFAULT_*` variables, so the values stay out of the
+  repository as in the old app's builds; only `auth.url`, `auth.key` and
+  `cloud.url` may have one. A file instead of values compiled into the
+  bundle: anyone can see what a package ships with, and the CLI's `config
+  list` marks them `(default)`.
+- **`omg` finds the engine and Node from its own real path** (`bin/omg` →
+  `lib/omg/...`), after `OMG_ENGINE` and `OMG_NODE`, so a symlink in
+  `~/.local/bin` works and no Node needs to be installed.
 - **Ship the engine as a bundle plus a copy of Node, not as a single
   executable.** H6 built it three ways: all start cold in under 0.2 s and
   download as 29–41 MB. A Node single executable gains nothing over this and
