@@ -6,6 +6,7 @@ import { openAsBlob } from "node:fs";
 import type { AccountAccess } from "../account.ts";
 import type { Config } from "../config.ts";
 import { EngineError } from "../errors.ts";
+import { netFetch } from "../network.ts";
 
 export interface CloudGame {
   id: string;
@@ -31,7 +32,7 @@ export class Cloud {
   readonly #account: AccountAccess;
   readonly #fetch: typeof fetch;
 
-  constructor(config: Config, account: AccountAccess, fetcher: typeof fetch = fetch) {
+  constructor(config: Config, account: AccountAccess, fetcher: typeof fetch = netFetch) {
     this.#config = config;
     this.#account = account;
     this.#fetch = fetcher;

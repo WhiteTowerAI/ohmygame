@@ -19,6 +19,7 @@ import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
 import { allowedHost, checkEntry, entryPrefix, type Manifest, MANIFEST, readManifest } from "./manifest.ts";
 import { findProgram, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, PluginProcess, toResult } from "./runner.ts";
+import { netFetch } from "../network.ts";
 
 const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
@@ -106,7 +107,7 @@ export function pluginsModule(): EngineModule {
       let method = request.method.toUpperCase();
       let body: Uint8Array | undefined = request.body;
       for (let hop = 0; ; hop++) {
-        const response = await fetch(target, {
+        const response = await netFetch(target, {
           method,
           headers: target.host === url.host ? withSecrets : plain,
           ...(body && method !== "GET" && method !== "HEAD" ? { body: Buffer.from(body) } : {}),
@@ -559,14 +560,14 @@ async function writeInside(root: string, relative: string, body: Uint8Array): Pr
 /** Downloads a GitHub release: its first .tar.gz asset if it has one, else the source tarball. */
 async function download(owner: string, repo: string, tag: string | undefined, dir: string): Promise<string> {
   const api = process.env.OMG_GITHUB_API || "https://api.github.com";
-  const release = await fetch(`${api}/repos/${owner}/${repo}/releases/${tag ? `tags/${encodeURIComponent(tag)}` : "latest"}`, { headers: { accept: "application/vnd.github+json" } });
+  const release = await netFetch(`${api}/repos/${owner}/${repo}/releases/${tag ? `tags/${encodeURIComponent(tag)}` : "latest"}`, { headers: { accept: "application/vnd.github+json" } });
   if (release.status === 404) throw new EngineError("not_found", `${owner}/${repo} has no release${tag ? ` ${tag}` : ""} on GitHub`);
   if (!release.ok) throw new EngineError("unavailable", `GitHub answered ${release.status} for ${owner}/${repo}`, { retryable: true });
   const body = (await release.json()) as { tarball_url?: string; assets?: { name: string; browser_download_url: string }[] };
   const asset = body.assets?.find((item) => /\.(tar\.gz|tgz)$/.test(item.name));
   const url = asset?.browser_download_url ?? body.tarball_url;
   if (!url) throw new EngineError("not_found", `${owner}/${repo}'s release has nothing to download`);
-  const response = await fetch(url);
+  const response = await netFetch(url);
   if (!response.ok) throw new EngineError("unavailable", `Downloading ${url} failed: ${response.status}`, { retryable: true });
   const bytes = Buffer.from(await response.arrayBuffer());
   if (bytes.length > MAX_DOWNLOAD) throw new EngineError("invalid_input", "The plugin's archive is larger than 50 MB");

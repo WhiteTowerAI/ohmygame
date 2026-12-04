@@ -5,6 +5,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
+import { proxyProblem, shownProxy } from "./network.ts";
 
 interface KeySpec {
   description: string;
@@ -14,6 +15,10 @@ interface KeySpec {
   path?: boolean;
   /** A package may ship a default for it (`defaults.json`). */
   builtIn?: boolean;
+  /** Why a value can't be used, or undefined. */
+  check?: (value: string) => string | undefined;
+  /** The value as output shows it (a proxy's password hidden). */
+  show?: (value: string) => string;
 }
 
 export const CONFIG_KEYS = {
@@ -54,6 +59,11 @@ export const CONFIG_KEYS = {
     description: "Where `omg update` downloads new versions, as install.sh does: a URL or a folder with omg-<os>-<arch>.tar.gz, its .sha256 and .version",
     env: "OMG_DOWNLOAD_URL",
     builtIn: true,
+  },
+  "network.proxy": {
+    description: "A proxy for reaching the internet, http://host:port (or with user:password@): generation, the cloud, updates and downloads go through it, and agents and plugins' programs get it as HTTPS_PROXY",
+    check: proxyProblem,
+    show: shownProxy,
   },
 } satisfies Record<string, KeySpec>;
 
@@ -118,6 +128,9 @@ export class Config {
   }
 }
 
+/** A value as output (and the diagnostics) may show it. */
+export const shown = (key: ConfigKey, value: string | undefined) => (value === undefined ? value : ((CONFIG_KEYS[key] as KeySpec).show?.(value) ?? value));
+
 export function configEntries(config: Config): Entry[] {
   const key = Type.Union(KEYS.map((name) => Type.Literal(name)), { description: "The setting" });
   return [
@@ -129,7 +142,10 @@ export function configEntries(config: Config): Entry[] {
       scope: "global",
       input: Type.Object({}),
       async run() {
-        const settings = KEYS.map((name) => ({ key: name, ...config.get(name), description: CONFIG_KEYS[name].description }));
+        const settings = KEYS.map((name) => {
+          const { value, from } = config.get(name);
+          return { key: name, value: shown(name, value), from, description: CONFIG_KEYS[name].description };
+        });
         const text = settings
           .map((setting) => `${setting.key} = ${setting.value ?? "(unset)"}${setting.from === "env" ? `  (from ${(CONFIG_KEYS[setting.key] as KeySpec).env})` : setting.from === "default" ? "  (default)" : ""}`)
           .join("\n");
@@ -147,7 +163,7 @@ export function configEntries(config: Config): Entry[] {
       async run(input) {
         const { value, from } = config.get(input.key);
         if (value === undefined) throw new EngineError("not_found", `${input.key} is not set`, { next: `omg config set ${input.key} <value>` });
-        return { text: value, data: { key: input.key, value, from } };
+        return { text: shown(input.key, value)!, data: { key: input.key, value: shown(input.key, value), from } };
       },
     }),
     defineEntry({
@@ -163,11 +179,13 @@ export function configEntries(config: Config): Entry[] {
         // A folder typed with ~, as people do (the web page has no shell to expand it).
         const typed = spec.path && /^~(?=$|\/)/.test(input.value) ? path.join(os.homedir(), input.value.slice(1)) : input.value;
         const value = spec.path ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
+        const problem = spec.check?.(value);
+        if (problem) throw new EngineError("invalid_input", problem);
         config.set(input.key, value);
         const shadowed = config.get(input.key).from === "env";
         return {
-          text: `${input.key} = ${value}${shadowed ? ` (but ${spec.env} overrides it)` : ""}`,
-          data: { key: input.key, value },
+          text: `${input.key} = ${shown(input.key, value)}${shadowed ? ` (but ${spec.env} overrides it)` : ""}`,
+          data: { key: input.key, value: shown(input.key, value) },
         };
       },
     }),

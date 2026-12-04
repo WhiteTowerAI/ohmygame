@@ -386,3 +386,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
 `omg new --example` 和新建对话框的「示例」用 OhMyGame 已经发布的示例（`updates.ohmygame.ai/desktop/examples-v1/<提交>/`：清单给出每个包的 SHA-256 和大小，包按 SHA-256 命名），不另起一套发布：目录和封面跟着引擎走，固定在一个提交；游戏文件第一次用时下载，校验大小和 SHA-256，解到 `<home>/examples/<提交>/` 留着下次用，换了提交就删旧的。解压只认存储和 deflate，逐个校验 CRC，拒绝绝对路径、`..`、链接和 zip64，有文件数和总大小上限。下载失败什么都不留，也不建文件夹。设置 `examples.url` 可以换地方（测试用假的）。
 
 四个示例用 Vite 构建。不要求先装依赖才能看：它们的「play」包就是构建好的游戏，放进项目的 `dist/` 并标成和最新的文件一样新，所以一建好就能玩。为此预览和 `omg play` 认带构建脚本的 `package.json`：玩 `dist/`、`build/` 或 `out/` 里的构建，项目改过就先跑构建（没装依赖时先 install，按锁文件选 npm、pnpm、yarn、bun），和分享一直以来的做法一样；以前预览对这类项目直接给源码，打不开。比较新旧用整毫秒：`utimes` 设的时间读回来可能少 0.001 毫秒，文件系统的时钟也可能比 `Date.now()` 快一毫秒。
+
+## 2026-12-05 网络代理：一个设置，引擎自己的请求和它起的程序都走
+
+`omg config set network.proxy http://主机:端口`（可带 `用户:密码@`；只认 http/https 代理，不做 SOCKS）。引擎往外的请求（插件的 `host.fetch`、云端、登录、更新、示例和插件下载）都经 `netFetch`（network.ts）：Node 上用 undici 的 `ProxyAgent`（http 直接转发，https 走 CONNECT），开发时引擎跑在 Bun 上就用 Bun fetch 的 `proxy`。本机地址（localhost、127.0.0.1、::1）不走代理。设置一变就写进引擎进程的 `HTTP(S)_PROXY`、`NO_PROXY`（本机地址加上原来的），所以之后起的 Agent、插件程序、游戏构建都继承；清掉就恢复引擎启动时的值。插件的 Node 子进程环境是空的，它的请求本来就走 `host.fetch`。密码不出现在输出、设置页和诊断包里（`config` 的 `show`）。不读系统代理设置：要读就得按平台分别实现，先看有没有人需要。

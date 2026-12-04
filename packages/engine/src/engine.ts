@@ -16,6 +16,7 @@ import { EventLog } from "./events.ts";
 import { Jobs } from "./jobs.ts";
 import { Devices, Lan, lanAddress, lanEntries } from "./lan.ts";
 import type { Check, EngineModule } from "./module.ts";
+import { useProxy } from "./network.ts";
 import { createEngineServer, type AskInChat, type RouteHandler } from "./server.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./web.ts";
 
@@ -71,6 +72,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const close = () => (closing ??= shutdown());
 
   const config = new Config(home, options.defaults ?? builtInDefaults());
+  // The proxy is the process's: requests out and the programs it starts.
+  useProxy(config.get("network.proxy").value);
+  config.onChange((key) => key === "network.proxy" && useProxy(config.get("network.proxy").value));
   const pending = new Set<Promise<unknown>>();
   const loading = (work: Promise<unknown>) => {
     const settledWork = work.catch(() => {}).finally(() => pending.delete(settledWork));
@@ -182,6 +186,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     for (const job of jobs.list()) if (job.status === "running") jobs.cancel(job.id);
     await Promise.allSettled(modules.map((module) => module.stop()));
     await lan.stop();
+    useProxy(undefined);
     rmSync(path.join(home, ENDPOINT_FILE), { force: true });
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

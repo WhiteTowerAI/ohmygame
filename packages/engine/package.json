@@ -14,6 +14,7 @@
     "pngjs": "7.0.0",
     "qrcode-generator": "2.0.4",
     "three": "0.187.0",
-    "typebox": "1.3.27"
+    "typebox": "1.3.27",
+    "undici": "7.30.5"
   }
 }

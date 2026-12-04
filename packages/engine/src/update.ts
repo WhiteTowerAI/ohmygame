@@ -14,6 +14,7 @@ import type { Config } from "./config.ts";
 import { defineEntry, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 import { ENGINE_VERSION } from "./version.ts";
+import { netFetch } from "./network.ts";
 
 export const DEFAULT_DOWNLOAD = "https://github.com/WhiteTowerAI/ohmygame-next/releases/latest/download";
 /** How often a running engine looks for a newer version. */
@@ -68,7 +69,7 @@ async function fetchFile(source: string, name: string, target: string, signal?: 
     const url = `${source.replace(/\/+$/, "")}/${name}`;
     const parsed = new URL(url);
     if (parsed.protocol === "http:" && !nearby(parsed.hostname)) throw new EngineError("invalid_input", `Updates download over HTTPS, not ${parsed.origin}.`);
-    const response = await fetch(url, { ...(signal ? { signal } : {}), redirect: "follow" }).catch((cause: unknown) => {
+    const response = await netFetch(url, { ...(signal ? { signal } : {}), redirect: "follow" }).catch((cause: unknown) => {
       throw new EngineError("unavailable", `Couldn't reach ${parsed.origin}: ${cause instanceof Error ? cause.message : String(cause)}`);
     });
     if (!response.ok) throw new EngineError(response.status === 404 ? "not_found" : "unavailable", `${url} answered ${response.status}.`);

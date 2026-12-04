@@ -11,6 +11,7 @@ import type { Config } from "./config.ts";
 import { defineEntry, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 import { Secret } from "./secrets.ts";
+import { netFetch } from "./network.ts";
 
 export const CALLBACK_PATH = "/auth/callback/";
 /** Refreshed when less than this is left, so a call never starts with a token about to lapse. */
@@ -62,7 +63,7 @@ export class Account implements AccountAccess {
   #refreshing: Promise<string> | undefined;
   readonly #callbacks = new Map<string, (query: URLSearchParams) => Promise<AccountUser>>();
 
-  constructor(home: string, config: Config, fetcher: typeof fetch = fetch) {
+  constructor(home: string, config: Config, fetcher: typeof fetch = netFetch) {
     this.#secret = new Secret(home, "account.json");
     this.#config = config;
     this.#fetch = fetcher;

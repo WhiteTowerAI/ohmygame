@@ -160,6 +160,8 @@ const zhCN: typeof en = {
     set: "设置",
     app: "OhMyGame 应用",
     appHint: "设置后，它的模型和项目在这里也能用。",
+    proxy: "网络代理",
+    proxyNone: "未设置。网络要经代理才能上外网时再填。",
     appFolder: "所在文件夹",
     appNone: "未设置",
   },

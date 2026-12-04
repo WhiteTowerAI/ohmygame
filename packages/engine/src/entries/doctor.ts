@@ -5,7 +5,7 @@ import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
-import { CONFIG_KEYS, type Config, type ConfigKey } from "../config.ts";
+import { CONFIG_KEYS, type Config, type ConfigKey, shown } from "../config.ts";
 import { defineEntry, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { Check } from "../module.ts";
@@ -80,7 +80,7 @@ async function writeBundle(doctor: Doctor, report: string, file: string): Promis
   const endpoint = await readFile(path.join(doctor.home, "run/endpoint.json"), "utf8").then((text) => [String(JSON.parse(text).token ?? "")], () => []);
   const settings = (Object.keys(CONFIG_KEYS) as ConfigKey[]).map((key) => {
     const { value, from } = doctor.config.get(key);
-    return `${key} = ${value ?? "(unset)"}${from === "env" ? "  (from the environment)" : from === "default" ? "  (default)" : ""}`;
+    return `${key} = ${shown(key, value) ?? "(unset)"}${from === "env" ? "  (from the environment)" : from === "default" ? "  (default)" : ""}`;
   });
   const log = await tail(path.join(doctor.home, "run/engine.log"), LOG_BYTES);
   const about = `OhMyGame Next ${doctor.version}, ${process.platform}-${process.arch}, Node ${process.versions.node}, ${new Date().toISOString()}`;

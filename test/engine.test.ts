@@ -7,6 +7,8 @@ import { defineEntry, EngineRunningError, EntryCatalog, flagName, startEngine, T
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { connectLocal } from "../packages/client/src/node.ts";
 import type { CallResponse, Catalog, Endpoint, EngineEvent } from "../packages/protocol/src/index.ts";
+import { packageName } from "../packages/engine/src/update.ts";
+import { fakeProxy } from "./fakes.ts";
 
 let home: string;
 let engine: RunningEngine;
@@ -209,5 +211,34 @@ describe("client", () => {
     const none = mkdtempSync(path.join(os.tmpdir(), "omg-none-"));
     await expect(connectLocal({ home: none })).rejects.toThrow(/omg status/);
     rmSync(none, { recursive: true });
+  });
+});
+
+describe("network.proxy", () => {
+  test("the engine's requests out go through it, and what it starts gets it; this computer's addresses don't", async () => {
+    const proxy = await fakeProxy({ [`/omg/${packageName()}.version`]: "99.0.0\n" });
+    const before = process.env.HTTPS_PROXY;
+    try {
+      expect((await call("config_set", { key: "network.proxy", value: "socks5://127.0.0.1:1080" })).body).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+      const address = new URL(proxy.url);
+      const set = await call("config_set", { key: "network.proxy", value: `http://pat:hunter2@${address.host}` });
+      expect(set.body).toMatchObject({ ok: true, result: { text: `network.proxy = http://pat:***@${address.host}` } });
+      expect(JSON.stringify((await call("config_list", {})).body)).not.toContain("hunter2");
+      expect([process.env.HTTPS_PROXY, process.env.NO_PROXY]).toEqual([`http://pat:hunter2@${address.host}`, expect.stringContaining("127.0.0.1")]);
+
+      // Plain http to a nearby address (the update source allows it): answered by the proxy, so it went through it.
+      await call("config_set", { key: "update.url", value: "http://10.255.255.1/omg" });
+      const checked = await call("update", { check: true });
+      expect(checked.body).toMatchObject({ ok: true, result: { data: { latest: "99.0.0" } } });
+      // https asks the proxy for a tunnel.
+      await call("config_set", { key: "update.url", value: "https://updates.example.test" });
+      expect((await call("update", { check: true })).body).toMatchObject({ ok: false });
+      expect(proxy.seen).toEqual([`GET http://10.255.255.1/omg/${packageName()}.version`, "CONNECT updates.example.test:443"]);
+
+      await call("config_unset", { key: "network.proxy" });
+      expect(process.env.HTTPS_PROXY).toBe(before);
+    } finally {
+      await proxy.close();
+    }
   });
 });

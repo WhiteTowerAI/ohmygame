@@ -170,3 +170,30 @@ export async function fakeExamples(commit: string, archives: Record<string, Buff
   const fake: FakeExamples = { url: `${await listen(server)}/`, seen: [], close: closing(server) };
   return fake;
 }
+
+export interface FakeProxy {
+  url: string;
+  /** Each request as its first line: `GET http://host/path` or `CONNECT host:443`. */
+  seen: string[];
+  close(): Promise<void>;
+}
+
+/**
+ * An HTTP proxy that reaches nothing: a plain request gets `answers[path]` (404 otherwise), a tunnel (CONNECT, for
+ * https) is refused. Enough to see that requests went through it, without the internet.
+ */
+export async function fakeProxy(answers: Record<string, string> = {}): Promise<FakeProxy> {
+  const seen: string[] = [];
+  const server = createServer((request, response) => {
+    seen.push(`${request.method} ${request.url}`);
+    const answer = answers[new URL(request.url ?? "/", "http://x").pathname];
+    response.writeHead(answer === undefined ? 404 : 200, { "content-type": "text/plain" });
+    response.end(answer ?? "not here");
+  });
+  server.on("connect", (request, socket) => {
+    seen.push(`CONNECT ${request.url}`);
+    socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+  });
+  const url = await listen(server);
+  return { url, seen, close: closing(server) };
+}

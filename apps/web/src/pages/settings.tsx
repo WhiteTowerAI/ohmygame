@@ -66,6 +66,7 @@ export function Settings() {
   const [chosen, setChosen] = useState<Record<string, string | undefined>>({});
   const [providers, setProviders] = useState<Provider[]>();
   const [app, setApp] = useState<string>();
+  const [proxy, setProxy] = useState<string>();
   const [version, setVersion] = useState<{ current: string; latest?: string }>();
   const [failed, setFailed] = useState<string>();
 
@@ -82,6 +83,7 @@ export function Settings() {
       const value = (key: string) => settings.find((setting) => setting.key === key && setting.from !== "default")?.value;
       setChosen(Object.fromEntries(MEDIA.map((media) => [media, value(`gen.${media}`)])));
       setApp(value("legacy.root"));
+      setProxy(value("network.proxy"));
       setProviders(((plugins?.data as { plugins?: Provider[] } | undefined)?.plugins ?? []).filter((plugin) => Object.keys(plugin.keys).length && plugin.entries.some((entry) => makers.has(entry))));
       setFailed(undefined);
     } catch (cause) {
@@ -123,6 +125,9 @@ export function Settings() {
                 setLanguage(next);
               }}
             />
+          </Row>
+          <Row title={t("settings.proxy")} description={proxy ?? t("settings.proxyNone")}>
+            {local ? <TextControl label={t("settings.proxy")} placeholder="http://127.0.0.1:7890" value={proxy} prefill={false} onChange={(next) => change("network.proxy", next)} /> : null}
           </Row>
           {version ? (
             <Row
@@ -178,7 +183,7 @@ export function Settings() {
         </Group>
         <Group title={t("settings.app")} description={t("settings.appHint")}>
           <Row title={t("settings.appFolder")} description={app ?? t("settings.appNone")}>
-            {local ? <FolderControl value={app} onChange={(next) => change("legacy.root", next)} /> : null}
+            {local ? <TextControl label={t("settings.appFolder")} placeholder="~/Git/ohmygame" value={app} onChange={(next) => change("legacy.root", next)} /> : null}
           </Row>
         </Group>
       </div>
@@ -336,14 +341,17 @@ function KeyControl({ plugin, name, set, local, onChanged }: { plugin: string; n
   );
 }
 
-/** The app's folder: typed, then saved; cleared to stop using the app. */
-function FolderControl({ value, onChange }: { value?: string; onChange: (next: string) => Promise<void> }) {
+/**
+ * A setting typed in its row (the app's folder, the proxy), then saved; cleared to stop using it. `prefill` off starts
+ * the field empty: the proxy's value comes with its password hidden, and saving that would lose the password.
+ */
+function TextControl({ label, placeholder, value, prefill = true, onChange }: { label: string; placeholder: string; value?: string; prefill?: boolean; onChange: (next: string) => Promise<void> }) {
   const [editing, setEditing] = useState(false);
-  const [typed, setTyped] = useState(value ?? "");
+  const [typed, setTyped] = useState("");
   if (!editing)
     return (
       <>
-        <Button size="sm" variant="ghost" onClick={() => (setTyped(value ?? ""), setEditing(true))}>
+        <Button size="sm" variant="ghost" onClick={() => (setTyped(prefill ? (value ?? "") : ""), setEditing(true))}>
           {value ? t("settings.change") : t("settings.set")}
         </Button>
         {value ? (
@@ -361,7 +369,7 @@ function FolderControl({ value, onChange }: { value?: string; onChange: (next: s
         void onChange(typed.trim()).then(() => setEditing(false));
       }}
     >
-      <Input size="sm" aria-label={t("settings.appFolder")} value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="~/Git/ohmygame" spellCheck={false} autoFocus />
+      <Input size="sm" aria-label={label} value={typed} onChange={(event) => setTyped(event.target.value)} placeholder={placeholder} spellCheck={false} autoFocus />
       <Button size="sm" type="submit" disabled={!typed.trim()}>
         {t("plugins.save")}
       </Button>

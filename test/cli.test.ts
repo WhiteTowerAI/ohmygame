@@ -7,7 +7,8 @@ import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { writePicture, writeZip } from "../packages/engine/src/index.ts";
 import { unzip } from "../packages/engine/src/zip.ts";
-import { fakeExamples } from "./fakes.ts";
+import { packageName } from "../packages/engine/src/update.ts";
+import { fakeExamples, fakeProxy } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const binary = path.join(root, "crates/omg/target/debug/omg");
@@ -300,6 +301,26 @@ describe("with the engine", () => {
     expect(omg("new", "tiny-game", "--template", "kit/tiny")).toMatchObject({ code: 0, stdout: expect.stringContaining("Made tiny-game from the Tiny template: index.html, ohmygame.json.") });
     expect(readFileSync(path.join(home, "tiny-game/index.html"), "utf8")).toBe("<title>tiny-game</title>");
     expect(omg("plugin", "remove", "kit", "--yes").code).toBe(0);
+  });
+
+  test("omg config set network.proxy: requests out go through it, its password stays out of output", async () => {
+    const proxy = await fakeProxy({ [`/omg/${packageName()}.version`]: "99.0.0\n" });
+    try {
+      const host = new URL(proxy.url).host;
+      expect(omg("config", "set", "network.proxy", "socks5://127.0.0.1:1080")).toMatchObject({ code: 2, stderr: expect.stringContaining("SOCKS isn't supported") });
+      expect(omg("config", "set", "network.proxy", `http://pat:hunter2@${host}`)).toMatchObject({ code: 0, stdout: `network.proxy = http://pat:***@${host}` });
+      expect(omg("config", "list").stdout).not.toContain("hunter2");
+      expect(omg("config", "set", "update.url", "http://10.255.255.1/omg").code).toBe(0);
+      // Async: the proxy answers from this process.
+      expect(await runAsync({ home }, ["update", "--check"])).toMatchObject({ code: 0, stdout: expect.stringContaining("omg 99.0.0 is available") });
+      expect(omg("config", "set", "update.url", "https://updates.example.test").code).toBe(0);
+      expect((await runAsync({ home }, ["update", "--check"])).code).not.toBe(0);
+      expect(proxy.seen).toEqual([`GET http://10.255.255.1/omg/${packageName()}.version`, "CONNECT updates.example.test:443"]);
+    } finally {
+      omg("config", "unset", "network.proxy");
+      omg("config", "unset", "update.url");
+      await proxy.close();
+    }
   });
 
   test("plugins that come with Next: omg plugin list --all, omg plugin add <name>", () => {

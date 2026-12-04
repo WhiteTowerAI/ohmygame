@@ -13,6 +13,7 @@ import path from "node:path";
 import { EngineError } from "../errors.ts";
 import { unzip } from "../zip.ts";
 import { projectFiles } from "./contents.ts";
+import { netFetch } from "../network.ts";
 
 export const EXAMPLES = path.join(import.meta.dirname, "examples");
 export const DEFAULT_EXAMPLES_URL = "https://updates.ohmygame.ai/desktop/examples-v1/";
@@ -49,7 +50,7 @@ export const coverOf = (id: string): string | undefined => (exampleCatalog().exa
 const pending = new Map<string, Promise<string>>();
 
 /** The example's files (or its built game), downloaded once into the engine's home and reused after. */
-export function exampleFolder(home: string, base: string, id: string, kind: "files" | "play", progress: (message: string) => void, fetcher: typeof fetch = fetch): Promise<string> {
+export function exampleFolder(home: string, base: string, id: string, kind: "files" | "play", progress: (message: string) => void, fetcher: typeof fetch = netFetch): Promise<string> {
   const { commit } = exampleCatalog().source;
   const destination = path.join(home, "examples", commit, id, kind);
   const key = destination;
