@@ -4,7 +4,7 @@ import path from "node:path";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { isNewerPluginVersion, isOfficialRepository, isPluginVersion, PROVIDER_KINDS, type MarketPlugin, type PluginDownloadSource, type PluginMarketListing, type PluginOrigin } from "../shared/plugins.js";
-import { OHMYGAME_PUBLISHER, PLUGIN_CATEGORIES, PLUGIN_KEYWORDS_MAX, PLUGIN_SCREENSHOT_MAX_BYTES, pluginApiIssue, RESERVED_PUBLISHERS, type PluginCategory } from "../shared/plugin-manifest.js";
+import { OHMYGAME_PUBLISHER, PLUGIN_CATEGORIES, PLUGIN_HOST_API_VERSION, PLUGIN_KEYWORDS_MAX, PLUGIN_SCREENSHOT_MAX_BYTES, pluginApiIssue, RESERVED_PUBLISHERS, satisfiesVersionRange, type PluginCategory } from "../shared/plugin-manifest.js";
 import { PLUGIN_ICON_MAX_BYTES, PLUGIN_ICON_MEDIA_TYPES } from "../shared/plugin-icons.js";
 import { sniffImageType } from "./image-format.js";
 import { validatePluginIconImage } from "./plugin-icons.js";
@@ -485,10 +485,16 @@ export class PluginMarket {
   }
 }
 
-/** Why this app can't run a version, from the plugin API the index says it needs; an older index doesn't say. */
-const apiIssueOf = (version: IndexedVersion) => {
+/** Whether this app runs a version, by the plugin API the index says it needs; an older index doesn't say, so it may. */
+const runsHere = (version: IndexedVersion) => {
   const api = version.plugin?.api;
-  return api === undefined ? undefined : pluginApiIssue({ engines: { "ohmygame-api": api } });
+  // A range this app can't read is refused when the package is checked, so it doesn't run here either.
+  return api === undefined || satisfiesVersionRange(PLUGIN_HOST_API_VERSION, api);
+};
+/** Whether a version needs a newer OhMyGame than this one. */
+const needsNewerApp = (version: IndexedVersion) => {
+  const api = version.plugin?.api;
+  return api !== undefined && pluginApiIssue({ engines: { "ohmygame-api": api } })?.fix === "update-app";
 };
 
 /**
@@ -500,6 +506,7 @@ const apiIssueOf = (version: IndexedVersion) => {
 function listed(index: MarketIndex, url: string, language: "en" | "zh-CN", main: boolean): MarketPlugin[] {
   const newest = new Map<string, IndexedVersion>();
   const runnable = new Map<string, IndexedVersion>();
+  const waiting = new Map<string, IndexedVersion>();
   for (const item of index.versions) {
     const id = item.plugin?.id;
     // The entry installing would use, which a duplicate without a release isn't.
@@ -509,9 +516,9 @@ function listed(index: MarketIndex, url: string, language: "en" | "zh-CN", main:
     if (!main && id.startsWith(`${OHMYGAME_PUBLISHER}/`)) continue;
     const current = newest.get(id);
     if (!current || isNewerListing(version.version, current.version)) newest.set(id, version);
-    if (apiIssueOf(version)) continue;
-    const best = runnable.get(id);
-    if (!best || isNewerListing(version.version, best.version)) runnable.set(id, version);
+    const into = runsHere(version) ? runnable : needsNewerApp(version) ? waiting : undefined;
+    const best = into?.get(id);
+    if (into && (!best || isNewerListing(version.version, best.version))) into.set(id, version);
   }
   // A repository's stars are one plugin's only when it holds no other, unlike OhMyGame's own, which share one.
   const plugins = new Map<string, Set<string>>();
@@ -525,8 +532,9 @@ function listed(index: MarketIndex, url: string, language: "en" | "zh-CN", main:
   }
   return [...newest.values()].map((top): MarketPlugin => {
     const version = runnable.get(top.plugin!.id) ?? top;
-    // Its newest version, when that one waits for a newer OhMyGame: offered once the app has it.
-    const needsApp = apiIssueOf(top)?.fix === "update-app" ? top.version : undefined;
+    // A newer version that waits for a newer OhMyGame: offered once the app has it.
+    const wait = waiting.get(top.plugin!.id);
+    const needsApp = wait && (wait === version || isNewerListing(wait.version, version.version)) ? wait.version : undefined;
     const plugin = version.plugin!;
     // The main index checked that the repository's owner is the publisher, so its owner's face is the publisher's.
     const facts = main ? index.repositories[version.repository] : undefined;

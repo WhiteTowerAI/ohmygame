@@ -196,6 +196,10 @@ describe("PluginMarket listing", () => {
     expect(await list(needing("1.0.0", "^9.0.0"))).toEqual([["1.0.0", "1.0.0"]]);
     // One made for an API this app has left is passed over without blaming the app.
     expect(await list(needing("1.0.0", "^2.0.0"), needing("1.1.0", "^1.0.0"))).toEqual([["1.0.0", undefined]]);
+    // A newer version made for an API this app has left doesn't hide one that waits for the app.
+    expect(await list(needing("1.0.0", "^2.0.0"), needing("1.1.0", "^9.0.0"), needing("1.2.0", "^1.0.0"))).toEqual([["1.0.0", "1.1.0"]]);
+    // A range this app can't read doesn't run here.
+    expect(await list(needing("1.0.0", "^2.0.0"), needing("1.1.0", ">=3.0.0 <4.0.0"))).toEqual([["1.0.0", undefined]]);
     // An older index doesn't say, so its newest version shows as before.
     expect(await list(needing("1.0.0"), needing("1.1.0"))).toEqual([["1.1.0", undefined]]);
   });

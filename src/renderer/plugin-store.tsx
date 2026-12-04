@@ -186,6 +186,8 @@ export function marketNeedsApp(plugin: StorePlugin, market: PluginMarketListing 
 export function sourceUpdate(plugin: StorePlugin, market: PluginMarketListing | undefined, updates: readonly PluginSourceUpdate[] | undefined): PluginSourceUpdate | undefined {
   if (marketUpdate(plugin, market)) return undefined;
   const update = updates?.find((item) => item.id === plugin.id);
+  // Found before the market said that version needs a newer OhMyGame.
+  if (update?.version && update.source.type === "market" && update.version === marketListing(plugin, market)?.needsApp) return undefined;
   // Checked before it was updated: until the next check, one already installed isn't offered.
   if (update?.version) return isNewerPluginVersion(update.version, plugin.version) ? update : undefined;
   return update?.commit && plugin.origin?.type === "github" && update.commit === plugin.origin.commit ? undefined : update;

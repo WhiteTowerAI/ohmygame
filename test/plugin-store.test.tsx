@@ -51,7 +51,7 @@ vi.doMock(path.resolve("src/renderer/api.ts"), async () => ({
   ...(await vi.importActual(path.resolve("src/renderer/api.ts"))),
   ...api,
 }));
-const { groupStorePlugins, marketBlocks, marketNeedsApp, marketUpdate, StorePluginRow, StorePluginDetail: Detail, useEveryProjectSwitch, SessionBackgroundPrompt } = await import("../src/renderer/plugin-store.js");
+const { groupStorePlugins, marketBlocks, marketNeedsApp, marketUpdate, sourceUpdate, StorePluginRow, StorePluginDetail: Detail, useEveryProjectSwitch, SessionBackgroundPrompt } = await import("../src/renderer/plugin-store.js");
 
 function StorePluginDetail(props: Omit<ComponentProps<typeof Detail>, "everyProject">) {
   const everyProject = useEveryProjectSwitch(props.onChanged);
@@ -840,6 +840,10 @@ it("offers no update that needs a newer OhMyGame, and says which version waits f
   // Only a version that needs the app is newer: no update, only the note.
   expect(marketUpdate(group!.plugin, listing("2.0.0", "2.0.0"))).toBeUndefined();
   expect(marketNeedsApp(group!.plugin, listing("2.0.0", "2.0.0"))).toBe("2.0.0");
+  // Nor one the update check found before the market said so.
+  const found = [{ id: "acme/maker", version: "2.0.0", source: { type: "market" as const, id: "acme/maker", version: "2.0.0" } }];
+  expect(sourceUpdate(group!.plugin, listing("2.0.0", "2.0.0"), found)).toBeUndefined();
+  expect(sourceUpdate(group!.plugin, listing("1.0.0"), found)?.version).toBe("2.0.0");
   await act(async () => root.render(<StorePluginRow group={group!} market={listing("2.0.0", "2.0.0")} selected={false} onUpdate={vi.fn()} onOpen={vi.fn()} />));
   expect(host.querySelector('button[aria-label="Update Maker"]')).toBeNull();
   await act(async () => root.render(<StorePluginDetail group={group!} market={listing("2.0.0", "2.0.0")} onChanged={async () => {}} onRemoved={() => {}} onUpdate={vi.fn()} />));
