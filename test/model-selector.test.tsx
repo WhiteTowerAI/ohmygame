@@ -504,7 +504,7 @@ describe("ModelSelector interaction", () => {
   it("anchors the card and the list beside the button at their own heights", async () => {
     // The list 400px tall and the card 200px, opened from a button at y=700.
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      if (this.classList.contains("model-picker")) return { width: 320, height: this.classList.contains("is-listing") ? 400 : 200 } as DOMRect;
+      if (this.classList.contains("model-picker")) return { width: 280, height: this.classList.contains("is-listing") ? 400 : 200 } as DOMRect;
       return { top: 700, bottom: 726, left: 300, right: 500 } as DOMRect;
     });
     vi.stubGlobal("innerHeight", 800);
