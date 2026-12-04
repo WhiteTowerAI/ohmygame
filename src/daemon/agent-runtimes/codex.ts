@@ -149,6 +149,8 @@ interface CodexTurn {
   figures: TurnFigures;
   /** The latest report's usage, to record the turn's figures with. */
   lastUsage?: { usage: NativeUsage; contextWindow?: number; contextTokens?: number };
+  /** Turns Codex began by itself that this turn took over; their events show in it. */
+  absorbed?: Set<string>;
 }
 
 /** A turn Codex started by itself, waiting for the conversation to take it. */
@@ -251,6 +253,14 @@ export class CodexDriver implements NativeDriver {
       };
       turn.ready = new Promise<void>((ready) => { turn.identified = ready; });
       this.#turn = turn;
+      // A turn Codex began by itself while this message was being prepared shows first, in this
+      // turn. If it still runs, Codex adds this message to it and reports that turn's ID.
+      const absorbed = this.#agentTurns.splice(0);
+      if (absorbed.length) {
+        turn.absorbed = new Set(absorbed.map(({ turnId }) => turnId));
+        turn.pending!.push(...absorbed.flatMap(({ events }) => events));
+        for (const pending of absorbed) pending.take(turn);
+      }
       server
         .request<{ turn?: { id?: string } }>("turn/start", {
           threadId,
@@ -346,6 +356,10 @@ export class CodexDriver implements NativeDriver {
 
   onAgentTurn(handler: (() => boolean) | undefined): void {
     this.#onAgentTurn = handler;
+  }
+
+  agentTurnPending(): boolean {
+    return this.#agentTurns.length > 0;
   }
 
   hasBackgroundWork(): boolean {
@@ -606,7 +620,8 @@ export class CodexDriver implements NativeDriver {
     // Manual compaction identifies its turn by turn/started rather than an RPC response.
     if (turn && !turn.turnId && method === "turn/started" && typeof turnId === "string")
       turn.turnId = turnId;
-    if (turn && (turn.finishing || !turn.turnId || turnId !== turn.turnId)) return;
+    const absorbed = typeof turnId === "string" && turnId !== turn?.turnId && turn?.absorbed?.has(turnId);
+    if (turn && (turn.finishing || !turn.turnId || (turnId !== turn.turnId && !absorbed))) return;
     // A resumed thread reports its total before any turn; it is the baseline
     // the next turn's spending is measured from, not spending of its own.
     if (method === "thread/tokenUsage/updated")
@@ -684,6 +699,11 @@ export class CodexDriver implements NativeDriver {
         return;
       }
       case "turn/completed":
+        // A turn this one took over ended before this message started its own.
+        if (absorbed) {
+          this.#endedTurns.add(turnId);
+          return;
+        }
         turn.finishing = true;
         void this.#completeTurn(turn, record(params.turn) ?? {});
         return;
@@ -792,6 +812,7 @@ export class CodexDriver implements NativeDriver {
     if (this.#turn !== turn) return;
     this.#turn = undefined;
     if (turn.turnId) this.#endedTurns.add(turn.turnId);
+    for (const turnId of turn.absorbed ?? []) this.#endedTurns.add(turnId);
     // The turn's figures ride its last report's usage onto the final message,
     // recorded once the turn is over: output growth over its duration, and the
     // cached share of all the prompts its requests sent.
@@ -1093,7 +1114,8 @@ export class CodexDriver implements NativeDriver {
     await turn?.ready;
     const matches = turn && !this.#disposed && this.#turn === turn && !turn.finishing &&
       !turn.signal.aborted && typeof turn.turnId === "string" &&
-      params.threadId === this.#threadId && params.turnId === turn.turnId;
+      params.threadId === this.#threadId &&
+      (params.turnId === turn.turnId || (typeof params.turnId === "string" && turn.absorbed?.has(params.turnId)));
     if (method === "item/tool/call") {
       if (!matches) throw new Error("No matching turn is running");
       const callId = String(params.callId ?? "");

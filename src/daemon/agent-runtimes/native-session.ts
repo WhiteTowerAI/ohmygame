@@ -176,6 +176,8 @@ export interface NativeDriver {
    */
   onAgentTurn?(handler: (() => boolean) | undefined): void;
   runAgentTurn?(readOnly: boolean, sink: NativeTurnSink, signal: AbortSignal): Promise<NativeTurnOutcome>;
+  /** Whether a turn the agent started is still waiting to be run; one a message's turn took over is not. */
+  agentTurnPending?(): boolean;
   hasBackgroundWork?(): boolean;
   nativeActivity?(): NativeActivity | undefined;
   answerNativeApproval?(requestId: string, decision: ApprovalDecision): boolean;
@@ -390,13 +392,20 @@ export class NativeCodingSession implements CodingSession {
     const driver = this.#pendingAgentDriver;
     if (!driver || this.#running || this.#disposed) return;
     const start = () => {
-      if (this.#pendingAgentDriver !== driver || this.#driver !== driver || this.#running || this.#disposed) return false;
+      if (this.#pendingAgentDriver !== driver || this.#driver !== driver || this.#running || this.#disposed || !this.#agentTurnWaiting()) return false;
       this.#pendingAgentDriver = undefined;
       this.#startAgentTurn();
       return true;
     };
     if (this.#scheduleAgentTurn) this.#scheduleAgentTurn(start);
     else start();
+  }
+
+  /** A turn the agent started waits for the conversation, unless a message's turn already took it over. */
+  #agentTurnWaiting(): boolean {
+    const driver = this.#pendingAgentDriver;
+    if (driver && driver.agentTurnPending?.() === false) this.#pendingAgentDriver = undefined;
+    return Boolean(this.#pendingAgentDriver);
   }
 
   #startAgentTurn(): void {
@@ -452,7 +461,7 @@ export class NativeCodingSession implements CodingSession {
   }
 
   #nextMessage(): { text: string; images: PromptImage[] } | undefined {
-    if (this.#pendingAgentDriver) return undefined;
+    if (this.#agentTurnWaiting()) return undefined;
     return this.#steering.shift() ?? this.#followUps.shift();
   }
 

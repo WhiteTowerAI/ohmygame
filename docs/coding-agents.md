@@ -429,7 +429,9 @@ a turn with no message of the person's. It runs, can be stopped, and messages
 sent meanwhile wait for it, as for any turn. Its changes have no checkpoint of
 their own, so Undo of the turn before it does not cover them. A turn that
 Codex starts while OhMyGame is closing the previous turn appears separately,
-before queued messages. **Stop** interrupts only the conversation's own turn,
+before queued messages. One that Codex starts while a message is being
+prepared becomes part of that message's turn and shows first in it: if it is
+still running, Codex adds the message to it, and the turn ends when it does. **Stop** interrupts only the conversation's own turn,
 so subagents and background terminals keep running until stopped from their
 task.
 

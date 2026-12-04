@@ -4281,6 +4281,68 @@ describe("Codex tasks", () => {
     expect(recorded.asked).toHaveLength(1);
   });
 
+  it.each(["running", "ended"] as const)(
+    "takes over a turn Codex began by itself while a message was being prepared (%s)",
+    async (mode) => {
+      // Like Codex, a turn/start while a turn runs adds the message to that turn.
+      let own: "running" | "ended" | undefined;
+      let release!: () => void;
+      let snapshots = 0;
+      const server = codexServer((message, cli) => {
+        if (message.method !== "turn/start") return false;
+        const id = own === "running" ? "own" : `turn-${snapshots}`;
+        const steered = own === "running";
+        own = undefined;
+        cli.send({ id: message.id, result: { turn: { id } } });
+        // The turn it joined ends once its approval is answered.
+        if (steered) return true;
+        cli.send({ method: "item/completed", params: { threadId: "thread-1", turnId: id, item: { type: "agentMessage", id: `reply-${snapshots}`, text: `reply ${snapshots}` } } });
+        cli.send({ method: "turn/completed", params: { threadId: "thread-1", turn: { id, status: "completed" } } });
+        return true;
+      });
+      const ctx = await context();
+      const manager = SessionManager.inMemory(ctx.workspacePath);
+      const session = new NativeCodingSession({
+        runtime: "codex-cli", model: "gpt-test", sessionManager: manager, toolNames: [],
+        createDriver: (resume) => new CodexDriver({ ...ctx, resume }),
+        snapshotBeforeMessage: async () => {
+          if (++snapshots === 2) await new Promise<void>((resolve) => { release = resolve; });
+          return `snapshot-${snapshots}`;
+        },
+        requestUserInput: async () => { throw new Error("Unexpected user input request"); }, requestApproval: async () => "allow",
+      });
+      cleanup.push(() => session.dispose());
+      const started: string[] = [];
+      session.subscribe((event) => { if (event.type === "agent_turn_start") started.push(event.type); });
+      await session.prompt("first");
+      const second = session.prompt("second");
+      await session.followUp("third");
+      await vi.waitFor(() => expect(release).toBeDefined());
+      const ids = { threadId: "thread-1", turnId: "own" };
+      server.notify("turn/started", { threadId: "thread-1", turn: { id: "own" } });
+      server.notify("item/completed", { ...ids, item: { type: "agentMessage", id: "own-msg", text: "The build finished." } });
+      // Codex settles a turn's requests before it ends it.
+      if (mode === "running") server.ask("own-approval", "item/commandExecution/requestApproval", { ...ids, itemId: "cmd", command: "npm test" });
+      else server.notify("turn/completed", { threadId: "thread-1", turn: { id: "own", status: "completed" } });
+      own = mode;
+      release();
+      if (mode === "running") {
+        await vi.waitFor(() => expect(server.answers.get("own-approval")?.result).toEqual({ decision: "accept" }));
+        server.notify("item/completed", { ...ids, item: { type: "agentMessage", id: "reply-2", text: "reply 2" } });
+        server.notify("turn/completed", { threadId: "thread-1", turn: { id: "own", status: "completed" } });
+      }
+      await second;
+      const texts = manager.getBranch().flatMap((entry) =>
+        entry.type === "message" && entry.message.role === "assistant"
+          ? (entry.message.content as Array<{ type: string; text?: string }>).filter((part) => part.type === "text").map((part) => part.text)
+          : []);
+      // Codex's own work shows first in the message's turn, and no empty turn of its own follows.
+      expect(texts).toEqual(["reply 1", "The build finished.", "reply 2", "reply 3"]);
+      expect(started).toEqual([]);
+      expect(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === "ohmygame-agent-turn")).toBe(false);
+    },
+  );
+
   it("lets Codex keep a turn the conversation does not take", async () => {
     const server = codexServer();
     const { driver, turn } = await start();
