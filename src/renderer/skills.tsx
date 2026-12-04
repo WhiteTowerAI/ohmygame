@@ -244,13 +244,12 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
     const key = `${project ?? ""}/${entry.collection}`;
     const open = unfolded[key] ?? !!normalized;
     const within = !open && entry.skills.some((each) => isChosen(each, project));
-    const cover = collectionOf(entry.collection)?.cover;
     return <li key={`collection:${key}`} className="skills-collection">
       <div className="installed-plugin-row">
         <button type="button" className="installed-plugin-open skills-collection-toggle" aria-expanded={open} data-within={within ? "true" : undefined}
           aria-label={`${entry.title}, ${t("skills.count", { count: entry.skills.length })}`}
           onClick={() => setUnfolded((current) => ({ ...current, [key]: !open }))}>
-          <CollectionLogo {...(cover ? { cover } : {})} />
+          <CollectionLogo cover={collectionOf(entry.collection)?.cover} />
           <span className="skills-collection-name">{entry.title}</span>
           <span className="skills-collection-count" aria-hidden="true">{entry.skills.length}</span>
         </button>
