@@ -20,12 +20,12 @@ import {
   Terminal,
 } from "./icons.js";
 import { PROVIDER_ICONS } from "./provider-icons.js";
+import { usePluginIcon } from "./plugin-mark-icon.js";
 import { useExternalLink } from "./external-link.js";
 import { t } from "./i18n.js";
 import { Button } from "./ui/index.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { FluidList } from "./onboarding-list.js";
-import brandMark from "../shared/assets/ohmygame-mark-v2.svg";
 
 /**
  * Coding agent CLIs organized as iOS-style grouped lists:
@@ -284,10 +284,6 @@ export function OnboardingAgents({
           <div className="onboarding-card">
             <FluidList>
               {installedAgents.map((agent) => {
-                const icon = PROVIDER_ICONS[agent.id] ?? {
-                  src: brandMark,
-                  tone: "brand",
-                };
                 const ready =
                   agent.enabled &&
                   models.some((model) => model.provider === agent.id);
@@ -326,12 +322,7 @@ export function OnboardingAgents({
                         disabled={locked || Boolean(checking)}
                         onClick={() => chooseInstalledAgent(agent)}
                       >
-                        <span
-                          className={`settings-provider-mark is-${icon.tone}`}
-                          aria-hidden="true"
-                        >
-                          <img src={icon.src} alt="" />
-                        </span>
+                        <OnboardingAgentMark agent={agent} />
                         <span className="onboarding-row-copy">
                           <strong className="onboarding-row-title">
                             {agent.name}
@@ -436,10 +427,6 @@ export function OnboardingAgents({
             <div className="onboarding-card onboarding-uninstalled-card">
               <FluidList>
                 {uninstalledAgents.map((agent) => {
-                  const icon = PROVIDER_ICONS[agent.id] ?? {
-                    src: brandMark,
-                    tone: "brand",
-                  };
                   const installUrl = agent.diagnostics.find(
                     (diagnostic) => diagnostic.code === "not-installed",
                   )?.command;
@@ -457,12 +444,7 @@ export function OnboardingAgents({
                         aria-label={agent.name}
                       >
                         <div className="onboarding-row-info">
-                          <span
-                            className={`settings-provider-mark is-${icon.tone}`}
-                            aria-hidden="true"
-                          >
-                            <img src={icon.src} alt="" />
-                          </span>
+                          <OnboardingAgentMark agent={agent} />
                           <span className="onboarding-row-copy">
                             <strong className="onboarding-row-title">
                               {agent.name}
@@ -563,4 +545,16 @@ function hasDiagnosticProblem(agent: AgentRuntimeStatus): boolean {
 
 function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+/** An agent's logo: built in, else its plugin's own icon, else a terminal. */
+function OnboardingAgentMark({ agent }: { agent: AgentRuntimeStatus }) {
+  const pluginIcon = usePluginIcon(agent.iconRevision ? agent.id : undefined, agent.iconRevision);
+  const icon = PROVIDER_ICONS[agent.id] ?? (pluginIcon ? { src: pluginIcon, tone: "color" as const } : undefined);
+  return (
+    <span className={`settings-provider-mark${icon ? ` is-${icon.tone}` : " is-fallback"}`} aria-hidden="true">
+      {/* A plugin's icon loading keeps the space empty, rather than flashing the terminal. */}
+      {icon ? <img src={icon.src} alt="" /> : pluginIcon === undefined && agent.iconRevision ? null : <Terminal size="md" />}
+    </span>
+  );
 }
