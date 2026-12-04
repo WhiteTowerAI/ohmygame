@@ -4,7 +4,7 @@
 use crate::args::{flag_name, Kind};
 use crate::protocol::Catalog;
 
-const BUILTINS: [&str; 6] = ["call", "schema", "job", "serve", "completion", "help"];
+const BUILTINS: [&str; 7] = ["call", "schema", "job", "serve", "mcp", "completion", "help"];
 const GLOBAL: [&str; 6] = ["--json", "--yes", "--wait", "--no-start", "--help", "--version"];
 
 /// Candidates for the last word, given the words before it.

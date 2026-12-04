@@ -6,6 +6,7 @@ mod client;
 mod complete;
 mod engine;
 mod help;
+mod mcp;
 mod output;
 mod protocol;
 
@@ -108,10 +109,11 @@ fn dispatch(out: &Output, globals: &Globals, rest: Vec<String>) -> Result<Exit, 
             Ok(Exit::Ok)
         }
         "serve" => serve(&home, &rest[1..]),
+        "mcp" => Ok(if mcp::serve(&home) == 0 { Exit::Ok } else { Exit::Failed }),
         "schema" => schema(out, globals, &home, &rest[1..]),
         "call" => {
             let name = rest.get(1).ok_or_else(|| CliError::usage("Usage: omg call <entry> [flags]"))?;
-            let catalog = catalog_for(globals, &home, |catalog| catalog.entries.iter().any(|entry| &entry.name == name))?;
+            let catalog = catalog_for(!globals.no_start, &home, |catalog| catalog.entries.iter().any(|entry| &entry.name == name))?;
             let entry = catalog.entries.iter().find(|entry| &entry.name == name).ok_or_else(|| CliError::usage(format!("No entry {name}")).next("omg help"))?;
             run_entry(out, globals, &home, entry, &rest[2..])
         }
@@ -121,13 +123,13 @@ fn dispatch(out: &Output, globals: &Globals, rest: Vec<String>) -> Result<Exit, 
 }
 
 /// The catalog, refreshed from the engine when the cached one lacks what we need.
-fn catalog_for(globals: &Globals, home: &Path, has: impl Fn(&Catalog) -> bool) -> Result<Catalog, CliError> {
+fn catalog_for(start: bool, home: &Path, has: impl Fn(&Catalog) -> bool) -> Result<Catalog, CliError> {
     if let Some(cached) = load_cached(home) {
         if has(&cached) {
             return Ok(cached);
         }
     }
-    let endpoint = engine::connect(home, !globals.no_start)?;
+    let endpoint = engine::connect(home, start)?;
     // The first run may still be loading commands, e.g. the legacy bridge's.
     let settle = Duration::from_secs(90);
     let value = Client::new(endpoint, settle).catalog(settle)?;
@@ -174,7 +176,7 @@ fn resolve<'a>(catalog: &'a Catalog, words: &[String]) -> Match<'a> {
 
 fn run_command(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Result<Exit, CliError> {
     let found = |catalog: &Catalog| !matches!(resolve(catalog, words), Match::None);
-    let catalog = match catalog_for(globals, home, |catalog| matches!(resolve(catalog, words), Match::Entry(..))) {
+    let catalog = match catalog_for(!globals.no_start, home, |catalog| matches!(resolve(catalog, words), Match::Entry(..))) {
         Ok(catalog) => catalog,
         // An unreachable engine with a usable cache still gives group help and suggestions.
         Err(error) => match load_cached(home).filter(|catalog| found(catalog)) {
@@ -198,7 +200,7 @@ fn run_command(out: &Output, globals: &Globals, home: &Path, words: &[String]) -
             })
         }
         Match::None => {
-            let words_known = catalog.entries.iter().map(|entry| entry.command[0].as_str()).chain(["call", "schema", "job", "serve", "completion", "help"]);
+            let words_known = catalog.entries.iter().map(|entry| entry.command[0].as_str()).chain(["call", "schema", "job", "serve", "mcp", "completion", "help"]);
             let error = CliError::usage(format!("Unknown command {}", words[0]));
             Err(match args::closest(&words[0], words_known) {
                 Some(suggestion) => error.next(format!("did you mean `omg {suggestion}`?")),
@@ -281,7 +283,7 @@ fn schema(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Res
     let raw = || fs::read_to_string(home.join(CATALOG_FILE)).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
     let mut value = raw();
     if !value.as_ref().map(|value| value["entries"].as_array().into_iter().flatten().any(matches)).unwrap_or(false) {
-        catalog_for(globals, home, |_| false)?;
+        catalog_for(!globals.no_start, home, |_| false)?;
         value = raw();
     }
     let entry = value

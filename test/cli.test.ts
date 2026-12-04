@@ -1,8 +1,9 @@
 // The real `omg` binary against a real engine it starts itself, in a temp home.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -149,5 +150,56 @@ describe("with the legacy bridge", () => {
     expect(started.code).toBe(5);
     const { job } = JSON.parse(started.stdout);
     expect(legacy("job", "wait", job.id)).toMatchObject({ code: 0, stdout: "Saved assets/slow.png in game" });
+  });
+});
+
+describe("omg mcp", () => {
+  async function session() {
+    const child = spawn(binary, ["mcp"], {
+      cwd: home,
+      env: { ...process.env, OMG_HOME: home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    const waiting = new Map<number, (value: Record<string, any>) => void>();
+    createInterface({ input: child.stdout! }).on("line", (line) => {
+      const message = JSON.parse(line);
+      waiting.get(message.id)?.(message);
+    });
+    let id = 0;
+    const request = (method: string, params: unknown = {}) =>
+      new Promise<Record<string, any>>((resolve) => {
+        waiting.set(++id, resolve);
+        child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      });
+    const callTool = async (name: string, args: unknown = {}) => (await request("tools/call", { name, arguments: args })).result;
+    return { child, request, callTool };
+  }
+
+  test("lists the catalog as tools and calls them", async () => {
+    const { child, request, callTool } = await session();
+    const init = await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+    expect(init.result.serverInfo.name).toBe("ohmygame");
+    child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+    const { tools } = (await request("tools/list")).result;
+    const names = tools.map((tool: { name: string }) => tool.name);
+    expect(names).toEqual(expect.arrayContaining(["status", "test_echo", "test_publish", "job_wait", "config_set"]));
+    expect(names).not.toContain("stop");
+    expect(tools.find((tool: { name: string }) => tool.name === "test_publish").inputSchema.properties.yes.type).toBe("boolean");
+
+    expect(await callTool("test_echo", { message: "hi", times: 2 })).toMatchObject({ content: [{ type: "text", text: "hi\nhi" }], structuredContent: { input: { message: "hi" } } });
+    const preview = await callTool("test_publish", { title: "Moon" });
+    expect(preview.isError).toBeUndefined();
+    expect(preview.content[0].text).toMatch(/^Preview only, nothing was done: Would publish “Moon” publicly\./);
+    expect((await callTool("test_publish", { title: "Moon", yes: true })).content[0].text).toContain("Published");
+
+    const invalid = await callTool("test_echo", { message: "x", times: 9 });
+    expect(invalid.isError).toBe(true);
+    expect(invalid.content[0].text).toContain("/times");
+    expect(invalid.content[0].text).toContain("Next: check the tool's input schema");
+    expect((await callTool("test_fail", { code: "auth_required" })).content[0].text).toContain("Next: run `omg login` in a terminal");
+    expect(await callTool("nope")).toMatchObject({ isError: true, content: [{ text: "Unknown tool nope" }] });
+    expect((await callTool("job_get", { job_id: "missing" })).isError).toBe(true);
+    child.stdin!.end();
+    await new Promise((resolve) => child.once("exit", resolve));
   });
 });

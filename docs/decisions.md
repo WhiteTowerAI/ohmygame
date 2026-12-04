@@ -4,6 +4,16 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **`omg mcp` is part of the Rust CLI**, not a separate TS adapter: one
+  binary to install, and it starts the engine like any other command. Tool
+  names are command paths (`gen_image`); slow calls return a job id for
+  `job_wait` (45 s waits, under Codex's 60 s timeout); public tools take
+  `yes`; an error's `next` command is translated to a tool name when one
+  exists. Read-only tools carry `readOnlyHint`. Codex needs
+  `default_tools_approval_mode = "approve"` on the server in `exec` mode
+  (measured with codex-cli 0.172.0); `omg setup codex` writes it. Public
+  actions still only preview without `yes`, which Next enforces itself.
+
 - **The legacy bridge goes through the old daemon's `/external-mcp`, not its
   233 app routes.** That surface is already shaped for agents: 18 tools with
   schemas, jobs that outlive a request, and project choice by folder (roots).

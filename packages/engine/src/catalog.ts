@@ -6,7 +6,7 @@ import { EngineError } from "./errors.ts";
 const NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 const WORD = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 /** Words the CLI keeps for itself. */
-const RESERVED = new Set(["help", "call", "schema", "completion", "serve", "version", "job", "__complete"]);
+const RESERVED = new Set(["help", "call", "schema", "completion", "serve", "mcp", "setup", "version", "job", "__complete"]);
 /** Flags every command has; `--no-start` also rules out a boolean called `start`. */
 const RESERVED_FLAGS = new Set(["json", "yes", "wait", "no-start", "start", "help", "version", "input"]);
 

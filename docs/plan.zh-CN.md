@@ -187,7 +187,7 @@ docs/              本计划、decisions.md（记决定和原因）
 - [x] **2. 桥接条目**：打开旧 daemon 的 `/external-mcp`，用 MCP 客户端列工具、调工具；每个工具变成一个目录条目（`gen image`、`gen video`、`gen 3d`、`gen audio` 等），生成类是 `paid`；当前目录通过 roots 头选项目；目录变了发 `catalog.changed`，命令行刷新缓存。
 - [x] **3. 项目**：`omg init` 把当前目录登记成旧版项目（桥接 `POST /projects`）；`omg projects` 列出来。
 - [x] **4. 导入设置**：`omg dev import-settings` 只读地从旧应用数据目录复制模型商和插件设置，不复制项目、缓存、会话。2026-12-04 真机验证：导入后 `omg models image` 显示应用里配置的模型。
-- [ ] **5. `omg mcp`**：Rust 写的 stdio MCP 适配，工具来自目录，调用走引擎；给 Codex 用。
+- [x] **5. `omg mcp`**：Rust 写的 stdio MCP 适配，工具来自目录，调用走引擎；给 Codex 用。2026-12-04 用 codex-cli 0.172.0 实测通过；`codex exec` 下要给服务器配 `default_tools_approval_mode = "approve"`，否则非只读工具会被拒。
 - [ ] **6. `omg` Skill 和安装**：一个 Skill 教 Agent 用 `omg`；`omg setup claude|codex` 装 Skill（Codex 另配 MCP）。
 - [x] **7. 真机验证**：在临时目录里做一次真生成（图片）。2026-12-04 完成：全新数据目录默认用 Codex Image（本机 Codex CLI），不用导入设置；冷启动到 `omg projects` 2.6 s，生图 2 分 13 秒。
 - [ ] **8. H1 第一轮**：Claude Code 走命令行、Codex 走 MCP，各做同一个小游戏，记下花费、步数、卡住的地方；写 `experiments/H1/RESULT.md`。
