@@ -32,7 +32,7 @@
 | H6 | 能做成一个好装的程序 | Node SEA、`bun build --compile`、带上 Node 运行时，三种方式比体积、启动时间，以及 sharp、ffmpeg、sqlite 能不能用 | 选出一种，一条命令就能装 |
 | H7 | 账号会话由引擎持有，手机上也能登录 | 邮箱验证码、浏览器回调、设备码三种方式 | 手机远程控制时能登录并发布 |
 | H8 | 桌面壳可以很薄 | 98 个 IPC 里还有哪些必须留在壳里；游戏跑在 Chromium 里时，比较 Electron 和 Tauri 做壳 | 壳的代码 < 2,000 行 |
-| H9 | 界面里的对话不需要自己的 Agent | 界面里的对话就是一个客户端：用 Claude Agent SDK 或 Codex app-server 驱动 Claude Code、Codex，通过目录用引擎 | 和旧版应用内对话一样好用，引擎里没有 Agent 代码 |
+| H9 | 界面里的对话不需要自己的 Agent | 界面里的对话就是一个客户端：用 `claude -p` 的 stream-json、Codex app-server 驱动 Claude Code、Codex（H9 调研定的，不用 Agent SDK），通过目录用引擎 | 和旧版应用内对话一样好用，引擎里没有 Agent 代码 |
 | H10 | 扩展可以很小：一个插件只是一组目录条目，外加可选的界面和 Skill | 先通过桥接用旧插件，再拿 3 个典型插件（模型商、素材来源、画布节点）用新模型重写，比较代码量和要写的概念有多少 | 每个插件的代码和要掌握的概念都比旧版少一半以上；Agent 能从零写出一个能用的插件 |
 
 ## 3. 架构
@@ -257,7 +257,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 界面里能和 Claude Code、Codex 对话，让它们通过目录做游戏（H9）；画布从没有到能编辑。引擎里不写 Agent：对话是驱动现成 Agent 的一个客户端，Agent 照旧通过 `omg` 用引擎。
 
-- [ ] **1. H9 调研**：旧版应用内对话有哪些功能（会话、流式输出、工具调用怎么显示、附件、选模型、停止、审批），哪些真的常用；比较驱动方式：Claude Agent SDK、`claude -p` 的 stream-json、Codex app-server；驱动放在哪（引擎模块只转发，还是单独的进程；网页和手机都连不了本机进程）；Agent 要确认的操作怎么到网页和手机上。写 `experiments/H9/RESULT.md` 和决定。
+- [x] **1. H9 调研**：旧版应用内对话有哪些功能（会话、流式输出、工具调用怎么显示、附件、选模型、停止、审批），哪些真的常用；比较驱动方式：Claude Agent SDK、`claude -p` 的 stream-json、Codex app-server；驱动放在哪（引擎模块只转发，还是单独的进程；网页和手机都连不了本机进程）；Agent 要确认的操作怎么到网页和手机上。写 `experiments/H9/RESULT.md` 和决定。2026-12-04 完成：Claude 用 stream-json、Codex 用 app-server，驱动是引擎模块，确认走 `chat.confirm`，见 [结果](../experiments/H9/RESULT.md)。
 - [ ] **2. 对话的条目和事件**：`chat_start`、`chat_send`、`chat_stop`、`chats`；消息、工具调用、等确认作为事件流出；会话存在项目的 `.ohmygame/chats/`；`omg chat` 也能用。先用假的 Agent 测。
 - [ ] **3. 接上 Claude Code**：按 H9 选的方式；`public`、`paid` 的确认回到对话里让人点。
 - [ ] **4. 接上 Codex**：同上。

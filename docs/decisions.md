@@ -4,6 +4,24 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **Chat drives the installed CLIs: Claude Code through `claude -p`
+  stream-json, Codex through `codex app-server`; not the Claude Agent SDK.**
+  The SDK (0.3.336) is tied to one CLI release and carries its own copy of
+  Claude Code, 410 MB unpacked on darwin-arm64, against Next's 41 MB package;
+  it speaks the same stream-json underneath. `codex exec --json` can't take a
+  second message or hand approvals over. Both chosen ways continue in one
+  process, stop within 10 ms and pass their approval requests to us (H9).
+- **The chat driver is an engine module, one CLI process per chat.** Web and
+  phone can't start local processes; the engine already runs, streams events
+  and pairs phones. It translates and forwards, with no model calls and no
+  tool loop, so agents still use the engine through `omg`. Our record lives
+  in `.ohmygame/chats/`; the agent keeps its own context and resumes it.
+- **One way to confirm: a `chat.confirm` event answered by `chat_answer`,
+  first answer wins.** It carries the agent's own permission requests and,
+  for calls made from a chat (`OMG_CHAT`, forwarded by `omg` as a header),
+  the `paid`/`public` entries' previews: there `--yes` doesn't count and the
+  person decides. A UX rule, not a security boundary.
+
 - **The desktop shell reaches the engine only through `omg`.** It runs `omg
   open --no-browser` for a signed-in address (which starts the engine) and
   shows it; no engine code in the shell, so it stays a few hundred lines and
