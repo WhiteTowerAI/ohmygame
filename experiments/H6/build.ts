@@ -26,7 +26,7 @@ const repo = path.resolve(import.meta.dirname, "../..");
 const work = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-h6-")));
 const cli = path.join(repo, "crates/omg/target/release/omg");
 const web = path.join(repo, "apps/web/dist");
-const template = path.join(repo, "packages/engine/src/project/template");
+const template = path.join(repo, "packages/engine/src/project/templates");
 const playwright = realpathSync(path.join(repo, "packages/engine/node_modules/playwright-core"));
 const entry = path.join(repo, "packages/engine/src/main.ts");
 const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -51,7 +51,7 @@ const packed = (folder: string) => Number(execFileSync("sh", ["-c", `tar -czf - 
 function engineFiles(folder: string) {
   mkdirSync(path.join(folder, "node_modules"), { recursive: true });
   cpSync(web, path.join(folder, "web"), { recursive: true });
-  cpSync(template, path.join(folder, "template"), { recursive: true });
+  cpSync(template, path.join(folder, "templates"), { recursive: true });
   cpSync(playwright, path.join(folder, "node_modules/playwright-core"), { recursive: true, dereference: true });
 }
 

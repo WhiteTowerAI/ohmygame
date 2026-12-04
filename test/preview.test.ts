@@ -170,7 +170,7 @@ describe("projects", () => {
 
   test("new makes a game that plays, and won't write over files", async () => {
     const made = await client(home).run("project_new", { folder: "my game" });
-    expect(made.text).toBe('Made my game: .gitignore, game.js, index.html, ohmygame.json.\nNext: cd "my game" && omg play');
+    expect(made.text).toBe('Made my game from the Canvas 2D template: .gitignore, game.js, index.html, ohmygame.json.\nNext: cd "my game" && omg play');
     const result = await client(path.join(home, "my game")).run("play", { step: ["hold right 400"], settle: 300 });
     const data = result.data as { title: string; errors: string[]; failedRequests: string[]; state: { score: number; player: { x: number } } };
     expect(data).toMatchObject({ title: "my game", errors: [], failedRequests: [], state: { score: expect.any(Number) } });

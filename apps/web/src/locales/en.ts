@@ -81,6 +81,12 @@ export default {
     description: "A web game in a new folder, ready for your agent.",
     folder: "Folder",
     create: "Create",
+    template: "Template",
+    templates: {
+      canvas: "2D with the browser's canvas, no library. The lightest start.",
+      phaser: "2D with Phaser: sprites, physics, tweens, sound, tilemaps.",
+      three: "3D with three.js: a lit scene and a camera that follows the player.",
+    },
   },
   project: {
     notFound: "No project called {{name}} here.",

@@ -82,6 +82,12 @@ const zhCN: typeof en = {
     description: "在新文件夹里建一个网页游戏，交给你的 Agent 来做。",
     folder: "文件夹",
     create: "创建",
+    template: "模板",
+    templates: {
+      canvas: "用浏览器的 Canvas 画的 2D 游戏，不带库，最轻。",
+      phaser: "用 Phaser 做的 2D 游戏：精灵、物理、补间、声音、瓦片地图。",
+      three: "用 three.js 做的 3D 游戏：有光照的场景，镜头跟着玩家。",
+    },
   },
   project: {
     notFound: "这里没有叫 {{name}} 的项目。",

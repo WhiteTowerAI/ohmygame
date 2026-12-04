@@ -1,7 +1,7 @@
 // Projects: a folder with ohmygame.json. `omg init` marks one, `omg new` makes
 // a small playable start. The engine owns both; the old app learns of a
 // project when a bridged command first needs it.
-import { cp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -12,10 +12,9 @@ import type { EngineModule } from "../module.ts";
 import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
 import { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
 import { ProjectRegistry } from "./registry.ts";
+import { builtInTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
 
 export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
-
-const TEMPLATE = path.join(import.meta.dirname, "template");
 
 export function projectModule(): EngineModule {
   return ({ home, catalog, log, onCall, route }) => {
@@ -71,14 +70,19 @@ export function projectModule(): EngineModule {
         name: "project_new",
         command: ["new"],
         summary: "Make a new web game project to start from",
-        description: `Makes the folder with a small playable web game (index.html, game.js, ${PROJECT_FILE}): a player moved with the arrow keys, WASD or by holding a finger on the screen, a score, and the window.__OHMYGAME_PLAYTEST__ hook \`omg play\` reads. Replace it with the real game. The folder must not exist yet, or be empty.`,
+        description: `Makes the folder with a small playable web game from a template (index.html, game.js, ${PROJECT_FILE}): a player moved with the arrow keys, WASD or by holding a finger on the screen, a score, and the window.__OHMYGAME_PLAYTEST__ hook \`omg play\` reads. Replace it with the real game. Templates: canvas (Canvas 2D, no library; the default), phaser (Phaser 4) and three (three.js); the library is copied into vendor/, so no network or build step is needed. \`omg templates\` lists them. The folder must not exist yet, or be empty.`,
         risk: "write",
         scope: "global",
         positional: ["folder"],
         input: Type.Object({
           folder: Type.String({ minLength: 1, description: "The folder to make, relative to here, or ~/..." }),
+          template: Type.Optional(Type.String({ minLength: 1, description: `What to start from; \`omg templates\` lists them. Default ${DEFAULT_TEMPLATE}` })),
         }),
         async run(input, context) {
+          const templates = await builtInTemplates();
+          const name = input.template ?? DEFAULT_TEMPLATE;
+          const template = templates.find((candidate) => candidate.name === name);
+          if (!template) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
           const folder = input.folder.replace(/^~(?=\/|$)/, os.homedir());
           const root = path.resolve(context.cwd ?? process.cwd(), folder);
           const present = await readdir(root).catch((cause: NodeJS.ErrnoException) => {
@@ -86,7 +90,7 @@ export function projectModule(): EngineModule {
             throw new EngineError("invalid_input", `${input.folder} is not a folder.`);
           });
           if (present.some((name) => name !== ".DS_Store")) throw new EngineError("conflict", `${input.folder} already has files in it; use \`omg init\` there to make it a project as it is.`);
-          await cp(TEMPLATE, root, { recursive: true });
+          await copyTemplate(template, root);
           // Named after its folder: the title is what a shared game is called.
           const page = path.join(root, "index.html");
           const escaped = path.basename(root).replace(/[&<>]/g, (char) => `&#${char.charCodeAt(0)};`);
@@ -95,9 +99,25 @@ export function projectModule(): EngineModule {
           const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
           await remember(await realpath(root), true);
           return {
-            text: `Made ${input.folder}: ${files.join(", ")}.\nNext: cd ${/\s/.test(input.folder) ? JSON.stringify(input.folder) : input.folder} && omg play`,
-            data: { root: await realpath(root), files },
+            text: `Made ${input.folder} from the ${template.title} template: ${files.join(", ")}.\nNext: cd ${/\s/.test(input.folder) ? JSON.stringify(input.folder) : input.folder} && omg play`,
+            data: { root: await realpath(root), template: template.name, files },
           };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_templates",
+        command: ["templates"],
+        summary: "List what `omg new` can start a project from",
+        description: "Each template's name (for `omg new <folder> --template <name>`), title and what it is. Every template is a small playable game with its library in the project.",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({}),
+        async run() {
+          const templates = (await builtInTemplates()).map(({ name, title, description }) => ({ name, title, description, default: name === DEFAULT_TEMPLATE }));
+          const width = Math.max(...templates.map((template) => template.name.length));
+          return { text: templates.map((template) => `${template.name.padEnd(width)}  ${template.title}${template.default ? " (default)" : ""}  ${template.description}`).join("\n"), data: { templates } };
         },
       }),
     );

@@ -1,12 +1,12 @@
 // The project list, as OhMyGame's Projects page (projects.tsx, project-card.tsx): a search and "New project" above
 // cards with the latest playtest's picture, newest use first.
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
 import { ago, engine, type Project } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Plus, Spinner } from "../icons.ts";
 import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
-import { Button, Dialog, Empty, Field, Input, SearchInput } from "../ui/index.ts";
+import { Button, Dialog, Empty, Field, Input, SearchInput, Select } from "../ui/index.ts";
 import { Generating } from "./parts.tsx";
 
 export function Projects({ paid }: { paid: Set<string> }) {
@@ -108,17 +108,42 @@ function suggestFolder(projects: Project[]): string {
   return `${parent}/${name}`;
 }
 
+interface Template {
+  name: string;
+  title: string;
+  description: string;
+  default?: boolean;
+}
+
+/** The engine's templates in this UI's language; others (from plugins) as the engine gives them. */
+const templateText = (template: Template) => {
+  const key = `newProject.templates.${template.name}`;
+  return t(key) === key ? template.description : t(key);
+};
+
 function NewProject({ suggested, onClose }: { suggested: string; onClose: () => void }) {
   const [folder, setFolder] = useState(suggested);
+  const [templates, setTemplates] = useState<Template[]>();
+  const [template, setTemplate] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  useEffect(() => {
+    void engine
+      .run("project_templates", {})
+      .then((result) => {
+        const listed = (result.data as { templates: Template[] }).templates;
+        setTemplates(listed);
+        setTemplate((chosen) => chosen ?? listed.find((candidate) => candidate.default)?.name ?? listed[0]?.name);
+      })
+      .catch(() => setTemplates([]));
+  }, []);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
     setError(undefined);
     try {
-      const made = (await engine.run("project_new", { folder: folder.trim() })).data as { root: string };
+      const made = (await engine.run("project_new", { folder: folder.trim(), ...(template ? { template } : {}) })).data as { root: string };
       navigate(projectPath({ name: made.root.slice(made.root.lastIndexOf("/") + 1) }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -144,7 +169,20 @@ function NewProject({ suggested, onClose }: { suggested: string; onClose: () => 
         </>
       }
     >
-      <form id="new-project" onSubmit={submit}>
+      <form id="new-project" className="new-project-form" onSubmit={submit}>
+        {templates?.length ? (
+          <Field label={t("newProject.template")}>
+            {(field) => (
+              <Select
+                id={field.id}
+                label={t("newProject.template")}
+                value={template}
+                options={templates.map((candidate) => ({ value: candidate.name, label: candidate.title, description: templateText(candidate) }))}
+                onChange={setTemplate}
+              />
+            )}
+          </Field>
+        ) : null}
         <Field label={t("newProject.folder")} error={error}>
           {(field) => <Input {...field} autoFocus value={folder} onChange={(event) => setFolder(event.target.value)} spellCheck={false} />}
         </Field>

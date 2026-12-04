@@ -156,6 +156,18 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["playtests"]).stdout).toBe("No playtests yet. `omg play` runs one.");
   });
 
+  test("omg templates lists the starts; omg new --template copies one with its library", () => {
+    expect(omg("templates").stdout).toMatch(/^canvas +Canvas 2D \(default\) .+\nphaser +Phaser .+\nthree +Three\.js .+$/);
+    const made = omg("new", "phaser-game", "--template", "phaser", "--json");
+    expect(made.code).toBe(0);
+    expect(JSON.parse(made.stdout).result.data).toMatchObject({ template: "phaser", files: [".gitignore", "game.js", "index.html", "ohmygame.json", "vendor"] });
+    expect(readFileSync(path.join(home, "phaser-game/vendor/phaser.js"), "utf8")).toContain("Phaser");
+    expect(readFileSync(path.join(home, "phaser-game/index.html"), "utf8")).toContain("<title>phaser-game</title>");
+    expect(existsSync(path.join(home, "phaser-game/template.json"))).toBe(false);
+    expect(omg("new", "nothing", "--template", "unity")).toMatchObject({ code: 2, stderr: expect.stringContaining("There is no template unity; there are canvas, phaser, three.") });
+    expect(existsSync(path.join(home, "nothing"))).toBe(false);
+  });
+
   test("omg chat sends a message and shows the chat", () => {
     const game = path.join(home, "chat-game");
     mkdirSync(game);

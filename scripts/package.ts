@@ -6,7 +6,7 @@
 //     lib/omg/node               the Node that runs the engine (this one, or OMG_PACKAGE_NODE)
 //     lib/omg/engine/main.mjs    the engine, bundled by Bun
 //     lib/omg/engine/defaults.json  settings' defaults, from OMG_DEFAULT_AUTH_URL, _AUTH_KEY, _CLOUD_URL
-//     lib/omg/engine/template/   what `omg new` copies
+//     lib/omg/engine/templates/  what `omg new` copies, with the libraries each template lists already in it
 //     lib/omg/engine/web/        the web UI
 //     lib/omg/engine/node_modules/playwright-core/  as files: bundled, it reads its own files from the build machine
 //     OhMyGame Next.app          with --desktop, on macOS; bin/omg-desktop elsewhere. Finds bin/omg beside it
@@ -15,7 +15,7 @@
 // through a symlink to bin/omg as the installer makes, and deletes the temp folder.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -56,7 +56,14 @@ copyFileSync(path.join(repo, `crates/omg/target/release/omg${exe}`), path.join(r
 const node = process.env.OMG_PACKAGE_NODE || process.execPath;
 copyFileSync(node, path.join(root, `lib/omg/node${exe}`));
 chmodSync(path.join(root, `lib/omg/node${exe}`), 0o755);
-cpSync(path.join(repo, "packages/engine/src/project/template"), path.join(engine, "template"), { recursive: true });
+cpSync(path.join(repo, "packages/engine/src/project/templates"), path.join(engine, "templates"), { recursive: true });
+for (const template of readdirSync(path.join(engine, "templates"))) {
+  const manifest = JSON.parse(readFileSync(path.join(engine, "templates", template, "template.json"), "utf8")) as { vendor?: Record<string, string> };
+  for (const [target, spec] of Object.entries(manifest.vendor ?? {})) {
+    mkdirSync(path.dirname(path.join(engine, "templates", template, target)), { recursive: true });
+    copyFileSync(realpathSync(path.join(repo, "packages/engine/node_modules", spec)), path.join(engine, "templates", template, target));
+  }
+}
 cpSync(path.join(repo, "apps/web/dist"), path.join(engine, "web"), { recursive: true });
 cpSync(realpathSync(path.join(repo, "packages/engine/node_modules/playwright-core")), path.join(engine, "node_modules/playwright-core"), { recursive: true, dereference: true });
 

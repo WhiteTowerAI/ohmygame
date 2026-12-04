@@ -12,7 +12,7 @@
 // address (by QR link and by typed code), plays through it, unpairs. The
 // listener is gone when the script ends.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
@@ -69,10 +69,20 @@ try {
   const suggested = await page.inputValue(".ui-dialog input");
   if (!suggested.endsWith("/my-game")) throw new Error(`New project suggested ${suggested}`);
   await page.fill(".ui-dialog input", path.join(work, "second"));
+  await page.click(".ui-dialog button:has-text('Canvas 2D')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "new-project-templates.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: path.join(out, "new-project-templates-phone-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.click("[role=option]:has-text('Phaser')");
   await page.click(".ui-dialog button:has-text('Create')");
   await page.waitForURL(/\/p\/second$/);
   await page.waitForSelector(".project-name:has-text('second')");
-  step(`New project suggests a folder beside the others and opens the new project`);
+  if (!existsSync(path.join(work, "second/vendor/phaser.js"))) throw new Error("The Phaser template came without vendor/phaser.js");
+  step(`New project suggests a folder beside the others, starts from the chosen template (Phaser) and opens it`);
 
   await page.click("button[aria-label=Playtest]");
   await page.waitForSelector(".playtest-status:has-text('No errors')", { timeout: 60_000 });

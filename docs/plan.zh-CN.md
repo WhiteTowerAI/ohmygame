@@ -319,7 +319,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 按[对照](parity.zh-CN.md#挡替换的按先后)里还挡替换的，做到维护者能天天用。旧版照旧只读。
 
-- [ ] **1. 项目起点**：`omg new --template <名字>` 和网页的新建对话框：Canvas 2D（现在的）、Phaser、Three.js，库放进模板（不联网也能跑）；查旧版的模板和示例怎么起的（只读），照它的内容，不照它的绕法。`omg templates` 列出来。
+- [x] **1. 项目起点**：`omg new --template <名字>` 和网页的新建对话框：Canvas 2D（现在的）、Phaser、Three.js，库放进模板（不联网也能跑）；查旧版的模板和示例怎么起的（只读），照它的内容，不照它的绕法。`omg templates` 列出来。 2026-12-05 完成：旧版的「网页游戏」就是一个 Canvas 模板（`canvas-game` 插件），Phaser、Three.js 只在示例里，由 Agent 自己装；Next 直接给三个模板（`project/templates/<名字>/` 加 `template.json`），库从引擎依赖（Phaser 4.2.1、three 0.187）复制进 `vendor/`，打包时放进模板文件夹。三个模板都是同一个收集小球的游戏、带试玩钩子，`omg play` 无错（含窄屏）；网页新建对话框多了「模板」，`web-flows` 选 Phaser 建项目，亮暗、手机看过。
 - [ ] **2. 插件带模板**：插件可以带 `templates`（一个文件夹一个模板），`omg new --template <插件>/<名字>` 认它；网页新建对话框列出来。写进 `docs/plugins.zh-CN.md`。
 - [ ] **3. 对话撤销**：每轮开始前记下项目文件的样子（只记 Agent 能改的，排除 node_modules 之类），时间线上每轮可以「撤销这轮的改动」；命令行 `omg chat undo`。先画草图（旧版每轮文件改动的样子）。
 - [ ] **4. 游戏 SDK**：旧版模板里的游戏 SDK（云存档、排行榜、多人房间、游戏内登录）查清楚接口（只读主仓库和云端代码），Next 的模板带上能用的部分；只用假服务测。

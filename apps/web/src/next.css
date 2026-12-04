@@ -532,3 +532,9 @@ textarea.prompt-editor {
     min-width: 0;
   }
 }
+
+/* The new-project dialog: template, then folder. */
+.new-project-form {
+  display: grid;
+  gap: var(--space-4);
+}
