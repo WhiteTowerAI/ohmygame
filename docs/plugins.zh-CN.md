@@ -1,6 +1,6 @@
 # 插件
 
-一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](../experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)。
+一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](../experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)（模型商，要密钥）、[`plugins/pixel-sprites/`](../plugins/pixel-sprites/)（素材来源，下载数据到 `host.data`，带面板）。
 
 ## omg-plugin.json
 
@@ -19,6 +19,7 @@
 - `secrets`：要用的密钥，名字和一句说明。人用 `omg plugin config elevenlabs apiKey <值>` 填。
 - `network`：`host.fetch` 能去的主机，`*.example.com` 表示所有子域名。只走 https（本机地址可以 http）。
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。
+- `ui`：一个自带样式和脚本的 HTML 文件，项目页「+」菜单里多一个以插件命名的面板。见下面「面板」。
 - 别的字段不认识就忽略，新插件在旧引擎上也能装。
 
 ## 条目模块
@@ -46,15 +47,47 @@ export default [
 ### host
 
 - `host.fetch(url, init)`：和 `fetch` 一样，返回 `Response`。只能去 `network` 里的主机，重定向也查。请求头或地址里写 `{{secret:apiKey}}`，引擎在发出去时换成真密钥；插件自己拿不到。body 可以是文字、字节或 `FormData`。
-- `host.save(file, bytes)`：存进项目的 `.ohmygame/media/plugins/<插件>/<file>`，返回完整路径，并自动列进结果的 `files`。
+- `host.save(file, bytes)`：存进项目的 `.ohmygame/media/plugins/<插件>/<file>`，返回完整路径，并自动列进结果的 `files`。生成的媒体放这里。
+- `host.write(file, bytes)`：写到项目里的 `file`（相对路径，出不了项目），同样列进 `files`。给游戏直接用的文件（`assets/sword.png`）用它。
+- `host.data`：插件自己的文件夹（`~/.ohmygame-next/plugin-data/<插件>/`），用 `node:fs` 直接读写，放下载的数据和缓存；卸载时一起删。
 - `host.read(file)`：读项目里的文件（相对路径，出不了项目）。
 - `host.progress(message, fraction?)`：任务进度，各个界面实时看到。
 - `host.signal`：任务取消时中止。
 - `host.project`：项目的路径，不在项目里时没有。
 
+## 面板
+
+`ui` 指向的 HTML 放在一个没有源的沙箱 iframe 里（`sandbox="allow-scripts allow-forms"`，表单能用）：不能直接请求引擎，也拿不到页面和 cookie。它只能用 `postMessage` 调**本插件自己的条目**，在当前项目里跑：
+
+```js
+let asked = 0;
+const waiting = new Map();
+addEventListener("message", (event) => {
+  const reply = event.data; // { omg: "result", id, result } 或 { omg: "error", id, message }
+  const done = waiting.get(reply?.id);
+  if (!done) return;
+  waiting.delete(reply.id);
+  reply.omg === "result" ? done.resolve(reply.result) : done.reject(new Error(reply.message));
+});
+/** 调本插件的条目，用完整名字（插件名的 - 换成 _，再加 _条目名），结果是 { text, data?, files? }。 */
+const call = (entry, input = {}) =>
+  new Promise((resolve, reject) => {
+    const id = ++asked;
+    waiting.set(id, { resolve, reject });
+    parent.postMessage({ omg: "call", id, entry, input }, "*");
+  });
+// call("palette_make", { color: "#336699" })
+```
+
+要 `--yes` 的条目（预览）在面板里会报错，面板只适合不用确认的条目。
+
+页面的颜色、字体、圆角作为 CSS 变量放进 `<head>` 开头，亮暗切换时面板重新加载，所以用变量就跟着页面变：`--color-surface`（底）、`--color-surface-raised`、`--color-fill`、`--color-hover`、`--color-selected`、`--color-border`、`--color-border-strong`、`--color-text`、`--color-text-secondary`、`--color-text-tertiary`、`--color-ink` 和 `--color-on-ink`（主按钮）、`--color-accent`、`--color-focus`、`--color-success`、`--color-danger`、`--font-sans`、`--font-mono`、`--text-xs`、`--text-sm`、`--text-md`、`--radius-sm`、`--radius-md`、`--radius-lg`。
+
+试面板：`omg plugin ui <插件>` 打印它的 HTML；`omg open` 打开网页，在项目页「+」里打开面板。条目先用命令行试。
+
 ## 运行
 
-每个插件的代码在单独的 Node 进程里跑，启动时列条目，闲 60 秒就停，下次调用再起。Node 的权限模型只让它读自己的文件夹：不能读别的文件、不能起子进程；拿不到引擎的环境变量。它挡不住网络，所以保证的是密钥：插件手里没有密钥，引擎只在发往它声明的主机的请求里放进去。崩了不影响引擎，正在跑的调用失败。
+每个插件的代码在单独的 Node 进程里跑，启动时列条目，闲 60 秒就停，下次调用再起。Node 的权限模型只让它读自己的文件夹、读写 `host.data`：不能碰别的文件、不能起子进程；拿不到引擎的环境变量。它挡不住网络，所以保证的是密钥：插件手里没有密钥，引擎只在发往它声明的主机的请求里放进去。崩了不影响引擎，正在跑的调用失败。
 
 ## 装、卸、配置
 
@@ -66,5 +99,5 @@ export default [
 ## 还没做
 
 - `provides` 还只是标记：`gen` 和画布的模型菜单还不会列插件的模型。
-- `skills`、`ui`、`templates` 和 MCP 形式的 `entries`（H10 草案里的）还没实现。
-- 网页里还没有插件页；密钥现在只能用命令行填（会进 shell 历史）。
+- `skills`、`templates` 和 MCP 形式的 `entries`（H10 草案里的）还没实现。
+- 网页里还没有插件页（装、卸、填密钥）；密钥现在只能用命令行填（会进 shell 历史）。

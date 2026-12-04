@@ -81,6 +81,9 @@ export default {
   project: {
     notFound: "No project called {{name}} here.",
   },
+  plugins: {
+    panelFailed: "This plugin's panel didn't open",
+  },
   panels: {
     chat: "Chat",
     game: "Game",

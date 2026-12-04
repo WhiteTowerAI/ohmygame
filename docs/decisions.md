@@ -4,6 +4,21 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-05
 
+- **A plugin's code can't read the engine's keys, files or environment; its
+  panel can only call its own entries.** The child Node process runs with
+  `--permission`, reading its own folder and reading and writing its
+  `host.data` folder, with an empty environment; it writes to the project only
+  through `host.save` and `host.write`. Node can't keep it off the network, so
+  keys are the line: the plugin writes `{{secret:name}}` and the engine fills it
+  in only on requests to hosts the manifest lists (redirects checked hop by
+  hop). The panel is one HTML file in a sandboxed `srcdoc` frame
+  (`allow-scripts allow-forms`, no origin) that calls the plugin's own entries
+  by `postMessage`; the page passes its colour tokens in. Why: installing a
+  plugin is trusting code, so what it can take must be small and visible at
+  install. Replaces "the project; saving media" in the entry below with
+  `host.save`, `host.write`, `host.read` and `host.data`. A `models` entry and
+  `provides` reaching `gen` and the canvas are still to do.
+
 - **A plugin is a folder with `omg-plugin.json`: catalog entries, and optionally
   Skills, a web panel and templates.** Entries are an ES module exporting entry
   definitions like the engine's own, run in a child Node process per plugin with

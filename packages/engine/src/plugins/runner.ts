@@ -57,6 +57,7 @@ process.on("message", async (message) => {
   const host = {
     signal: controller.signal,
     project: message.project,
+    data: process.argv[2],
     progress: (text, fraction) => process.send({ type: "progress", run, message: String(text), ...(typeof fraction === "number" ? { fraction } : {}) }),
     fetch: async (url, init = {}) => {
       const answer = await ask({ type: "fetch", run, url: String(url), method: init.method ?? "GET", ...(await encode(init)) });
@@ -67,6 +68,7 @@ process.on("message", async (message) => {
     },
     save: (file, body) => ask({ type: "save", run, file: String(file), body: bytes(body) }),
     read: (file) => ask({ type: "read", run, file: String(file) }),
+    write: (file, body) => ask({ type: "write", run, file: String(file), body: bytes(body) }),
   };
   try {
     const entry = byName.get(message.entry);
@@ -114,6 +116,7 @@ export interface RunHooks {
   fetch(request: FetchRequest, signal: AbortSignal): Promise<FetchAnswer>;
   save(file: string, body: Uint8Array): Promise<string>;
   read(file: string): Promise<Uint8Array>;
+  write(file: string, body: Uint8Array): Promise<string>;
 }
 
 type Message =
@@ -124,7 +127,8 @@ type Message =
   | { type: "progress"; run: number; message: string; fraction?: number }
   | ({ type: "fetch"; run: number; id: number } & FetchRequest)
   | { type: "save"; run: number; id: number; file: string; body?: Uint8Array }
-  | { type: "read"; run: number; id: number; file: string };
+  | { type: "read"; run: number; id: number; file: string }
+  | { type: "write"; run: number; id: number; file: string; body?: Uint8Array };
 
 interface Running {
   hooks: RunHooks;
@@ -146,8 +150,12 @@ export class PluginProcess {
   #idle: NodeJS.Timeout | undefined;
   #stderr = "";
 
-  constructor(name: string, folder: string, entriesFile: string) {
+  readonly #data: string;
+
+  /** `data` is the plugin's own folder for downloads and caches, the one place it may write. */
+  constructor(name: string, folder: string, entriesFile: string, data: string) {
     this.#name = name;
+    this.#data = data;
     this.#folder = folder;
     this.#entriesFile = entriesFile;
   }
@@ -156,7 +164,7 @@ export class PluginProcess {
   entries(): Promise<unknown[]> {
     if (this.#ready) return this.#ready;
     this.#stderr = "";
-    const child = spawn(process.execPath, ["--permission", `--allow-fs-read=${this.#folder}`, "--input-type=module", "-e", CHILD, this.#entriesFile], {
+    const child = spawn(process.execPath, ["--permission", `--allow-fs-read=${this.#folder}`, `--allow-fs-read=${this.#data}`, `--allow-fs-write=${this.#data}`, "--input-type=module", "-e", CHILD, this.#entriesFile, this.#data], {
       cwd: this.#folder,
       // Nothing of the engine's environment: no tokens, no keys.
       env: {},
@@ -252,6 +260,7 @@ export class PluginProcess {
       void answer(running.hooks.fetch({ url: message.url, method: message.method, headers: message.headers ?? {}, ...(message.body ? { body: message.body } : {}) }, running.hooks.signal));
     else if (message.type === "save") void answer(running.hooks.save(message.file, message.body ?? new Uint8Array()));
     else if (message.type === "read") void answer(running.hooks.read(message.file));
+    else if (message.type === "write") void answer(running.hooks.write(message.file, message.body ?? new Uint8Array()));
   }
 }
 

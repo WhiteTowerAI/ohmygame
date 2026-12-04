@@ -12,7 +12,7 @@
 // address (by QR link and by typed code), plays through it, unpairs. The
 // listener is gone when the script ends.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
@@ -223,6 +223,32 @@ try {
   if (boardOf().board!.nodes.length !== 2 || boardOf().board!.edges.length !== 1) throw new Error("Undo didn't bring the note and its line back");
   await page.click("[role=tab]:has-text('Game')");
   step("Canvas: removing a node removes it and its line from the file; Undo puts both back");
+
+  // A plugin with a panel: it calls its own entry through the page, and nothing else.
+  const notes = path.join(work, "notes-plugin");
+  mkdirSync(path.join(notes, "ui"), { recursive: true });
+  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", ui: "./ui/panel.html" }));
+  writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }];`);
+  writeFileSync(
+    path.join(notes, "ui", "panel.html"),
+    `<!doctype html><html><head></head><body><p id=own></p><p id=other></p><script>
+      let asked = 0; const waiting = new Map();
+      addEventListener("message", (event) => { const reply = event.data; const done = waiting.get(reply.id); waiting.delete(reply.id); done(reply); });
+      const call = (entry) => new Promise((resolve) => { const id = ++asked; waiting.set(id, resolve); parent.postMessage({ omg: "call", id, entry, input: {} }, "*"); });
+      call("notes_say").then((reply) => (own.textContent = reply.result.text));
+      call("project_files").then((reply) => (other.textContent = reply.message));
+      document.body.style.color = getComputedStyle(document.documentElement).getPropertyValue("--color-text");
+    </script></body></html>`,
+  );
+  omg(["plugin", "add", notes, "--yes"]);
+  await page.reload();
+  await page.click("button[aria-label='Add panel']");
+  await page.click("[role=menuitem]:has-text('Notes')");
+  const panel = page.frameLocator("iframe.plugin-panel");
+  await panel.locator("#own:has-text('Hello from second')").waitFor();
+  await panel.locator("#other:has-text(\"The notes panel can only call notes's own entries\")").waitFor();
+  await page.screenshot({ path: path.join(out, "plugin-panel.png") });
+  step("Plugins: a plugin's panel opens from +, runs its own entry in the project and can't call others");
 
   const slow = spawn(omgBinary, ["test", "slow", "8000"], { cwd: work, env, stdio: "ignore" });
   await page.click(".project-rail .sidebar-brand");

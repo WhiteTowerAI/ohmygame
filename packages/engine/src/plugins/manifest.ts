@@ -25,6 +25,8 @@ export interface Manifest {
   network: string[];
   /** The entries module, relative to the plugin's folder. */
   entries?: string;
+  /** One self-contained HTML file, shown as a panel of the project page. */
+  ui?: string;
 }
 
 /** One entry as the plugin's module exports it, without its `run`. */
@@ -73,7 +75,13 @@ export async function readManifest(folder: string): Promise<Manifest> {
     if (!resolved.startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "entries" must be inside the plugin's folder`);
     entries = raw.entries;
   }
-  return { name, version: text("version"), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}) };
+  let ui: string | undefined;
+  if (raw.ui !== undefined) {
+    if (typeof raw.ui !== "string" || !raw.ui.endsWith(".html")) throw bad(`${MANIFEST} "ui" must be the path of an .html file`);
+    if (!path.resolve(folder, raw.ui).startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "ui" must be inside the plugin's folder`);
+    ui = raw.ui;
+  }
+  return { name, version: text("version"), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(ui ? { ui } : {}) };
 }
 
 /** The snake_case prefix of a plugin's entries. */

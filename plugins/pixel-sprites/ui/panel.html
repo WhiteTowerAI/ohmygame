@@ -1,0 +1,120 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: var(--text-sm, 13px) / 1.4 var(--font-sans, system-ui); color: var(--color-text); background: var(--color-surface); }
+  header { position: sticky; top: 0; display: flex; gap: 8px; padding: 12px; background: var(--color-surface); }
+  input, select { height: 32px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); padding: 0 10px; font: inherit; color: inherit; background: transparent; }
+  input { flex: 1; min-width: 0; }
+  input:focus, select:focus { outline: 2px solid var(--color-focus); outline-offset: -1px; }
+  main { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; padding: 0 12px 12px; }
+  button.sprite { display: grid; gap: 4px; padding: 8px; border: 0; border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: center; cursor: pointer; }
+  button.sprite:hover { background: var(--color-hover); }
+  button.sprite img { width: 64px; height: 64px; margin: 0 auto; image-rendering: pixelated; }
+  button.sprite span { overflow: hidden; color: var(--color-text-secondary); font-size: var(--text-xs, 12px); white-space: nowrap; text-overflow: ellipsis; }
+  footer { padding: 0 12px 16px; color: var(--color-text-secondary); }
+  button.more { height: 32px; padding: 0 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+  .note { position: fixed; right: 12px; bottom: 12px; left: 12px; padding: 8px 12px; border-radius: var(--radius-md, 8px); background: var(--color-ink); color: var(--color-on-ink); }
+  .note[hidden] { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <input id="query" type="search" placeholder="Search sprites, e.g. red dragon" aria-label="Search sprites">
+  <select id="collection" aria-label="Collection">
+    <option value="all">All</option><option value="weapon">Weapons</option><option value="armor">Armor</option>
+    <option value="potion">Potions</option><option value="food">Food</option><option value="magic">Magic</option>
+    <option value="monster">Monsters</option><option value="character">Characters</option><option value="animal">Animals</option>
+    <option value="plant">Plants</option><option value="tool">Tools</option><option value="furniture">Furniture</option>
+  </select>
+</header>
+<main id="grid" aria-live="polite"></main>
+<footer id="footer"></footer>
+<div id="note" class="note" role="status" hidden></div>
+<script>
+  // Calls go to the page around this panel, which runs this plugin's entries in the project.
+  let asked = 0;
+  const waiting = new Map();
+  addEventListener("message", (event) => {
+    const reply = event.data;
+    if (!reply || !waiting.has(reply.id)) return;
+    const { resolve, reject } = waiting.get(reply.id);
+    waiting.delete(reply.id);
+    reply.omg === "result" ? resolve(reply.result) : reject(new Error(reply.message));
+  });
+  const call = (entry, input) => new Promise((resolve, reject) => {
+    const id = ++asked;
+    waiting.set(id, { resolve, reject });
+    parent.postMessage({ omg: "call", id, entry, input }, "*");
+  });
+
+  const grid = document.getElementById("grid");
+  const footer = document.getElementById("footer");
+  const note = document.getElementById("note");
+  const query = document.getElementById("query");
+  const collection = document.getElementById("collection");
+  let search = 0;
+  let timer;
+
+  function say(text) {
+    note.textContent = text;
+    note.hidden = false;
+    clearTimeout(timer);
+    timer = setTimeout(() => (note.hidden = true), 4000);
+  }
+
+  async function load(page) {
+    const mine = page === 1 ? ++search : search;
+    if (page === 1) grid.replaceChildren();
+    footer.textContent = page === 1 ? "Searching… the first search downloads 12 MB once." : "Loading…";
+    try {
+      const result = await call("pixel_sprites_search", { query: query.value, collection: collection.value, page, thumbnails: true });
+      if (mine !== search) return;
+      for (const item of result.data.items) {
+        const button = document.createElement("button");
+        button.className = "sprite";
+        button.title = `Add ${item.name}`;
+        const image = new Image();
+        image.src = item.thumbnail;
+        image.alt = "";
+        const label = document.createElement("span");
+        label.textContent = item.name;
+        button.append(image, label);
+        button.onclick = () => add(item);
+        grid.append(button);
+      }
+      footer.replaceChildren();
+      if (!result.data.items.length) footer.textContent = "No sprites match";
+      if (result.data.next) {
+        const more = document.createElement("button");
+        more.className = "more";
+        more.textContent = "More";
+        more.onclick = () => load(result.data.next);
+        footer.append(more);
+      }
+    } catch (error) {
+      if (mine === search) footer.textContent = error.message;
+    }
+  }
+
+  async function add(item) {
+    try {
+      const result = await call("pixel_sprites_add", { id: item.id, scale: 4 });
+      say(`Added ${result.files[0].split("/").slice(-3).join("/")}`);
+    } catch (error) {
+      say(error.message);
+    }
+  }
+
+  let typing;
+  query.addEventListener("input", () => {
+    clearTimeout(typing);
+    typing = setTimeout(() => load(1), 300);
+  });
+  collection.addEventListener("change", () => load(1));
+  load(1);
+</script>
+</body>
+</html>

@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -47,6 +47,13 @@ export function pluginsModule(): EngineModule {
     const stateFile = path.join(home, "plugins.json");
     const keys = new Secret(home, "plugin-keys.json", "plugin keys");
     const loaded = new Map<string, Loaded>();
+    // Loading, installing and removing take turns, so a load at start can't land after an install replaced it.
+    let busy: Promise<unknown> = Promise.resolve();
+    const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
+      const turn = busy.then(work);
+      busy = turn.catch(() => {});
+      return turn;
+    };
 
     const readState = async (): Promise<State> => {
       try {
@@ -151,15 +158,18 @@ export function pluginsModule(): EngineModule {
             run: async (input, context) => {
               const project = context.cwd ? (spec.scope === "project" ? await projectRoot(context.cwd) : await findProject(context.cwd)) : undefined;
               const saved: string[] = [];
-              const value = await runner.run(spec.name, input, {
+              const value = await runner.run(spec.name, withDefaults(spec.input, input), {
                 signal: context.signal,
                 ...(project ? { project } : {}),
                 progress: context.progress,
                 fetch: (request, signal) => pluginFetch(name, manifest, request, signal),
                 save: async (file, body) => {
-                  const target = path.join(inProject(project, "host.save", file), ".ohmygame", "media", "plugins", name, path.normalize(file));
-                  await mkdir(path.dirname(target), { recursive: true });
-                  await writeFile(target, body);
+                  const target = await writeInside(inProject(project, "host.save", file), path.join(".ohmygame", "media", "plugins", name, path.normalize(file)), body);
+                  saved.push(target);
+                  return target;
+                },
+                write: async (file, body) => {
+                  const target = await writeInside(inProject(project, "host.write", file), path.normalize(file), body);
                   saved.push(target);
                   return target;
                 },
@@ -188,7 +198,9 @@ export function pluginsModule(): EngineModule {
       const manifest = await readManifest(pluginFolder);
       let state: Loaded = { manifest, entries: [], problems: [] };
       if (manifest.entries) {
-        const runner = new PluginProcess(name, pluginFolder, path.join(pluginFolder, manifest.entries));
+        const data = path.join(home, "plugin-data", name);
+        await mkdir(data, { recursive: true });
+        const runner = new PluginProcess(name, pluginFolder, path.join(pluginFolder, manifest.entries), await realpath(data));
         state = { ...state, process: runner };
         try {
           const { entries, problems } = toEntries(name, manifest, runner, await runner.entries());
@@ -244,6 +256,28 @@ export function pluginsModule(): EngineModule {
         manifest.entries ? "Its code runs on this computer and can read only its own folder; it isn't kept off the network. Install plugins you trust." : "It has no code.",
       ].join("\n");
 
+    /** Puts a staged plugin in place of any with its name and loads it. */
+    const install = async (staged: { root: string; manifest: Manifest; source: string }) => {
+      const { manifest } = staged;
+      const taken = catalog.document().entries.find((entry) => entry.command[0] === manifest.name && !entry.name.startsWith(`${entryPrefix(manifest.name)}_`));
+      if (taken || manifest.name === "plugin") throw new EngineError("conflict", `"${manifest.name}" is already a command of the engine; the plugin needs another name`);
+      await mkdir(folder, { recursive: true });
+      const target = path.join(folder, manifest.name);
+      const sha256 = await hashFolder(staged.root);
+      unload(manifest.name);
+      await rm(target, { recursive: true, force: true });
+      await cp(staged.root, target, { recursive: true });
+      const state = await readState();
+      state.plugins[manifest.name] = { source: staged.source, version: manifest.version, sha256, installedAt: new Date().toISOString() };
+      await writeState(state);
+      const result = await load(manifest.name);
+      const missing = Object.keys(manifest.secrets).filter((key) => !readKeys()[manifest.name]?.[key]);
+      const lines = [`Installed ${manifest.name} ${manifest.version}: ${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"} (omg ${manifest.name} --help)`];
+      for (const problem of result.problems) lines.push(`Problem: ${problem}`);
+      for (const key of missing) lines.push(`Needs ${key}: omg plugin config ${manifest.name} ${key} <value>`);
+      return { text: lines.join("\n"), data: { name: manifest.name, version: manifest.version, entries: result.entries, problems: result.problems, missingKeys: missing } };
+    };
+
     catalog.register(
       defineEntry({
         name: "plugin_add",
@@ -265,24 +299,7 @@ export function pluginsModule(): EngineModule {
         run: async (input, context) => {
           const staged = await stage(input.source, context.cwd);
           try {
-            const { manifest } = staged;
-            const taken = catalog.document().entries.find((entry) => entry.command[0] === manifest.name && !entry.name.startsWith(`${entryPrefix(manifest.name)}_`));
-            if (taken || manifest.name === "plugin") throw new EngineError("conflict", `"${manifest.name}" is already a command of the engine; the plugin needs another name`);
-            await mkdir(folder, { recursive: true });
-            const target = path.join(folder, manifest.name);
-            const sha256 = await hashFolder(staged.root);
-            unload(manifest.name);
-            await rm(target, { recursive: true, force: true });
-            await cp(staged.root, target, { recursive: true });
-            const state = await readState();
-            state.plugins[manifest.name] = { source: staged.source, version: manifest.version, sha256, installedAt: new Date().toISOString() };
-            await writeState(state);
-            const result = await load(manifest.name);
-            const missing = Object.keys(manifest.secrets).filter((key) => !readKeys()[manifest.name]?.[key]);
-            const lines = [`Installed ${manifest.name} ${manifest.version}: ${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"} (omg ${manifest.name} --help)`];
-            for (const problem of result.problems) lines.push(`Problem: ${problem}`);
-            for (const key of missing) lines.push(`Needs ${key}: omg plugin config ${manifest.name} ${key} <value>`);
-            return { text: lines.join("\n"), data: { name: manifest.name, version: manifest.version, entries: result.entries, problems: result.problems, missingKeys: missing } };
+            return await exclusive(() => install(staged));
           } finally {
             await staged.cleanup();
           }
@@ -305,7 +322,7 @@ export function pluginsModule(): EngineModule {
               name,
               version: installed.version,
               source: installed.source,
-              ...(current ? { description: current.manifest.description, network: current.manifest.network } : {}),
+              ...(current ? { description: current.manifest.description, network: current.manifest.network, ...(current.manifest.ui ? { ui: true } : {}) } : {}),
               entries: current?.entries ?? [],
               keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
               problems: current?.problems ?? ["Not loaded"],
@@ -323,28 +340,44 @@ export function pluginsModule(): EngineModule {
         },
       }),
       defineEntry({
+        name: "plugin_ui",
+        command: ["plugin", "ui"],
+        summary: "The HTML of a plugin's panel, for the web page to show",
+        risk: "read",
+        scope: "global",
+        positional: ["plugin"],
+        input: Type.Object({ plugin: Type.String({ minLength: 1 }) }),
+        run: async (input) => {
+          const current = loaded.get(input.plugin);
+          if (!current?.manifest.ui) throw new EngineError("not_found", `${input.plugin} has no panel`, { next: "omg plugin list" });
+          const html = await readFile(path.join(folder, input.plugin, current.manifest.ui), "utf8");
+          return { text: `${input.plugin}'s panel, ${html.length} characters of HTML`, data: { html, entries: current.entries } };
+        },
+      }),
+      defineEntry({
         name: "plugin_remove",
         command: ["plugin", "remove"],
-        summary: "Uninstall a plugin and forget its keys",
+        summary: "Uninstall a plugin with its downloads and keys",
         risk: "write",
         scope: "global",
         positional: ["name"],
         input: Type.Object({ name: Type.String({ minLength: 1 }) }),
-        run: async (input) => {
+        run: (input) => exclusive(async () => {
           const state = await readState();
           if (!state.plugins[input.name]) throw new EngineError("not_found", `No plugin ${input.name}`, { next: "omg plugin list" });
           unload(input.name);
           delete state.plugins[input.name];
           await writeState(state);
           await rm(path.join(folder, input.name), { recursive: true, force: true });
+          await rm(path.join(home, "plugin-data", input.name), { recursive: true, force: true });
           const all = readKeys();
           if (all[input.name]) {
             delete all[input.name];
             if (Object.keys(all).length) keys.write(JSON.stringify(all));
             else keys.delete();
           }
-          return { text: `Removed ${input.name}` };
-        },
+          return { text: `Removed ${input.name} with its downloads and keys` };
+        }),
       }),
       defineEntry({
         name: "plugin_config",
@@ -380,10 +413,10 @@ export function pluginsModule(): EngineModule {
     );
 
     loading(
-      (async () => {
+      exclusive(async () => {
         const state = await readState();
         await Promise.all(Object.keys(state.plugins).map((name) => load(name).catch((cause: unknown) => log(`plugin ${name}: ${cause instanceof Error ? cause.message : String(cause)}`))));
-      })(),
+      }),
     );
 
     return {
@@ -400,6 +433,34 @@ function inProject(project: string | undefined, what: string, file: string): str
   const relative = path.normalize(file);
   if (!file || path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`)) throw new Error(`${what}: ${file} must be a path inside the project`);
   return project;
+}
+
+/** Fills in the `default`s of a plain JSON Schema (TypeBox's Default only knows its own schemas), objects included. */
+function withDefaults(schema: Record<string, unknown>, value: unknown): unknown {
+  if (value === undefined && "default" in schema) return structuredClone(schema.default);
+  const properties = schema.properties as Record<string, Record<string, unknown>> | undefined;
+  if (!properties || typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const filled: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+  for (const [key, property] of Object.entries(properties)) {
+    const next = withDefaults(property, filled[key]);
+    if (next !== undefined) filled[key] = next;
+  }
+  return filled;
+}
+
+/** Writes `relative` under `root`, refusing a path that a link leads out of it. */
+async function writeInside(root: string, relative: string, body: Uint8Array): Promise<string> {
+  const target = path.join(root, relative);
+  // Check the deepest folder that exists before making any.
+  let existing = path.dirname(target);
+  while (!existsSync(existing)) existing = path.dirname(existing);
+  const real = await realpath(existing);
+  const rootReal = await realpath(root);
+  if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) throw new Error(`${relative} is outside the project`);
+  if (existsSync(target) && (await lstat(target)).isSymbolicLink()) throw new Error(`${relative} is a link`);
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, body);
+  return target;
 }
 
 /** Downloads a GitHub release: its first .tar.gz asset if it has one, else the source tarball. */

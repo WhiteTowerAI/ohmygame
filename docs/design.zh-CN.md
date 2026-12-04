@@ -140,6 +140,13 @@
 - **暗色：** [截图](design/shots/canvas-dark.png)。
 - **以后再说：** 版本切换、撤销、模型和比例的选择、视频和 3D 节点的播放。
 
+## 插件面板（M7 任务 8）
+
+插件带 `ui` 时，项目页「+」菜单里多一项，以插件命名（pixel-sprites 是「Pixel sprites」），图标是插头。面板是插件自己的网页，放在沙箱 iframe 里，填满面板；页面的颜色、字体、圆角作为 CSS 变量传进去，亮暗切换时重新加载。加载中是居中的转圈，打不开时是 Empty 加原因。写法见 [插件](plugins.zh-CN.md#面板)。
+
+![亮](design/shots/plugin-panel-light.png)
+![暗](design/shots/plugin-panel-dark.png)
+
 ## 取舍
 
 - **一个强调色**（蓝紫，暗色更亮）：只用在「New game」「Playtest」、选中的标签、对话的发送键、确认卡片的「Yes」和画布的「Run」上。绿色只用来表示「没有报错」。

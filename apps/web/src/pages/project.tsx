@@ -13,6 +13,7 @@ import {
   Gamepad2,
   Image,
   PanelToggle,
+  Plug,
   Play,
   Plus,
   RefreshCw,
@@ -25,6 +26,7 @@ import { follow, PageFrame, ProjectCover, projectPath, useProjects, useSidebarLa
 import { Button, DropdownMenu, Empty, IconButton, MediaTile } from "../ui/index.ts";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
+import { PluginPanel } from "./plugin-panel.tsx";
 
 // With its popover and QR code, after the first screen, as the account is (H3), or at once when clicked before.
 let shareClicked!: () => void;
@@ -60,10 +62,13 @@ interface ProjectFile {
   size: number;
 }
 
-type PanelId = "chat" | "game" | "canvas" | "playtest" | "assets" | "files";
+type BuiltIn = "chat" | "game" | "canvas" | "playtest" | "assets" | "files";
+/** A built-in panel, or a plugin's (`plugin:<name>`). */
+type PanelId = BuiltIn | `plugin:${string}`;
 /** Opened from the + menu, and closed again; the chat, the game and the canvas always stay. */
 const EXTRAS: PanelId[] = ["playtest", "assets", "files"];
-const PANELS: Record<PanelId, { icon: IconComponent; label: () => string }> = {
+const isExtra = (id: PanelId) => id.startsWith("plugin:") || EXTRAS.includes(id);
+const PANELS: Record<BuiltIn, { icon: IconComponent; label: () => string }> = {
   chat: { icon: ChatSquare, label: () => t("panels.chat") },
   game: { icon: Gamepad2, label: () => t("panels.game") },
   canvas: { icon: GalleryWide, label: () => t("panels.canvas") },
@@ -71,6 +76,9 @@ const PANELS: Record<PanelId, { icon: IconComponent; label: () => string }> = {
   assets: { icon: Image, label: () => t("panels.assets") },
   files: { icon: Folder, label: () => t("panels.files") },
 };
+/** A plugin's panel is named after the plugin: pixel-sprites is "Pixel sprites". */
+const panelOf = (id: PanelId) =>
+  id.startsWith("plugin:") ? { icon: Plug, label: () => id.slice(7).replace(/^./, (letter) => letter.toUpperCase()).replaceAll("-", " ") } : PANELS[id as BuiltIn];
 const EXTRAS_KEY = "ohmygame:project-panels";
 const RAIL_HIDDEN_KEY = "ohmygame:project-rail-hidden";
 const CHAT_WIDTH_KEY = "ohmygame:chat-width";
@@ -139,7 +147,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // Which panels are open, and which one each area shows.
   const [extras, setExtras] = useState<PanelId[]>(() => {
     try {
-      return (JSON.parse(localStorage.getItem(EXTRAS_KEY) ?? "[]") as PanelId[]).filter((id) => EXTRAS.includes(id));
+      return (JSON.parse(localStorage.getItem(EXTRAS_KEY) ?? "[]") as PanelId[]).filter(isExtra);
     } catch {
       return [];
     }
@@ -149,7 +157,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [mounted, setMounted] = useState(new Set<PanelId>(["chat", "game"]));
   const show = (id: PanelId) => {
     setMounted((set) => (set.has(id) ? set : new Set(set).add(id)));
-    if (EXTRAS.includes(id) && !extras.includes(id)) {
+    if (isExtra(id) && !extras.includes(id)) {
       const next = [...extras, id];
       setExtras(next);
       localStorage.setItem(EXTRAS_KEY, JSON.stringify(next));
@@ -198,7 +206,16 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       return !hidden;
     });
 
-  const views: Record<PanelId, () => ReactNode> = {
+  // Plugins with a panel, for the + menu.
+  const [pluginPanels, setPluginPanels] = useState<PanelId[]>([]);
+  useEffect(() => {
+    void client
+      .run("plugin_list", {})
+      .then((result) => setPluginPanels((result.data as { plugins: { name: string; ui?: boolean }[] }).plugins.filter((plugin) => plugin.ui).map((plugin) => `plugin:${plugin.name}` as const)))
+      .catch(() => {});
+  }, [client]);
+
+  const views: Record<BuiltIn, () => ReactNode> = {
     chat: () => <ChatPane state={chat} />,
     game: () => <GamePanel title={project.name} preview={preview} reloads={reloads} />,
     canvas: () => (
@@ -226,17 +243,17 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const tab = (id: PanelId): Tab => ({
     id,
     // Beside the other panels on a phone, the chat is named by what it is, not by its first message.
-    label: id === "chat" && !narrow ? chatTitle(chat) : PANELS[id].label(),
-    icon: PANELS[id].icon,
+    label: id === "chat" && !narrow ? chatTitle(chat) : panelOf(id).label(),
+    icon: panelOf(id).icon,
     badge: id === "assets" && jobs.length ? jobs.length : undefined,
-    closable: EXTRAS.includes(id),
+    closable: isExtra(id),
   });
   const addMenu = (
     <DropdownMenu
       placement="bottom-end"
-      items={EXTRAS.map((id) => {
-        const Icon = PANELS[id].icon;
-        return { label: PANELS[id].label(), icon: <Icon size="md" />, onSelect: () => show(id) };
+      items={[...EXTRAS, ...pluginPanels].map((id) => {
+        const Icon = panelOf(id).icon;
+        return { label: panelOf(id).label(), icon: <Icon size="md" />, onSelect: () => show(id) };
       })}
       trigger={(props) => (
         <IconButton {...props} size="sm" className="dock-add" label={t("panels.add")}>
@@ -257,10 +274,10 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       extra={extra}
     >
       {ids.map((id) => (
-        <div key={id} role="tabpanel" aria-label={PANELS[id].label()} className="dock-panel" hidden={id !== active}>
+        <div key={id} role="tabpanel" aria-label={panelOf(id).label()} className="dock-panel" hidden={id !== active}>
           {/* Hidden, not unmounted: the game keeps running, the chat keeps following, the canvas keeps its place. */}
           <div className="dock-mount">
-            <div className="dock-view">{mounted.has(id) || id === active ? views[id]() : null}</div>
+            <div className="dock-view">{mounted.has(id) || id === active ? (id.startsWith("plugin:") ? <PluginPanel client={client} plugin={id.slice(7)} /> : views[id as BuiltIn]()) : null}</div>
           </div>
         </div>
       ))}

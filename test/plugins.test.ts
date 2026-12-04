@@ -22,8 +22,8 @@ let seen: { path: string; key?: string }[];
 const ENTRIES = `
 import fs from "node:fs";
 export default [
-  { name: "echo", summary: "Say it back", risk: "read", input: { type: "object", properties: { text: { type: "string" } }, required: ["text"] }, positional: ["text"],
-    run: async (input) => ({ text: "echo " + input.text, data: { env: Object.keys(process.env).filter((key) => key.startsWith("OMG_") || key === "HOME" || key === "PATH") } }) },
+  { name: "echo", summary: "Say it back", risk: "read", input: { type: "object", properties: { text: { type: "string" }, times: { type: "integer", default: 1 } }, required: ["text"] }, positional: ["text"],
+    run: async (input) => ({ text: "echo " + input.text.repeat(input.times), data: { env: Object.keys(process.env).filter((key) => key.startsWith("OMG_") || key === "HOME" || key === "PATH") } }) },
   { name: "ask", summary: "Call the API with the key", risk: "paid", input: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
     run: async (input, host) => {
       const response = await host.fetch(input.url, { headers: { "xi-api-key": "{{secret:apiKey}}" } });
@@ -32,7 +32,13 @@ export default [
   { name: "peek", summary: "Try to read a file outside", risk: "read", input: { type: "object", properties: { file: { type: "string" } }, required: ["file"] },
     run: async (input) => fs.readFileSync(input.file, "utf8") },
   { name: "make", summary: "Save a file", risk: "write", scope: "project", input: { type: "object", properties: {} },
-    run: async (_, host) => { host.progress("saving", 0.5); const file = await host.save("notes/hello.txt", "hi"); return { text: "saved " + host.project }; } },
+    run: async (_, host) => {
+      host.progress("saving", 0.5);
+      await host.save("notes/hello.txt", "hi");
+      await host.write("assets/hello.txt", "hi");
+      fs.writeFileSync(host.data + "/cache.txt", "kept");
+      return { text: "saved " + host.project + " " + fs.readFileSync(host.data + "/cache.txt", "utf8") };
+    } },
   { name: "upload", summary: "Send a project file as a form", risk: "read", scope: "project", input: { type: "object", properties: { file: { type: "string" } }, required: ["file"] },
     run: async (input, host) => {
       const form = new FormData();
@@ -135,7 +141,7 @@ describe("installing", () => {
     expect((await client().run("demo_echo", { text: "again" })).text).toBe("echo again");
     expect((await client().run("plugin_config", { plugin: "demo" })).text).toContain("apiKey  set");
 
-    expect((await client().run("plugin_remove", { name: "demo" })).text).toBe("Removed demo");
+    expect((await client().run("plugin_remove", { name: "demo" })).text).toBe("Removed demo with its downloads and keys");
     expect(await commands()).not.toContain("demo echo");
     expect(existsSync(path.join(home, "plugins", "demo"))).toBe(false);
     expect(existsSync(path.join(home, "plugin-keys.json"))).toBe(false);
@@ -149,6 +155,7 @@ describe("running", () => {
   });
 
   test("entries run in a process without the engine's environment or other files", async () => {
+    expect((await client().run("demo_echo", { text: "ha", times: 2 })).text).toBe("echo haha");
     const echo = await client().run("demo_echo", { text: "hello" });
     expect(echo).toMatchObject({ text: "echo hello", data: { env: [] } });
     writeFileSync(path.join(home, "private.txt"), "private");
@@ -172,11 +179,12 @@ describe("running", () => {
     expect(seen.some((request) => request.path === "/data" && !request.key)).toBe(false);
   });
 
-  test("host.save writes into the project's media and the result lists the file", async () => {
+  test("host.save and host.write put files in the project and the result lists them; host.data is the plugin's own", async () => {
     const made = await client().run("demo_make", {});
     const file = path.join(game, ".ohmygame", "media", "plugins", "demo", "notes", "hello.txt");
-    expect(made).toMatchObject({ text: `saved ${game}`, files: [file] });
+    expect(made).toMatchObject({ text: `saved ${game} kept`, files: [file, path.join(game, "assets", "hello.txt")] });
     expect(readFileSync(file, "utf8")).toBe("hi");
+    expect(readFileSync(path.join(home, "plugin-data", "demo", "cache.txt"), "utf8")).toBe("kept");
   });
 
   test("host.read reads the project's files only, and a FormData body goes as multipart", async () => {

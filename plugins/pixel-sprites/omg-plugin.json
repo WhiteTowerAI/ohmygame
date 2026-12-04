@@ -1,0 +1,12 @@
+{
+  "name": "pixel-sprites",
+  "version": "0.1.0",
+  "description": "Search 1.4 million AI-generated 16×16 pixel sprites (CC0) and add them to the project",
+  "network": [
+    "huggingface.co",
+    "*.huggingface.co",
+    "*.hf.co"
+  ],
+  "entries": "./entries.mjs",
+  "ui": "./ui/panel.html"
+}
