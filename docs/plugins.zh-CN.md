@@ -96,8 +96,20 @@ const call = (entry, input = {}) =>
 - `omg plugin config <插件> [密钥] [值]`：列出、查看、设置（空值清掉）。密钥和登录存在一处（系统钥匙串，用不了就是只有本人可读的文件），任何输出里都没有。
 - `omg plugin remove <插件>`：删文件夹和它的密钥。
 
+## 生成（M8）
+
+模型商不另起一套接口：**一个生成就是一个带 `provides` 的条目**，模型能做什么就写在它的输入 Schema 里。
+
+- `provides: "image" | "video" | "3d" | "audio"` 的条目按这几个输入约定：`prompt`（必填）；`model`（`enum` 列出模型，`default` 是这个插件推荐的；每个值可以在 `description` 里写一句）；可选的 `aspectRatio`（`enum`）、`seconds`（`minimum`、`maximum`）、`images`（参考图，项目里的路径）。结果的 `files[0]` 是生成的文件（用 `host.save`）。一个插件可以有几个生成条目（ElevenLabs 的 `speak`、`sound`、`music`）。
+- 模型的全名是 `<插件>/<模型>`，例如 `elevenlabs/eleven_flash_v2_5`；引擎自带的生成（Codex Image）是 `codex/codex-image`。
+- `omg models image` 列出所有 `provides: image` 条目的模型，加上旧版守护进程的（还接着时）；画布的模型菜单、比例菜单从同一份读。
+- `omg gen image <prompt> [--model <全名>] [--aspect-ratio …] [--save-as …] [--transparent]` 是引擎的一个条目：按 `--model` 找到条目去跑，没给就用默认（设置 `gen.image`，没设就是 Codex Image，没有 Codex 就是第一个能用的）。`--save-as`、`--transparent`、任务、取消、花钱的确认都由 `gen` 统一做，插件不用管。
+- 价钱：条目的 `description` 写一句（谁付、大概多少）；确认卡片上显示。
+
+为什么不用单独的 `models` 条目：模型的选项本来就要写成输入参数，命令行、MCP、Agent 都靠它；再写一份清单会对不上。旧版把这些写在 manifest 里，宿主要懂几十个字段（H10）。
+
 ## 还没做
 
-- `provides` 还只是标记：`gen` 和画布的模型菜单还不会列插件的模型。
+- `provides` 接进 `gen` 和画布在 M8 任务 2 做（上面「生成」）。
 - `skills`、`templates` 和 MCP 形式的 `entries`（H10 草案里的）还没实现。
 - 网页里还没有插件页（装、卸、填密钥）；密钥现在只能用命令行填（会进 shell 历史）。

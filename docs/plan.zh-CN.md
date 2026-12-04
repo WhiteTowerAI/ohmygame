@@ -301,7 +301,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 按[评估](evaluation.zh-CN.md#4-我的建议)：替换的前提是 Next 自己生成，旧版守护进程只留给还没重写的旧插件；再加中文界面和网页里的插件、设置。旧版照旧只读。
 
-- [ ] **1. 生成的设计**：生成怎么走插件：`provides` 的条目和一个 `models` 条目的约定（模型、能力、价钱），`omg models`、`omg gen`、画布的模型菜单怎么同时列旧版和插件的模型、默认模型怎么定；Codex Image 放在哪（引擎自带的插件）。查旧版哪些模型商最常用（只读代码和插件仓库）。写进 `docs/plugins.zh-CN.md` 和 decisions。
+- [x] **1. 生成的设计**：生成怎么走插件：`provides` 的条目和一个 `models` 条目的约定（模型、能力、价钱），`omg models`、`omg gen`、画布的模型菜单怎么同时列旧版和插件的模型、默认模型怎么定；Codex Image 放在哪（引擎自带的插件）。查旧版哪些模型商最常用（只读代码和插件仓库）。写进 `docs/plugins.zh-CN.md` 和 decisions。 2026-12-05 完成：生成就是带 `provides` 的条目，模型和选项写在输入 Schema 的 `model`、`aspectRatio`、`seconds` 里，不另设 `models` 条目；模型全名 `<插件>/<模型>`；`gen`、`models` 成为引擎自己的条目，统一做 `--save-as`、抠图、任务和确认；Codex Image 是引擎自带的条目，复用对话的 Codex 驱动。旧版的模型商没有使用数据，按覆盖面先做 fal（图片、视频、3D 一个 key）和 OpenAI 图片。见 [插件](plugins.zh-CN.md#生成m8) 和 decisions。
 - [ ] **2. `gen` 接插件**：按第 1 项实现；用假插件测 `omg models`、`omg gen image --model <插件>/<模型>`、`--save-as`、任务和取消、花钱的确认；画布的模型菜单列出插件的模型。
 - [ ] **3. Codex Image**：引擎自带的图片插件，调本机 Codex CLI（和旧版一样，不另外花钱）；没有旧版守护进程时就是默认的图片模型。真机在临时目录里生成一张（临时 `CODEX_HOME`）。
 - [ ] **4. 常用模型商**：按第 1 项查到的，把两三个最常用的重写成插件（图片、视频、3D 至少各一）；没有 key 的只测到「要密钥」。

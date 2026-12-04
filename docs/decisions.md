@@ -4,6 +4,20 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-05
 
+- **Generation goes through entries with `provides`; a model's abilities are
+  its entry's input schema.** `omg gen <media>` and `omg models <media>` become
+  the engine's own entries: they list every `provides` entry's `model` enum
+  (as `<plugin>/<model>`) plus the old daemon's models while it is connected,
+  route a run to the right entry, and do `--save-as`, `--transparent`, jobs and
+  the spending question in one place. Codex Image is the engine's own entry
+  (`codex/codex-image`), reusing the chat's Codex app-server driver, and the
+  default image model when Codex is installed. The first providers to port are
+  fal (image, video and 3D behind one key) and OpenAI images. Why: one way to
+  describe a model for the CLI, MCP, agents and the canvas, instead of the old
+  manifest's dozens of capability fields; the old daemon becomes only the bridge
+  for old plugins. Replaces "Model abilities come from a `models` entry" in the
+  plugin entry below.
+
 - **A plugin's code can't read the engine's keys, files or environment; its
   panel can only call its own entries.** The child Node process runs with
   `--permission`, reading its own folder and reading and writing its
