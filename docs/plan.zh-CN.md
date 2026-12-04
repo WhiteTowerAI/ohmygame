@@ -148,6 +148,7 @@ docs/              本计划、decisions.md（记决定和原因）
 | M8 | 自己生成、中文 | 生成走插件，不再需要旧版守护进程；画布由 Next 写；中文界面；网页里的插件页和设置（[评估](evaluation.zh-CN.md#4-我的建议)） | H1 在没有旧版的情况下做完 |
 | M9 | 日常够用 | 项目起点（Phaser、Three.js、插件带的模板）；对话撤销；游戏 SDK（云存档、多人）；自己更新；一个引擎类插件 | 维护者开始自用；评估里挡替换的只剩「稳定」 |
 | M10 | 自用前的打磨 | 我先代维护者走一遍做游戏的全程，修卡住的地方；没装 Agent 的引导；示例游戏；Aseprite、Tiled 插件；发布流程 | 代用一轮的问题修完；维护者开始自用 |
+| M11 | 自用期间 | 维护者自用时，把发布只剩「加证书」、能一键交出诊断、补 Blender 和 Codex Image 的宽比例 | 维护者加上证书就能发第一版；自用记下的问题有路可报 |
 
 ## 6. 实验规则
 
@@ -189,7 +190,8 @@ docs/              本计划、decisions.md（记决定和原因）
 | M7 | 完成（2026-12-05），自用和真机待维护者：网页复刻 OhMyGame；对话选模型、带图片；画布版本、撤销；新的扩展模型（H10）和 `omg import`；H1 回归都更快；[评估](evaluation.zh-CN.md)：还不能替换 |
 | M8 | 完成（2026-12-05），真机待维护者：生成走 Next 自己（Codex Image 默认，fal、OpenAI、ElevenLabs 插件），画布由 Next 写，H1 不带旧版五组都做完；中文界面；网页插件页和设置 |
 | M9 | 完成（2026-12-05），真机待维护者：模板（Phaser、Three.js、插件的）、对话撤销、游戏 SDK、`omg update`、Godot 插件（插件能起程序、替项目构建网页版）；[评估](evaluation.zh-CN.md)：可以开始自用 |
-| M10 | 进行中：自用前的打磨（任务见下） |
+| M10 | 完成（2026-12-05），自用和真机待维护者：代用一轮、问题修完；没装 Agent 的引导；示例游戏；Aseprite、Tiled 插件；发布流程（草稿 Release）|
+| M11 | 进行中：自用期间（任务见下） |
 
 每次开工先看这里：做完一项就勾上，并在同一个提交里更新。下一项永远是第一个没勾的；写明「交给维护者」的跳过。
 
@@ -343,4 +345,15 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 - [x] **6. Tiled 插件**：模板（一张地图 + Phaser 读它）、`omg tiled export` 把 `.tmx` 导出成 JSON；没装 Tiled 时说清楚。 2026-12-05 完成：`plugins/tiled`（`export`、`open`、`status`，模板 `tiled/phaser`：40×15 的 `.tmj` 地图，图块属性管碰撞，对象层放玩家和 13 个金币，分数在单独的场景里不跟着缩放）。`.tmj` 不用 Tiled，只查 Phaser 读得了；`.tmx` 用 Tiled 导出，图块集嵌进去。引擎改了一处：插件模板的 `vendor` 在装好的引擎里用自带模板带的同一个文件（之前会说没有 Phaser）。在临时目录里用命令行试过模板：检查通过、试玩无错误、手机上分数能看见。真 Tiled 没跑：下载的 Tiled 程序不让起，留给维护者（[真机清单](real-device.zh-CN.md#m7自己用-next-做一个游戏)第 7 行）。
 - [x] **7. 发布流程**：GitHub Actions 在打 tag 时按系统打包、算校验和、传到 Release（签名一步留给维护者的证书）；本地用同一个脚本试一遍。不推送、不发布。 2026-12-05 完成：`.github/workflows/release.yml` 在 `v*` tag 上用 `scripts/release.ts` 打 macOS（arm64、x64，带桌面壳）和 Linux（arm64、x64）四个包，收齐后核对每个包的 SHA-256 和版本，加上 `install.sh` 和 `SHA256SUMS`，建成**草稿** Release：维护者签名、公证后再发布（install.sh 和 `omg update` 只读已发布的）。tag 和引擎、CLI 的版本不一致就不打。本地试过：`release package` 打出 darwin-arm64（45 MB，自带的试用全过，含桌面壳），`collect` 后 `shasum -c` 通过，`install.sh` 从这个文件夹装进临时 HOME，`omg --version` 是 0.1.0-next。没试过的：Actions 本身（没推送）、Intel Mac 和 Linux 的包、签名。Linux 包暂不带桌面壳（要 WebKitGTK）。
 - [ ] **8. 真机（交给维护者）**：自用两三周，按真机清单的 M5、M7。
-- [ ] **9. 回顾**：写进 `docs/retros.zh-CN.md`，评估跟着改。
+- [x] **9. 回顾**：写进 `docs/retros.zh-CN.md`，评估跟着改。（2026-12-05：[回顾](retros.zh-CN.md#m102026-12-05)；[评估](evaluation.zh-CN.md)和[对照](parity.zh-CN.md)按 M10 改，挡替换的仍是稳定，其次签名和第一次发布）
+
+### M11 任务
+
+维护者自用的这几周，我做不用等他的：让发布只差证书，让他遇到问题时一条命令交出诊断，补代用里留下的和本机能真试的插件。旧版照旧只读。
+
+- [ ] **1. Codex Image 的宽比例**：16:9、9:16、21:9 这类 Codex 不直接给的比例，用最接近的尺寸生成再居中裁成要的比例（代用第 7 条）；结果说明裁过。真 Codex Image 在临时 CODEX_HOME 里试一张 16:9。
+- [ ] **2. 签名接进发布**：`bun run package` 在有 `OMG_CODESIGN_IDENTITY` 时用它签桌面壳和 `omg`（hardened runtime），有公证凭据（`OMG_NOTARY_*`）时公证并 staple；发布流程从 secrets 取，没有就照旧 ad hoc。用假的 `codesign`、`xcrun` 测命令；写清维护者要加哪几个 secret。
+- [ ] **3. `omg doctor`**：查这台电脑能不能用：Agent CLI、试玩用的浏览器、引擎和 CLI 版本、有没有新版、装了的插件要的程序、局域网地址；每项一行，有问题说怎么修。`--bundle <文件>` 打一个诊断包（引擎日志、去掉密钥的设置、版本、插件列表），给维护者报问题用；先查清日志里会不会有密钥。
+- [ ] **4. Blender 插件**：`omg blender export <.blend>` 在后台跑 Blender 导出 `.glb` 到 `assets/`（应用修改器、带动画），导出后说网格、面数、动画；`script`（Python，后台跑）、`open`、`status`；一个 Three.js 模板加载它。真 Blender 在临时的配置目录里试（`--factory-startup`，`BLENDER_USER_*` 指到临时目录），先查它在 macOS 上还会写哪里。
+- [ ] **5. 真机（交给维护者）**：加 secrets 后打一次 tag、签名公证、发布；在另一台电脑上 `install.sh` 和 `omg update`。
+- [ ] **6. 回顾**：写进 `docs/retros.zh-CN.md`，评估跟着改；按维护者自用的记录排下一个里程碑。
