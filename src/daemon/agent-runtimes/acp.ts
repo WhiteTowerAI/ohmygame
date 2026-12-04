@@ -877,7 +877,7 @@ export class AcpDriver implements NativeDriver {
 
 /**
  * OhMyGame's tool an agent names in a tool call's title, as agents prefix MCP
- * tools. A verb may come first, as in Antigravity's `Run mcp_ohmygame_canvas_check`.
+ * tools. A verb may come first, as in Antigravity's `Run mcp_ohmygame_canvas_read`.
  */
 export function bridgedToolName(
   title: string,

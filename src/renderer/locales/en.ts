@@ -2589,6 +2589,8 @@ const en = {
       animate3d: { name: "Animate a 3D model", running: "Animating a 3D model", done: "Animated a 3D model", doneMany: "Animated {{count}} 3D models" },
       generateAudio: { name: "Generate audio", running: "Generating audio", done: "Generated audio", doneMany: "Generated {{count}} audio clips" },
       mediaModels: { name: "Check the models", running: "Checking the models", done: "Checked the models", doneMany: "Checked the models" },
+      canvasRead: { name: "Read the canvas", running: "Reading the canvas", done: "Read the canvas", doneMany: "Read the canvas" },
+      canvasEdit: { name: "Edit the canvas", running: "Editing the canvas", done: "Edited the canvas", doneMany: "Edited the canvas" },
       canvasCheck: { name: "Check the canvas", running: "Checking the canvas", done: "Checked the canvas", doneMany: "Checked the canvas" },
       canvasInit: { name: "Set up the canvas", running: "Setting up the canvas", done: "Set up the canvas", doneMany: "Set up the canvas" },
       canvasMedia: { name: "Generate on the canvas", running: "Generating on the canvas", done: "Generated on the canvas", doneMany: "Generated on the canvas" },

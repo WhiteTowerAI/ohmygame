@@ -118,7 +118,7 @@ function setup(
           details,
           signal,
         ),
-      toolNames: ["canvas_check"],
+      toolNames: ["canvas_read"],
     });
   };
   manager = new AgentManager(events, {
@@ -842,7 +842,7 @@ describe("coding agent sessions", () => {
           sink.text("t1", "Checking ");
           sink.text("t1", "the canvas");
           sink.textDone("t1");
-          sink.toolCall("call-1", "canvas_check", {});
+          sink.toolCall("call-1", "canvas_read", {});
           sink.toolStarted("call-1");
           sink.toolResult(
             "call-1",
@@ -891,7 +891,7 @@ describe("coding agent sessions", () => {
     });
     expect(stored[3]).toMatchObject({
       type: "dynamicToolCall",
-      tool: "canvas_check",
+      tool: "canvas_read",
       status: "completed",
       output: "ok",
       artifact: { path: "art/cover.png" },

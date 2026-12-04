@@ -2555,6 +2555,8 @@ const zhCN: typeof en = {
       animate3d: { name: "给 3D 模型加动画", running: "正在给 3D 模型加动画", done: "给 3D 模型加了动画", doneMany: "给 {{count}} 个 3D 模型加了动画" },
       generateAudio: { name: "生成音频", running: "正在生成音频", done: "生成了音频", doneMany: "生成了 {{count}} 段音频" },
       mediaModels: { name: "查看模型", running: "正在查看模型", done: "查看了模型", doneMany: "查看了模型" },
+      canvasRead: { name: "读取画布", running: "正在读取画布", done: "读取了画布", doneMany: "读取了画布" },
+      canvasEdit: { name: "修改画布", running: "正在修改画布", done: "修改了画布", doneMany: "修改了画布" },
       canvasCheck: { name: "检查画布", running: "正在检查画布", done: "检查了画布", doneMany: "检查了画布" },
       canvasInit: { name: "初始化画布", running: "正在初始化画布", done: "初始化了画布", doneMany: "初始化了画布" },
       canvasMedia: { name: "在画布上生成", running: "正在画布上生成", done: "在画布上生成了素材", doneMany: "在画布上生成了素材" },
