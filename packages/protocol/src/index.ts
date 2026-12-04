@@ -140,6 +140,8 @@ export const HTTP_STATUS = {
 
 /** Header carrying the caller's working folder, percent-encoded UTF-8. */
 export const CWD_HEADER = "x-omg-cwd";
+/** Sent by a signed-in browser (cookie, no token) on every request; required on those that change things. */
+export const WEB_HEADER = "x-omg-web";
 
 /** Files under the engine's home (`OMG_HOME`, or `~/.ohmygame-next`). */
 export const ENDPOINT_FILE = "run/endpoint.json";

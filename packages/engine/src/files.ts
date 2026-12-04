@@ -1,0 +1,61 @@
+// Serving a project's files over HTTP: the preview server and GET /v1/files.
+import { createReadStream } from "node:fs";
+import { realpath, stat } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import path from "node:path";
+
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
+  ".wasm": "application/wasm",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+/** Serves the file at `url` (a path, maybe with a query) from inside `root`, never outside it, even through symlinks. */
+export async function serveFile(root: string, url: string, response: ServerResponse): Promise<void> {
+  const fail = (status: number, message: string) => {
+    response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+    response.end(message);
+  };
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(new URL(url, "http://preview").pathname);
+  } catch {
+    return fail(400, "Bad path");
+  }
+  let file = path.join(root, pathname);
+  // Only files inside the project, even through symlinks.
+  const inside = (candidate: string) => candidate === root || candidate.startsWith(`${root}${path.sep}`);
+  if (!inside(file)) return fail(404, "Not found");
+  let info = await stat(file).catch(() => undefined);
+  if (info?.isDirectory()) {
+    file = path.join(file, "index.html");
+    info = await stat(file).catch(() => undefined);
+  }
+  if (!info?.isFile()) return fail(404, "Not found");
+  const real = await realpath(file).catch(() => "");
+  if (!inside(real)) return fail(404, "Not found");
+  response.writeHead(200, {
+    "content-type": TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream",
+    "content-length": info.size,
+    "cache-control": "no-store",
+  });
+  createReadStream(file).pipe(response);
+}

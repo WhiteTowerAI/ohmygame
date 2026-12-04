@@ -3,6 +3,8 @@
 import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { chromium, type Browser } from "playwright-core";
+import { EngineError } from "../errors.ts";
 
 export const BROWSER_HELP = "npx playwright install chromium-headless-shell";
 
@@ -56,4 +58,19 @@ export function findBrowser(): { path: string; from: "OMG_BROWSER" | "playwright
   if (shell) return { path: shell, from: "playwright" };
   const app = installed().find((file) => existsSync(file));
   return app ? { path: app, from: "installed" } : undefined;
+}
+
+// The headless shell renders WebGL in software (SwiftShader) unless told otherwise: 2.6 fps
+// against 63 on an M4 for a three.js scene (H5). Elsewhere software stays, as on CI.
+const GPU_ARGS = process.platform === "darwin" ? ["--use-angle=metal"] : [];
+
+/** Starts the headless browser playtests use; fails as unavailable with how to get one. */
+export async function launchBrowser(): Promise<Browser> {
+  const found = findBrowser();
+  if (!found) throw new EngineError("unavailable", "No Chromium-based browser was found for playtesting.", { next: BROWSER_HELP });
+  return chromium
+    .launch({ executablePath: found.path, headless: true, args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...GPU_ARGS] })
+    .catch((cause: unknown) => {
+      throw new EngineError("unavailable", `Could not start the browser at ${found.path}: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`, { next: BROWSER_HELP });
+    });
 }

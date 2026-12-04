@@ -1,0 +1,15 @@
+@import "tailwindcss";
+@import "@pawkit/ui/styles.css";
+@source "../node_modules/@pawkit/ui/dist";
+
+/* PawKit with the maintainer's overrides: flat (no soft shadows), one accent, docs/design.zh-CN.md. */
+:root {
+  --pk-accent: #4f5bd5;
+  --pk-radius: 10px;
+  --pk-shadow-card: none;
+}
+.dark {
+  --pk-accent: #7c86ff;
+  --pk-on-accent: #0c0c0e;
+  --pk-shadow-card: none;
+}

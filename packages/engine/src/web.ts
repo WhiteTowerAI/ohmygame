@@ -1,0 +1,132 @@
+// The web UI: the engine serves the built app (apps/web/dist) on its own
+// address, and a browser signs in with a one-time code from `omg open`, traded
+// for a cookie. See docs/design.zh-CN.md.
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { createReadStream, existsSync } from "node:fs";
+import { stat } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import path from "node:path";
+import { WEB_HEADER } from "@omg/protocol";
+import { Type } from "typebox";
+import { defineEntry, type Entry } from "./entry.ts";
+
+export const SESSION_COOKIE = "omg_session";
+const CODE_TTL_MS = 2 * 60_000;
+
+/** One-time codes and the browser sessions they became. Both end with the engine. */
+export class WebAccess {
+  readonly #codes = new Map<string, number>();
+  readonly #sessions = new Set<string>();
+
+  newCode(): string {
+    const code = randomBytes(24).toString("base64url");
+    this.#codes.set(code, Date.now() + CODE_TTL_MS);
+    return code;
+  }
+
+  /** A new session for a valid, unused code. */
+  redeem(code: string): string | undefined {
+    const expires = this.#codes.get(code);
+    this.#codes.delete(code);
+    if (!expires || expires < Date.now()) return undefined;
+    const session = randomBytes(32).toString("base64url");
+    this.#sessions.add(session);
+    return session;
+  }
+
+  /** Whether the request carries a session cookie this engine gave out, from a page this engine served. */
+  allows(request: IncomingMessage): boolean {
+    const session = cookie(request, SESSION_COOKIE);
+    if (!session || !this.#sessions.has(session)) return false;
+    // Same-origin only: an Origin, when sent, must be this engine.
+    const origin = request.headers.origin;
+    if (origin && origin !== `http://${request.headers.host}`) return false;
+    // Changes need the header: a cross-site page can't send it without a CORS preflight the engine never approves.
+    // Reads may come from <img>, which can't send it.
+    return request.method === "GET" || request.headers[WEB_HEADER] === "1";
+  }
+}
+
+function cookie(request: IncomingMessage, name: string): string | undefined {
+  for (const part of (request.headers.cookie ?? "").split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) return value.join("=");
+  }
+  return undefined;
+}
+
+export function sessionCookie(session: string): string {
+  return `${SESSION_COOKIE}=${session}; HttpOnly; SameSite=Strict; Path=/`;
+}
+
+/** The built web UI: OMG_WEB_DIR, else apps/web/dist in this checkout. */
+export function webDirectory(): string | undefined {
+  const folder = process.env.OMG_WEB_DIR ?? path.resolve(import.meta.dirname, "../../../apps/web/dist");
+  return existsSync(path.join(folder, "index.html")) ? folder : undefined;
+}
+
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+  ".json": "application/json; charset=utf-8",
+};
+
+/** A file of the app, or its index.html for the app's own routes. */
+export async function serveApp(folder: string | undefined, pathname: string, response: ServerResponse): Promise<void> {
+  if (!folder) {
+    response.writeHead(503, { "content-type": "text/plain; charset=utf-8" });
+    response.end("The web UI is not built. Run `bun run --cwd apps/web build` in the OhMyGame Next checkout.");
+    return;
+  }
+  let file = path.join(folder, decodeURIComponent(pathname));
+  if (!file.startsWith(`${folder}${path.sep}`)) file = path.join(folder, "index.html");
+  const info = await stat(file).catch(() => undefined);
+  // Hashed assets are named by their content; everything else is checked every time.
+  const asset = info?.isFile() && pathname.startsWith("/assets/");
+  if (!info?.isFile()) file = path.join(folder, "index.html");
+  response.writeHead(200, {
+    "content-type": TYPES[path.extname(file)] ?? "application/octet-stream",
+    "cache-control": asset ? "public, max-age=31536000, immutable" : "no-cache",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  });
+  createReadStream(file).pipe(response);
+}
+
+/** Opens `url` in the person's browser, best effort. */
+function openBrowser(url: string): boolean {
+  const [command, ...args] =
+    process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
+  try {
+    spawn(command!, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function webEntries(access: WebAccess, engineUrl: () => string): Entry[] {
+  return [
+    defineEntry({
+      name: "web_open",
+      command: ["open"],
+      summary: "Open OhMyGame in the browser",
+      description: "Opens the web UI, signed in. The address works once, within two minutes; run it again for a new one. With --no-browser it is only printed, to open elsewhere on this computer.",
+      risk: "write",
+      scope: "global",
+      input: Type.Object({
+        browser: Type.Boolean({ default: true, description: "Open the browser; --no-browser only prints the address" }),
+      }),
+      async run(input) {
+        const url = `${engineUrl()}/login#${access.newCode()}`;
+        const opened = input.browser && process.env.OMG_NO_BROWSER !== "1" && openBrowser(url);
+        return { text: opened ? `Opened ${engineUrl()} in the browser.` : url, data: { url, opened } };
+      },
+    }),
+  ];
+}

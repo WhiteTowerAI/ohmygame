@@ -11,7 +11,8 @@ import type { Entry } from "./entry.ts";
 import { EventLog } from "./events.ts";
 import { Jobs } from "./jobs.ts";
 import type { EngineModule } from "./module.ts";
-import { createEngineServer } from "./server.ts";
+import { createEngineServer, type RouteHandler } from "./server.ts";
+import { WebAccess, webDirectory, webEntries } from "./web.ts";
 
 export const ENGINE_VERSION = "0.1.0-next";
 
@@ -93,7 +94,11 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         log(`call listener failed: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
   };
-  const server = createEngineServer({ catalog, jobs, events, token, home, onActivity: touch, settled, onCall });
+  const web = new WebAccess();
+  const routes = new Map<string, RouteHandler>();
+  let url = "";
+  catalog.register(...webEntries(web, () => url));
+  const server = createEngineServer({ catalog, jobs, events, token, home, onActivity: touch, settled, onCall, web, webDirectory: webDirectory(), routes });
   try {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -104,9 +109,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     throw cause;
   }
   const { port } = server.address() as AddressInfo;
-  const url = `http://127.0.0.1:${port}`;
+  url = `http://127.0.0.1:${port}`;
   const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
-  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, activity: () => touch(), onCall: (listener) => void callListeners.push(listener) }));
+  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, activity: () => touch(), onCall: (listener) => void callListeners.push(listener), route: (name, handler) => void routes.set(name, handler) }));
   writeCatalog();
   catalog.onChange = () => {
     writeCatalog();

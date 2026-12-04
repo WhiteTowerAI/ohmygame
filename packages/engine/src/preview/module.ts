@@ -1,39 +1,13 @@
 // Previews: the engine serves a project's folder on 127.0.0.1 so a browser,
 // `omg play` or a phone (later) can open the game. One server per project.
-import { createReadStream } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
+import { serveFile } from "../files.ts";
 import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
 import { parseSteps, play, STEP_HELP } from "./play.ts";
-
-const TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".mjs": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-  ".ico": "image/x-icon",
-  ".mp3": "audio/mpeg",
-  ".wav": "audio/wav",
-  ".ogg": "audio/ogg",
-  ".mp4": "video/mp4",
-  ".webm": "video/webm",
-  ".glb": "model/gltf-binary",
-  ".gltf": "model/gltf+json",
-  ".wasm": "application/wasm",
-  ".txt": "text/plain; charset=utf-8",
-};
 
 export interface Preview {
   url: string;
@@ -53,7 +27,7 @@ export class Previews {
     if (known) return { url: known.url, root };
     const server = createServer((request, response) => {
       this.#onRequest();
-      void serve(root, request.url ?? "/", response);
+      void serveFile(root, request.url ?? "/", response);
     });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -85,37 +59,6 @@ export class Previews {
   async closeAll(): Promise<void> {
     await Promise.all([...this.#servers.keys()].map((root) => this.close(root)));
   }
-}
-
-async function serve(root: string, url: string, response: import("node:http").ServerResponse): Promise<void> {
-  const fail = (status: number, message: string) => {
-    response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
-    response.end(message);
-  };
-  let pathname: string;
-  try {
-    pathname = decodeURIComponent(new URL(url, "http://preview").pathname);
-  } catch {
-    return fail(400, "Bad path");
-  }
-  let file = path.join(root, pathname);
-  // Only files inside the project, even through symlinks.
-  const inside = (candidate: string) => candidate === root || candidate.startsWith(`${root}${path.sep}`);
-  if (!inside(file)) return fail(404, "Not found");
-  let info = await stat(file).catch(() => undefined);
-  if (info?.isDirectory()) {
-    file = path.join(file, "index.html");
-    info = await stat(file).catch(() => undefined);
-  }
-  if (!info?.isFile()) return fail(404, "Not found");
-  const real = await realpath(file).catch(() => "");
-  if (!inside(real)) return fail(404, "Not found");
-  response.writeHead(200, {
-    "content-type": TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream",
-    "content-length": info.size,
-    "cache-control": "no-store",
-  });
-  createReadStream(file).pipe(response);
 }
 
 export function previewModule(): EngineModule {

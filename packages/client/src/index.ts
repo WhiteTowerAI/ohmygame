@@ -2,6 +2,7 @@
 // Browser-safe; `@omg/client/node` adds finding the local engine.
 import {
   CWD_HEADER,
+  WEB_HEADER,
   type CallResponse,
   type CallResult,
   type Catalog,
@@ -12,8 +13,10 @@ import {
 } from "@omg/protocol";
 
 export interface ClientOptions {
+  /** The engine's address; "" for the page the engine served. */
   url: string;
-  token: string;
+  /** The engine token; leave out in a signed-in browser, which uses its cookie. */
+  token?: string;
   /** Sent with every call, so project entries know which project you mean. */
   cwd?: string;
   fetch?: typeof fetch;
@@ -50,7 +53,7 @@ export class ConfirmRequired extends Error {
 
 export class EngineClient {
   readonly url: string;
-  readonly #token: string;
+  readonly #token: string | undefined;
   readonly #cwd: string | undefined;
   readonly #fetch: typeof fetch;
 
@@ -62,7 +65,7 @@ export class EngineClient {
   }
 
   async #request<T>(method: string, pathname: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-    const headers: Record<string, string> = { authorization: `Bearer ${this.#token}`, "content-type": "application/json" };
+    const headers: Record<string, string> = { "content-type": "application/json", ...this.#auth() };
     if (this.#cwd) headers[CWD_HEADER] = encodeURIComponent(this.#cwd);
     const response = await this.#fetch(`${this.url}${pathname}`, {
       method,
@@ -71,6 +74,10 @@ export class EngineClient {
       ...(signal ? { signal } : {}),
     });
     return (await response.json()) as T;
+  }
+
+  #auth(): Record<string, string> {
+    return this.#token ? { authorization: `Bearer ${this.#token}` } : { [WEB_HEADER]: "1" };
   }
 
   async health(): Promise<boolean> {
@@ -116,7 +123,7 @@ export class EngineClient {
   /** Engine events as they happen, from `since` on. Ends when `signal` aborts. */
   async *events(options: { since?: number; signal?: AbortSignal } = {}): AsyncGenerator<EngineEvent> {
     const response = await this.#fetch(`${this.url}/v1/events?since=${options.since ?? 0}`, {
-      headers: { authorization: `Bearer ${this.#token}`, accept: "text/event-stream" },
+      headers: { ...this.#auth(), accept: "text/event-stream" },
       ...(options.signal ? { signal: options.signal } : {}),
     });
     if (!response.ok || !response.body) throw new Error(`Event stream failed with HTTP ${response.status}`);

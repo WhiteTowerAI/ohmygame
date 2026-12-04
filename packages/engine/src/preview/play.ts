@@ -2,9 +2,9 @@
 // and report what happened: screenshots, errors, failed loads, the game's state.
 import { mkdir, readdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { chromium, type Page } from "playwright-core";
+import type { Page } from "playwright-core";
 import { EngineError } from "../errors.ts";
-import { BROWSER_HELP, findBrowser } from "./browser.ts";
+import { launchBrowser } from "./browser.ts";
 
 export const STEP_HELP =
   "Steps: `wait <ms>`, `press <key>`, `hold <key>[+<key>] <ms>`, `click <x> <y>` or `click <css selector>`, `type <text>`, `shot`. Keys are browser key names (Enter, Space, ArrowLeft, KeyA) or left, right, up, down, space, enter, esc.";
@@ -20,10 +20,6 @@ type Step =
   | { kind: "clickSelector"; selector: string }
   | { kind: "type"; text: string }
   | { kind: "shot" };
-
-// The headless shell renders WebGL in software (SwiftShader) unless told otherwise: 2.6 fps
-// against 63 on an M4 for a three.js scene (H5). Elsewhere software stays, as on CI.
-const GPU_ARGS = process.platform === "darwin" ? ["--use-angle=metal"] : [];
 
 const keyName = (key: string) => ALIASES[key.toLowerCase()] ?? key;
 
@@ -99,21 +95,13 @@ export interface PlayReport {
 }
 
 export async function play(options: PlayOptions): Promise<PlayReport> {
-  const browserPath = findBrowser();
-  if (!browserPath) throw new EngineError("unavailable", "No Chromium-based browser was found for playtesting.", { next: BROWSER_HELP });
   const runs = path.join(options.root, ".ohmygame", "playtest");
   const folder = path.join(runs, new Date().toISOString().replace(/[:.]/g, "-"));
   await mkdir(folder, { recursive: true });
   await prune(runs);
 
   const report: PlayReport = { title: "", screenshots: [], errors: [], console: [], failedRequests: [] };
-  const browser = await chromium.launch({
-    executablePath: browserPath.path,
-    headless: true,
-    args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...GPU_ARGS],
-  }).catch((cause: unknown) => {
-    throw new EngineError("unavailable", `Could not start the browser at ${browserPath.path}: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`, { next: BROWSER_HELP });
-  });
+  const browser = await launchBrowser();
   const abort = () => void browser.close();
   options.signal.addEventListener("abort", abort, { once: true });
   try {

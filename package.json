@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "apps/*"
   ],
   "engines": {
     "node": ">=22.18.0"
@@ -14,10 +15,11 @@
     "build:cli": "cargo build --release --manifest-path crates/omg/Cargo.toml",
     "test": "vitest run",
     "test:cli": "cargo test --manifest-path crates/omg/Cargo.toml",
-    "typecheck": "node node_modules/tsgo/bin/tsc --noEmit",
+    "typecheck": "node node_modules/tsgo/bin/tsc --noEmit && bun run --cwd apps/web typecheck",
     "lint": "oxlint --deny-warnings && cargo clippy -q --manifest-path crates/omg/Cargo.toml -- -D warnings",
     "check": "bun run typecheck && bun run lint && bun run test:cli && bun run test",
-    "bench": "node experiments/H3/bench.ts"
+    "bench": "node experiments/H3/bench.ts",
+    "build:web": "bun run --cwd apps/web build"
   },
   "devDependencies": {
     "@types/node": "^24.3.0",

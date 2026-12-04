@@ -6,6 +6,10 @@ import type { EntryCatalog } from "./catalog.ts";
 import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
 import type { Jobs } from "./jobs.ts";
+import { serveApp, sessionCookie, type WebAccess } from "./web.ts";
+
+/** A read-only route a module adds under /v1/, behind the same sign-in as the rest. */
+export type RouteHandler = (url: URL, response: ServerResponse) => Promise<void>;
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 /** Below Codex's 60-second MCP timeout and Claude Code's 2-minute Bash default. */
@@ -25,6 +29,12 @@ export interface ServerOptions {
   settled?: (ms: number) => Promise<void>;
   /** Called as each call starts. */
   onCall?: (entry: EntryDescriptor, cwd: string | undefined) => void;
+  /** Browser sign-in; without it only the bearer token works. */
+  web?: WebAccess;
+  /** The built web UI, served outside /v1/. */
+  webDirectory?: string;
+  /** GET /v1/<name> routes from modules. */
+  routes?: Map<string, RouteHandler>;
 }
 
 export function createEngineServer(options: ServerOptions): Server {
@@ -32,7 +42,8 @@ export function createEngineServer(options: ServerOptions): Server {
   const authorized = (request: IncomingMessage) => {
     const header = request.headers.authorization ?? "";
     const given = Buffer.from(header.startsWith("Bearer ") ? header.slice(7) : "");
-    return given.length === expected.length && timingSafeEqual(given, expected);
+    if (given.length === expected.length && timingSafeEqual(given, expected)) return true;
+    return options.web?.allows(request) ?? false;
   };
 
   return createServer((request, response) => {
@@ -46,9 +57,19 @@ export function createEngineServer(options: ServerOptions): Server {
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? "/", "http://engine");
     const parts = url.pathname.split("/").filter(Boolean);
-    if (parts[0] !== "v1") return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
+    if (parts[0] !== "v1") {
+      if (request.method === "GET" && options.web) return serveApp(options.webDirectory, url.pathname, response);
+      return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
+    }
     if (request.method === "GET" && parts[1] === "health" && parts.length === 2)
       return send(response, 200, { ok: true, protocolVersion: PROTOCOL_VERSION, pid: process.pid });
+    if (request.method === "POST" && parts[1] === "login" && parts.length === 2 && options.web) {
+      const { code } = (JSON.parse((await readBody(request)) || "{}") ?? {}) as { code?: unknown };
+      const session = typeof code === "string" ? options.web.redeem(code) : undefined;
+      if (!session) return fail(response, new EngineError("unauthorized", "This sign-in link was used or has expired. Run `omg open` for a new one."));
+      response.setHeader("set-cookie", sessionCookie(session));
+      return send(response, 200, { ok: true });
+    }
     if (!authorized(request))
       return fail(response, new EngineError("unauthorized", "Missing or wrong engine token. The engine may have restarted; read its endpoint again.", { retryable: true }));
 
@@ -65,6 +86,8 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "POST jobs" && parts.length === 4 && parts[3] === "cancel")
       return sendJob(response, options.jobs.cancel(parts[2]!));
     if (route === "GET events" && parts.length === 2) return stream(request, response, Number(url.searchParams.get("since") ?? 0) || 0);
+    const handler = request.method === "GET" && parts.length === 2 ? options.routes?.get(parts[1]!) : undefined;
+    if (handler) return handler(url, response);
     return fail(response, new EngineError("not_found", `No route ${request.method} ${url.pathname}`));
   }
 

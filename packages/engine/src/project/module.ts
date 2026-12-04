@@ -6,6 +6,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
+import { serveFile } from "../files.ts";
 import type { EngineModule } from "../module.ts";
 import { findProject, PROJECT_FILE, PROJECT_FILE_TEXT } from "./paths.ts";
 import { ProjectRegistry } from "./registry.ts";
@@ -15,8 +16,20 @@ export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./pat
 const TEMPLATE = path.join(import.meta.dirname, "template");
 
 export function projectModule(): EngineModule {
-  return ({ home, catalog, log, onCall }) => {
+  return ({ home, catalog, log, onCall, route }) => {
     const registry = new ProjectRegistry(home);
+    // GET /v1/files?root=<project>&path=<file>: files of known projects, for <img> and the like.
+    route("files", async (url, response) => {
+      const root = url.searchParams.get("root") ?? "";
+      const file = url.searchParams.get("path") ?? "";
+      const known = (await registry.list()).some((project) => project.root === root && !project.missing);
+      if (!known) {
+        response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+        response.end("Not a known project");
+        return;
+      }
+      await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response);
+    });
     const remember = (root: string, force = false) => registry.record(root, { force }).catch((cause: unknown) => log(`projects: ${cause instanceof Error ? cause.message : String(cause)}`));
     // Working in a project with any project command makes it known.
     onCall((entry, cwd) => {
