@@ -47,7 +47,7 @@ OhMyGame にはモデルが同梱されていません。初回起動時に、�
 - **すべてのアセットを 1 つのキャンバスに。** 画像、動画、3D モデル、アニメーション、ボイス、効果音、音楽を AI で生成し、1 つのキャンバスで整理して、そのままゲームで使えます。
 - **リンクとして公開。** 誰でもブラウザでプレイでき、[コミュニティ](https://ohmygame.ai/community/)にも掲載されます。マルチプレイヤーゲームのルーム、プレイヤーのサインイン、セーブデータ、リーダーボードも一緒に公開されます。
 - **プラグインで拡張。** プラグインは、エージェントに新しいスキルやツールを与え、アプリにパネルやプロジェクトタイプを追加できます。プリインストールされたプラグインは Godot、Unity、Unreal Engine、Blender、Aseprite、Tiled のほか、WeChat ミニゲームや Douyin ミニゲームなどのプラットフォームに対応しています。[自分で作る](https://ohmygame.ai/docs/plugins/make/)こともできます。
-- **自分の Skill を追加。** Skill は、ピクセルアートの画風や打撃感など、エージェントに一種類の仕事を教えます。GitHub、フォルダー、ZIP から、すべてのプロジェクト用または一つのプロジェクト用に追加でき、**Skills** ページで画像・動画・サウンドを確認できます。
+- **Skill を追加。** Skill は、ピクセルアートの画風や打撃感など、エージェントに一種類の仕事を教えます。**Skills** ページの **Discover** から、または GitHub、フォルダー、ZIP から、すべてのプロジェクト用または一つのプロジェクト用にインストールできます。うまくいった会話を Skill として保存し、[自分の Skill を公開](https://ohmygame.ai/docs/skills/publish/)することもできます。
 - **自分のエージェントを使う。** OhMyGame は Claude Code、Codex、OpenCode で動かすことも、40 以上のモデルプロバイダーに自分のキーで接続して動かすこともできます。実行ごとのクレジットはかかりません。逆方向にも使えます：MCP 経由で、自分のエージェントから OhMyGame のキャンバス、メディア生成、プレイテストを利用できます。[モデル](https://ohmygame.ai/docs/models/) · [外部エージェント](docs/external-agents.md)
 
 ## 作れるもの
@@ -71,7 +71,7 @@ OhMyGame にはモデルが同梱されていません。初回起動時に、�
 
 ## ドキュメント
 
-OhMyGame の使い方ガイドは **[ohmygame.ai/docs](https://ohmygame.ai/docs/)** にあります：[インストール](https://ohmygame.ai/docs/install/)、[初回起動](https://ohmygame.ai/docs/first-run/)、[モデル](https://ohmygame.ai/docs/models/)、[プラグイン](https://ohmygame.ai/docs/plugins/)。
+OhMyGame の使い方ガイドは **[ohmygame.ai/docs](https://ohmygame.ai/docs/)** にあります：[インストール](https://ohmygame.ai/docs/install/)、[初回起動](https://ohmygame.ai/docs/first-run/)、[モデル](https://ohmygame.ai/docs/models/)、[Skill](https://ohmygame.ai/docs/skills/)、[プラグイン](https://ohmygame.ai/docs/plugins/)。
 
 技術リファレンスはこのリポジトリの [`docs/`](docs/README.md) にあります。たとえば[ランタイム](docs/runtime.md)、[コーディングエージェント](docs/coding-agents.md)、[カスタムモデル](docs/custom-models.md)、[プラグイン仕様](docs/plugins.md)などです。
 

@@ -2867,8 +2867,8 @@ project, or only in the project types a connection is limited to.
 Preinstalled plugins are maintained in
 [ohmygame-plugins](https://github.com/WhiteTowerAI/ohmygame-plugins/tree/main/plugins).
 Blender and Godot are marked Beta while their platform workflows are being
-validated. Game Studio and Web Game Studio apply to every project they suit;
-see [Plugins for every project](#plugins-for-every-project). The engine
+validated. Game Studio and Web Game Studio, which held only Skills, ship as
+[preinstalled Skills](skills.md#preinstalled-skills) instead. The engine
 plugins (Godot, Unity, Cocos Creator and Unreal Engine) declare
 `activation.files`, so each is on by itself in a folder that has its
 engine's project file, asking to be allowed there when it needs

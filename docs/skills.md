@@ -4,10 +4,14 @@ A Skill teaches an agent how to do one kind of work: draw in a pixel style,
 add hit feel, package a WeChat mini game. Besides the Skills that come with
 plugins, the person installs Skills of their own, for every project or for one
 project. They are lighter than plugins: a Skill runs nothing in the app, asks
-for no permissions and has no settings. Installing one copies a folder. The
-plan, with what comes next (moving the plugins that only carry Skills, saving
-work as a Skill), is [skills-plan.zh-CN.md](skills-plan.zh-CN.md), tracked in
-[#1276](https://github.com/WhiteTowerAI/ohmygame/issues/1276).
+for no permissions and has no settings. Installing one copies a folder.
+
+The guides for people are on the website:
+[Skills](https://ohmygame.ai/docs/skills/) and
+[Publish a Skill](https://ohmygame.ai/docs/skills/publish/). Community Skills on
+Discover, published from people's own repositories under `publisher/name`
+ids, follow [skills-community-plan.zh-CN.md](skills-community-plan.zh-CN.md),
+tracked in [#1397](https://github.com/WhiteTowerAI/ohmygame/issues/1397).
 
 ## A Skill's folder
 
@@ -187,6 +191,12 @@ the address; set empty, it turns the market off. The index is read as the
 plugin market's is (`MarketSource` in `src/daemon/plugin-market.ts`): it is
 saved, shown from the saved copy first and read again every half hour, and a
 saved copy shown because the market can't be reached says so.
+
+Skills reach the market two ways: a pull request to ohmygame-skills, listed as
+OhMyGame's own, or a release of any public repository with the topic
+`ohmygame-skill`, listed under its owner's name. The second is only in the
+market's index v2 (`skills/v2/`, ids `publisher/name`), which this app doesn't
+read yet; see the community plan above.
 
 A Skill's version is a hash of its files, so it changes only when they do. A
 release's signature covers

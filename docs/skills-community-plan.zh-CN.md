@@ -183,12 +183,12 @@
 
 | PR | 状态 |
 | --- | --- |
-| B1 | 未开始 |
-| B2 | 未开始 |
-| B3 | 未开始 |
-| B4 | 未开始 |
-| B5 | 未开始 |
-| A1 | 未开始 |
+| B1 | 已合并 ohmygame-skills#7 |
+| B2 | 本 PR |
+| B3 | 已合并 ohmygame-web#50（和 B4 合在一起，因为插件文档链接到技能文档） |
+| B4 | 已合并 ohmygame-web#50 |
+| B5 | 已合并 ohmygame-plugins#100 |
+| A1 | 已合并 ohmygame-skills#8 |
 | A2 | 未开始 |
 | A3 | 未开始 |
 | A4 | 未开始 |
