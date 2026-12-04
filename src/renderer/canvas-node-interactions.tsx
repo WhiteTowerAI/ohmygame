@@ -34,7 +34,8 @@ export const CanvasInteractions = createContext<
         /** The port's own id, for a node with one port per input. */
         handle?: string,
       ): void;
-      pickReferences(nodeId: string): void;
+      /** Starts picking what the node reads; on a plugin node, `input` is the input they go to. */
+      pickReferences(nodeId: string, input?: string): void;
       canPickReferences(nodeId: string): boolean;
       portsDisabled: boolean;
       hidden?: boolean;

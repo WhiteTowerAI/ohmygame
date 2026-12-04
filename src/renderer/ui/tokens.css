@@ -29,6 +29,7 @@
 
   /* Category hues, desaturated so they mark a type without competing with the work. */
   --hue-doc: #8fa3d6;
+  --hue-text: #a9b46e;
   --hue-image: #d6a07a;
   --hue-video: #cf8aa5;
   --hue-audio: #7fb79a;
@@ -76,7 +77,7 @@
   --color-warning: var(--hue-warning);
 
   --category-document: var(--hue-doc);
-  --category-text: var(--gray-9);
+  --category-text: var(--hue-text);
   --category-image: var(--hue-image);
   --category-video: var(--hue-video);
   --category-audio: var(--hue-audio);
@@ -240,6 +241,7 @@
   --color-pup-shadow: rgb(0 0 0 / 12%);
 
   --hue-doc: #5b74b8;
+  --hue-text: #6b7a2c;
   --hue-image: #c0784a;
   --hue-video: #b8577f;
   --hue-audio: #3f8e68;

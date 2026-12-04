@@ -1,11 +1,5 @@
 .canvas-flow .react-flow__node-group { padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; pointer-events: none !important; }
 .design-workspace { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
-.canvas-group-node { box-sizing: border-box; width: 100%; height: 100%; border: 1px solid color-mix(in srgb, var(--color-ink) 48%, var(--color-border)); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--color-ink) 5%, transparent); }
-.canvas-group-node .react-flow__resize-control { pointer-events: auto; }
-.canvas-group-node.is-selected { border-color: var(--color-ink); }
-/* Groups organize large areas and are read zoomed out, so their names use the large size. */
-.canvas-group-heading { pointer-events: auto; cursor: grab; display: flex; align-items: center; gap: 6px; height: 38px; padding: 0 12px; color: var(--color-text); background: color-mix(in srgb, var(--color-ink) 11%, var(--color-surface)); border-bottom: 1px solid var(--color-border); font-size: var(--text-lg); }
-.canvas-group-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .design-workspace > .viewer-pane.canvas-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .design-workspace > .viewer-pane[hidden] { display: none; }
 .design-workspace .canvas-pane-body { flex: 1; }
@@ -203,7 +197,6 @@
   outline: none;
 }
 .canvas-node-rename:focus { border-color: var(--color-ink); }
-.canvas-group-heading .canvas-node-rename { height: 26px; }
 
 /* The saved node frame covers reading content; selection tools sit below it. */
 .canvas-text-node { width: 100%; height: 100%; }

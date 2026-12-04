@@ -3,7 +3,7 @@ import type { ImageModel, ImageModelParams, ImageResolution, VideoAspectRatio, V
 import type { NodeProps } from "@xyflow/react";
 import { type AssetCanvasFlowNode, OUTPUT_HANDLE, sameImageModel, effectivePrompt, modelRefKey, sameModel, errorMessage, modelKey, type AssetCanvasFlowData, nodeModel3DConfig, nodeModel3D, modelRef, titleCase, MediaViewButton, type MediaNodeRuntime, type ReferenceStripRuntime, MEDIA_NODE_MAX_HEIGHT, MEDIA_NODE_MAX_WIDTH, MEDIA_NODE_MIN_WIDTH, MEDIA_NODE_MIN_HEIGHT } from "./asset-canvas-flow.js";
 import { CanvasNodeResizer } from "./canvas-node-resizer.js";
-import { CanvasNodeLabel, CanvasNodeRenameInput, type CanvasNodeDetails } from "./canvas-node-label.js";
+import { CanvasNodeLabel, type CanvasNodeDetails } from "./canvas-node-label.js";
 import { Type, Maximize, Layers3, Film, Music2, Box, Image as ImageIcon, Folder, Package, Running, X, Search, Spinner, Check, Plus, Pause, Play, VolumeX, Volume2, Stop, ArrowUp, SlidersHorizontal, ChevronDown } from "./icons.js";
 import { t, tNodes } from "./i18n.js";
 import { CanvasTextarea, CanvasTextComposer, textEffortData } from "./canvas-text-composer.js";
@@ -40,11 +40,12 @@ import { providersHash } from "./routes.js";
 export function TextNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
   const runtime = data.textRuntime;
   return (
-    <div className={`canvas-node canvas-text-node${selected ? " is-selected" : ""}`}>
+    // Its label stands above its frame, as a document's and a picture's do.
+    <div className={`canvas-node canvas-text-node design-document-node${selected ? " is-selected" : ""}`}>
       <CanvasNodeResizer selected={selected} runtime={data.resizeRuntime} />
+      {/* The larger editor opens from the label, shown on hover like the details button, so the text keeps the whole frame. */}
+      <CanvasNodeLabel icon={Type} label={t("assetCanvas.node.text")} details={data.nodeDetails} className="design-document-node-header is-text" trailing={data.resizeRuntime?.open ? <button className="canvas-node-details canvas-node-expand nodrag" type="button" title={t("canvasNode.expandText")} aria-label={t("canvasNode.expandText")} onClick={data.resizeRuntime.open}><Maximize size="xs" /></button> : undefined} />
       <div data-alignment-frame className="canvas-text-output">
-        {/* The larger editor opens from the header, shown on hover like the details button, so the text keeps the whole body. */}
-        <CanvasNodeLabel icon={Type} label={t("assetCanvas.node.text")} details={data.nodeDetails} className="is-text" trailing={data.resizeRuntime?.open ? <button className="canvas-node-details canvas-node-expand nodrag" type="button" title={t("canvasNode.expandText")} aria-label={t("canvasNode.expandText")} onClick={data.resizeRuntime.open}><Maximize size="xs" /></button> : undefined} />
         <CanvasTextarea
           className={selected ? "nodrag nowheel" : "nodrag"}
           aria-label={t("assetCanvas.textOutput")}
@@ -552,15 +553,11 @@ export function FileNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>
   );
 }
 
-/** A group: a frame named in its heading, which the board draws behind what it holds. */
+/** A group: a frame the board draws behind what it holds, named above it as any node is. */
 export function CanvasGroupNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
-  const automaticName = data.name || t("assetCanvas.groupName");
-  const name = data.nodeDetails?.title || automaticName;
   return <div className={`canvas-group-node${selected ? " is-selected" : ""}`}>
     <CanvasNodeResizer selected={selected} runtime={data.resizeRuntime} />
-    <div className="canvas-group-heading"><Layers3 size="sm" />{data.nodeDetails?.rename
-      ? <CanvasNodeRenameInput name={name} placeholder={data.nodeDetails.title ? automaticName : t("assetCanvas.groupName")} maxLength={120} onFinish={data.nodeDetails.rename} />
-      : <strong>{name}</strong>}</div>
+    <CanvasNodeLabel icon={Layers3} label={data.name || t("assetCanvas.groupName")} details={data.nodeDetails} maxLength={120} />
   </div>;
 }
 

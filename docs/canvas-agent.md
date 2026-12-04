@@ -43,8 +43,8 @@ duplicated and Option-dragged copies each arrive as one batch.
 Files dropped, pasted or uploaded go through the same import
 (`src/renderer/canvas-file-import.ts`), and each import arrives as one batch.
 A port adds a node that reads, or is read by, its node in one batch, and an
-input port picks references by clicking nodes. A plugin node's lines go to
-the input that reads each node.
+input port picks references by clicking nodes. A plugin node has one line
+for each input that reads a node.
 A node's file opens full size, downloads or goes to another project through
 `src/renderer/canvas-media-viewer.tsx`, and an Asset
 Canvas project's automatic cover follows the board's runs.
@@ -461,7 +461,8 @@ either an input or an output to connect compatible nodes. Click a port, or focus
 it and press Enter or Space, to add a compatible context or continuation node.
 Creating that node also establishes its reference as one undo step; it does not
 start model generation. A plugin's node ([Canvas nodes](plugins.md#canvas-nodes))
-has one input port per input it declares.
+has one input port; a line drawn to it goes to the first input that takes it,
+and its form picks each input's sources.
 
 Choose **Pick from canvas** in a node's instruction editor, or in its input port
 menu, to select sources on the current board. Compatible nodes stay readable and

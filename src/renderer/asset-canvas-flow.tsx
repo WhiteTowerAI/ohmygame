@@ -179,6 +179,8 @@ export interface PluginNodeRuntime {
   error?: string;
   onChange: (params: Record<string, string | number | boolean>) => void;
   onRemoveInput: (input: string, index: number) => void;
+  /** Starts picking from the board what `input` reads; absent when the node can't pick. */
+  onPickInput?: (input: string) => void;
   onGenerate: () => void;
   onCancel?: () => void;
 }

@@ -3730,6 +3730,8 @@ const en = {
       optional: "optional",
       connect: "Connect {{media}}",
       removeInput: "Disconnect {{name}}",
+      inputs: "Inputs",
+      pick: "Pick {{input}} from the canvas",
       settings: "Settings",
       media: {
         image: "image",

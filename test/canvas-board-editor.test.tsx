@@ -46,7 +46,7 @@ vi.doMock(path.resolve("src/renderer/canvas-chain-runs.tsx"), async (original) =
   BatchImagePicker: (props: BatchPicker) => { captured.batch = props; return null; },
   GroupCanvasToolbarOverlay: (props: GroupToolbar) => { captured.group = props; return null; },
 }));
-const plugin: ProjectCanvasNode = { id: "studio/pixel:pixelate", plugin: "studio/pixel", pluginName: "Pixel", title: "Pixelate", inputs: [{ id: "image", title: "Image", accepts: "image" }], params: [], output: "image" };
+const plugin: ProjectCanvasNode = { id: "studio/pixel:pixelate", plugin: "studio/pixel", pluginName: "Pixel", title: "Pixelate", inputs: [{ id: "image", title: "Image", accepts: "image" }, { id: "mask", title: "Mask", accepts: "image", optional: true }], params: [], output: "image" };
 const model: ImageModel = { provider: "studio", providerName: "Studio", id: "painter", name: "Painter", protocol: "openai-images", sizes: [], generationOptions: [{ resolution: "1K", aspectRatio: "1:1" }], supportsReferenceImage: false, maxOutputs: 1 };
 vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   ...(await original<typeof import("../src/renderer/api.js")>()),
@@ -388,6 +388,8 @@ describe("the canvas board editor", () => {
       { op: "add-node", node: { id: "story", type: "document", position: { x: 0, y: 1400 }, width: 360, height: 300, data: { documentId: "lore" } } },
       { op: "add-node", node: { id: "sheet", type: "table", position: { x: 500, y: 1400 }, width: 480, height: 300, data: { tableId: "stats" } } },
       { op: "add-node", node: { id: "readme", type: "file", position: { x: 1100, y: 1400 }, data: { path: "docs/README.md" } } },
+      // The agent may add a document without a size.
+      { op: "add-node", node: { id: "brief-doc", type: "document", position: { x: 0, y: 2000 }, data: { documentId: "lore" } } },
       { op: "add-node", node: { id: "pixel", type: "plugin", position: { x: 1500, y: 1400 }, data: { node: plugin.id, params: {}, inputs: { image: [{ type: "node", nodeId: "render" }] } } } },
       // An image reads the document as its prompt.
       { op: "update-node", id: "render", patch: { data: { promptSource: { type: "node", nodeId: "story" } } } },
@@ -397,7 +399,21 @@ describe("the canvas board editor", () => {
     expect(node("story").textContent).toContain("A knight who guards the bridge.");
     expect(node("sheet").querySelector(".canvas-node-label")?.textContent).toContain("Stats");
     expect(node("readme").textContent).toContain("README.md");
+    // A document without a size takes a document's size, not its whole text's.
+    expect(flowNodes().find((candidate) => candidate.id === "brief-doc")).toMatchObject({ width: 360, height: 330 });
     expect(node("pixel").textContent).toContain("Pixelate");
+    // Its inputs are in its form, each picking what it reads from the board.
+    select("pixel");
+    const rows = [...node("pixel").querySelectorAll(".canvas-plugin-input")].map((row) => row.textContent);
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toContain("Mask");
+    act(() => node("pixel").querySelector<HTMLButtonElement>('button[aria-label="Pick Mask from the canvas"]')!.click());
+    expect(container.querySelector(".canvas-reference-mode")).not.toBeNull();
+    act(() => captured.props!.onNodeClick!({} as React.MouseEvent, flowNodes().find((candidate) => candidate.id === "render")!));
+    await flush();
+    expect(sent.at(-1)).toEqual([{ op: "update-node", id: "pixel", patch: { data: { inputs: { mask: [{ type: "node", nodeId: "render" }] } } } }]);
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    act(() => captured.props!.onNodesChange?.([{ type: "select", id: "pixel", selected: false }]));
     select("render");
     const linked = () => node("render").querySelector(".canvas-text-reference")?.getAttribute("title");
     expect(linked()).toBe("A knight who guards the bridge.");
@@ -482,7 +498,7 @@ describe("the canvas board editor", () => {
     expect(flowNodes().find((flow) => flow.id === "notes")!.data.node.data).toMatchObject({ references: [{ type: "node", nodeId: "brief" }] });
   });
 
-  it("picks references by clicking nodes, and draws a plugin input's line to its port", async () => {
+  it("picks references by clicking nodes, and links a plugin node through its one port to the input that takes it", async () => {
     act(() => captured.interactions!.pickReferences("render"));
     expect(container.querySelector(".canvas-reference-mode")?.textContent).toContain("1 linked");
     const shown = () => Object.fromEntries(flowNodes().map((node) => [node.id, node.className]));
@@ -507,22 +523,31 @@ describe("the canvas board editor", () => {
     act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
     expect(container.querySelector(".canvas-reference-mode")).toBeNull();
     expect(flowNodes().every((node) => node.className === undefined)).toBe(true);
-    // A plugin node's input reads through its own port.
+    // A plugin node has one input port; a line drawn to it goes to the first empty input that takes it.
     act(() => event({ boardId: "main", from: detail.revision, revision: "9", ops: [{ op: "add-node", node: { id: "pixel", type: "plugin", position: { x: 0, y: 1400 }, data: { node: plugin.id, params: {}, inputs: {} } } }] }));
     detail = { ...detail, revision: "9" };
     await flush();
-    expect(captured.props!.isValidConnection!({ source: "render", target: "pixel", sourceHandle: null, targetHandle: "image" })).toBe(true);
-    act(() => captured.props!.onConnect!({ source: "render", target: "pixel", sourceHandle: null, targetHandle: "image" }));
+    const line = (source: string) => ({ source, target: "pixel", sourceHandle: null, targetHandle: null });
+    expect(captured.props!.isValidConnection!(line("render"))).toBe(true);
+    act(() => captured.props!.onConnect!(line("render")));
     await flush();
     expect(sent[2]).toEqual([{ op: "update-node", id: "pixel", patch: { data: { inputs: { image: [{ type: "node", nodeId: "render" }] } } } }]);
-    expect(captured.props!.edges!.find((edge: Edge) => edge.target === "pixel")).toMatchObject({ source: "render", targetHandle: "image" });
-    // An input takes only its own kind of file, and a single input only one.
-    expect(captured.props!.isValidConnection!({ source: "brief", target: "pixel", sourceHandle: null, targetHandle: "image" })).toBe(false);
+    expect(captured.props!.edges!.find((edge: Edge) => edge.target === "pixel")).toMatchObject({ source: "render" });
+    expect(captured.props!.edges!.find((edge: Edge) => edge.target === "pixel")!.targetHandle).toBeUndefined();
+    // Text goes to no image input; a second picture goes to the input still empty.
+    expect(captured.props!.isValidConnection!(line("brief"))).toBe(false);
     act(() => event({ boardId: "main", from: detail.revision, revision: "10", ops: [{ op: "add-node", node: { id: "pic", type: "asset", position: { x: 0, y: 2400 }, data: { assetId: "first", mediaType: "image" } } }] }));
     detail = { ...detail, revision: "10" };
     await flush();
     expect(flowNodes().map((node) => node.id)).toContain("pic");
-    expect(captured.props!.isValidConnection!({ source: "pic", target: "pixel", sourceHandle: null, targetHandle: "image" })).toBe(false);
+    act(() => captured.props!.onConnect!(line("pic")));
+    await flush();
+    expect(sent[3]).toEqual([{ op: "update-node", id: "pixel", patch: { data: { inputs: { mask: [{ type: "node", nodeId: "pic" }] } } } }]);
+    // Each input takes one file, so with both full nothing more connects.
+    act(() => event({ boardId: "main", from: detail.revision, revision: "11", ops: [{ op: "add-node", node: { id: "pic2", type: "asset", position: { x: 0, y: 3400 }, data: { assetId: "first", mediaType: "image" } } }] }));
+    detail = { ...detail, revision: "11" };
+    await flush();
+    expect(captured.props!.isValidConnection!(line("pic2"))).toBe(false);
   });
 
   it("views a node's file full size from its menu or its picture", async () => {

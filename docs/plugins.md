@@ -764,8 +764,10 @@ for `^2.3.0`. Titles take `%key%` locale strings.
 
 On the board the node is `type: "plugin"` with `data.node`
 (`publisher/name:id`), `data.params`, and `data.inputs`, a list of references
-per input id. Each input has its own port; a drop elsewhere fills the first
-input that takes that kind and has room. Text and Document nodes give
+per input id. The node has one input port: a line drawn to it fills the
+first input that takes that kind and has room. Selected, the node lists its
+inputs in its form, each with what it reads and a button to pick it from the
+canvas. Text and Document nodes give
 `text`, and image, video, audio and 3D nodes give their file,
 and another plugin node gives its output.
 
