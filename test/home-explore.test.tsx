@@ -85,14 +85,14 @@ function Guard({ save }: { save: () => Promise<void> }) {
   return null;
 }
 
-async function renderHome(props: { save?: () => Promise<void>; onCreate?: () => void; onOpen?: (id: string) => void; onNavigate?: (page: string) => void } = {}) {
+async function renderHome(props: { save?: () => Promise<void>; onCreate?: () => void; onOpen?: (id: string) => void; onOpenGame?: (id: string) => void; onNavigate?: (page: string) => void } = {}) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => root!.render(<>
     {props.save && <Guard save={props.save} />}
-    <Home onNavigate={props.onNavigate ?? (() => {})} onOpen={props.onOpen ?? (() => {})} />
+    <Home onNavigate={props.onNavigate ?? (() => {})} onOpen={props.onOpen ?? (() => {})} onOpenGame={props.onOpenGame ?? (() => {})} />
     <NewGameHost onCreate={props.onCreate ?? (() => {})} onOpen={props.onOpen ?? (() => {})} />
   </>));
 }
@@ -119,7 +119,8 @@ it("ends with Community's most played games, the week's first, and the way to Co
   }) as unknown as import("../src/shared/contracts.js").CommunityGame;
   listGames.mockResolvedValueOnce([game("old-hit", 900, 40), game("this-week", 30, 2), game("quiet", 1, 60)]);
   const onNavigate = vi.fn();
-  await renderHome({ onNavigate });
+  const onOpenGame = vi.fn();
+  await renderHome({ onNavigate, onOpenGame });
   await vi.waitFor(() => expect(container!.querySelector("#home-community-heading")?.textContent).toBe("Popular in Community"));
   const titles = [...container!.querySelectorAll(".home-community .community-card-open")].map((title) => title.textContent);
   expect(titles).toEqual(["this-week", "old-hit", "quiet"]);
@@ -127,6 +128,17 @@ it("ends with Community's most played games, the week's first, and the way to Co
   expect(container!.querySelector(".home-explore .home-section-head button")).toBeNull();
   await act(async () => [...container!.querySelectorAll<HTMLButtonElement>(".home-community .home-section-head button")].find((button) => button.textContent === "Go to Community")!.click());
   expect(onNavigate).toHaveBeenCalledWith("community");
+  // A game opens through Home, so Back returns here.
+  await act(async () => container!.querySelector<HTMLElement>(".home-community .community-card-open")!.click());
+  expect(onOpenGame).toHaveBeenCalledWith("this-week");
+
+  // Back on Home within a minute: the list just read shows without asking again.
+  const reads = listGames.mock.calls.length;
+  await act(async () => root!.unmount());
+  container!.remove();
+  await renderHome();
+  await vi.waitFor(() => expect(container!.querySelector("#home-community-heading")).not.toBeNull());
+  expect(listGames.mock.calls.length).toBe(reads);
 });
 
 it("leaves the Community section out while its list can't load", async () => {

@@ -2,11 +2,10 @@ import { useEffect, useState } from "react";
 import type { CommunityGame } from "../shared/contracts.js";
 import { listExploreGames, waitForRuntime } from "./api.js";
 import { useAuth } from "./auth.js";
-import { cachedGames, communityViewer, keepGames, updateCachedGame } from "./community-cache.js";
+import { cachedGames, communityViewer, gamesFresh, keepGames, updateCachedGame } from "./community-cache.js";
 import { filterCommunityGames } from "./community-filters.js";
 import { GameTile } from "./community-game-card.js";
 import { t } from "./i18n.js";
-import { gameHash } from "./routes.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { Button } from "./ui/index.js";
 import "./community.css";
@@ -26,13 +25,19 @@ export function popularGames(games: CommunityGame[], count: number, now = Date.n
  * with the way to the rest. The list is Community's own, cached, so either
  * page shows it at once. Nothing shows until there are games to show.
  */
-export function HomeCommunity({ columns, onCommunity }: { columns: number; onCommunity: () => void }) {
+export function HomeCommunity({ columns, onCommunity, onOpenGame }: {
+  columns: number;
+  onCommunity: () => void;
+  onOpenGame: (gameId: string) => void;
+}) {
   const auth = useAuth();
   const viewer = communityViewer(auth.state);
   const serviceGeneration = useReadyRuntimeGeneration();
   const [games, setGames] = useState<CommunityGame[]>(() => cachedGames(viewer) ?? []);
 
   useEffect(() => {
+    // Read within the last minute, here or on Community: show it as it is.
+    if (gamesFresh(viewer)) return;
     let current = true;
     void (async () => {
       try {
@@ -62,7 +67,7 @@ export function HomeCommunity({ columns, onCommunity }: { columns: number; onCom
           <GameTile
             key={game.id}
             game={game}
-            onOpen={() => { window.location.hash = gameHash(game.id); }}
+            onOpen={() => onOpenGame(game.id)}
             onStatsChange={(gameId, stats) => {
               updateCachedGame(viewer, gameId, { stats });
               setGames((previous) => previous.map((item) => item.id === gameId ? { ...item, stats } : item));

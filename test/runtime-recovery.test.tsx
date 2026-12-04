@@ -172,7 +172,7 @@ describe("renderer service recovery", () => {
         : url.includes("capabilities") ? { plugins: [], skills: [] } : []);
     }));
     await initializeRuntimeConnection();
-    await act(async () => root.render(<AuthProvider><Home onNavigate={() => {}} onOpen={() => {}} /></AuthProvider>));
+    await act(async () => root.render(<AuthProvider><Home onNavigate={() => {}} onOpen={() => {}} onOpenGame={() => {}} /></AuthProvider>));
     expect(requests.filter((route) => route === "/projects")).toHaveLength(1);
   });
 

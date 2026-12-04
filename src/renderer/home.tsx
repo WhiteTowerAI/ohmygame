@@ -32,6 +32,8 @@ interface HomeProps {
   onStartHandled?: () => void;
   onNavigate: (page: AppNavigationTarget) => void;
   onOpen: (projectId: string, view?: "design") => void;
+  /** Opens a Community game so that Back returns to Home. */
+  onOpenGame: (gameId: string) => void;
 }
 
 // Home is where projects start and continue: 新建游戏's type cards open the new
@@ -61,7 +63,7 @@ function PluginStarters() {
   }} />;
 }
 
-export function Home({ onNavigate, onOpen, inert = false, start, onStartHandled }: HomeProps) {
+export function Home({ onNavigate, onOpen, onOpenGame, inert = false, start, onStartHandled }: HomeProps) {
   const serviceGeneration = useReadyRuntimeGeneration();
   const [projects, setProjects] = useState<ProjectState[]>([]);
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
@@ -168,7 +170,7 @@ export function Home({ onNavigate, onOpen, inert = false, start, onStartHandled 
 
           {/* Last, as a feed ends: what others are playing, with the way to the rest. */}
           <Suspense fallback={null}>
-            <HomeCommunity columns={columns} onCommunity={() => onNavigate("community")} />
+            <HomeCommunity columns={columns} onCommunity={() => onNavigate("community")} onOpenGame={onOpenGame} />
           </Suspense>
         </div>
       </main>
