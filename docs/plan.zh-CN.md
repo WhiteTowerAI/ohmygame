@@ -249,6 +249,6 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 - [x] **4. 系统钥匙串**：会话存进 macOS 钥匙串（`security`）或 Linux 的 Secret Service，拿不到就退回 `account.json`；令牌照旧不出现在任何输出里。2026-12-04：`secrets.ts`，每个引擎 home 一项（账户名是 home 的路径），会话从 stdin 交给 `security -i` / `secret-tool`，写完读回来核对；进了钥匙串就删掉 `account.json`；用不了就退回文件。`omg whoami --json` 的 `keptIn` 说存在哪。测试用临时钥匙串文件和假 `secret-tool`，vitest 统一设 `OMG_KEYCHAIN=file`。过程中发现：`security` 给一个不存在的钥匙串路径时会悄悄写进登录钥匙串——测试和我手试各漏了一项（只有假令牌），已删，代码先检查文件存在，测试也守着，并写进 AGENTS.md。没测：Linux 真 Secret Service；真 macOS 登录钥匙串留给真机清单第 6 步。
 - [x] **5. H8 调研**：旧版 98 个 IPC 里哪些必须留在壳里；游戏跑在 Chromium 里时比较 Electron 和 Tauri；写 `experiments/H8/RESULT.md` 和决定。2026-12-04：选 Tauri 2。98 个方法里 23 个留在壳里，33 个进引擎，17 个浏览器本来就会，25 个不要了；最小的壳 Tauri 5 MB、163 MB 内存，Electron 289 MB、345 MB，打开同一个页面都在 230 ms 左右。代价是壳里的游戏跑在 WebKit 上，网页界面在 WebKit 里截图没问题。见 [H8](../experiments/H8/RESULT.md)。
 - [x] **6. 桌面壳**：按 H8 做最小的壳：起引擎、打开网页界面、菜单栏图标；代码少于 2,000 行。2026-12-04：`apps/desktop`（Tauri 2），连配置和出错页一共 266 行：通过 `omg open --no-browser` 起引擎、拿登录地址；关窗只隐藏，菜单栏图标有「打开」「在浏览器里打开」「退出」；引擎自己的页面开新窗口（共用登录），别的地址交给浏览器；`omg` 找不到时显示自己的出错页，能重试。`bun run package --desktop` 在 macOS 上做出 `OhMyGame Next.app`（ad-hoc 签名），`install.sh` 把它链进 `~/Applications`。`bun run check:desktop` 和打包的自检都实际启动了壳、加载到网页界面。没看：菜单栏图标和窗口的样子（要真机，任务 7）。
-- [ ] **7. 真机（交给维护者）**：在一台干净的电脑上用安装命令装、`omg new`、试玩、打开桌面壳。
+- [ ] **7. 真机（交给维护者）**：在一台干净的电脑上用安装命令装、`omg new`、试玩、打开桌面壳。2026-12-04 交给维护者：步骤和要看到的结果在 [真机清单](real-device.zh-CN.md#m5干净电脑上安装)。维护者做完再勾；不挡后面的任务。
 - [ ] **8. 回顾**。
 
