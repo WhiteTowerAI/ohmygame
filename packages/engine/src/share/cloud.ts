@@ -76,6 +76,10 @@ export class Cloud {
     })();
   }
 
+  async setListing(id: string, status: "listed" | "unlisted", signal?: AbortSignal): Promise<void> {
+    await this.#request(`/v1/games/${encodeURIComponent(id)}/listing`, { method: "PUT", json: { status }, signal });
+  }
+
   async deleteGame(id: string, signal?: AbortSignal): Promise<void> {
     await this.#request(`/v1/games/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   }

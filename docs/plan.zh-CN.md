@@ -233,7 +233,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 - [x] **3. 引擎持有会话**：`omg login`、`omg logout`、`omg whoami`；会话存在 `<home>/account.json`（只有本人可读），自动续期；令牌永远不出现在输出、日志和 `--json` 里；网页右上角显示登录状态，能登录。2026-12-04：`omg login github|google|<邮箱> [--code]`，浏览器回调到引擎的 `/auth/callback/<随机>`；登录服务的地址和公开 key 是设置（`auth.url`、`auth.key`），M5 打包时给默认值；只用假的登录服务测过（`test/account.test.ts`、`web-flows.ts`）。
 - [x] **4. 打包**：照旧版的规则打包一个游戏（静态 `index.html`，或 `package.json` 的构建产物；不带 `.ohmygame/`）；`omg share --dry-run` 列出要上传的文件和大小，不联网。2026-12-04：`packages/engine/src/share/pack.ts`（规则、构建、自己写的 zip）；预览不构建、不联网，有构建脚本的游戏列上一次构建；不替用户装依赖；媒体压缩和 manifest 改写等用上 SDK 再做。第 5 项把 `--dry-run` 换成了 `public` 条目的预览（`omg share` 不带 `--yes`）。
 - [x] **5. `omg share`**：建游戏、上传一次部署、返回能玩的链接，不上架；游戏 id 记在项目里，再分享就是新部署；用假云端测试，真云端只分享一个测试游戏，验证后删掉。2026-12-04：`share` 是 `public`，先预览再 `--yes`；状态在 `.ohmygame/share.json`；`omg unshare` 删掉；云端地址是 `cloud.url` 设置。只用假云端测过（`test/share.test.ts`）：真云端要真账号，并到第 8 项交给维护者。
-- [ ] **6. `omg publish`**：上架是 `public` 风险，先预览再确认；只用假云端测，真云端不上架任何测试游戏。
+- [x] **6. `omg publish`**：上架是 `public` 风险，先预览再确认；只用假云端测，真云端不上架任何测试游戏。2026-12-04：`omg publish` 先上传当前版本再上架，`omg unpublish` 下架但链接还在；都是先预览再 `--yes`。只用假云端测过。
 - [ ] **7. 网页和手机**：项目页加「Share」，显示链接和二维码；手机配对后也能登录和分享（H7）。
 - [ ] **8. 真机（交给维护者）**：手机扫码配对、玩模板游戏、登录、分享（H4、H7）。
 - [ ] **9. 回顾**。

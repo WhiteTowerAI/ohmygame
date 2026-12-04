@@ -121,7 +121,7 @@ describe("omg share", () => {
   let cloud: Server;
   let cloudUrl: string;
   let seen: { method: string; path: string; idempotencyKey?: string }[];
-  let games: Map<string, { id: string; title: string; deployments: Buffer[] }>;
+  let games: Map<string, { id: string; title: string; deployments: Buffer[]; listed?: boolean }>;
   let made: number;
   const previous = { cloud: process.env.OMG_CLOUD_URL, auth: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY };
 
@@ -155,6 +155,11 @@ describe("omg share", () => {
         if (request.method === "DELETE" && !sub) {
           games.delete(game.id);
           return json(204);
+        }
+        if (request.method === "PUT" && sub === "listing") {
+          if (!game.deployments.length) return json(409, { error: { code: "conflict", message: "Game must be published before it can be listed" } });
+          game.listed = JSON.parse(Buffer.concat(chunks).toString()).status === "listed";
+          return json(200, { status: game.listed ? "listed" : "unlisted" });
         }
         if (request.method === "POST" && sub === "deployments") {
           const form = await new Response(Buffer.concat(chunks), { headers: { "content-type": String(request.headers["content-type"]) } }).formData();
@@ -241,6 +246,24 @@ describe("omg share", () => {
     expect(games.size).toBe(0);
     expect(existsSync(path.join(game, ".ohmygame", "share.json"))).toBe(false);
     await expect(client().run("unshare", {})).rejects.toMatchObject({ body: { code: "not_found", next: "omg share" } });
+  });
+
+  test("publish uploads this version and lists it; sharing again keeps it listed; unpublish keeps the link", async () => {
+    write("index.html", "<title>Moon Hop</title>");
+    write("ohmygame.json", "{}");
+    await expect(client().run("unpublish", {})).rejects.toMatchObject({ body: { code: "not_found", next: "omg share" } });
+    await expect(client().run("publish", {})).rejects.toMatchObject({ confirm: { text: expect.stringMatching(/^Lists "Moon Hop" in OhMyGame's community as Pat Example: anyone can find it and play it there\. Uploads it first\.\n1 file, /) } });
+    expect(seen).toEqual([]);
+    const published = await client().run("publish", {}, { yes: true });
+    expect(published.text).toBe(`Published "Moon Hop": https://ohmygame.example/g/game-1\nListed: anyone can find it in OhMyGame's community.`);
+    expect(seen.map((request) => `${request.method} ${request.path}`)).toEqual(["POST /v1/games", "POST /v1/games/game-1/deployments", "PUT /v1/games/game-1/listing"]);
+    expect(games.get("game-1")!.listed).toBe(true);
+
+    expect((await client().run("share", {}, { yes: true })).text).toBe(`Shared a new version of "Moon Hop": https://ohmygame.example/g/game-1\nListed: anyone can find it in OhMyGame's community.`);
+    await expect(client().run("unpublish", {})).rejects.toMatchObject({ confirm: { text: `Takes "Moon Hop" out of OhMyGame's community. https://ohmygame.example/g/game-1 keeps working for people who have it.` } });
+    expect((await client().run("unpublish", {}, { yes: true })).text).toBe(`"Moon Hop" is out of the community. https://ohmygame.example/g/game-1 still works.\nUnlisted: only people with the link can find it.`);
+    expect(games.get("game-1")!.listed).toBe(false);
+    expect((await client().run("share", {}, { yes: true })).text).toContain("Unlisted: only people with the link can find it.");
   });
 
   test("signed out, a refused sign-in or no cloud set up each say what to do", async () => {

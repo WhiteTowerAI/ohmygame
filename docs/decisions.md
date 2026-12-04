@@ -4,6 +4,13 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **`omg publish` uploads the current version and lists it; `omg
+  unpublish` unlists it and keeps the link.** Listing an old version is
+  rarely what someone means, and the cloud won't list a game with no version
+  (409), so publish always uploads first, as OhMyGame's Publish does.
+  Sharing again keeps a listed game listed (the cloud keeps the listing
+  across versions) and says so. Both are `public`, preview first.
+
 - **`omg share` is a `public` entry: without `--yes` it previews, and the
   preview replaces `--dry-run`.** An unlisted game is still on the internet
   for anyone with the link, which is what `public` means ("visible to other

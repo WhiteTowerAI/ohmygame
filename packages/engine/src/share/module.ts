@@ -1,12 +1,13 @@
 // Sharing a game: `omg share` uploads it to OhMyGame, unlisted, and gives a
 // link anyone can play; again, it uploads a new version behind the same link.
-// It reaches other people, so it is `public`: without --yes it only previews
-// what would go, without building or the network. `omg unshare` takes it down.
+// `omg publish` also lists it in the community; `omg unpublish` unlists it,
+// `omg unshare` deletes it. Each reaches other people, so each is `public`:
+// without --yes it only previews, without building or the network.
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
-import { defineEntry } from "../entry.ts";
+import { defineEntry, type CallContext } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/paths.ts";
@@ -24,6 +25,8 @@ interface Shared {
   title: string;
   url: string;
   sharedAt: string;
+  /** Listed in the community by `omg publish`. */
+  listed?: boolean;
 }
 
 const stateFile = (root: string) => path.join(root, ".ohmygame", "share.json");
@@ -62,6 +65,7 @@ export function describeContents(contents: GameContents, root: string): string {
 }
 
 const who = (user: { name?: string; email?: string; id: string }) => user.name ?? user.email ?? user.id;
+const visibility = (listed: boolean | undefined) => (listed ? "Listed: anyone can find it in OhMyGame's community." : "Unlisted: only people with the link can find it.");
 
 export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModule {
   return ({ catalog, config, account }) => {
@@ -72,6 +76,76 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       return shared && shared.cloud === url && shared.publisherId === publisherId ? shared : undefined;
     };
     const cloudFailure = (cause: unknown) => (cause instanceof CloudError ? cause.toEngineError() : cause);
+    const save = async (root: string, state: Shared) => {
+      await mkdir(path.dirname(stateFile(root)), { recursive: true });
+      await writeFile(stateFile(root), `${JSON.stringify(state, null, 2)}\n`);
+    };
+
+    /** What `share` and `publish` would upload, for their previews. */
+    const preview = async (cwd: string | undefined, publishing: boolean) => {
+      const root = await projectRoot(cwd ?? process.cwd());
+      const { url, user } = cloud.ready();
+      const contents = await gameContents(root);
+      const before = await earlier(root, user.id, url);
+      const title = before?.title ?? (await gameTitle(root));
+      const head = publishing
+        ? `Lists "${title}" in OhMyGame's community as ${who(user)}: anyone can find it and play it there.${before ? ` Uploads this version first, at ${before.url}.` : " Uploads it first."}`
+        : before
+          ? `Shares a new version of "${title}" as ${who(user)}, at ${before.url}.`
+          : `Shares "${title}" as ${who(user)}, unlisted: anyone with the link can play it.`;
+      return {
+        text: `${head}\n${describeContents(contents, root)}`,
+        data: { title, ...(before ? { url: before.url, gameId: before.gameId, listed: !!before.listed } : {}), source: contents.source, files: contents.files, bytes: contents.bytes, ...(contents.build ? { build: contents.build } : {}) },
+      };
+    };
+
+    /** Builds, packs and uploads the game as a new version, making the game first if needed. */
+    const upload = async (cwd: string | undefined, context: CallContext) => {
+      const root = await projectRoot(cwd ?? process.cwd());
+      const { url: cloudUrl, user } = cloud.ready();
+      let contents = await gameContents(root);
+      if (contents.build) {
+        context.progress(`Building: ${contents.build}`);
+        await buildGame(root, context.signal);
+        contents = await gameContents(root);
+        if (contents.source === "unbuilt") throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
+      }
+      const temporary = await mkdtemp(path.join(os.tmpdir(), "omg-share-"));
+      try {
+        context.progress("Packing");
+        const file = path.join(temporary, "game.zip");
+        const zip = { file, ...(await writeZip(contents.folder, contents.files, file)) };
+        const before = await earlier(root, user.id, cloudUrl);
+        let game = before ? await cloud.game(before.gameId, context.signal) : undefined;
+        const again = !!game;
+        game ??= await cloud.createGame(await gameTitle(root), context.signal);
+        context.progress(`Uploading ${formatBytes(zip.bytes)}`);
+        const { game: shared, deployment } = await cloud.deploy(game.id, zip, context.signal);
+        const link = shared.pageUrl ?? shared.playUrl;
+        const state: Shared = { version: 1, cloud: cloudUrl, publisherId: user.id, gameId: shared.id, title: shared.title, url: link, sharedAt: deployment.publishedAt, ...(again && before?.listed ? { listed: true } : {}) };
+        await save(root, state);
+        return { root, state, again, deployment, playUrl: shared.playUrl, files: contents.files.length, bytes: zip.bytes };
+      } catch (cause) {
+        throw cloudFailure(cause);
+      } finally {
+        await rm(temporary, { recursive: true, force: true });
+      }
+    };
+
+    const result = (uploaded: Awaited<ReturnType<typeof upload>>, verb: string) => ({
+      text: `${verb} "${uploaded.state.title}": ${uploaded.state.url}\n${visibility(uploaded.state.listed)}`,
+      links: [uploaded.state.url],
+      data: { gameId: uploaded.state.gameId, deploymentId: uploaded.deployment.id, title: uploaded.state.title, url: uploaded.state.url, playUrl: uploaded.playUrl, listed: !!uploaded.state.listed, files: uploaded.files, bytes: uploaded.bytes },
+    });
+
+    /** The game this project shared from this account, for publish, unpublish and unshare. */
+    const sharedGame = async (cwd: string | undefined) => {
+      const root = await projectRoot(cwd ?? process.cwd());
+      const { url, user } = cloud.ready();
+      const before = await earlier(root, user.id, url);
+      if (!before) throw new EngineError("not_found", "This project hasn't been shared from this account.", { next: "omg share" });
+      return { root, before };
+    };
 
     catalog.register(
       defineEntry({
@@ -79,58 +153,61 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         command: ["share"],
         summary: "Share the game as a link anyone can play",
         description:
-          "Uploads the game to OhMyGame, unlisted: only people with the link find it. Sharing again uploads a new version behind the same link. A static game shares its folder; a game with package.json is built first and shares dist/, build/ or out/. Never .ohmygame/, dotfiles, node_modules, ohmygame.json or agent files. Without --yes it lists what would go, without building or uploading.",
+          "Uploads the game to OhMyGame, unlisted: only people with the link find it. Sharing again uploads a new version behind the same link (a published game stays listed). A static game shares its folder; a game with package.json is built first and shares dist/, build/ or out/. Never .ohmygame/, dotfiles, node_modules, ohmygame.json or agent files. Without --yes it lists what would go, without building or uploading.",
+        risk: "public",
+        scope: "project",
+        input: Type.Object({}),
+        preview: (_input, context) => preview(context.cwd, false),
+        async run(_input, context) {
+          const uploaded = await upload(context.cwd, context);
+          return result(uploaded, uploaded.again ? "Shared a new version of" : "Shared");
+        },
+      }),
+      defineEntry({
+        name: "publish",
+        command: ["publish"],
+        summary: "List the game in OhMyGame's community",
+        description:
+          "Uploads this version, as `omg share` does, and lists the game in the community, where anyone can find it. `omg unpublish` takes it out of the community and keeps the link. Without --yes it only says what would happen.",
+        risk: "public",
+        scope: "project",
+        input: Type.Object({}),
+        preview: (_input, context) => preview(context.cwd, true),
+        async run(_input, context) {
+          const uploaded = await upload(context.cwd, context);
+          context.progress("Listing");
+          try {
+            await cloud.setListing(uploaded.state.gameId, "listed", context.signal);
+          } catch (cause) {
+            throw cloudFailure(cause);
+          }
+          const state = { ...uploaded.state, listed: true };
+          await save(uploaded.root, state);
+          return result({ ...uploaded, state }, "Published");
+        },
+      }),
+      defineEntry({
+        name: "unpublish",
+        command: ["unpublish"],
+        summary: "Take the game out of the community, keeping its link",
+        description: "The game stays shared: people with the link can still play it. `omg unshare` deletes it. Without --yes it only says what would happen.",
         risk: "public",
         scope: "project",
         input: Type.Object({}),
         async preview(_input, context) {
-          const root = await projectRoot(context.cwd ?? process.cwd());
-          const { url, user } = cloud.ready();
-          const contents = await gameContents(root);
-          const before = await earlier(root, user.id, url);
-          const title = await gameTitle(root);
-          const head = before
-            ? `Shares a new version of "${before.title}" as ${who(user)}, at ${before.url}.`
-            : `Shares "${title}" as ${who(user)}, unlisted: anyone with the link can play it.`;
-          return {
-            text: `${head}\n${describeContents(contents, root)}`,
-            data: { title: before?.title ?? title, ...(before ? { url: before.url, gameId: before.gameId } : {}), source: contents.source, files: contents.files, bytes: contents.bytes, ...(contents.build ? { build: contents.build } : {}) },
-          };
+          const { before } = await sharedGame(context.cwd);
+          return { text: `Takes "${before.title}" out of OhMyGame's community. ${before.url} keeps working for people who have it.`, data: { gameId: before.gameId, url: before.url } };
         },
         async run(_input, context) {
-          const root = await projectRoot(context.cwd ?? process.cwd());
-          const { url: cloudUrl, user } = cloud.ready();
-          let contents = await gameContents(root);
-          if (contents.build) {
-            context.progress(`Building: ${contents.build}`);
-            await buildGame(root, context.signal);
-            contents = await gameContents(root);
-            if (contents.source === "unbuilt") throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
-          }
-          const temporary = await mkdtemp(path.join(os.tmpdir(), "omg-share-"));
+          const { root, before } = await sharedGame(context.cwd);
           try {
-            context.progress("Packing");
-            const file = path.join(temporary, "game.zip");
-            const zip = { file, ...(await writeZip(contents.folder, contents.files, file)) };
-            const before = await earlier(root, user.id, cloudUrl);
-            let game = before ? await cloud.game(before.gameId, context.signal) : undefined;
-            game ??= await cloud.createGame(await gameTitle(root), context.signal);
-            context.progress(`Uploading ${formatBytes(zip.bytes)}`);
-            const { game: shared, deployment } = await cloud.deploy(game.id, zip, context.signal);
-            const link = shared.pageUrl ?? shared.playUrl;
-            const state: Shared = { version: 1, cloud: cloudUrl, publisherId: user.id, gameId: shared.id, title: shared.title, url: link, sharedAt: deployment.publishedAt };
-            await mkdir(path.dirname(stateFile(root)), { recursive: true });
-            await writeFile(stateFile(root), `${JSON.stringify(state, null, 2)}\n`);
-            return {
-              text: `${before?.gameId === shared.id ? "Shared a new version of" : "Shared"} "${shared.title}": ${link}\nUnlisted: only people with the link can find it.`,
-              links: [link],
-              data: { gameId: shared.id, deploymentId: deployment.id, title: shared.title, url: link, playUrl: shared.playUrl, files: contents.files.length, bytes: zip.bytes },
-            };
+            await cloud.setListing(before.gameId, "unlisted", context.signal);
           } catch (cause) {
             throw cloudFailure(cause);
-          } finally {
-            await rm(temporary, { recursive: true, force: true });
           }
+          const { listed: _listed, ...state } = before;
+          await save(root, state);
+          return { text: `"${before.title}" is out of the community. ${before.url} still works.\n${visibility(false)}`, links: [before.url], data: { gameId: before.gameId, url: before.url, listed: false } };
         },
       }),
       defineEntry({
@@ -142,17 +219,11 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         scope: "project",
         input: Type.Object({}),
         async preview(_input, context) {
-          const root = await projectRoot(context.cwd ?? process.cwd());
-          const { url, user } = cloud.ready();
-          const before = await earlier(root, user.id, url);
-          if (!before) throw new EngineError("not_found", "This project hasn't been shared from this account.", { next: "omg share" });
+          const { before } = await sharedGame(context.cwd);
           return { text: `Deletes "${before.title}" from OhMyGame: ${before.url} stops working.`, data: { gameId: before.gameId, url: before.url } };
         },
         async run(_input, context) {
-          const root = await projectRoot(context.cwd ?? process.cwd());
-          const { url, user } = cloud.ready();
-          const before = await earlier(root, user.id, url);
-          if (!before) throw new EngineError("not_found", "This project hasn't been shared from this account.", { next: "omg share" });
+          const { root, before } = await sharedGame(context.cwd);
           try {
             if (await cloud.game(before.gameId, context.signal)) await cloud.deleteGame(before.gameId, context.signal);
           } catch (cause) {
