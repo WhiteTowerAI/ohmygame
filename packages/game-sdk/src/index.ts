@@ -128,6 +128,18 @@ export async function init(options: InitOptions = {}): Promise<OhMyGame> {
   };
 }
 
+/**
+ * A link to this game for players to share, with the given query, such as
+ * shareUrl({ room: inviteCode }). A game published on OhMyGame links to its page there,
+ * which passes the query on to the game; elsewhere it links to the game's own address.
+ */
+export function shareUrl(query: Record<string, string> = {}): string {
+  const page = document.querySelector<HTMLMetaElement>('meta[name="ohmygame:page-url"]')?.content;
+  const url = new URL(page || location.href);
+  for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
+  return url.href;
+}
+
 async function loadManifest(location?: string | URL): Promise<{ multiplayer?: unknown; account?: unknown; cloud?: unknown }> {
   const url = location === undefined
     ? new URL("./manifest.json", typeof document === "undefined" ? undefined : document.baseURI)

@@ -1,6 +1,6 @@
 import { Client, type Room } from "@colyseus/sdk";
 import { describe, expect, it, vi } from "vitest";
-import { init, isOhMyGameError, OhMyGameError } from "@ohmygame/game-sdk";
+import { init, isOhMyGameError, OhMyGameError, shareUrl } from "@ohmygame/game-sdk";
 import { createMultiplayerClient, MultiplayerClient, Smoother } from "@ohmygame/game-sdk/multiplayer";
 import { ROOM_MESSAGES_PER_SECOND, type MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 import { TickClock, TickPacer } from "../packages/game-sdk/src/pacing.js";
@@ -44,6 +44,20 @@ describe("SDK entries", () => {
     expect(solo).not.toContain("@colyseus");
     expect(solo).not.toContain("joinOrCreate");
     expect(rooms).toContain("joinOrCreate");
+  });
+
+  it("shares a published game's page, and the game's own address elsewhere", () => {
+    let page: string | undefined;
+    vi.stubGlobal("document", { querySelector: () => (page ? { content: page } : null) });
+    vi.stubGlobal("location", new URL("https://g-1.ohmygame.zone/?room=OLD&level=2#menu"));
+    try {
+      expect(shareUrl({ room: "ABC" })).toBe("https://g-1.ohmygame.zone/?room=ABC&level=2#menu");
+      page = "https://www.ohmygame.ai/g/meta-run";
+      expect(shareUrl({ room: "ABC" })).toBe("https://www.ohmygame.ai/g/meta-run?room=ABC");
+      expect(shareUrl()).toBe(page);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

@@ -54,6 +54,12 @@ export interface OhMyGame {
 }
 /** Reads the game's configuration once; every SDK feature starts from what it returns. */
 export declare function init(options?: InitOptions): Promise<OhMyGame>;
+/**
+ * A link to this game for players to share, with the given query, such as
+ * shareUrl({ room: inviteCode }). A game published on OhMyGame links to its page there,
+ * which passes the query on to the game; elsewhere it links to the game's own address.
+ */
+export declare function shareUrl(query?: Record<string, string>): string;
 
 // errors.d.ts
 /**

@@ -29,7 +29,7 @@ guides describe the service side.
 
 | Import                           | Use it for                                            |
 | -------------------------------- | ----------------------------------------------------- |
-| `@ohmygame/game-sdk`                  | `init`, `auth`, `storage`, `leaderboard`, errors      |
+| `@ohmygame/game-sdk`                  | `init`, `auth`, `storage`, `leaderboard`, `shareUrl`, errors |
 | `@ohmygame/game-sdk/multiplayer`      | `createMultiplayerClient` and the room client         |
 | `@ohmygame/game-sdk/game`             | `defineGame`, `defineRealtimeGame` for a game's rules |
 | `@ohmygame/game-sdk/protocol`         | Manifest, snapshot and room types and limits          |
@@ -189,6 +189,10 @@ if (!(await client.reconnect())) await client.createRoom({ displayName });
 | `status`, `playerId`, `roomCode`, `snapshot`, `hosting`, `confirmed` | Current values                                                     |
 | `tickMs`                                                             | The room's tick: how often others' updates arrive at most          |
 | `emit(message)`                                                      | One-off message to the room's other players; see below             |
+
+Build invite links with `shareUrl({ room: inviteCode })` from `@ohmygame/game-sdk`,
+never from `location`: a published game runs inside its OhMyGame page, which
+passes the query on to the game.
 
 Try `reconnect()` first on page load: one browser is one player across tabs
 and refreshes. Starting: the room owner sends `client.sendCommand("start")` once
