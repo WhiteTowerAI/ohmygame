@@ -150,7 +150,7 @@ import { SeedanceSettingsStore } from "./seedance-settings.js";
 import { MINIMAX_PROVIDER_IDS, MINIMAX_PROVIDERS } from "./minimax-models.js";
 import { MinimaxSettingsStore } from "./minimax-settings.js";
 import { PreinstalledPluginManager } from "./preinstalled-plugins.js";
-import { PreinstalledSkillManager } from "./preinstalled-skills.js";
+import { keepRetiredPluginOff, PreinstalledSkillManager } from "./preinstalled-skills.js";
 import { PluginSkillContentError, pluginSkillFolders, readPluginSkillContent, resolvePluginSkillFile } from "./plugin-runtime.js";
 import { BUNDLED_PLUGINS_OFF, PluginCommandInputError, PluginServices, PluginToolSchemaError, entryCommands, entryPanels, type DraftRunTarget, type ProjectPanel } from "./plugin-services.js";
 import { PluginHooks } from "./plugin-hooks.js";
@@ -1866,6 +1866,19 @@ export function createApp(options: AppOptions = {}) {
           if (read?.ok && read.file.plugins?.[id] !== undefined && read.file.plugins[id] !== false) return false;
         }
         return true;
+      },
+      keepOffWhereInherited: async (id) => {
+        if (pluginServices.grants.plugin(id)?.everyProject !== false) return;
+        await keepRetiredPluginOff(id, projects.list().map((project) => {
+          // A plugin's type names its plugin, at the installed version, as `setProjectPlugin` writes it.
+          const owner = project.pluginType ? projectTypePlugin(project.pluginType.id) : undefined;
+          return {
+            folder: project.workspacePath,
+            initial: project.pluginType && owner
+              ? { type: project.pluginType.id, plugins: { [owner]: pluginServices.index.get(owner)?.version ?? true } }
+              : { type: (CORE_PROJECT_TYPES as readonly string[]).includes(project.type) ? project.type : "general" },
+          };
+        }));
       },
       uninstall: (id) => pluginServices.uninstall(id),
     })) app.log.warn(error);
@@ -3840,9 +3853,10 @@ export function createApp(options: AppOptions = {}) {
     const project = projects.get(request.params.projectId);
     if (!project) return reply.code(404).send({ error: "Project not found" });
     const keepOpen = openEventStream(request, reply);
-    keepOpen(watchCanvas(project.workspacePath, (scopes) => {
-      reply.raw.write(`data: ${JSON.stringify(scopes)}\n\n`);
-    }));
+    // What changed, as a list of scopes to read again; operations on a board come as they were applied.
+    const send = (event: unknown) => reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
+    const unwatch = watchCanvas(project.workspacePath, send), stopOps = canvasStore.onOps(project.id, send);
+    keepOpen(() => { unwatch(); stopOps(); });
   });
 
 
@@ -4627,7 +4641,7 @@ export function createApp(options: AppOptions = {}) {
   app.put<{ Body: UpdateOnboardingRequest }>("/settings/onboarding", {
     schema: { body: {
       type: "object", additionalProperties: false, required: ["status", "step"],
-      properties: { status: { enum: ["pending", "completed", "skipped"] }, step: { enum: ["welcome", "connect", "start"] } },
+      properties: { status: { enum: ["pending", "completed", "skipped"] }, step: { enum: ["welcome", "connect"] } },
     } },
   }, async (request, reply) => {
     if (request.body.status === "completed") {

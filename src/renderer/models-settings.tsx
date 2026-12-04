@@ -83,7 +83,8 @@ export interface ProvidersLink { kind?: ProviderCapability }
 const SEEDANCE_PROVIDER_IDS = new Set(["volcengine-ark", "byteplus-modelark"]);
 const MINIMAX_PROVIDER_IDS = new Set(["minimax-video-cn", "minimax-video-global"]);
 type ProviderFilter = "all" | "added" | ProviderCapability;
-const PROVIDER_CAPABILITY_FILTERS: Array<{ value: ProviderFilter; label: string }> = [
+const providerCapabilityLabel = (capability: ProviderCapability): string => t(`capability.${capability}`);
+const providerCapabilityFilters = (): Array<{ value: ProviderFilter; label: string }> => [
   { value: "all", label: t("common.all") },
   { value: "language", label: t("capability.language") },
   { value: "image", label: t("capability.image") },
@@ -91,13 +92,6 @@ const PROVIDER_CAPABILITY_FILTERS: Array<{ value: ProviderFilter; label: string 
   { value: "3d", label: t("capability.3d") },
   { value: "audio", label: t("capability.audio") },
 ];
-const PROVIDER_CAPABILITY_LABELS: Record<ProviderCapability, string> = {
-  language: t("capability.language"),
-  image: t("capability.image"),
-  video: t("capability.video"),
-  "3d": t("capability.3d"),
-  audio: t("capability.audio"),
-};
 
 /** `onOpenAgents` opens Agents, or one agent's page there. */
 export function ModelsSettings({ view, link, onViewChange, onOpenAgents }: { view: ModelsView; link?: ProvidersLink; onViewChange: (view: ModelsView) => void; onOpenAgents: (agent?: AgentRuntimeId) => void }) {
@@ -221,7 +215,7 @@ function ProviderList({ pickedFilter, onFilterChange, onProvider, onAgent }: {
     provider.name,
     ...(isLocalModelProvider(provider) ? [LOCAL_MODEL_PROVIDERS[provider.preset].name] : []),
     providerDescription(provider),
-    ...provider.capabilities.map((item) => PROVIDER_CAPABILITY_LABELS[item]),
+    ...provider.capabilities.map(providerCapabilityLabel),
   ].some((value) => value.toLowerCase().includes(normalizedQuery)));
   const everything: CatalogueProvider[] = [...added, ...modelServiceOffers(listedProviders, market).filter((provider) => !added.has(provider))];
   const catalogue = addedFirst(everything.filter((provider) => (capability !== "added" || added.has(provider)) && matches(provider)));
@@ -234,11 +228,12 @@ function ProviderList({ pickedFilter, onFilterChange, onProvider, onAgent }: {
   const filtering = capability !== "all" || Boolean(normalizedQuery);
   // Agents answer in language only, so other kinds' filters leave them out.
   const agentMatches = (agent: AgentRuntimeStatus): boolean => !normalizedQuery
-    || [agent.name, t("providers.group.agents"), PROVIDER_CAPABILITY_LABELS.language].some((value) => value.toLowerCase().includes(normalizedQuery));
+    || [agent.name, t("providers.group.agents"), t("capability.language")].some((value) => value.toLowerCase().includes(normalizedQuery));
   const agentRows = (capability === "added" ? readyAgents : capability === "all" || capability === "language" ? agents : []).filter(agentMatches);
   // With nothing connected yet, the page is one path: choose a provider below.
   const hasConnections = connectedProviders.length > 0 || pluginProviders.some((provider) => provider.status === "connected");
-  const filters = addedCount ? [PROVIDER_CAPABILITY_FILTERS[0]!, { value: "added" as const, label: `${t("providers.filterAdded")} ${addedCount}` }, ...PROVIDER_CAPABILITY_FILTERS.slice(1)] : PROVIDER_CAPABILITY_FILTERS;
+  const baseFilters = providerCapabilityFilters();
+  const filters = addedCount ? [baseFilters[0]!, { value: "added" as const, label: `${t("providers.filterAdded")} ${addedCount}` }, ...baseFilters.slice(1)] : baseFilters;
   return (
     <>
       {adding ? <CustomProviderDialog initialProvider={adding === "custom" ? undefined : LOCAL_MODEL_PROVIDERS[adding]} onClose={() => setAdding(undefined)} onSaved={(saved) => {
@@ -369,7 +364,7 @@ function ProviderGroup({ detail, isGateway, onProvider, providers, title, ...act
 function ProviderRow({ detail, featured = false, gateway = false, onProvider, provider, onToggle, onRemove, pending }: { detail?: string; featured?: boolean; gateway?: boolean; onProvider: (provider: CatalogueProvider) => void; provider: CatalogueProvider } & ProviderRowActions) {
   const combined = provider.id === "hyper3d";
   const actionLabel = combined ? t("providers.manageHyper3d") : t("providers.rowAction", { action: providerAction(provider), name: provider.name });
-  const labels = [...gateway ? [t("providers.gateway")] : [], ...provider.capabilities.map((capability) => PROVIDER_CAPABILITY_LABELS[capability]), ...(provider.custom && !isLocalModelProvider(provider) ? [t("providers.custom")] : [])];
+  const labels = [...gateway ? [t("providers.gateway")] : [], ...provider.capabilities.map(providerCapabilityLabel), ...(provider.custom && !isLocalModelProvider(provider) ? [t("providers.custom")] : [])];
   const busy = provider.status === "connecting" || pending.has(provider.id);
   // A connection's right-click menu: what its switch and button do, and deleting it.
   const menu: MenuEntry[] | undefined = combined || provider.configured ? [
@@ -448,7 +443,7 @@ function CodingAgentGroup({ agents, onAgent, onSaved, onError }: {
             description={
               <span className="settings-meta settings-provider-details">
                 <span className="settings-provider-description">{agentSummary(agent)}</span>
-                <span className="settings-meta"><span className="settings-cap">{PROVIDER_CAPABILITY_LABELS.language}</span></span>
+                <span className="settings-meta"><span className="settings-cap">{t("capability.language")}</span></span>
               </span>
             }
             onClick={() => onAgent(agent.id)}
@@ -1408,23 +1403,30 @@ function AuthMethodChoice({ provider, onBack, onChoose }: { provider: ModelProvi
       <ProviderDetailHeader provider={provider} onBack={onBack} />
       <div className="settings-detail-section">
         <DetailSectionHeader title={t("providers.connect.title")} description={t("providers.connect.description")} />
-        <div className="settings-method-list">
-          {provider.methods.map((method) => {
-            const Icon = method.type === "oauth" ? UserRound : Code2;
-            return (
-              <button className="settings-method-row" type="button" key={method.type} onClick={() => onChoose(method.type)}>
-                <span className="settings-method-icon"><Icon size={15} /></span>
-                <span className="settings-method-copy">
-                  <strong>{authMethodLabel(method)}</strong>
-                  <small>{method.type === "oauth" ? oauthHint(provider.id) : t("providers.connect.apiKeyHint")}</small>
-                </span>
-                <ChevronRight size="sm" />
-              </button>
-            );
-          })}
-        </div>
+        <AuthMethodList provider={provider} onChoose={onChoose} />
       </div>
     </section>
+  );
+}
+
+/** The ways to connect a provider, one row each: a sign-in, an API key. */
+function AuthMethodList({ provider, onChoose, disabled = false }: { provider: ModelProviderSummary; onChoose: (method: ModelAuthMethod) => void; disabled?: boolean }) {
+  return (
+    <div className="settings-method-list">
+      {provider.methods.map((method) => {
+        const Icon = method.type === "oauth" ? UserRound : Code2;
+        return (
+          <button className="settings-method-row" type="button" key={method.type} disabled={disabled} onClick={() => onChoose(method.type)}>
+            <span className="settings-method-icon"><Icon size={15} /></span>
+            <span className="settings-method-copy">
+              <strong>{authMethodLabel(method)}</strong>
+              <small>{method.type === "oauth" ? oauthHint(provider.id) : t("providers.connect.apiKeyHint")}</small>
+            </span>
+            <ChevronRight size="sm" />
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1480,7 +1482,7 @@ function ConnectedProvider({ provider, onBack, onRemoved }: { provider: Provider
         {displayedProvider.configured ? <><ProviderDeleteButton deletion={deletion} disabled={Boolean(editing) || endpoint.saving} /><ProviderEnableControl provider={displayedProvider} disabled={deletion.busy} onChanged={() => setModelsRevision((value) => value + 1)} /></> : null}
       </ProviderDetailHeader>
       {displayedProvider.configured ? <ProviderDeleteConfirmation provider={{ ...displayedProvider, credentialType: chatConnected ? credentialType : undefined }} deletion={deletion} disabled={Boolean(editing) || endpoint.saving} /> : null}
-      {!chatConnected ? <div className="settings-detail-section"><h4>{t("openAIImages.chatTitle")}</h4><p className="settings-detail-hint">{t("openAIImages.chatHint")}</p><div className="settings-form-actions">{provider.methods.map((method) => <Button key={method.type} disabled={Boolean(editing) || deletion.busy} onClick={() => edit(method.type)}>{authMethodLabel(method)}</Button>)}</div>{authEditor}</div> : null}
+      {!chatConnected ? <div className="settings-detail-section"><DetailSectionHeader title={t("openAIImages.chatTitle")} description={t("openAIImages.chatHint")} />{editing === "api_key" || editing === "oauth" ? authEditor : <AuthMethodList provider={provider} disabled={Boolean(editing) || deletion.busy} onChoose={edit} />}</div> : null}
       {chatConnected ? <section className="settings-detail-section" aria-label={t("providers.connection.title")}>
         <div className="provider-models-heading">
           <h4>{t("providers.connection.title")}</h4>

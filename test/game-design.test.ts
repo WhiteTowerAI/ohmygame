@@ -187,6 +187,54 @@ describe("Markdown design workspace", () => {
     board.board.nodes.push({ id: "missing", type: "table", position: { x: 0, y: 0 }, data: { tableId: "unknown" } }); board.board.editorLayout.nodes.missing = { x: 0, y: 0 };
     expect((await app.inject({ method: "PUT", url: `${base}/boards/${board.board.id}`, payload: board })).statusCode).toBe(404);
   });
+  it("applies two clients' board operations and an edit of the file in turn, and streams the operations", async () => {
+    const app = createApp({ dataDirectory: await temp() }); apps.push(app);
+    const project = (await app.inject({ method: "POST", url: "/projects", payload: {} })).json(), base = `/projects/${project.id}/canvas`;
+    const boardId = (await app.inject(`${base}/workspace`)).json().boards[0].id, url = `${base}/boards/${boardId}`;
+    const streaming = new AbortController(), events: Array<{ from: string; revision: string; ops: unknown[]; batch?: string }> = [];
+    const stream = await fetch(`${await app.listen({ host: "127.0.0.1", port: 0 })}${base}/events`, { signal: streaming.signal });
+    void (async () => {
+      let buffer = "";
+      for await (const chunk of stream.body!) {
+        buffer += new TextDecoder().decode(chunk);
+        const blocks = buffer.split("\n\n");
+        buffer = blocks.pop()!;
+        for (const block of blocks) {
+          const data = block.match(/^data: (.*)$/m)?.[1];
+          // Scopes to read again come as lists; operations as they were applied.
+          if (data && !data.startsWith("[")) events.push(JSON.parse(data));
+        }
+      }
+    })().catch(() => undefined);
+    try {
+      const note = (id: string, x: number) => ({ id, type: "text", position: { x, y: 0 }, data: { text: id, instruction: "" } });
+      const send = (ops: unknown[], batch?: string) => app.inject({ method: "POST", url: `${url}/ops`, payload: { ops, ...(batch ? { batch } : {}) } });
+      const [first, second] = await Promise.all([send([{ op: "add-node", node: note("left", 0) }], "a1"), send([{ op: "add-node", node: note("right", 400) }], "b1")]);
+      expect([first.statusCode, second.statusCode]).toEqual([200, 200]);
+      // Someone edits the file; the next operations build on it.
+      const file = path.join(project.workspacePath, `canvas/boards/${boardId}.json`), raw = JSON.parse(await readFile(file, "utf8"));
+      raw.nodes.push(note("outside", 800)); await writeFile(file, JSON.stringify(raw));
+      const third = await send([{ op: "update-node", id: "outside", patch: { title: "Edited outside", data: { text: "Kept" } } }, { op: "update-node", id: "left", patch: { position: { y: 200 } } }], "a2");
+      expect(third.statusCode).toBe(200);
+      // An operation on a node another client removed fails without writing.
+      expect((await send([{ op: "remove-node", id: "right" }], "b2")).statusCode).toBe(200);
+      const stale = await send([{ op: "update-node", id: "right", patch: { title: "Late" } }]);
+      expect([stale.statusCode, stale.json().error]).toEqual([409, "The board has no node right"]);
+      expect((await send([{ op: "update-node", id: "left", patch: { width: 50 } }])).statusCode).toBe(400);
+      expect((await send([{ op: "move", id: "left" }])).statusCode).toBe(400);
+      const board = (await app.inject(url)).json();
+      expect(board.board.nodes.map((node: AssetCanvasNode) => [node.id, node.position, node.title])).toEqual([["left", { x: 0, y: 200 }, undefined], ["outside", { x: 800, y: 0 }, "Edited outside"]]);
+      expect(JSON.parse(await readFile(file, "utf8")).nodes.find((node: AssetCanvasNode) => node.id === "outside").data.text).toBe("Kept");
+      // The stream has the four batches that applied, each from the revision the one before it, or the file edit, left.
+      await expect.poll(() => events.length).toBe(4);
+      expect(events.map((event) => event.batch).slice(2)).toEqual(["a2", "b2"]);
+      expect(events[1]!.from).toBe(events[0]!.revision);
+      expect(events[2]!.from).not.toBe(events[1]!.revision);
+      expect(events[3]!.from).toBe(events[2]!.revision);
+      expect(events[3]!.revision).toBe(board.revision);
+      expect(third.json()).toEqual({ from: events[2]!.from, revision: events[2]!.revision });
+    } finally { streaming.abort(); }
+  });
   it("keeps imported files beside the project's media and reports file nodes whose file is gone", async () => {
     const app = createApp({ dataDirectory: await temp() }); apps.push(app);
     const project = (await app.inject({ method: "POST", url: "/projects", payload: {} })).json(), base = `/projects/${project.id}/canvas`;

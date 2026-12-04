@@ -31,7 +31,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const sectionTitles = () => [...document.querySelectorAll(".conversation-instructions .ui-code-block-head > span")].map((title) => title.textContent);
+const sectionTitles = () => [...document.querySelectorAll(".conversation-instructions .ui-collapsible.is-open:has(.ui-code-block) .ui-collapsible-title")].map((title) => title.textContent);
 
 it("offers the current conversation's instructions from the conversation menu", async () => {
   const onShowInstructions = vi.fn();

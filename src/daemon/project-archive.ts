@@ -1,3 +1,4 @@
+import { fitCopiedCanvasViews } from "./canvas-workspace.js";
 import { createReadStream, createWriteStream } from "node:fs";
 import { access, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -391,6 +392,8 @@ export async function importProjectArchive(
     }
     // compat: since beta.5.12, remove from beta.7 and 2026-12-27. A story's guides stop describing the Story editor.
     await refreshStoryGuides(workspace);
+    // compat: since beta.5.13, remove from beta.7 and 2027-01-05, with fitCopiedCanvasViews. A version 1 board keeps the view of the computer it was exported from.
+    await fitCopiedCanvasViews(workspace);
     project = await projects.import(workspace, manifest.project);
   } finally {
     // The project may already exist, so a failed cleanup must not fail the

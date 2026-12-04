@@ -19,17 +19,12 @@ import { useProjectShelfLayout } from "./use-project-shelf-layout.js";
 import { useProjectActivity } from "./use-project-activity.js";
 import { Button, IconButton, Tooltip } from "./ui/index.js";
 import "./home.css";
-import type { OnboardingStart } from "./onboarding.js";
 import { t } from "./i18n.js";
 
 // Community's cards and styles load with the section, not with Home.
 const HomeCommunity = lazy(() => import("./home-community.js").then((module) => ({ default: module.HomeCommunity })));
 
 interface HomeProps {
-  inert?: boolean;
-  /** Where setup's last step sent the person; Home acts on it once. */
-  start?: OnboardingStart;
-  onStartHandled?: () => void;
   onNavigate: (page: AppNavigationTarget) => void;
   onOpen: (projectId: string, view?: "design") => void;
   /** Opens a Community game so that Back returns to Home. */
@@ -63,7 +58,7 @@ function PluginStarters() {
   }} />;
 }
 
-export function Home({ onNavigate, onOpen, onOpenGame, inert = false, start, onStartHandled }: HomeProps) {
+export function Home({ onNavigate, onOpen, onOpenGame }: HomeProps) {
   const serviceGeneration = useReadyRuntimeGeneration();
   const [projects, setProjects] = useState<ProjectState[]>([]);
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
@@ -98,13 +93,6 @@ export function Home({ onNavigate, onOpen, onOpenGame, inert = false, start, onS
     return () => window.removeEventListener(PROJECTS_CHANGED_EVENT, refresh);
   }, []);
 
-  // Setup's last step: describe a game, start blank, or choose a folder.
-  useEffect(() => {
-    if (!start || inert) return;
-    onStartHandled?.();
-    openNewGame(start === "prompt" ? {} : { start });
-  }, [start, inert]);
-
   const firstRun = phase === "ready" && projects.length === 0;
   const visibleExamples = examples.slice(0, columns * 2);
 
@@ -120,7 +108,7 @@ export function Home({ onNavigate, onOpen, onOpenGame, inert = false, start, onS
   </>;
 
   return (
-    <PageFrame active="home" inert={inert} onNavigate={onNavigate}>
+    <PageFrame active="home" onNavigate={onNavigate}>
       <main className="home-page">
         <WindowDragRegion />
         <div className="home-body">

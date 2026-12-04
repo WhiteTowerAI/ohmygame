@@ -351,6 +351,16 @@ function pathWithinRoot(value: string, root: string): boolean {
   return candidate.startsWith(`${base}/`);
 }
 
+/** How a fenced block's language reads in its header; anything else shows as written. */
+const CODE_LANGUAGE_NAMES: Record<string, string> = {
+  bash: "Bash", c: "C", cpp: "C++", cs: "C#", csharp: "C#", css: "CSS", diff: "Diff",
+  gdscript: "GDScript", glsl: "GLSL", go: "Go", html: "HTML", java: "Java", javascript: "JavaScript",
+  js: "JavaScript", json: "JSON", jsx: "JSX", kotlin: "Kotlin", lua: "Lua", markdown: "Markdown",
+  md: "Markdown", php: "PHP", py: "Python", python: "Python", rb: "Ruby", ruby: "Ruby", rs: "Rust",
+  rust: "Rust", sh: "Shell", shell: "Shell", sql: "SQL", swift: "Swift", toml: "TOML", ts: "TypeScript",
+  tsx: "TSX", typescript: "TypeScript", xml: "XML", yaml: "YAML", yml: "YAML", zsh: "Zsh",
+};
+
 function MarkdownCodeBlock({ children }: { children?: ReactNode }) {
   const [copyResult, setCopyResult] = useState<{ code: string; copied: boolean }>();
   const copyAttempt = useRef(0);
@@ -363,7 +373,7 @@ function MarkdownCodeBlock({ children }: { children?: ReactNode }) {
   return (
     <div className="markdown-code-block">
       <div className="markdown-code-header">
-        <span>{language ?? t("markdown.code")}</span>
+        <span>{language ? CODE_LANGUAGE_NAMES[language.toLowerCase()] ?? language : t("markdown.code")}</span>
         <button type="button" onClick={async () => {
           const attempt = ++copyAttempt.current;
           setCopyResult(undefined);

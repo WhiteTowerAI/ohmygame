@@ -167,16 +167,17 @@
 
 - 5c `refactor/canvas-board-v2`（决策 8）：画板 v2 一个文件带位置和尺寸；v1 画板第一次打开时合并 `editor/<id>.json` 并删掉它；视口存在本机 `canvas-views.json`，没打开过的画板按节点适配；canvas_check 提示残留的 `editor/` 文件。
 - 5b（决策 7）：生成节点和文本节点改为 `model` + `params`。每种节点的固定设置（图片的 `resolution`/`aspectRatio`，视频、音频、3D 的现有字段）和模型自己声明的设置平铺在同一个 `params` 里；插件图片模型不能用 `resolution`、`aspectRatio` 命名自己的设置。视频、音频、3D 的模型能声明自己的设置以前，它们的 `params` 仍按固定字段校验。旧画板加载时把顶层设置移进 `params`，请求逐字节不变，canvas_check 提示保存成新格式。
-- 5a（决策 6）：预设字段展开成 prompt。`presetId`、`promptExpanded`、`materialStyle`、`effect*`、`actionDescription` 不再存在节点上，生成时不再展开；旧节点加载时按原来生成时的规则写进 prompt，预设包着的关联文本一起写进去并去掉 `promptSource`，canvas_check 提示。特效节点的透明背景改为节点上的 `transparentBackground: true`。- 5a-2（决策 6，2026-12-03 改）：去掉预设。删掉 Asset presets、内置像素包和特效包、插件的 `canvasPresets`（manifest 不再认这个字段，旧插件照常加载）。上传位和示例图字段（`sourceInput`、`sourceInputLabel`、`exampleImage`、`quickReskinMode`）、`pixelStyle`、说明节点的 `instruction` 和素材节点的 `examplePrompt` 在加载时去掉：有图的上传位变成素材节点，空的变成图片节点，像素密度分组以密度命名，说明节点变成普通文本；canvas_check 提示。像素工作流和特效的 prompt 写成 ohmygame-skills 里的 Skill。
+- 5a（决策 6）：预设字段展开成 prompt。`presetId`、`promptExpanded`、`materialStyle`、`effect*`、`actionDescription` 不再存在节点上，生成时不再展开；旧节点加载时按原来生成时的规则写进 prompt，预设包着的关联文本一起写进去并去掉 `promptSource`，canvas_check 提示。特效节点的透明背景改为节点上的 `transparentBackground: true`。
+- 5a-2（决策 6，2026-12-03 改）：去掉预设。删掉 Asset presets、内置像素包和特效包、插件的 `canvasPresets`（manifest 不再认这个字段，旧插件照常加载）。上传位和示例图字段（`sourceInput`、`sourceInputLabel`、`exampleImage`、`quickReskinMode`）、`pixelStyle`、说明节点的 `instruction` 和素材节点的 `examplePrompt` 在加载时去掉：有图的上传位变成素材节点，空的变成图片节点，像素密度分组以密度命名，说明节点变成普通文本；canvas_check 提示。像素工作流和特效的 prompt 写成 ohmygame-skills 里的 Skill。
 
 ### PR 6 · `feat/canvas-core`：共享核心和操作同步（决策 9）
 
 **做什么**
 
-- `src/shared/canvas-core/`：画板的操作集合（增、改、删、移动、调整尺寸、分组、连线、设当前版本），`apply` 返回新状态和反向操作，校验沿用 v2 schema。
-- daemon：每个打开的画板在内存里有权威状态；`POST /projects/:id/canvas/boards/:boardId/ops` 按顺序应用、写盘、经 `/canvas/events` 推送；外部改文件由 `canvas-watch.ts` 转成整板替换。旧的整板 PUT 在旧编辑器删掉前保留。
+- `src/shared/canvas-core/`：画板的操作集合（增、改、删、移动、调整尺寸、分组、连线、设当前版本），`apply` 返回新状态和反向操作，校验沿用 v2 schema。操作只有五种：加节点、改节点（JSON Merge Patch）、删节点、加连线、删连线；移动、调整尺寸、分组、设当前版本都是改节点。
+- daemon：`POST /projects/:id/canvas/boards/:boardId/ops` 在画布锁内按顺序应用到磁盘上的画板、写盘、经 `/canvas/events` 推送；权威状态就是锁内读到的文件，外部改过的文件因此就是下一组操作的起点，前端照旧由 `canvas-watch.ts` 的通知整板重读。旧的整板 PUT 在旧编辑器删掉前保留。
 
-**测试**：核心的单元测试（每个操作和它的反向操作、并发的两组操作、超出 2,000 个节点）；`test/canvas-api.test.ts` 加操作路由、外部改文件、并发提交。
+**测试**：核心的单元测试 `test/canvas-core.test.ts`（每个操作和它的反向操作、并发的两组操作、超出 2,000 个节点）；`test/game-design.test.ts` 加操作路由、外部改文件、并发提交。
 
 **完成**：两个客户端和一次外部改文件同时作用在一个画板上，结果一致，没有冲突选择。
 

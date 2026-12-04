@@ -1,19 +1,26 @@
 /*
- * What the components need from the lab's base styles, scoped to them so the
- * rest of the app keeps its own resets. styles.css removes focus outlines; the
- * components draw one for keyboard focus only. Text fields show focus on their
+ * styles.css removes focus outlines so a click draws none. Keyboard focus
+ * (:focus-visible) draws one ring on any control, everywhere in the app; a
+ * control that shows focus its own way, such as a menu row's fill, sets
+ * `outline: 0` in its own :focus-visible rule. Text fields show focus on their
  * own frame instead.
  */
 :where(
-  .ui-button,
-  .ui-icon-button,
-  .ui-segmented button,
-  .ui-switch,
+  button,
+  a[href],
+  summary,
+  [tabindex]:not([tabindex="-1"]),
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"],
+  [role="menuitemradio"],
+  [role="option"],
+  [role="radio"],
+  [role="checkbox"],
+  [role="switch"],
   .ui-select,
-  .ui-filter-chip,
-  .ui-input-clear,
-  .ui-toast-action,
-  .ui-slider input
+  .ui-slider input,
+  input:is([type="checkbox"], [type="radio"], [type="range"])
 ):focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
@@ -25,10 +32,23 @@
   color: inherit;
 }
 
+/* With reduced motion asked for, every part of the app arrives in its end
+   state: animations run once, at once, and transitions jump. Spinners and the
+   browser's loading bar keep moving, as they show the app is still working. A
+   component that should still move a little sets its own rule in the same
+   query. */
 @media (prefers-reduced-motion: reduce) {
-  :where([class^="ui-"], [class*=" ui-"]),
-  :where([class^="ui-"], [class*=" ui-"]) * {
+  *:not(.spin, .markdown-file-preview-loading),
+  *::before,
+  *:not(.browser-progress)::after {
     animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  *,
+  *::before,
+  *::after {
     transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
   }
 }

@@ -178,6 +178,7 @@
 .settings-count {
   color: var(--color-text-tertiary);
   font-weight: var(--weight-regular);
+  font-variant-numeric: tabular-nums;
 }
 
 /* A card of rows: a step off the sheet with a 0.5px edge; rows inside are
@@ -213,17 +214,9 @@
 
 /* Switches in a row are the small ones. */
 .settings-row-control .ui-switch-md {
+  --ui-switch-thumb: 12px;
   width: 28px;
   height: 16px;
-}
-
-.settings-row-control .ui-switch-md .ui-switch-thumb {
-  width: 12px;
-  height: 12px;
-}
-
-.settings-row-control .ui-switch-md.is-on .ui-switch-thumb {
-  transform: translateX(12px);
 }
 
 .settings-row {
@@ -413,13 +406,10 @@
 
 /* ---------- badges, notes, marks ---------- */
 
-.settings-cap {
-  padding: 0 6px;
-  border-radius: 4px;
-  background: var(--color-hover);
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-  line-height: 18px;
+/* What a provider makes, as quiet text after its summary: "API key · Language · Image". */
+.settings-cap::before {
+  content: "·";
+  margin: 0 4px 0 -2px;
 }
 
 .settings-meta {
@@ -596,83 +586,6 @@
 .theme-tile.is-selected .theme-preview,
 .theme-tile.is-selected .theme-preview-split {
   box-shadow: 0 0 0 2px var(--color-text);
-}
-
-/* Follow system: the light preview, with the dark one over its right half. */
-.theme-preview-split {
-  position: relative;
-  display: block;
-  overflow: hidden;
-}
-
-.theme-preview-split .theme-preview {
-  border-radius: 0;
-  box-shadow: none !important;
-}
-
-.theme-preview-split .theme-preview:last-child {
-  position: absolute;
-  inset: 0;
-  clip-path: inset(0 0 0 50%);
-}
-
-/* The preview carries its own data-appearance and data-palette, so the token
-   rules give it that theme's greys. */
-.theme-preview {
-  display: grid;
-  width: 100%;
-  grid-template-columns: 28% 1fr;
-  gap: 4px;
-  aspect-ratio: 16 / 10;
-  padding: 6px 6px 6px 0;
-  overflow: hidden;
-  background: var(--gray-0);
-}
-
-.theme-preview-rail,
-.theme-preview-sheet {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.theme-preview-rail {
-  padding: 4px 6px;
-}
-
-.theme-preview-sheet {
-  padding: 8px;
-  border-radius: 4px;
-  background: var(--gray-2);
-}
-
-.theme-preview i,
-.theme-preview b {
-  display: block;
-  height: 5px;
-  border-radius: 3px;
-  background: var(--gray-5);
-}
-
-.theme-preview-rail i:first-child {
-  width: 70%;
-  background: var(--gray-6);
-}
-
-.theme-preview-sheet i:first-child {
-  width: 60%;
-  background: var(--gray-9);
-}
-
-.theme-preview-sheet i:nth-child(2) {
-  width: 85%;
-}
-
-.theme-preview-sheet b {
-  height: 18px;
-  margin-top: auto;
-  border-radius: 4px;
-  background: var(--gray-3);
 }
 
 .font-sample {
@@ -1079,8 +992,13 @@
   cursor: pointer;
 }
 
-.settings-body .settings-method-row:hover {
+.settings-body .settings-method-row:hover:not(:disabled) {
   background: var(--color-hover);
+}
+
+.settings-body .settings-method-row:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .settings-body .settings-method-copy {

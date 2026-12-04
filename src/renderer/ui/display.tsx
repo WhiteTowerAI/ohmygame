@@ -582,20 +582,18 @@ export function Stat({
   );
 }
 
-/** Text people copy into another tool: a command, a config snippet. */
-export function CodeBlock({ code, title }: { code: string; title: string }) {
+/** Code to read and copy. Without a title (when a heading above already names it) only the copy button shows, in the corner. */
+export function CodeBlock({ code, title }: { code: string; title?: string }) {
   const [copied, setCopied] = useState(false);
+  const copy = <IconButton size="sm" className={title ? undefined : "ui-code-block-copy"} label={copied ? t("common.copied") : t("common.copy")} onClick={() => {
+    void navigator.clipboard?.writeText(code).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1400);
+    }).catch(() => undefined);
+  }}>{copied ? <Check size="sm" /> : <Copy size="sm" />}</IconButton>;
   return (
-    <div className="ui-code-block">
-      <div className="ui-code-block-head">
-        <span>{title}</span>
-        <IconButton size="sm" label={copied ? t("common.copied") : t("common.copy")} onClick={() => {
-          void navigator.clipboard?.writeText(code).then(() => {
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1400);
-          }).catch(() => undefined);
-        }}>{copied ? <Check size="sm" /> : <Copy size="sm" />}</IconButton>
-      </div>
+    <div className={`ui-code-block${title ? "" : " ui-code-block-bare"}`}>
+      {title ? <div className="ui-code-block-head"><span>{title}</span>{copy}</div> : copy}
       <pre><code>{code}</code></pre>
     </div>
   );

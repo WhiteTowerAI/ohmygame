@@ -11,7 +11,7 @@ import { initializeAnalytics, initializeUsageData } from "./analytics.js";
 import { initializeRuntimeConnection } from "./runtime-connection.js";
 import { RuntimeNotice } from "./runtime-notice.js";
 import { ErrorBoundary } from "./error-boundary.js";
-import { ToastProvider } from "./ui/index.js";
+import { ToastProvider, TooltipLayer } from "./ui/index.js";
 import { DesktopCloseGuard } from "./desktop-close-guard.js";
 import "./styles.css";
 import "./runtime-recovery.css";
@@ -44,6 +44,7 @@ const content = (
     <AuthProvider>
       <ToastProvider>
         <App />
+        <TooltipLayer />
       </ToastProvider>
     </AuthProvider>
   </ErrorBoundary>

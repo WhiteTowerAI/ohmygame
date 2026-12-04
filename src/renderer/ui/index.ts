@@ -1,11 +1,12 @@
-// Design tokens and base components for the next interface. Class names start
-// with `ui-` and custom properties come from tokens.css, so neither collides
-// with styles.css; screens move onto these one at a time.
+// Design tokens and base components every screen builds on; see docs/design.md.
+// Class names start with `ui-` so they never collide with a screen's own.
 import "./tokens.css";
 import "./base.css";
 
 export { Button, IconButton } from "./button.js";
 export type { ButtonProps, IconButtonProps } from "./button.js";
+export { scrollMotion } from "./motion.js";
+export { TooltipLayer } from "./tooltip-layer.js";
 export { CategoryMark, Chip } from "./chip.js";
 export {
   Checkbox,
@@ -28,6 +29,7 @@ export {
   useContextMenu,
   MenuAtPoint,
   Dialog,
+  useConfirm,
   DropdownMenu,
   Popover,
   Sheet,
@@ -64,3 +66,4 @@ export {
 export type { Category, Column } from "./display.js";
 export { SegmentedControl } from "./segmented-control.js";
 export type { SegmentedOption } from "./segmented-control.js";
+export type { ConfirmRequest } from "./overlay.js";

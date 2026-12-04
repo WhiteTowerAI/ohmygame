@@ -22,7 +22,7 @@ describe("coding workspace", () => {
     for (const playerOpen of [false, true]) {
       const html = renderToStaticMarkup(createElement(PreviewView, { project: previewProject, reload: 0, revision: 0, url: previewProject.preview.url, viewport: "fit", suspended: true, playerOpen, pending: !playerOpen, onPlay: () => {} }));
       expect(html).not.toContain("<iframe");
-      expect(html).toContain(playerOpen ? "Return to game" : "Opening game...");
+      expect(html).toContain(playerOpen ? "Return to game" : "Opening game…");
     }
   });
 

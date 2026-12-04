@@ -38,6 +38,8 @@ const { CanvasTableStorage } =
 const { createCanvasTable } = await import("../src/shared/canvas-table.js");
 const { Onboarding } = await import("../src/renderer/onboarding.js");
 const { ModelSelector } = await import("../src/renderer/model-selector.js");
+const { conversationTitle } = await import("../src/renderer/conversation-menu.js");
+const { canvasBoardLabel } = await import("../src/renderer/canvas-workspace.js");
 
 let root: ReturnType<typeof createRoot> | undefined;
 afterEach(async () => {
@@ -104,7 +106,7 @@ it("shows table adoption and CSV replacement warnings in Chinese", () => {
   expect(editor).not.toContain("Paste cells from a spreadsheet");
 });
 
-it("translates all three onboarding steps and preserves provider names", async () => {
+it("translates both onboarding steps and preserves provider names", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -112,22 +114,37 @@ it("translates all three onboarding steps and preserves provider names", async (
   const props = { onStepChange: vi.fn(), onFinish: vi.fn() };
   await act(async () => root!.render(<Onboarding step="welcome" {...props} />));
   expect(host.querySelector("h1")?.textContent).toBe("欢迎使用 OhMyGame");
-  expect(host.querySelector(".onboarding-lede")?.textContent).toBe("描述一个游戏，看它一步步成形。");
-  expect(host.querySelector("footer")?.textContent).toBe("开始使用");
-  await act(async () => root!.render(<Onboarding step="connect" {...props} />));
-  expect(host.querySelector("h1")?.textContent).toBe("选择你的 AI。");
-  expect(host.querySelector('[aria-label="OhMyGame"]')?.textContent).toBe("OhMyGame内置");
-  expect(host.querySelector(".onboarding-provider-heading")?.textContent).toBe("连接一个模型服务商");
-  expect(host.querySelector('[aria-label="DeepSeek"]')?.textContent).toBe(
-    "DeepSeek",
+  expect(
+    host.querySelector('[role="radiogroup"][aria-label="主题"]')?.textContent,
+  ).toBe("跟随系统浅色深色");
+  expect(
+    host.querySelector('[role="radiogroup"][aria-label="配色"]')?.textContent,
+  ).toBe("中性暖调高对比");
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[aria-label="摸摸像素小狗"]')!.click(),
   );
-  expect(host.querySelector("footer")?.textContent).toBe("下一步跳过这一步");
+  expect(host.querySelector(".onboarding-pup-bubble")?.textContent).toBe("汪!");
+  expect(host.querySelector("footer")?.textContent).toBe("继续");
+  await act(async () => root!.render(<Onboarding step="connect" {...props} />));
+  expect(host.querySelector("h1")?.textContent).toBe("连接 AI");
+  expect(
+    host.querySelector(".onboarding-picker .onboarding-section-title")
+      ?.textContent,
+  ).toBe("模型服务商");
+  expect(
+    host.querySelector('[role="group"][aria-label="DeepSeek"] .onboarding-row-title')
+      ?.textContent,
+  ).toBe("DeepSeek");
+  expect(
+    host.querySelector('[role="group"][aria-label="Ollama"]')?.textContent,
+  ).toContain("本地");
+  expect(host.querySelector("footer")?.textContent).toBe("先逛逛，稍后配置");
   await act(async () =>
     host
       .querySelector<HTMLButtonElement>('[aria-label="添加自定义服务商"]')!
       .click(),
   );
-  expect(host.querySelector("h1")?.textContent).toBe("添加你的服务商。");
+  expect(host.querySelector("h1")?.textContent).toBe("添加自定义服务商");
   expect(host.querySelector('[role="dialog"]')).toBeNull();
   expect(
     host.querySelector('[aria-label="自定义服务商"]')?.textContent,
@@ -141,15 +158,11 @@ it("translates all three onboarding steps and preserves provider names", async (
   );
   expect(
     host
-      .querySelector('[aria-label="DeepSeek"] button')
+      .querySelector('[role="group"][aria-label="DeepSeek"] .onboarding-icon-button')
       ?.getAttribute("aria-label"),
   ).toBe("已连接");
-  await act(async () => root!.render(<Onboarding step="start" {...props} />));
-  expect(host.querySelector("h1")?.textContent).toBe("从哪里开始？");
-  expect(host.querySelector(".onboarding-start-choice strong")?.textContent).toBe("描述一个游戏");
-  expect(host.querySelector("footer")?.textContent).toBe("稍后再说");
   expect(host.querySelectorAll(".onboarding-progress > button")).toHaveLength(
-    3,
+    2,
   );
 });
 
@@ -167,4 +180,28 @@ it("localizes the model picker's thinking and recent models", async () => {
   expect(all.textContent).toBe("全部模型");
   await act(async () => all.click());
   expect(document.querySelector(".model-picker-back")?.getAttribute("aria-label")).toBe("返回");
+});
+
+it("shows the names the app gives new conversations and boards in Chinese, and leaves names people chose", () => {
+  expect(conversationTitle("New conversation")).toBe("新对话");
+  expect(conversationTitle("Boss rush")).toBe("Boss rush");
+  expect(canvasBoardLabel("Main")).toBe("主画板");
+  expect(canvasBoardLabel("Untitled")).toBe("未命名画板");
+  expect(canvasBoardLabel("Level art")).toBe("Level art");
+});
+
+it("offers to connect a model when the composer has none to choose from", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<ModelSelector models={[]} onChange={() => {}} onReasoningChange={() => {}} />));
+  const connect = host.querySelector<HTMLButtonElement>(".model-selector-connect")!;
+  expect(connect.textContent).toBe("连接模型");
+  expect(connect.disabled).toBe(false);
+  await act(async () => connect.click());
+  expect(window.location.hash).toBe("#/settings/providers");
+  // While models load, or on the canvas, it stays the picker.
+  await act(async () => root!.render(<ModelSelector models={[]} status="loading" onChange={() => {}} onReasoningChange={() => {}} />));
+  expect(host.querySelector(".model-selector-connect")).toBeNull();
 });
