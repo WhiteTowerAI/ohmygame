@@ -33,6 +33,16 @@ export function fileUrl(root: string, file: string): string {
   return `/v1/files?${new URLSearchParams({ root, path: relative })}`;
 }
 
+/**
+ * A second after the page has loaded. The event stream holds one of the browser's six connections to the
+ * engine for good; opened at once, it slows the first screen's pictures on a phone (H3).
+ */
+const pageSettled = new Promise<void>((resolve) => {
+  const later = () => setTimeout(resolve, 1000);
+  if (document.readyState === "complete") later();
+  else addEventListener("load", later, { once: true });
+});
+
 /** Generation jobs (paid entries) running now, kept current from the event stream; only those in `root` when given. */
 export function useGenerating(paid: Set<string>, root?: string, onFinished?: (job: JobState) => void): JobState[] {
   const [jobs, setJobs] = useState(new Map<string, JobState>());
@@ -49,7 +59,11 @@ export function useGenerating(paid: Set<string>, root?: string, onFinished?: (jo
         change(next);
         return next;
       });
+    // No generators known yet (the catalog is still loading): nothing to show.
+    if (!paid.size) return () => controller.abort();
     void (async () => {
+      await pageSettled;
+      if (controller.signal.aborted) return;
       const listed = (await engine.run("jobs_list", { running: true }).catch(() => undefined))?.data as { jobs: JobState[] } | undefined;
       const known = new Map((listed?.jobs ?? []).filter(mine).map((job) => [job.id, job]));
       setJobs(new Map(known));

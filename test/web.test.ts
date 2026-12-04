@@ -45,6 +45,14 @@ describe("web UI", () => {
     for (const route of ["/", "/p/anything", "/login"]) expect(await (await fetch(`${engine.url}${route}`)).text()).toBe("<title>app</title>");
     const asset = await fetch(`${engine.url}/assets/index-abc.js`);
     expect(asset.headers.get("cache-control")).toContain("immutable");
+    // Compressed for browsers that take it (fetch decodes it again): brotli first, else gzip.
+    for (const [accept, encoding] of [["gzip, deflate, br", "br"], ["gzip, deflate", "gzip"]]) {
+      const compressed = await fetch(`${engine.url}/assets/index-abc.js`, { headers: { "accept-encoding": accept! } });
+      expect(compressed.headers.get("content-encoding")).toBe(encoding);
+      expect(await compressed.text()).toBe("console.log(1)");
+    }
+    const plain = await fetch(`${engine.url}/assets/index-abc.js`, { headers: { "accept-encoding": "identity" } });
+    expect(plain.headers.get("content-encoding")).toBeNull();
     expect((await fetch(`${engine.url}/v1/catalog`)).status).toBe(401);
   });
 

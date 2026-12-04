@@ -4,8 +4,10 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { promisify } from "node:util";
+import { brotliCompress, constants, gzip } from "node:zlib";
 import path from "node:path";
 import { WEB_HEADER } from "@omg/protocol";
 import { Type } from "typebox";
@@ -80,8 +82,24 @@ const TYPES: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
 };
 
-/** A file of the app, or its index.html for the app's own routes. */
-export async function serveApp(folder: string | undefined, pathname: string, response: ServerResponse): Promise<void> {
+const COMPRESSIBLE = new Set([".js", ".css", ".html", ".svg", ".json"]);
+/** Compressed app files by path, encoding and modification time: built once, the app doesn't change while it runs. */
+const compressed = new Map<string, Promise<Buffer>>();
+const brotli = promisify(brotliCompress);
+const gzipped = promisify(gzip);
+
+async function compressedFile(file: string, modified: number, encoding: "br" | "gzip"): Promise<Buffer> {
+  const key = `${encoding} ${modified} ${file}`;
+  let body = compressed.get(key);
+  if (!body) {
+    body = readFile(file).then((data) => (encoding === "br" ? brotli(data, { params: { [constants.BROTLI_PARAM_QUALITY]: 6 } }) : gzipped(data, { level: 6 })));
+    compressed.set(key, body);
+  }
+  return body;
+}
+
+/** A file of the app, or its index.html for the app's own routes. Compressed when the browser takes it: phones load it over Wi-Fi. */
+export async function serveApp(folder: string | undefined, pathname: string, response: ServerResponse, acceptEncoding = ""): Promise<void> {
   if (!folder) {
     response.writeHead(503, { "content-type": "text/plain; charset=utf-8" });
     response.end("The web UI is not built. Run `bun run --cwd apps/web build` in the OhMyGame Next checkout.");
@@ -93,12 +111,21 @@ export async function serveApp(folder: string | undefined, pathname: string, res
   // Hashed assets are named by their content; everything else is checked every time.
   const asset = info?.isFile() && pathname.startsWith("/assets/");
   if (!info?.isFile()) file = path.join(folder, "index.html");
-  response.writeHead(200, {
+  const encoding = !COMPRESSIBLE.has(path.extname(file)) ? undefined : /\bbr\b/.test(acceptEncoding) ? "br" : /\bgzip\b/.test(acceptEncoding) ? "gzip" : undefined;
+  const headers = {
     "content-type": TYPES[path.extname(file)] ?? "application/octet-stream",
     "cache-control": asset ? "public, max-age=31536000, immutable" : "no-cache",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
-  });
+    vary: "accept-encoding",
+  };
+  if (encoding) {
+    const body = await compressedFile(file, (await stat(file)).mtimeMs, encoding);
+    response.writeHead(200, { ...headers, "content-encoding": encoding, "content-length": body.length });
+    response.end(body);
+    return;
+  }
+  response.writeHead(200, headers);
   createReadStream(file).pipe(response);
 }
 

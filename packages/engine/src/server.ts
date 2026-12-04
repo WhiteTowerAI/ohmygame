@@ -64,7 +64,7 @@ export function createEngineServer(options: ServerOptions): Server {
     // On the network, only the address phones were given: a page on another name that resolves here (DNS rebinding) gets nothing.
     if (options.lan && request.headers.host !== options.lan.host) return fail(response, new EngineError("not_found", "Unknown host"));
     if (parts[0] !== "v1") {
-      if (request.method === "GET" && (options.web || options.lan)) return serveApp(options.webDirectory, url.pathname, response);
+      if (request.method === "GET" && (options.web || options.lan)) return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""));
       return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
     }
     if (request.method === "GET" && parts[1] === "health" && parts.length === 2)

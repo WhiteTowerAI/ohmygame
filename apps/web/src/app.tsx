@@ -43,8 +43,8 @@ export function App() {
 
   if (path === "/login") return <Login onDone={() => navigate("/")} />;
   if (path === "/pair") return <Pair onDone={() => navigate("/")} />;
-  if (signedIn === undefined) return null;
-  if (!signedIn) return <SignedOut />;
+  // Pages load their data while the check runs: waiting for it first costs a round trip, which a phone feels.
+  if (signedIn === false) return <SignedOut />;
   const project = /^\/p\/([^/]+)\/?$/.exec(path);
   if (project) return <Project key={project[1]} name={decodeURIComponent(project[1]!)} paid={paid} />;
   return <Projects paid={paid} />;
