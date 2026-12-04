@@ -88,7 +88,9 @@ describe("SkillsPage", () => {
   const render = (route?: Parameters<typeof SkillsPage>[0]["skill"]) => act(async () => {
     root.render(<SkillsPage skill={route} onOpenSkill={onOpenSkill} onOpenPlugin={onOpenPlugin} onTryPlugin={onTryPlugin} />);
   });
-  const marketSkill = (name: string, extra: Partial<MarketSkill> = {}): MarketSkill => ({ name, description: `${name} description`, categories: ["assets"], scripts: false, size: 2048, version: "a".repeat(16), ...extra });
+  const marketSkill = (name: string, extra: Partial<MarketSkill> = {}): MarketSkill => ({
+    id: `ohmygame/${name}`, name, publisher: "ohmygame", description: `${name} description`, categories: ["assets"], scripts: false, size: 2048, version: "a".repeat(16), ...extra,
+  });
   const groups = () => [...host.querySelectorAll(".installed-plugin-group")].filter((group) => group.querySelector("h2")).map((group) => [
     group.querySelector("h2")!.textContent,
     ...[...group.querySelectorAll(".installed-plugin-name")].map((title) => title.textContent),
@@ -140,8 +142,9 @@ describe("SkillsPage", () => {
   });
 
   it("lists a collection's Skills as one row under its logo, folded until clicked, its main Skill first", async () => {
-    view = { global: [skill("helper", { collection: "kit" }), skill("hit-feel"), skill("kit", { collection: "kit" }), skill("solo", { collection: "other" })] };
-    market = { status: "ok", categories: [], collections: [{ id: "kit", title: "Kit", description: "", cover: "assets/kit.png", skills: ["kit", "helper"] }], skills: [] };
+    const fromMarket = (name: string) => ({ source: { type: "market" as const, id: `ohmygame/${name}`, version: "a".repeat(16) }, collection: "ohmygame/kit" });
+    view = { global: [skill("helper", fromMarket("helper")), skill("hit-feel"), skill("kit", fromMarket("kit")), skill("solo", { collection: "other" })] };
+    market = { status: "ok", categories: [], collections: [{ id: "ohmygame/kit", publisher: "ohmygame", title: "Kit", description: "", cover: "assets/kit.png", skills: ["ohmygame/kit", "ohmygame/helper"] }], skills: [] };
     await act(async () => root.render(<SkillsPage tab="installed" onOpenSkill={onOpenSkill} onOpenPlugin={onOpenPlugin} onTryPlugin={onTryPlugin} />));
     // One from a collection alone is a Skill like any other.
     expect(groups()).toEqual([["All projects", "Hit Feel", "Solo"]]);
@@ -238,14 +241,16 @@ describe("SkillsPage", () => {
     market = {
       status: "ok",
       categories: [{ id: "assets", name: "Assets" }, { id: "testing", name: "Testing" }, { id: "story", name: "Story" }],
-      collections: [{ id: "kit", title: "Kit", description: "Two Skills.", cover: "assets/kit.png", skills: ["helper", "kit"] }],
+      collections: [{ id: "ohmygame/kit", publisher: "ohmygame", title: "Kit", description: "Two Skills.", cover: "assets/kit.png", skills: ["ohmygame/helper", "ohmygame/kit"] }],
       skills: [
         marketSkill("palette-pick", { cover: "assets/palette.png" }),
         marketSkill("hit-feel", { categories: ["testing"] }),
-        marketSkill("helper", { collection: "kit", categories: ["assets"] }),
-        marketSkill("kit", { collection: "kit", links: ["helper"], categories: ["testing"] }),
+        marketSkill("helper", { collection: "ohmygame/kit", categories: ["assets"] }),
+        marketSkill("kit", { collection: "ohmygame/kit", links: ["ohmygame/helper"], categories: ["testing"] }),
       ],
     };
+    // Installed from the market, so Discover knows it by its id.
+    view.global[0] = skill("hit-feel", { source: { type: "market", id: "ohmygame/hit-feel", version: "a".repeat(16) } });
     await render();
     const cards = () => [...host.querySelectorAll(".skills-card-title")].map((title) => title.textContent);
     const card = (name: string) => [...host.querySelectorAll(".skills-card")].find((each) => each.querySelector(".skills-card-title")?.textContent === name)!;
@@ -274,7 +279,7 @@ describe("SkillsPage", () => {
     expect(open()?.getAttribute("aria-label")).toBe("Kit");
     expect(title()).toBe("Kit");
     expect(open()!.querySelector(".skills-open-title p")?.textContent).toBe("2 Skills");
-    // The Skill named as the collection comes first; installing it brings the others.
+    // The Skill of the collection's id comes first.
     expect([...open()!.querySelectorAll(".skills-open-row strong")].map((name) => name.textContent)).toEqual(["KitMain", "Helper"]);
 
     // ← and → step through the cards, as do the buttons; the first has nothing before it.
@@ -308,19 +313,19 @@ describe("SkillsPage", () => {
     const { ApiError } = await vi.importActual<typeof import("../src/renderer/api.js")>(path.resolve("src/renderer/api.ts"));
     api.installMarketSkill.mockRejectedValueOnce(new ApiError("Kit is in Star Miner already.", 409, "skill-taken"));
     await act(async () => targets[1]!.click());
-    expect(api.installMarketSkill).toHaveBeenCalledWith("kit", { scope: "project", project: "p1" }, false);
+    expect(api.installMarketSkill).toHaveBeenCalledWith({ id: "ohmygame/kit", collection: true }, { scope: "project", project: "p1" }, false);
     const ask = [...document.querySelectorAll('[role="dialog"]')].find((each) => each !== open())!;
     expect(ask.textContent).toContain("Replace Kit?");
     await act(async () => button("Replace and install", ask)!.click());
-    expect(api.installMarketSkill).toHaveBeenLastCalledWith("kit", { scope: "project", project: "p1" }, true);
+    expect(api.installMarketSkill).toHaveBeenLastCalledWith({ id: "ohmygame/kit", collection: true }, { scope: "project", project: "p1" }, true);
     expect(api.installMarketSkill).toHaveBeenCalledTimes(2);
     expect(onOpenSkill).toHaveBeenCalledWith({ scope: "project", name: "kit", project: "p1" });
     expect(open()).toBeNull();
   });
 
   it("updates a market Skill from Installed, asking first when its files were changed", async () => {
-    view.global = [skill("hit-feel", { source: { type: "market", version: "a".repeat(16) } }), skill("difficulty-curve")];
-    updates = [{ name: "hit-feel", scope: "global", version: "a".repeat(16), latest: "b".repeat(16), modified: true }];
+    view.global = [skill("hit-feel", { source: { type: "market", id: "ohmygame/hit-feel", version: "a".repeat(16) } }), skill("difficulty-curve")];
+    updates = [{ id: "ohmygame/hit-feel", name: "hit-feel", scope: "global", version: "a".repeat(16), latest: "b".repeat(16), modified: true }];
     await render();
     // The tab marks that an update is waiting.
     expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("InstalledUpdates available");
@@ -332,17 +337,17 @@ describe("SkillsPage", () => {
     expect(api.updateMarketSkill).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Updating replaces those changes.");
     await act(async () => button("Update", document.querySelector('[role="dialog"]')!)!.click());
-    expect(api.updateMarketSkill).toHaveBeenCalledWith("hit-feel", { scope: "global" }, true);
+    expect(api.updateMarketSkill).toHaveBeenCalledWith("ohmygame/hit-feel", { scope: "global" }, true);
   });
 
   it("asks before updating a Skill whose files were changed since the page looked", async () => {
     const { ApiError } = await vi.importActual<typeof import("../src/renderer/api.js")>(path.resolve("src/renderer/api.ts"));
-    view.global = [skill("hit-feel", { source: { type: "market", version: "a".repeat(16) } })];
-    updates = [{ name: "hit-feel", scope: "global", version: "a".repeat(16), latest: "b".repeat(16), modified: false }];
+    view.global = [skill("hit-feel", { source: { type: "market", id: "ohmygame/hit-feel", version: "a".repeat(16) } })];
+    updates = [{ id: "ohmygame/hit-feel", name: "hit-feel", scope: "global", version: "a".repeat(16), latest: "b".repeat(16), modified: false }];
     api.updateMarketSkill.mockRejectedValueOnce(new ApiError("Changed.", 409, "skill-changed"));
     await render();
     await act(async () => button("Update", rows()[0]!)!.click());
-    expect(api.updateMarketSkill).toHaveBeenCalledWith("hit-feel", { scope: "global" }, false);
+    expect(api.updateMarketSkill).toHaveBeenCalledWith("ohmygame/hit-feel", { scope: "global" }, false);
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Updating replaces those changes.");
   });
 });

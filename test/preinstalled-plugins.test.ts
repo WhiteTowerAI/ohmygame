@@ -865,9 +865,9 @@ describe("shipped npm preinstalls", () => {
     // Each says where it's on, or asks first: none is on in every project by itself.
     expect(entries.filter((entry) => entry.everyProject).map((entry) => entry.id)).toEqual([]);
     // The preinstalled Skills are installed for every project instead.
-    const skills = JSON.parse(await readFile("config/preinstalled-skills.json", "utf8")) as { skills: { release: { name: string } }[] };
+    const skills = JSON.parse(await readFile("config/preinstalled-skills.json", "utf8")) as { skills: { release: { id: string } }[] };
     const installed = (await app.inject({ url: "/skills" })).json<{ global: { name: string }[] }>().global.map((skill) => skill.name);
-    expect(installed.sort()).toEqual(skills.skills.map((entry) => entry.release.name).sort());
+    expect(installed.sort()).toEqual(skills.skills.map((entry) => entry.release.id.split("/")[1]).sort());
   });
 
   it("relocates an old profile, keeps settings, grants and project pins, and remembers removal", async () => {

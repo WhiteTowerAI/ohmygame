@@ -13,28 +13,24 @@ import { SKILL_INDEX_URL, SKILL_RELEASE_KEYS, verifySkillRelease, type SkillRele
 
 interface MarketIndex {
   collections: { id: string; skills: string[] }[];
-  skills: { name: string; collection?: string; release: SkillRelease }[];
+  skills: { id: string; release: SkillRelease }[];
 }
 
 const lockPath = path.resolve(import.meta.dirname, "..", "config", "preinstalled-skills.json");
-const current = await readFile(lockPath, "utf8").then((text) => JSON.parse(text) as unknown, () => undefined);
-if (current !== undefined && !isPreinstalledSkillsLock(current)) throw new Error("config/preinstalled-skills.json is invalid");
-const collections = process.argv.slice(2).length
-  ? process.argv.slice(2)
-  : [...new Set((current as PreinstalledSkillsLock | undefined)?.skills.map((entry) => entry.collection) ?? [])];
+const collections = process.argv.slice(2).length ? process.argv.slice(2) : await pinnedCollections();
 if (!collections.length) throw new Error("Name the collections to pin");
 
 const url = process.env.OHMYGAME_SKILL_INDEX_URL || SKILL_INDEX_URL;
 const pointer = await fetchJson(url) as { latest: string };
 const index = await fetchJson(new URL(pointer.latest, url).href) as MarketIndex;
-const lock: PreinstalledSkillsLock = { version: 1, skills: [] };
+const lock: PreinstalledSkillsLock = { version: 2, skills: [] };
 for (const id of collections) {
   const collection = index.collections.find((item) => item.id === id);
-  if (!collection) throw new Error(`The market has no collection named ${id}`);
-  for (const name of collection.skills) {
-    const skill = index.skills.find((item) => item.name === name);
-    if (!skill) throw new Error(`The market lists ${name} in ${id} but not the Skill`);
-    if (!verifySkillRelease(skill.release, SKILL_RELEASE_KEYS)) throw new Error(`${name}'s release isn't signed with the app's key`);
+  if (!collection) throw new Error(`The market has no collection ${id}`);
+  for (const skillId of collection.skills) {
+    const skill = index.skills.find((item) => item.id === skillId);
+    if (!skill) throw new Error(`The market lists ${skillId} in ${id} but not the Skill`);
+    if (!verifySkillRelease(skill.release, SKILL_RELEASE_KEYS)) throw new Error(`${skillId}'s release isn't signed with the app's key`);
     lock.skills.push({ collection: id, release: skill.release });
   }
 }
@@ -46,4 +42,12 @@ async function fetchJson(address: string): Promise<unknown> {
   const response = await fetch(address, { signal: AbortSignal.timeout(30_000) });
   if (!response.ok) throw new Error(`${address}: HTTP ${response.status}`);
   return response.json();
+}
+
+/** The collections the lock pins now. */
+async function pinnedCollections(): Promise<string[]> {
+  const current = await readFile(lockPath, "utf8").then((text) => JSON.parse(text) as unknown, () => undefined);
+  if (current === undefined) return [];
+  if (!isPreinstalledSkillsLock(current)) throw new Error("config/preinstalled-skills.json is invalid; name the collections to pin");
+  return [...new Set(current.skills.map((entry) => entry.collection))];
 }

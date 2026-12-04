@@ -1223,14 +1223,14 @@ export async function readMarketAsset(file: string, signal?: AbortSignal): Promi
   return response.blob();
 }
 
-/** Installs a market Skill, with the Skills it links to that aren't there yet. */
-export function installMarketSkill(name: string, target: SkillTarget, replace = false): Promise<InstallSkillsResult> {
-  return request("/skills/market/install", { method: "POST", body: JSON.stringify({ name, ...target, ...(replace ? { replace } : {}) }) });
+/** Installs a market Skill by id, with the Skills it links to that aren't there yet; or a collection's Skills. */
+export function installMarketSkill(item: { id: string; collection?: boolean }, target: SkillTarget, replace = false): Promise<InstallSkillsResult> {
+  return request("/skills/market/install", { method: "POST", body: JSON.stringify({ ...item, ...target, ...(replace ? { replace } : {}) }) });
 }
 
-/** Updates a market Skill; one whose files were changed here only once `confirmed` (`skill-changed` otherwise). */
-export function updateMarketSkill(name: string, target: SkillTarget, confirmed = false): Promise<InstallSkillsResult> {
-  return request("/skills/market/update", { method: "POST", body: JSON.stringify({ name, ...target, ...(confirmed ? { confirmed } : {}) }) });
+/** Updates a market Skill by id; one whose files were changed here only once `confirmed` (`skill-changed` otherwise). */
+export function updateMarketSkill(id: string, target: SkillTarget, confirmed = false): Promise<InstallSkillsResult> {
+  return request("/skills/market/update", { method: "POST", body: JSON.stringify({ id, ...target, ...(confirmed ? { confirmed } : {}) }) });
 }
 
 /** Installed market Skills the market has a newer version of. */

@@ -73,11 +73,14 @@ against what the project is in the app. It isn't loaded in other kinds of
 project, and its page lists the kinds under **Project types**. Without it, a
 Skill suits every project. A project's own Skills are always loaded there.
 
-`<data>/skill-library/sources.json` (`version: 1`) remembers where each Skill
+`<data>/skill-library/sources.json` (`version: 2`) remembers where each Skill
 came from, for its page and later updates: its source, the collection it came
 with and when. Project Skills are listed by the project's real folder. A file
 from a newer OhMyGame is left as it is, and installing waits until it can be
-read.
+read. Version 1 knew only OhMyGame's market Skills, by name; reading it gives
+each market Skill the id `ohmygame/<name>` and its collection
+`ohmygame/<collection>`, and the next change saves version 2 (compat, until
+beta.7 and 2027-01-15).
 
 ## Installing
 
@@ -180,29 +183,33 @@ The Skill is the project's own; the Skills page can move it to every project.
 
 ## The Skills market
 
-The market is the [ohmygame-skills](https://github.com/WhiteTowerAI/ohmygame-skills)
-repository. Its index job packs each Skill as a ZIP, signs it with the Skills
-market's own key (`ohmygame-skills-1`, apart from the plugin market's), and
-publishes them to its own mirror:
-`https://skills.ohmygame.ai/skills/v1/index.json` points to the index by its
-digest, and the index lists the categories, collections and Skills, with each
-Skill's cover, moving preview and release. `OHMYGAME_SKILL_INDEX_URL` replaces
+The market's index is built by the
+[ohmygame-skills](https://github.com/WhiteTowerAI/ohmygame-skills) repository.
+Its index job packs each Skill as a ZIP, signs it with the Skills market's own
+key (`ohmygame-skills-1`, apart from the plugin market's), and publishes them
+to its own mirror: `https://skills.ohmygame.ai/skills/v2/index.json` points to
+index v2 by its digest, and the index lists the categories, publishers (with
+their GitHub avatars), collections and Skills, with each Skill's cover, moving
+preview and release. `OHMYGAME_SKILL_INDEX_URL` replaces
 the address; set empty, it turns the market off. The index is read as the
 plugin market's is (`MarketSource` in `src/daemon/plugin-market.ts`): it is
 saved, shown from the saved copy first and read again every half hour, and a
 saved copy shown because the market can't be reached says so.
 
 Skills reach the market two ways: a pull request to ohmygame-skills, listed as
-OhMyGame's own, or a release of any public repository with the topic
-`ohmygame-skill`, listed under its owner's name. The second is only in the
-market's index v2 (`skills/v2/`, ids `publisher/name`), which this app doesn't
-read yet; see the community plan above.
+OhMyGame's own (publisher `ohmygame`), or a release of any public repository
+with the topic `ohmygame-skill`, listed under its owner's name. A market Skill
+or collection is known by its id, `publisher/name`, so two publishers' Skills
+may share a name: installing and updating go by id, and the Skill installs as
+a folder of its name. A collection's id is its repository's, and the Skill of
+the same id is its main Skill.
 
 A Skill's version is a hash of its files, so it changes only when they do. A
 release's signature covers
-`ohmygame-skill-release:1\n<name>\n<version>\n<sha256>` and must come from a
-key that signs for every publisher; a Skill whose signature doesn't check, or
-whose archive isn't on the index's own host, isn't listed. The index itself
+`ohmygame-skill-release:2\n<id>\n<version>\n<sha256>` and must come from a
+key that signs for every publisher; a Skill whose signature doesn't check,
+whose id isn't its publisher's and name, or whose archive isn't on the index's
+own host, isn't listed. The index itself
 isn't signed, so archives are downloaded without following redirects, and an
 archive holding a Skill its release doesn't name is refused. Pictures come
 only by a name the index lists for a Skill that is listed, checked against the
@@ -217,16 +224,16 @@ over the cards (`DiscoverDialog`, as on the Plugins page); ← and → step to t
 card before or after it, and Esc or a click outside closes it. In it, what the
 card is and **Install** are on the left, and what's in it on the right, each
 column scrolling by itself. A collection's dialog shows its cover and lists its
-Skills, the one named as the collection first; a Skill opens in place there,
-with the way back. **Install collection**
-installs that first Skill, which links to the rest, or each Skill when there
-is no such one. A Skill's dialog shows the Skills it installs with and its
-facts. **Install** picks where: every project or one
+Skills, its main one first; a Skill opens in place there, with the way back.
+**Install collection** installs each of its Skills not there yet, or, when
+all are, asks to replace them. A Skill's dialog shows the Skills it installs
+with and its facts. **Install** picks where: every project or one
 project. Installing
 brings the Skills it links to (`links` in the index), and those they link to,
 except ones installed there already; it fails when the market lacks one.
-**Replace** replaces only the Skill that was opened. It records `{ type: "market", version }` as their source with
-a hash of the files as they were installed.
+**Replace** replaces only the Skill that was opened. It records `{ type: "market", id, version }` as their source with
+a hash of the files as they were installed. A Skill is marked as installed on
+Discover when one of its id is installed somewhere.
 
 **Updates:** when the market's version of an installed Skill changes, the
 Installed tab is marked, and the Skill's row and page have **Update**, which asks first
@@ -239,15 +246,18 @@ Updating replaces one Skill alone, and only one that came from the market.
 
 The app brings the Web Game Studio and Game Studio collections, which used to
 be plugins, as Skills for every project. `config/preinstalled-skills.json`
-pins each of their Skills to the market's signed release; `bun run
-pin:preinstalled-skills` pins them again to what the market lists now.
+(`version: 2`) pins each of their Skills to the market's signed release, by
+id; `bun run pin:preinstalled-skills` pins them again to what the market lists
+now, or to the collections it's given, such as `ohmygame/game-studio`.
 `bun run prepare:preinstalled-plugins` downloads and checks them into
 `.runtime/preinstalled-plugins/skills/`, which ships with the app.
 
 When the app starts, it installs the pinned Skills missing for every project,
 as installing them from the market would, so the market updates them later.
-`<data>/skill-library/preinstalled.json` remembers the version it installed,
-and it updates only that copy, unchanged, to a newer pin. One the person
+`<data>/skill-library/preinstalled.json` (`version: 2`, by id) remembers the
+version it installed, and it updates only that copy, unchanged, to a newer pin.
+Version 1 kept them by name; it's rewritten with `ohmygame/` ids when read
+(compat, until beta.7 and 2027-01-15). One the person
 removed, or moved into a project, doesn't come back.
 
 Moving over from the plugins (compat, until beta.9 and 2027-03-01): the first
@@ -276,9 +286,9 @@ true }`, which outlasts that switch.
 | `POST /skills/:scope/:name/move` | Moves a Skill to the other scope: `{ project }` is the project it goes to or comes from |
 | `GET /skills/market?locale=` | The market's `{ status: "ok" \| "unavailable" \| "off", stale?, categories, collections, skills }`, in the locale |
 | `GET /skills/market/asset?path=` | A cover or moving preview the index lists |
-| `POST /skills/market/install` | Installs `{ name, scope, project?, replace? }` from the market, with the Skills it links to |
-| `POST /skills/market/update` | Replaces `{ name, scope, project?, confirmed? }`, installed from the market, with its newest version |
-| `GET /skills/market/updates` | The market Skills installed anywhere that have a newer version: `{ name, scope, project?, version, latest, modified }` |
+| `POST /skills/market/install` | Installs `{ id, scope, project?, replace? }` from the market, with the Skills it links to; with `collection: true`, `id` is a collection's |
+| `POST /skills/market/update` | Replaces `{ id, scope, project?, confirmed? }`, installed from the market, with its newest version |
+| `GET /skills/market/updates` | The market Skills installed anywhere that have a newer version: `{ id, name, scope, project?, version, latest, modified }` |
 | `PUT /projects/:id/skills/:name` | `{ on }` for a Skill for every project, in that project |
 | `GET /skills/:scope/:name/folder?project=` | The Skill's folder, for the desktop app to show it |
 | `GET /skills/:scope/:name/files?project=` | A Skill's files, without hidden ones |

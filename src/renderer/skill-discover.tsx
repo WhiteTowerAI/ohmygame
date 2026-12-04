@@ -14,6 +14,7 @@ import { SkillIcon } from "./skill-media.js";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Spinner, type MenuEntry } from "./ui/index.js";
 
 /** What Discover has open over its cards. */
+/** A collection or a Skill, by its market id. */
 export type DiscoverOpen = { collection: string } | { skill: string };
 
 /**
@@ -24,7 +25,7 @@ export type DiscoverOpen = { collection: string } | { skill: string };
 export function SkillDiscover({ listing, error, installed, projects, query, opened, onOpen, onRetry, onInstalled }: {
   listing?: SkillMarketListing;
   error?: string;
-  /** Names installed anywhere, to mark them. */
+  /** The ids of the market's Skills installed anywhere, to mark them. */
   installed: ReadonlySet<string>;
   projects: ProjectState[];
   query: string;
@@ -51,13 +52,13 @@ export function SkillDiscover({ listing, error, installed, projects, query, open
   const collections = listing.collections.filter((each) => skillsOf(each, listing).some((skill) => inCategory(skill) && matches(skill))
     || (!category && !!normalized && `${each.title} ${each.description}`.toLowerCase().includes(normalized)));
   const loose = listing.skills.filter((skill) => !skill.collection && inCategory(skill) && matches(skill));
-  const allInstalled = (collection: MarketSkillCollection) => skillsOf(collection, listing).every((skill) => installed.has(skill.name));
+  const allInstalled = (collection: MarketSkillCollection) => skillsOf(collection, listing).every((skill) => installed.has(skill.id));
 
   // The cards in order, which the open one steps through.
-  const cards: DiscoverOpen[] = [...collections.map(({ id }) => ({ collection: id })), ...loose.map(({ name }) => ({ skill: name }))];
-  const openSkill = opened && "skill" in opened ? listing.skills.find(({ name }) => name === opened.skill) : undefined;
+  const cards: DiscoverOpen[] = [...collections.map(({ id }) => ({ collection: id })), ...loose.map(({ id }) => ({ skill: id }))];
+  const openSkill = opened && "skill" in opened ? listing.skills.find(({ id }) => id === opened.skill) : undefined;
   const openCollection = opened && "collection" in opened ? listing.collections.find(({ id }) => id === opened.collection) : undefined;
-  const position = cards.findIndex((card) => "skill" in card ? card.skill === openSkill?.name : card.collection === openCollection?.id);
+  const position = cards.findIndex((card) => "skill" in card ? card.skill === openSkill?.id : card.collection === openCollection?.id);
 
   return <div className="skills-discover">
     {listing.stale ? <Alert tone="info" title={t("skillDiscover.stale")} /> : null}
@@ -69,23 +70,23 @@ export function SkillDiscover({ listing, error, installed, projects, query, open
     {cards.length ? <ul className="skills-cards">
       {collections.map((each) => <MarketCard key={`collection:${each.id}`} title={each.title} description={each.description} cover={each.cover}
         meta={t("skills.count", { count: skillsOf(each, listing).length })} installed={allInstalled(each)} onOpen={() => onOpen({ collection: each.id })} />)}
-      {loose.map((skill) => <MarketCard key={skill.name} title={skillDisplayName(skill.name)} description={skill.description} cover={skill.cover} motion={skill.motion}
-        meta={categoryNames(skill, listing)} installed={installed.has(skill.name)} onOpen={() => onOpen({ skill: skill.name })} />)}
+      {loose.map((skill) => <MarketCard key={skill.id} title={skillDisplayName(skill.name)} description={skill.description} cover={skill.cover} motion={skill.motion}
+        meta={categoryNames(skill, listing)} installed={installed.has(skill.id)} onOpen={() => onOpen({ skill: skill.id })} />)}
     </ul> : <Empty title={t("skills.noMatch")} />}
     {openSkill || openCollection ? <DiscoverDialog label={openCollection?.title ?? skillDisplayName(openSkill!.name)} position={position} total={cards.length}
       onStep={(by) => onOpen(cards[position + by])} onClose={() => onOpen()}>
       {openCollection ? <CollectionView key={openCollection.id} collection={openCollection} listing={listing} installed={installed} projects={projects} onInstalled={onInstalled} />
-        : <MarketSkillView key={openSkill!.name} skill={openSkill!} listing={listing} installed={installed} projects={projects} hero
-          onOpenCollection={(id) => onOpen({ collection: id })} onOpenSkill={(name) => onOpen({ skill: name })}
+        : <MarketSkillView key={openSkill!.id} skill={openSkill!} listing={listing} installed={installed} projects={projects} hero
+          onOpenCollection={(id) => onOpen({ collection: id })} onOpenSkill={(id) => onOpen({ skill: id })}
           onInstalled={(target) => onInstalled(openSkill!.name, target)} />}
     </DiscoverDialog> : null}
   </div>;
 }
 
-/** A collection's Skills, the one named as the collection first: installing it brings the rest. */
+/** A collection's Skills, its main one, of the collection's id, first. */
 function skillsOf(collection: MarketSkillCollection, listing: SkillMarketListing): MarketSkill[] {
   const skills = listing.skills.filter((skill) => skill.collection === collection.id);
-  return [...skills.filter((skill) => skill.name === collection.id), ...skills.filter((skill) => skill.name !== collection.id)];
+  return [...skills.filter((skill) => skill.id === collection.id), ...skills.filter((skill) => skill.id !== collection.id)];
 }
 
 function categoryNames(skill: MarketSkill, listing: SkillMarketListing): string {
@@ -102,14 +103,12 @@ function CollectionView({ collection, listing, installed, projects, onInstalled 
 }): ReactNode {
   const [inner, setInner] = useState<string>();
   const skills = skillsOf(collection, listing);
-  const skill = inner ? listing.skills.find(({ name }) => name === inner) : undefined;
-  if (skill) return <MarketSkillView key={skill.name} skill={skill} listing={listing} installed={installed} projects={projects}
+  const skill = inner ? listing.skills.find(({ id }) => id === inner) : undefined;
+  if (skill) return <MarketSkillView key={skill.id} skill={skill} listing={listing} installed={installed} projects={projects}
     back={{ label: collection.title, onBack: () => setInner(undefined) }}
     onOpenSkill={setInner} onInstalled={(target) => onInstalled(skill.name, target)} />;
   const types = [...new Set(skills.flatMap((each) => each.projectTypes ?? []))];
-  // Installing the lead Skill brings the others it links to; without one, each is installed.
-  const lead = skills.find(({ name }) => name === collection.id);
-  const names = lead ? [lead.name] : skills.map(({ name }) => name);
+  const lead = skills.find(({ id }) => id === collection.id);
   return <article className="skills-open">
     <div className="skills-open-main">
       <MarketCover cover={collection.cover} large />
@@ -117,14 +116,14 @@ function CollectionView({ collection, listing, installed, projects, onInstalled 
         <h1>{collection.title}</h1>
         <p>{[t("skills.count", { count: skills.length }), appliesToLabels(types).join(" · ")].filter(Boolean).join(" · ")}</p>
       </header>
-      <InstallMenu names={names} label={t("skillDiscover.installCollection")} title={collection.title} installed={skills.every((each) => installed.has(each.name))}
-        projects={projects} onInstalled={(target) => onInstalled(names[0]!, target)} />
+      <InstallMenu item={{ id: collection.id, collection: true }} label={t("skillDiscover.installCollection")} title={collection.title} installed={skills.every((each) => installed.has(each.id))}
+        projects={projects} onInstalled={(target) => onInstalled((lead ?? skills[0]!).name, target)} />
       <p className="skills-open-text">{collection.description}</p>
     </div>
     <div className="skills-open-side">
       <section className="skills-open-section" aria-label={t("skillDiscover.collectionSkills")}>
         <h2>{t("skillDiscover.collectionSkills")}</h2>
-        <SkillRows skills={skills.map((each) => ({ name: each.name, description: each.description, lead: each === lead }))} installed={installed} onOpen={setInner} />
+        <SkillRows skills={skills.map((each) => ({ id: each.id, name: each.name, description: each.description, lead: each === lead }))} installed={installed} onOpen={setInner} />
       </section>
     </div>
   </article>;
@@ -141,12 +140,12 @@ function MarketSkillView({ skill, listing, installed, projects, hero = false, ba
   /** Back to the collection it was opened from. */
   back?: { label: string; onBack: () => void };
   onOpenCollection?: (id: string) => void;
-  onOpenSkill: (name: string) => void;
+  onOpenSkill: (id: string) => void;
   onInstalled: (target: SkillTarget) => void;
 }): ReactNode {
   const collection = skill.collection ? listing.collections.find(({ id }) => id === skill.collection) : undefined;
   const name = skillDisplayName(skill.name);
-  const links = (skill.links ?? []).flatMap((link) => listing.skills.find(({ name: each }) => each === link) ?? []);
+  const links = (skill.links ?? []).flatMap((link) => listing.skills.find(({ id }) => id === link) ?? []);
   return <article className="skills-open">
     <div className="skills-open-main">
       {back ? <button type="button" className="skills-open-back" onClick={back.onBack}><ChevronLeft size="sm" />{back.label}</button> : null}
@@ -156,7 +155,7 @@ function MarketSkillView({ skill, listing, installed, projects, hero = false, ba
         <h1>{name}</h1>
         <p>{categoryNames(skill, listing)}</p>
       </header>
-      <InstallMenu names={[skill.name]} label={t("skillDiscover.install")} title={name} installed={installed.has(skill.name)} projects={projects} onInstalled={onInstalled} />
+      <InstallMenu item={{ id: skill.id }} label={t("skillDiscover.install")} title={name} installed={installed.has(skill.id)} projects={projects} onInstalled={onInstalled} />
       <p className="skills-open-text">{skill.description}</p>
     </div>
     <div className="skills-open-side">
@@ -174,7 +173,7 @@ function MarketSkillView({ skill, listing, installed, projects, hero = false, ba
       </section>
       {links.length ? <section className="skills-open-section" aria-label={t("skillDiscover.installsWith")}>
         <h2>{t("skillDiscover.installsWith")}</h2>
-        <SkillRows skills={links.map((each) => ({ name: each.name, description: each.description }))} installed={installed} onOpen={onOpenSkill} />
+        <SkillRows skills={links.map((each) => ({ id: each.id, name: each.name, description: each.description }))} installed={installed} onOpen={onOpenSkill} />
       </section> : null}
     </div>
   </article>;
@@ -182,19 +181,19 @@ function MarketSkillView({ skill, listing, installed, projects, hero = false, ba
 
 /** Skills in one grey group: each opens in place, and a tick says it's installed. */
 function SkillRows({ skills, installed, onOpen }: {
-  skills: Array<{ name: string; description: string; lead?: boolean }>;
+  skills: Array<{ id: string; name: string; description: string; lead?: boolean }>;
   installed: ReadonlySet<string>;
-  onOpen: (name: string) => void;
+  onOpen: (id: string) => void;
 }): ReactNode {
   return <ul className="skills-open-list">
-    {skills.map((each) => <li key={each.name}>
-      <button type="button" className="skills-open-row" onClick={() => onOpen(each.name)}>
+    {skills.map((each) => <li key={each.id}>
+      <button type="button" className="skills-open-row" onClick={() => onOpen(each.id)}>
         <span className="skills-open-row-mark" aria-hidden="true"><Skill size="md" /></span>
         <span className="skills-open-row-text">
           <strong>{skillDisplayName(each.name)}{each.lead ? <em>{t("skillDiscover.lead")}</em> : null}</strong>
           <small>{each.description}</small>
         </span>
-        {installed.has(each.name) ? <span className="skills-open-row-done" title={t("skillDiscover.installed")}><Check size="sm" /></span> : null}
+        {installed.has(each.id) ? <span className="skills-open-row-done" title={t("skillDiscover.installed")}><Check size="sm" /></span> : null}
         <ChevronRight size="sm" className="skills-open-row-go" />
       </button>
     </li>)}
@@ -206,9 +205,9 @@ function SkillRows({ skills, installed, onOpen }: {
  * and still installs somewhere else. A Skill of the name there already is
  * replaced only after asking.
  */
-function InstallMenu({ names, label, title, installed, projects, onInstalled }: {
-  /** What to install: the lead Skill of a collection brings the rest. */
-  names: string[];
+function InstallMenu({ item, label, title, installed, projects, onInstalled }: {
+  /** A Skill, or a collection, whose Skills not there yet are installed. */
+  item: { id: string; collection?: boolean };
   label: string;
   title: string;
   installed: boolean;
@@ -224,7 +223,7 @@ function InstallMenu({ names, label, title, installed, projects, onInstalled }: 
     setError(undefined);
     setTaken(undefined);
     try {
-      for (const name of names) await installMarketSkill(name, target, replace);
+      await installMarketSkill(item, target, replace);
       setBusy(false);
       onInstalled(target);
     } catch (cause) {

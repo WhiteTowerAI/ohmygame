@@ -36,38 +36,44 @@ const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const keys = { "test-1": { publicKey: publicKey.export({ type: "spki", format: "der" }).toString("base64"), publishers: "*" as const } };
 
 /**
- * A market as the ohmygame-skills job publishes it, served from memory: its
- * pointer, index, pictures and archives. `publish` replaces what it lists.
+ * A market as the ohmygame-skills job publishes index v2, served from memory:
+ * its pointer, index, pictures and archives. `publish` replaces what it lists.
+ * Skills are `ohmygame`'s unless they name a publisher; their links and
+ * collection are names of the same publisher's.
  */
 function mirror() {
   const files = new Map<string, Buffer>();
-  const publish = async (skills: { name: string; files: Record<string, string>; links?: string[]; collection?: string; signature?: string; cover?: string; host?: string }[]) => {
+  const publish = async (skills: { name: string; publisher?: string; files: Record<string, string>; links?: string[]; collection?: string; signature?: string; cover?: string; host?: string; listedAs?: string }[]) => {
     const entries = [];
     for (const item of skills) {
+      const publisher = item.publisher ?? "ohmygame";
+      const id = `${publisher}/${item.name}`;
       const archive = await zip(item.name, item.files);
       const digest = sha256(archive);
       const version = sha256(JSON.stringify(item.files)).slice(0, 16);
-      const url = `${item.host ?? BASE}/packages/${item.name}/${version}-${digest}.zip`;
+      const url = `${item.host ?? BASE}/packages/${id}/${version}-${digest}.zip`;
       files.set(url, archive);
-      const release = { name: item.name, version, url, size: archive.length, sha256: digest, key: "test-1" };
+      const release = { id, version, url, size: archive.length, sha256: digest, key: "test-1" };
       const cover = item.cover === undefined ? undefined : `assets/${sha256(item.cover)}.png`;
-      if (cover) files.set(`${BASE}/v1/${cover}`, Buffer.from(item.cover!));
+      if (cover) files.set(`${BASE}/v2/${cover}`, Buffer.from(item.cover!));
       entries.push({
-        name: item.name, description: `Does ${item.name}.`, categories: ["assets"], scripts: false, size: archive.length,
-        ...(item.collection ? { collection: item.collection } : {}),
-        ...(item.links ? { links: item.links } : {}),
+        id, name: item.name, publisher: item.listedAs ?? publisher, repository: `${publisher}/skills`, description: `Does ${item.name}.`, categories: ["assets"], scripts: false, size: archive.length,
+        ...(item.collection ? { collection: `${publisher}/${item.collection}` } : {}),
+        ...(item.links ? { links: item.links.map((link) => `${publisher}/${link}`) } : {}),
         ...(cover ? { cover } : {}),
         release: { ...release, signature: item.signature ?? sign(null, skillReleaseMessage(release), privateKey).toString("base64") },
       });
     }
     const index = Buffer.from(JSON.stringify({
-      schemaVersion: 1, generatedAt: "2026-12-03T00:00:00.000Z",
+      schemaVersion: 2, generatedAt: "2026-12-03T00:00:00.000Z",
       categories: [{ id: "assets", name: { en: "Assets", "zh-CN": "资产制作" } }],
-      collections: [{ id: "kit", title: "Kit", description: "Two Skills.", skills: ["helper", "lead"] }],
+      publishers: { ohmygame: {}, alice: { avatar: "https://avatars.githubusercontent.com/u/1?v=4" } },
+      collections: [{ id: "ohmygame/kit", publisher: "ohmygame", repository: "ohmygame/skills", title: "Kit", description: "Two Skills.", skills: ["ohmygame/helper", "ohmygame/kit", "ohmygame/lead"] }],
       skills: entries,
+      rejected: [],
     }));
-    files.set(`${BASE}/v1/index.${sha256(index)}.json`, index);
-    files.set(`${BASE}/v1/index.json`, Buffer.from(JSON.stringify({ schemaVersion: 1, latest: `index.${sha256(index)}.json`, sha256: sha256(index) })));
+    files.set(`${BASE}/v2/index.${sha256(index)}.json`, index);
+    files.set(`${BASE}/v2/index.json`, Buffer.from(JSON.stringify({ schemaVersion: 1, latest: `index.${sha256(index)}.json`, sha256: sha256(index) })));
   };
   const requested: string[] = [];
   const fetch = (async (url: string) => {
@@ -92,7 +98,7 @@ async function setup() {
     const app = Fastify({ ajv: { customOptions: { coerceTypes: false } } });
     registerSkillRoutes(app, {
       library,
-      market: new SkillMarket({ url: `${BASE}/v1/index.json`, directory: path.join(data, `market-${markets}`), fetch: network.fetch, keys }),
+      market: new SkillMarket({ url: `${BASE}/v2/index.json`, directory: path.join(data, `market-${markets}`), fetch: network.fetch, keys }),
       project: (id) => id === "p1" ? { folder: project, initialType: "general" } : undefined,
       projects: () => ["p1"],
     });
@@ -110,14 +116,23 @@ describe("the Skills market", () => {
       // Signed, but its archive is on another host: the index isn't signed, so it can't send downloads elsewhere.
       { name: "elsewhere", files: { "SKILL.md": skill("elsewhere") }, host: "https://elsewhere.example/skills" },
       { name: "lead", files: { "SKILL.md": skill("lead") }, collection: "kit", links: ["helper"] },
+      { name: "pixel-16", publisher: "alice", files: { "SKILL.md": skill("pixel-16", "Alice's steps.") } },
+      // Signed as bob's, but listed under carol: its id doesn't match its publisher, so it isn't listed.
+      { name: "posing", publisher: "bob", files: { "SKILL.md": skill("posing") }, listedAs: "carol" },
     ]);
     let app = refresh();
     const listing = (await app.inject({ method: "GET", url: "/skills/market?locale=zh-CN" })).json<SkillMarketListing>();
     expect(listing.status).toBe("ok");
     expect(listing.categories).toEqual([{ id: "assets", name: "资产制作" }]);
-    expect(listing.skills.map(({ name }) => name)).toEqual(["pixel-16", "lead"]);
+    expect(listing.skills.map(({ id, name, publisher }) => ({ id, name, publisher }))).toEqual([
+      { id: "ohmygame/pixel-16", name: "pixel-16", publisher: "ohmygame" },
+      { id: "ohmygame/lead", name: "lead", publisher: "ohmygame" },
+      // Another publisher's Skill of the same name is listed too, by its own id.
+      { id: "alice/pixel-16", name: "pixel-16", publisher: "alice" },
+    ]);
+    expect(listing.skills[2]).toMatchObject({ repository: "alice/skills", avatar: "https://avatars.githubusercontent.com/u/1?v=4" });
     // Helper isn't in the index, so the collection lists only Lead.
-    expect(listing.collections).toEqual([{ id: "kit", title: "Kit", description: "Two Skills.", skills: ["lead"] }]);
+    expect(listing.collections).toEqual([{ id: "ohmygame/kit", publisher: "ohmygame", repository: "ohmygame/skills", title: "Kit", description: "Two Skills.", skills: ["ohmygame/lead"] }]);
 
     const cover = listing.skills[0]!.cover!;
     const picture = await app.inject({ method: "GET", url: `/skills/market/asset?path=${encodeURIComponent(cover)}` });
@@ -127,12 +142,12 @@ describe("the Skills market", () => {
     // A picture the index doesn't list, or lists only for a Skill whose signature fails, isn't served,
     // though the mirror has it; nor one that doesn't match its name.
     const unlisted = `assets/${sha256("unlisted")}.png`;
-    network.files.set(`${BASE}/v1/${unlisted}`, Buffer.from("unlisted"));
+    network.files.set(`${BASE}/v2/${unlisted}`, Buffer.from("unlisted"));
     expect((await app.inject({ method: "GET", url: `/skills/market/asset?path=${encodeURIComponent(unlisted)}` })).statusCode).toBe(404);
     const forged = `assets/${sha256("forged png")}.png`;
-    expect(network.files.has(`${BASE}/v1/${forged}`)).toBe(true);
+    expect(network.files.has(`${BASE}/v2/${forged}`)).toBe(true);
     expect((await app.inject({ method: "GET", url: `/skills/market/asset?path=${encodeURIComponent(forged)}` })).statusCode).toBe(404);
-    network.files.set(`${BASE}/v1/${cover}`, Buffer.from("other"));
+    network.files.set(`${BASE}/v2/${cover}`, Buffer.from("other"));
     app = refresh();
     expect((await app.inject({ method: "GET", url: `/skills/market/asset?path=${encodeURIComponent(cover)}` })).statusCode).toBe(404);
   });
@@ -156,26 +171,26 @@ describe("the Skills market", () => {
     let app = refresh();
     const install = (body: object) => app.inject({ method: "POST", url: "/skills/market/install", payload: body });
 
-    const installed = await install({ name: "lead", scope: "project", project: "p1" });
+    const installed = await install({ id: "ohmygame/lead", scope: "project", project: "p1" });
     expect(installed.statusCode, installed.body).toBe(201);
     expect(installed.json<{ installed: InstalledSkill[] }>().installed.map(({ name, collection, source }) => ({ name, collection, type: source?.type })))
-      .toEqual([{ name: "helper", collection: "kit", type: "market" }, { name: "lead", collection: "kit", type: "market" }]);
+      .toEqual([{ name: "helper", collection: "ohmygame/kit", type: "market" }, { name: "lead", collection: "ohmygame/kit", type: "market" }]);
     expect(await readFile(path.join(project, ".agents/skills/helper/SKILL.md"), "utf8")).toBe(skill("helper"));
     // Installed already: refused unless replaced, and a Skill it links to that's there is left as it is.
-    expect((await install({ name: "lead", scope: "project", project: "p1" })).statusCode).toBe(409);
+    expect((await install({ id: "ohmygame/lead", scope: "project", project: "p1" })).statusCode).toBe(409);
     network.requested.length = 0;
-    expect((await install({ name: "lead", scope: "project", project: "p1", replace: true })).statusCode).toBe(201);
-    expect(network.requested.filter((url) => url.endsWith(".zip")).map((url) => url.split("/")[5])).toEqual(["lead"]);
+    expect((await install({ id: "ohmygame/lead", scope: "project", project: "p1", replace: true })).statusCode).toBe(201);
+    expect(network.requested.filter((url) => url.endsWith(".zip")).map((url) => url.split("/")[6])).toEqual(["lead"]);
 
     // A mirror that serves something else installs nothing.
-    const url = [...network.files.keys()].find((file) => file.includes("/packages/pixel-16/"))!;
+    const url = [...network.files.keys()].find((file) => file.includes("/packages/ohmygame/pixel-16/"))!;
     const signed = network.files.get(url)!;
     network.files.set(url, Buffer.alloc(signed.length, 1));
-    const tampered = await install({ name: "pixel-16", scope: "global" });
+    const tampered = await install({ id: "ohmygame/pixel-16", scope: "global" });
     expect(tampered.statusCode).toBe(502);
     expect(tampered.json()).toEqual({ error: "pixel-16 didn't download as the market signed it." });
     expect((await app.inject({ method: "GET", url: "/skills" })).json<SkillsView>().global).toEqual([]);
-    expect((await install({ name: "missing", scope: "global" })).statusCode).toBe(404);
+    expect((await install({ id: "ohmygame/missing", scope: "global" })).statusCode).toBe(404);
   });
 
   it("installs the whole chain a Skill links to, through one that's there already, and refuses a link the market lacks or an archive that holds more", async () => {
@@ -190,19 +205,19 @@ describe("the Skills market", () => {
     const app = refresh();
     const install = (body: object) => app.inject({ method: "POST", url: "/skills/market/install", payload: body });
     const global = async () => (await app.inject({ method: "GET", url: "/skills" })).json<SkillsView>().global.map(({ name }) => name);
-    expect((await install({ name: "first", scope: "global" })).statusCode).toBe(201);
+    expect((await install({ id: "ohmygame/first", scope: "global" })).statusCode).toBe(201);
     expect(await global()).toEqual(["first", "second", "third"]);
 
     expect((await app.inject({ method: "DELETE", url: "/skills/global/third" })).statusCode).toBeLessThan(300);
     network.requested.length = 0;
-    expect((await install({ name: "first", scope: "global", replace: true })).statusCode).toBe(201);
-    expect(network.requested.filter((url) => url.endsWith(".zip")).map((url) => url.split("/")[5]).sort()).toEqual(["first", "third"]);
+    expect((await install({ id: "ohmygame/first", scope: "global", replace: true })).statusCode).toBe(201);
+    expect(network.requested.filter((url) => url.endsWith(".zip")).map((url) => url.split("/")[6]).sort()).toEqual(["first", "third"]);
     expect(await global()).toEqual(["first", "second", "third"]);
 
-    const lonely = await install({ name: "lonely", scope: "global" });
+    const lonely = await install({ id: "ohmygame/lonely", scope: "global" });
     expect(lonely.statusCode).toBe(502);
     expect(lonely.json().error).toContain("gone");
-    const stuffed = await install({ name: "stuffed", scope: "global" });
+    const stuffed = await install({ id: "ohmygame/stuffed", scope: "global" });
     expect(stuffed.statusCode).toBe(502);
     expect(stuffed.json().error).toContain("extra");
     expect(await global()).toEqual(["first", "second", "third"]);
@@ -215,7 +230,7 @@ describe("the Skills market", () => {
     const pixel = { name: "pixel-16", files: { "SKILL.md": skill("pixel-16") } };
     await network.publish([lead, helper, pixel]);
     let app = refresh();
-    expect((await app.inject({ method: "POST", url: "/skills/market/install", payload: { name: "lead", scope: "project", project: "p1" } })).statusCode).toBe(201);
+    expect((await app.inject({ method: "POST", url: "/skills/market/install", payload: { id: "ohmygame/lead", scope: "project", project: "p1" } })).statusCode).toBe(201);
     const updates = async () => (await app.inject({ method: "GET", url: "/skills/market/updates" })).json<SkillUpdate[]>();
     const update = (body: object) => app.inject({ method: "POST", url: "/skills/market/update", payload: body });
     const read = (name: string) => readFile(path.join(project, `.agents/skills/${name}/SKILL.md`), "utf8");
@@ -227,16 +242,16 @@ describe("the Skills market", () => {
       { ...pixel, files: { "SKILL.md": skill("pixel-16", "Newer.") } },
     ]);
     app = refresh();
-    expect(await updates()).toMatchObject([{ name: "helper", scope: "project", project: "p1", modified: false }, { name: "lead", modified: false }]);
+    expect(await updates()).toMatchObject([{ id: "ohmygame/helper", name: "helper", scope: "project", project: "p1", modified: false }, { id: "ohmygame/lead", name: "lead", modified: false }]);
     await writeFile(path.join(project, ".agents/skills/lead/notes.md"), "mine");
     expect(await updates()).toMatchObject([{ name: "helper", modified: false }, { name: "lead", modified: true }]);
 
     // Whatever the page last saw, changed files are replaced only once confirmed.
-    const refused = await update({ name: "lead", scope: "project", project: "p1" });
+    const refused = await update({ id: "ohmygame/lead", scope: "project", project: "p1" });
     expect(refused.statusCode).toBe(409);
     expect(refused.json()).toMatchObject({ code: "skill-changed" });
     expect(await read("lead")).toBe(skill("lead", "Read `../helper/SKILL.md`."));
-    const updated = await update({ name: "lead", scope: "project", project: "p1", confirmed: true });
+    const updated = await update({ id: "ohmygame/lead", scope: "project", project: "p1", confirmed: true });
     expect(updated.statusCode, updated.body).toBe(200);
     expect(await read("lead")).toBe(skill("lead", "Read `../helper/SKILL.md` closely."));
     // Alone: the Skill it links to keeps its version until it's updated itself.
@@ -249,6 +264,90 @@ describe("the Skills market", () => {
     await mkdir(path.join(folder, "pixel-16"));
     await writeFile(path.join(folder, "pixel-16/SKILL.md"), skill("pixel-16"));
     await library.install({ type: "directory", path: folder }, { scope: "global" });
-    expect((await update({ name: "pixel-16", scope: "global" })).statusCode).toBe(404);
+    expect((await update({ id: "ohmygame/pixel-16", scope: "global" })).statusCode).toBe(404);
+  });
+
+  it("tells two publishers' Skills of one name apart by id, installing and updating each by its own", async () => {
+    const { network, project, refresh } = await setup();
+    const ours = { name: "pixel-16", files: { "SKILL.md": skill("pixel-16", "Our steps.") } };
+    const alices = { name: "pixel-16", publisher: "alice", files: { "SKILL.md": skill("pixel-16", "Alice's steps.") } };
+    await network.publish([ours, alices]);
+    let app = refresh();
+    const install = (body: object) => app.inject({ method: "POST", url: "/skills/market/install", payload: body });
+    const read = (name: string) => readFile(path.join(project, `.agents/skills/${name}/SKILL.md`), "utf8");
+
+    const installed = await install({ id: "alice/pixel-16", scope: "project", project: "p1" });
+    expect(installed.statusCode, installed.body).toBe(201);
+    expect(installed.json<{ installed: InstalledSkill[] }>().installed[0]!.source).toMatchObject({ type: "market", id: "alice/pixel-16" });
+    expect(await read("pixel-16")).toBe(skill("pixel-16", "Alice's steps."));
+    // Ours goes in the same folder, so it's taken until it replaces Alice's.
+    expect((await install({ id: "ohmygame/pixel-16", scope: "project", project: "p1" })).json()).toMatchObject({ code: "skill-taken" });
+
+    // Only Alice's new version is an update for it; ours changing is not.
+    await network.publish([{ ...ours, files: { "SKILL.md": skill("pixel-16", "Our newer steps.") } }, alices]);
+    app = refresh();
+    expect((await app.inject({ method: "GET", url: "/skills/market/updates" })).json()).toEqual([]);
+    await network.publish([ours, { ...alices, files: { "SKILL.md": skill("pixel-16", "Alice's newer steps.") } }]);
+    app = refresh();
+    expect((await app.inject({ method: "GET", url: "/skills/market/updates" })).json()).toMatchObject([{ id: "alice/pixel-16", name: "pixel-16" }]);
+    expect((await app.inject({ method: "POST", url: "/skills/market/update", payload: { id: "ohmygame/pixel-16", scope: "project", project: "p1" } })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: "/skills/market/update", payload: { id: "alice/pixel-16", scope: "project", project: "p1" } })).statusCode).toBe(200);
+    expect(await read("pixel-16")).toBe(skill("pixel-16", "Alice's newer steps."));
+  });
+
+  it("installs every Skill of a collection, those not there yet, and asks to replace them once all are", async () => {
+    const { network, refresh } = await setup();
+    await network.publish([
+      { name: "lead", files: { "SKILL.md": skill("lead", "Read `../helper/SKILL.md`.") }, collection: "kit", links: ["helper"] },
+      { name: "helper", files: { "SKILL.md": skill("helper") }, collection: "kit" },
+      // In the collection, though nothing links to it.
+      { name: "kit", files: { "SKILL.md": skill("kit") }, collection: "kit" },
+    ]);
+    const app = refresh();
+    const install = (body: object) => app.inject({ method: "POST", url: "/skills/market/install", payload: body });
+    const global = async () => (await app.inject({ method: "GET", url: "/skills" })).json<SkillsView>().global;
+
+    expect((await install({ id: "ohmygame/helper", scope: "global" })).statusCode).toBe(201);
+    const collection = await install({ id: "ohmygame/kit", collection: true, scope: "global" });
+    expect(collection.statusCode, collection.body).toBe(201);
+    expect(collection.json<{ installed: InstalledSkill[] }>().installed.map(({ name }) => name)).toEqual(["kit", "lead"]);
+    expect((await global()).map(({ name, collection }) => [name, collection])).toEqual([["helper", "ohmygame/kit"], ["kit", "ohmygame/kit"], ["lead", "ohmygame/kit"]]);
+
+    const again = await install({ id: "ohmygame/kit", collection: true, scope: "global" });
+    expect(again.json()).toMatchObject({ code: "skill-taken" });
+    expect((await install({ id: "ohmygame/kit", collection: true, scope: "global", replace: true })).statusCode).toBe(201);
+    expect((await install({ id: "ohmygame/missing", collection: true, scope: "global" })).statusCode).toBe(404);
+  });
+
+  it("reads Skills installed from the market before ids as OhMyGame's, and writes them with ids", async () => {
+    const { network, library, refresh } = await setup();
+    await network.publish([
+      { name: "lead", files: { "SKILL.md": skill("lead", "Read `../helper/SKILL.md`.") }, collection: "kit", links: ["helper"] },
+      { name: "helper", files: { "SKILL.md": skill("helper") }, collection: "kit" },
+    ]);
+    let app = refresh();
+    expect((await app.inject({ method: "POST", url: "/skills/market/install", payload: { id: "ohmygame/lead", scope: "global" } })).statusCode).toBe(201);
+    // As an older OhMyGame wrote it: no ids, the collection by name.
+    const file = path.join(library.globalRoot, "..", "sources.json");
+    const written = JSON.parse(await readFile(file, "utf8"));
+    expect(written.version).toBe(2);
+    for (const record of Object.values<{ source: { id?: string }; collection?: string }>(written.global)) {
+      delete record.source.id;
+      record.collection = "kit";
+    }
+    await writeFile(file, JSON.stringify({ ...written, version: 1 }));
+
+    expect((await app.inject({ method: "GET", url: "/skills" })).json<SkillsView>().global.map(({ source, collection }) => ({ source, collection })))
+      .toMatchObject([{ source: { type: "market", id: "ohmygame/helper" }, collection: "ohmygame/kit" }, { source: { type: "market", id: "ohmygame/lead" }, collection: "ohmygame/kit" }]);
+    await network.publish([
+      { name: "lead", files: { "SKILL.md": skill("lead", "Read `../helper/SKILL.md` closely.") }, collection: "kit", links: ["helper"] },
+      { name: "helper", files: { "SKILL.md": skill("helper") }, collection: "kit" },
+    ]);
+    app = refresh();
+    expect((await app.inject({ method: "GET", url: "/skills/market/updates" })).json()).toMatchObject([{ id: "ohmygame/lead", name: "lead" }]);
+    expect((await app.inject({ method: "POST", url: "/skills/market/update", payload: { id: "ohmygame/lead", scope: "global" } })).statusCode).toBe(200);
+    const rewritten = JSON.parse(await readFile(file, "utf8"));
+    expect(rewritten.version).toBe(2);
+    expect(rewritten.global.helper).toMatchObject({ source: { type: "market", id: "ohmygame/helper" }, collection: "ohmygame/kit" });
   });
 });
