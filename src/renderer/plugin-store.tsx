@@ -243,7 +243,7 @@ export function StorePluginRow({ group, market, updates, selected, showEveryProj
           <span className="installed-plugin-identity">
             <span className="installed-plugin-name" title={plugin.displayName}>{plugin.displayName}</span>
           </span>
-          <PluginMarks marks={[
+          <PluginMarks quiet marks={[
             showEveryProject && enabled && "every-project",
             marketBlocks(group.versions, market).length > 0 && "blocked",
             enabled && plugin.quarantined && "stopped",
@@ -419,8 +419,8 @@ export function StorePluginDetail({ group, openOn, market, updates, onUpdate, on
 
   return <div className="plugin-page">
     <PluginHead tile={<StoreTile plugin={plugin} large />} title={plugin.displayName} description={plugin.description} badges={
-      // Included with OhMyGame shows under Source, not as a mark.
-      <PluginMarks official={isOfficialStorePlugin(plugin)} marks={[
+      // Whose it is shows under Source, not as a mark.
+      <PluginMarks marks={[
         plugin.beta && "beta",
         plugin.origin?.type === "development" && "development",
       ]} />

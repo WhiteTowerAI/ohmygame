@@ -154,42 +154,40 @@
   border-radius: var(--radius-md);
 }
 
-/* cards: two a row, the switch beside the card's link */
+/* Discover's plugins: flat filled cards, two or more across, all one height:
+   a name line and two lines of description, whatever they hold. */
 .plugins-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-2);
+  gap: var(--space-3);
 }
 
 .plugin-card {
   display: flex;
-  align-items: center;
-  gap: var(--space-3);
   min-width: 0;
-  min-height: 68px;
-  padding: 0 var(--space-3) 0 0;
-  border: 0;
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
   color: var(--color-text);
-  font: inherit;
-  text-align: left;
-  transition: background var(--duration-fast);
 }
 
+/* Hover moves the fill toward the text by one even step, darker in light and
+   lighter in dark; the hover token alone would be paler than the card in light. */
 .plugin-card:hover {
-  background: var(--color-hover);
+  background: color-mix(in srgb, var(--color-surface-raised), var(--color-text) 5%);
 }
 
-/* Top-aligned, so the names in a row of cards line up however long their descriptions are. */
+.plugin-card:active {
+  background: color-mix(in srgb, var(--color-surface-raised), var(--color-text) 9%);
+}
+
+/* Top-aligned, so the names in a row line up however long their descriptions are. */
 .plugin-card-link {
   display: flex;
   flex: 1;
   align-items: flex-start;
   gap: var(--space-3);
   min-width: 0;
-  align-self: stretch;
-  padding: var(--space-3) 0 var(--space-3) var(--space-3);
+  padding: var(--space-4);
   border: 0;
   border-radius: inherit;
   background: none;
@@ -204,11 +202,19 @@
   outline-offset: -2px;
 }
 
+/* The tile sits a step above the card in either theme, as a chosen segment does on its track. */
+.plugin-card .plugin-tile {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-lg);
+  background: var(--color-segment);
+}
+
 .plugin-card-text {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-1);
   min-width: 0;
 }
 
@@ -221,14 +227,19 @@
   font-weight: var(--weight-medium);
 }
 
+/* The name comes first; only a name too long for the line is cut short. */
 .plugin-card-name {
+  flex-shrink: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* Room for two lines even when it takes one, so every card is one height. */
 .plugin-card-text small {
   display: -webkit-box;
+  min-height: calc(2em * 1.45);
   overflow: hidden;
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
@@ -238,11 +249,27 @@
   -webkit-line-clamp: 2;
 }
 
-/* what tells a card apart: a community plugin's publisher, or what it makes when that's several kinds */
-.plugin-card-fact {
+/* A community plugin's author, at the end of the name's line; the name keeps
+   what it needs first and the handle gives way. */
+.plugin-card-publisher {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
-  color: var(--color-text-tertiary);
+  margin-left: auto;
+  color: var(--color-text-secondary);
   font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+}
+
+.plugin-card-publisher > img {
+  width: 14px;
+  height: 14px;
+}
+
+/* the handle stays on the line and is cut short; on the page it wraps in its column */
+.plugin-card-publisher .plugin-publisher-name {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -313,8 +340,8 @@
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
 }
 
-/* Where auto-fill would make it four: 4 × 260px and three 8px gaps. */
-@container (width >= 1064px) {
+/* Where auto-fill would make it four: 4 × 260px and three 12px gaps. */
+@container (width >= 1076px) {
   .plugins-browse-main .plugins-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
@@ -322,7 +349,7 @@
 
 /* All's few of each group, in whole rows: eight at four across, six while
    three or fewer fit. */
-@container (width < 1064px) {
+@container (width < 1076px) {
   .plugins-browse-main .plugins-grid.is-preview > :nth-child(n + 7) {
     display: none;
   }
@@ -414,7 +441,6 @@
 
 .plugins-rail-count {
   color: var(--color-text-tertiary);
-  font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
@@ -466,12 +492,16 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* one row that scrolls sideways */
+  /* one row that scrolls sideways, with no bar: it fades where more is past the edge */
   .plugins-rail {
     position: static;
     flex-direction: row;
+    --rail-fade: 32px;
     overflow-x: auto;
-    padding-bottom: var(--space-1);
+    /* as wide as the fade, so the last item can scroll clear of it */
+    padding-right: var(--rail-fade);
+    scrollbar-width: none;
+    mask-image: linear-gradient(to right, var(--color-text) calc(100% - var(--rail-fade)), transparent);
   }
 
   .plugins-rail-item {
@@ -488,12 +518,6 @@
   .plugins-rail-item:disabled {
     display: none;
   }
-}
-
-/* The Official seal (plugin-marks.tsx). */
-.plugin-official-mark {
-  flex: none;
-  color: var(--color-accent);
 }
 
 .plugins-install-form {
@@ -703,6 +727,17 @@
   flex-shrink: 0;
 }
 
+/* A list's plain marks sit quietly at the end of the name's line; only alerts are badges. */
+.plugin-mark-quiet {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+}
+
+.installed-plugin-title > .plugin-mark-quiet {
+  margin-left: auto;
+}
+
 .installed-plugin-identity {
   display: flex;
   align-items: center;
@@ -733,6 +768,17 @@
   flex-direction: column;
   min-width: 0;
   container-type: inline-size;
+}
+
+/* The list's and the plugin's scrollbars show only while the pointer is over what they scroll. */
+.installed-plugin-inventory,
+.installed-plugin-document {
+  scrollbar-color: transparent transparent;
+}
+
+.installed-plugin-inventory:hover,
+.installed-plugin-document:hover {
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 .installed-plugin-document {
@@ -1042,6 +1088,12 @@
 
 .plugin-props a + .plugins-note {
   margin-left: var(--space-2);
+}
+
+/* In the side card a repository wraps, so whether it's verified goes on its own line under it. */
+.plugin-side .plugin-props a + .plugins-note {
+  display: block;
+  margin-left: 0;
 }
 
 /* A newer version that needs a newer OhMyGame, under the version. */

@@ -149,12 +149,11 @@ describe("PluginsSettings", () => {
         store = store.map((plugin) => plugin.id === id ? { ...plugin, everyProject: on } : plugin);
       });
       await renderInstalled();
-      const scopes = () => [...host.querySelectorAll(".installed-plugin-title .ui-badge")].filter((badge) => badge.textContent === "On everywhere");
+      const scopes = () => [...host.querySelectorAll(".installed-plugin-title .plugin-mark-quiet")].filter((mark) => mark.textContent === "On everywhere");
       const headings = () => [...host.querySelectorAll(".installed-plugin-group h2")].map((heading) => heading.textContent);
       expect(headings()).toEqual(["Updates", "Other"]);
       expect(cards()).toEqual(["Alpha", "Beta", "Gamma"]);
-      // A row is marked as a Discover row is: no seal, which is on the plugin's page, and whose it is only when it isn't OhMyGame's.
-      expect(host.querySelectorAll('.installed-plugin-title [role="img"][aria-label="Official"]')).toHaveLength(0);
+      // A row says whose it is only when it isn't OhMyGame's.
       const meta = (name: string) => [...host.querySelectorAll(".installed-plugin-row")].find((row) => row.querySelector(".installed-plugin-name")?.textContent === name)?.querySelector(".installed-plugin-meta")?.textContent;
       expect(meta("Alpha")).toBe("Community · @acme");
       expect(meta("Beta")).toBe(store.find((plugin) => plugin.displayName === "Beta")!.description);

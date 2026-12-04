@@ -1,11 +1,11 @@
 import { Fragment, useRef, type ReactNode } from "react";
 import type { PluginCategory } from "../shared/plugin-manifest.js";
 import type { ProviderCapability } from "../shared/contracts.js";
-import { PROVIDER_KINDS, type MarketPlugin } from "../shared/plugins.js";
+import type { MarketPlugin } from "../shared/plugins.js";
 import { language, t } from "./i18n.js";
 import { isGatewayPlugin, pluginRoles, type PluginRole, type PluginRoleFacts } from "../shared/plugin-roles.js";
 import type { PluginsSection } from "./routes.js";
-import { isOfficialPlugin, MarketPluginCard, marketSearchText, pluginPublisherName } from "./plugin-catalog.js";
+import { MarketPluginCard, marketSearchText } from "./plugin-catalog.js";
 import { Button, Empty } from "./ui/index.js";
 
 // Discover: every plugin on the market, in groups by what it is, and inside a
@@ -144,21 +144,6 @@ export function discoverGroups(plugins: readonly MarketPlugin[], query: string):
   });
 }
 
-/**
- * What tells a card apart from its neighbours: whose it is when it isn't
- * OhMyGame's, that it is a gateway, and what it makes when that's more than
- * one kind or it is a gateway.
- */
-export function marketFact(plugin: MarketPlugin): string | undefined {
-  const kinds = PROVIDER_KINDS.filter((kind) => plugin.providerKinds?.includes(kind));
-  const gateway = isGatewayPlugin(plugin.categories) && kinds.length > 0;
-  return [
-    ...(isOfficialPlugin(plugin.id) ? [] : [`${t("pluginCatalog.community")} · ${pluginPublisherName(plugin.id)}`]),
-    ...(gateway ? [t("pluginCatalog.gateway")] : []),
-    ...(gateway || kinds.length > 1 ? [kinds.map((kind) => t(`capability.${kind}`)).join(" · ")] : []),
-  ].join(" · ") || undefined;
-}
-
 /** What Discover shows: a section, a group, or All. */
 export type DiscoverShelf = PluginsSection | "all";
 
@@ -217,9 +202,8 @@ function firstFew(shelves: readonly Shelf[]): Shelf[] {
  * rest; a group shows its sections and a section all of it. A search narrows
  * any of them and greys out what it left empty.
  */
-export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen }: {
+export function DiscoverView({ plugins, query, shelf, onShelf, onOpen }: {
   plugins: readonly MarketPlugin[];
-  installed: ReadonlySet<string>;
   /** The page's search, lowercase. */
   query: string;
   shelf: DiscoverShelf;
@@ -239,7 +223,7 @@ export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen
     main.current?.closest<HTMLElement>(".sidebar-page")?.scrollTo({ top: 0 });
   };
   const cards = (list: readonly MarketPlugin[]) => <div className={`plugins-grid${shelf === "all" && !query ? " is-preview" : ""}`}>
-    {list.map((plugin) => <MarketPluginCard key={plugin.id} plugin={plugin} installed={installed.has(plugin.id)} fact={marketFact(plugin)} onOpen={() => onOpen(plugin.id)} />)}
+    {list.map((plugin) => <MarketPluginCard key={plugin.id} plugin={plugin} onOpen={() => onOpen(plugin.id)} />)}
   </div>;
   const everything = groups.flatMap((group) => [group, ...group.sections]);
   const count = (id: DiscoverShelf) => id === "all" ? new Set(groups.flatMap((group) => group.plugins.map((plugin) => plugin.id))).size

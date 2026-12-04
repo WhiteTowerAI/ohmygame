@@ -39,15 +39,14 @@ lists its keywords; picking one searches for it. An
 installed plugin without an icon shows its first letter on a colour its id
 picks (`PluginMonogram`), and `ohmygame-plugin check` warns about it.
 
-The marks beside a plugin's name are defined once (`src/renderer/plugin-marks.tsx`).
-**Official** is the only icon: a solid blue seal on OhMyGame's own plugins,
-bundled, from its `@ohmygame` npm scope, or released from a `WhiteTowerAI/`
-repository. Everything else is a quiet text
-label (**Beta**, **In development**, **Update available**), red
-only when it needs the person (**Stopped**, **Blocked**, a development build
-that failed). Discover and Installed display each publisher as `@publisher`;
-an installed row leaves it out when the seal already says OhMyGame, and for the
-person's own.
+The marks beside a plugin's name are defined once (`src/renderer/plugin-marks.tsx`):
+quiet text labels (**Beta**, **In development**, **Update available**; in a
+list, plain text with no outline), red only when it needs the person
+(**Stopped**, **Blocked**, a development build that failed). Whose a plugin is isn't a mark. Nearly every plugin listed is
+OhMyGame's own (bundled, from its `@ohmygame` npm scope, or released from a
+`WhiteTowerAI/` repository), so Discover and Installed name a publisher, as
+`@publisher`, only for one that isn't, nor for the person's own; a plugin's
+page says whose it is under **Source** or **Publisher**.
 
 - **Installed** and **Mine** open a plugin list alongside its details. Select a plugin to
   see its overview, skills, settings, and management actions. In a narrow
@@ -68,10 +67,11 @@ person's own.
   the id it runs as: what it adds so far, **Keep making**, which opens its
   workspace, and ⋯ or right-click to delete it after asking. A package added
   from a folder or file is someone's release, so it's only in Installed. A row is
-  marked as Discover's are: its name with **On everywhere** when it is on in
-  every project and its state (**Disabled**, stopped, blocked), then
+  marked: its name with, quietly at the end of its line,
+  **On everywhere** when it is on in every project or **Disabled**, and a red
+  badge when it's stopped or blocked; then
   **Community** and the publisher for one not OhMyGame's or the person's own,
-  else its description. The Official seal, Beta, Built-in and the version are
+  else its description. Beta, Built-in and the version are
   on its page.
   Right-clicking a row offers its update, **On in every project**, the log,
   **Edit with AI** for your own plugins, its folder, and **Uninstall** when it
@@ -126,17 +126,19 @@ person's own.
     Search also reads each group's and section's words in both languages, so
     "配音" or "voice" finds every plugin under **AI models · Audio** even when
     it says "speech".
-  - A card is one button. It shows the plugin's icon, or its first letter,
-    then its name, **Installed** when it is, and its description. **Official**
-    and **Beta** are on the plugin's page: nearly every plugin listed is both,
-    so on cards they said nothing. A last line tells cards apart when there is
-    something to tell (`marketFact`): **Community** and the publisher for one
-    not OhMyGame's, and what a provider makes when that's more than one kind
-    (**Image · Video**).
+  - A card is one button: a flat filled card, all of them one height. It
+    shows the plugin's icon, or its first letter, then its name, with
+    `@publisher` (after the avatar, when the main index gives one) at the end
+    of that line for a community plugin, and two lines of its description,
+    room for two kept even when it takes one. A card has no marks: nearly
+    every plugin listed is OhMyGame's, Beta and installed already, so the
+    plugin's page says those, and the sections already sort providers by
+    what they make. Hover moves the fill one step toward the text.
   - A card opens the plugin's page in a dialog over the cards
-    (`DiscoverDialog`), so they stay where they were. It is one size in the
-    middle of the window and shows without motion, so stepping or opening
-    something in it moves nothing; what doesn't fit scrolls inside. ← and → step to the
+    (`DiscoverDialog`), so they stay where they were. It hangs from a fixed
+    top and shows without motion, so stepping keeps its controls where they
+    were; its height follows the page, and what doesn't fit scrolls inside (a
+    Skill's keeps one height, so its columns scroll by themselves). ← and → step to the
     plugin before or after it, in the picked section or All
     (`discoverSequence`); the arrows in its corner do too, unless a field, a
     menu or tabs have focus. The close button, Esc or a click outside
@@ -1871,8 +1873,8 @@ as `waiting: …`), so an app that is already the newest isn't offered it.
   installed plugin's (PNG, WebP or static SVG); a screenshot up to 1 MB as a
   PNG, JPEG or WebP. `GET /plugin-market/avatars/<id>` serves only an avatar
   the main index gives a repository, read from GitHub's avatar host
-  at 96 pixels, up to 256 KB, without following redirects. Avatars show only
-  in the dialog, so a card doesn't wait on GitHub.
+  at 96 pixels, up to 256 KB, without following redirects. A community card
+  and the plugin's page show it once it arrives; neither waits on GitHub.
 
 ## More manifest fields
 

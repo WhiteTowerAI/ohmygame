@@ -267,7 +267,7 @@ describe("plugin catalog browsing", () => {
 
     const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 
-    it("opens on Discover, marking only what's installed, and opens a plugin on its own page", async () => {
+    it("opens on Discover, with no marks on cards, and opens a plugin on its own page", async () => {
       store.push(fromMarket("owned"));
       market = { status: "ready", blocked: [], plugins: [
         listed("picked", { featured: true }), listed("popular", { sourceVerified: true, stars: 1200, repository: "https://github.com/acme/popular" }), listed("owned"),
@@ -288,18 +288,19 @@ describe("plugin catalog browsing", () => {
       const card = (name: string) => [...section("Other").querySelectorAll(".plugin-card")].find((item) => item.textContent?.includes(name))!;
       // A card is one button: it is added from its page.
       expect(card("Market popular").querySelectorAll("button")).toHaveLength(1);
-      expect(card("Market owned").querySelector(".ui-badge")?.textContent).toBe("Installed");
-      // A community plugin says whose it is; OhMyGame's say nothing more.
-      expect(card("Market popular").querySelector(".plugin-card-fact")?.textContent).toBe("Community · @acme");
-      expect(card("Market official").querySelector(".plugin-card-fact")).toBeNull();
-      // Installed is a card's one mark: Official, Beta and a verified source are on the plugin's page.
-      expect(card("Market official").querySelector('[aria-label="Official"]')).toBeNull();
+      // Nearly everything comes installed, so a card doesn't say it; the plugin's page does.
+      expect(card("Market owned").textContent).not.toContain("Installed");
+      // A community plugin says who made it, on its name's line; OhMyGame's say nothing of whose they are.
+      expect(card("Market popular").querySelector("strong .plugin-card-publisher")?.textContent).toBe("@acme");
+      expect(card("Market official").querySelector(".plugin-card-publisher")).toBeNull();
+      // Beta and a verified source are on the plugin's page, not the card.
+      expect(card("Market official").querySelector(".ui-badge")).toBeNull();
       expect(card("Market popular").querySelector('[aria-label="Source verified"]')).toBeNull();
       // Without an icon, a card shows the plugin's first letter, in the same colour each time.
       const letter = card("Market popular").querySelector<HTMLElement>(".plugin-monogram")!;
       expect(letter.textContent).toBe("M");
       expect(letter.style.getPropertyValue("--monogram-hue")).toMatch(/^var\(--hue-[a-z]+\)$/);
-      // With one, its own icon, read from the package file mirror; a publisher's avatar is only on its page.
+      // With one, its own icon, read from the package file mirror; a publisher's avatar is never the tile.
       await vi.waitFor(() => expect(card("Market avatar").querySelector(".plugin-tile img")).toBeTruthy());
       expect(card("Market official").querySelector(".plugin-tile img")).toBeNull();
       expect(card("Market official").querySelector(".plugin-monogram")?.textContent).toBe("M");
@@ -320,7 +321,8 @@ describe("plugin catalog browsing", () => {
       await act(async () => root.render(<Routed tab="discover" />));
       await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".plugin-card-link")].find((item) => item.textContent?.includes("Market official"))!.click());
       expect(document.querySelector(".plugin-head h1")?.textContent).toContain("Market official");
-      expect(document.querySelector('.plugin-head [aria-label="Official"]')).toBeTruthy();
+      // Whose it is shows in its information, not as a seal by its name.
+      expect(document.querySelector('.plugin-head [role="img"]')).toBeNull();
       expect(document.querySelector(".plugin-head")?.textContent).toContain("Beta");
       // It opens over the cards, which stay.
       expect(container.querySelector(".plugins-grid")).not.toBeNull();
@@ -462,10 +464,9 @@ describe("plugin catalog browsing", () => {
       expect(cards(section("Other · Uncategorized"))).toEqual(["Market bare"]);
       await click("All");
       expect([...container.querySelectorAll(".plugins-section")].map((item) => item.getAttribute("aria-label"))).toEqual(["Engines & platforms", "Agents", "AI models", "Creation", "Other"]);
-      // A gateway says so, with what it makes; a service that makes one kind needs neither.
-      expect(card("Market studio").querySelector(".plugin-card-fact")?.textContent).toBe("Community · @acme · Gateway · Language · Image · Video");
-      expect(card("Market canvas").querySelector(".plugin-card-fact")?.textContent).toBe("Community · @acme · Image · Video");
-      expect(card("Market voices").querySelector(".plugin-card-fact")?.textContent).toBe("Community · @acme");
+      // What a provider makes is left to the sections: a card adds only who made it.
+      expect(card("Market studio").querySelector(".plugin-card-text")?.textContent).not.toContain("Gateway");
+      expect(card("Market canvas").querySelector(".plugin-card-publisher")?.textContent).toBe("@acme");
       // A search greys the groups it left empty. A section's name finds what's in it, even when no plugin says that word.
       await search("配音");
       expect(cards()).toEqual(["Market voices"]);
