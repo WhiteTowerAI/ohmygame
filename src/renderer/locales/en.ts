@@ -299,6 +299,9 @@ const en = {
       nameCharacters: "Remove the hidden or control characters.",
       nameReserved: "That name is kept for OhMyGame.",
       nameRateLimited: "You can change your name 5 times a day. Try again tomorrow.",
+      signInMethods: "Sign-in methods",
+      signInMethodsHint: "Link GitHub or Google to this account on the web.",
+      manage: "Manage",
     },
     about: {
       upToDate: "You're up to date",

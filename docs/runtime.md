@@ -1490,6 +1490,10 @@ profile loads, or with a Cloud that predates profiles, the app shows the
 GitHub or Google name, else "OhMyGame Creator"; it never shows the email
 address as a name.
 
+**Sign-in methods › Manage** opens the account site's list of sign-in methods
+(`https://account.ohmygame.ai/?open=sign-in-methods`), where GitHub or Google
+is linked to the account. The app doesn't link sign-ins itself.
+
 ### Community and creator profiles
 
 ![Creator profile with published game covers](assets/community-profile.webp)
