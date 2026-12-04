@@ -1,10 +1,24 @@
 // Pieces both pages share.
 import { Spinner } from "@pawkit/ui";
-import type { ReactNode } from "react";
-import { useGenerating } from "../engine.ts";
+import { lazy, type ReactNode, Suspense } from "react";
+import { pageSettled, useGenerating } from "../engine.ts";
 
+// Loaded after the first screen, with its popover code: on a phone it would slow the first pictures (H3).
+const Account = lazy(async () => {
+  await pageSettled;
+  return { default: (await import("./account.tsx")).Account };
+});
+
+/** The top bar; the account always ends it. */
 export function Bar({ children }: { children: ReactNode }) {
-  return <header className="flex h-[60px] items-center gap-3">{children}</header>;
+  return (
+    <header className="flex h-[60px] items-center gap-3">
+      {children}
+      <Suspense fallback={null}>
+        <Account />
+      </Suspense>
+    </header>
+  );
 }
 
 export function Mark() {

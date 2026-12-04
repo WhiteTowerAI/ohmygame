@@ -4,11 +4,14 @@
 //
 //   bun run build:web && node experiments/web-flows.ts <out-folder> [--lan]
 //
-// Always: New game, then Playtest, then a paid job shows as generating.
+// Always: New game, then Playtest, then a paid job shows as generating, then
+// signing in by emailed code (against a fake sign-in service) and out again.
 // --lan: also pairs a phone-sized browser over this computer's real network
 // address (by QR link and by typed code), plays through it, unpairs. The
 // listener is gone when the script ends.
 import { execFileSync, spawn } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,7 +26,28 @@ mkdirSync(out, { recursive: true });
 const root = path.resolve(import.meta.dirname, "..");
 const omgBinary = path.join(root, "crates/omg/target/debug/omg");
 const work = mkdtempSync(path.join(os.tmpdir(), "omg-web-flows-"));
-const env: Record<string, string | undefined> = { ...process.env, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1" };
+// A fake sign-in service: any email gets the code 123456.
+const auth = createServer((request, response) => {
+  let raw = "";
+  request.on("data", (chunk) => (raw += chunk));
+  request.on("end", () => {
+    const body = raw ? (JSON.parse(raw) as { email?: string; token?: string }) : {};
+    const session = { access_token: "a", refresh_token: "r", expires_in: 3600, user: { id: "u", email: body.email, user_metadata: { full_name: "Pat Example" } } };
+    const ok = !request.url!.startsWith("/auth/v1/verify") || body.token === "123456";
+    response.writeHead(ok ? 200 : 403, { "content-type": "application/json" });
+    response.end(JSON.stringify(request.url!.startsWith("/auth/v1/verify") ? (ok ? session : { msg: "Token has expired or is invalid" }) : {}));
+  });
+});
+await new Promise<void>((resolve) => auth.listen(0, "127.0.0.1", resolve));
+const env: Record<string, string | undefined> = {
+  ...process.env,
+  OMG_HOME: path.join(work, "home"),
+  OMG_NODE: process.execPath,
+  OMG_NO_BROWSER: "1",
+  OMG_TEST_ENTRIES: "1",
+  OMG_AUTH_URL: `http://127.0.0.1:${(auth.address() as AddressInfo).port}`,
+  OMG_AUTH_KEY: "fake",
+};
 if (!flags.includes("--lan")) env.OMG_LAN_ADDRESS = "127.0.0.1";
 else delete env.OMG_LAN_ADDRESS;
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();
@@ -63,6 +87,30 @@ try {
   await page.waitForSelector("text=1 generating", { state: "detached", timeout: 15_000 });
   slow.kill();
   step("a paid job shows as generating, then goes");
+
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.click("button:has-text('Sign in')");
+    await page.waitForSelector("text=Continue with GitHub");
+    await page.screenshot({ path: path.join(out, `sign-in-${scheme}.png`) });
+    await page.fill("input[type=email]", "pat@example.com");
+    await page.click("button:has-text('Email me a code')");
+    await page.fill("input[aria-label=Code]", "000000");
+    await page.click("form button:has-text('Sign in')");
+    await page.waitForSelector("text=That code is wrong or has expired.");
+    if (!(await page.isEnabled("form button:has-text('Sign in')"))) throw new Error("Sign in stays disabled after a wrong code");
+    await page.screenshot({ path: path.join(out, `sign-in-code-${scheme}.png`) });
+    await page.fill("input[aria-label=Code]", "123456");
+    await page.click("form button:has-text('Sign in')");
+    await page.click("[aria-label='Account: Pat Example']");
+    await page.waitForSelector("text=pat@example.com");
+    await page.screenshot({ path: path.join(out, `signed-in-${scheme}.png`) });
+    if (omg(["whoami"]) !== "Signed in as Pat Example (pat@example.com).") throw new Error("The engine isn't signed in");
+    await page.click("button:has-text('Sign out')");
+    await page.waitForSelector("button:has-text('Sign in')");
+    if (!omg(["whoami"]).startsWith("Not signed in")) throw new Error("The engine is still signed in");
+  }
+  step("signing in by emailed code from the top bar, a wrong code first, then out again (dark and light)");
 
   if (flags.includes("--lan")) {
     for (const [index, scheme] of (["dark", "light"] as const).entries()) {
@@ -111,5 +159,6 @@ try {
   } catch {
     // Not running.
   }
+  auth.close();
   rmSync(work, { recursive: true, force: true });
 }

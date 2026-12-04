@@ -19,6 +19,14 @@ export const CONFIG_KEYS = {
     env: "OMG_LEGACY_ROOT",
     path: true,
   },
+  "auth.url": {
+    description: "The sign-in service (Supabase Auth) address, e.g. https://<project>.supabase.co",
+    env: "OMG_AUTH_URL",
+  },
+  "auth.key": {
+    description: "The sign-in service's public (publishable) key",
+    env: "OMG_AUTH_KEY",
+  },
 } satisfies Record<string, KeySpec>;
 
 export type ConfigKey = keyof typeof CONFIG_KEYS;

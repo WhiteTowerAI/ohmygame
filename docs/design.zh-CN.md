@@ -64,6 +64,16 @@
 - 没配对的手机看到「This device isn't paired」，提示在电脑上跑 `omg pair`。
 - 安全规则见 [decisions.md](decisions.md)（2026-12-04 第一条）。
 
+## 登录（M4 任务 3）
+
+![](design/shots/sign-in-light.png)
+
+- 顶栏最右边：没登录是「Sign in」，登录了是头像（名字首字母）。点开是一个小弹层：名字、邮箱、「Sign out」（[截图](design/shots/signed-in-dark.png)）。
+- 登录弹层：电脑上是「Continue with GitHub」「Continue with Google」，下面一条线，再是邮箱输入框和「Email me a code」；手机上只有邮箱（浏览器登录回不到手机，见 [H7](../experiments/H7/RESULT.md)）。发了码以后原地换成验证码输入框。
+- 点 GitHub 以后弹层写「Finish signing in in the browser tab that opened.」和「Cancel」；关掉弹层也会取消等待。
+- 弹层扁平：一圈细线、没有阴影、没有弹出动画（PawKit 的 Popover 默认都有，这里关掉）。
+- 账号这一块在页面加载一秒后才加载（和事件流一样），手机首屏不等它。命令行里登录或退出后，切回网页就会更新。
+
 ## 取舍
 
 - **一个强调色**（蓝紫，暗色更亮）：只用在「New game」「Playtest」和选中的标签上。绿色只用来表示「没有报错」。

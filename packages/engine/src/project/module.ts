@@ -33,12 +33,15 @@ export function projectModule(): EngineModule {
       await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response);
     });
     const remember = (root: string, force = false) => registry.record(root, { force }).catch((cause: unknown) => log(`projects: ${cause instanceof Error ? cause.message : String(cause)}`));
-    // Working in a project with any project command makes it known.
+    // Working in a project with any project command makes it known. Stopping waits for these, so none writes after.
+    const noting = new Set<Promise<unknown>>();
     onCall((entry, cwd) => {
       if (entry.scope !== "project" || !cwd) return;
-      void findProject(cwd)
+      const note = findProject(cwd)
         .then((root) => (root ? remember(root) : undefined))
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => noting.delete(note));
+      noting.add(note);
     });
     catalog.register(
       defineEntry({
@@ -165,7 +168,12 @@ export function projectModule(): EngineModule {
       }),
     );
     // A project made just before the engine stops is still written down.
-    return { stop: () => registry.flush() };
+    return {
+      stop: async () => {
+        await Promise.all(noting);
+        await registry.flush();
+      },
+    };
   };
 }
 

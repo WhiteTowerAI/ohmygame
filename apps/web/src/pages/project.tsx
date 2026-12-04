@@ -48,6 +48,7 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
         <>
           <Bar>
             <Crumb name={name} />
+            <div className="flex-1" />
           </Bar>
           <p className="mt-[120px] text-center text-[13px] text-fg-2">No project called {name} here.</p>
         </>

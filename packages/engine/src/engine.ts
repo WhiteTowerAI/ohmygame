@@ -3,6 +3,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, write
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor } from "@omg/protocol";
+import { Account, accountEntries } from "./account.ts";
 import { EntryCatalog } from "./catalog.ts";
 import { Config, configEntries } from "./config.ts";
 import { coreEntries } from "./entries/core.ts";
@@ -13,7 +14,7 @@ import { Jobs } from "./jobs.ts";
 import { Devices, Lan, lanEntries } from "./lan.ts";
 import type { EngineModule } from "./module.ts";
 import { createEngineServer, type RouteHandler } from "./server.ts";
-import { WebAccess, webDirectory, webEntries } from "./web.ts";
+import { openBrowser, WebAccess, webDirectory, webEntries } from "./web.ts";
 
 export const ENGINE_VERSION = "0.1.0-next";
 
@@ -31,6 +32,8 @@ export interface EngineOptions {
   modules?: EngineModule[];
   /** This computer's address on the local network; by default found from its network interfaces. */
   lanAddress?: () => string | undefined;
+  /** For talking to the sign-in service; tests pass a fake. */
+  fetch?: typeof fetch;
 }
 
 export interface RunningEngine {
@@ -102,8 +105,10 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const routes = new Map<string, RouteHandler>();
   let url = "";
   catalog.register(...webEntries(web, () => url));
+  const account = new Account(home, config, options.fetch);
+  catalog.register(...accountEntries(account, () => url, openBrowser));
   const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, webDirectory: webDirectory(), routes };
-  const server = createEngineServer({ ...shared, token, web });
+  const server = createEngineServer({ ...shared, token, web, account });
   const lan: Lan = new Lan({
     devices: new Devices(home),
     makeServer: () => createEngineServer({ ...shared, lan }),
@@ -122,7 +127,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const { port } = server.address() as AddressInfo;
   url = `http://127.0.0.1:${port}`;
   const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
-  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, activity: () => touch(), onCall: (listener) => void callListeners.push(listener), route: (name, handler) => void routes.set(name, handler), lan }));
+  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, activity: () => touch(), onCall: (listener) => void callListeners.push(listener), route: (name, handler) => void routes.set(name, handler), lan, account }));
   writeCatalog();
   catalog.onChange = () => {
     writeCatalog();

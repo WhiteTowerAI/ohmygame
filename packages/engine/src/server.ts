@@ -6,6 +6,7 @@ import type { EntryCatalog } from "./catalog.ts";
 import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
 import type { Jobs } from "./jobs.ts";
+import { CALLBACK_PATH, type Account } from "./account.ts";
 import { deviceCookie, type Lan } from "./lan.ts";
 import { serveApp, sessionCookie, type WebAccess } from "./web.ts";
 
@@ -39,6 +40,8 @@ export interface ServerOptions {
   routes?: Map<string, RouteHandler>;
   /** Set for the local network listener: paired devices, and the Host they must use. */
   lan?: Lan;
+  /** Takes the browser back from signing in, at /auth/callback/<id>; this computer's listener only. */
+  account?: Account;
 }
 
 export function createEngineServer(options: ServerOptions): Server {
@@ -64,6 +67,7 @@ export function createEngineServer(options: ServerOptions): Server {
     // On the network, only the address phones were given: a page on another name that resolves here (DNS rebinding) gets nothing.
     if (options.lan && request.headers.host !== options.lan.host) return fail(response, new EngineError("not_found", "Unknown host"));
     if (parts[0] !== "v1") {
+      if (request.method === "GET" && options.account && url.pathname.startsWith(CALLBACK_PATH)) return options.account.callback(url, response);
       if (request.method === "GET" && (options.web || options.lan)) return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""));
       return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
     }

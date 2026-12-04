@@ -1,6 +1,7 @@
 import type { EntryCatalog } from "./catalog.ts";
 import type { EntryDescriptor } from "@omg/protocol";
 import type { Config } from "./config.ts";
+import type { AccountAccess } from "./account.ts";
 import type { LanAccess } from "./lan.ts";
 import type { RouteHandler } from "./server.ts";
 
@@ -21,6 +22,8 @@ export interface ModuleContext {
   route(name: string, handler: RouteHandler): void;
   /** The local network listener, for serving paired devices too. */
   lan: LanAccess;
+  /** The signed-in account, for calling the cloud. */
+  account: AccountAccess;
 }
 
 /** A part of the engine that adds entries and may own processes, such as the legacy bridge. */

@@ -4,6 +4,15 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **The sign-in service's address and public key are settings
+  (`auth.url`, `auth.key`, or `OMG_AUTH_URL`, `OMG_AUTH_KEY`), not in the
+  source.** OhMyGame keeps them out of its repository too (GitHub variables,
+  set at build time); M5's build gives Next its defaults the same way. Until
+  then `omg login` says what to set. Signing out ends only this engine's
+  session (`scope=local`), not the person's other devices. The web UI loads
+  the account control a second after the page: earlier, its popover code and
+  request cost a phone's first screen about 40 ms (H3).
+
 - **The engine holds one account session, signed in by browser (PKCE to
   `127.0.0.1`) or by emailed code; no device code.** Production Supabase has
   email, GitHub and Google on; the old desktop app already returns OAuth to a

@@ -238,7 +238,7 @@ describe("omg mcp", () => {
     expect(invalid.isError).toBe(true);
     expect(invalid.content[0].text).toContain("/times");
     expect(invalid.content[0].text).toContain("Next: check the tool's input schema");
-    expect((await callTool("test_fail", { code: "auth_required" })).content[0].text).toContain("Next: run `omg login` in a terminal");
+    expect((await callTool("test_fail", { code: "auth_required" })).content[0].text).toContain("Next: call the login tool");
     expect(await callTool("nope")).toMatchObject({ isError: true, content: [{ text: "Unknown tool nope" }] });
     expect((await callTool("job_get", { job_id: "missing" })).isError).toBe(true);
     child.stdin!.end();

@@ -33,15 +33,16 @@ export function fileUrl(root: string, file: string): string {
   return `/v1/files?${new URLSearchParams({ root, path: relative })}`;
 }
 
+const pageLoaded = new Promise<void>((resolve) => {
+  if (document.readyState === "complete") resolve();
+  else addEventListener("load", () => resolve(), { once: true });
+});
+
 /**
- * A second after the page has loaded. The event stream holds one of the browser's six connections to the
+ * A second after the page has loaded, for what the first screen can do without (H3). The event stream holds one of the browser's six connections to the
  * engine for good; opened at once, it slows the first screen's pictures on a phone (H3).
  */
-const pageSettled = new Promise<void>((resolve) => {
-  const later = () => setTimeout(resolve, 1000);
-  if (document.readyState === "complete") later();
-  else addEventListener("load", later, { once: true });
-});
+export const pageSettled = pageLoaded.then(() => new Promise<void>((resolve) => setTimeout(resolve, 1000)));
 
 /** Generation jobs (paid entries) running now, kept current from the event stream; only those in `root` when given. */
 export function useGenerating(paid: Set<string>, root?: string, onFinished?: (job: JobState) => void): JobState[] {

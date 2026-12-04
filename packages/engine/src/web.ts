@@ -130,7 +130,7 @@ export async function serveApp(folder: string | undefined, pathname: string, res
 }
 
 /** Opens `url` in the person's browser, best effort. */
-function openBrowser(url: string): boolean {
+export function openBrowser(url: string): boolean {
   const [command, ...args] =
     process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
   try {
