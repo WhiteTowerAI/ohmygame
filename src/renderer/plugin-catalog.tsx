@@ -5,7 +5,7 @@ import type { MarketPlugin } from "../shared/plugins.js";
 import { PLUGIN_PROJECT_KINDS } from "../shared/project-runtime.js";
 import { readPluginMarketAvatar, readPluginMarketImage } from "./api.js";
 import { language, t } from "./i18n.js";
-import { ExternalLink } from "./icons.js";
+import { Check, ExternalLink } from "./icons.js";
 import { PluginMonogram } from "./plugin-icons.js";
 import { formatBytes } from "./format-bytes.js";
 import { PluginMarks } from "./plugin-marks.js";
@@ -131,28 +131,23 @@ export function MarketTile({ plugin, large = false }: { plugin: MarketPlugin; la
 }
 
 /** Who publishes a market plugin, after their GitHub avatar when the index has one and it can be read. */
-function Publisher({ plugin }: { plugin: MarketPlugin }): ReactNode {
+function Publisher({ plugin, className = "" }: { plugin: MarketPlugin; className?: string }): ReactNode {
   const avatar = useMarketAvatar(plugin.avatar);
-  return <span className="plugin-publisher">
+  return <span className={`plugin-publisher ${className}`.trim()}>
     {avatar ? <img src={avatar} alt="" aria-hidden="true" /> : null}
-    {pluginPublisherName(plugin.id)}
+    <span className="plugin-publisher-name">{pluginPublisherName(plugin.id)}</span>
   </span>;
 }
 
-/** Official and Beta are on its page; a card only says it's installed. */
-function MarketBadges({ plugin, installed = false, card = false }: { plugin: MarketPlugin; installed?: boolean; card?: boolean }): ReactNode {
-  return <PluginMarks official={!card && isOfficialPlugin(plugin.id)} marks={[!card && plugin.beta && "beta", installed && "installed"]} />;
-}
-
 /**
- * A plugin on the market, as a whole card that opens its page: its icon, name,
- * Installed when it is, two lines of what it does, and a line of what tells it
- * apart, when there is something.
+ * A plugin on the market, as a row that opens its page: its icon, its name
+ * with Installed when it is, two lines of what it does, and who made it when
+ * that isn't OhMyGame. Nearly every plugin is OhMyGame's, so saying so on each
+ * would say nothing; the few that aren't stand out by their author.
  */
-export function MarketPluginCard({ plugin, installed = false, fact, onOpen }: {
+export function MarketPluginCard({ plugin, installed = false, onOpen }: {
   plugin: MarketPlugin;
   installed?: boolean;
-  fact?: string | undefined;
   onOpen: () => void;
 }): ReactNode {
   return <article className="plugin-card">
@@ -161,10 +156,10 @@ export function MarketPluginCard({ plugin, installed = false, fact, onOpen }: {
       <span className="plugin-card-text">
         <strong>
           <span className="plugin-card-name">{plugin.displayName}</span>
-          <MarketBadges plugin={plugin} installed={installed} card />
+          {installed ? <span className="plugin-card-installed"><Check size="xs" />{t("plugins.installed")}</span> : null}
         </strong>
         <small>{plugin.description}</small>
-        {fact ? <span className="plugin-card-fact">{fact}</span> : null}
+        {isOfficialPlugin(plugin.id) ? null : <Publisher plugin={plugin} className="plugin-card-publisher" />}
       </span>
     </button>
   </article>;
@@ -249,7 +244,7 @@ export function MarketPluginPage({ plugin, getDisabled, onGet, onSearch }: {
   const shots = useMarketImages("screenshot", plugin.source, (plugin.screenshots ?? []).map((shot) => shot.path));
   return <div className="plugin-page">
     <PluginHead tile={<MarketTile plugin={plugin} large />} title={plugin.displayName} description={plugin.description}
-      badges={<MarketBadges plugin={plugin} />}>
+      badges={<PluginMarks marks={[plugin.beta && "beta"]} />}>
       <div className="plugin-head-actions">
         {/* None of its versions runs on this app, so adding it would be refused. */}
         <Button variant="primary" disabled={getDisabled || plugin.needsApp === plugin.version} onClick={onGet}>{t("pluginCatalog.get")}</Button>

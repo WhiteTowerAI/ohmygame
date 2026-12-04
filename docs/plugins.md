@@ -39,15 +39,14 @@ lists its keywords; picking one searches for it. An
 installed plugin without an icon shows its first letter on a colour its id
 picks (`PluginMonogram`), and `ohmygame-plugin check` warns about it.
 
-The marks beside a plugin's name are defined once (`src/renderer/plugin-marks.tsx`).
-**Official** is the only icon: a solid blue seal on OhMyGame's own plugins,
-bundled, from its `@ohmygame` npm scope, or released from a `WhiteTowerAI/`
-repository. Everything else is a quiet text
-label (**Beta**, **In development**, **Update available**), red
+The marks beside a plugin's name are defined once (`src/renderer/plugin-marks.tsx`):
+quiet text labels (**Beta**, **In development**, **Update available**), red
 only when it needs the person (**Stopped**, **Blocked**, a development build
-that failed). Discover and Installed display each publisher as `@publisher`;
-an installed row leaves it out when the seal already says OhMyGame, and for the
-person's own.
+that failed). Whose a plugin is isn't a mark. Nearly every plugin listed is
+OhMyGame's own (bundled, from its `@ohmygame` npm scope, or released from a
+`WhiteTowerAI/` repository), so Discover and Installed name a publisher, as
+`@publisher`, only for one that isn't, nor for the person's own; a plugin's
+page says whose it is under **Source** or **Publisher**.
 
 - **Installed** and **Mine** open a plugin list alongside its details. Select a plugin to
   see its overview, skills, settings, and management actions. In a narrow
@@ -71,7 +70,7 @@ person's own.
   marked as Discover's are: its name with **On everywhere** when it is on in
   every project and its state (**Disabled**, stopped, blocked), then
   **Community** and the publisher for one not OhMyGame's or the person's own,
-  else its description. The Official seal, Beta, Built-in and the version are
+  else its description. Beta, Built-in and the version are
   on its page.
   Right-clicking a row offers its update, **On in every project**, the log,
   **Edit with AI** for your own plugins, its folder, and **Uninstall** when it
@@ -126,17 +125,18 @@ person's own.
     Search also reads each group's and section's words in both languages, so
     "配音" or "voice" finds every plugin under **AI models · Audio** even when
     it says "speech".
-  - A card is one button. It shows the plugin's icon, or its first letter,
-    then its name, **Installed** when it is, and its description. **Official**
-    and **Beta** are on the plugin's page: nearly every plugin listed is both,
-    so on cards they said nothing. A last line tells cards apart when there is
-    something to tell (`marketFact`): **Community** and the publisher for one
-    not OhMyGame's, and what a provider makes when that's more than one kind
-    (**Image · Video**).
+  - A card is one button, a row on the page with no box behind it until
+    hovered. It shows the plugin's icon, or its first letter, then its name
+    with **Installed** at the end of the line when it is, two lines of its
+    description, and for a community plugin the publisher's avatar and
+    `@publisher` on a line of their own. With no box, a row taller than its
+    neighbour shows as space. **Beta** and what a provider makes are on the
+    plugin's page: nearly every plugin listed is Beta, and the sections already
+    sort providers by what they make.
   - A card opens the plugin's page in a dialog over the cards
-    (`DiscoverDialog`), so they stay where they were. It is one size in the
-    middle of the window and shows without motion, so stepping or opening
-    something in it moves nothing; what doesn't fit scrolls inside. ← and → step to the
+    (`DiscoverDialog`), so they stay where they were. It hangs from a fixed
+    top and shows without motion, so stepping keeps its controls where they
+    were; its height follows the page, and what doesn't fit scrolls inside. ← and → step to the
     plugin before or after it, in the picked section or All
     (`discoverSequence`); the arrows in its corner do too, unless a field, a
     menu or tabs have focus. The close button, Esc or a click outside

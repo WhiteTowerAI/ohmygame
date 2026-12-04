@@ -1,10 +1,11 @@
 /* What a Discover card opens, over the cards. See discover-dialog.tsx. */
 
-/* In the middle of the window, at one size whatever is open, so opening something
-   inside it or stepping to the next card moves nothing; what doesn't fit scrolls
-   inside. It shows at once, with no motion: it opens often. */
+/* Hung from a fixed top, so its controls stay put while stepping between cards;
+   its height follows what is open, and what doesn't fit scrolls inside. It
+   shows at once, with no motion: it opens often. */
 .discover-dialog-backdrop {
-  padding: 40px;
+  align-items: start;
+  padding: max(48px, 9vh) 40px 40px;
   animation: none;
 }
 
@@ -12,8 +13,9 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  width: min(960px, 100%);
-  height: min(600px, calc(100vh - 80px));
+  width: min(840px, 100%);
+  min-height: min(420px, calc(100vh - max(48px, 9vh) - 40px));
+  max-height: calc(100vh - max(48px, 9vh) - 40px);
   border-radius: var(--radius-xl);
   background: var(--color-surface);
   box-shadow: var(--shadow-overlay);
@@ -24,8 +26,9 @@
 .discover-dialog-controls {
   position: absolute;
   z-index: var(--z-above);
-  top: var(--space-3);
-  right: var(--space-3);
+  /* on the head's line, level with its buttons, ending where the content does */
+  top: var(--space-6);
+  right: var(--space-6);
   display: flex;
   gap: 2px;
   padding: 2px;
@@ -41,13 +44,19 @@
   padding: var(--space-6);
   outline: none;
   overscroll-behavior: contain;
+  /* its scrollbar shows only while the pointer is over it */
+  scrollbar-color: transparent transparent;
   /* A long path or address in a description wraps rather than running under the side column. */
   overflow-wrap: anywhere;
 }
 
+.discover-dialog-body:hover {
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
 /* A plugin's page in it: its head clear of the controls, and one column when narrow. */
 .discover-dialog .plugin-head {
-  padding-right: 104px;
+  padding-right: 96px;
 }
 
 @container (max-width: 640px) {
