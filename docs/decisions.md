@@ -4,6 +4,12 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **`omg play` renders WebGL on the GPU on macOS (`--use-angle=metal`).** The
+  headless shell otherwise falls back to SwiftShader: 2.6 fps against 63 for
+  a three.js scene, and 17–28 s against 8–13 s per heavy 3D playtest (H5).
+  Other systems keep software rendering until measured; CI has no GPU. A step
+  that can't be done now ends the steps and keeps the report instead of
+  failing the whole playtest.
 - **The engine owns projects; the old app learns of one when a bridged
   command first needs it.** `omg init` writes `ohmygame.json` as
   `{"type": "general"}`, the old app's own format for a web game, so the old

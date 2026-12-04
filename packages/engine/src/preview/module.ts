@@ -174,10 +174,11 @@ export function previewModule(): EngineModule {
             progress: (message) => context.progress(message),
           });
           const section = (title: string, lines: string[]) => (lines.length ? [`${title} (${lines.length}):`, ...lines.map((line) => `  ${line}`)] : []);
-          const clean = !report.errors.length && !report.failedRequests.length && !report.console.some((line) => line.startsWith("error"));
+          const clean = !report.stoppedAt && !report.errors.length && !report.failedRequests.length && !report.console.some((line) => line.startsWith("error"));
           const text = [
             `Played ${report.title ? `"${report.title}"` : preview.url} with ${steps.length} step${steps.length === 1 ? "" : "s"}; ${report.screenshots.length} screenshot${report.screenshots.length === 1 ? "" : "s"}.`,
             ...(clean ? ["No errors."] : []),
+            ...(report.stoppedAt ? [`Stopped at ${report.stoppedAt}. The last screenshot shows where.`] : []),
             ...section("Page errors", report.errors),
             ...section("Failed loads", report.failedRequests),
             ...section("Console", report.console),

@@ -201,7 +201,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 - [x] **1. 预览服务**：引擎给项目开一个本机静态预览（`omg preview`，打印地址；项目里有 `ohmygame.json` 的开发命令时再说），引擎停时一起停。
 - [x] **2. 无头试玩**：`omg play` 用无头 Chromium 打开预览，按给定的按键序列操作（`--press`、`--hold`、等待），返回截图文件、控制台错误、页面报错；Agent 看截图、看错误。先定浏览器从哪来（系统 Chrome、Playwright 下载的、或者引擎自带），记进 decisions。
 - [x] **3. 试玩钩子**：游戏可以在 `window.__OHMYGAME_PLAYTEST__` 上暴露状态（分数、生命等），`omg play` 读出来放进结果；Skill 里教 Agent 加这个钩子。
-- [ ] **4. H5**：拿旧版的示例游戏和 H1 做出来的三个游戏跑 `omg play`，看截图、输入、报错够不够用；写 `experiments/H5/RESULT.md`。
+- [x] **4. H5**：拿旧版的示例游戏和 H1 做出来的三个游戏跑 `omg play`，看截图、输入、报错够不够用；写 `experiments/H5/RESULT.md`。
 - [x] **5. 生成到指定路径**：`omg gen ... --save-as assets/player.png`，生成完复制到项目里的这个路径（H1 里三组都手动复制）。
 - [x] **6. 引擎自己的项目**：`omg new <name>` 用模板建一个最小网页游戏（`index.html` + `ohmygame.json`）并登记；`init` 不再依赖旧版就能用（旧版需要时再同步登记）。
 - [ ] **7. H1 第二轮**：带上试玩重跑三组，每组 3 次，看 Agent 会不会自己试玩、发现并修 bug。

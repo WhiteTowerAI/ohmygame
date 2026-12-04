@@ -21,6 +21,10 @@ type Step =
   | { kind: "type"; text: string }
   | { kind: "shot" };
 
+// The headless shell renders WebGL in software (SwiftShader) unless told otherwise: 2.6 fps
+// against 63 on an M4 for a three.js scene (H5). Elsewhere software stays, as on CI.
+const GPU_ARGS = process.platform === "darwin" ? ["--use-angle=metal"] : [];
+
 const keyName = (key: string) => ALIASES[key.toLowerCase()] ?? key;
 
 /** Reads the steps before anything starts, so a typo costs nothing. */
@@ -90,6 +94,8 @@ export interface PlayReport {
   failedRequests: string[];
   /** What the game put in `window.__OHMYGAME_PLAYTEST__`, if anything. */
   state?: unknown;
+  /** The step that could not be done; the steps after it were skipped. */
+  stoppedAt?: string;
 }
 
 export async function play(options: PlayOptions): Promise<PlayReport> {
@@ -104,7 +110,7 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
   const browser = await chromium.launch({
     executablePath: browserPath.path,
     headless: true,
-    args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio"],
+    args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...GPU_ARGS],
   }).catch((cause: unknown) => {
     throw new EngineError("unavailable", `Could not start the browser at ${browserPath.path}: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`, { next: BROWSER_HELP });
   });
@@ -118,6 +124,8 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
     page.on("console", (message) => {
       // Already reported, with the path, under failed loads.
       if (message.text().startsWith("Failed to load resource")) return;
+      // Chromium's note that a screenshot read the GPU's pixels: caused by playtesting, not the game.
+      if (message.text().includes("GL Driver Message") && message.text().includes("ReadPixels")) return;
       if ((message.type() === "error" || message.type() === "warning") && report.console.length < 50) report.console.push(`${message.type()}: ${message.text()}`);
     });
     page.on("requestfailed", (request) => report.failedRequests.push(`${request.method()} ${local(request.url())}: ${request.failure()?.errorText ?? "failed"}`));
@@ -136,7 +144,14 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
     for (const [index, step] of options.steps.entries()) {
       if (options.signal.aborted) throw new EngineError("cancelled", "Playtest cancelled");
       options.progress(`Step ${index + 1} of ${options.steps.length}`);
-      await runStep(page, step, shot);
+      try {
+        await runStep(page, step, shot);
+      } catch (cause) {
+        if (options.signal.aborted || !(cause instanceof StepError)) throw cause;
+        // Keep what was seen so far, and show where the player got stuck.
+        report.stoppedAt = `step ${index + 1} of ${options.steps.length}: ${cause.message}`;
+        break;
+      }
     }
     await shot();
     report.title = await page.title();
@@ -175,14 +190,30 @@ async function runStep(page: Page, step: Step, shot: () => Promise<void>): Promi
     case "click":
       return page.mouse.click(step.x, step.y);
     case "clickSelector":
-      return page.click(step.selector, { timeout: 5_000 }).catch(() => {
-        throw new EngineError("failed", `Nothing to click at ${step.selector}`);
+      // A busy game (a slow renderer) can keep Playwright waiting after the click; the player has clicked by then.
+      return page.click(step.selector, { timeout: 5_000, noWaitAfter: true }).catch(async (cause: unknown) => {
+        const count = await page.locator(step.selector).count().catch(() => 0);
+        const why = count ? whyNotClickable(cause) : "nothing matches it";
+        throw new StepError(`could not click ${step.selector}: ${why}`);
       });
     case "type":
       return page.keyboard.type(step.text);
     case "shot":
       return shot();
   }
+}
+
+class StepError extends Error {}
+
+/** Playwright's reason a matching element could not be clicked, shortly. */
+function whyNotClickable(cause: unknown): string {
+  const log = cause instanceof Error ? cause.message : String(cause);
+  const cover = /(<[^>\n]{1,80}>)[^\n]*intercepts pointer events/.exec(log);
+  if (cover || /intercepts pointer events/.test(log)) return `another element covers it${cover ? ` (${cover[1]})` : ""}`;
+  if (/not visible/.test(log)) return "it is not visible";
+  if (/not enabled|disabled/.test(log)) return "it is disabled";
+  if (/not stable/.test(log)) return "it keeps moving";
+  return "it did not become clickable within 5 seconds";
 }
 
 /** Keeps the latest runs' screenshots only. */

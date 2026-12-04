@@ -103,6 +103,16 @@ describe("play", () => {
     await expect(client().run("play", { step: ["wait 40000", "wait 30000"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("60 seconds") } });
   });
 
+  test("a step that can't be done stops the steps but keeps the report", async () => {
+    writeFileSync(path.join(game, "index.html"), "<title>Menu</title><button disabled>Start</button>");
+    const result = await client().run("play", { step: ["shot", "click text=Start", "press Space"], settle: 0 });
+    expect(result.text).toContain("Stopped at step 2 of 3: could not click text=Start: it is disabled.");
+    expect(result.text).not.toContain("No errors.");
+    expect((result.data as { screenshots: string[] }).screenshots).toHaveLength(2);
+    const missing = await client().run("play", { step: ["click #nothing"], settle: 0 });
+    expect(missing.text).toContain("could not click #nothing: nothing matches it");
+  }, 60_000);
+
   test("a clean game says so, and cancelling stops the browser", async () => {
     writeFileSync(path.join(game, "index.html"), "<title>Clean</title><p>ok</p>");
     expect((await client().run("play", { settle: 0 })).text).toContain("No errors.");
