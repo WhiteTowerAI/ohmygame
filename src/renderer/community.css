@@ -13,18 +13,10 @@
   font-size: var(--text-md);
 }
 
-/* The title row of .sidebar-page-header, with a way back before the title. */
+/* The row of .sidebar-page-header: the way back, then the page's actions. */
 .community-page .community-page-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: var(--space-3);
-  min-height: 34px;
   padding-bottom: 0;
-}
-
-.community-page-head .ui-input {
-  width: min(240px, 100%);
 }
 
 .community-back {
@@ -42,8 +34,19 @@
   gap: var(--space-2);
 }
 
+.community-filters-end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+
+.community-filters-end > * {
+  flex: none;
+}
+
 .community-filters .ui-input {
-  width: min(200px, 100%);
+  width: 200px;
 }
 
 /* Holds the empty state where the grid would be, tall enough to sit in the
@@ -80,6 +83,11 @@
   min-width: 0;
 }
 
+/* The list starts with its filters, level with the other pages' first row. */
+.community-list {
+  padding-top: calc(var(--space-6) + var(--space-2));
+}
+
 .community-section-head.is-sticky {
   position: sticky;
   top: 0;
@@ -94,8 +102,22 @@
 .community-grid {
   isolation: isolate;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  --community-columns: 4;
+  grid-template-columns: repeat(var(--community-columns), minmax(0, 1fr));
   gap: var(--space-6) var(--space-4);
+}
+
+/* Four across at most, as Home's shelves (home.css). */
+@container community (max-width: 760px) {
+  .community-grid {
+    --community-columns: 3;
+  }
+}
+
+@container community (max-width: 640px) {
+  .community-grid {
+    --community-columns: 2;
+  }
 }
 
 .community-card {
@@ -256,6 +278,7 @@
   color: inherit;
   font: inherit;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .community-like {
@@ -532,9 +555,13 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .community-page-head .ui-input,
-  .community-filters .ui-input {
+  .community-filters-end {
     width: 100%;
+  }
+
+  .community-filters-end .ui-input {
+    flex: 1;
+    min-width: 0;
   }
 }
 

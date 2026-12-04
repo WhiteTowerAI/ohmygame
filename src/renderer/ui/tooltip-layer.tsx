@@ -1,0 +1,188 @@
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
+
+/** How long the pointer rests on a control before its tip shows. */
+const SHOW_DELAY_MS = 450;
+/** After a tip hides, the next one within this time shows at once, as when running along a toolbar. */
+const WARM_MS = 600;
+const GAP = 6;
+const EDGE = 8;
+/**
+ * Where a claimed `title` waits while its tip shows. The `title` itself is left
+ * empty rather than removed, which keeps the browser's own tooltip away and
+ * lets a page that removes the title meanwhile be seen doing so.
+ */
+const HELD_TITLE = "data-ui-title";
+/** Marks an `aria-label` lent from the title to a control the title alone names. */
+const LENT_LABEL = "data-ui-title-label";
+const SOURCES = `[title], [${HELD_TITLE}], [data-tooltip]`;
+
+/**
+ * Shows every control's `title` (and `data-tooltip`) as the app's own tip, in
+ * place of the browser's: the same look as `Tooltip`, sooner, and on keyboard
+ * focus too. Mount it once. The `title` is held aside only while its tip shows,
+ * then put back, so it still names the control for assistive technology; a
+ * control named by its title alone keeps that name as its `aria-label`
+ * meanwhile. A frame's `title` names the frame and shows no tip.
+ */
+export function TooltipLayer() {
+  const [tip, setTip] = useState<{ text: string; anchor: Element }>();
+  useEffect(() => {
+    let current: Element | undefined;
+    // A control clicked while its tip showed keeps it hidden until the pointer leaves it.
+    let quiet: Element | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let warmUntil = 0;
+    let shown = false;
+    let watch: ReturnType<typeof setInterval> | undefined;
+    // The page changed the control's title, or opened what it controls.
+    const changes = new MutationObserver(() => {
+      if (!current) return;
+      if (current.getAttribute("aria-expanded") === "true" || current.getAttribute("title") === null) return hide();
+      hold(current);
+      if (shown) setTip({ text: textOf(current), anchor: current });
+    });
+
+    function hold(element: Element) {
+      const title = element.getAttribute("title");
+      if (!title) return;
+      element.setAttribute(HELD_TITLE, title);
+      element.setAttribute("title", "");
+      // A control the title alone names keeps that name while it is held.
+      const named = element.hasAttribute("aria-label") || element.hasAttribute("aria-labelledby") || element.textContent?.trim();
+      if (element.hasAttribute(LENT_LABEL) || !named) {
+        element.setAttribute("aria-label", title);
+        element.setAttribute(LENT_LABEL, "");
+      }
+    }
+    function release(element: Element) {
+      const title = element.getAttribute(HELD_TITLE);
+      if (title === null) return;
+      element.removeAttribute(HELD_TITLE);
+      if (element.hasAttribute(LENT_LABEL)) {
+        element.removeAttribute(LENT_LABEL);
+        element.removeAttribute("aria-label");
+      }
+      // Put back only into the title left empty; one the page removed stays removed.
+      if (element.getAttribute("title") === "") element.setAttribute("title", title);
+    }
+    function textOf(element: Element): string {
+      return (element.getAttribute("title") || element.getAttribute(HELD_TITLE) || element.getAttribute("data-tooltip") || "").trim();
+    }
+    function sourceOf(node: EventTarget | null): Element | undefined {
+      // A frame's title names the frame; it is not a tip.
+      if (!(node instanceof Element) || node instanceof HTMLIFrameElement) return undefined;
+      // An open menu covers what its button's tip would say.
+      const element = node.closest(SOURCES);
+      return element && element.getAttribute("aria-expanded") !== "true" ? element : undefined;
+    }
+    function hide() {
+      clearTimeout(timer);
+      clearInterval(watch);
+      changes.disconnect();
+      if (current) release(current);
+      if (shown) warmUntil = Date.now() + WARM_MS;
+      current = undefined;
+      shown = false;
+      setTip(undefined);
+    }
+    function start(element: Element, delay: number) {
+      if (element === current) return;
+      hide();
+      if (element === quiet || !textOf(element)) return;
+      current = element;
+      hold(element);
+      changes.observe(element, { attributes: true, attributeFilter: ["title", "aria-expanded"] });
+      timer = setTimeout(() => {
+        if (current !== element) return;
+        if (!element.isConnected) return hide();
+        shown = true;
+        setTip({ text: textOf(element), anchor: element });
+        // A control that goes away, or is no longer pointed at or focused, takes its tip with it.
+        watch = setInterval(() => {
+          if (!element.isConnected || !(element.matches(":hover") || element === document.activeElement)) hide();
+        }, 250);
+      }, Date.now() < warmUntil ? 0 : delay);
+    }
+
+    const over = (event: PointerEvent) => {
+      if (event.pointerType === "touch") return;
+      const element = sourceOf(event.target);
+      if (element) start(element, SHOW_DELAY_MS);
+      else if (current) hide();
+    };
+    const out = (event: PointerEvent) => {
+      const next = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+      if (quiet && !(next && quiet.contains(next))) quiet = undefined;
+      if (current && !(next && current.contains(next))) hide();
+    };
+    const focus = (event: FocusEvent) => {
+      const element = sourceOf(event.target);
+      if (!element || element !== event.target) return;
+      let keyboard = false;
+      try { keyboard = element.matches(":focus-visible"); } catch { keyboard = false; }
+      if (keyboard) start(element, 0);
+    };
+    const blur = (event: FocusEvent) => {
+      if (current && event.target === current && !current.matches(":hover")) hide();
+    };
+    const press = () => {
+      if (!current) return;
+      quiet = current;
+      hide();
+    };
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape" && current) hide(); };
+    const away = () => { if (current) hide(); };
+
+    document.addEventListener("pointerover", over, true);
+    document.addEventListener("pointerout", out, true);
+    document.addEventListener("focusin", focus, true);
+    document.addEventListener("focusout", blur, true);
+    document.addEventListener("pointerdown", press, true);
+    document.addEventListener("keydown", key, true);
+    document.addEventListener("wheel", away, { capture: true, passive: true });
+    window.addEventListener("blur", away);
+    return () => {
+      hide();
+      document.removeEventListener("pointerover", over, true);
+      document.removeEventListener("pointerout", out, true);
+      document.removeEventListener("focusin", focus, true);
+      document.removeEventListener("focusout", blur, true);
+      document.removeEventListener("pointerdown", press, true);
+      document.removeEventListener("keydown", key, true);
+      document.removeEventListener("wheel", away, true);
+      window.removeEventListener("blur", away);
+    };
+  }, []);
+  return tip ? createPortal(<Tip text={tip.text} anchor={tip.anchor} />, document.body) : null;
+}
+
+/** Below its control, centred, or above it when there is no room below. */
+function Tip({ text, anchor }: { text: string; anchor: Element }) {
+  const panel = useRef<HTMLDivElement>(null);
+  const [style, setStyle] = useState<CSSProperties>({ opacity: 0 });
+  useLayoutEffect(() => {
+    const place = () => {
+      const a = anchor.getBoundingClientRect();
+      const element = panel.current;
+      if (!element) return;
+      const { width, height } = element.getBoundingClientRect();
+      let top = a.bottom + GAP;
+      if (top + height > innerHeight - EDGE && a.top - GAP - height > EDGE) top = a.top - GAP - height;
+      const left = Math.min(Math.max(EDGE, a.left + a.width / 2 - width / 2), innerWidth - width - EDGE);
+      setStyle({ top: Math.max(EDGE, top), left });
+    };
+    place();
+    addEventListener("resize", place);
+    addEventListener("scroll", place, true);
+    return () => {
+      removeEventListener("resize", place);
+      removeEventListener("scroll", place, true);
+    };
+  }, [anchor, text]);
+  return (
+    <div ref={panel} role="tooltip" className="ui-tooltip ui-tooltip-text" style={style}>
+      {text}
+    </div>
+  );
+}

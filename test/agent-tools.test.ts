@@ -75,12 +75,12 @@ describe("agent tools", () => {
       [],
       ["read", "generate_image", "web_search"],
     )).toEqual(["read", "write", "edit", "bash", "web_fetch", "web_search", "questionnaire", "update_plan", "install_plugin", "fork_plugin"]);
-    expect(projectPiToolNames("planning", ["generate-image"], ["canvas_check", "generate_canvas_media"])).toContain("canvas_check");
-    expect(projectPiToolNames("planning", ["generate-image"], ["canvas_check", "generate_canvas_media"])).not.toContain("generate_canvas_media");
-    expect(activePiToolNames(["generate-image"], ["canvas_check", "generate_canvas_media"])).toContain("generate_canvas_media");
-    expect(activePiToolNames([], ["canvas_check", "generate_canvas_media"])).not.toContain("generate_canvas_media");
-    expect(activePiToolNames([], ["canvas_initialize"])).toContain("canvas_initialize");
-    expect(projectPiToolNames("planning", [], ["canvas_initialize"])).not.toContain("canvas_initialize");
+    expect(projectPiToolNames("planning", ["generate-image"], ["canvas_read", "generate_canvas_media"])).toContain("canvas_read");
+    expect(projectPiToolNames("planning", ["generate-image"], ["canvas_read", "generate_canvas_media"])).not.toContain("generate_canvas_media");
+    expect(activePiToolNames(["generate-image"], ["canvas_read", "generate_canvas_media"])).toContain("generate_canvas_media");
+    expect(activePiToolNames([], ["canvas_read", "generate_canvas_media"])).not.toContain("generate_canvas_media");
+    expect(activePiToolNames([], ["canvas_edit"])).toContain("canvas_edit");
+    expect(projectPiToolNames("planning", [], ["canvas_edit"])).not.toContain("canvas_edit");
     // Searching asset sources helps plan, as reading the web does.
     expect(projectPiToolNames("planning", [], ["asset_search"])).toContain("asset_search");
   });
@@ -600,7 +600,7 @@ describe("agent tools", () => {
     }, undefined, { journal: expect.any(Object), outputs: 1 });
   });
 
-  it("publishes a validated structured plan", async () => {
+  it("publishes and clears a validated structured plan", async () => {
     const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-agent-tool-"));
     const projects = new ProjectManager(dataDirectory);
     await projects.load();
@@ -626,6 +626,15 @@ describe("agent tools", () => {
       ],
     } });
     expect(result.content).toEqual([{ type: "text", text: "Plan updated: 1/2 steps completed." }]);
+
+    // The coding agents go through the bridge, which validates the input schema.
+    await expect(new ToolBridge([tool]).call("update_plan", { plan: [] }, "call-clear")).resolves.toMatchObject({
+      isError: false,
+      result: {
+        content: [{ type: "text", text: "Plan cleared." }],
+        details: { plan: { steps: [] } },
+      },
+    });
 
     await expect(tool.execute("call-invalid", {
       plan: [

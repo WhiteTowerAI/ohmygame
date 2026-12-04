@@ -43,7 +43,7 @@ The marks beside a plugin's name are defined once (`src/renderer/plugin-marks.ts
 **Official** is the only icon: a solid blue seal on OhMyGame's own plugins,
 bundled, from its `@ohmygame` npm scope, or released from a `WhiteTowerAI/`
 repository. Everything else is a quiet text
-label (**Beta**, **Included**, **In development**, **Update available**), red
+label (**Beta**, **In development**, **Update available**), red
 only when it needs the person (**Stopped**, **Blocked**, a development build
 that failed). Discover and Installed display each publisher as `@publisher`;
 an installed row leaves it out when the seal already says OhMyGame, and for the
@@ -112,8 +112,9 @@ person's own.
     or a section, each with how many plugins it has. A group with more than
     one section the market has something in opens to them when it or one of
     them is picked, under a line from the group; the others stay one row each.
-    Groups and sections the market has nothing in are left out. All shows six
-    of each group, ones not shown above it first so a plugin in several
+    Groups and sections the market has nothing in are left out. All shows up
+    to eight of each group, two rows of four, or six where the grid has three
+    or two columns, so its rows stay whole, ones not shown above it first so a plugin in several
     groups isn't repeated unless a group would be left short, and **All N**
     picks the group for the rest. A group shows its sections, each plugin
     once, in the first section it's in, so a gateway only under Gateways; a
@@ -132,14 +133,14 @@ person's own.
     something to tell (`marketFact`): **Community** and the publisher for one
     not OhMyGame's, and what a provider makes when that's more than one kind
     (**Image · Video**).
-  - A card opens the plugin's page without leaving Discover: the cards fold
-    into one list at the side, of the picked section or All, marking the open
-    one (`DiscoverList`), so the next plugin to compare is a click away; Installed's
-    list looks the same. The close button or Esc returns to the cards where
-    they were scrolled to. Esc leaves a field, a menu or a dialog to close
-    first. A window too narrow for both hides the list, and the close button
-    goes back; the page stays the same one, so a resize keeps what's typed in
-    it.
+  - A card opens the plugin's page in a dialog over the cards
+    (`DiscoverDialog`), so they stay where they were. It is one size in the
+    middle of the window and shows without motion, so stepping or opening
+    something in it moves nothing; what doesn't fit scrolls inside. ← and → step to the
+    plugin before or after it, in the picked section or All
+    (`discoverSequence`); the arrows in its corner do too, unless a field, a
+    menu or tabs have focus. The close button, Esc or a click outside
+    returns to the cards. Skills' Discover opens its cards the same way.
   - The page is the same whether the plugin is installed or
     not. One not installed is drawn from the index alone
     (`MarketPluginPage`): its name, marks, description and **Get** at the top;
@@ -171,7 +172,7 @@ offers: **View log**, **Open folder**, **Export** for the person's own, and
 **On in every project** switch has a row of its own that says what on and off
 mean. Below are **About** (the long description and Try it prompts),
 **Skills**, and **Settings** tabs, beside an **Information** card: where it
-came from, its categories, keywords, project types, repository and version,
+came from (**Included with OhMyGame** for one the app brings), its categories, keywords, project types, repository and version,
 or with several versions each with its own **Uninstall**. A plugin that
 stopped after crashing says so at the top, with **Turn on again**. A Try it
 prompt turns the plugin on in the project it starts in and mentions it. A
@@ -194,7 +195,8 @@ counts them only for a verified repository of one plugin.
   a manifest field or something else a plugin can use is added, so a plugin
   that needs one asks for `^2.1.0`, say. Adding a plugin the app is too old for
   says so and, in the desktop app, offers the update, even if the rest of the
-  manifest uses values this app rejects. A plugin made for an API this app has
+  manifest uses values this app rejects; when the app is already the newest,
+  it says that version of OhMyGame isn't out yet instead. A plugin made for an API this app has
   left says its author needs to update it. That range alone decides
   whether a plugin needs a newer app. `validatePluginManifest` leaves out a
   field, a `categories` or `contributes.hooks` value, or a theme token this app
@@ -301,7 +303,8 @@ and the format of an older major is then upgraded where it loads, as
 | 2.35.0 | Commands can go in the Game panel's `game.start` slot, which shows when the panel has no web build to play, such as an engine's project. Library sources can declare `collections`, their own ways to browse them, and `cacheSeconds`, how long their browses are shown again; audio results can carry a `preview` to listen to before adding, and any result an `embed` page from a host the plugin lists in `capabilities.network`, which its details load on request. [Tools a panel's page answers](#page-tools-and-context) (`tools[].panel`, `host.tools.handle`), and what a page says the person is looking at for the next message (`context.set`, with `composer`). A page's writes and deletes under the plugin's `projectFiles` wait while an agent works instead of being refused. Pages and native code ask the language models the person set up ([AI models](#ai-models): `capabilities.models`, `host.models`, `context.models`). Pages import the project's modules from the folders `ui.projectModules` names ([project modules](#project-modules), `host.modules.import`). Commands, pages (`host.panels.open`) and native code (`context.panels.open`) open a panel with a `state` its page hears ([opening a panel](#opening-a-panel): `host.opened`, the `open` event). Pages add what they make to the project's media ([adding to the project's assets](#adding-to-the-projects-assets): `capabilities.library`, `host.library.add`). Pages `fetch` their own plugin's files ([plugin pages](#plugin-pages)). A panel's assistant runs the person's model with the plugin's tools and keeps its conversation ([panel assistant](#panel-assistant): `host.assistant`). |
 | 2.36.0 | Plugins could give project templates (`contributes.templates`). Since removed: the app ignores the field, and a plugin that has it loads without it. |
 | 2.37.0 | A panel can wait to be opened with `opens: "onRequest"` ([in the app](#in-the-app)). Pages reach the hosts in `capabilities.network` with `net.fetch` ([plugin pages](#plugin-pages)). `context.game` opens a path in the preview (`path`), plays several sessions at once (`actTogether`), reloads a web game page and takes it offline and back (`reload`, `setOnline`, `networkControl`). |
-| 2.38.0 | Pages make images and audio with the models the person set up ([images and audio](#images-and-audio): `capabilities.media`, `host.media`). Image models can declare `params`, settings of their own the Image node shows and the adapter receives as `input.params`, and `referenceImageLabels` for their reference slots ([media provider plugins](media-provider-plugins.md)). A select setting's option, of a canvas node or a model, can be `{ value, title }`. Encoded audio responses support an explicit error-only status field for single JSON objects. A canvas preset can give a `preview` picture; presets moved from the add menu to Asset presets. A project type's `cover`, its picture on Home and in the new project dialog. Project plugins can open a [native editor](#native-editor-sessions). A panel draws its assistant from `host.assistant.session()`, which keeps the conversation as turns and the model the person chose ([panel assistant](#panel-assistant)). A panel's assistant can run on a coding agent's model. A coding agent can declare a `sealed` launch, with none of its own tools, to answer outside conversations ([coding agents](#coding-agents)). Pages add what they make to the project's assets with `host.assets.add`, which resolves with its path; `host.library.add` is deprecated ([adding to the project's assets](#adding-to-the-projects-assets)). |
+| 2.38.0 | Pages make images and audio with the models the person set up ([images and audio](#images-and-audio): `capabilities.media`, `host.media`). Image models can declare `params`, settings of their own the Image node shows and the adapter receives as `input.params`, and `referenceImageLabels` for their reference slots ([media provider plugins](media-provider-plugins.md)). A select setting's option, of a canvas node or a model, can be `{ value, title }`. Encoded audio responses support an explicit error-only status field for single JSON objects. A canvas preset could give a `preview` picture; canvas presets have since been removed, and the app ignores `contributes.canvasPresets`. A project type's `cover`, its picture on Home and in the new project dialog. Project plugins can open a [native editor](#native-editor-sessions). A panel draws its assistant from `host.assistant.session()`, which keeps the conversation as turns and the model the person chose ([panel assistant](#panel-assistant)). A panel's assistant can run on a coding agent's model. A coding agent can declare a `sealed` launch, with none of its own tools, to answer outside conversations ([coding agents](#coding-agents)). Pages add what they make to the project's assets with `host.assets.add`, which resolves with its path; `host.library.add` is deprecated ([adding to the project's assets](#adding-to-the-projects-assets)). |
+| 2.39.0 | Encoded audio responses can be JSON lines typed by an event name (`eventField`, `audioEvent`, `errorEvent`, `finalEvent`) instead of a status code ([media provider plugins](media-provider-plugins.md)). |
 | 2.30.0 | Image models declare required references and a reference size limit; image adapters can return GIF and key-authenticated result downloads. |
 | 2.24.0 | Speech providers can bind their default voice to a non-secret plugin setting; explicit voices and prompt-audio reference choices remain independent. |
 | 2.23.0 | Recoverable audio can decode bounded JSON/JSON-lines Base64 responses, retain metadata/usage and generate request IDs only at the actual send boundary. |
@@ -779,25 +782,10 @@ so; it runs again when the plugin is turned back on. Plugin nodes take part in
 [out-of-date marking, Regenerate from here and batch runs](canvas-agent.md)
 like the app's own nodes.
 
-`contributes.canvasPresets` offers ready-made workflows in **Asset presets**,
-the board's preset picker, as a pack named after the plugin. A preset is meant
-to be several nodes that work together, such as a character, its turnaround
-and its walk cycle; a model on its own already shows in the Image node's model
-list. Each preset is
-`{ id, title, description?, board, preview? }`, where
-`board` is a JSON file in the package holding `{ nodes, edges }` in the
-board's own node format, each node's settings in its `data.params`. A preset
-saved with them at the top of `data` still loads until beta.7. A preset holds up to 200 nodes of the kinds that
-stand alone (text, image, video, audio, 3D, group and plugin nodes) and no
-outputs or project media (no `assetId` anywhere). Installing and
-`plugin:check` refuse one that breaks these rules or links to a node it
-doesn't hold. Adding a preset gives its nodes new ids, keeps the links
-between them, and puts them in a new group named after it where the view is;
-a preset of one node, or of one group, lands as it is, a lone node titled
-after the preset unless the file gives it a title. Since API 2.38,
-`preview` is a PNG, GIF, JPEG or WebP picture of what the preset makes, at
-most 1 MB, shown on its card; small pictures are enlarged with hard pixel
-edges. Presets are no longer listed in the add menu, which keeps to nodes.
+Plugins could also give canvas presets (`contributes.canvasPresets`). Since
+removed: the app ignores the field, and a plugin that has it
+loads without it. A workflow of several nodes belongs in a Skill the plugin
+brings (`contributes.skills`), which the agent follows to build it on the board.
 
 ## Modules
 
@@ -917,9 +905,8 @@ edges. Presets are no longer listed in the add menu, which keeps to nodes.
   `GET /projects/:id/plugin-changes`,
   `POST /projects/:id/plugin-changes/:changeId/undo`.
 - Canvas nodes: `GET /projects/:id/plugin-canvas?locale=` lists the
-  [canvas nodes](#canvas-nodes) and presets of the project's active plugins;
-  `GET /projects/:id/plugin-canvas/presets/:publisher/:name/:preset` gives a
-  preset's nodes and edges. A node runs through the canvas
+  [canvas nodes](#canvas-nodes) of the project's active plugins. A node runs
+  through the canvas
   `POST …/nodes/:nodeId/generate` route.
 - Pages: `GET /projects/:id/plugin-panels`,
   `GET`/`PUT /projects/:id/plugin-storage/:publisher/:name/:key`, and a
@@ -1769,6 +1756,16 @@ signed `release` record; and `github`, the asset's address on GitHub, when the
 release attaches the zip. A version the index rejected or blocked has
 `rejected` and loses `plugin` and `release`. `repositories` holds each
 repository's `stars`, `avatar` and `createdAt`.
+
+The `plugin` of a version says which plugin API it needs (`api`, its
+`engines["ohmygame-api"]`). Discover, the update a plugin offers and the
+daemon's update check go by the newest version this app can run, not the
+newest. When a newer one needs a newer OhMyGame, the listing says so
+(`needsApp`): it offers no update to it, and the plugin's page notes it beside
+its version. When no version runs here, **Get** is turned off. An older index
+has no `api`, so its newest version is listed as before. The index job holds
+back a version that needs a plugin API no published app release has (rejected
+as `waiting: …`), so an app that is already the newest isn't offered it.
 
 - **Sources.** The page's ⋯ menu, or the market-unavailable notice, opens
   **Plugin sources**, saved in

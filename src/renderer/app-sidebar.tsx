@@ -13,8 +13,6 @@ import {
   House,
   HouseBold,
   InfoCircle,
-  Lightbulb,
-  LightbulbBold,
   LogIn,
   MessageCircle,
   PanelToggle,
@@ -23,6 +21,8 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Skill,
+  SkillBold,
   SlidersHorizontal,
   Spinner,
   UserRound,
@@ -38,7 +38,7 @@ import { openNewGame } from "./new-game.js";
 import { communityProfileHash, conversationHash, projectHash, settingsHash, type AppNavigationTarget, type SidebarPage } from "./routes.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { DropdownMenu, IconButton, Popover, Tooltip, useContextMenu, useToast, type MenuEntry } from "./ui/index.js";
-import { useProjectActions, useProjectMenu, type ProjectCardActions } from "./project-card.js";
+import { projectTime, useProjectActions, useProjectMenu, type ProjectCardActions } from "./project-card.js";
 import { installingText, useDesktopUpdate } from "./use-desktop-update.js";
 import { useProjectActivity } from "./use-project-activity.js";
 import { useProjectImagePreview } from "./use-project-image-preview.js";
@@ -46,7 +46,7 @@ import { UserAvatar } from "./user-avatar.js";
 import { attentionLabel, ProjectAttentionMark, useProjectAttention } from "./project-attention.js";
 import { moveSidebarProject, PROJECT_COUNTS, PROJECTS_CHANGED_EVENT, publishSidebarProjects, setVisibleProjects, shownProjects, useSidebarProjectList, type VisibleProjects } from "./sidebar-projects.js";
 import type { ConversationSummary, ProjectState } from "../shared/contracts.js";
-import { language, t } from "./i18n.js";
+import { t } from "./i18n.js";
 import { SKILLS_ENTRY_VISIBLE } from "./skills-entry.js";
 import { openCommandMenu, shortcut } from "./command-menu.js";
 import "./app-sidebar.css";
@@ -318,7 +318,7 @@ const SECTIONS: { page: SidebarPage; label: () => string; icon: IconComponent; a
   { page: "home", label: () => t("sidebar.home"), icon: House, activeIcon: HouseBold },
   { page: "projects", label: () => t("sidebar.projects"), icon: FolderWithFiles, activeIcon: FolderWithFilesBold },
   { page: "community", label: () => t("sidebar.community"), icon: UsersGroupRounded, activeIcon: UsersGroupRoundedBold },
-  ...(SKILLS_ENTRY_VISIBLE ? [{ page: "skills" as const, label: () => t("sidebar.skills"), icon: Lightbulb, activeIcon: LightbulbBold }] : []),
+  ...(SKILLS_ENTRY_VISIBLE ? [{ page: "skills" as const, label: () => t("sidebar.skills"), icon: Skill, activeIcon: SkillBold }] : []),
   { page: "plugins", label: () => t("sidebar.plugins"), icon: Plug, activeIcon: PlugBold },
 ];
 
@@ -452,14 +452,12 @@ export interface RailConversations {
   onNew: () => void;
 }
 
-/** "Edited 3 hours ago", from when a project or conversation last changed. */
+/**
+ * "3 hours ago", from when a project or conversation last changed: the same
+ * wording as a project card's, so a menu and a card never disagree.
+ */
 export function editedAgo(value: string, now = Date.now()): string {
-  const seconds = Math.round((new Date(value).getTime() - now) / 1000);
-  const format = new Intl.RelativeTimeFormat(language, { numeric: "auto" });
-  for (const [unit, size] of [["year", 31_536_000], ["month", 2_592_000], ["day", 86_400], ["hour", 3_600], ["minute", 60]] as const) {
-    if (Math.abs(seconds) >= size) return format.format(Math.round(seconds / size), unit);
-  }
-  return format.format(0, "second");
+  return projectTime(value, new Date(now));
 }
 
 // A project in the rail. Right-clicked, another project offers its card's
@@ -618,7 +616,7 @@ export function RailConversationsItem({ projectId, name, updatedAt, cover, hash,
           }}>
           <div className="rail-popover-head">
             <strong>{name}</strong>
-            <small>{t("sidebar.editedAgo", { time: editedAgo(updatedAt) })}</small>
+            <small>{editedAgo(updatedAt)}</small>
           </div>
           {listed.map((item) => (
             <RailConversationButton key={item.id} projectId={projectId} item={item} current={item.id === conversations?.current}

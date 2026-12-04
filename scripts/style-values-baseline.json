@@ -4,9 +4,6 @@
     "radius": 4,
     "zIndex": 1
   },
-  "src/renderer/canvas-notice.css": {
-    "zIndex": 1
-  },
   "src/renderer/community.css": {
     "color": 2,
     "fontSize": 3,
@@ -27,21 +24,13 @@
     "shadow": 2,
     "zIndex": 9
   },
-  "src/renderer/home.css": {
-    "radius": 1
-  },
   "src/renderer/library.css": {
     "shadow": 1
   },
   "src/renderer/model-selector.css": {
-    "radius": 1,
-    "zIndex": 1
+    "radius": 1
   },
   "src/renderer/onboarding.css": {
-    "color": 4,
-    "fontSize": 4,
-    "radius": 4,
-    "shadow": 3,
     "zIndex": 1
   },
   "src/renderer/panel-layout.css": {
@@ -53,8 +42,7 @@
     "radius": 1
   },
   "src/renderer/plugins.css": {
-    "fontSize": 1,
-    "zIndex": 1
+    "fontSize": 1
   },
   "src/renderer/project-card.css": {
     "color": 4,
@@ -74,20 +62,89 @@
     "color": 1,
     "fontSize": 1,
     "shadow": 1,
-    "zIndex": 3
+    "zIndex": 2
   },
   "src/renderer/settings.css": {
     "fontSize": 1,
-    "radius": 8,
+    "radius": 4,
     "shadow": 11
   },
-  "src/renderer/styles.css": {
-    "color": 126,
-    "fontSize": 17,
-    "fontWeight": 8,
-    "radius": 66,
-    "shadow": 19,
-    "zIndex": 51
+  "src/renderer/styles/additions.css": {
+    "radius": 4,
+    "shadow": 3,
+    "zIndex": 4
+  },
+  "src/renderer/styles/canvas.css": {
+    "color": 31,
+    "fontSize": 5,
+    "fontWeight": 3,
+    "radius": 23,
+    "shadow": 4,
+    "zIndex": 15
+  },
+  "src/renderer/styles/composer.css": {
+    "color": 2,
+    "fontSize": 1,
+    "radius": 6,
+    "shadow": 1,
+    "zIndex": 7
+  },
+  "src/renderer/styles/files.css": {
+    "color": 9,
+    "radius": 2,
+    "zIndex": 1
+  },
+  "src/renderer/styles/light.css": {
+    "color": 14
+  },
+  "src/renderer/styles/pages.css": {
+    "color": 12,
+    "fontSize": 1,
+    "radius": 1,
+    "shadow": 1
+  },
+  "src/renderer/styles/panels.css": {
+    "color": 3,
+    "radius": 5,
+    "shadow": 1,
+    "zIndex": 1
+  },
+  "src/renderer/styles/preview.css": {
+    "color": 1,
+    "radius": 1,
+    "zIndex": 2
+  },
+  "src/renderer/styles/project-dialogs.css": {
+    "color": 6,
+    "fontSize": 1,
+    "radius": 5,
+    "shadow": 3,
+    "zIndex": 2
+  },
+  "src/renderer/styles/settings.css": {
+    "color": 3,
+    "fontSize": 2,
+    "fontWeight": 1,
+    "radius": 5,
+    "shadow": 1,
+    "zIndex": 3
+  },
+  "src/renderer/styles/shell.css": {
+    "color": 27,
+    "fontWeight": 1,
+    "zIndex": 1
+  },
+  "src/renderer/styles/timeline.css": {
+    "color": 13,
+    "fontSize": 5,
+    "radius": 11,
+    "shadow": 1,
+    "zIndex": 2
+  },
+  "src/renderer/styles/workspace.css": {
+    "color": 2,
+    "fontWeight": 1,
+    "shadow": 2
   },
   "src/renderer/ui/chip.css": {
     "shadow": 1
@@ -107,7 +164,6 @@
     "shadow": 1
   },
   "src/renderer/ui/overlay.css": {
-    "shadow": 2,
-    "zIndex": 5
+    "shadow": 2
   }
 }

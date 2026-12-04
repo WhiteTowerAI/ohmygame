@@ -119,7 +119,7 @@ export function validateAssetCanvasDocument(document: AssetCanvasDocument): void
         }
       }
     }
-    if (node.type === "image" && node.data.backgroundRemoval && (node.data.images.length > 1 || node.data.prompt.trim() || node.data.promptSource || node.data.sourceInput || node.data.transparentBackground || node.data.quickReskinMode || node.data.generationMode))
+    if (node.type === "image" && node.data.backgroundRemoval && (node.data.images.length > 1 || node.data.prompt.trim() || node.data.promptSource || node.data.transparentBackground || node.data.generationMode))
       throw new Error(`Background removal node ${node.id} takes one image and no generation prompt or preset`);
     if (node.type === "image" || node.type === "model-3d") {
       for (const reference of node.data.images) validateReference(node.id, reference, nodes, ["image", "asset"]);
@@ -212,9 +212,6 @@ export function combineAssetCanvasPrompt(linkedText: string | undefined, localPr
 
 /** Safety constraint for generated sprite sheets so grid splitting cannot clip a frame. */
 export const EFFECT_SPRITE_SHEET_SAFE_MARGIN_PROMPT = "The final output must be a PNG with a real transparent alpha channel. Do not render any background plane, gradient, glow field, checkerboard, black, white, green, gray, blue, or other background color; pixels outside the effects must be fully transparent. If transparent output is unsupported, do not fake it with a colored background. Treat every cell as an independent square canvas. Keep every frame fully inside its own cell with a full 15% transparent margin on all four sides, including the ground contact or baseline. Keep the main effect within about 60% of the cell width and height; never let it fill the entire cell. No visual element, baseline, particle, glow, or shadow may touch, cross, or be clipped by the cell boundaries. Keep identical scale, baseline, camera framing, and ground point in every frame. Keep the full effect visible from top to bottom in every frame.";
-
-/** Default editor template for image nodes created inside the Effect Library. */
-export const EFFECT_LIBRARY_DEFAULT_PROMPT_TEMPLATE = "Requested action: {USER_ACTION}\n\nMain color: {EFFECT_COLOR}\n\nMotion rhythm: {MOTION_RHYTHM}\n\nAdditional direction:\n{ADDITIONAL_PROMPT}";
 
 /** Builds the complete, portable prompt behind an Effect Library image node. */
 export function effectLibraryPrompt(

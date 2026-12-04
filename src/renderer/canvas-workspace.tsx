@@ -9,13 +9,14 @@ import { canvasBoardPath } from "../shared/canvas-workspace.js";
 import { canvasNodeTitle } from "../shared/canvas-assets.js";
 import { canvasDocumentPath } from "../shared/canvas-document.js";
 import { CanvasBoardEditor } from "./asset-canvas-workspace.js";
+import { CanvasBoardEditorV2 } from "./canvas-editor-v2.js";
 import { createCanvasBoardStorage, type CanvasBoardConflict, type CanvasBoardStorage } from "./canvas-board-storage.js";
 import { MediaPicker } from "./media-picker.js";
 import { addCanvasMediaFromProject } from "./api.js";
 import { changeCanvasBoard, createCanvasBoard, deleteCanvasBoard } from "./canvas-api.js";
 import { useCanvasDocuments, type CanvasDocumentsState } from "./use-canvas-documents.js";
 import type { CanvasDocuments } from "./canvas-document-node.js";
-import { ChevronLeft, ChevronRight, Layers3, MoreHorizontal, Pencil, Plus, Trash2, X } from "./icons.js";
+import { Check, ChevronLeft, ChevronRight, Layers3, MoreHorizontal, Pencil, Plus, Trash2, X } from "./icons.js";
 import { CanvasChipSelect } from "./canvas-chip-select.js";
 import { CanvasContextMenu } from "./editor-canvas.js";
 import { CanvasAssetProvider, canvasAssetSources } from "./use-workspace-asset-url.js";
@@ -26,11 +27,26 @@ import { useDesktopSave } from "./desktop-close-guard.js";
 import { t } from "./i18n.js";
 import { Button, Dialog, Field, Input, Loading, Select } from "./ui/index.js";
 
+/** The names the app and its examples give a first board, shown in the app's language. */
+export function canvasBoardLabel(name: string): string {
+  if (name === "Main") return t("canvas.mainBoard");
+  if (name === "Untitled") return t("canvas.untitledBoard");
+  return name;
+}
+
+// The new editor (canvas plan, PR 8) is offered only in development builds, per project, until PR 9 makes it the editor.
+const NEW_EDITOR_OFFERED = import.meta.env.DEV;
+const newEditorKey = (projectId: string) => `canvas-editor-v2:${projectId}`;
+function newEditorOn(projectId: string): boolean {
+  if (!NEW_EDITOR_OFFERED) return false;
+  try { return localStorage.getItem(newEditorKey(projectId)) === "on"; } catch { return false; }
+}
+
 class CanvasSaveFailure extends Error {
   constructor(cause: unknown) { super(cause instanceof Error ? cause.message : String(cause), { cause }); }
 }
 
-export function CanvasWorkspace({ project, documents, headerActionsTarget = null, onLeaveReady, onSaveReady, onContextChange, onProjectUpdated }: {
+export function CanvasWorkspace({ project, documents, headerActionsTarget = null, onLeaveReady, onSaveReady, onContextChange, onSaveStyleSkill, onProjectUpdated }: {
   project: ProjectState;
   /** The project's documents, when the workspace shares them with the design document panel. */
   documents?: CanvasDocumentsState;
@@ -39,6 +55,8 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
   onLeaveReady?: (leave: ((action: () => void) => void) | undefined) => void;
   onSaveReady?: (save: (() => Promise<void>) | undefined) => void;
   onContextChange?: (context: PromptContext | undefined) => void;
+  /** Asks the agent to save the selected images' look as a Skill. */
+  onSaveStyleSkill?: () => void;
   onProjectUpdated?: (project: ProjectState) => void;
 }) {
   const [writeVersion] = useState(() => workspaceVersion(project.id));
@@ -61,6 +79,7 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
   const [error, setError] = useState<string>();
   const [noticeStack, setNoticeStack] = useState<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
+  const [newEditor, setNewEditor] = useState(() => newEditorOn(project.id));
   const [boardSyncFailed, setBoardSyncFailed] = useState(false);
   const boardSave = useRef<(() => Promise<void>) | undefined>(undefined);
   const boardSync = useRef<(() => Promise<void>) | undefined>(undefined);
@@ -95,7 +114,7 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
   useEffect(() => { onSaveReady?.(flush); return () => onSaveReady?.(undefined); }, [flush, onSaveReady]);
   useEffect(() => { if (workspace && !workspace.boards.some((board) => board.id === activeId)) setActiveId(workspace.boards[0]?.id); }, [workspace, activeId]);
   useEffect(() => { if (activeId) { try { localStorage.setItem(`canvas-active:${project.id}`, activeId); } catch { /* Board selection remains usable without storage. */ } } }, [project.id, activeId]);
-  const boardName = workspace?.boards.find((board) => board.id === activeId)?.name;
+  const boardName = canvasBoardLabel(workspace?.boards.find((board) => board.id === activeId)?.name ?? "") || undefined;
   const selectionContext = JSON.stringify({ total: selectedNodes.length, nodes: selectedNodes.slice(0, 25).map((node) => ({ id: node.id, name: canvasNodeTitle(node, workspace?.documents, workspace?.assets, tableContents).slice(0, 80), type: node.type, ...(node.type === "document" ? { source: canvasDocumentPath(node.data.documentId) } : node.type === "table" ? { source: canvasTablePath(node.data.tableId) } : node.type === "file" ? { source: node.data.path } : {}) })) });
   useEffect(() => {
     if (!activeId || !boardName) return;
@@ -127,11 +146,12 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
     appendImage: (assetId) => setInsertion({ assetId, documentId: workspace?.mainDocumentId ?? workspace?.documents[0]?.id }),
     appendText: (text) => setInsertion({ text, documentId: workspace?.mainDocumentId ?? workspace?.documents[0]?.id }),
   };
+  const expandedDocument = documentView ? { ...documentView, busy, onClose: () => void run(async () => { await docsRef.current.flush(); setDocumentView(undefined); }) } : undefined;
   const optionsBoard = workspace?.boards.find((board) => board.id === boardOptions?.id);
   const tableConflicts = [...tableStorage.sessions.values()].flatMap((session) => session.conflict ? [session.conflict] : []);
   const floating = <div className="design-board-switcher">
     <Layers3 size="sm" aria-hidden="true" />
-    <CanvasChipSelect label={t("canvas.board")} value={activeId} options={(workspace?.boards ?? []).map((board) => ({ value: board.id, label: board.name }))} disabled={busy}
+    <CanvasChipSelect label={t("canvas.board")} value={activeId} options={(workspace?.boards ?? []).map((board) => ({ value: board.id, label: canvasBoardLabel(board.name) }))} disabled={busy}
       action={{ label: t("canvas.newBoard"), icon: Plus, onSelect: () => { setName(""); setDialog({ type: "create" }); } }}
       optionAction={{ label: (option) => t("canvas.boardOptions", { name: option.label }), icon: MoreHorizontal, onSelect: (id, anchor) => setBoardOptions({ id, x: anchor.left, y: anchor.bottom + 5 }) }}
       onChange={(id) => void run(async () => { await flush(); setActiveId(id); })} />
@@ -159,18 +179,25 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
       setBoardConflict(undefined);
     })}>{version === "remote" ? t("canvas.useDisk") : t("canvas.keepMine")}</button>)}</CanvasNotice> : null}
     </div></div>
-    {workspace && adapter ? <CanvasBoardEditor key={adapter.key} project={project} storage={adapter} documents={design} tables={tables} assets={workspace.assets} onAssetsAdded={docs.addAssets} conflicted={!!boardConflict} overlay={floating} onSaveReady={registerSave} onSyncReady={registerSync} onResolveReady={registerResolve} noticeTarget={noticeStack} onSyncFailedChange={setBoardSyncFailed} onSelectionChange={setSelectedNodes} expandedDocument={documentView ? { ...documentView, busy, onClose: () => void run(async () => { await docsRef.current.flush(); setDocumentView(undefined); }) } : undefined} /> : docs.loadError ? <div className="design-loading"><span>{t("canvas.restoreWorkspace")}</span></div> : <Loading label={t("assetCanvas.loading")} />}
-    {boardOptions && workspace && optionsBoard ? <CanvasContextMenu screenPosition={boardOptions} label={t("canvas.boardOptions", { name: optionsBoard.name })} onClose={() => setBoardOptions(undefined)}>
-      <button type="button" role="menuitem" onClick={() => { setBoardOptions(undefined); setName(optionsBoard.name); setDialog({ type: "rename", id: optionsBoard.id }); }}><Pencil size="sm" /><span>{t("common.rename")}</span></button>
+    {workspace && activeId && newEditor ? <CanvasBoardEditorV2 key={`${project.id}:${activeId}`} project={project} boardId={activeId} documents={design} tables={tables} assets={workspace.assets} expandedDocument={expandedDocument} onSelectionChange={setSelectedNodes} onAssetsAdded={docs.addAssets} overlay={floating} onSaveReady={registerSave} />
+      : workspace && adapter ? <CanvasBoardEditor key={adapter.key} project={project} storage={adapter} documents={design} tables={tables} assets={workspace.assets} onAssetsAdded={docs.addAssets} conflicted={!!boardConflict} overlay={floating} onSaveReady={registerSave} onSyncReady={registerSync} onResolveReady={registerResolve} noticeTarget={noticeStack} onSyncFailedChange={setBoardSyncFailed} onSelectionChange={setSelectedNodes} onSaveStyleSkill={onSaveStyleSkill} expandedDocument={expandedDocument} /> : docs.loadError ? <div className="design-loading"><span>{t("canvas.restoreWorkspace")}</span></div> : <Loading label={t("assetCanvas.loading")} />}
+    {boardOptions && workspace && optionsBoard ? <CanvasContextMenu screenPosition={boardOptions} label={t("canvas.boardOptions", { name: canvasBoardLabel(optionsBoard.name) })} onClose={() => setBoardOptions(undefined)}>
+      <button type="button" role="menuitem" onClick={() => { setBoardOptions(undefined); setName(canvasBoardLabel(optionsBoard.name)); setDialog({ type: "rename", id: optionsBoard.id }); }}><Pencil size="sm" /><span>{t("common.rename")}</span></button>
       {([-1, 1] as const).map((direction) => <button type="button" role="menuitem" key={direction} disabled={workspace.boards.findIndex((board) => board.id === optionsBoard.id) === (direction === -1 ? 0 : workspace.boards.length - 1)} onClick={() => { setBoardOptions(undefined); void run(async () => { await flush(); await changeCanvasBoard(project.id, optionsBoard.id, { direction }, writeVersion); await docsRef.current.refresh(); }); }}>{direction === -1 ? <ChevronLeft size="sm" /> : <ChevronRight size="sm" />}<span>{direction === -1 ? t("canvas.moveUp") : t("canvas.moveDown")}</span></button>)}
       <button type="button" role="menuitem" disabled={workspace.boards.length === 1} onClick={() => { setBoardOptions(undefined); setDialog({ type: "delete", id: optionsBoard.id }); }}><Trash2 size="sm" /><span>{t("canvas.deleteBoard")}</span></button>
+      {NEW_EDITOR_OFFERED ? <button type="button" role="menuitemcheckbox" aria-checked={newEditor} onClick={() => void run(async () => {
+        setBoardOptions(undefined);
+        await flush();
+        try { localStorage.setItem(newEditorKey(project.id), newEditor ? "off" : "on"); } catch { /* The choice lasts for this session. */ }
+        setNewEditor(!newEditor);
+      })}>{newEditor ? <Check size="sm" /> : <Layers3 size="sm" />}<span>{t("canvas.newEditor")}</span></button> : null}
     </CanvasContextMenu> : null}
     {expandedTable && tableStorage.sessions.get(expandedTable.id) ? <div className="design-expanded-document canvas-expanded-table" role="dialog" aria-modal="true" aria-label={t("canvas.expandedTable")}>
       <ExpandedCanvasTable key={expandedTable.id} table={tableStorage.sessions.get(expandedTable.id)!.local} tables={tables} initialMode={expandedTable.mode} />
       <button className="design-expanded-close" type="button" title={t("canvas.backToCanvas")} aria-label={t("canvas.backToCanvas")} onClick={() => setExpandedTable(undefined)}><X size="md" /></button>
     </div> : null}
     {dialog ? <Dialog open size="sm" title={dialog.type === "create" ? t("canvas.newBoard") : dialog.type === "rename" ? t("canvas.renameBoard") : t("canvas.deleteBoard")}
-      description={dialog.type === "delete" ? t("canvas.confirmDeleteBoard", { name: workspace?.boards.find((board) => board.id === dialog.id)?.name }) : undefined}
+      description={dialog.type === "delete" ? t("canvas.confirmDeleteBoard", { name: canvasBoardLabel(workspace?.boards.find((board) => board.id === dialog.id)?.name ?? "") }) : undefined}
       onClose={() => { if (!busy) setDialog(undefined); }}
       footer={<>
         <Button disabled={busy} onClick={() => setDialog(undefined)}>{t("common.cancel")}</Button>
@@ -180,7 +207,11 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
         await flush();
         let createdId: string | undefined;
         if (dialog.type === "create") { const next = await createCanvasBoard(project.id, name.trim(), writeVersion); createdId = next.boards.at(-1)!.id; }
-        else if (dialog.type === "rename") await changeCanvasBoard(project.id, dialog.id!, { name: name.trim() }, writeVersion);
+        else if (dialog.type === "rename") {
+          // The field shows default names in the app's language; saving it unchanged keeps the stored name.
+          const current = workspace?.boards.find((board) => board.id === dialog.id)?.name;
+          if (current === undefined || name.trim() !== canvasBoardLabel(current)) await changeCanvasBoard(project.id, dialog.id!, { name: name.trim() }, writeVersion);
+        }
         else await deleteCanvasBoard(project.id, dialog.id!, writeVersion);
         await docsRef.current.refresh();
         if (createdId) setActiveId(createdId);

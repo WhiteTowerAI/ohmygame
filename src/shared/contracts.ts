@@ -691,7 +691,7 @@ export type ImageNodeParams = { resolution: ImageResolution; aspectRatio: ImageA
 export type AudioNodeParams = import("./audio.js").AudioSettings & { durationSeconds?: number; loop?: boolean; instrumental?: boolean };
 
 export type AssetCanvasNode = (
-  | { id: string; type: "group"; position: AssetCanvasPosition; data: { name: string; /** The density assigned by an earlier Home template. */ pixelStyle?: import("./canvas-pixel-style.js").PixelArtLevel } }
+  | { id: string; type: "group"; position: AssetCanvasPosition; data: { name: string } }
   | { id: string; type: "table"; position: AssetCanvasPosition; data: { tableId: string } }
   /** Any other project file or folder, by project-relative path. */
   | { id: string; type: "file"; position: AssetCanvasPosition; data: { path: string; directory?: true } }
@@ -699,7 +699,6 @@ export type AssetCanvasNode = (
   | { id: string; type: "asset"; position: AssetCanvasPosition; data: {
     assetId: string;
     mediaType: "image" | "video" | "audio" | "model";
-    examplePrompt?: string;
   } }
   | { id: string; type: "text"; position: AssetCanvasPosition; data: {
     text: string;
@@ -714,11 +713,6 @@ export type AssetCanvasNode = (
     backgroundRemoval?: true;
     /** Asks the model for a transparent background, as effect sprite sheets do. */
     transparentBackground?: true;
-    /** Palette expectation saved by earlier pixel presets. */
-    pixelStyle?: import("./canvas-pixel-style.js").PixelArtLevel;
-    sourceInput?: boolean;
-    sourceInputLabel?: string;
-    quickReskinMode?: "person-clothing";
     // compat: since beta.5.3, remove from beta.7 and 2026-12-04. Read only by normalizeLegacyCharacterModes.
     /** Legacy drafts only; new nodes store the expanded prompt. */
     generationMode?: "character-asset" | "continuous-actions" | "all-actions";
@@ -727,8 +721,6 @@ export type AssetCanvasNode = (
     params: ImageNodeParams;
     images: AssetCanvasReference[];
     assetId?: string;
-    /** Bundled example image id shown until the node has an asset. */
-    exampleImage?: string;
   } }
   | { id: string; type: "video"; position: AssetCanvasPosition; data: {
     prompt: string;
@@ -859,11 +851,12 @@ export interface PromptReference {
 
 /**
  * Editor context sent with a prompt, such as the Design document, a canvas
- * board, an element picked in the game's preview, or a plugin's panel. The agent reads `text`; the
- * conversation shows only the label.
+ * board, an element picked in the game's preview, a plugin's panel, or a
+ * request to save a Skill. The agent reads `text`; the conversation shows
+ * only the label.
  */
 export interface PromptContext {
-  kind: "design-document" | "canvas-board" | "preview-element" | "plugin-panel";
+  kind: "design-document" | "canvas-board" | "preview-element" | "plugin-panel" | "skill-request";
   label: string;
   text: string;
 }
@@ -909,6 +902,8 @@ export interface PendingPrompt {
   references: PromptReference[];
   images: PromptImage[];
   attachments: ConversationAttachment[];
+  /** The editor context it carries, by label. */
+  contexts?: PromptContextLabel[];
   steering?: boolean;
 }
 
@@ -1003,6 +998,8 @@ export type ThreadItem = (
       lineChanges?: LineChanges;
       /** Bounded preview of this tool's actual file mutation, independent of turn checkpoints. */
       fileDiff?: { hunks: DiffHunk[]; truncated?: boolean };
+      /** Process exit status when the runtime recorded one. */
+      exitCode?: number;
     }
   | {
       id: string;
@@ -1071,7 +1068,24 @@ export interface Turn {
   steering?: boolean;
 }
 
+export interface NativeTask {
+  id: string;
+  kind: "subagent" | "terminal";
+  title?: string;
+  description?: string;
+  status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+  output: string;
+  canCancel: boolean;
+  stopping: boolean;
+}
+
+export interface NativeActivity {
+  tasks: NativeTask[];
+  approvals: Array<{ requestId: string; taskId: string; title: string; request: ApprovalRequestDetails }>;
+}
+
 export interface ConversationDetail {
+  nativeActivity?: NativeActivity;
   conversation: ConversationSummary;
   agent: ConversationAgentState;
   settings: ConversationAgentSettings;
@@ -1586,6 +1600,8 @@ export interface ToolJob {
   error?: string;
   /** A canvas run: what each source node gave when it started, by node id (see `canvas-chains.ts`). */
   upstream?: Record<string, string>;
+  /** Who started it, when not a person in the app: the agent, through its tools. Older jobs don't say. */
+  by?: "agent";
 }
 
 export type ToolArtifact =
@@ -1638,7 +1654,9 @@ export interface RuntimeEventData {
   "preview.picked": { client: string; pick?: PreviewPick };
   /** The project's tuned values, or who listens for them, changed. */
   "preview.tuning": GameTuningState;
-  "agent.started": { prompt: string; source?: PromptSource; mentions?: PluginMention[]; images?: PromptImage[]; attachments?: ConversationAttachment[]; contexts?: PromptContextLabel[]; revision?: "last-turn" };
+  "agent.nativeActivity.changed": { activity?: NativeActivity };
+  /** `initiator` says the coding agent began the turn by itself, with no message of the person's. */
+  "agent.started": { prompt: string; source?: PromptSource; initiator?: "agent"; mentions?: PluginMention[]; images?: PromptImage[]; attachments?: ConversationAttachment[]; contexts?: PromptContextLabel[]; revision?: "last-turn" };
   "checkpoint.created": { checkpointId: string };
   "checkpoint.completed": { checkpointId: string } & Pick<TurnChanges, "files" | "items">;
   "workspace.restored": { version: string; changed: string[]; recovery?: boolean; checkpointId?: string };
@@ -1685,6 +1703,7 @@ export const RUNTIME_EVENT_TYPES = [
   "preview.picked",
   "preview.tuning",
   "agent.started",
+  "agent.nativeActivity.changed",
   "checkpoint.created",
   "checkpoint.completed",
   "workspace.restored",

@@ -4,7 +4,7 @@
   top: 52px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 10000;
+  z-index: var(--z-runtime-notice);
   display: flex;
   align-items: flex-start;
   gap: var(--space-4);
@@ -91,7 +91,7 @@
 .unfinished-restore {
   margin: 8px 16px;
   padding: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   font-size: var(--text-sm);
 }
@@ -99,7 +99,7 @@
   margin: 0 0 8px;
 }
 .unfinished-restore-error {
-  color: var(--danger);
+  color: var(--color-danger);
 }
 .unfinished-restore-files {
   margin: 0 0 8px;
@@ -110,7 +110,7 @@
 .unfinished-restore-files span {
   display: inline-block;
   min-width: 92px;
-  color: var(--text-muted);
+  color: var(--color-text-secondary);
 }
 /* Fills the stage, which isn't a flex container, so the state sits in its middle;
    `safe` keeps a long error's start in view when it outgrows the stage. Its
@@ -150,9 +150,9 @@
   max-height: 280px;
   overflow: auto;
   padding: 12px 16px;
-  background: var(--surface, #252525);
-  color: var(--text, #eee);
-  border: 1px solid var(--danger);
+  background: var(--color-surface, #252525);
+  color: var(--color-text, #eee);
+  border: 1px solid var(--color-danger);
   border-radius: var(--radius-md);
   font-size: var(--text-sm);
   box-shadow: 0 4px 20px #0003;
@@ -167,9 +167,9 @@
   max-height: 45%;
   overflow: auto;
   padding: 12px;
-  background: var(--surface);
-  color: var(--text);
-  border-top: 1px solid var(--border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  border-top: 1px solid var(--color-border);
   font-size: var(--text-xs);
 }
 .preview-logs header {
@@ -197,7 +197,7 @@
   margin: 6px 0;
   font-size: var(--text-xs);
   line-height: 1.5;
-  color: var(--text-secondary, #999);
+  color: var(--color-text-secondary, #999);
   overflow-wrap: anywhere;
 }
 

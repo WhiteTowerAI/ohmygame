@@ -1,9 +1,37 @@
-import type { CanvasSyncScope } from "../shared/canvas-workspace.js";
+import type { CanvasOpsEvent, CanvasSyncScope } from "../shared/canvas-workspace.js";
 import { streamSnapshots } from "./api.js";
 import { isDesktopClosing } from "./desktop-save.js";
 
 type Listener = (scopes: CanvasSyncScope[]) => void;
-const projects = new Map<string, { controller: AbortController; listeners: Set<Listener> }>();
+type OpsListener = (event: CanvasOpsEvent) => void;
+const projects = new Map<string, { controller: AbortController; listeners: Set<Listener>; ops: Set<OpsListener> }>();
+
+/** The project's canvas events, shared by everything that follows them; it closes when the last one stops. */
+function follow(projectId: string, add: (project: { listeners: Set<Listener>; ops: Set<OpsListener> }) => () => void): () => void {
+  let project = projects.get(projectId);
+  if (!project) {
+    const created = { controller: new AbortController(), listeners: new Set<Listener>(), ops: new Set<OpsListener>() };
+    project = created;
+    projects.set(projectId, created);
+    void streamSnapshots<CanvasSyncScope[] | CanvasOpsEvent>(`/projects/${encodeURIComponent(projectId)}/canvas/events`, created.controller.signal, (event) => {
+      if (Array.isArray(event)) for (const notify of created.listeners) notify(event);
+      else for (const notify of created.ops) notify(event);
+    });
+  }
+  const remove = add(project), current = project;
+  return () => {
+    remove();
+    if (!current.listeners.size && !current.ops.size) {
+      current.controller.abort();
+      projects.delete(projectId);
+    }
+  };
+}
+
+/** Hears the operations applied to the project's boards, by anyone, as the daemon applies them. */
+export function followCanvasOps(projectId: string, listener: OpsListener): () => void {
+  return follow(projectId, ({ ops }) => { ops.add(listener); return () => ops.delete(listener); });
+}
 
 export function followCanvasChanges(projectId: string, scope: CanvasSyncScope, refresh: () => Promise<void>) {
   let active = true;
@@ -24,16 +52,7 @@ export function followCanvasChanges(projectId: string, scope: CanvasSyncScope, r
     } finally { running = false; }
   };
   const listener: Listener = (scopes) => { if (scopes.includes(scope)) void reconcile(); };
-  let project = projects.get(projectId);
-  if (!project) {
-    const listeners = new Set<Listener>();
-    const controller = new AbortController();
-    project = { controller, listeners };
-    projects.set(projectId, project);
-    void streamSnapshots<CanvasSyncScope[]>(`/projects/${encodeURIComponent(projectId)}/canvas/events`, controller.signal,
-      (scopes) => { for (const notify of listeners) notify(scopes); });
-  }
-  project.listeners.add(listener);
+  const stop = follow(projectId, ({ listeners }) => { listeners.add(listener); return () => listeners.delete(listener); });
   void reconcile();
   const timer = window.setInterval(reconcile, 60_000);
   document.addEventListener("visibilitychange", reconcile);
@@ -41,10 +60,6 @@ export function followCanvasChanges(projectId: string, scope: CanvasSyncScope, r
     active = false;
     window.clearInterval(timer);
     document.removeEventListener("visibilitychange", reconcile);
-    project.listeners.delete(listener);
-    if (!project.listeners.size) {
-      project.controller.abort();
-      projects.delete(projectId);
-    }
+    stop();
   };
 }

@@ -11,7 +11,6 @@ import { readProjectAssets } from "../src/daemon/project-assets.js";
 import { MAX_ASSET_CANVAS_NODES } from "../src/shared/asset-canvas-schema.js";
 import { canvasImagePresetPrompt, type CanvasImagePreset } from "../src/shared/canvas-image-presets.js";
 import { createAssetCanvasDocument, effectLibraryPrompt } from "../src/shared/asset-canvas.js";
-import { createPixelAssetWorkflowNodes } from "../src/renderer/asset-canvas-pixel-workflows.js";
 import { mp3Fixture } from "./audio-fixtures.js";
 import {
   allActionsPrompt,
@@ -68,30 +67,30 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-it("keeps a density group from an earlier template across saving and reopening", async () => {
+it("opens the upload slots, density groups and guides of an earlier template as ordinary nodes", async () => {
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
-  const current = await store.board(project.id, boardId);
-  const workflow = createPixelAssetWorkflowNodes("tileset", [], "tileset-workflow");
-  const document = createAssetCanvasDocument();
-  document.nodes = [
-    { id: "pixel-classic", type: "group", position: { x: 0, y: 0 }, width: 600, height: 720, data: { name: "Classic", pixelStyle: "classic" } },
-    { id: "tileset-workflow", type: "group", parentId: "pixel-classic", position: { x: 24, y: 48 }, width: 540, height: 650, data: { name: "Terrain · Tileset" } },
-    ...workflow.nodes,
-  ];
-  document.editorLayout.nodes = Object.fromEntries(document.nodes.map((node) => [node.id, {
-    ...node.position,
-    ...(node.width ? { width: node.width } : {}),
-    ...(node.height ? { height: node.height } : {}),
-  }]));
-  const response = await app.inject({
-    method: "PUT", url: `/projects/${project.id}/canvas/boards/${boardId}`,
-    payload: { board: { ...document, id: boardId }, revision: current.revision },
-  });
-  expect(response.statusCode, response.body).toBe(200);
-  const reopened = await store.board(project.id, boardId);
-  expect(reopened.board.nodes).toHaveLength(document.nodes.length);
-  expect(reopened.board.nodes.find((node) => node.id === "pixel-classic")).toMatchObject({ type: "group", data: { pixelStyle: "classic" } });
-  expect(reopened.board.nodes.find((node) => node.id === workflow.outputNodeId)).toMatchObject({ type: "image", data: { prompt: expect.stringContaining("TERRAIN TILESET") } });
+  const params = { resolution: "1K", aspectRatio: "1:1" };
+  await writeLegacyNodes(boardId, [
+    { id: "density", type: "group", position: { x: 0, y: 0 }, width: 900, height: 720, data: { name: "Density", pixelStyle: "classic" } },
+    { id: "guide", type: "text", parentId: "density", position: { x: 0, y: 0 }, data: { text: "Add a reference, then generate.", instruction: "pixel-asset-template:characters" } },
+    { id: "filled", type: "image", parentId: "density", position: { x: 0, y: 200 }, data: { prompt: "", params, images: [], assetId, sourceInput: true, sourceInputLabel: "Reference", exampleImage: "reference/character" } },
+    { id: "empty", type: "image", parentId: "density", position: { x: 300, y: 200 }, data: { prompt: "", params, images: [], sourceInput: true, sourceInputLabel: "Clothing", exampleImage: "reference/clothing" } },
+    { id: "sheet", type: "image", parentId: "density", position: { x: 600, y: 200 }, data: { prompt: "Knight", params, images: [{ type: "node", nodeId: "filled" }, { type: "node", nodeId: "empty" }], quickReskinMode: "person-clothing", pixelStyle: "classic", exampleImage: "classic/character-sheet" } },
+    { id: "example", type: "asset", position: { x: 0, y: 800 }, data: { assetId, mediaType: "image", examplePrompt: "Fire burst" } },
+  ]);
+  const nodes = (await store.board(project.id, boardId)).board.nodes;
+  const byId = (id: string) => nodes.find((node) => node.id === id);
+  expect(byId("density")).toMatchObject({ title: "Classic Pixels", data: { name: "Density" } });
+  expect(byId("density")!.data).not.toHaveProperty("pixelStyle");
+  expect(byId("guide")!.data).toEqual({ text: "Add a reference, then generate.", instruction: "" });
+  expect(byId("filled")).toMatchObject({ type: "asset", title: "Reference", parentId: "density", data: { assetId, mediaType: "image" } });
+  // An empty slot would generate from an empty prompt and fail the sheet that reads it.
+  expect(byId("empty")).toMatchObject({ type: "text", title: "Clothing", parentId: "density", data: { text: "", instruction: "" } });
+  expect(byId("sheet")!.data).toEqual({ prompt: "Knight", params, images: [{ type: "node", nodeId: "filled" }] });
+  expect(byId("example")!.data).toEqual({ assetId, mediaType: "image" });
+  const start = startImage();
+  await store.generateNode(project.id, boardId, "sheet");
+  expect(start.mock.calls[0]![4]).toMatchObject({ prompt: "Knight", images: [{ mediaType: "image/png" }] });
 });
 
 it.each(["building", "terrain", "tileset"].flatMap((presetId) =>
@@ -120,9 +119,7 @@ it.each(["building", "terrain", "tileset"].flatMap((presetId) =>
 
 it.each(["coarse", "classic", "detailed"] as const)("generates an image that saved the %s density with the one pixel style", async (level) => {
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
-  const workflow = createPixelAssetWorkflowNodes("tileset", [], "nested");
-  const output = workflow.nodes[0]!;
-  if (output.type !== "image") throw new Error("Expected an image node");
+  const output = { id: "tileset", type: "image", parentId: "nested", position: { x: 0, y: 0 }, data: { prompt: "", params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } };
   // Earlier versions saved a density on the image and on the group around it, and a preset generation expanded.
   await writeLegacyNodes(boardId, [
     { id: "density", type: "group", position: { x: 0, y: 0 }, width: 600, height: 720, data: { name: "Density", pixelStyle: level } },
@@ -132,7 +129,7 @@ it.each(["coarse", "classic", "detailed"] as const)("generates an image that sav
   const start = startImage();
   await store.generateNode(project.id, boardId, output.id);
   expect(start.mock.calls.at(-1)![4]).toMatchObject({ prompt: canvasImagePresetPrompt("tileset", "Snow tiles", undefined, 0) });
-  expect((await store.board(project.id, boardId)).board.nodes.find((node) => node.id === "density")).toMatchObject({ data: { pixelStyle: level } });
+  expect((await store.board(project.id, boardId)).board.nodes.find((node) => node.id === "density")!.data).toEqual({ name: "Density" });
 });
 
 it.each(["character-sheet", "consistent-sequence"] as const)("sends a saved expanded %s prompt exactly as it appears in the image node", async (presetId) => {
@@ -217,15 +214,9 @@ it("passes an empty image prompt when a reference provides the subject", async (
 it("requires the action in a sequence prompt before generation", async () => {
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
   const current = await store.board(project.id, boardId);
-  const workflow = createPixelAssetWorkflowNodes("continuous-sequence", [], "animation-workflow");
-  const node = workflow.nodes.find((candidate) => candidate.id === workflow.outputNodeId);
-  if (node?.type !== "image") throw new Error("Missing continuous action node");
+  const node = { id: "frames", type: "image" as const, position: { x: 0, y: 0 }, data: { prompt: continuousActionsPrompt(""), params: { resolution: "1K" as const, aspectRatio: "4:3" as const }, images: [] as { type: "library"; assetId: string }[] } };
   const document = createAssetCanvasDocument();
-  document.nodes = [
-    { id: "pixel-classic", type: "group", position: { x: 0, y: 0 }, width: 600, height: 720, data: { name: "Classic", pixelStyle: "classic" } },
-    { id: "animation-workflow", type: "group", parentId: "pixel-classic", position: { x: 24, y: 48 }, width: 540, height: 650, data: { name: "Animation · Continuous action frames" } },
-    ...workflow.nodes,
-  ];
+  document.nodes = [node];
   document.editorLayout.nodes = Object.fromEntries(document.nodes.map((entry) => [entry.id, {
     ...entry.position,
     ...(entry.width ? { width: entry.width } : {}),
@@ -247,7 +238,7 @@ it("requires the action in a sequence prompt before generation", async () => {
 it("opens an action saved beside a sequence template with it written into the prompt", async () => {
   const boardId = (await store.workspace(project.id)).boards[0]!.id;
   const action = "raise a shield, brace, then lower it $& $'";
-  const node = createPixelAssetWorkflowNodes("continuous-sequence", []).nodes[0]!;
+  const node = { id: "frames", type: "image", position: { x: 0, y: 0 }, data: { prompt: continuousActionsPrompt(""), params: { resolution: "1K", aspectRatio: "4:3" }, images: [] } };
   await writeLegacyNodes(boardId, [{ ...node, data: { ...node.data, presetId: "continuous-sequence", promptExpanded: true, actionDescription: action, images: [{ type: "library", assetId }] } }]);
   const start = startImage();
   await store.generateNode(project.id, boardId, node.id);
@@ -372,55 +363,6 @@ it("processes crop-image before the input node has been saved and registers a us
     path.join(project.workspacePath, manifest.assets[result.asset.id]!.path),
   ).metadata();
   expect(metadata).toMatchObject({ width: 4, height: 3 });
-});
-
-it("reconstructs a native-resolution pixel-art asset without changing its source", async () => {
-  // 16×16 logical pixels of varied colours, each drawn 8 source pixels wide.
-  const width = 128;
-  const pixels = Buffer.alloc(width * width * 4);
-  let state = 0x13579b;
-  const colours = Array.from({ length: 256 }, () => {
-    state = (state * 1664525 + 1013904223) >>> 0;
-    return [(state >>> 8) & 0xe0, (state >>> 16) & 0xe0, (state >>> 24) & 0xe0, 255];
-  });
-  for (let y = 0; y < width; y++) for (let x = 0; x < width; x++)
-    pixels.set(colours[Math.floor(y / 8) * 16 + Math.floor(x / 8)]!, (y * width + x) * 4);
-  const sourceId = (await addAsset("scaled-pixel-art.png", await sharp(pixels, {
-    raw: { width, height: width, channels: 4 },
-  }).png().toBuffer())).id;
-  const response = await app.inject({
-    method: "POST",
-    url: `/projects/${project.id}/canvas/media`,
-    payload: { operation: "fix-pixel-art", assetIds: [sourceId] },
-  });
-  expect(response.statusCode, response.body).toBe(200);
-  const result = response.json();
-  expect(result).toMatchObject({ kind: "asset", asset: { name: "pixel-art-fixed.png", mediaType: "image" } });
-  expect(result.asset.id).not.toBe(sourceId);
-  const fixedPath = (await readProjectAssets(project.workspacePath)).assets[result.asset.id]!.path;
-  expect(await sharp(path.join(project.workspacePath, fixedPath)).metadata()).toMatchObject({ width: 128, height: 128 });
-});
-
-it("checks pixel art without adding canvas assets", async () => {
-  const check = () => app.inject({
-    method: "POST",
-    url: `/projects/${project.id}/canvas/media`,
-    payload: { operation: "check-pixel-art", assetIds: [assetId], options: { colors: 1 } },
-  });
-  // The first request registers the source asset itself; checking adds nothing after that.
-  await check();
-  const before = Object.keys((await readProjectAssets(project.workspacePath)).assets).length;
-  const response = await app.inject({
-    method: "POST",
-    url: `/projects/${project.id}/canvas/media`,
-    payload: { operation: "check-pixel-art", assetIds: [assetId], options: { colors: 1 } },
-  });
-  expect(response.statusCode, response.body).toBe(200);
-  const result = response.json();
-  expect(result.kind).toBe("pixel-check");
-  expect(result.checks.reports).toHaveLength(1);
-  expect(result.checks.reports[0].items.find((item: { id: string }) => item.id === "colors")).toMatchObject({ expected: "≤ 1" });
-  expect(Object.keys((await readProjectAssets(project.workspacePath)).assets)).toHaveLength(before);
 });
 
 it("returns every split frame as a registered canvas asset in frame order", async () => {

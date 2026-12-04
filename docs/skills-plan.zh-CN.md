@@ -1,6 +1,6 @@
 # Skills 计划（2026-12）
 
-> **状态**：进行中。进度和验收记录在 #1276。
+> **状态**：已完成（2026-12-04）。进度和验收记录在 #1276。Skills 入口仍由 `SKILLS_ENTRY_VISIBLE` 控制，打开它是单独的决定。
 > **负责**：Claude 受维护者委托实现和维护。范围有变化时，先和维护者确认，再改本文。
 > **依据**：2026-12-02 和维护者的讨论（#1276）；`dev@5cc6917f` 的代码；`ohmygame-plugins` 里 35 个插件的清单（2026-12-02 核对）。
 > **本文分工**：第 1–3 节说明做什么、为什么；第 4–7 节说明怎么做、怎么算做完。契约细节以 [skills.md](skills.md) 为准。
@@ -163,7 +163,7 @@
 **做什么**
 
 - 预装：`config/preinstalled-skills.json` 锁定 web-game-studio、game-studio 两个合集的签名 release（`bun run pin:preinstalled-skills` 更新）；`prepare:preinstalled-plugins` 下载校验到 `.runtime/preinstalled-plugins/skills/`，随应用发布。启动时缺的装到所有项目；只更新自己装的、没改过的那份；删掉或移到项目里的不再装回。
-- 迁移（compat，beta.9 和 2027-03-01 后删）：第一次启动时，原来删掉或在所有项目里关掉插件的人，不装对应 Skill；装好后卸载这两个插件；Skill 装不上时保留插件，下次再试。项目 `ohmygame.json` 里插件写了 `false` 的，读的时候当作它的 Skill 关掉，项目里打开某个 Skill 写 `skills` 的 `true`。
+- 迁移（compat，beta.9 和 2027-03-01 后删）：第一次启动时，原来删掉或在所有项目里关掉插件的人，不装对应 Skill；装好后卸载这两个插件；Skill 装不上时保留插件，下次再试。在所有项目里关掉、只在部分项目打开的，先给其余项目的 `ohmygame.json` 写上插件的 `false`；项目 `ohmygame.json` 里插件写了 `false` 的，读的时候当作它的 Skill 关掉，项目里打开某个 Skill 写 `skills` 的 `true`。
 - `config/preinstalled-plugins.json` 去掉这两个插件。
 - 决策 11：`sessionSkills` 按项目在应用里是什么读 `metadata.ohmygame-project-types`；Skill 详情和发现页显示「项目类型」。
 - `ohmygame-skills`：去掉 aseprite、blender、tiled、两个小游戏的 Skill（skills#4）。
@@ -173,15 +173,30 @@
 
 **完成**：从上一个版本升级后，原来能用的 Skill 照样能用，原来关掉的照样关着；新装的应用里，Web 游戏项目能用 web-game-studio 的 Skill。
 
-### PR 6 · `feat/save-as-skill`：存成 Skill
+### PR 6 · `feat/save-as-skill`：存成技能
 
-**做什么**
+**做什么**（2026-12-03 维护者同意开始，设计如下）
 
-- 画布：选中图片和调色板后「存成风格 Skill」，由 Agent 写 SKILL.md，图片复制进 `assets/` 和 `preview/`，默认装到这个项目。
-- 对话：「把这次的做法存成 Skill」。
-- Plugin Builder 里「做一个技能」的入口移到 Skills 页的「用 AI 做一个」。
+三个入口，同一个做法：在项目的对话里发一条带「存成技能」标签的消息，由 Agent 把技能写进这个项目的 `.agents/skills/<name>/`。不加新的 daemon 接口：项目里的技能本来就能装、能列、能在技能页改成「所有项目」。
 
-**完成**：从画布存一个风格 Skill，新对话里用 `$` 调用它，Agent 能按它画图。
+- **标签**：`PromptContext` 加一种 `skill-request`。对话里只显示标签（「存成技能」或「存成风格技能」），Agent 读英文的写法说明：文件夹和名称规则、`SKILL.md` 的 `name` 和 `description`、要用的文件放 `assets/`、给人看的 `README.md`、封面 `cover.*`、不写密钥和绝对路径、写完告诉用户名称和 `$<name>`，以及现在只在这个项目里。说明放在 `src/shared/skill-request.ts`。
+- **对话**：`/` 菜单加「存成技能」，选了在输入框上方挂上标签，可以再补一句要点，没写也能直接发。Agent 把这次对话里有效的做法存下来；对话还是空的，就按用户这条消息的描述做一个。
+- **画布**：选中图片后，右键菜单里有「存成风格技能」。挂上风格标签并打开对话；画布本来就会带上选中的节点。Agent 读图，写出配色（十六进制）、线条、明暗、比例、质感等，把图片复制进 `assets/` 作为参考图，挑一张做封面；`.ohmygame/assets.json` 里记着的 prompt 和模型也写进去。README 直接引用 `assets/` 里的图，不再另复制一份到 `preview/`。
+- **技能页**：「添加」菜单加「用 AI 做一个」。从项目里打开时直接用这个项目；否则先选项目（和「试用」同一个选择器）。打开新对话，挂上标签，用户描述要做什么。
+- **Plugin Builder**：技能入口显示时，去掉开始页的「技能」起手式。
+- **写好以后**：带标签的消息跑完，应用比较这个项目前后的技能，提示「已存成技能 X」，可以点「查看」打开它的详情；`$` 菜单同时刷新。
+- 这些入口和技能页一样跟着 `SKILLS_ENTRY_VISIBLE`，打开它就一起上线。
+
+**不做**：Agent 直接装到「所有项目」（在技能页改范围就行）；专门检查技能的工具（规则少，写法说明里写清楚）；画布新编辑器里的入口（画布计划的 PR 8 照着这个右键菜单项做）。
+
+**测试**：`test/composer-context-menu.test.ts`（`/` 菜单的「存成技能」）、`test/composer.test.tsx`（标签挂上、可以只发标签、随消息发出）、`test/prompt-context.test.ts`（新标签的显示）、`test/skills-page.test.tsx`（「用 AI 做一个」）、画布右键菜单的测试。
+
+**完成**：从画布存一个风格技能，新对话里用 `$` 调用它，Agent 能按它画图；从对话存一个，技能页的这个项目下能看到它。
+
+**实现说明**：
+- 只挂标签、不写字的消息也能发：daemon 接受带 `skill-request` 的空消息，对话记录保留只有标签的消息，排队的消息带上标签，编辑时标签还在。
+- Agent 这一轮改了 `.agents/skills/` 时，这个项目的会话会重新读技能（`onTurnEnded`），所以 `$` 里马上能看到。
+- 在桌面版里用 Codex 实测过两次：从画布存出 `etched-foundry-art`，从技能页做出 `aged-brass-ui-buttons`，都出现在项目的技能页签里。
 
 ## 6. 整体验收
 
@@ -203,8 +218,8 @@
 | --- | --- |
 | 1 | #1277 已合并（2026-12-03） |
 | 2 | #1279 已合并（2026-12-03） |
-| 2b | #1285 |
+| 2b | #1285 已合并（2026-12-03） |
 | 3 | WhiteTowerAI/ohmygame-skills#1 已合并（2026-12-03）；#3 改用独立签名 key 并在构建时核对，2026-12-03 已发布到 `skills.ohmygame.ai`（18 个 Skill）；应用改地址和 key 见 #1297 |
-| 4 | #1283 |
-| 5 | #1301 和 skills#4 已合并（2026-12-03）；新版本发布后从插件市场下架 web-game-studio、game-studio |
-| 6 | 未开始 |
+| 4 | #1283 已合并（2026-12-03） |
+| 5 | #1301 和 skills#4 已合并（2026-12-03），随 v0.0.0-beta.5.13 发布；插件市场已下架 web-game-studio、game-studio（ohmygame-plugins#98，删掉 release，2026-12-04）；整体验收发现的迁移缺口由 #1339 修好 |
+| 6 | #1334 已合并（2026-12-03） |

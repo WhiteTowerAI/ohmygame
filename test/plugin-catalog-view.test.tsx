@@ -129,7 +129,7 @@ function cards(parent: ParentNode = container) {
   );
 }
 async function click(label: string) {
-  const button = [...container.querySelectorAll("button")].find(
+  const button = [...document.querySelectorAll("button")].find(
     (button) =>
       button.textContent === label ||
       button.getAttribute("aria-label") === label ||
@@ -319,32 +319,35 @@ describe("plugin catalog browsing", () => {
       ] };
       await act(async () => root.render(<Routed tab="discover" />));
       await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".plugin-card-link")].find((item) => item.textContent?.includes("Market official"))!.click());
-      expect(container.querySelector(".plugin-head h1")?.textContent).toContain("Market official");
-      expect(container.querySelector('.plugin-head [aria-label="Official"]')).toBeTruthy();
-      expect(container.querySelector(".plugin-head")?.textContent).toContain("Beta");
-      expect(container.querySelector(".plugins-grid")).toBeNull();
+      expect(document.querySelector(".plugin-head h1")?.textContent).toContain("Market official");
+      expect(document.querySelector('.plugin-head [aria-label="Official"]')).toBeTruthy();
+      expect(document.querySelector(".plugin-head")?.textContent).toContain("Beta");
+      // It opens over the cards, which stay.
+      expect(container.querySelector(".plugins-grid")).not.toBeNull();
       await click("Close");
       expect(cards()).toEqual(["Market official", "Market popular"]);
       await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".plugin-card-link")].find((item) => item.textContent?.includes("Market popular"))!.click());
-      await vi.waitFor(() => expect(container.querySelector(".plugin-side .plugin-publisher img")).toBeTruthy());
-      expect(container.querySelector(".plugin-side")?.textContent).toContain("Source verified");
+      await vi.waitFor(() => expect(document.querySelector(".plugin-side .plugin-publisher img")).toBeTruthy());
+      expect(document.querySelector(".plugin-side")?.textContent).toContain("Source verified");
     });
 
-    it("opens a plugin beside the list, goes from one to the next, and closes on Esc", async () => {
+    it("opens a plugin in a dialog over the cards, steps to the next with the arrows, and closes on Esc", async () => {
       market = { status: "ready", blocked: [], plugins: [listed("other", { categories: ["audio"] }), listed("voices", { categories: ["audio"] })] };
       await act(async () => root.render(<Routed tab="discover" />));
-      const open = (name: string, selector: string) => act(async () => [...container.querySelectorAll<HTMLButtonElement>(selector)].find((item) => item.textContent?.includes(name))!.click());
-      await open("Market voices", ".plugin-card-link");
-      // The cards fold into one list, still in sections, with the open one marked.
-      expect(container.querySelector('.installed-plugin-inventory section[aria-label="Creation"] [aria-current="true"]')?.textContent).toContain("Market voices");
-      expect(container.querySelector(".plugin-head h1")?.textContent).toBe("Market voices");
-      await open("Market other", ".installed-plugin-open");
-      expect(container.querySelector(".plugin-head h1")?.textContent).toBe("Market other");
-      // Esc in the search leaves the page open; elsewhere it closes it.
-      await act(async () => container.querySelector('[aria-label="Search plugins"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-      expect(container.querySelector(".plugin-head")).not.toBeNull();
-      await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-      expect(container.querySelector(".plugin-head")).toBeNull();
+      await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".plugin-card-link")].find((item) => item.textContent?.includes("Market voices"))!.click());
+      const open = () => document.querySelector<HTMLElement>(".discover-dialog");
+      expect(open()?.getAttribute("aria-label")).toBe("Market voices");
+      expect(open()?.querySelector(".plugin-head h1")?.textContent).toBe("Market voices");
+      expect(cards()).toEqual(["Market other", "Market voices"]);
+      // The last card has nothing after it; ← steps to the one before.
+      expect(open()!.querySelector<HTMLButtonElement>('[aria-label="Next"]')!.disabled).toBe(true);
+      const press = (key: string) => act(async () => open()!.querySelector(".discover-dialog-body")!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+      await press("ArrowLeft");
+      expect(open()?.querySelector(".plugin-head h1")?.textContent).toBe("Market other");
+      await act(async () => open()!.querySelector<HTMLButtonElement>('[aria-label="Next"]')!.click());
+      expect(open()?.querySelector(".plugin-head h1")?.textContent).toBe("Market voices");
+      await press("Escape");
+      expect(open()).toBeNull();
       expect(cards()).toEqual(["Market other", "Market voices"]);
     });
 
@@ -359,7 +362,8 @@ describe("plugin catalog browsing", () => {
       await click("Discover");
       expect(cards()).toEqual(["Market pixels"]);
       await act(async () => container.querySelector<HTMLButtonElement>(".plugin-card-link")!.click());
-      expect([...container.querySelectorAll('aside[aria-label="Discover"] h2')].map((item) => item.textContent)).toEqual(["Creation · Art"]);
+      expect(document.querySelector(".discover-dialog .plugin-head h1")?.textContent).toContain("Market pixels");
+      expect(current()).toBe("Art");
       await click("Close");
       expect(current()).toBe("Art");
       await click("All");
@@ -382,8 +386,9 @@ describe("plugin catalog browsing", () => {
       await click("Get");
       await vi.waitFor(() => expect(document.querySelector(".ui-dialog-title")?.textContent).toBe("Add Fresh?"));
       await act(async () => document.querySelector<HTMLFormElement>("#plugin-add-form")!.requestSubmit());
-      await vi.waitFor(() => expect(container.querySelector(".plugin-head h1")?.textContent).toContain("Fresh"));
-      expect(container.querySelector('.installed-plugin-document [role="tab"][aria-selected="true"]')?.textContent).toBe("Settings");
+      await vi.waitFor(() => expect(document.querySelector(".plugin-head h1")?.textContent).toContain("Fresh"));
+      // Still over the cards, now the installed plugin's page.
+      expect(document.querySelector('.discover-dialog [role="tab"][aria-selected="true"]')?.textContent).toBe("Settings");
     });
 
     it("finds a plugin by its keywords and what it adds, and searches for a keyword from its page", async () => {
@@ -400,13 +405,13 @@ describe("plugin catalog browsing", () => {
       expect(cards()).toEqual(["Market flow", "Market router"]);
       await search("");
       await act(async () => [...section("Creation").querySelectorAll<HTMLButtonElement>(".plugin-card-link")][0]!.click());
-      expect(container.querySelector(".plugin-keywords")).toBeNull();
+      expect(document.querySelector(".plugin-keywords")).toBeNull();
       await click("Close");
       await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".plugin-card-link")].find((item) => item.textContent?.includes("Market flow"))!.click());
-      expect([...container.querySelectorAll(".plugin-keyword")].map((item) => item.textContent)).toEqual(["aggregator", "LLM"]);
+      expect([...document.querySelectorAll(".plugin-keyword")].map((item) => item.textContent)).toEqual(["aggregator", "LLM"]);
       // A keyword on the page searches for it.
-      await act(async () => container.querySelector<HTMLButtonElement>(".plugin-keyword")!.click());
-      expect(container.querySelector(".plugin-head")).toBeNull();
+      await act(async () => document.querySelector<HTMLButtonElement>(".plugin-keyword")!.click());
+      expect(document.querySelector(".plugin-head")).toBeNull();
       expect(container.querySelector<HTMLInputElement>('[aria-label="Search plugins"]')?.value).toBe("aggregator");
       expect(cards()).toEqual(["Market flow", "Market router"]);
     });
@@ -473,8 +478,8 @@ describe("plugin catalog browsing", () => {
       market = { status: "ready", blocked: [], plugins: [listed("picked", { longDescription: "Picks things.", categories: ["art"], appliesTo: ["web-game"], asks: ["native"], adds: { skills: 2, panels: 1 },
         publishedAt: "2026-11-01T00:00:00.000Z", createdAt: "2026-06-01T00:00:00.000Z", size: 1_572_864 })] };
       await renderCatalog("acme/picked", "discover");
-      await vi.waitFor(() => expect(container.querySelector(".plugin-head h1")?.textContent).toBe("Market picked"));
-      const side = container.querySelector('[aria-label="Information"]')!;
+      await vi.waitFor(() => expect(document.querySelector(".plugin-head h1")?.textContent).toBe("Market picked"));
+      const side = document.querySelector('[aria-label="Information"]')!;
       expect(side.querySelector(".plugin-publisher")?.textContent).toBe("@acme");
       expect(side.textContent).toContain("Art");
       expect(side.textContent).toContain("Web Game");
@@ -483,19 +488,23 @@ describe("plugin catalog browsing", () => {
       expect(side.textContent).toContain("Versionv1.0.0");
       expect(side.textContent).toContain("Size1.5 MB");
       expect(side.textContent).toContain("Updated");
-      expect(container.querySelector(".plugin-stats")).toBeNull();
-      expect(container.textContent).toContain("Picks things.");
-      expect(container.textContent).toContain("Run its own code on this computer");
-      expect(container.querySelector(".plugin-store-adds")?.textContent).toContain("Panel1");
+      expect(document.querySelector(".plugin-stats")).toBeNull();
+      expect(document.body.textContent).toContain("Picks things.");
+      expect(document.body.textContent).toContain("Run its own code on this computer");
+      expect(document.querySelector(".plugin-store-adds")?.textContent).toContain("Panel1");
       await click("Get");
-      expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-      expect(dialog()?.querySelector(".ui-dialog-title")?.textContent).toMatch(/^Add /);
+      // One dialog to add it, over the plugin's.
+      const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+      expect(dialogs).toHaveLength(2);
+      expect(dialogs[1]!.querySelector(".ui-dialog-title")?.textContent).toMatch(/^Add /);
     });
 
     it("shows a few of each section in All, and all of one when it's picked", async () => {
       market = { status: "ready", blocked: [], plugins: Array.from({ length: 15 }, (_, index) => listed(`p${String(index).padStart(2, "0")}`, { categories: ["art"] })) };
       await act(async () => root.render(<Routed tab="discover" />));
-      expect(cards(section("Creation"))).toHaveLength(6);
+      // Up to eight, two rows of four on a wide page; a narrower grid shows the first six (plugins.css).
+      expect(cards(section("Creation"))).toHaveLength(8);
+      expect(section("Creation").querySelector(".plugins-grid.is-preview")).not.toBeNull();
       await click("All 15");
       expect(cards(section("Creation"))).toHaveLength(15);
       expect(container.textContent).not.toContain("All 15");
@@ -506,6 +515,14 @@ describe("plugin catalog browsing", () => {
       // A search shows all it finds.
       await search("market p1");
       expect(cards()).toHaveLength(5);
+      expect(container.querySelector(".plugins-grid.is-preview")).toBeNull();
+    });
+
+    it("keeps the way into a section that fits All but not a narrow grid's six", async () => {
+      market = { status: "ready", blocked: [], plugins: Array.from({ length: 7 }, (_, index) => listed(`p${index}`, { categories: ["art"] })) };
+      await act(async () => root.render(<Routed tab="discover" />));
+      expect(cards(section("Creation"))).toHaveLength(7);
+      expect(container.textContent).toContain("All 7");
     });
 
     it("says so when the market can't be reached, or may be out of date, and still shows the page", async () => {

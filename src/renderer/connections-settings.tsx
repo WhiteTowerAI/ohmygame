@@ -17,7 +17,7 @@ import { CirclePlus, Plug, Spinner } from "./icons.js";
 import { PluginConfigurationPanel } from "./plugin-controls.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { SettingsGroup, SettingsNote, SettingsRow } from "./settings-parts.js";
-import { Button, Dialog, Field, Input, Select, Switch, Textarea } from "./ui/index.js";
+import { Button, Dialog, Field, Input, Select, Switch, Textarea, useConfirm } from "./ui/index.js";
 
 /** Settings → Connections: the person's own MCP servers, available to every project's agent. */
 export function ConnectionsSettings() {
@@ -81,9 +81,11 @@ function ConnectionRow({ connection, open, onOpen, onChanged }: {
   const [callback, setCallback] = useState("");
   // A new definition can add or drop credential fields; the panel reloads them.
   const [definitionVersion, setDefinitionVersion] = useState(0);
+  const [confirm, confirmDialog] = useConfirm();
 
   return (
     <div className="connection-item">
+      {confirmDialog}
       <SettingsRow
         icon={<Plug size="md" />}
         title={connection.displayName}
@@ -187,7 +189,7 @@ function ConnectionRow({ connection, open, onOpen, onChanged }: {
     });
   }
   async function remove() {
-    if (!window.confirm(t("connections.confirmDelete", { name: connection.displayName }))) return;
+    if (!(await confirm({ title: t("connections.deleteTitle"), description: t("connections.confirmDelete", { name: connection.displayName }), confirmLabel: t("common.delete"), danger: true }))) return;
     await act(() => deleteConnection(connection.id));
   }
 }

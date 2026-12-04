@@ -369,12 +369,10 @@ plan mode, cancellation, errors and events are the same code.
   message carries a summary built from the stored record: recent turns and the
   files the earlier agent worked on, the structured plan, and restore notices.
   It asks no model, and private context such
-  as file references is left out. Moving back to Pi needs no summary; Pi reads
-  the stored messages. A native turn reaches Pi as text: what the agent said,
-  the tools it used with their arguments, and bounded results. Its tool calls
-  are the CLI's own (Skill, subagents, Codex's path-only `edit`), so replayed
-  as calls they would read as examples of Pi's tools; its reasoning is left
-  out because no other model can verify it.
+  as file references is left out. When you switch back to Pi, it reads recent
+  native replies and tool activity as
+  [historical context](agent-runtimes.md#shared-transcript-and-native-context).
+  Pi can look up older decisions and tool details in this conversation as needed.
 
 Terminal approval decisions and native compaction results are custom entries
 in the same session file. OhMyGame keeps no permission grants: an agent's
@@ -389,12 +387,63 @@ conversation manager or event database is needed.
 | Codex       | `codex app-server` JSON-RPC; one thread per conversation         | The thread's dynamic tools, answered over the same pipe | App server approval requests                         |
 | OpenCode    | `opencode serve` on loopback with its own password               | Remote MCP on the daemon with a turn token              | `permission.asked` events, answered on the server    |
 
+### Codex subagents, background terminals and plans
+
+**Codex tasks** above the chat composer lists Codex's subagents and the
+commands that outlive their turn, with their status and recent output. The
+driver follows them from the app server's notifications for the
+conversation's thread and its subagents' threads, so they stay visible after
+the turn that started them ends. Finished tasks fold into one row and are put
+away when the next message starts a turn; their results stay in the
+conversation.
+
+- **Subagents.** A subagent appears when Codex reports starting it
+  (`subAgentActivity`, or a `spawnAgent` call). Its tool calls show in the
+  turn it works for while that turn runs, labelled with its name; its
+  messages show in its task. Its approval cards show in Codex tasks and stay
+  answerable after the turn ends. Planning and the conversation's permission
+  mode still apply. **Stop task** interrupts the subagent's own turn.
+- **OhMyGame tools.** A subagent's call to OhMyGame's tools runs only while
+  the turn it works for runs, and its card shows there. Outside that turn the
+  call is refused with a message saying so, since nothing would show its
+  result. Questions a subagent asks are answered empty.
+- **Background terminals.** A command still running when its turn ends
+  becomes a terminal task. Its end arrives later on the ended turn; the
+  driver also checks `thread/backgroundTerminals/list`, since Codex can end
+  a turn without reporting the end of a command whose shell already exited.
+  **Stop task** terminates the command.
+- **Plans.** Codex updates the conversation's checklist above the composer
+  through `ohmygame_update_plan`. An empty list clears the checklist. OhMyGame
+  selects this tool in its Codex threads, including when the user's Codex
+  configuration enables the built-in checklist.
+
+Tasks keep the process from being reclaimed by the idle timer. Letting go of
+the thread, such as when the conversation closes or its native context is
+reset, stops what still runs. The task list is live session state: after the
+daemon restarts, running work is not restored.
+
+Codex can also start a turn by itself. That turn shows in the conversation as
+a turn with no message of the person's. It runs, can be stopped, and messages
+sent meanwhile wait for it, as for any turn. Its changes have no checkpoint of
+their own, so Undo of the turn before it does not cover them. It starts only
+when a message could: while a restore, an undo or a put-back changes the
+project's files, or with checkpoints while another conversation of the project
+runs, it waits and then starts. A turn that
+Codex starts while OhMyGame is closing the previous turn appears separately,
+before queued messages. One that Codex starts while a message is being
+prepared becomes part of that message's turn and shows first in it: if it is
+still running, Codex adds the message to it, and the turn ends when it does. **Stop** interrupts only the conversation's own turn,
+so subagents and background terminals keep running until stopped from their
+task.
+
 Each stdin stays open for the session. A CLI that no message has used for ten minutes is stopped; the next message starts a new process that resumes the same native session. Codex conversations with the same executable, environment and staged Skills share one app server, routed by thread; it stops with its last conversation. OpenCode keeps a server per conversation because its MCP servers, and so OhMyGame's tools, are registered for the whole instance. After **Stop**, once Claude Code or Codex has reported that the turn ended, the next message continues the same session and tells it the turn was stopped. A forced stop still requires a history handoff, as does every OpenCode stop. Native queue prioritization means
 **Next**: after the current turn, before ordinary follow-ups. Mid-turn native
 injection is excluded because concurrent file writes cannot provide an
 independent checkpoint before delivery. Processes run in their
 own process group, are registered with the desktop app for crash cleanup, and
-are stopped when the daemon closes.
+are stopped when the daemon closes. On macOS and Linux, forcing a stop also
+kills descendants that lead a group of their own, such as Codex background
+terminals.
 
 The timeline shows retries reported by the CLI, with attempt counts when
 available. Retry notices are live activity. Codex terminal error notifications

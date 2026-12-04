@@ -6,7 +6,7 @@ import { Button } from "./ui/index.js";
 import { t } from "./i18n.js";
 
 interface ApprovalCardProps {
-  request: Extract<ThreadItem, { type: "approvalRequest" }>;
+  request: Pick<Extract<ThreadItem, { type: "approvalRequest" }>, "requestId" | "request">;
   /** The coding agent's name, such as Claude Code. */
   agentName?: string;
   /** How many more requests wait behind this one. */

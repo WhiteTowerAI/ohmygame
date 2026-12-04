@@ -36,12 +36,21 @@ import {
 } from "./codex-server-pool.js";
 import { sealedCodexConfig } from "./codex-sealed.js";
 import { NativeSessionExpiredError, type NativeUsage } from "./native-session.js";
-import type { AgentContextUsage, QuestionnaireInput } from "../../shared/contracts.js";
+import type { AgentContextUsage, NativeActivity, QuestionnaireInput } from "../../shared/contracts.js";
+import { CodexTasks, commandText, type CodexChild } from "./codex-tasks.js";
+import { NativeActivityStore } from "./native-activity.js";
 import { runtimeStartupError } from "./compatibility.js";
 import { importCodexImage } from "./codex-images.js";
 import { BRIDGE_SERVER_NAME } from "./tool-bridge.js";
 import { skillInstruction } from "./skills.js";
 import { EXTERNAL_MCP_SERVER_NAME } from "../../shared/external-mcp.js";
+
+/** How long letting go of the server waits for leftover subagents and commands to stop. */
+const STOP_TASKS_MS = 3_000;
+/** What a subagent's call to OhMyGame's tools gets when no turn it works for is running. */
+const NO_TURN_FOR_TOOL = "No turn of this conversation is running. OhMyGame tools work only while one runs; report what you need in your answer instead.";
+/** A subagent's items shown in the turn it works for; its messages show in its task. */
+const CHILD_ITEMS = new Set(["commandExecution", "fileChange", "dynamicToolCall", "mcpToolCall", "webSearch"]);
 
 /** A turn on a shared server must stop on its own: the process outlives the conversation. */
 const INTERRUPT_TIMEOUT_MS = 5_000;
@@ -140,6 +149,17 @@ interface CodexTurn {
   figures: TurnFigures;
   /** The latest report's usage, to record the turn's figures with. */
   lastUsage?: { usage: NativeUsage; contextWindow?: number; contextTokens?: number };
+  /** Turns Codex began by itself that this turn took over; their events show in it. */
+  absorbed?: Set<string>;
+}
+
+/** A turn Codex started by itself, waiting for the conversation to take it. */
+interface AgentTurn {
+  turnId: string;
+  events: Array<{ method: string; params: Record<string, unknown> }>;
+  /** Settles with the turn once the conversation runs it, or with nothing if it does not. */
+  taken: Promise<CodexTurn | undefined>;
+  take: (turn: CodexTurn | undefined) => void;
 }
 
 /**
@@ -164,9 +184,30 @@ export class CodexDriver implements NativeDriver {
   #turn?: CodexTurn;
   /** Manual compaction identifies its new turn by an event, so exclude earlier turns. */
   #endedTurns = new Set<string>();
+  /** Subagents and background commands, which outlive the turn that started them. */
+  readonly #tasks?: CodexTasks;
+  readonly #agentTurns: AgentTurn[] = [];
+  #onAgentTurn?: () => boolean;
 
   constructor(private readonly context: DriverContext) {
     this.#threadId = context.resume;
+    if (!context.sealed)
+      this.#tasks = new CodexTasks(new NativeActivityStore(context.onNativeActivity), {
+        bind: (threadId) => this.#lease?.bind(threadId),
+        terminals: async (threadId) => {
+          const listed = await this.#server().request<{ data?: unknown[] }>("thread/backgroundTerminals/list", { threadId }, 5_000);
+          return (listed.data ?? []).flatMap((raw) => {
+            const entry = record(raw);
+            return typeof entry?.itemId === "string"
+              ? [{ itemId: entry.itemId, ...(typeof entry.processId === "string" ? { processId: entry.processId } : {}) }]
+              : [];
+          });
+        },
+        terminate: async (threadId, processId) => {
+          await this.#server().request("thread/backgroundTerminals/terminate", { threadId, processId }, 5_000);
+        },
+        interrupt: (threadId, turnId) => interruptTurn(this.#server(), threadId, turnId),
+      });
     // A sealed thread has no tools of Codex's own to write with.
     this.#writeProfile = context.sealed
       ? READ_PROFILE
@@ -212,6 +253,14 @@ export class CodexDriver implements NativeDriver {
       };
       turn.ready = new Promise<void>((ready) => { turn.identified = ready; });
       this.#turn = turn;
+      // A turn Codex began by itself while this message was being prepared shows first, in this
+      // turn. If it still runs, Codex adds this message to it and reports that turn's ID.
+      const absorbed = this.#agentTurns.splice(0);
+      if (absorbed.length) {
+        turn.absorbed = new Set(absorbed.map(({ turnId }) => turnId));
+        turn.pending!.push(...absorbed.flatMap(({ events }) => events));
+        for (const pending of absorbed) pending.take(turn);
+      }
       server
         .request<{ turn?: { id?: string } }>("turn/start", {
           threadId,
@@ -244,7 +293,7 @@ export class CodexDriver implements NativeDriver {
               resolve({ status: "failed", error: "Codex did not identify the turn" });
               return;
             }
-            for (const event of pending) this.#notification(event.method, event.params);
+            for (const event of pending) this.#rootEvent(event.method, event.params);
           },
           (cause) => {
             if (this.#turn !== turn) return;
@@ -272,6 +321,74 @@ export class CodexDriver implements NativeDriver {
     if (this.#turn !== turn) return;
     if (!turn?.turnId || !this.#lease || !this.#threadId) return;
     await interruptTurn(this.#lease.server, this.#threadId, turn.turnId);
+  }
+
+  /**
+   * Runs the turn Codex started by itself, which the conversation took after
+   * `onAgentTurn`: what Codex sent before then comes first.
+   */
+  async runAgentTurn(
+    readOnly: boolean,
+    sink: NativeTurnSink,
+    signal: AbortSignal,
+  ): Promise<NativeTurnOutcome> {
+    const pending = this.#turn ? undefined : this.#agentTurns.shift();
+    if (!pending) return { status: "completed" };
+    return new Promise<NativeTurnOutcome>((resolve) => {
+      const turn: CodexTurn = {
+        sink,
+        signal,
+        resolve,
+        readOnly,
+        turnId: pending.turnId,
+        images: new Map(),
+        bridged: new BridgeResults(),
+        figures: { startedAt: Date.now(), prompt: 0, cached: 0 },
+      };
+      this.#turn = turn;
+      if (this.#threadId) sink.nativeSession(this.#threadId);
+      if (this.#limits.length) sink.limits?.(this.#limits);
+      pending.take(turn);
+      for (const event of pending.events) this.#rootEvent(event.method, event.params);
+      this.#offerAgentTurn();
+    });
+  }
+
+  onAgentTurn(handler: (() => boolean) | undefined): void {
+    this.#onAgentTurn = handler;
+  }
+
+  agentTurnPending(): boolean {
+    return this.#agentTurns.length > 0;
+  }
+
+  hasBackgroundWork(): boolean {
+    return Boolean(this.#tasks?.hasBackgroundWork || this.#agentTurns.length);
+  }
+
+  nativeActivity(): NativeActivity | undefined {
+    return this.#tasks?.snapshot();
+  }
+
+  answerNativeApproval(requestId: string, decision: ApprovalDecision): boolean {
+    return this.#tasks?.answer(requestId, decision) ?? false;
+  }
+
+  async cancelNativeTask(id: string): Promise<void> {
+    if (!this.#tasks || !this.#lease) throw new Error("The native agent is disconnected");
+    await this.#tasks.cancel(id);
+  }
+
+  #server(): CodexAppServer {
+    const server = this.#lease?.server;
+    if (!server?.process.running) throw new Error("The native agent is disconnected");
+    return server;
+  }
+
+  /** Offers the next turn Codex started by itself; one the conversation does not take is left to Codex. */
+  #offerAgentTurn(): void {
+    if (!this.#agentTurns.length || this.#onAgentTurn?.()) return;
+    for (const pending of this.#agentTurns.splice(0)) pending.take(undefined);
   }
 
   async compact(sink: NativeTurnSink, signal: AbortSignal): Promise<void> {
@@ -306,9 +423,13 @@ export class CodexDriver implements NativeDriver {
     this.#cancelInputs();
     this.#disposed = true;
     this.#turn?.identified?.();
+    for (const pending of this.#agentTurns.splice(0)) pending.take(undefined);
     await this.interrupt();
     const turn = this.#turn;
     this.#turn = undefined;
+    // The conversation lets go of what it can no longer show or stop.
+    if (this.#tasks && this.#lease) await bounded(this.#tasks.stopAll(), STOP_TASKS_MS);
+    this.#tasks?.close();
     const lease = this.#lease;
     this.#lease = undefined;
     await lease?.release();
@@ -339,6 +460,8 @@ export class CodexDriver implements NativeDriver {
             request: (method, params, requestId) => this.#request(method, params, requestId),
             exit: (failure) => {
               this.#cancelInputs();
+              this.#tasks?.disconnect();
+              for (const pending of this.#agentTurns.splice(0)) pending.take(undefined);
               this.#lease = undefined;
               const turn = this.#turn;
               this.#turn = undefined;
@@ -381,9 +504,13 @@ export class CodexDriver implements NativeDriver {
       ...(sealed
         ? { baseInstructions: this.context.instructions }
         : { developerInstructions: this.context.instructions }),
-      config: sealed
-        ? sealedCodexConfig(await readCodexConfig(server, this.context.workspacePath, true))
-        : await codexConfig(server, this.context.workspacePath),
+      config: {
+        ...(sealed
+          ? sealedCodexConfig(await readCodexConfig(server, this.context.workspacePath, true))
+          : await codexConfig(server, this.context.workspacePath)),
+        // The conversation's checklist comes from ohmygame_update_plan.
+        "tools.update_plan.enabled": false,
+      },
     };
     if (this.#threadId) {
       // Bind first: the resume reports the thread's usage so far, which the
@@ -444,7 +571,22 @@ export class CodexDriver implements NativeDriver {
       this.#turn?.sink.limits?.(this.#limits);
       return;
     }
-    if (params.threadId !== this.#threadId) return;
+    const root = this.#threadId;
+    if (!root) return;
+    if (params.threadId !== root) {
+      const child = this.#tasks?.child(params.threadId);
+      if (!child) return;
+      this.#tasks!.notification(root, method, params, child.readOnly);
+      this.#childEvent(child, method, params);
+      return;
+    }
+    // Subagents and background commands are followed whichever turn, if any, is shown.
+    this.#tasks?.notification(root, method, params, this.#turn?.readOnly ?? false);
+    this.#rootEvent(method, params);
+  }
+
+  /** A notification of the conversation's thread, shown in the turn it belongs to. */
+  #rootEvent(method: string, params: Record<string, unknown>): void {
     const turn = this.#turn;
     if (turn?.pending) {
       turn.pending.push({ method, params });
@@ -460,10 +602,26 @@ export class CodexDriver implements NativeDriver {
       : nestedTurnId;
     if (typeof nestedTurnId === "string" && nestedTurnId !== turnId) return;
     if (typeof turnId === "string" && this.#endedTurns.has(turnId)) return;
+    const agentTurn = typeof turnId === "string"
+      ? this.#agentTurns.find((pending) => pending.turnId === turnId)
+      : undefined;
+    if (agentTurn) {
+      agentTurn.events.push({ method, params });
+      return;
+    }
+    // Codex began a turn by itself, such as to continue work of its own: the conversation shows it as a turn.
+    if (method === "turn/started" && typeof turnId === "string" && (!turn || (turn.finishing && turn.turnId !== turnId))) {
+      let take!: (taken: CodexTurn | undefined) => void;
+      const taken = new Promise<CodexTurn | undefined>((resolve) => { take = resolve; });
+      this.#agentTurns.push({ turnId, events: [], taken, take });
+      if (this.#agentTurns.length === 1) this.#offerAgentTurn();
+      return;
+    }
     // Manual compaction identifies its turn by turn/started rather than an RPC response.
     if (turn && !turn.turnId && method === "turn/started" && typeof turnId === "string")
       turn.turnId = turnId;
-    if (turn && (turn.finishing || !turn.turnId || turnId !== turn.turnId)) return;
+    const absorbed = typeof turnId === "string" && turnId !== turn?.turnId && turn?.absorbed?.has(turnId);
+    if (turn && (turn.finishing || !turn.turnId || (turnId !== turn.turnId && !absorbed))) return;
     // A resumed thread reports its total before any turn; it is the baseline
     // the next turn's spending is measured from, not spending of its own.
     if (method === "thread/tokenUsage/updated")
@@ -541,12 +699,30 @@ export class CodexDriver implements NativeDriver {
         return;
       }
       case "turn/completed":
+        // A turn this one took over ended before this message started its own.
+        if (absorbed) {
+          this.#endedTurns.add(turnId);
+          return;
+        }
         turn.finishing = true;
         void this.#completeTurn(turn, record(params.turn) ?? {});
         return;
       default:
         return;
     }
+  }
+
+  /** A subagent's tool calls show in the turn it works for, while that turn runs. */
+  #childEvent(child: CodexChild, method: string, params: Record<string, unknown>): void {
+    if (method !== "item/started" && method !== "item/completed") return;
+    const turn = this.#turn;
+    if (!turn || turn.pending || turn.finishing || turn.signal.aborted || !turn.turnId || child.rootTurnId !== turn.turnId) return;
+    const item = record(params.item);
+    if (typeof item?.id !== "string" || !CHILD_ITEMS.has(String(item.type))) return;
+    // Item IDs are the subagent's own, so they are scoped to its thread.
+    const scoped = { ...item, id: childItemId(child.threadId, item.id) };
+    if (method === "item/started") this.#itemStarted(turn.sink, scoped, child.title);
+    else this.#itemCompleted(turn.sink, scoped);
   }
 
   /** Async questions are messages. A reply steers the originating turn; there is no RPC waiter to answer. */
@@ -636,6 +812,7 @@ export class CodexDriver implements NativeDriver {
     if (this.#turn !== turn) return;
     this.#turn = undefined;
     if (turn.turnId) this.#endedTurns.add(turn.turnId);
+    for (const turnId of turn.absorbed ?? []) this.#endedTurns.add(turnId);
     // The turn's figures ride its last report's usage onto the final message,
     // recorded once the turn is over: output growth over its duration, and the
     // cached share of all the prompts its requests sent.
@@ -696,10 +873,27 @@ export class CodexDriver implements NativeDriver {
     } else if (!before && last) sink.spent(codexUsage(last));
   }
 
-  #itemStarted(sink: NativeTurnSink, item: Record<string, unknown>): void {
+  /** `label` names the subagent that started the item, if one did. */
+  #itemStarted(sink: NativeTurnSink, item: Record<string, unknown>, label?: string): void {
     const id = typeof item.id === "string" ? item.id : undefined;
     if (!id) return;
     switch (item.type) {
+      case "subAgentActivity": {
+        if (item.kind !== "started") return;
+        sink.toolCall(id, "spawn_agent", { agent: this.#tasks?.child(item.agentThreadId)?.title ?? "Codex subagent" });
+        sink.toolStarted(id);
+        return;
+      }
+      case "collabAgentToolCall": {
+        const agents = (Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : [])
+          .map((threadId) => this.#tasks?.child(threadId)?.title ?? "Codex subagent");
+        sink.toolCall(id, collabToolName(item.tool), {
+          ...(agents.length ? { agents } : {}),
+          ...(typeof item.prompt === "string" && item.prompt ? { prompt: item.prompt.slice(0, 2_000) } : {}),
+        });
+        sink.toolStarted(id);
+        return;
+      }
       case "imageGeneration":
         sink.toolCall(id, "generate_image", {
           source: "codex",
@@ -710,7 +904,7 @@ export class CodexDriver implements NativeDriver {
         sink.toolStarted(id);
         return;
       case "commandExecution":
-        sink.toolCall(id, "bash", { command: commandText(item.command) });
+        sink.toolCall(id, "bash", { command: commandText(item.command), ...(label ? { description: label } : {}) });
         sink.toolStarted(id);
         return;
       case "fileChange": {
@@ -760,6 +954,22 @@ export class CodexDriver implements NativeDriver {
     const id = typeof item.id === "string" ? item.id : undefined;
     if (!id) return;
     switch (item.type) {
+      case "subAgentActivity":
+        if (item.kind !== "started") return;
+        // Some versions only emit the completed item. The sink deduplicates starts by call id.
+        this.#itemStarted(sink, item);
+        sink.toolResult(id, textResult(`Started ${this.#tasks?.child(item.agentThreadId)?.title ?? "a Codex subagent"}. Its work shows in Codex tasks.`), false);
+        return;
+      case "collabAgentToolCall": {
+        this.#itemStarted(sink, item);
+        const states = Object.entries(record(item.agentsStates) ?? {}).map(([threadId, raw]) => {
+          const state = record(raw);
+          const message = typeof state?.message === "string" && state.message ? `: ${state.message.slice(0, 1_000)}` : "";
+          return `${this.#tasks?.child(threadId)?.title ?? threadId} ${String(state?.status ?? "unknown")}${message}`;
+        });
+        sink.toolResult(id, textResult(states.join("\n")), item.status === "failed");
+        return;
+      }
       case "imageGeneration": {
         const turn = this.#turn;
         if (
@@ -818,11 +1028,10 @@ export class CodexDriver implements NativeDriver {
       case "commandExecution":
         sink.toolResult(
           id,
-          textResult(
-            typeof item.aggregatedOutput === "string"
-              ? item.aggregatedOutput
-              : "",
-          ),
+          {
+            ...textResult(typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : ""),
+            ...(typeof item.exitCode === "number" ? { details: { exitCode: item.exitCode } } : {}),
+          },
           item.status === "failed" ||
             (typeof item.exitCode === "number" && item.exitCode !== 0) ||
             item.status === "declined",
@@ -896,11 +1105,16 @@ export class CodexDriver implements NativeDriver {
     params: Record<string, unknown>,
     requestId: string | number,
   ): Promise<unknown> {
-    const turn = this.#turn;
+    const child = params.threadId !== this.#threadId ? this.#tasks?.child(params.threadId) : undefined;
+    if (child) return this.#childRequest(child, method, params, requestId);
+    // A request of a turn Codex started by itself waits for the conversation to take that turn.
+    const agentTurn = this.#agentTurns.find((pending) => pending.turnId === params.turnId);
+    const turn = agentTurn ? await agentTurn.taken : this.#turn;
     await turn?.ready;
     const matches = turn && !this.#disposed && this.#turn === turn && !turn.finishing &&
       !turn.signal.aborted && typeof turn.turnId === "string" &&
-      params.threadId === this.#threadId && params.turnId === turn.turnId;
+      params.threadId === this.#threadId &&
+      (params.turnId === turn.turnId || (typeof params.turnId === "string" && turn.absorbed?.has(params.turnId)));
     if (method === "item/tool/call") {
       if (!matches) throw new Error("No matching turn is running");
       const callId = String(params.callId ?? "");
@@ -913,17 +1127,7 @@ export class CodexDriver implements NativeDriver {
       if (this.#turn !== turn || turn.finishing || turn.signal.aborted)
         throw new Error("The tool's turn ended");
       turn.bridged.record(callId, outcome);
-      return {
-        contentItems: outcome.result.content.map((part) =>
-          part.type === "text"
-            ? { type: "inputText", text: part.text }
-            : {
-                type: "inputImage",
-                imageUrl: `data:${part.mimeType};base64,${part.data}`,
-              },
-        ),
-        success: !outcome.isError,
-      };
+      return bridgedResponse(outcome);
     }
     if (!matches)
       return refusal(method);
@@ -961,6 +1165,47 @@ export class CodexDriver implements NativeDriver {
       return { action: "decline" };
     throw new Error(`Unsupported request ${method}`);
   }
+
+  /**
+   * A subagent's request. Its approvals show in Codex tasks, where they stay
+   * answerable after the turn that started it ends. OhMyGame's tools run in
+   * the turn the subagent works for, which shows their results.
+   */
+  async #childRequest(
+    child: CodexChild,
+    method: string,
+    params: Record<string, unknown>,
+    requestId: string | number,
+  ): Promise<unknown> {
+    if (method === "item/tool/call") {
+      const turn = this.#turn;
+      await turn?.ready;
+      const callId = childItemId(child.threadId, String(params.callId ?? ""));
+      if (!turn || this.#disposed || this.#turn !== turn || turn.finishing || turn.signal.aborted || !turn.turnId || child.rootTurnId !== turn.turnId)
+        return { contentItems: [{ type: "inputText", text: NO_TURN_FOR_TOOL }], success: false };
+      const outcome = await this.context.bridge.call(
+        this.#bridgeToolName(params.tool),
+        params.arguments,
+        callId,
+        turn.signal,
+      );
+      if (this.#turn !== turn || turn.finishing || turn.signal.aborted)
+        throw new Error("The tool's turn ended");
+      turn.bridged.record(callId, outcome);
+      return bridgedResponse(outcome);
+    }
+    const approval = codexApproval(method, params);
+    if (approval) {
+      if (this.context.sealed) return refusal(method, SEALED_DENIAL);
+      if (child.readOnly) return refusal(method, PLANNING_DENIAL);
+      const decision = await this.#tasks!.ask(child.threadId, requestId, approval);
+      return decision ? codexAnswer(method, params, decision) : refusal(method);
+    }
+    // Questions need the turn's own cards; a subagent works without them.
+    if (method === "item/tool/requestUserInput") return { answers: {} };
+    if (method === "mcpServer/elicitation/request") return { action: "decline" };
+    throw new Error(`Unsupported request ${method}`);
+  }
 }
 
 function expiredThread(cause: unknown): boolean {
@@ -990,16 +1235,6 @@ function codexInput(input: NativeTurnInput, skillsRoot?: string): Array<Record<s
 }
 
 /** The command as the person would type it, without the login shell Codex wraps it in. */
-function commandText(value: unknown): string {
-  const text = Array.isArray(value)
-    ? value.map(String).join(" ")
-    : typeof value === "string"
-      ? value
-      : "";
-  const wrapped = text.match(/^\S*\/(?:ba|z)?sh -l?c (["'])([\s\S]*)\1$/);
-  return wrapped ? wrapped[2]! : text;
-}
-
 function changeKind(kind: unknown): string {
   const type = record(kind)?.type;
   return type === "add" ? "Added" : type === "delete" ? "Deleted" : "Updated";
@@ -1247,4 +1482,44 @@ function grewFrom(before: NativeUsage, now: NativeUsage): boolean {
     now.cacheRead >= before.cacheRead &&
     now.cacheWrite >= before.cacheWrite
   );
+}
+
+/** A subagent's item, or tool call, as this conversation tells it from its thread's own. */
+function childItemId(threadId: string, itemId: string): string {
+  return `${threadId}:${itemId}`;
+}
+
+/** Codex's collaboration tools, named as its model calls them. */
+function collabToolName(tool: unknown): string {
+  if (tool === "wait") return "wait_agent";
+  const name = typeof tool === "string" && tool ? tool : "agent";
+  return name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+}
+
+/** What Codex receives for a call to one of OhMyGame's tools. */
+function bridgedResponse(outcome: { result: NativeToolResult; isError: boolean }): Record<string, unknown> {
+  return {
+    contentItems: outcome.result.content.map((part) =>
+      part.type === "text"
+        ? { type: "inputText", text: part.text }
+        : {
+            type: "inputImage",
+            imageUrl: `data:${part.mimeType};base64,${part.data}`,
+          },
+    ),
+    success: !outcome.isError,
+  };
+}
+
+/** Waits for `work`, but no longer than `ms`. */
+async function bounded(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    work.catch(() => {}),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+      timer.unref?.();
+    }),
+  ]);
+  clearTimeout(timer);
 }

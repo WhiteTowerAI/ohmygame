@@ -55,6 +55,20 @@ class ScriptedDriver implements NativeDriver {
     sink.compaction("start");
     sink.compaction("end", { summary: "compacted" });
   }
+  /** Background work the agent reports, which keeps an idle process alive. */
+  background = false;
+  hasBackgroundWork(): boolean {
+    return this.background;
+  }
+  /** Starts a turn of the agent's own, as Codex does when its background work ends; true if the session took it. */
+  startAgentTurn?: () => boolean;
+  agentScript?: (sink: NativeTurnSink, signal: AbortSignal) => Promise<NativeTurnOutcome>;
+  onAgentTurn(handler: (() => boolean) | undefined): void {
+    this.startAgentTurn = handler;
+  }
+  runAgentTurn(_readOnly: boolean, sink: NativeTurnSink, signal: AbortSignal): Promise<NativeTurnOutcome> {
+    return this.agentScript?.(sink, signal) ?? Promise.resolve({ status: "completed" });
+  }
   slowDispose?: () => Promise<void>;
   dispose(): void | Promise<void> {
     this.disposed = true;
@@ -69,6 +83,7 @@ function setup(
     sessionManager?: SessionManager;
     accountLimits?: () => AgentUsageLimit[];
     beforeCreate?: () => Promise<void>;
+    onRunFinished?: () => Promise<void>;
   } = {},
 ) {
   const events = new RuntimeEventBus();
@@ -118,11 +133,12 @@ function setup(
           details,
           signal,
         ),
-      toolNames: ["canvas_check"],
+      toolNames: ["canvas_read"],
     });
   };
   manager = new AgentManager(events, {
     createSession,
+    onRunFinished: options.onRunFinished,
     activeToolNames: (mode, session) =>
       projectPiToolNames(
         mode,
@@ -148,6 +164,79 @@ function items(sessionManager: SessionManager): ThreadItem[] {
 }
 
 describe("coding agent sessions", () => {
+  it("hands adjacent Codex turns across cleanup and keeps queued human messages visible", async () => {
+    const pause = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((done) => { resolve = done; });
+      return { promise, resolve };
+    };
+    const foreground = pause();
+    const cleanup = pause();
+    const worker = pause();
+    const followUp = pause();
+    const onRunFinished = vi.fn(async () => {});
+    onRunFinished.mockImplementationOnce(() => cleanup.promise);
+    const { manager, project, conversation, sessionManager, drivers, received } = setup([
+      async (_input, sink) => {
+        sink.nativeSession("native-1");
+        sink.textDone("a", "Worker started");
+        await foreground.promise;
+        return { status: "completed" };
+      },
+      async (_input, sink) => {
+        await followUp.promise;
+        sink.textDone("c", "Next done");
+        return { status: "completed" };
+      },
+    ], { onRunFinished });
+    const started = () => received.filter((event) => event.type === "agent.started");
+    const first = manager.prompt(project, conversation, "Start the worker");
+    try {
+      await vi.waitFor(() => expect(drivers[0]?.inputs).toHaveLength(1));
+      const driver = drivers[0]!;
+      driver.agentScript = async (sink) => {
+        sink.text("b", "Worker finished");
+        await worker.promise;
+        sink.textDone("b", "Worker finished");
+        return { status: "completed" };
+      };
+      const queued = manager.prompt(project, conversation, "Next");
+      expect(queued.queued).toBe(true);
+      await queued.result;
+      expect(driver.startAgentTurn?.()).toBe(true);
+      foreground.resolve();
+      await vi.waitFor(() => expect(onRunFinished).toHaveBeenCalledOnce());
+      expect(started()).toHaveLength(1);
+      expect(driver.inputs).toHaveLength(1);
+      cleanup.resolve();
+      await first.result;
+      expect(started().at(-1)?.data).toEqual({ prompt: "", initiator: "agent" });
+      expect(manager.activeItems(project.id, conversation.summary.id).some((item) => item.type === "userMessage")).toBe(false);
+      worker.resolve();
+      await vi.waitFor(() => expect(driver.inputs).toHaveLength(2));
+      expect(manager.activeItems(project.id, conversation.summary.id)[0]).toMatchObject({ type: "userMessage", text: "Next", turnId: queued.turnId });
+      followUp.resolve();
+      await vi.waitFor(() => expect(manager.isProjectBusy(project.id)).toBe(false));
+      expect(driver.inputs.map((input) => input.text)).toEqual(["Start the worker", "Next"]);
+      expect(started().map((event) => event.data.prompt)).toEqual(["Start the worker", "", "Next"]);
+      // On reload the turn stands apart from the one before it, with no message of the person's.
+      const turns = new Map<string, ThreadItem[]>();
+      for (const item of items(sessionManager)) turns.set(item.turnId, [...turns.get(item.turnId) ?? [], item]);
+      expect([...turns.values()].map((turn) => turn.map((item) => item.type === "userMessage" ? `user:${item.text}` : item.type === "agentMessage" ? `agent:${item.text}` : item.type))).toEqual([
+        ["user:Start the worker", "agent:Worker started"],
+        ["agent:Worker finished"],
+        ["user:Next", "agent:Next done"],
+      ]);
+    } finally {
+      foreground.resolve();
+      cleanup.resolve();
+      worker.resolve();
+      followUp.resolve();
+      await first.result;
+      await manager.close();
+    }
+  });
+
   it.each(
     (["codex-cli", "claude-code-cli"] as const).flatMap((runtime) =>
       [34, 0, undefined].map((tokensPerSecond) => ({ runtime, tokensPerSecond })),
@@ -417,6 +506,33 @@ describe("coding agent sessions", () => {
     expect(drivers[1]!.inputs.map((input) => input.text)).toEqual([
       "second request",
     ]);
+    session.dispose();
+  });
+
+  it("sends a message that met a turn the agent started by itself once that turn ends, even if it was stopped", async () => {
+    const { session, drivers } = fixture([]);
+    let release!: () => void;
+    drivers[0]!.agentScript = async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return { status: "aborted", resumable: true };
+    };
+    expect(drivers[0]!.startAgentTurn?.()).toBe(true);
+    const sent = session.prompt("waited");
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release();
+    await sent;
+    expect(drivers.flatMap((driver) => driver.inputs).map((input) => input.text)).toEqual([expect.stringContaining("waited")]);
+    session.dispose();
+  });
+
+  it("keeps an idle CLI running while it reports background work", async () => {
+    const { session, drivers } = fixture([], undefined, { idleTimeoutMs: 5 });
+    drivers[0]!.background = true;
+    await session.prompt("start the worker");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(drivers[0]!.disposed).toBe(false);
+    drivers[0]!.background = false;
+    await vi.waitFor(() => expect(drivers[0]!.disposed).toBe(true));
     session.dispose();
   });
 
@@ -842,7 +958,7 @@ describe("coding agent sessions", () => {
           sink.text("t1", "Checking ");
           sink.text("t1", "the canvas");
           sink.textDone("t1");
-          sink.toolCall("call-1", "canvas_check", {});
+          sink.toolCall("call-1", "canvas_read", {});
           sink.toolStarted("call-1");
           sink.toolResult(
             "call-1",
@@ -891,7 +1007,7 @@ describe("coding agent sessions", () => {
     });
     expect(stored[3]).toMatchObject({
       type: "dynamicToolCall",
-      tool: "canvas_check",
+      tool: "canvas_read",
       status: "completed",
       output: "ok",
       artifact: { path: "art/cover.png" },

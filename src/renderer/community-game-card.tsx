@@ -255,11 +255,8 @@ export function GameStats({
         title={viewLabel}
       >
         <Eye size="sm" />
-        {variant === "page" && viewCount !== undefined
-          ? viewLabel
-          : viewCount !== undefined
-            ? compactCount(viewCount)
-            : "—"}
+        {/* The eye says what the number counts, as on a card; the label carries the words. */}
+        {viewCount !== undefined ? compactCount(viewCount) : "—"}
       </span>
       {canLike && variant === "page" ? (
         <Button

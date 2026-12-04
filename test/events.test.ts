@@ -26,6 +26,18 @@ describe("RuntimeEventBus", () => {
     expect(bus.canReplay("a", second.id - 1)).toBe(true);
   });
 
+  it("keeps only the latest task snapshot of each conversation, so frequent ones push nothing else out", () => {
+    const bus = new RuntimeEventBus(3);
+    const started = bus.publish("a", "preview.updated", { preview: { status: "starting" } });
+    const other = bus.publish("a", "agent.nativeActivity.changed", { activity: { tasks: [], approvals: [] } }, { conversationId: "other" });
+    let latest = other;
+    for (let index = 0; index < 10; index++)
+      latest = bus.publish("a", "agent.nativeActivity.changed", { activity: { tasks: [], approvals: [] } }, { conversationId: "busy" });
+
+    expect(bus.since("a")).toEqual([started, other, latest]);
+    expect(bus.canReplay("a", 0)).toBe(true);
+  });
+
   it.each([false, true])("streams full data while retaining lightweight replay data with a pass-through projector: %s", (projected) => {
     const bus = new RuntimeEventBus(1_000, projected ? (event) => event : undefined);
     const listener = vi.fn();

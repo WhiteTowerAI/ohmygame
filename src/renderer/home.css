@@ -19,7 +19,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
-  max-width: calc(var(--page-width) + 2 * 40px);
+  max-width: calc(var(--page-width-wide) + 2 * 40px);
   margin: 0 auto;
   padding: var(--space-6) clamp(16px, 4vw, 40px) 80px;
 }
@@ -64,8 +64,10 @@
   display: none;
 }
 
-/* Recent projects and examples share one grid, whose column count the
-   page reads back (use-project-shelf-layout) to fill whole rows. */
+/* Every shelf (recent projects, templates, Community) uses one column count, so a card
+   is the same size in each, and as on Projects: four, five on a wide page,
+   three and two as it narrows. The page reads the count back
+   (use-project-shelf-layout) to fill whole rows. */
 .home-section {
   container: project-shelf / inline-size;
   display: flex;
@@ -73,8 +75,29 @@
   gap: var(--space-3);
 }
 
-.home-section-head {
+.home-section > * {
   --project-shelf-columns: 4;
+}
+
+@container project-shelf (min-width: 1200px) {
+  .home-section > * {
+    --project-shelf-columns: 5;
+  }
+}
+
+@container project-shelf (max-width: 760px) {
+  .home-section > * {
+    --project-shelf-columns: 3;
+  }
+}
+
+@container project-shelf (max-width: 520px) {
+  .home-section > * {
+    --project-shelf-columns: 2;
+  }
+}
+
+.home-section-head {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -90,25 +113,10 @@
 }
 
 .home-explore .home-whats-new-grid {
-  --project-shelf-columns: 4;
   display: grid;
   grid-template-columns: repeat(var(--project-shelf-columns), minmax(0, 1fr));
   gap: var(--space-6) var(--space-4);
   padding: 0;
-}
-
-@container project-shelf (max-width: 760px) {
-  .home-section-head,
-  .home-explore .home-whats-new-grid {
-    --project-shelf-columns: 3;
-  }
-}
-
-@container project-shelf (max-width: 520px) {
-  .home-section-head,
-  .home-explore .home-whats-new-grid {
-    --project-shelf-columns: 2;
-  }
 }
 
 .home-continue-skeleton {
@@ -137,9 +145,9 @@
   outline-offset: 4px;
 }
 
+/* The same cover as a project card's and a game's, so the shelves line up. */
 .home-explore .home-whats-new-icon {
-  aspect-ratio: 16 / 10;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
   transition: filter var(--duration-fast);
 }
@@ -178,33 +186,39 @@
 
 /* 最近项目, under 新建项目: one row of project cards, the same grid as 探索 below it. */
 .home-continue-body {
-  --project-shelf-columns: 4;
   display: grid;
   grid-template-columns: repeat(var(--project-shelf-columns), minmax(0, 1fr));
   gap: var(--space-6) var(--space-4);
 }
 
-@container project-shelf (max-width: 760px) {
-  .home-continue-body {
-    --project-shelf-columns: 3;
-  }
-}
-
-@container project-shelf (max-width: 520px) {
-  .home-continue-body {
-    --project-shelf-columns: 2;
-  }
-}
-
-/* 新建游戏: one card per type, three across. */
+/* 新建游戏: one card per type, three across; from where a row of four or
+   five keeps each card past 220px (new-game.css shortens its words there),
+   every type in one row rather than a row and a half. */
 .home-new-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-4);
 }
 
+@container project-shelf (min-width: 960px) {
+  .home-new-grid:not(:has(> :nth-child(5))) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container project-shelf (min-width: 1200px) {
+  .home-new-grid:not(:has(> :nth-child(6))) {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
 @container project-shelf (max-width: 640px) {
   .home-new-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+/* 社区热门: Community's own cards, in Home's columns. */
+.home-community .community-grid {
+  --community-columns: var(--project-shelf-columns);
 }

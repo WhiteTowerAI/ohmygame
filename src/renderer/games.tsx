@@ -7,12 +7,13 @@ import { gameShareUrl, readableUrl, type CommunityGameStats } from "../shared/pu
 import { CreatorLink, GameGrid, GameGridSkeleton, GameStats, publishedDay } from "./community-game-card.js";
 import { CommunityGameActions } from "./community-game-actions.js";
 import { GameComments } from "./community-comments.js";
-import { CommunitySearch, CommunityToolbar, filterCommunityGames, type CommunityFilters } from "./community-filters.js";
+import { CommunitySearch, CommunityToolbar, DEFAULT_COMMUNITY_FILTERS, filterCommunityGames, type CommunityFilters } from "./community-filters.js";
 import { CommunityPage, CommunityState } from "./community-page.js";
 import { GameLoader } from "./community-game-loader.js";
 import {
   cachedGame,
   cachedGames,
+  COMMUNITY_REFRESH_AFTER_MS,
   cachedListFilters,
   cachedRelatedGames,
   communityViewer,
@@ -30,7 +31,7 @@ import { t } from "./i18n.js";
 
 const RELATED_GAMES_LIMIT = 10;
 /** How old the list may get before the window coming back reloads it. */
-export const COMMUNITY_REFRESH_AFTER_MS = 60_000;
+export { COMMUNITY_REFRESH_AFTER_MS };
 
 function withoutLike(game: CommunityGame): CommunityGame {
   return game.stats ? { ...game, stats: { ...game.stats, liked: undefined } } : game;
@@ -139,26 +140,28 @@ export function GamesPage({
   }
 
   return (
-    <CommunityPage onNavigate={onNavigate} scrollKey="games" title={t("community.title")} actions={(
-      <>
-        <CommunitySearch value={filters} onChange={changeFilters} />
-        <Button icon={<Gamepad2 size="sm" />} disabled={openingProfile || auth.state.status === "loading"} onClick={() => {
-          if (auth.state.status === "signed-in") window.location.hash = communityProfileHash(auth.state.user.id);
-          else {
-            setOpeningProfile(true);
-            void auth.requestAccessToken().then(token => { if (!token) setOpeningProfile(false); });
-          }
-        }}>{t("community.myGames")}</Button>
-      </>
-    )}>
-      <section className="community-section" aria-label={t("community.title")}>
+    <CommunityPage onNavigate={onNavigate} scrollKey="games" wide>
+      <section className="community-section community-list" aria-labelledby="community-heading">
+        {/* The sidebar names the page; the filters start it. */}
+        <h1 id="community-heading" className="visually-hidden">{t("community.title")}</h1>
         <div className="community-section-head is-sticky">
-          <CommunityToolbar value={filters} onChange={changeFilters} count={phase === "ready" ? visibleGames.length : undefined} />
+          <CommunityToolbar value={filters} onChange={changeFilters} count={phase === "ready" ? visibleGames.length : undefined}>
+            <CommunitySearch value={filters} onChange={changeFilters} />
+            <Button icon={<Gamepad2 size="sm" />} disabled={openingProfile || auth.state.status === "loading"} onClick={() => {
+              if (auth.state.status === "signed-in") window.location.hash = communityProfileHash(auth.state.user.id);
+              else {
+                setOpeningProfile(true);
+                void auth.requestAccessToken().then(token => { if (!token) setOpeningProfile(false); });
+              }
+            }}>{t("community.myGames")}</Button>
+          </CommunityToolbar>
         </div>
         {phase === "loading" && !games.length ? <GameGridSkeleton label={t("community.loading")} /> : null}
         {phase === "error" ? <CommunityState tone="error" action={<Button onClick={() => void load()}>{t("common.retry")}</Button>}>{error}</CommunityState> : null}
-        {phase === "ready" && games.length === 0 ? <CommunityState art={<GameIcon name="ghost" tone="neutral" size={40} />}>{t("community.none")}</CommunityState> : null}
-        {phase === "ready" && games.length > 0 && visibleGames.length === 0 ? <CommunityState icon={<Search size="md" />}>{t("community.noMatches")}</CommunityState> : null}
+        {phase === "ready" && games.length === 0 ? <CommunityState art={<GameIcon name="ghost" tone="neutral" size={40} />}
+          action={<Button size="sm" onClick={() => onNavigate("projects")}>{t("community.publishFromProjects")}</Button>}>{t("community.none")}</CommunityState> : null}
+        {phase === "ready" && games.length > 0 && visibleGames.length === 0 ? <CommunityState icon={<Search size="md" />}
+          action={<Button size="sm" onClick={() => changeFilters({ ...DEFAULT_COMMUNITY_FILTERS, sort: filters.sort })}>{t("community.clearFilters")}</Button>}>{t("community.noMatches")}</CommunityState> : null}
         {phase !== "error" && visibleGames.length > 0 ? <GameGrid games={visibleGames} keepPageAs="community-games" onOpen={game => onOhMyGame(game.id)} onStatsChange={(gameId, stats) => {
           pendingStats.current?.set(gameId, stats);
           updateCachedGame(viewer, gameId, { stats });
@@ -169,9 +172,11 @@ export function GamesPage({
   );
 }
 
-export function GamePlayer({ gameId, onBack, onNavigate, onOhMyGame }: {
+export function GamePlayer({ gameId, onBack, backTo, onNavigate, onOhMyGame }: {
   gameId: string;
   onBack: () => void;
+  /** Where Back goes when it isn't Community: a game opened from Home. */
+  backTo?: "home";
   onNavigate: (page: AppNavigationTarget) => void;
   onOhMyGame: (gameId: string) => void;
 }) {
@@ -273,7 +278,7 @@ export function GamePlayer({ gameId, onBack, onNavigate, onOhMyGame }: {
 
   const owner = auth.state.status === "signed-in" && auth.state.user.id === game?.author.id;
   return (
-    <CommunityPage onNavigate={onNavigate} onBack={onBack} scrollKey={`game:${gameId}`}>
+    <CommunityPage onNavigate={onNavigate} onBack={onBack} backTo={backTo} scrollKey={`game:${gameId}`} wide>
       {error ? <CommunityState tone="error" action={<Button onClick={() => void load()}>{t("common.retry")}</Button>}>{error}</CommunityState> : null}
       {game || !error ? (
         <GameDetail

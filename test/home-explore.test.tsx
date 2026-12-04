@@ -31,7 +31,15 @@ vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   getProjectLocation: async () => ({ location: "/tmp/projects" }),
   createProject,
   createConversation: async () => ({ id: "first" }),
+  listExploreGames: () => listGames(),
+  getExploreGameCover: async () => undefined,
 }));
+// Home's Community section reads who's signed in only to key its cache.
+vi.doMock(path.resolve("src/renderer/auth.tsx"), async (original) => ({
+  ...(await original<typeof import("../src/renderer/auth.js")>()),
+  useAuth: () => ({ state: { status: "signed-out" }, requestAccessToken: async () => undefined }),
+}));
+const listGames = vi.fn(async (): Promise<import("../src/shared/contracts.js").CommunityGame[]> => { throw new Error("offline"); });
 const created = { id: "maze", name: "Maze", type: "web-game", updatedAt: "2026-10-31T00:00:00Z", workspacePath: "/tmp/maze", preview: { status: "waiting" } };
 let projects: typeof created[] = [];
 let projectTypes: import("../src/renderer/api.js").AvailableProjectType[] = [];
@@ -53,6 +61,7 @@ vi.doMock(path.resolve("src/renderer/project-prompt-creator.tsx"), () => ({
 const { useLeaveGuard } = await import("../src/renderer/app-navigation.js");
 const { ApiError } = await import("../src/renderer/api.js");
 const { Home } = await import("../src/renderer/home.js");
+const { resetCommunityCache } = await import("../src/renderer/community-cache.js");
 const { NewGameHost, openNewGame } = await import("../src/renderer/new-game.js");
 const { PLUGIN_TYPE_IMAGE, TYPE_IMAGES } = await import("../src/renderer/project-type-images.js");
 let root: ReturnType<typeof createRoot> | undefined;
@@ -67,6 +76,7 @@ afterEach(async () => {
   listTypes.mockReset();
   playExample.mockClear();
   localStorage.clear();
+  resetCommunityCache();
 });
 
 /** Home with the app's new game dialog, as App mounts them. */
@@ -75,14 +85,14 @@ function Guard({ save }: { save: () => Promise<void> }) {
   return null;
 }
 
-async function renderHome(props: { save?: () => Promise<void>; onCreate?: () => void; onOpen?: (id: string) => void } = {}) {
+async function renderHome(props: { save?: () => Promise<void>; onCreate?: () => void; onOpen?: (id: string) => void; onOpenGame?: (id: string) => void; onNavigate?: (page: string) => void } = {}) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => root!.render(<>
     {props.save && <Guard save={props.save} />}
-    <Home onNavigate={() => {}} onOpen={props.onOpen ?? (() => {})} />
+    <Home onNavigate={props.onNavigate ?? (() => {})} onOpen={props.onOpen ?? (() => {})} onOpenGame={props.onOpenGame ?? (() => {})} />
     <NewGameHost onCreate={props.onCreate ?? (() => {})} onOpen={props.onOpen ?? (() => {})} />
   </>));
 }
@@ -96,10 +106,45 @@ it("shows two rows of examples under Start from a Template", async () => {
   expect(shown).toHaveLength(8);
   expect(shown.some((text) => text?.includes("Last Bus"))).toBe(true);
   expect(shown.some((text) => text?.includes("meadow"))).toBe(false);
-  // Asset presets live on the canvas.
+  // Home has no template picker.
   expect(container!.querySelector(".home-templates")).toBeNull();
   // Example cards are titled only; the type isn't repeated under every one.
   expect(container!.querySelector(".home-explore-card small")).toBeNull();
+});
+
+it("ends with Community's most played games, the week's first, and the way to Community", async () => {
+  const game = (id: string, views: number, daysAgo: number) => ({
+    id, title: id, description: "", deploymentId: `${id}-1`, publishedAt: new Date(Date.now() - daysAgo * 86400000).toISOString(),
+    author: { id: "a", displayName: "Ann" }, stats: { viewCount: views, likeCount: 0 },
+  }) as unknown as import("../src/shared/contracts.js").CommunityGame;
+  listGames.mockResolvedValueOnce([game("old-hit", 900, 40), game("this-week", 30, 2), game("quiet", 1, 60)]);
+  const onNavigate = vi.fn();
+  const onOpenGame = vi.fn();
+  await renderHome({ onNavigate, onOpenGame });
+  await vi.waitFor(() => expect(container!.querySelector("#home-community-heading")?.textContent).toBe("Popular in Community"));
+  const titles = [...container!.querySelectorAll(".home-community .community-card-open")].map((title) => title.textContent);
+  expect(titles).toEqual(["this-week", "old-hit", "quiet"]);
+  // The way to Community sits with Community's games, not with the templates.
+  expect(container!.querySelector(".home-explore .home-section-head button")).toBeNull();
+  await act(async () => [...container!.querySelectorAll<HTMLButtonElement>(".home-community .home-section-head button")].find((button) => button.textContent === "Go to Community")!.click());
+  expect(onNavigate).toHaveBeenCalledWith("community");
+  // A game opens through Home, so Back returns here.
+  await act(async () => container!.querySelector<HTMLElement>(".home-community .community-card-open")!.click());
+  expect(onOpenGame).toHaveBeenCalledWith("this-week");
+
+  // Back on Home within a minute: the list just read shows without asking again.
+  const reads = listGames.mock.calls.length;
+  await act(async () => root!.unmount());
+  container!.remove();
+  await renderHome();
+  await vi.waitFor(() => expect(container!.querySelector("#home-community-heading")).not.toBeNull());
+  expect(listGames.mock.calls.length).toBe(reads);
+});
+
+it("leaves the Community section out while its list can't load", async () => {
+  await renderHome();
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(container!.querySelector(".home-community")).toBeNull();
 });
 
 it("keeps Last Bus visible when the fifth example starts a partial row", async () => {
@@ -304,11 +349,19 @@ it("shows Continue to returning people as one row of cards under New project", a
   expect(window.location.hash).toBe("");
   // One row of cards, as many as the shelf fits (four here), latest first.
   expect([...section()!.querySelectorAll(".home-continue-body .project-card-name")].map((name) => name.textContent)).toEqual(["Storm Ruins", "Ghost Courier", "Cloud Run", "Kitchen Brawl"]);
+  // As on Projects, cards all of one type carry no type mark.
+  expect(section()!.querySelector(".project-card-type")).toBeNull();
   await act(async () => section()!.querySelector<HTMLButtonElement>(".project-card-open")!.click());
   expect(onOpen).toHaveBeenCalledWith("p0");
   // Starting comes first; the latest projects follow, always open.
   expect([...container!.querySelectorAll(".home-section")].map((item) => item.classList[1])).toEqual(["home-new", "home-continue", "home-explore"]);
   expect(section()!.querySelector(".home-section-head [aria-expanded]")).toBeNull();
+});
+
+it("marks each card's type in Continue when the projects are of several types", async () => {
+  projects = [{ ...created, id: "p0", name: "Storm Ruins" }, { ...created, id: "p1", name: "Sprites", type: "asset-canvas" }];
+  await renderHome();
+  expect(container!.querySelectorAll(".home-continue .project-card-type")).toHaveLength(2);
 });
 
 it.each([
@@ -321,6 +374,7 @@ it.each([
   await renderHome({ onOpen });
   const section = container!.querySelector<HTMLElement>(".home-continue")!;
   expect(section.querySelectorAll(".home-continue-body .project-card-name")).toHaveLength(count);
+  expect(section.querySelectorAll(".project-card-type")).toHaveLength(0);
   // All projects shows once there is more than one.
   expect([...section.querySelectorAll("button")].some((item) => item.textContent === "All projects")).toBe(allProjects);
   await act(async () => section.querySelector<HTMLButtonElement>(".project-card-open")!.click());

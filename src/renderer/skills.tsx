@@ -5,17 +5,17 @@ import type { InstalledSkill, SkillMarketListing, SkillsView, SkillUpdate } from
 import { ApiError, listMarketSkills, listProjects, listSkills, listSkillUpdates, listStorePlugins, moveSkill, removeSkill, updateMarketSkill, waitForRuntime, type SkillTarget } from "./api.js";
 import { skillDisplayName } from "./composer-mentions.js";
 import { t } from "./i18n.js";
-import { ChevronRight, CirclePlus, FolderOpen, Globe2, Monitor, MoreHorizontal, Trash2 } from "./icons.js";
+import { ChevronRight, CirclePlus, FolderOpen, Globe2, Monitor, RefreshCw, Skill, Trash2 } from "./icons.js";
 import { PluginIcon } from "./plugin-icons.js";
-import type { TryPlugin } from "./plugin-try.js";
+import { usePluginTry, type TryPlugin } from "./plugin-try.js";
 import type { SkillRoute, SkillsTab } from "./routes.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { SidebarPageHeader } from "./sidebar-page.js";
 import { SkillAddDialog, type SkillAddKind } from "./skill-add-dialog.js";
 import { SkillDetail } from "./skill-detail.js";
-import { SkillDiscover } from "./skill-discover.js";
-import { SkillIcon, skillSourceLabel } from "./skill-media.js";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, SearchInput, Select, Spinner, Tabs, type MenuEntry } from "./ui/index.js";
+import { CollectionLogo, SkillDiscover, type DiscoverOpen } from "./skill-discover.js";
+import { SkillIcon } from "./skill-media.js";
+import { Alert, Badge, Button, Dialog, DropdownMenu, Empty, Field, SearchInput, Select, Spinner, Tabs, type MenuEntry } from "./ui/index.js";
 import "./skills.css";
 
 interface Loaded {
@@ -49,7 +49,11 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
   const [market, setMarket] = useState<SkillMarketListing>();
   const [marketError, setMarketError] = useState<string>();
   const [shownTab, showTab] = useState<SkillsTab>();
+  // What Discover has open over its cards: a collection or one of the market's Skills.
+  const [opened, setOpened] = useState<DiscoverOpen>();
   const [updates, setUpdates] = useState<SkillUpdate[]>([]);
+  // Collections opened or folded by hand in Installed, by `project/collection`.
+  const [unfolded, setUnfolded] = useState<Record<string, boolean>>({});
   // Plugins' Skills follow the search until the section is opened or folded by hand.
   const [pluginsOpen, setPluginsOpen] = useState<boolean>();
   const pluginsId = useId();
@@ -83,9 +87,10 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
     void loadMarket();
   }, [generation]);
   // The market's Skills first, once there are any; until then, what's installed.
-  const tab: SkillsTab | undefined = routeTab ?? shownTab ?? (market ? market.status === "ok" && market.skills.length ? "discover" : "installed" : marketError ? "installed" : undefined);
+  const tab: SkillsTab | undefined = skill ? "installed" : routeTab ?? shownTab ?? (market ? market.status === "ok" && market.skills.length ? "discover" : "installed" : marketError ? "installed" : undefined);
   const changeTab = (next: SkillsTab) => {
     showTab(next);
+    setOpened(undefined);
     onTabChange?.(next);
   };
   const installedNames = useMemo(() => new Set([...(loaded?.view.global ?? []), ...(loaded?.view.projects ?? []).flatMap(({ skills }) => skills)].map(({ name }) => name)), [loaded]);
@@ -101,7 +106,19 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
   const matches = (name: string, description: string, extra = "") => !normalized
     || `${name} ${skillDisplayName(name)} ${description} ${extra}`.toLowerCase().includes(normalized);
 
+  // An agent makes it in a project of the person's choosing, from what they then describe.
+  const making = usePluginTry({
+    displayName: t("skills.makeWithAi"),
+    label: t("skills.makeWithAi"),
+    hint: t("skills.makeWithAiHint"),
+    suits: () => true,
+    emptyLabel: t("skills.noProjects"),
+    target: { skillRequest: "conversation" },
+    onTry: onTryPlugin,
+  });
   const addItems: MenuEntry[] = [
+    { label: t("skills.makeWithAi"), icon: <Skill size="sm" />, onSelect: () => making.open("") },
+    "separator",
     { label: t("skills.addFromGitHub"), icon: <Globe2 size="sm" />, onSelect: () => setAdding("github") },
     { label: t("skills.addFromComputer"), icon: <Monitor size="sm" />, onSelect: () => setAdding("local") },
   ];
@@ -166,10 +183,13 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
       setBusyUpdate(undefined);
     }
   }
-  const updateButton = (target: InstalledSkill, project?: string) => {
+  // In a row a quiet button, as an installed plugin's; on the Skill's page its first step.
+  const updateButton = (target: InstalledSkill, project?: string, onPage = false) => {
     const found = updateFor(target, project);
-    return found ? <Button size="sm" disabled={busyUpdate !== undefined} icon={busyUpdate === `${found.scope}/${found.project ?? ""}/${found.name}` ? <Spinner size={14} /> : undefined}
-      onClick={() => void update(found)}>{t("skills.update")}</Button> : undefined;
+    if (!found) return undefined;
+    const busy = busyUpdate === `${found.scope}/${found.project ?? ""}/${found.name}`;
+    return <Button size={onPage ? "md" : "sm"} variant={onPage ? "primary" : "ghost"} disabled={busyUpdate !== undefined}
+      icon={busy ? <Spinner size={14} /> : <RefreshCw size="sm" />} onClick={() => void update(found)}>{t("skills.update")}</Button>;
   };
 
   const actions = (target: InstalledSkill, project?: string): MenuEntry[] => [
@@ -184,20 +204,6 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
     { label: t("skills.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => setRemoving({ skill: target, project }) },
   ];
 
-  if (skill) {
-    const list = skill.scope === "global" ? loaded?.view.global : loaded?.view.projects?.find(({ project }) => project === skill.project)?.skills;
-    const found = list?.find(({ name }) => name === skill.name);
-    const project = skill.project ? projectsById.get(skill.project) : undefined;
-    return <section className="skills-page">
-      {phase === "loading" ? <SkillsState /> : null}
-      {phase === "error" ? <Alert tone="danger" title={error} action={<Button size="sm" onClick={() => void load()}>{t("common.retry")}</Button>} /> : null}
-      {phase === "ready" && !found ? <Empty fill title={t("skills.notFound")} action={<Button onClick={() => onOpenSkill()}>{t("skills.title")}</Button>} /> : null}
-      {phase === "ready" && found ? <SkillDetail key={`${skill.scope}/${skill.name}/${skill.project ?? ""}`} skill={found} project={project}
-        error={error} onBack={() => onOpenSkill()} actions={actions(found, skill.project)} onTryPlugin={onTryPlugin} /> : null}
-      {dialogs}
-    </section>;
-  }
-
   const global = (loaded?.view.global ?? []).filter((each) => matches(each.name, each.description));
   const projectGroups = (loaded?.view.projects ?? []).flatMap(({ project, skills }) => {
     const found = projectsById.get(project);
@@ -210,63 +216,114 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
   // Plugins' Skills are managed in Plugins: folded away until asked for, or found by a search.
   const pluginsShown = pluginsOpen ?? (!!normalized && fromPlugins.length > 0);
 
+  // A collection's Skills are one row, under its logo and name from the market when it lists it.
+  const collectionOf = (id: string) => market?.collections.find((each) => each.id === id);
+  const entries = (skills: InstalledSkill[]) => grouped(skills, (id) => collectionOf(id)?.title ?? skillDisplayName(id));
+  const firstOf = (skills: InstalledSkill[]) => { const top = entries(skills)[0]; return top && "skills" in top ? top.skills[0] : top; };
+  const logoFor = (target: InstalledSkill, large = false) => {
+    const cover = target.collection ? collectionOf(target.collection)?.cover : undefined;
+    return cover ? <CollectionLogo cover={cover} large={large} /> : undefined;
+  };
+
+  // The Skill open beside the list: the one in the address, else the first listed.
+  const firstGlobal = firstOf(global);
+  const firstProject = projectGroups[0] ? firstOf(projectGroups[0].skills) : undefined;
+  const first = firstGlobal ? { scope: "global" as const, name: firstGlobal.name }
+    : firstProject ? { scope: "project" as const, name: firstProject.name, project: projectGroups[0]!.project.id } : undefined;
+  const chosen: SkillRoute | undefined = skill ?? first;
+  const chosenList = chosen?.scope === "global" ? loaded?.view.global : loaded?.view.projects?.find(({ project }) => project === chosen?.project)?.skills;
+  const found = chosen ? chosenList?.find(({ name }) => name === chosen.name) : undefined;
+  const isChosen = (target: InstalledSkill, project?: string) => chosen?.name === target.name && chosen.scope === target.scope && chosen.project === project;
+  const row = (each: InstalledSkill, project?: string, nested = false) => <InstalledSkillRow key={`${project ?? ""}/${each.name}`} skill={each}
+    selected={isChosen(each, project)} update={updateButton(each, project)} nested={nested} icon={nested ? undefined : logoFor(each)}
+    onOpen={() => onOpenSkill({ scope: each.scope, name: each.name, ...(project ? { project } : {}) })} />;
+  // Folded until clicked, as Plugins' side list opens a group, or while a search finds some of its Skills;
+  // folded, it's marked while its Skill is the one shown.
+  const rows = (skills: InstalledSkill[], project?: string) => entries(skills).map((entry) => {
+    if (!("skills" in entry)) return row(entry, project);
+    const key = `${project ?? ""}/${entry.collection}`;
+    const open = unfolded[key] ?? !!normalized;
+    const within = !open && entry.skills.some((each) => isChosen(each, project));
+    return <li key={`collection:${key}`} className="skills-collection">
+      <div className="installed-plugin-row">
+        <button type="button" className="installed-plugin-open skills-collection-toggle" aria-expanded={open} data-within={within ? "true" : undefined}
+          aria-label={`${entry.title}, ${t("skills.count", { count: entry.skills.length })}`}
+          onClick={() => setUnfolded((current) => ({ ...current, [key]: !open }))}>
+          <CollectionLogo cover={collectionOf(entry.collection)?.cover} />
+          <span className="skills-collection-name">{entry.title}</span>
+          <span className="skills-collection-count" aria-hidden="true">{entry.skills.length}</span>
+        </button>
+      </div>
+      {open ? <ul className="installed-plugin-list skills-collection-skills">{entry.skills.map((each) => row(each, project, true))}</ul> : null}
+    </li>;
+  });
+
   const installedTab = <>
-    {phase === "ready" && error ? <Alert tone="danger" title={error} /> : null}
     {phase === "loading" ? <SkillsState /> : null}
     {phase === "error" ? <Alert tone="danger" title={error} action={<Button size="sm" onClick={() => void load()}>{t("common.retry")}</Button>} /> : null}
-    {phase === "ready" ? <div className="skills-groups">
-      {nothing ? normalized
-        ? fromPlugins.length ? null : <Empty title={t("skills.noMatch")} />
-        : <Empty title={t("skills.none")} description={t("skills.noneHint")} action={<div className="skills-empty-actions">
-          <Button icon={<Globe2 size="sm" />} onClick={() => setAdding("github")}>{t("skills.addFromGitHub")}</Button>
-          <Button icon={<Monitor size="sm" />} onClick={() => setAdding("local")}>{t("skills.addFromComputer")}</Button>
-        </div>} /> : null}
-      {global.length ? <SkillGroup title={t("skills.everyProject")}>
-        {global.map((each) => <SkillRow key={each.name} skill={each} menu={actions(each)} update={updateButton(each)}
-          onOpen={() => onOpenSkill({ scope: "global", name: each.name })} />)}
-      </SkillGroup> : null}
-      {projectGroups.map(({ project, skills }) => <SkillGroup key={project.id} title={project.name}>
-        {skills.map((each) => <SkillRow key={each.name} skill={each} menu={actions(each, project.id)} update={updateButton(each, project.id)}
-          onOpen={() => onOpenSkill({ scope: "project", name: each.name, project: project.id })} />)}
-      </SkillGroup>)}
-      {fromPlugins.length ? <section className="skills-from-plugins" aria-labelledby={`${pluginsId}-title`}>
-        <button type="button" id={`${pluginsId}-title`} className="skills-from-plugins-toggle" aria-expanded={pluginsShown} aria-controls={pluginsId}
-          onClick={() => setPluginsOpen(!pluginsShown)}>
-          <ChevronRight size="xs" className="skills-from-plugins-caret" />
-          {t("skills.fromPlugins")}<span>{fromPlugins.reduce((sum, plugin) => sum + plugin.skills.length, 0)}</span>
-        </button>
-        {pluginsShown ? <div id={pluginsId}>
-          <p className="skills-from-plugins-hint">{t("skills.fromPluginsHint")}</p>
-          <ul className="skills-plugin-list">
-            {fromPlugins.map((plugin) => <PluginSkillsRow key={plugin.id} plugin={plugin} onOpen={() => onOpenPlugin(plugin.id)} />)}
-          </ul>
-        </div> : null}
-      </section> : null}
+    {phase === "ready" && nothing && !fromPlugins.length ? normalized
+      ? <Empty fill title={t("skills.noMatch")} />
+      : <Empty fill title={t("skills.none")} description={t("skills.noneHint")} action={<div className="skills-empty-actions">
+        <Button icon={<Skill size="sm" />} onClick={() => making.open("")}>{t("skills.makeWithAi")}</Button>
+        <Button icon={<Globe2 size="sm" />} onClick={() => setAdding("github")}>{t("skills.addFromGitHub")}</Button>
+        <Button icon={<Monitor size="sm" />} onClick={() => setAdding("local")}>{t("skills.addFromComputer")}</Button>
+      </div>} /> : null}
+    {phase === "ready" && (!nothing || fromPlugins.length) ? <div className="installed-plugins">
+      <aside className="installed-plugin-inventory" aria-label={t("skills.installedTab")}>
+        {global.length ? <SkillGroup title={t("skills.everyProject")}>{rows(global)}</SkillGroup> : null}
+        {projectGroups.map(({ project, skills }) => <SkillGroup key={project.id} title={project.name}>
+          {rows(skills, project.id)}
+        </SkillGroup>)}
+        {fromPlugins.length ? <section className="installed-plugin-group" aria-labelledby={`${pluginsId}-title`}>
+          <div className="installed-plugin-group-head">
+            <button type="button" id={`${pluginsId}-title`} className="skills-from-plugins-toggle" aria-expanded={pluginsShown} aria-controls={pluginsId}
+              onClick={() => setPluginsOpen(!pluginsShown)}>
+              <ChevronRight size="xs" className="skills-from-plugins-caret" />
+              {t("skills.fromPlugins")}<span>{fromPlugins.reduce((sum, plugin) => sum + plugin.skills.length, 0)}</span>
+            </button>
+          </div>
+          {pluginsShown ? <div id={pluginsId}>
+            <p className="skills-from-plugins-hint">{t("skills.fromPluginsHint")}</p>
+            <ul className="installed-plugin-list">
+              {fromPlugins.map((plugin) => <PluginSkillsRow key={plugin.id} plugin={plugin} onOpen={() => onOpenPlugin(plugin.id)} />)}
+            </ul>
+          </div> : null}
+        </section> : null}
+      </aside>
+      <section className="installed-plugin-editor" aria-label={t("skills.detailPane")}>
+        <div className="installed-plugin-document" key={chosen ? `${chosen.scope}/${chosen.project ?? ""}/${chosen.name}` : "none"}>
+          {found && chosen ? <SkillDetail skill={found} project={chosen.project ? projectsById.get(chosen.project) : undefined} logo={logoFor(found, true)} error={error}
+            actions={actions(found, chosen.project)} update={updateButton(found, chosen.project, true)} onTryPlugin={onTryPlugin} />
+            : skill ? <Empty fill title={t("skills.notFound")} action={<Button onClick={() => onOpenSkill()}>{t("skills.installedTab")}</Button>} />
+            : null}
+        </div>
+      </section>
     </div> : null}
   </>;
 
-  return <section className="skills-page">
-    <SidebarPageHeader title={t("skills.title")} actions={<div className="skills-toolbar">
+  // A list beside a Skill takes the page's height, as Plugins' does (plugins.css).
+  const split = tab === "installed" && phase === "ready" && (!nothing || fromPlugins.length > 0);
+  return <section className={`skills-page plugins-page page-wide${split ? " is-split" : ""}`}>
+    <SidebarPageHeader title={t("skills.title")} lead={tab ? <Tabs<SkillsTab> variant="pills" label={t("skills.title")} value={tab} onChange={changeTab} tabs={[
+      { value: "discover", label: t("skills.discoverTab") },
+      { value: "installed", label: t("skills.installedTab"), attention: updates.length ? t("skills.updatesAvailable") : undefined },
+    ]} /> : undefined} actions={<div className="skills-toolbar" ref={making.anchor}>
       <SearchInput value={query} onChange={setQuery} placeholder={t("skills.search")} label={t("skills.search")} />
       <DropdownMenu placement="bottom-end" items={addItems} trigger={(props) => (
         <Button {...props} variant="primary" disabled={!loaded} icon={<CirclePlus size="sm" />}>{t("skills.add")}</Button>
       )} />
+      {making.popover}
     </div>} />
-    {tab ? <>
-      <Tabs<SkillsTab> variant="pills" label={t("skills.title")} value={tab} onChange={changeTab} tabs={[
-        { value: "discover", label: t("skills.discoverTab") },
-        { value: "installed", label: t("skills.installedTab"), attention: updates.length ? t("skills.updatesAvailable") : undefined },
-      ]} />
-      <div className="skills-panel" role="tabpanel" aria-label={t(tab === "discover" ? "skills.discoverTab" : "skills.installedTab")}>
-        {tab === "discover"
-          ? <SkillDiscover listing={market} error={marketError} installed={installedNames} projects={loaded?.projects ?? []} query={query}
-            onRetry={() => void loadMarket()} onInstalled={async (name, target) => {
-              await load();
-              onOpenSkill({ scope: target.scope, name, ...(target.scope === "project" ? { project: target.project } : {}) });
-            }} />
-          : installedTab}
-      </div>
-    </> : <SkillsState />}
+    {tab ? <div className="skills-panel plugins-panel" role="tabpanel" aria-label={t(tab === "discover" ? "skills.discoverTab" : "skills.installedTab")}>
+      {tab === "discover"
+        ? <SkillDiscover listing={market} error={marketError} installed={installedNames} projects={loaded?.projects ?? []} query={query}
+          opened={opened} onOpen={setOpened} onRetry={() => void loadMarket()} onInstalled={async (name, target) => {
+            await load();
+            setOpened(undefined);
+            onOpenSkill({ scope: target.scope, name, ...(target.scope === "project" ? { project: target.project } : {}) });
+          }} />
+        : installedTab}
+    </div> : <SkillsState />}
     {dialogs}
   </section>;
 }
@@ -275,42 +332,76 @@ function SkillsState(): ReactNode {
   return <div className="skills-state"><Spinner size={14} label={t("skills.loading")} />{t("skills.loading")}</div>;
 }
 
-function SkillGroup({ title, hint, children }: { title: string; hint?: string; children: ReactNode }): ReactNode {
-  const id = useId();
-  return <section className="skills-group" aria-labelledby={id}>
-    <h2 id={id}>{title}{hint ? <span className="skills-group-hint">{hint}</span> : null}</h2>
-    <ul className="skills-list">{children}</ul>
+/** A heading over a list of Skills, as Plugins' Installed groups its plugins. */
+function SkillGroup({ title, children }: { title: string; children: ReactNode }): ReactNode {
+  return <section className="installed-plugin-group" aria-label={title}>
+    <div className="installed-plugin-group-head"><h2>{title}</h2></div>
+    <ul className="installed-plugin-list">{children}</ul>
   </section>;
 }
 
-function SkillRow({ skill, menu, update, onOpen }: { skill: InstalledSkill; menu: MenuEntry[]; update?: ReactNode; onOpen: () => void }): ReactNode {
-  const source = skillSourceLabel(skill.source);
-  return <li className="skills-row">
-    <button type="button" className="skills-row-open" onClick={onOpen}>
-      <SkillIcon />
-      <span className="skills-row-text">
-        <span className="skills-row-title">
-          <strong>{skillDisplayName(skill.name)}</strong>
-          {skill.on === false ? <span className="skills-row-mark">{t("skills.off")}</span> : null}
-        </span>
-        <span className="skills-row-description">{skill.description || t("skills.noDescription")}</span>
-      </span>
-      {source ? <span className="skills-row-source" title={source}>{source}</span> : null}
+/**
+ * Skills as the list shows them: two or more from one collection as that
+ * collection, by title, its main Skill first, before the rest in their order.
+ */
+function grouped(skills: InstalledSkill[], title: (collection: string) => string): Array<InstalledSkill | { collection: string; title: string; skills: InstalledSkill[] }> {
+  const members = new Map<string, InstalledSkill[]>();
+  for (const each of skills) if (each.collection) members.set(each.collection, [...members.get(each.collection) ?? [], each]);
+  const collections = [...members].filter(([, inside]) => inside.length > 1)
+    // The Skill named as its collection first, as Discover lists it.
+    .map(([collection, inside]) => ({ collection, title: title(collection), skills: [...inside].sort((a, b) => Number(b.name === collection) - Number(a.name === collection)) }))
+    .sort((a, b) => a.title.localeCompare(b.title));
+  const taken = new Set(collections.map(({ collection }) => collection));
+  return [...collections, ...skills.filter((each) => !each.collection || !taken.has(each.collection))];
+}
+
+/**
+ * An installed Skill in the list: its mark, name and what it does, and its
+ * update. Under its collection, its name alone, the main one marked.
+ */
+function InstalledSkillRow({ skill, selected, update, icon, nested = false, onOpen }: {
+  skill: InstalledSkill;
+  selected: boolean;
+  update?: ReactNode;
+  icon?: ReactNode;
+  nested?: boolean;
+  onOpen: () => void;
+}): ReactNode {
+  const name = skillDisplayName(skill.name);
+  if (nested) return <li className="installed-plugin-row">
+    <button type="button" className="installed-plugin-open" aria-current={selected ? "true" : undefined} onClick={onOpen}>
+      <span className="installed-plugin-name" title={name}>{name}</span>
+      {skill.name === skill.collection ? <em className="skills-collection-lead">{t("skillDiscover.lead")}</em> : null}
+      {skill.on === false ? <Badge tone="outline">{t("skills.off")}</Badge> : null}
     </button>
     {update}
-    <DropdownMenu placement="bottom-end" items={menu} trigger={(props) => (
-      <IconButton {...props} size="sm" label={t("skills.more", { name: skillDisplayName(skill.name) })}><MoreHorizontal size="sm" /></IconButton>
-    )} />
+  </li>;
+  return <li className="installed-plugin-row">
+    <button type="button" className="installed-plugin-open" aria-current={selected ? "true" : undefined} onClick={onOpen}>
+      {icon ?? <SkillIcon />}
+      <span className="installed-plugin-label">
+        <span className="installed-plugin-title">
+          <span className="installed-plugin-identity"><span className="installed-plugin-name" title={name}>{name}</span></span>
+          {skill.on === false ? <Badge tone="outline">{t("skills.off")}</Badge> : null}
+        </span>
+        <span className="installed-plugin-meta"><span className="discover-row-text">{skill.description || t("skills.noDescription")}</span></span>
+      </span>
+    </button>
+    {update}
   </li>;
 }
 
-/** A plugin's Skills, in one quiet line that opens the plugin. */
+/** A plugin's Skills, in one row that opens the plugin. */
 function PluginSkillsRow({ plugin, onOpen }: { plugin: StorePlugin; onOpen: () => void }): ReactNode {
-  return <li>
-    <button type="button" className="skills-plugin-row" onClick={onOpen}>
+  return <li className="installed-plugin-row">
+    <button type="button" className="installed-plugin-open" onClick={onOpen}>
       <PluginIcon plugin={plugin} />
-      <strong>{plugin.displayName}</strong>
-      <span>{plugin.skills.map(({ name }) => skillDisplayName(name)).join(" · ")}</span>
+      <span className="installed-plugin-label">
+        <span className="installed-plugin-title">
+          <span className="installed-plugin-identity"><span className="installed-plugin-name" title={plugin.displayName}>{plugin.displayName}</span></span>
+        </span>
+        <span className="installed-plugin-meta"><span className="discover-row-text">{plugin.skills.map(({ name }) => skillDisplayName(name)).join(" · ")}</span></span>
+      </span>
     </button>
   </li>;
 }

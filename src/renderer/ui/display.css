@@ -784,3 +784,18 @@
   font-size: var(--text-sm);
   line-height: 1.6;
 }
+
+.ui-code-block-bare {
+  position: relative;
+}
+
+.ui-code-block-copy {
+  position: absolute;
+  top: var(--space-1);
+  right: var(--space-1);
+}
+
+/* Room for the 26px copy button beside the first line. */
+.ui-code-block-bare pre {
+  padding-right: calc(26px + var(--space-3));
+}

@@ -74,15 +74,16 @@ Development on localhost uses a local debug account when either Supabase value
 is missing. Click **Sign in** to use it. Local publishing builds the game and
 serves a temporary snapshot in Community while the daemon runs.
 
-New installations show three steps: welcome, AI connection, and optional creative
-tools. OhMyGame (Pi) is enabled by default and needs a model provider; an installed
-coding agent CLI can also supply the conversation model. Choose the default model
-on the connection screen and click **Next**. The final screen connects image,
-video, 3D, and audio providers; **Start creating** enters without requiring media setup.
-**Skip and start** on the connection screen enters without a language model.
-Providers and models can also be set up in **Settings → Providers & Models**, and
-coding agent CLIs in **Settings → Agents**. Public tests use fixtures and simulated
-providers.
+New installations show a two-step setup before opening Home directly:
+preferences (live language, theme, and palette) and AI connection. Installed
+coding agent CLIs appear at the top for one-click activation, followed by model
+providers (cloud services, local Ollama and LM Studio presets, and custom
+OpenAI-compatible endpoints) and a collapsed disclosure for uninstalled CLIs.
+Choose the default model on the connection screen and click **Enter studio**, or
+click **Skip for now** when no model is connected yet to explore first.
+Providers and media models can also be set up in **Settings → Providers**, and
+coding agent CLIs in **Settings → Agents**. Public tests use fixtures and
+simulated providers.
 
 Bun installs dependencies and runs the build/test toolchain. The standalone
 daemon and pinned plugin preparation use Node; desktop development runs the
@@ -131,13 +132,13 @@ Maintainers update [CHANGELOG.md](CHANGELOG.md) during release preparation.
 Ordinary contribution PRs do not need a changelog entry; explain user-visible
 changes in the PR description so they can be summarized for the next release.
 
-| Change                                    | Local verification                                                                                                                                           |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Documentation only                        | Check local links, examples, and formatting; run `git diff --check`. Application builds and tests are optional locally.                                      |
-| Application behavior, dependencies, or CI | Run the public checks below. Add or update tests for new behavior and bug fixes; use a focused test while developing.                                        |
-| UI or desktop behavior                    | Run the public checks and exercise the affected flow in the browser or Electron as appropriate. Include screenshots or a short recording for visual changes. |
-| Plugin instructions or examples           | Check the relevant package/file contract and try the affected workflow in a project. If host behavior changes, run the public checks too.                    |
-| Cloud publishing integration              | Run the public checks and describe any cloud verification still needed. Maintainers with cloud access complete the remote contract and staging checks.       |
+| Change                                    | Local verification                                                                                                                                                                                                             |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Documentation only                        | Check local links, examples, and formatting; run `git diff --check`. Application builds and tests are optional locally.                                                                                                        |
+| Application behavior, dependencies, or CI | Run the public checks below. Add or update tests for new behavior and bug fixes; use a focused test while developing.                                                                                                          |
+| UI or desktop behavior                    | Run the public checks and exercise the affected flow in the browser or Electron as appropriate. Include screenshots or a short recording for visual changes; [design](docs/design.md#checking-a-change) lists what to look at. |
+| Plugin instructions or examples           | Check the relevant package/file contract and try the affected workflow in a project. If host behavior changes, run the public checks too.                                                                                      |
+| Cloud publishing integration              | Run the public checks and describe any cloud verification still needed. Maintainers with cloud access complete the remote contract and staging checks.                                                                         |
 
 Run `bun run docs:check` to check links, images, and heading anchors in tracked
 Markdown, plus repository paths in the module map. It reads local files and
@@ -175,6 +176,10 @@ numeric `size` instead of `size="xs" | "sm" | "md" | "lg"` from
 [src/renderer/icons.ts](src/renderer/icons.ts), against
 [its baseline](scripts/icon-sizes-baseline.json). Import icons from that file;
 lint rejects `@solar-icons` imports anywhere else.
+A control's `title` shows as the app's own tip (`TooltipLayer`), so give icon
+buttons a `title` or use `IconButton`. App-wide layers use the `--z-*` tokens;
+keyboard focus draws one ring everywhere (`src/renderer/ui/base.css`), and with
+reduced motion asked for, animations and transitions end at once.
 The [CI workflow](.github/workflows/ci.yml) runs on PRs and pushes to `dev` and
 `main`, including documentation PRs. It checks the changelog, plugin
 preparation, types, lint, tests, the renderer build, and the Node daemon/player

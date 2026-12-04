@@ -2,9 +2,41 @@
   "version": 2,
   "source": {
     "repository": "WhiteTowerAI/ohmygame-examples",
-    "commit": "c5ca004d329025f1334251f9be2de3953830049a"
+    "commit": "37c8d5c1b89305f8ec48cc8dc5006cf839290ded"
   },
   "examples": [
+    {
+      "id": "operation-ironhold",
+      "type": "web-game",
+      "name": "Operation Ironhold",
+      "description": "Clear ten hostiles from a container yard in three minutes in a first-person shooter with four weapons, aim down sights and enemies that take cover and flank. One HTML file with three.js; every texture, model and sound is generated in code.",
+      "directory": "operation-ironhold/files",
+      "cover": "operation-ironhold/cover.webp"
+    },
+    {
+      "id": "voxel-vanguard",
+      "type": "web-game",
+      "name": "Voxel Vanguard",
+      "description": "One officer against a thousand: a voxel Three Kingdoms action game with seven officers, combo strings and Ultimate attacks, four story chapters, ranked trials and free battle. Three.js ES modules, with Chinese and English text.",
+      "directory": "voxel-vanguard/files",
+      "cover": "voxel-vanguard/cover.webp"
+    },
+    {
+      "id": "cloud-step-farm",
+      "type": "web-game",
+      "name": "Cloud Step Farm",
+      "description": "A cozy pixel-art idle farm: plant five crops, let little Sprouts water, weed and harvest them, then sell, expand the yard and work through a chain of goals. One HTML file with Canvas 2D, in Chinese and English.",
+      "directory": "cloud-step-farm/files",
+      "cover": "cloud-step-farm/cover.webp"
+    },
+    {
+      "id": "toy-lanes",
+      "type": "web-game",
+      "name": "Toy Lanes",
+      "description": "Draw roads across a toy bay city so cars reach destinations of their color, spend weekly upgrades on bridges, roundabouts, lights and motorways, and keep traffic flowing. One HTML file with Canvas 2D, in Chinese and English.",
+      "directory": "toy-lanes/files",
+      "cover": "toy-lanes/cover.webp"
+    },
     {
       "id": "circuit-craftsman",
       "type": "web-game",
@@ -48,22 +80,6 @@
       "description": "A rainy-night interactive film in Chinese: wait for the last bus, choose who to trust, and find its endings. Comes with the design canvas, storyboard and generation history it was made from.",
       "directory": "last-bus/files",
       "cover": "last-bus/cover.webp"
-    },
-    {
-      "id": "cloud-step-farm",
-      "type": "web-game",
-      "name": "Cloud Step Farm",
-      "description": "A cozy pixel-art idle farm: plant five crops, let little Sprouts water, weed and harvest them, then sell, expand the yard and work through a chain of goals. One HTML file with Canvas 2D, in Chinese and English.",
-      "directory": "cloud-step-farm/files",
-      "cover": "cloud-step-farm/cover.webp"
-    },
-    {
-      "id": "toy-lanes",
-      "type": "web-game",
-      "name": "Toy Lanes",
-      "description": "Draw roads across a toy bay city so cars reach destinations of their color, spend weekly upgrades on bridges, roundabouts, lights and motorways, and keep traffic flowing. One HTML file with Canvas 2D, in Chinese and English.",
-      "directory": "toy-lanes/files",
-      "cover": "toy-lanes/cover.webp"
     }
   ]
 }

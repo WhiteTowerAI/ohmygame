@@ -288,6 +288,17 @@ describe("coding agent routes", () => {
       ).toBe(400);
   });
 
+  it("refuses to stop a Codex task of a conversation with no running agent, or one that does not exist", async () => {
+    const { call } = await start();
+    const project = (await call<ProjectState>("POST", "/projects", {})).body;
+    const chat = (await call<ConversationSummary>("POST", `/projects/${project.id}/conversations`, {})).body;
+    const cancel = (projectId: string, conversationId: string) =>
+      call<{ error: string }>("POST", `/projects/${projectId}/conversations/${conversationId}/native-tasks/task-1/cancel`);
+    expect(await cancel(project.id, chat.id)).toEqual({ status: 409, body: { error: "The agent has no active native tasks" } });
+    expect((await cancel(project.id, "missing")).status).toBe(404);
+    expect((await cancel("missing", chat.id)).status).toBe(404);
+  });
+
   it.skipIf(process.platform === "win32")("isolates Codex account homes, login, catalogs, usage and shared servers", async () => {
     const identity = vi.spyOn(codexPool, "codexServerIdentity");
     const { call, dataDirectory } = await start();
@@ -807,14 +818,14 @@ describe("coding agent routes", () => {
 
   it.skipIf(process.platform === "win32")("persists the start step and completes setup using only a CLI", async () => {
     const { call, claude } = await start();
-    expect((await call("PUT", "/settings/onboarding", { status: "pending", step: "start" })).status).toBe(200);
-    expect((await call<{ step: string }>("GET", "/settings/onboarding")).body.step).toBe("start");
-    expect((await call("PUT", "/settings/onboarding", { status: "completed", step: "start" })).status).toBe(409);
+    expect((await call("PUT", "/settings/onboarding", { status: "pending", step: "connect" })).status).toBe(200);
+    expect((await call<{ step: string }>("GET", "/settings/onboarding")).body.step).toBe("connect");
+    expect((await call("PUT", "/settings/onboarding", { status: "completed", step: "connect" })).status).toBe(409);
     await call("PATCH", "/agent-runtimes/claude-code-cli", { binaryPath: claude, enabled: true });
     await call("PUT", "/models/default", { model: { provider: "claude-code-cli", id: "sonnet" }, nativeReasoningLevel: "high" });
-    expect((await call("PUT", "/settings/onboarding", { status: "completed", step: "start" })).status).toBe(200);
+    expect((await call("PUT", "/settings/onboarding", { status: "completed", step: "connect" })).status).toBe(200);
     await call("PATCH", "/agent-runtimes/claude-code-cli", { enabled: false });
-    expect((await call("PUT", "/settings/onboarding", { status: "completed", step: "start" })).status).toBe(409);
+    expect((await call("PUT", "/settings/onboarding", { status: "completed", step: "connect" })).status).toBe(409);
   });
 
   it("branches a completed stored response through the API and rejects invalid targets", async () => {
@@ -978,6 +989,29 @@ describe("coding agent routes", () => {
   it.skipIf(process.platform === "win32")("accepts models returned by Claude initialize without requesting list_models", async () => {
     const { call, claude } = await start(
       FAKE_CLAUDE.replace('=== "list_models"', '=== "initialize"'),
+    );
+    await call("PATCH", "/agent-runtimes/claude-code-cli", {
+      binaryPath: claude,
+      enabled: true,
+    });
+    const catalog = await call<AgentModelCatalog>("GET", "/models?runtimes=1");
+    expect(
+      catalog.body.models
+        .filter((model) => isAgentRuntimeId(model.provider))
+        .map((model) => model.id),
+    ).toEqual(["sonnet", "haiku"]);
+  });
+
+  it.skipIf(process.platform === "win32")("lists Claude models signed in only through user settings", async () => {
+    // The sign-in lives in ~/.claude/settings.json's env: without the user
+    // settings, Claude Code falls back to an expired claude.ai session and exits.
+    const { call, claude } = await start(
+      FAKE_CLAUDE.replace(
+        'const readline = require("node:readline");',
+        `const sources = args.includes("--setting-sources") ? args[args.indexOf("--setting-sources") + 1] : "user,project,local";
+if (!sources.split(",").includes("user")) { console.error("Your Claude session has expired. Sign in again to continue (claude auth login)."); process.exit(1); }
+const readline = require("node:readline");`,
+      ),
     );
     await call("PATCH", "/agent-runtimes/claude-code-cli", {
       binaryPath: claude,

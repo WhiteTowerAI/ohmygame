@@ -22,7 +22,7 @@ import { mediaRequest, nodeRecipe, saveGeneratedMedia, type CanvasTarget, type M
 import type { GameRuntimeAdapter, GameUseOpenTarget } from "../shared/playtest.js";
 import type { WebSearchExecution, WebSearchInput } from "../shared/web-search.js";
 import { createGameUseTool } from "./playtest-tools.js";
-import { checkCanvasWorkspace } from "./canvas-check.js";
+import { createCanvasTools } from "./canvas-agent-tools.js";
 import type { CanvasGenerationReuse, CanvasStore } from "./canvas-workspace.js";
 import { readProjectAssets, registerProjectAsset } from "./project-assets.js";
 import { CanvasError } from "./canvas-files.js";
@@ -68,7 +68,7 @@ export function projectPiToolNames(
   webSearchEnabled = true,
 ): string[] {
   return mode === "planning"
-    ? [...planningPiToolNames(webSearchEnabled), ...["canvas_check", "project_guide", "panel_screenshot", MEDIA_MODEL_QUERY, "asset_search"].filter((name) => registeredToolNames.includes(name))]
+    ? [...planningPiToolNames(webSearchEnabled), ...["canvas_read", "project_guide", "panel_screenshot", MEDIA_MODEL_QUERY, "asset_search"].filter((name) => registeredToolNames.includes(name))]
     : activePiToolNames(enabledTools, registeredToolNames, webSearchEnabled);
 }
 
@@ -415,7 +415,7 @@ export function createAgentTools(
   })] : [])]), defineTool({
     name: "update_plan",
     label: "Update Plan",
-    description: "Create or update a concise implementation plan for multi-step work. Use at most one in_progress step.",
+    description: "Create or update a concise implementation plan for multi-step work. Use at most one in_progress step. Pass an empty plan to clear it.",
     parameters: Type.Object({
       explanation: Type.Optional(Type.String({ maxLength: 2_000, description: "Optional explanation for this plan update" })),
       plan: Type.Array(Type.Object({
@@ -425,7 +425,7 @@ export function createAgentTools(
           Type.Literal("in_progress"),
           Type.Literal("completed"),
         ]),
-      }), { minItems: 1, maxItems: 12, description: "The complete list of plan steps" }),
+      }), { maxItems: 12, description: "The complete list of plan steps" }),
     }),
     execute: async (_toolCallId, input) => {
       const steps = input.plan.map((item) => ({ step: item.step.trim(), status: item.status }));
@@ -439,7 +439,7 @@ export function createAgentTools(
       };
       const completed = steps.filter((item) => item.status === "completed").length;
       return {
-        content: [{ type: "text", text: `Plan updated: ${completed}/${steps.length} steps completed.` }],
+        content: [{ type: "text", text: steps.length ? `Plan updated: ${completed}/${steps.length} steps completed.` : "Plan cleared." }],
         details: { plan },
       };
     },
@@ -860,33 +860,10 @@ export function createAgentTools(
         details: { artifact: { type: "audio", path: made.path, mediaType: made.output.mediaType }, ...placedDetails(made), ...(skipped.length ? { ignored: skipped } : {}) },
       };
     },
-  }), defineTool({
-    name: "canvas_check",
-    label: "Check Canvas",
-    description: "Validate the canvas workspace files, node/document/table references and local media paths. Run after canvas edits; fix introduced issues and report unrelated ones. This tool only reads files.",
-    parameters: Type.Object({}),
-    execute: async (_toolCallId, _input, signal) => {
-      signal?.throwIfAborted();
-      const result = await checkCanvasWorkspace(project.workspacePath);
-      return { content: [{ type: "text", text: result.ok ? "Canvas files and references are valid." : result.issues.map((issue) => `${issue.file}: ${issue.message}`).join("\n") }], details: { canvasCheck: result } };
-    },
-  }), ...(canvasStore ? [defineTool({
-    name: "canvas_initialize",
-    label: "Initialize Canvas",
-    description: "Initialize the canvas file contract and an empty board when the requested design or asset work needs a canvas. Preserves existing boards, documents, tables and assets. Read canvas/AGENTS.md, index.json and schemas/ afterwards. Do not use for casual conversation or planning-only requests.",
-    parameters: Type.Object({}),
-    execute: async (_toolCallId, _input, signal) => {
-      signal?.throwIfAborted();
-      const workspace = await canvasStore.workspace(project.id);
-      return {
-        content: [{ type: "text", text: `Canvas ready. Read canvas/AGENTS.md, canvas/index.json and canvas/schemas/. Boards: ${JSON.stringify(workspace.boards)}.` }],
-        details: {},
-      };
-    },
-  }), defineTool({
+  }), ...(board ? createCanvasTools(project, board) : []), ...(canvasStore ? [defineTool({
     name: "generate_canvas_media",
     label: "Generate Canvas Media",
-    description: "Generate saved media nodes using their current prompt, configured model and references. List nodes that don't depend on each other together to generate them at once; a node using another listed node's output starts after it. Use it only for nodes whose generation model is available. A game-creation request includes its needed media unless the user narrows the scope; editing a prompt or reference alone does not request generation. Saves output into the project, updates the nodes and shares the canvas generation history. Edit ordinary canvas files before calling this tool. A node already generating is waited for; a node whose current output came from the same settings returns it without generating again unless regenerate is true.",
+    description: "Generate saved media nodes using their current prompt, configured model and references. List nodes that don't depend on each other together to generate them at once; a node using another listed node's output starts after it. Use it only for nodes whose generation model is available. A game-creation request includes its needed media unless the user narrows the scope; editing a prompt or reference alone does not request generation. Saves output into the project, updates the nodes and shares the canvas generation history. Add or change the nodes with canvas_edit before calling this tool. A node already generating is waited for; a node whose current output came from the same settings returns it without generating again unless regenerate is true.",
     parameters: Type.Object({
       boardId: Type.String({ minLength: 1, maxLength: 100 }),
       nodeIds: Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { minItems: 1, maxItems: 8, uniqueItems: true }),
@@ -1014,7 +991,7 @@ async function runCanvasNode(canvasStore: CanvasStore, projectId: string, boardI
   signal?.throwIfAborted();
   let job: Awaited<ReturnType<typeof canvasStore.generateNode>>;
   try {
-    job = await canvasStore.generateNode(projectId, boardId, nodeId, options.reuse, { ...(options.reads ? { reads: options.reads } : {}), ...(signal ? { signal } : {}) });
+    job = await canvasStore.generateNode(projectId, boardId, nodeId, options.reuse, { by: "agent", ...(options.reads ? { reads: options.reads } : {}), ...(signal ? { signal } : {}) });
   } catch (cause) {
     // Another node saving its output changes the board while this one starts.
     if (!retried && cause instanceof CanvasError && cause.statusCode === 409 && cause.message.startsWith("The node settings changed")) return runCanvasNode(canvasStore, projectId, boardId, nodeId, options, signal, true);

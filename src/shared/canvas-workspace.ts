@@ -7,10 +7,15 @@ import { createAssetCanvasDocument, isAssetCanvasDocument } from "./asset-canvas
 import type { CanvasMarkdownDocument } from "./canvas-document.js";
 import type { CanvasAssetCatalogEntry, UnavailableCanvasAsset } from "./canvas-assets.js";
 import { ASSET_CANVAS_SCHEMA, ASSET_CANVAS_EDITOR_LAYOUT_SCHEMA } from "./asset-canvas-schema.js";
+import type { CanvasOp } from "./canvas-core/ops.js";
 
 export type CanvasSyncScope = "workspace" | "board" | "jobs";
+/** Operations applied to a board, taking it from revision `from` to `revision`; `batch` is what the client that sent them called them. */
+export interface CanvasOpsEvent { boardId: string; from: string; revision: string; ops: readonly CanvasOp[]; batch?: string }
 export type CanvasBoard = AssetCanvasDocument & { id: string };
 export interface CanvasBoardDetail { board: CanvasBoard; revision: string }
+/** One of a node's versions: what a successful run made. The node's `assetId` is its current one. */
+export interface CanvasNodeVersion { jobId: string; assetId: string; createdAt: string; by?: "agent" }
 export interface CanvasWorkspaceIndex {
   version: 1;
   mainDocumentId?: string;

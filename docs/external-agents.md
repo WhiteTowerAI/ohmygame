@@ -212,7 +212,7 @@ bound project does not have returns an error that says why.
 | `list_background_removal_models` | Read available processing models without submitting an image |
 | `generate_image`, `remove_image_background`, `generate_video`, `generate_3d_asset`, `animate_3d_asset` | Run as jobs                                                                 |
 | `generate_audio`                                                            | Run as jobs                                                                 |
-| `canvas_check`, `canvas_initialize`, `generate_canvas_media`                | `generate_canvas_media` runs as a job                                       |
+| `canvas_read`, `canvas_edit`, `generate_canvas_media` | `generate_canvas_media` runs as a job                                       |
 | `game_use`                                                                  | Needs the desktop app and a project with a game preview; opens a window     |
 | `browser_use` | Uses the selected project’s visible Browser panel in the desktop app; shared tabs remain open when the MCP session ends |
 | `panel_screenshot` | Captures one of the selected project’s plugin panels as the desktop app shows it; needs the project open there |
@@ -288,7 +288,7 @@ is 60 seconds.
   stop a generation a provider may already be charging for; another session
   can collect its result. Only `cancel_job` stops it. Finished jobs are kept
   for six hours, and all jobs end when OhMyGame closes.
-- Quick tools, such as `canvas_check` and `game_use`, run in the request and
+- Quick tools, such as `canvas_read` and `game_use`, run in the request and
   stop if the client disconnects.
 
 ## Clients

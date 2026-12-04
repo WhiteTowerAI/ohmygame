@@ -6,7 +6,7 @@ import { CanvasMarkdown } from "./canvas-document-node.js";
 import { CanvasNotice } from "./canvas-notice.js";
 import { useDesktopSave } from "./desktop-close-guard.js";
 import { Download, FileText, MessageCircle, MoreHorizontal, Plus, Star } from "./icons.js";
-import { Button, DropdownMenu, Empty, IconButton, Loading, SegmentedControl } from "./ui/index.js";
+import { Button, DropdownMenu, Empty, IconButton, Loading, SegmentedControl, scrollMotion } from "./ui/index.js";
 import { GameIcon } from "./game-icon.js";
 import { PanelTool, PanelTools, PanelToolsMenu } from "./panel-tools.js";
 import { t } from "./i18n.js";
@@ -169,7 +169,7 @@ export function DesignDocumentPanel({ project, documents, toolbarTarget, referen
           {outline.map((item, index) => (
             <button key={index} type="button" title={item.text} aria-current={item.element === current ? "location" : undefined}
               className={`design-doc-outline-item is-h${item.level}${item.element === current ? " is-current" : ""}`}
-              onClick={() => item.element.scrollIntoView({ block: "start", behavior: "smooth" })}>
+              onClick={() => item.element.scrollIntoView({ block: "start", behavior: scrollMotion() })}>
               {item.text}
             </button>
           ))}

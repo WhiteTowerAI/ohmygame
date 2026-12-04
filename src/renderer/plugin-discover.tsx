@@ -1,12 +1,11 @@
-import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
+import { Fragment, useRef, type ReactNode } from "react";
 import type { PluginCategory } from "../shared/plugin-manifest.js";
 import type { ProviderCapability } from "../shared/contracts.js";
 import { PROVIDER_KINDS, type MarketPlugin } from "../shared/plugins.js";
 import { language, t } from "./i18n.js";
 import { isGatewayPlugin, pluginRoles, type PluginRole, type PluginRoleFacts } from "../shared/plugin-roles.js";
 import type { PluginsSection } from "./routes.js";
-import { isOfficialPlugin, MarketPluginCard, marketSearchText, MarketTile, pluginPublisherName } from "./plugin-catalog.js";
-import { PluginMarks } from "./plugin-marks.js";
+import { isOfficialPlugin, MarketPluginCard, marketSearchText, pluginPublisherName } from "./plugin-catalog.js";
 import { Button, Empty } from "./ui/index.js";
 
 // Discover: every plugin on the market, in groups by what it is, and inside a
@@ -163,8 +162,13 @@ export function marketFact(plugin: MarketPlugin): string | undefined {
 /** What Discover shows: a section, a group, or All. */
 export type DiscoverShelf = PluginsSection | "all";
 
-/** All shows this many of each group, and a way into the rest. */
-const SHELF = 6;
+/**
+ * All shows up to this many of each group, and a way into the rest: two rows
+ * of four on a wide page. A narrower grid shows only SHELF_NARROW (two rows of
+ * three, three of two), so its rows stay whole (plugins.css).
+ */
+const SHELF = 8;
+const SHELF_NARROW = 6;
 
 /** A section's name says its group, as in "AI models · Image", wherever it stands alone. */
 function shelfLabel(id: DiscoverShelf): string {
@@ -234,7 +238,7 @@ export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen
     // A shelf starts at its top, wherever All was scrolled to.
     main.current?.closest<HTMLElement>(".sidebar-page")?.scrollTo({ top: 0 });
   };
-  const cards = (list: readonly MarketPlugin[]) => <div className="plugins-grid">
+  const cards = (list: readonly MarketPlugin[]) => <div className={`plugins-grid${shelf === "all" && !query ? " is-preview" : ""}`}>
     {list.map((plugin) => <MarketPluginCard key={plugin.id} plugin={plugin} installed={installed.has(plugin.id)} fact={marketFact(plugin)} onOpen={() => onOpen(plugin.id)} />)}
   </div>;
   const everything = groups.flatMap((group) => [group, ...group.sections]);
@@ -267,7 +271,8 @@ export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen
       {shown.length ? shown.map((section) => <section key={section.id} className="plugins-section" aria-label={shelfLabel(section.id)}>
         <div className="plugins-section-head">
           <h2>{shelf === section.id || shelf === "all" ? shelfLabel(section.id) : t(`pluginCatalog.sections.${section.id as SectionId}`)}</h2>
-          {shelf === "all" && count(section.id) > section.plugins.length ? <Button variant="ghost" size="sm" onClick={() => pick(section.id)}>
+          {/* A narrow grid hides what's past SHELF_NARROW, so the way into the rest shows from there. */}
+          {shelf === "all" && count(section.id) > Math.min(section.plugins.length, SHELF_NARROW) ? <Button variant="ghost" size="sm" onClick={() => pick(section.id)}>
             {t("pluginCatalog.showAllInSection", { count: count(section.id) })}
           </Button> : null}
         </div>
@@ -278,44 +283,10 @@ export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen
 }
 
 /**
- * Discover with a plugin open: the cards fold into one column beside its page,
- * from the section they were in, so the next one to compare is a click away.
- * Installed's list looks the same.
+ * Discover's plugins in the order a plugin open over them steps through:
+ * the section shown, or every group once for All.
  */
-export function DiscoverList({ plugins, installed, query, shelf, selected, hidden = false, onOpen }: {
-  plugins: readonly MarketPlugin[];
-  installed: ReadonlySet<string>;
-  query: string;
-  shelf: DiscoverShelf;
-  selected: string;
-  /** A narrow window shows only the plugin's page. */
-  hidden?: boolean;
-  onOpen: (id: string) => void;
-}): ReactNode {
-  const list = useRef<HTMLElement>(null);
+export function discoverSequence(plugins: readonly MarketPlugin[], query: string, shelf: DiscoverShelf): string[] {
   const groups = discoverGroups(plugins, query);
-  const shown = (shelf === "all" ? onceEach(groups) : shelfContent(groups, shelf)).filter((section) => section.plugins.length);
-  // The open plugin stays in view.
-  useLayoutEffect(() => {
-    list.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: "nearest" });
-  }, [selected]);
-  return <aside ref={list} className="installed-plugin-inventory" aria-label={t("plugins.discoverTab")} hidden={hidden}>
-    {shown.length ? shown.map((section) => <section key={section.id} className="installed-plugin-group" aria-label={shelfLabel(section.id)}>
-      <div className="installed-plugin-group-head"><h2>{shelfLabel(section.id)}</h2></div>
-      <ul className="installed-plugin-list">
-        {section.plugins.map((plugin) => <li key={plugin.id} className="installed-plugin-row">
-          <button type="button" className="installed-plugin-open" aria-current={plugin.id === selected ? "true" : undefined} onClick={() => onOpen(plugin.id)}>
-            <MarketTile plugin={plugin} />
-            <span className="installed-plugin-label">
-              <span className="installed-plugin-title">
-                <span className="installed-plugin-identity"><span className="installed-plugin-name" title={plugin.displayName}>{plugin.displayName}</span></span>
-                <PluginMarks marks={[installed.has(plugin.id) && "installed"]} />
-              </span>
-              <span className="installed-plugin-meta"><span className="discover-row-text">{marketFact(plugin) ?? plugin.description}</span></span>
-            </span>
-          </button>
-        </li>)}
-      </ul>
-    </section>) : <Empty title={t("plugins.noMatch")} />}
-  </aside>;
+  return (shelf === "all" ? onceEach(groups) : shelfContent(groups, shelf)).flatMap((section) => section.plugins.map((plugin) => plugin.id));
 }

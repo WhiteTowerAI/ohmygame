@@ -1,14 +1,11 @@
 import { audioModelsForKind, defaultAudioModelForKind } from "./canvas-audio-selection.js";
 import type { AssetCanvasDocument, ImageModel, ImageModelParams, ImageResolution, VideoAspectRatio, VideoResolution, VideoModel, Model3DOperation, Model3DGenerationConfig, Model3DOptions, Model3DModel, Model3DActionId, Model3DAnimationAction, ImageAspectRatio, MediaProviderStatus, ProviderCapability } from "../shared/contracts.js";
-import { IMAGE_MAX_REFERENCE_IMAGES } from "../shared/contracts.js";
 import type { NodeProps } from "@xyflow/react";
 import { type AssetCanvasFlowNode, OUTPUT_HANDLE, sameImageModel, effectivePrompt, modelRefKey, sameModel, errorMessage, modelKey, type AssetCanvasFlowData, nodeModel3DConfig, nodeModel3D, modelRef, titleCase, MediaViewButton, type MediaNodeRuntime, type ReferenceStripRuntime, MEDIA_NODE_MAX_HEIGHT, MEDIA_NODE_MAX_WIDTH, MEDIA_NODE_MIN_WIDTH, MEDIA_NODE_MIN_HEIGHT } from "./asset-canvas-flow.js";
 import { CanvasNodeResizer } from "./canvas-node-resizer.js";
-import { CanvasNodeLabel, type CanvasNodeDetails } from "./canvas-node-label.js";
-import { Type, Maximize, Film, Music2, Box, Image as ImageIcon, Folder, Package, Running, X, Search, Spinner, Check, Plus, Pause, Play, VolumeX, Volume2, Stop, ArrowUp, Upload, SlidersHorizontal, ChevronDown } from "./icons.js";
+import { CanvasNodeLabel, CanvasNodeRenameInput, type CanvasNodeDetails } from "./canvas-node-label.js";
+import { Type, Maximize, Layers3, Film, Music2, Box, Image as ImageIcon, Folder, Package, Running, X, Search, Spinner, Check, Plus, Pause, Play, VolumeX, Volume2, Stop, ArrowUp, SlidersHorizontal, ChevronDown } from "./icons.js";
 import { t, tNodes } from "./i18n.js";
-import { localizedTemplateText } from "./template-text.js";
-import { TemplateExampleImage } from "./template-example-cache.js";
 import { CanvasTextarea, CanvasTextComposer, textEffortData } from "./canvas-text-composer.js";
 import { CanvasComposer, CanvasPort } from "./canvas-node-interactions.js";
 import { CanvasNodeReferenceStrip, CanvasReferenceThumbnail } from "./canvas-node-references.js";
@@ -39,9 +36,6 @@ import { MediaPicker } from "./media-picker.js";
 import type { CanvasMedia } from "./media-assets.js";
 import { leave } from "./app-navigation.js";
 import { providersHash } from "./routes.js";
-import { PixelAssetTemplateGuide } from "./asset-canvas-template-guide.js";
-import { PIXEL_ASSET_TEMPLATE_NOTE, pixelAssetTemplateGuideCategory } from "./asset-canvas-pixel-workflows.js";
-import { pixelExampleImageUrl } from "./asset-canvas-pixel-examples.js";
 
 export function canvasHistoryKey(canvas: AssetCanvasDocument): string {
   return JSON.stringify({ viewport: canvas.viewport, nodes: canvas.nodes, edges: canvas.edges }, (_key, value) =>
@@ -50,22 +44,6 @@ export function canvasHistoryKey(canvas: AssetCanvasDocument): string {
 
 export function TextNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
   const runtime = data.textRuntime;
-  // compat: since beta.5.12, remove from beta.7 and 2027-01-24. Guides and
-  // step notes that earlier presets and Home templates saved show read-only in
-  // the current language; presets now add ordinary text nodes.
-  const category = pixelAssetTemplateGuideCategory(data.instruction);
-  if (category) return <div className="canvas-node canvas-text-node asset-template-guide-node">
-    <div data-alignment-frame className="canvas-text-output">
-      <CanvasNodeLabel icon={Type} label={t("assetCanvas.pixelPresets.introductionTitle", { category: t(`assetCanvas.pixelPresets.categories.${category}`) })} details={data.nodeDetails} />
-      <PixelAssetTemplateGuide category={category} />
-    </div>
-  </div>;
-  if (data.instruction === PIXEL_ASSET_TEMPLATE_NOTE) return <div className="canvas-node canvas-text-node asset-template-guide-node">
-    <div data-alignment-frame className="canvas-text-output">
-      <CanvasNodeLabel icon={Type} label={t("assetCanvas.node.text")} details={data.nodeDetails} />
-      <div className="asset-template-guide-content nodrag nowheel"><p className="asset-template-guide-instruction">{localizedTemplateText(data.text)}</p></div>
-    </div>
-  </div>;
   return (
     <div className={`canvas-node canvas-text-node${selected ? " is-selected" : ""}`}>
       <CanvasNodeResizer selected={selected} runtime={data.resizeRuntime} />
@@ -76,8 +54,7 @@ export function TextNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>
           className={selected ? "nodrag nowheel" : "nodrag"}
           aria-label={t("assetCanvas.textOutput")}
           rows={5}
-          // The Effects template's guide shows in the current language until it is edited.
-          value={(data.instruction?.startsWith("effect-library") ? localizedTemplateText(data.text) : data.text) ?? ""}
+          value={data.text ?? ""}
           disabled={runtime?.busy}
           readOnly={!selected}
           placeholder={t("assetCanvas.textPlaceholder")}
@@ -125,13 +102,10 @@ function BackgroundRemovalNode({ data, selected }: Pick<NodeProps<AssetCanvasFlo
 
 function GenerativeImageNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
   const runtime = data.imageRuntime;
-  const sourceInput = useRef<HTMLInputElement>(null);
-  const [libraryOpen, setLibraryOpen] = useState(false);
   const selectedModel = runtime?.models.find((model) => sameImageModel(model, data.model));
   const referenceUnavailable = Boolean(data.images?.length && (
     !selectedModel?.supportsReferenceImage || selectedModel.maxReferenceImages === 0 ||
-    (data.quickReskinMode === "person-clothing" && (selectedModel.maxReferenceImages ?? IMAGE_MAX_REFERENCE_IMAGES) < 2) ||
-    runtime?.references.some((reference) => !reference.assetId && !reference.exampleUrl)
+    runtime?.references.some((reference) => !reference.assetId)
   ));
   const modelOptions = selectedModel?.generationOptions ?? [];
   const resolutions = [...new Set(modelOptions.map((option) => option.resolution))];
@@ -148,7 +122,7 @@ function GenerativeImageNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowN
 
   const referencesNeeded = Math.max(0, (selectedModel?.minReferenceImages ?? 0) - (data.images?.length ?? 0));
   const promptOrReference = effectivePrompt(data, runtime).trim() || (selectedModel?.promptOptionalWithReference && data.images?.length);
-  const canGenerate = !runtime?.busy && !runtime?.generating && Boolean(promptOrReference && selectedModel && !referenceUnavailable && !referencesNeeded && (data.quickReskinMode !== "person-clothing" || data.images?.length === 2));
+  const canGenerate = !runtime?.busy && !runtime?.generating && Boolean(promptOrReference && selectedModel && !referenceUnavailable && !referencesNeeded);
 
   function selectModel(key: string): void {
     const model = runtime?.models.find((candidate) => modelRefKey(candidate) === key);
@@ -175,22 +149,8 @@ function GenerativeImageNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowN
     runtime.onChange({ ...data, imageRuntime: undefined, resolution: option.resolution, aspectRatio: option.aspectRatio });
   }
 
-  if (data.sourceInput) return <MediaNodeShell kind="image" label={localizedTemplateText(data.sourceInputLabel)} selected={selected} panelOpen={data.panelOpen} assetId={data.assetId} runtime={runtime} details={data.nodeDetails} emptyHint={localizedTemplateText(data.sourceInputLabel) ?? t("assetCanvasTemplates.reference")} previewUrl={pixelExampleImageUrl(data.exampleImage)}>
-    <div className="asset-template-source-actions nodrag">
-      <input ref={sourceInput} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(event) => {
-        const file = event.target.files?.[0];
-        event.target.value = "";
-        if (file) runtime?.onUploadSourceImage(file);
-      }} />
-      <button type="button" disabled={runtime?.uploading} onClick={() => sourceInput.current?.click()}><Upload size="sm" />{t("assetCanvasTemplates.uploadReference")}</button>
-      <button type="button" disabled={runtime?.uploading} onClick={() => setLibraryOpen(true)}><Folder size="sm" />{t("assetCanvasTemplates.libraryReference")}</button>
-    </div>
-    {runtime?.error ? <p role="alert">{runtime.error}</p> : null}
-    {libraryOpen && runtime?.pickImagesFrom ? <MediaPicker title={t("assetCanvasTemplates.libraryReference")} projectId={runtime.pickImagesFrom} accept={isImage} onClose={() => setLibraryOpen(false)} onSelect={(file) => { runtime.onSetSourceFile(file); setLibraryOpen(false); }} /> : null}
-  </MediaNodeShell>;
-
   return (
-    <MediaNodeShell kind="image" selected={selected} panelOpen={data.panelOpen} assetId={data.assetId} assetAspectRatio={data.assetAspectRatio} aspectRatio={data.aspectRatio} runtime={runtime} details={data.nodeDetails} previewUrl={pixelExampleImageUrl(data.exampleImage)}>
+    <MediaNodeShell kind="image" selected={selected} panelOpen={data.panelOpen} assetId={data.assetId} assetAspectRatio={data.assetAspectRatio} aspectRatio={data.aspectRatio} runtime={runtime} details={data.nodeDetails}>
       <MediaReferenceStrip runtime={runtime && selectedModel?.referenceImageLabels ? { ...runtime, slotLabels: selectedModel.referenceImageLabels } : runtime} />
       <MediaPrompt
         kind="image"
@@ -574,10 +534,6 @@ export function AssetNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode
         {largeModel ? <LargeModelPlaceholder {...largeModel} /> : null}
         {!preview.url && !largeModel ? <div className="canvas-media-empty"><Icon size={34} /><strong>{data.assetError || preview.error ? t("assetCanvas.assetUnavailable") : t("assetCanvas.loadingAsset")}</strong>{data.assetError ? <span>{data.assetError}</span> : <CanvasAssetRecovery preview={preview} />}</div> : null}
       </div>
-      {selected && data.examplePrompt ? <div className="asset-example-prompt nodrag nowheel">
-        <label htmlFor={`asset-example-prompt-${data.assetId ?? "example"}`}>{t("effectLibrary.examplePrompt")}</label>
-        <CanvasTextarea id={`asset-example-prompt-${data.assetId ?? "example"}`} value={data.examplePrompt} readOnly rows={8} aria-label={t("effectLibrary.examplePrompt")} onChange={() => undefined} />
-      </div> : null}
       <CanvasPort className="canvas-media-output-handle" id={OUTPUT_HANDLE} type="source" />
     </div>
   );
@@ -599,6 +555,18 @@ export function FileNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>
       </div>
     </div>
   );
+}
+
+/** A group: a frame named in its heading, which the board draws behind what it holds. */
+export function CanvasGroupNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
+  const automaticName = data.name || t("assetCanvas.groupName");
+  const name = data.nodeDetails?.title || automaticName;
+  return <div className={`canvas-group-node${selected ? " is-selected" : ""}`}>
+    <CanvasNodeResizer selected={selected} runtime={data.resizeRuntime} />
+    <div className="canvas-group-heading"><Layers3 size="sm" />{data.nodeDetails?.rename
+      ? <CanvasNodeRenameInput name={name} placeholder={data.nodeDetails.title ? automaticName : t("assetCanvas.groupName")} maxLength={120} onFinish={data.nodeDetails.rename} />
+      : <strong>{name}</strong>}</div>
+  </div>;
 }
 
 export function FolderImportDialog({ folders, onAnswer }: { folders: DroppedFolder[]; onAnswer: (choice: "folder" | "files" | undefined) => void }) {
@@ -874,7 +842,7 @@ function TextReferenceThumbnail({ runtime }: { runtime: Pick<MediaNodeRuntime, "
   );
 }
 
-function MediaNodeShell({ kind, label: labelOverride, selected, panelOpen, assetId, assetAspectRatio, aspectRatio, runtime, details, emptyHint, previewUrl, expandable = true, children }: {
+function MediaNodeShell({ kind, label: labelOverride, selected, panelOpen, assetId, assetAspectRatio, aspectRatio, runtime, details, emptyHint, expandable = true, children }: {
   kind: "image" | "video" | "audio" | "model" | "animation";
   label?: string;
   selected: boolean;
@@ -886,7 +854,6 @@ function MediaNodeShell({ kind, label: labelOverride, selected, panelOpen, asset
   details?: CanvasNodeDetails;
   expandable?: boolean;
   emptyHint?: string;
-  previewUrl?: string;
   children: React.ReactNode;
 }) {
   const threeD = kind === "model" || kind === "animation";
@@ -894,9 +861,8 @@ function MediaNodeShell({ kind, label: labelOverride, selected, panelOpen, asset
   const Icon = kind === "image" ? ImageIcon : kind === "video" ? Film : kind === "audio" ? Music2 : kind === "animation" ? Running : Box;
   const label = labelOverride ?? t(`assetCanvas.media.${kind}.label`);
   const audio = kind === "audio";
-  const exampleUrl = !assetId && kind === "image" ? previewUrl : undefined;
   // Audio has no picture, so it takes the video default shape to sit evenly beside other media.
-  const mediaLayout = useMediaNodeLayout(threeD || audio ? undefined : preview.url ?? exampleUrl, audio ? 16 / 9 : assetAspectRatio ?? parseAspectRatio(aspectRatio));
+  const mediaLayout = useMediaNodeLayout(threeD || audio ? undefined : preview.url, audio ? 16 / 9 : assetAspectRatio ?? parseAspectRatio(aspectRatio));
   const mediaStyle = mediaLayout.style;
   return (
     <div className={`canvas-node canvas-media-node canvas-generation-media-node${selected ? " is-selected" : ""}`} style={mediaStyle}>
@@ -907,11 +873,8 @@ function MediaNodeShell({ kind, label: labelOverride, selected, panelOpen, asset
         {preview.url && kind === "video" ? <CanvasVideo src={preview.url} onLoadedMetadata={mediaLayout.onVideoMetadata} /> : null}
         {preview.url && audio ? <CanvasAudio src={preview.url} /> : null}
         {preview.url && threeD ? <ModelPreview source={preview.url} label={kind === "animation" ? t("assetCanvas.animated3d") : t("timeline.generated3d")} minHeight={220} interactive={false} /> : null}
-        {exampleUrl && !runtime?.generating ? (
-          <TemplateExampleImage src={exampleUrl} alt="" className="canvas-media-preview-example" onLoad={mediaLayout.onImageLoad} />
-        ) : null}
         {largeModel && !runtime?.generating ? <LargeModelPlaceholder {...largeModel} /> : null}
-        {!preview.url && !exampleUrl && !runtime?.generating && !largeModel ? (
+        {!preview.url && !runtime?.generating && !largeModel ? (
           <div className="canvas-media-empty">
             <Icon size={34} />
             <strong>{assetId ? preview.error ? t("assetCanvas.assetUnavailable") : t("assetCanvas.loadingAsset") : t(`assetCanvas.media.${kind}.none`)}</strong>

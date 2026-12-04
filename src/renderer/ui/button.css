@@ -11,7 +11,15 @@
   transition:
     background var(--duration-fast),
     opacity var(--duration-fast),
-    box-shadow var(--duration-fast);
+    box-shadow var(--duration-fast),
+    transform var(--duration-fast) var(--ease-pk);
+}
+
+/* A little squish while held. */
+.ui-button:not(:disabled):active,
+.ui-icon-button:not(:disabled):active {
+  transform: scale(0.97);
+  transition-duration: 60ms;
 }
 
 .ui-button:disabled {
@@ -85,7 +93,8 @@
   cursor: pointer;
   transition:
     background var(--duration-fast),
-    color var(--duration-fast);
+    color var(--duration-fast),
+    transform var(--duration-fast) var(--ease-pk);
 }
 
 .ui-icon-button-md {

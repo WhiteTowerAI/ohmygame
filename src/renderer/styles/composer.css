@@ -1,0 +1,1036 @@
+.composer {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  flex: 0 0 auto;
+  padding: 10px var(--chat-inset) 18px;
+  background: var(--color-surface);
+}
+
+/* The cards and the composer render into one node that moves between the chat
+   panel and the floating bar (see project-shell.tsx); it adds no box of its own. */
+.chat-input {
+  display: contents;
+}
+
+.agent-body > .chat-input > .questionnaire-card {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  flex: 0 0 auto;
+}
+
+/* Why the agent isn't taking messages right now, above the prompt box. */
+.composer-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 34px;
+  margin: 0 0 var(--space-2);
+  padding: 4px 4px 4px var(--space-2);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-warning) 12%, transparent);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.composer-notice > svg {
+  flex: none;
+  color: var(--color-warning);
+}
+
+.composer-notice > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-notice.composer-error {
+  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
+}
+
+.composer-notice.composer-error > svg {
+  color: var(--color-danger);
+}
+
+.composer-notice.composer-info {
+  background: var(--color-hover);
+}
+
+.composer-notice.composer-info > svg {
+  color: var(--color-text-tertiary);
+}
+
+.prompt-box {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 0.5px solid
+    color-mix(in srgb, var(--composer-border) 55%, transparent);
+  border-radius: 14px;
+  background: var(--color-surface-raised);
+  text-align: left;
+  box-shadow: var(--menu-shadow);
+}
+
+.prompt-box-drop-overlay {
+  position: absolute;
+  z-index: 4;
+  inset: 5px;
+  display: grid;
+  place-items: center;
+  border: 1px dashed
+    color-mix(in srgb, var(--composer-accent) 72%, var(--color-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--composer-surface) 88%, transparent);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  pointer-events: none;
+}
+
+.prompt-box-drop-active {
+  border-color: color-mix(
+    in srgb,
+    var(--composer-accent) 70%,
+    var(--composer-border)
+  );
+}
+
+.composer-contexts {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.composer-context {
+  display: inline-flex;
+  max-width: 100%;
+  min-height: 20px;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 2px 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-hover);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.composer-context > span {
+  min-width: 0;
+  max-width: 220px;
+  color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-context small {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.composer-context button {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.composer-context button:hover {
+  background: var(--control-hover, rgba(255, 255, 255, 0.08));
+  color: var(--color-text);
+}
+
+.composer-reference {
+  position: relative;
+  min-width: 0;
+  padding: 8px 32px 8px 10px;
+  border-left: 2px solid var(--color-border-strong);
+  color: var(--color-text-secondary);
+}
+
+.composer-reference-label {
+  margin-bottom: 3px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.composer-reference-text {
+  max-height: 42px;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.composer-reference-remove {
+  position: absolute;
+  top: 7px;
+  right: 4px;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+  font-size: 17px;
+}
+
+.composer-reference-remove:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+/* The "/", "@" and "$" lists over a composer, like the lab's suggestions. */
+.composer-command-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  box-sizing: border-box;
+  display: flex;
+  max-height: 400px;
+  flex-direction: column;
+  padding: var(--space-1);
+  overflow-y: auto;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-float);
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  scrollbar-width: thin;
+}
+
+.composer-command-menu.is-below {
+  top: calc(100% + 6px);
+  bottom: auto;
+}
+
+.composer-command-menu.is-inside {
+  bottom: auto;
+}
+
+/* In a dialog the menu sits over the page, placed beside its prompt box. */
+.composer-command-menu.is-floating {
+  position: fixed;
+  right: auto;
+  z-index: var(--z-popover);
+}
+
+.composer-context-menu-section {
+  padding: 6px 8px 4px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.composer-context-menu button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.composer-context-menu button.is-selected {
+  background: var(--color-hover);
+}
+
+.composer-context-menu-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  color: var(--color-text-tertiary);
+}
+
+.composer-context-menu button > span:not(.composer-context-menu-icon) {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-context-menu-command {
+  font-family: var(--font-mono);
+}
+
+.composer-context-menu small {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-context-menu-empty {
+  padding: 8px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+/* Stays in view while the list scrolls, under the agent's quota when there is one. */
+.composer-context-menu-foot {
+  position: sticky;
+  bottom: calc(-1 * var(--space-1));
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin: 2px calc(-1 * var(--space-1)) calc(-1 * var(--space-1));
+  padding: 6px 12px 8px;
+  background: var(--color-surface-raised);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.composer-context-menu-foot kbd:not(:first-child) {
+  margin-left: 6px;
+}
+
+/* The coding agent's quota under the slash commands, kept in view as they scroll. */
+.composer-context-menu-usage {
+  position: sticky;
+  /* Above the key hints, which hold the bottom edge. */
+  bottom: 22px;
+  margin: 4px calc(-1 * var(--space-1)) 0;
+  padding: 8px 12px 9px;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+}
+
+/* One line under the commands; the menu's own item text rules do not apply.
+   In a narrow menu the bars shrink rather than the line wrapping. */
+.composer-context-menu-usage .agent-usage-inline {
+  flex-wrap: nowrap;
+  gap: 18px;
+}
+
+.composer-context-menu-usage .agent-usage-inline > span {
+  min-width: 0;
+}
+
+.composer-context-menu-usage small {
+  flex: none;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.composer-context-menu-usage .agent-usage-meter {
+  flex: 0 1 44px;
+  min-width: 12px;
+}
+
+/* Plan mode while it is on, beside the + button. */
+.composer-plan-mode {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-text);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.composer-plan-mode button {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.composer-plan-mode button:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.composer-plan-mode button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.prompt-box-home,
+.prompt-box-project {
+  min-height: 148px;
+  padding: 15px 15px 12px 17px;
+  background: var(--composer-surface);
+  backdrop-filter: blur(20px);
+}
+
+.prompt-box-home {
+  z-index: 9;
+}
+
+/* The chat's composer is raised off the card, as the cards are off the window. */
+.prompt-box-project {
+  border-color: transparent;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-raised);
+}
+
+/* The chat's composer reads as paper on the panel. */
+[data-appearance="light"] .prompt-box-project {
+  background: var(--color-surface);
+}
+
+/* One quiet icon before the model; its details open above it. */
+.composer-status {
+  display: inline-flex;
+  flex: none;
+}
+
+.composer-status-context {
+  display: inline-grid;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.composer-status-context:hover,
+.composer-status-context[aria-expanded="true"] {
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+}
+
+.composer-status-ring circle {
+  fill: none;
+}
+
+.composer-status-ring circle:first-child {
+  stroke: var(--color-text-tertiary);
+  stroke-width: 1.25;
+}
+
+/* Drawn as a stroke as wide as the pie, so the dash fills a wedge. */
+.composer-status-ring circle:last-child {
+  stroke: var(--color-text-secondary);
+  stroke-width: 5;
+}
+
+.composer-status-popover {
+  width: 260px;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.composer-status-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.composer-status-heading > span + span {
+  color: var(--color-text-secondary);
+}
+
+.composer-status-heading.is-quota {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  box-shadow: inset 0 1px 0 var(--color-border);
+}
+
+.composer-status-heading:first-child.is-quota {
+  margin-top: 0;
+  padding-top: 0;
+  box-shadow: none;
+}
+
+.composer-status-bar {
+  height: 4px;
+  margin-top: var(--space-2);
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--color-hover);
+}
+
+.composer-status-bar > span {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: inherit;
+  background: var(--color-text-secondary);
+}
+
+.composer-status-note {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.composer-status-heading + .composer-status-bar + .composer-status-note {
+  margin-top: var(--space-3);
+}
+
+.composer-status-note:first-child {
+  margin-top: 0;
+}
+
+.composer-status-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin-top: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.composer-status-metrics > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+
+.composer-status-metrics svg {
+  color: var(--color-text-tertiary);
+}
+
+.composer-status-popover .cloud-quota-details {
+  margin-top: var(--space-2);
+}
+
+.prompt-box-project {
+  z-index: 9;
+  min-height: 88px;
+  padding: 12px;
+}
+
+.prompt-box-input {
+  display: flex;
+  min-width: 0;
+  min-height: 64px;
+  align-items: flex-start;
+}
+
+.prompt-box-editor {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+/* A wrapped placeholder reserves the same lines as the editable text. */
+.prompt-box-editor > * {
+  grid-area: 1 / 1;
+}
+
+.prompt-editor,
+.prompt-editor-placeholder {
+  padding: 3px 2px;
+  font-size: var(--text-md);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.prompt-editor {
+  z-index: 1;
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  max-height: 132px;
+  overflow: auto;
+  outline: 0;
+  color: var(--color-text);
+  cursor: text;
+}
+
+.prompt-editor p {
+  margin: 0;
+}
+
+.prompt-editor[contenteditable="false"] {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.prompt-box-home .prompt-editor {
+  min-height: 64px;
+}
+
+.prompt-editor-placeholder {
+  overflow: hidden;
+  color: #a8adb7;
+  opacity: 0.72;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* A plugin or Skill the prompt names, edited as one piece. */
+.prompt-mention {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 4px;
+  margin: 0 1px;
+  padding: 0 6px 0 4px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-ink) 16%, transparent);
+  color: var(--color-ink);
+  line-height: 1.5;
+  vertical-align: bottom;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.prompt-mention > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prompt-mention > img,
+.prompt-mention > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.prompt-box-toolbar {
+  display: flex;
+  container: prompt-toolbar / inline-size;
+  min-width: 0;
+  min-height: 32px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Narrow, plan mode keeps its icon and ×, so it never runs under the model. */
+@container prompt-toolbar (max-width: 360px) {
+  .composer-plan-mode {
+    padding-left: 6px;
+  }
+
+  .composer-plan-mode-label {
+    display: none;
+  }
+}
+
+.prompt-box-leading,
+.prompt-box-actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+/* + and plan mode keep their size; the model's name shortens instead. */
+.prompt-box-leading {
+  flex: none;
+}
+
+.prompt-box-actions {
+  margin-left: auto;
+  max-width: 100%;
+}
+
+.prompt-box-actions .model-selector {
+  max-width: min(100%, 280px);
+}
+
+@container prompt-toolbar (max-width: 430px) {
+  .prompt-box-actions .model-selector {
+    max-width: 180px;
+  }
+}
+
+/* the kit's small icon button, as the type and model buttons beside it */
+.composer-attach-button {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.composer-attach-button:hover:not(:disabled),
+.composer-attach-button[aria-expanded="true"] {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.composer-images {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.composer-attachments {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.composer-attachment {
+  display: flex;
+  max-width: 260px;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 5px 4px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--control-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.composer-attachment > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-attachment button {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.composer-attachment button:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.composer-image {
+  position: relative;
+  width: 52px;
+  height: 52px;
+}
+
+.composer-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-md);
+  object-fit: cover;
+}
+
+.composer-image button {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #2b2d33;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.composer-image button:hover {
+  color: var(--color-text);
+}
+
+/* Messages waiting their turn, above the prompt box. */
+.message-queue {
+  display: flex;
+  flex-direction: column;
+  max-height: 144px;
+  margin: 0 0 var(--space-1);
+  overflow-y: auto;
+  font-family: var(--font-sans);
+}
+
+.message-queue-row {
+  display: flex;
+  min-width: 0;
+  height: 30px;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 4px 0 var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.message-queue-row:hover {
+  background: var(--color-hover);
+}
+
+.message-queue-marker {
+  flex: none;
+  color: var(--color-text-tertiary);
+}
+
+.message-queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message-queue-time {
+  flex: none;
+  color: var(--color-text-tertiary);
+}
+
+.message-queue-time.is-missed {
+  color: var(--color-warning);
+}
+
+/* Hidden actions leave the text its room, and stay reachable by keyboard. */
+.message-queue-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity var(--duration-fast);
+}
+
+.message-queue-row:hover .message-queue-actions,
+.message-queue-row:focus-within .message-queue-actions {
+  width: auto;
+  overflow: visible;
+  opacity: 1;
+}
+
+.message-queue-actions button {
+  display: inline-flex;
+  min-width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-tertiary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.message-queue-actions button:hover:not(:disabled) {
+  background: var(--color-selected);
+  color: var(--color-text);
+}
+
+.message-queue-actions button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+/* The agent's own subagents and terminals, in the queue's rows. */
+.native-tasks-toggle {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: var(--color-text-tertiary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.native-tasks-chevron {
+  transition: transform var(--duration-fast);
+}
+
+.native-tasks-toggle[aria-expanded="true"] .native-tasks-chevron {
+  transform: rotate(90deg);
+}
+
+.native-task:is(.is-running, .is-stopping) .message-queue-marker {
+  color: var(--color-accent);
+}
+
+.native-task:is(.is-failed, .is-interrupted) .message-queue-marker {
+  color: var(--color-danger);
+}
+
+.native-task:not(.is-running, .is-stopping) .message-queue-text {
+  color: var(--color-text-tertiary);
+}
+
+.native-task-output {
+  flex: none;
+  max-height: 120px;
+  margin: 0 0 var(--space-1) calc(var(--space-2) + 12px + var(--space-2));
+  overflow: auto;
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-stage);
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.icon-button {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease,
+    transform var(--duration-fast) var(--ease-pk);
+}
+
+/* A little squish while held, as .ui-button. */
+.icon-button:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 60ms;
+}
+
+.icon-button:disabled {
+  cursor: default;
+  opacity: 0.42;
+}
+
+.send-button {
+  background: var(--color-ink);
+  color: var(--color-on-ink);
+}
+
+.prompt-box-home .send-button,
+.prompt-box-project .send-button,
+.prompt-box-project .stop-button {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border-color: transparent;
+  background: var(--composer-accent);
+  color: var(--color-on-ink);
+}
+
+.send-button:hover:not(:disabled) {
+  background: var(--color-ink-hover);
+}
+
+.prompt-box-home .send-button:hover:not(:disabled),
+.prompt-box-project .send-button:hover:not(:disabled),
+.prompt-box-project .stop-button:hover:not(:disabled) {
+  background: var(--composer-accent-hover);
+}
+
+.stop-button {
+  border-color: color-mix(in srgb, var(--color-danger) 36%, var(--color-border));
+  background: color-mix(in srgb, var(--color-danger) 10%, var(--color-surface-raised));
+  color: var(--color-danger);
+}
+
+.model-selector {
+  display: inline-flex;
+  min-width: 0;
+  height: 30px;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+}
+
+.model-selector-canvas {
+  height: 28px;
+  gap: 6px;
+}
+
+.model-selector-canvas > .canvas-chip {
+  max-width: 240px;
+  gap: 6px;
+  color: var(--color-text-secondary);
+}
+
+.model-selector-name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-selector-reasoning-value {
+  flex: 0 0 auto;
+  color: color-mix(in srgb, var(--color-text-secondary) 75%, var(--color-text-tertiary));
+  font-weight: var(--weight-regular);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.viewer-pane {
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface);
+}

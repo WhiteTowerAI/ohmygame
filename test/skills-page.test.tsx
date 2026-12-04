@@ -59,6 +59,7 @@ describe("SkillsPage", () => {
   let root: Root;
   const onOpenSkill = vi.fn();
   const onOpenPlugin = vi.fn();
+  const onTryPlugin = vi.fn(async () => undefined);
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -85,13 +86,16 @@ describe("SkillsPage", () => {
   });
 
   const render = (route?: Parameters<typeof SkillsPage>[0]["skill"]) => act(async () => {
-    root.render(<SkillsPage skill={route} onOpenSkill={onOpenSkill} onOpenPlugin={onOpenPlugin} onTryPlugin={async () => undefined} />);
+    root.render(<SkillsPage skill={route} onOpenSkill={onOpenSkill} onOpenPlugin={onOpenPlugin} onTryPlugin={onTryPlugin} />);
   });
   const marketSkill = (name: string, extra: Partial<MarketSkill> = {}): MarketSkill => ({ name, description: `${name} description`, categories: ["assets"], scripts: false, size: 2048, version: "a".repeat(16), ...extra });
-  const groups = () => [...host.querySelectorAll(".skills-group")].map((group) => [
-    group.querySelector("h2")!.firstChild!.textContent,
-    ...[...group.querySelectorAll(".skills-row-title strong")].map((title) => title.textContent),
+  const groups = () => [...host.querySelectorAll(".installed-plugin-group")].filter((group) => group.querySelector("h2")).map((group) => [
+    group.querySelector("h2")!.textContent,
+    ...[...group.querySelectorAll(".installed-plugin-name")].map((title) => title.textContent),
   ]);
+  const rows = () => [...host.querySelectorAll(".installed-plugin-inventory .installed-plugin-row")];
+  const row = (name: string) => rows().find((each) => each.querySelector(".installed-plugin-name")?.textContent === name)!;
+  const facts = () => Object.fromEntries([...host.querySelectorAll(".plugin-side .plugin-props dt")].map((term) => [term.textContent, term.nextElementSibling!.textContent]));
   const button = (label: string, within: ParentNode = document) => [...within.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === label);
   const type = (input: HTMLInputElement, value: string) => act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
@@ -104,38 +108,68 @@ describe("SkillsPage", () => {
       ["All projects", "Hit Feel", "Difficulty Curve"],
       ["Star Miner", "Pixel 16"],
     ]);
-    expect(host.querySelector(".skills-row-source")?.textContent).toBe("GitHub · acme/skills");
+    // The first is open beside the list, where it says where it came from.
+    expect(row("Hit Feel").querySelector("[aria-current]")).not.toBeNull();
+    expect(host.querySelector(".installed-plugin-editor h1")?.textContent).toBe("Hit Feel");
+    expect(facts()).toMatchObject({ Source: "GitHub · acme/skills" });
     const toggle = host.querySelector<HTMLButtonElement>(".skills-from-plugins-toggle")!;
     expect(toggle.textContent).toBe("From plugins1");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(host.querySelector(".skills-plugin-row")).toBeNull();
+    expect(row("Godot")).toBeUndefined();
 
     // A search opens it to what matches.
     await type(host.querySelector<HTMLInputElement>('input[type="search"]')!, "pixel");
     expect(groups()).toEqual([["Star Miner", "Pixel 16"]]);
-    expect(host.querySelector(".skills-from-plugins")).toBeNull();
+    expect(host.querySelector(".skills-from-plugins-toggle")).toBeNull();
     await type(host.querySelector<HTMLInputElement>('input[type="search"]')!, "godot");
     expect(groups()).toEqual([]);
-    expect(host.querySelector(".skills-plugin-row")?.textContent).toBe("GodotGodot Flow");
+    expect(row("Godot")?.textContent).toBe("GodotGodot Flow");
     expect(host.querySelector(".ui-empty")).toBeNull();
     // Folding it by hand wins over the search.
     await act(async () => host.querySelector<HTMLButtonElement>(".skills-from-plugins-toggle")!.click());
-    expect(host.querySelector(".skills-plugin-row")).toBeNull();
+    expect(row("Godot")).toBeUndefined();
 
     await type(host.querySelector<HTMLInputElement>('input[type="search"]')!, "");
-    expect(host.querySelector(".skills-plugin-row")).toBeNull();
+    expect(row("Godot")).toBeUndefined();
     await act(async () => host.querySelector<HTMLButtonElement>(".skills-from-plugins-toggle")!.click());
     expect(host.querySelector(".skills-from-plugins-toggle")!.getAttribute("aria-expanded")).toBe("true");
-    await act(async () => host.querySelector<HTMLButtonElement>(".skills-plugin-row")!.click());
+    await act(async () => row("Godot").querySelector("button")!.click());
     expect(onOpenPlugin).toHaveBeenCalledWith("acme/godot");
-    await act(async () => host.querySelector<HTMLButtonElement>(".skills-row-open")!.click());
-    expect(onOpenSkill).toHaveBeenCalledWith({ scope: "global", name: "hit-feel" });
+    await act(async () => row("Pixel 16").querySelector("button")!.click());
+    expect(onOpenSkill).toHaveBeenCalledWith({ scope: "project", name: "pixel-16", project: "p1" });
+  });
+
+  it("lists a collection's Skills as one row under its logo, folded until clicked, its main Skill first", async () => {
+    view = { global: [skill("helper", { collection: "kit" }), skill("hit-feel"), skill("kit", { collection: "kit" }), skill("solo", { collection: "other" })] };
+    market = { status: "ok", categories: [], collections: [{ id: "kit", title: "Kit", description: "", cover: "assets/kit.png", skills: ["kit", "helper"] }], skills: [] };
+    await act(async () => root.render(<SkillsPage tab="installed" onOpenSkill={onOpenSkill} onOpenPlugin={onOpenPlugin} onTryPlugin={onTryPlugin} />));
+    // One from a collection alone is a Skill like any other.
+    expect(groups()).toEqual([["All projects", "Hit Feel", "Solo"]]);
+    const toggle = host.querySelector<HTMLButtonElement>(".skills-collection-toggle")!;
+    expect(toggle.getAttribute("aria-label")).toBe("Kit, 2 Skills");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await vi.waitFor(() => expect(toggle.querySelector(".skill-icon img")).not.toBeNull());
+    // Its main Skill is the one shown, so the folded collection is marked, and the Skill has its logo.
+    expect(host.querySelector(".installed-plugin-editor h1")?.textContent).toBe("Kit");
+    expect(toggle.dataset.within).toBe("true");
+    await vi.waitFor(() => expect(host.querySelector(".plugin-head .skill-icon img")).not.toBeNull());
+    // A search opens it to what it finds; cleared, it folds again.
+    const search = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await type(search, "description");
+    expect(groups()).toEqual([["All projects", "Kit", "Helper", "Hit Feel", "Solo"]]);
+    await type(search, "");
+    expect(groups()).toEqual([["All projects", "Hit Feel", "Solo"]]);
+    await act(async () => host.querySelector<HTMLButtonElement>(".skills-collection-toggle")!.click());
+    const opened = host.querySelector<HTMLButtonElement>(".skills-collection-toggle")!;
+    expect(opened.getAttribute("aria-expanded")).toBe("true");
+    expect(opened.dataset.within).toBeUndefined();
+    expect(groups()).toEqual([["All projects", "Kit", "Helper", "Hit Feel", "Solo"]]);
+    expect(row("Kit").textContent).toBe("KitMain");
   });
 
   it("moves a project's Skill to every project from its menu", async () => {
-    await render();
-    const row = [...host.querySelectorAll(".skills-row")].find((item) => item.textContent?.includes("Pixel 16"))!;
-    await act(async () => row.querySelector<HTMLButtonElement>('button[aria-label="More for Pixel 16"]')!.click());
+    await render({ scope: "project", name: "pixel-16", project: "p1" });
+    await act(async () => host.querySelector<HTMLButtonElement>('.plugin-head button[aria-label="More for Pixel 16"]')!.click());
     const items = [...document.querySelectorAll<HTMLButtonElement>(".ui-popover-menu [role^='menuitem']")];
     expect(items.map((item) => item.textContent)).toEqual(["Use in all projects", "Remove"]);
     await act(async () => items[0]!.click());
@@ -155,14 +189,13 @@ describe("SkillsPage", () => {
     await render({ scope: "project", name: "pixel-16", project: "p1" });
     await act(async () => {});
 
-    expect(host.querySelector(".skill-detail-side h1")?.textContent).toBe("Pixel 16");
+    expect(host.querySelector(".plugin-head h1")?.textContent).toBe("Pixel 16");
     expect([...host.querySelectorAll(".skill-gallery-thumb")].map((thumb) => thumb.getAttribute("title"))).toEqual(["cover.png", "preview/palette.png", "preview/walk.mp4"]);
     expect(host.querySelector(".skill-markdown h1")?.textContent).toBe("Pixel");
     expect(host.querySelector(".skill-markdown img")?.getAttribute("src")).toBe("blob:skill");
     expect(host.querySelector(".skill-markdown .skill-media-missing")?.textContent).toBe("tracker");
     expect(api.readSkillFile).not.toHaveBeenCalledWith(expect.anything(), "p1", expect.stringContaining("example.com"), expect.anything());
-    const facts = Object.fromEntries([...host.querySelectorAll(".skill-detail-facts > div")].map((row) => [row.querySelector("dt")!.textContent, row.querySelector("dd")!.textContent]));
-    expect(facts).toMatchObject({ "Used in": "Star Miner", "Call it with": "$pixel-16", Size: "2 KB", Scripts: "The agent may run them" });
+    expect(facts()).toMatchObject({ "Used in": "Star Miner", "Call it with": "$pixel-16", Size: "2 KB", Scripts: "The agent may run them" });
 
     await act(async () => button("Files5", host)!.click());
     await act(async () => button("SKILL.md", host)!.click());
@@ -189,43 +222,100 @@ describe("SkillsPage", () => {
     expect(onOpenSkill).toHaveBeenCalledWith({ scope: "global", name: "hit-feel" });
   });
 
-  it("opens on Discover once the market has Skills: collections, then single Skills by category, and installs one where it's chosen", async () => {
+  it("makes a Skill with AI in a project the person picks", async () => {
+    await render();
+    await act(async () => button("Add", host)!.click());
+    await act(async () => button("Make with AI")!.click());
+    const picker = host.querySelector('.skills-toolbar [role="dialog"]')!;
+    expect(picker.getAttribute("aria-label")).toBe("Make with AI");
+    expect(picker.textContent).toContain("The agent makes it in this project.");
+    const forest = [...picker.querySelectorAll<HTMLButtonElement>(".project-switcher-item")].find((item) => item.textContent?.includes("Forest Keeper"))!;
+    await act(async () => forest.click());
+    expect(onTryPlugin).toHaveBeenCalledWith({ skillRequest: "conversation" }, "", "p2");
+  });
+
+  it("opens on Discover once the market has Skills: one card for each collection and each other Skill, by category, each opening in a dialog that installs it where it's chosen", async () => {
     market = {
       status: "ok",
       categories: [{ id: "assets", name: "Assets" }, { id: "testing", name: "Testing" }, { id: "story", name: "Story" }],
-      collections: [{ id: "kit", title: "Kit", description: "Two Skills.", cover: "assets/kit.png", skills: ["helper", "lead"] }],
+      collections: [{ id: "kit", title: "Kit", description: "Two Skills.", cover: "assets/kit.png", skills: ["helper", "kit"] }],
       skills: [
         marketSkill("palette-pick", { cover: "assets/palette.png" }),
         marketSkill("hit-feel", { categories: ["testing"] }),
-        marketSkill("lead", { collection: "kit", links: ["helper"], categories: ["testing"] }),
-        marketSkill("helper", { collection: "kit" }),
+        marketSkill("helper", { collection: "kit", categories: ["assets"] }),
+        marketSkill("kit", { collection: "kit", links: ["helper"], categories: ["testing"] }),
       ],
     };
     await render();
-    const cards = () => [...host.querySelectorAll(".skills-card strong")].map((title) => title.textContent);
+    const cards = () => [...host.querySelectorAll(".skills-card-title")].map((title) => title.textContent);
+    const card = (name: string) => [...host.querySelectorAll(".skills-card")].find((each) => each.querySelector(".skills-card-title")?.textContent === name)!;
     expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Discover");
-    expect([...host.querySelectorAll(".skills-collection strong")].map((title) => title.textContent)).toEqual(["Kit"]);
-    // A collection's Skills are behind its card; Hit Feel is installed already.
-    expect(cards()).toEqual(["Palette Pick", "Hit Feel"]);
-    expect(host.querySelector(".skills-card")?.textContent).not.toContain("Installed");
-    expect([...host.querySelectorAll(".skills-card")][1]!.textContent).toContain("Installed");
-    // Only categories with Skills are offered.
+    // A collection is one card for its Skills; Hit Feel is installed already.
+    expect(cards()).toEqual(["Kit", "Palette Pick", "Hit Feel"]);
+    expect(card("Kit").querySelector(".skills-card-meta")?.textContent).toBe("2 Skills");
+    expect(card("Palette Pick").querySelector(".skills-card-meta")?.textContent).toBe("Assets");
+    expect(card("Hit Feel").querySelector(".skills-card-meta")?.textContent).toBe("Testing · Installed");
+    // A cover shows where there is one, and the Skill mark where there isn't.
+    expect(card("Kit").querySelector(".skills-cover-icon")).toBeNull();
+    expect(card("Hit Feel").querySelector(".skills-cover-icon")).not.toBeNull();
+    // Only categories with Skills are offered; a collection shows while one of its Skills is in the category.
     expect([...host.querySelectorAll(".skills-chip")].map((chip) => chip.textContent)).toEqual(["All", "Assets", "Testing"]);
     await act(async () => button("Testing", host)!.click());
-    expect(cards()).toEqual(["Hit Feel", "Lead"]);
+    expect(cards()).toEqual(["Kit", "Hit Feel"]);
     await act(async () => button("All", host)!.click());
 
-    await act(async () => host.querySelector<HTMLButtonElement>(".skills-collection")!.click());
-    expect([...host.querySelectorAll(".skills-row-title strong")].map((title) => title.textContent)).toEqual(["Lead", "Helper"]);
-    await act(async () => host.querySelector<HTMLButtonElement>(".skills-row-open")!.click());
-    const dialog = () => document.querySelector('[role="dialog"]')!;
-    expect(dialog().textContent).toContain("Installs withHelper");
-    const where = dialog().querySelector<HTMLButtonElement>('button[aria-label="Use in"]')!;
-    await act(async () => where.click());
-    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === "Star Miner")!.click());
-    await act(async () => button("Install", dialog())!.click());
-    expect(api.installMarketSkill).toHaveBeenCalledWith("lead", { scope: "project", project: "p1" }, false);
-    expect(onOpenSkill).toHaveBeenCalledWith({ scope: "project", name: "lead", project: "p1" });
+    // A card opens in a dialog over the cards, which stay as they were.
+    await act(async () => card("Kit").querySelector<HTMLButtonElement>(".skills-card-open")!.click());
+    const open = () => document.querySelector<HTMLElement>(".discover-dialog");
+    const title = () => open()?.querySelector(".skills-open-title h1")?.textContent;
+    const control = (label: string) => open()!.querySelector<HTMLButtonElement>(`.discover-dialog-controls [aria-label="${label}"]`)!;
+    expect(host.querySelector(".skills-page")?.classList.contains("is-split")).toBe(false);
+    expect(cards()).toEqual(["Kit", "Palette Pick", "Hit Feel"]);
+    expect(open()?.getAttribute("aria-label")).toBe("Kit");
+    expect(title()).toBe("Kit");
+    expect(open()!.querySelector(".skills-open-title p")?.textContent).toBe("2 Skills");
+    // The Skill named as the collection comes first; installing it brings the others.
+    expect([...open()!.querySelectorAll(".skills-open-row strong")].map((name) => name.textContent)).toEqual(["KitMain", "Helper"]);
+
+    // ← and → step through the cards, as do the buttons; the first has nothing before it.
+    expect(control("Previous").disabled).toBe(true);
+    const press = (key: string) => act(async () => {
+      open()!.querySelector(".discover-dialog-body")!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    });
+    await press("ArrowRight");
+    expect(title()).toBe("Palette Pick");
+    await act(async () => control("Next").click());
+    expect(title()).toBe("Hit Feel");
+    expect(control("Next").disabled).toBe(true);
+    await press("ArrowLeft");
+    await press("ArrowLeft");
+    expect(title()).toBe("Kit");
+
+    // A Skill in it opens in place, with the way back.
+    const inList = (name: string) => [...open()!.querySelectorAll<HTMLButtonElement>(".skills-open-row")].find((each) => each.querySelector("strong")?.textContent?.startsWith(name))!;
+    await act(async () => inList("Helper").click());
+    expect(title()).toBe("Helper");
+    await act(async () => open()!.querySelector<HTMLButtonElement>(".skills-open-back")!.click());
+    await act(async () => inList("Kit").click());
+    expect(title()).toBe("Kit");
+    expect(open()!.querySelector('.skills-open-section[aria-label="Installs with"]')?.textContent).toBe("Installs withHelperhelper description");
+    expect(open()!.querySelector(".skills-open-props")?.textContent).toBe("Call it with$kitSize2 KB");
+    await act(async () => open()!.querySelector<HTMLButtonElement>(".skills-open-back")!.click());
+
+    await act(async () => button("Install collection", open()!)!.click());
+    const targets = [...document.querySelectorAll<HTMLButtonElement>(".ui-popover-menu [role^='menuitem']")];
+    expect(targets.map((item) => item.textContent)).toEqual(["All projects", "Star Miner", "Forest Keeper"]);
+    const { ApiError } = await vi.importActual<typeof import("../src/renderer/api.js")>(path.resolve("src/renderer/api.ts"));
+    api.installMarketSkill.mockRejectedValueOnce(new ApiError("Kit is in Star Miner already.", 409, "skill-taken"));
+    await act(async () => targets[1]!.click());
+    expect(api.installMarketSkill).toHaveBeenCalledWith("kit", { scope: "project", project: "p1" }, false);
+    const ask = [...document.querySelectorAll('[role="dialog"]')].find((each) => each !== open())!;
+    expect(ask.textContent).toContain("Replace Kit?");
+    await act(async () => button("Replace and install", ask)!.click());
+    expect(api.installMarketSkill).toHaveBeenLastCalledWith("kit", { scope: "project", project: "p1" }, true);
+    expect(api.installMarketSkill).toHaveBeenCalledTimes(2);
+    expect(onOpenSkill).toHaveBeenCalledWith({ scope: "project", name: "kit", project: "p1" });
+    expect(open()).toBeNull();
   });
 
   it("updates a market Skill from Installed, asking first when its files were changed", async () => {
@@ -234,10 +324,11 @@ describe("SkillsPage", () => {
     await render();
     // The tab marks that an update is waiting.
     expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("InstalledUpdates available");
-    expect(host.querySelector(".skills-row-source")?.textContent).toBe("Skills market");
-    const rows = [...host.querySelectorAll(".skills-row")];
-    expect(rows.map((row) => Boolean(button("Update", row)))).toEqual([true, false, false]);
-    await act(async () => button("Update", rows[0]!)!.click());
+    expect(facts()).toMatchObject({ Source: "Skills market" });
+    expect(rows().map((each) => Boolean(button("Update", each)))).toEqual([true, false, false]);
+    // The open Skill's page offers it too.
+    expect(button("Update", host.querySelector(".plugin-head")!)).toBeDefined();
+    await act(async () => button("Update", rows()[0]!)!.click());
     expect(api.updateMarketSkill).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Updating replaces those changes.");
     await act(async () => button("Update", document.querySelector('[role="dialog"]')!)!.click());
@@ -250,7 +341,7 @@ describe("SkillsPage", () => {
     updates = [{ name: "hit-feel", scope: "global", version: "a".repeat(16), latest: "b".repeat(16), modified: false }];
     api.updateMarketSkill.mockRejectedValueOnce(new ApiError("Changed.", 409, "skill-changed"));
     await render();
-    await act(async () => button("Update", host.querySelector(".skills-row")!)!.click());
+    await act(async () => button("Update", rows()[0]!)!.click());
     expect(api.updateMarketSkill).toHaveBeenCalledWith("hit-feel", { scope: "global" }, false);
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Updating replaces those changes.");
   });

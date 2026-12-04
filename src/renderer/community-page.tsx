@@ -9,24 +9,29 @@ import { WindowDragRegion } from "./window-drag-region.js";
 import "./community.css";
 
 /**
- * A Community page in the frame: one scrolling column with a title row. Pages
- * under the list (a game, a creator) lead the row with a way back to it. It
- * takes the frame's page layout, so its width and margins match the other pages.
+ * A Community page in the frame: one scrolling column. Pages under the list (a
+ * game, a creator) start with a row holding the way back to it and their
+ * actions. It takes the frame's page layout, so its width and margins match
+ * the other pages.
  * Each `scrollKey` keeps its own scroll position, so going back to the list
  * returns to where it was and another game starts at the top.
  */
 export function CommunityPage({
-  title,
   actions,
   onBack,
+  backTo = "community",
   scrollKey,
+  wide,
   children,
   onNavigate,
 }: {
-  title?: ReactNode;
   actions?: ReactNode;
   onBack?: () => void;
+  /** The page Back returns to, which the sidebar shows as current. */
+  backTo?: "community" | "home";
   scrollKey?: string;
+  /** Widens on big screens as Home and Projects do: for game cards, and a game to play. */
+  wide?: boolean;
   children: ReactNode;
   onNavigate: (page: AppNavigationTarget) => void;
 }) {
@@ -40,25 +45,23 @@ export function CommunityPage({
     return () => node.removeEventListener("scroll", save);
   }, [scrollKey]);
   return (
-    <PageFrame active="community" onNavigate={onNavigate}>
+    <PageFrame active={backTo} onNavigate={onNavigate}>
       <main ref={scroller} className="sidebar-page community-page">
         <WindowDragRegion />
-        <div className="sidebar-page-inner community-page-body">
-          <header className="sidebar-page-header community-page-head">
-            {onBack ? (
+        <div className={`sidebar-page-inner community-page-body${wide ? " page-wide" : ""}`}>
+          {onBack ? (
+            <header className="sidebar-page-header community-page-head">
               <Button
                 variant="ghost"
                 className="community-back"
                 icon={<ChevronLeft size="sm" />}
                 onClick={onBack}
               >
-                {t("community.title")}
+                {backTo === "home" ? t("sidebar.home") : t("community.title")}
               </Button>
-            ) : null}
-            {title ? <h1>{title}</h1> : null}
-            <span className="community-spacer" />
-            {actions}
-          </header>
+              {actions}
+            </header>
+          ) : null}
           {children}
         </div>
       </main>

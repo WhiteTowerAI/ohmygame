@@ -216,7 +216,6 @@ function marketAddRows(adds: Record<string, number>): PluginAddRow[] {
     skills: t("plugins.skills"),
     themes: t("pluginCatalog.adds.themes"),
     canvasNodes: t("pluginCatalog.adds.canvasNodes"),
-    canvasPresets: t("pluginCatalog.adds.canvasPresets"),
     previewDevices: t("pluginCatalog.adds.previewDevices"),
     previewFilters: t("pluginCatalog.adds.previewFilters"),
     inputMaps: t("pluginCatalog.adds.inputMaps"),
@@ -252,7 +251,8 @@ export function MarketPluginPage({ plugin, getDisabled, onGet, onSearch }: {
     <PluginHead tile={<MarketTile plugin={plugin} large />} title={plugin.displayName} description={plugin.description}
       badges={<MarketBadges plugin={plugin} />}>
       <div className="plugin-head-actions">
-        <Button variant="primary" disabled={getDisabled} onClick={onGet}>{t("pluginCatalog.get")}</Button>
+        {/* None of its versions runs on this app, so adding it would be refused. */}
+        <Button variant="primary" disabled={getDisabled || plugin.needsApp === plugin.version} onClick={onGet}>{t("pluginCatalog.get")}</Button>
       </div>
     </PluginHead>
     <PluginScreenshots shots={(plugin.screenshots ?? []).flatMap((shot, index) => {
@@ -282,7 +282,10 @@ export function MarketPluginPage({ plugin, getDisabled, onGet, onSearch }: {
           <dt>{t("pluginCatalog.worksWith")}</dt>
           <dd>{worksWith.length ? worksWith.join(" · ") : t("pluginCatalog.everyType")}</dd>
           <dt>{t("plugins.version")}</dt>
-          <dd className="plugins-mono">v{plugin.version}</dd>
+          <dd><span className="plugins-mono">v{plugin.version}</span>
+            {plugin.needsApp ? <span className="plugins-note plugin-version-note">{plugin.needsApp === plugin.version
+              ? t("pluginCatalog.needsNewerApp") : t("pluginCatalog.needsApp", { version: plugin.needsApp })}</span> : null}
+          </dd>
           {plugin.size !== undefined ? <><dt>{t("pluginCatalog.size")}</dt><dd>{formatBytes(plugin.size)}</dd></> : null}
           {updated ? <><dt>{t("pluginCatalog.updated")}</dt><dd>{updated}</dd></> : null}
           {created ? <><dt>{t("pluginCatalog.firstPublished")}</dt><dd>{created}</dd></> : null}

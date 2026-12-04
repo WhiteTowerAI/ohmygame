@@ -109,8 +109,8 @@ describe("publication feedback", () => {
   it("keeps a visible publishing state and prevents duplicate submission", () => {
     const html = renderToStaticMarkup(<PublishDialog project={project} publishing onClose={() => undefined} onPublish={async () => false} />);
     expect(html).toContain('aria-busy="true"');
-    expect(html).toContain('role="status">Publishing...');
-    expect(html).toMatch(/<button type="submit"[^>]* aria-label="Publishing\.\.\." disabled="">/);
+    expect(html).toContain('role="status">Publishing…');
+    expect(html).toMatch(/<button type="submit"[^>]* aria-label="Publishing…" disabled="">/);
     expect(html).toMatch(/<button [^>]*aria-label="Close"[^>]* disabled="">/);
   });
 });

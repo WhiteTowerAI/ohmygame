@@ -1,0 +1,84 @@
+/* A theme preview carries its own data-appearance and data-palette, so the
+   semantic tokens resolve to that theme's colours inside a window of another. */
+.theme-preview {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 28% 1fr;
+  gap: var(--space-1);
+  aspect-ratio: 16 / 10;
+  padding: 6px 6px 6px 0;
+  overflow: hidden;
+  background: var(--color-app);
+}
+
+.theme-preview-rail,
+.theme-preview-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.theme-preview-rail {
+  padding: var(--space-1) 6px;
+}
+
+.theme-preview-sheet {
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-surface);
+}
+
+.theme-preview i,
+.theme-preview b {
+  display: block;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--color-border);
+}
+
+.theme-preview-rail i:first-child {
+  width: 70%;
+  background: var(--color-border-strong);
+}
+
+.theme-preview-sheet i:first-child {
+  width: 60%;
+  background: var(--color-text-tertiary);
+}
+
+.theme-preview-sheet i:nth-child(2) {
+  width: 85%;
+}
+
+/* the composer, with the one accent where its send button sits */
+.theme-preview-sheet b {
+  height: 18px;
+  margin-top: auto;
+  border-radius: var(--radius-sm);
+  background: var(--color-fill)
+    radial-gradient(
+      circle at calc(100% - 9px) 50%,
+      var(--color-accent) 0 3.5px,
+      transparent 4px
+    );
+}
+
+/* Following the system: the light preview, with the dark one over its right half. */
+.theme-preview-split {
+  position: relative;
+  display: block;
+  width: 100%;
+  overflow: hidden;
+}
+
+.theme-preview-split .theme-preview {
+  border-radius: 0;
+  box-shadow: none !important;
+}
+
+.theme-preview-split .theme-preview:last-child {
+  position: absolute;
+  inset: 0;
+  clip-path: inset(0 0 0 50%);
+}

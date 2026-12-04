@@ -3,6 +3,7 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { convertResponsesMessages } from "@earendil-works/pi-ai/api/openai-responses-shared";
 import { createGrammarToolInputProperties } from "@earendil-works/pi-ai/api/constrained-sampling";
 import { getDeclaredTools, normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import { coalesceHandoffUsers } from "./agent-runtimes/replay.js";
 import { isDeepSeekFileModel } from "./deepseek-image-files.js";
 import { isOfficialOpenAIResponses, prefersResponsesWebSocket, OpenAISessionTransport } from "./openai-session-transport.js";
 import type { ResponsesTransportMode } from "../shared/contracts.js";
@@ -52,7 +53,8 @@ function wrapInlineImageFetch(delegate: typeof fetch, images: SessionImages): ty
 
 /** Install outside Pi's extension runner: preparation failures must stop the provider request. */
 export function installSessionImageRequests(session: AgentSession, images: SessionImages, agentDir: string,
-  options: { transport?: OpenAISessionTransport; transportMode?: (provider: string) => ResponsesTransportMode } = {}): void {
+  options: { transport?: OpenAISessionTransport; transportMode?: (provider: string) => ResponsesTransportMode; hasCliHistory?: boolean } = {}): void {
+  const hasCliHistory = options.hasCliHistory;
   const transport = options.transport ?? new OpenAISessionTransport(images, new OpenAISessionFiles(path.join(agentDir, "openai-image-files")));
   const transportMode = options.transportMode ?? (() => "auto");
   const lifetime = new AbortController();
@@ -73,8 +75,11 @@ export function installSessionImageRequests(session: AgentSession, images: Sessi
       || prefersResponsesWebSocket(endpoint, { mode, transport: options?.transport }));
     // Relay SSE retains Pi's existing redirect and encoded-body handling.
     if (openai && !useTransport) transport.dispose();
-    if (isDeepSeekFileModel(model)) return stream(model, context, options);
-    const prepared = await images.prepare(context, model, session.settingsManager.getImageAutoResize());
+    const coalesce = hasCliHistory && (model.api === "openai-completions" || model.api === "bedrock-converse-stream");
+    const keepSystemUpdates = !!model.compat && model.api === "openai-completions" && "supportsMidConvoSystemMessages" in model.compat && model.compat.supportsMidConvoSystemMessages === true;
+    if (isDeepSeekFileModel(model)) return stream(model, coalesce ? coalesceHandoffUsers(context, keepSystemUpdates) : context, options);
+    const withImages = await images.prepare(context, model, session.settingsManager.getImageAutoResize());
+    const prepared = coalesce ? coalesceHandoffUsers(withImages, keepSystemUpdates) : withImages;
     const delegate = options?.fetch ?? globalThis.fetch;
     const fetch = useTransport ? transport.wrapFetch(delegate, {
       endpoint, mode,

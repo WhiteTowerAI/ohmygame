@@ -17,7 +17,7 @@ import { readProjectAssets } from "../src/daemon/project-assets.js";
 import { CANCEL_GENERATION, createAgentTools } from "../src/daemon/agent-tools.js";
 import { ImageGenerationError, type ImageGenerator } from "../src/daemon/openai-image.js";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { createCanvasDocument, canvasDocumentPath, mergeCanvasDocumentContent } from "../src/shared/canvas-document.js";
+import { createCanvasDocument, canvasDocumentPath, mergeCanvasDocumentContent, mergeCanvasLines } from "../src/shared/canvas-document.js";
 import { createAssetGenerationNode } from "../src/shared/asset-canvas.js";
 import { fitCanvasLayout, mergeCanvasDocument } from "../src/shared/canvas-workspace.js";
 import { isCanvasDocument } from "../src/shared/canvas-document-schema.js";
@@ -63,17 +63,33 @@ async function waitForJob(store: CanvasStore, projectId: string) {
 describe("Markdown design workspace", () => {
   it("notifies both windows and follows atomic writes after replacing the canvas directory", async () => {
     const workspace = await temp(), folder = path.join(workspace, "canvas");
+    const assets = path.join(workspace, "assets");
     const watch = createCanvasWatches(), first = vi.fn(), second = vi.fn();
     const closeFirst = watch(workspace, first), closeSecond = watch(workspace, second);
     try {
-      expect(first).toHaveBeenCalledWith(["workspace", "board", "jobs"]);
+      const canvasScopes = ["workspace", "board", "jobs"];
+      expect(first).toHaveBeenCalledWith(canvasScopes);
+      expect(second).toHaveBeenCalledWith(canvasScopes);
+
+      // The initial snapshot is synchronous. Wait for a native event before the one-shot canvas creation.
+      await expect.poll(async () => {
+        if (second.mock.calls.some(([scopes]) => scopes.length === 1 && scopes[0] === "workspace")) return true;
+        await mkdir(assets);
+        await rm(assets, { recursive: true });
+        return false;
+      }).toBe(true);
+      first.mockClear();
+      second.mockClear();
+
       await mkdir(folder);
-      await expect.poll(() => second.mock.calls.length).toBeGreaterThan(1);
+      await expect.poll(() => first.mock.calls.flat(2)).toEqual(expect.arrayContaining(canvasScopes));
+      await expect.poll(() => second.mock.calls.flat(2)).toEqual(expect.arrayContaining(canvasScopes));
       closeFirst();
       const received = first.mock.calls.length;
+      second.mockClear();
       await rename(folder, path.join(workspace, "previous"));
       await mkdir(folder);
-      await expect.poll(() => second.mock.calls.length).toBeGreaterThan(2);
+      await expect.poll(() => second.mock.calls.flat(2)).toEqual(expect.arrayContaining(canvasScopes));
       second.mockClear();
       await mkdir(path.join(folder, "boards"));
       await writeFile(path.join(folder, "board.tmp"), "{}");
@@ -187,6 +203,60 @@ describe("Markdown design workspace", () => {
     board.board.nodes.push({ id: "missing", type: "table", position: { x: 0, y: 0 }, data: { tableId: "unknown" } }); board.board.editorLayout.nodes.missing = { x: 0, y: 0 };
     expect((await app.inject({ method: "PUT", url: `${base}/boards/${board.board.id}`, payload: board })).statusCode).toBe(404);
   });
+  it("applies two clients' board operations and an edit of the file in turn, and streams the operations", async () => {
+    const app = createApp({ dataDirectory: await temp() }); apps.push(app);
+    const project = (await app.inject({ method: "POST", url: "/projects", payload: {} })).json(), base = `/projects/${project.id}/canvas`;
+    const boardId = (await app.inject(`${base}/workspace`)).json().boards[0].id, url = `${base}/boards/${boardId}`;
+    const streaming = new AbortController(), events: Array<{ from: string; revision: string; ops: unknown[]; batch?: string }> = [];
+    const stream = await fetch(`${await app.listen({ host: "127.0.0.1", port: 0 })}${base}/events`, { signal: streaming.signal });
+    void (async () => {
+      let buffer = "";
+      for await (const chunk of stream.body!) {
+        buffer += new TextDecoder().decode(chunk);
+        const blocks = buffer.split("\n\n");
+        buffer = blocks.pop()!;
+        for (const block of blocks) {
+          const data = block.match(/^data: (.*)$/m)?.[1];
+          // Scopes to read again come as lists; operations as they were applied.
+          if (data && !data.startsWith("[")) events.push(JSON.parse(data));
+        }
+      }
+    })().catch(() => undefined);
+    try {
+      const note = (id: string, x: number) => ({ id, type: "text", position: { x, y: 0 }, data: { text: id, instruction: "" } });
+      const send = (ops: unknown[], batch?: string) => app.inject({ method: "POST", url: `${url}/ops`, payload: { ops, ...(batch ? { batch } : {}) } });
+      const [first, second] = await Promise.all([send([{ op: "add-node", node: note("left", 0) }], "a1"), send([{ op: "add-node", node: note("right", 400) }], "b1")]);
+      expect([first.statusCode, second.statusCode]).toEqual([200, 200]);
+      // Someone edits the file; the next operations build on it.
+      const file = path.join(project.workspacePath, `canvas/boards/${boardId}.json`), raw = JSON.parse(await readFile(file, "utf8"));
+      raw.nodes.push(note("outside", 800)); await writeFile(file, JSON.stringify(raw));
+      const third = await send([{ op: "update-node", id: "outside", patch: { title: "Edited outside", data: { text: "Kept" } } }, { op: "update-node", id: "left", patch: { position: { y: 200 } } }], "a2");
+      expect(third.statusCode).toBe(200);
+      // An operation on a node another client removed fails without writing.
+      expect((await send([{ op: "remove-node", id: "right" }], "b2")).statusCode).toBe(200);
+      const stale = await send([{ op: "update-node", id: "right", patch: { title: "Late" } }]);
+      expect([stale.statusCode, stale.json().error]).toEqual([409, "The board has no node right"]);
+      expect((await send([{ op: "update-node", id: "left", patch: { width: 50 } }])).statusCode).toBe(400);
+      expect((await send([{ op: "move", id: "left" }])).statusCode).toBe(400);
+      const board = (await app.inject(url)).json();
+      expect(board.board.nodes.map((node: AssetCanvasNode) => [node.id, node.position, node.title])).toEqual([["left", { x: 0, y: 200 }, undefined], ["outside", { x: 800, y: 0 }, "Edited outside"]]);
+      expect(JSON.parse(await readFile(file, "utf8")).nodes.find((node: AssetCanvasNode) => node.id === "outside").data.text).toBe("Kept");
+      // The stream has the four batches that applied, each from the revision the one before it, or the file edit, left.
+      await expect.poll(() => events.length).toBe(4);
+      expect(events.map((event) => event.batch).slice(2)).toEqual(["a2", "b2"]);
+      expect(events[1]!.from).toBe(events[0]!.revision);
+      expect(events[2]!.from).not.toBe(events[1]!.revision);
+      expect(events[3]!.from).toBe(events[2]!.revision);
+      expect(events[3]!.revision).toBe(board.revision);
+      expect(third.json()).toEqual({ from: events[2]!.from, revision: events[2]!.revision });
+      // The view is this computer's, kept apart from the board, and doesn't change its revision.
+      expect((await app.inject({ method: "PUT", url: `${url}/view`, payload: { x: 12, y: -4, zoom: 0.5 } })).statusCode).toBe(204);
+      expect((await app.inject(url)).json()).toMatchObject({ revision: board.revision, board: { editorLayout: { viewport: { x: 12, y: -4, zoom: 0.5 } } } });
+      expect((await app.inject({ method: "PUT", url: `${base}/boards/missing/view`, payload: { x: 0, y: 0, zoom: 1 } })).statusCode).toBe(404);
+      // Nothing on the board has run yet, so no node has versions.
+      expect((await app.inject(`${url}/versions`)).json()).toEqual({});
+    } finally { streaming.abort(); }
+  });
   it("keeps imported files beside the project's media and reports file nodes whose file is gone", async () => {
     const app = createApp({ dataDirectory: await temp() }); apps.push(app);
     const project = (await app.inject({ method: "POST", url: "/projects", payload: {} })).json(), base = `/projects/${project.id}/canvas`;
@@ -246,14 +316,14 @@ describe("Markdown design workspace", () => {
     expect(workspace.boards[0]!.name).toBe("Untitled");
     expect((await store.board(other.id, workspace.boards[0]!.id)).board.nodes).toEqual([]);
   });
-  it.each(["managed", "external"])("initializes a %s agent canvas on demand and preserves subsequent edits", async (location) => {
+  it.each(["managed", "external"])("makes a %s agent's canvas with its first edit and preserves subsequent edits", async (location) => {
     const { store, projects, tools } = await runtime();
     const project = await projects.create("New game", "web-game", location === "external" ? await temp() : undefined);
     await writeFile(path.join(project.workspacePath, "README.md"), "Existing project notes");
     await expect(lstat(path.join(project.workspacePath, "canvas"))).rejects.toMatchObject({ code: "ENOENT" });
-    const initialize = createAgentTools(project, tools, projects, undefined, undefined, undefined, undefined, store)
-      .find((tool) => tool.name === "canvas_initialize")!;
-    await initialize.execute("initialize", {}, undefined, undefined, {} as never);
+    const registered = createAgentTools(project, tools, projects, undefined, undefined, undefined, undefined, store);
+    const edit = (id: string) => registered.find((tool) => tool.name === "canvas_edit")!.execute(id, { edits: [{ op: "add", type: "text", id, data: { text: id } }] }, undefined, undefined, {} as never);
+    await edit("first");
     expect((await checkCanvasWorkspace(project.workspacePath)).ok).toBe(true);
     expect(await readFile(path.join(project.workspacePath, "canvas/schemas/board.schema.json"), "utf8")).toContain("documentId");
 
@@ -261,7 +331,7 @@ describe("Markdown design workspace", () => {
     await store.save(project.id, { ...document.document, markdown: "# Keep these rules" }, document.revision, document.document.id);
     const index = await readFile(path.join(project.workspacePath, "canvas/index.json"), "utf8");
     await writeFile(path.join(project.workspacePath, "canvas/AGENTS.md"), "Custom canvas instructions");
-    await initialize.execute("initialize-again", {}, undefined, undefined, {} as never);
+    await edit("second");
     expect(await readFile(path.join(project.workspacePath, "canvas/index.json"), "utf8")).toBe(index);
     expect((await store.read(project.id))!.document.markdown).toBe("# Keep these rules");
     expect(await readFile(path.join(project.workspacePath, "canvas/AGENTS.md"), "utf8")).toBe("Custom canvas instructions");
@@ -393,11 +463,11 @@ describe("Markdown design workspace", () => {
       { file: `canvas/boards/${boardId}.json`, message: "Node boat: settings saved at the top of data. They open in data.params; save them there." },
       { file: `canvas/boards/${boardId}.json`, message: expect.stringContaining("Node boat: image nodes size to their content") },
     ]);
-    // The generated lines about layout files and top-level node settings are replaced; the project's own lines stay.
+    // The generated lines about layout files, layout and groups, top-level node settings and writing the files by hand are replaced or dropped; the project's own lines stay.
     const agents = path.join(canvas, "AGENTS.md");
-    await writeFile(agents, "# Mine\n- editor/<board-id>.json stores positions, zoom, and width/height for text, document, table, and group nodes only; media and generation nodes size to their content. fitView requests a one-time fit when a remixed board is first opened; the editor clears it after saving the new viewport. New nodes are placed automatically; layout edits are only needed when the user asks to arrange the canvas.\n- Keep my rule.\n- A model-3d node makes a GLB. data.operation is image (from data.images), text (from the prompt), retexture or remesh (of data.source, a model). targetPolycount, texture and pbr must fit the model; inspect_media_models with media 3d gives its range. An animate-3d node rigs data.source, a model-3d node or GLB asset, and bakes the moves in data.actionIds; they belong to the provider and rig version, and inspect_media_models with media animation lists them.\n");
+    await writeFile(agents, "# Mine\nCanvas files are the source of truth in both Design and Asset Canvas. Use normal read, edit, and write tools to create and change boards, nodes, documents, and references.\n- Read README.md and schemas/ before changing a contract. Run canvas_check after editing.\n- editor/<board-id>.json stores positions, zoom, and width/height for text, document, table, and group nodes only; media and generation nodes size to their content. fitView requests a one-time fit when a remixed board is first opened; the editor clears it after saving the new viewport. New nodes are placed automatically; layout edits are only needed when the user asks to arrange the canvas.\n- Keep my rule.\n- Group nodes have data.name and a required width/height. A node may have parentId pointing at a group; its position is relative to that group. Parents must exist and cannot form cycles. Removing a group in the editor removes its descendants; ungrouping preserves them.\n- A model-3d node makes a GLB. data.operation is image (from data.images), text (from the prompt), retexture or remesh (of data.source, a model). targetPolycount, texture and pbr must fit the model; inspect_media_models with media 3d gives its range. An animate-3d node rigs data.source, a model-3d node or GLB asset, and bakes the moves in data.actionIds; they belong to the provider and rig version, and inspect_media_models with media animation lists them.\n");
     await store.workspace(project.id);
-    expect(await readFile(agents, "utf8")).toMatch(/^# Mine\n- Each node in boards\/<id>\.json has its position[^\n]*\n- Keep my rule\.\n- A model-3d node makes a GLB\.[^\n]*Its data\.params targetPolycount[^\n]*\n$/);
+    expect(await readFile(agents, "utf8")).toMatch(/^# Mine\nThese files are the project's Design and Asset Canvas\. Read the canvas with canvas_read and change boards with canvas_edit[^\n]*\n- Keep my rule\.\n- A model-3d node makes a GLB\.[^\n]*Its data\.params targetPolycount[^\n]*\n$/);
     const { board } = await store.board(project.id, boardId);
     expect(board.nodes[0]).not.toHaveProperty("width");
     expect(board.editorLayout.nodes.boat).toEqual({ x: 40, y: 50 });
@@ -511,8 +581,8 @@ describe("Markdown design workspace", () => {
     await store.saveBoard(project.id, detail.board, detail.revision);
     expect(generate).not.toHaveBeenCalled();
     const registered = createAgentTools(project, tools, projects, undefined, undefined, undefined, undefined, store);
-    const check = await registered.find((tool) => tool.name === "canvas_check")!.execute("check", {}, undefined, undefined, {} as never);
-    expect(check.details).toMatchObject({ canvasCheck: { ok: true } });
+    const read = await registered.find((tool) => tool.name === "canvas_read")!.execute("read", {}, undefined, undefined, {} as never);
+    expect((read.content[0] as { text: string }).text).not.toContain("Problems:");
     const result = await registered.find((tool) => tool.name === "generate_canvas_media")!.execute("generate", { boardId, nodeIds: [node.id] }, undefined, undefined, {} as never);
     expect(result.details).toMatchObject({ canvasGenerations: [{ status: "succeeded", context: { boardId, nodeId: node.id } }] });
     expect(generate).toHaveBeenCalledTimes(1);
@@ -550,6 +620,66 @@ describe("Markdown design workspace", () => {
     expect(again.reused).toBeUndefined();
     await expect.poll(async () => (await store.jobs(project.id)).find((job) => job.id === again.id)?.status).toBe("succeeded");
     expect(generate).toHaveBeenCalledTimes(2);
+  });
+  it("lets the agent read the canvas in brief and change it with edits that apply together or not at all", async () => {
+    const { store, project, boardId, tools, projects, node: gardener } = await runtime();
+    const named = (name: string, of = project) => createAgentTools(of, tools, projects, undefined, undefined, undefined, undefined, store).find((tool) => tool.name === name)!;
+    const edit = (edits: unknown[]) => named("canvas_edit").execute("edit", { edits }, undefined, undefined, {} as never);
+    const read = async (input: object = {}, of = project) => ((await named("canvas_read", of).execute("read", input, undefined, undefined, {} as never)).content[0] as { text: string }).text;
+    const board = async () => (await store.board(project.id, boardId)).board;
+    await mkdir(path.join(project.workspacePath, "art"));
+    await writeFile(path.join(project.workspacePath, "art/shield.png"), Buffer.from("image"));
+    const made = await edit([
+      { op: "add", type: "text", id: "brief", data: { text: "A knight in silver armour" } },
+      { op: "add", type: "image", id: "knight", title: "Knight", data: { prompt: "Full body, front view", params: { aspectRatio: "3:4" } } },
+      { op: "add", type: "asset", id: "shield", path: "art/shield.png" },
+      { op: "connect", from: "brief", to: "knight" },
+      { op: "connect", from: "shield", to: "knight" },
+      { op: "group", ids: ["brief", "knight"], name: "Knight", id: "hero" },
+    ]);
+    expect(made.details).toEqual({ boardId, added: ["brief", "knight", "shield", "hero"] });
+    let nodes = await board();
+    const byId = (nodeId: string) => nodes.nodes.find((candidate) => candidate.id === nodeId)!;
+    expect(byId("knight")).toMatchObject({ title: "Knight", parentId: "hero", data: { prompt: "Full body, front view", promptSource: { type: "node", nodeId: "brief" }, images: [{ type: "node", nodeId: "shield" }], params: { resolution: "1K", aspectRatio: "3:4" } } });
+    expect(byId("shield").data).toMatchObject({ mediaType: "image", assetId: expect.any(String) });
+    // The group holds its nodes where they were, and comes before them.
+    const hero = byId("hero"), absolute = (nodeId: string) => ({ x: hero.position.x + byId(nodeId).position.x, y: hero.position.y + byId(nodeId).position.y });
+    expect(nodes.nodes.findIndex((candidate) => candidate.id === "hero")).toBeLessThan(nodes.nodes.findIndex((candidate) => candidate.id === "brief"));
+    const placed = absolute("knight");
+    let text = await read();
+    expect(text).toContain(`Board ${boardId} "`);
+    expect(text).toContain(`- ${gardener.id} image: default model: A gardener`);
+    expect(text).toContain('- knight image "Knight" in hero: default model: Full body, front view reads shield, brief');
+    expect(text).toContain("- shield asset: image asset → art/shield.png");
+    // A document node can bring its new document, written only with edits that apply.
+    await expect(edit([{ op: "add", type: "document", title: "Lost", markdown: "Gone" }, { op: "connect", from: "knight", to: "missing" }])).rejects.toThrow("The board has no node missing");
+    const noted = await edit([{ op: "add", type: "document", id: "lore", title: "Knight lore", markdown: "# Sir Ash\nSworn to the tower." }, { op: "connect", from: "lore", to: "knight" }]);
+    expect(noted.details).toMatchObject({ added: ["lore"] });
+    const lore = (await board()).nodes.find((candidate) => candidate.id === "lore")!, documentId = (lore.data as { documentId: string }).documentId;
+    expect((await store.read(project.id, documentId))?.document).toMatchObject({ title: "Knight lore", markdown: "# Sir Ash\nSworn to the tower." });
+    expect((await store.workspace(project.id)).documents.map((document) => document.title)).toEqual(["Knight lore"]);
+    expect(await read()).toContain(`- lore document "Knight lore": document ${documentId} "Knight lore"`);
+    await edit([{ op: "remove", id: "lore" }]);
+    expect(await read({ nodeIds: ["knight", "gone"] })).toMatch(/- knight image[^\n]*\n {2}\{"id":"knight".*\nNot on this board: gone/);
+    // A list that fails anywhere changes nothing, and says what to fix.
+    const before = JSON.stringify(await board());
+    await expect(edit([{ op: "add", type: "text", id: "note" }, { op: "connect", from: "note", to: "missing" }])).rejects.toThrow("No edit was applied: The board has no node missing. Fix that edit and send the whole list again.");
+    await expect(edit([{ op: "add", type: "image", id: "bad", data: { params: { resolution: "8K" } } }])).rejects.toThrow(/No edit was applied: Node bad \/data\/params\/resolution/);
+    await expect(edit([{ op: "connect", from: "knight", to: "brief" }, { op: "connect", from: "brief", to: "shield" }])).rejects.toThrow("A asset node can't read a text node");
+    expect(JSON.stringify(await board())).toBe(before);
+    // Removing a node drops what read it; removing a group keeps what it held where it was.
+    await edit([{ op: "remove", id: "brief" }, { op: "remove", id: "hero" }, { op: "update", id: "knight", data: { prompt: "A knight", params: { aspectRatio: "1:1" } } }]);
+    nodes = await board();
+    expect(byId("knight")).toMatchObject({ position: placed, data: { prompt: "A knight", images: [{ type: "node", nodeId: "shield" }] } });
+    expect(byId("knight")).not.toHaveProperty("parentId");
+    expect(byId("knight").data).not.toHaveProperty("promptSource");
+    expect(byId("knight").data).toMatchObject({ params: { resolution: "1K", aspectRatio: "1:1" } });
+    await expect(edit([{ op: "update", id: "knight", data: { params: { aspectRatio: null } } }])).rejects.toThrow("No edit was applied: Node knight /data/params: must have required properties aspectRatio. Fix");
+    expect(nodes.nodes.map((candidate) => candidate.id)).not.toContain("hero");
+    // Without a canvas, reading says so instead of making one.
+    const empty = await projects.create("Empty", "web-game");
+    expect(await read({}, empty)).toContain("This project has no canvas yet");
+    await expect(lstat(path.join(empty.workspacePath, "canvas"))).rejects.toThrow();
   });
   it("puts the agent's media on the canvas, connects its inputs and makes new versions of a node it names", async () => {
     let gate = Promise.resolve(), release!: () => void;
@@ -963,6 +1093,21 @@ describe("Markdown design workspace", () => {
     await vi.waitFor(() => expect(calls).toBe(1));
     await store.start(project.id, boardId, node.id, "generate-image", { prompt: "Garden" }); expect((await waitForJob(store, project.id)).status).toBe("succeeded");
   });
+  it("lists each node's versions, oldest first, with the agent's runs marked", async () => {
+    const { store, project, boardId, node } = await runtime({ generate: async () => ({ bytes: Buffer.from(`image ${Math.random()}`), mediaType: "image/png" }) });
+    await store.start(project.id, boardId, node.id, "generate-image", { prompt: "Garden" });
+    const first = await waitForJob(store, project.id);
+    await store.start(project.id, boardId, node.id, "generate-image", { prompt: "Garden at night" }, { by: "agent" });
+    const second = await waitForJob(store, project.id);
+    expect([first.by, second.by]).toEqual([undefined, "agent"]);
+    const versions = await store.versions(project.id, boardId);
+    expect(versions).toEqual({ [node.id]: [
+      { jobId: first.id, assetId: first.run!.files[0]!.assetId, createdAt: first.createdAt },
+      { jobId: second.id, assetId: second.run!.files[0]!.assetId, createdAt: second.createdAt, by: "agent" },
+    ] });
+    expect(first.run!.files[0]!.assetId).not.toBe(second.run!.files[0]!.assetId);
+    expect(await store.versions(project.id, "another-board")).toEqual({});
+  });
   it("restores interrupted jobs as cancelled without another paid call", async () => {
     let started = false;
     const { store, project, boardId, node } = await runtime({ generate: async (_input, signal) => {
@@ -1332,6 +1477,15 @@ describe("design merge and validation", () => {
     const base = createCanvasDocument("Rules");
     expect(mergeCanvasDocumentContent(base, { ...base, title: "Garden" }, { ...base, markdown: "Plant seeds" })).toMatchObject({ title: "Garden", markdown: "Plant seeds" });
     expect(mergeCanvasDocumentContent(base, { ...base, markdown: "Left" }, { ...base, markdown: "Right" })).toBeUndefined();
+    // Edits to different lines both stay; the same edit on both sides comes in once.
+    const rules = { ...base, markdown: "# Rules\n\nPlant seeds.\n\nWater daily.\n\nHarvest in autumn." };
+    const ours = rules.markdown.replace("Plant seeds.", "Plant seeds in spring."), theirs = rules.markdown.replace("Harvest in autumn.", "Harvest in autumn.\nSell at the market.");
+    expect(mergeCanvasDocumentContent(rules, { ...rules, markdown: ours }, { ...rules, markdown: theirs })?.markdown).toBe("# Rules\n\nPlant seeds in spring.\n\nWater daily.\n\nHarvest in autumn.\nSell at the market.");
+    expect(mergeCanvasLines("a\nb\nc", "a\nB\nc", "a\nB\nc")).toBe("a\nB\nc");
+    expect(mergeCanvasLines("a\nb\nc", "b\nc", "a\nb\nc\nd")).toBe("b\nc\nd");
+    // Different edits to one line, or to lines next to each other, conflict.
+    expect(mergeCanvasLines("a\nb\nc", "a\nB\nc", "a\nbee\nc")).toBeUndefined();
+    expect(mergeCanvasLines("a\nb\nc\nd", "a\nB\nc\nd", "a\nb\nC\nd")).toBeUndefined();
     expect(isCanvasDocument({ ...base, content: {} })).toBe(false);
   });
   it("merges prompt/layout edits with generated output and preserves node deletions", async () => {

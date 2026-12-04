@@ -172,7 +172,7 @@ describe("renderer service recovery", () => {
         : url.includes("capabilities") ? { plugins: [], skills: [] } : []);
     }));
     await initializeRuntimeConnection();
-    await act(async () => root.render(<AuthProvider><Home onNavigate={() => {}} onOpen={() => {}} /></AuthProvider>));
+    await act(async () => root.render(<AuthProvider><Home onNavigate={() => {}} onOpen={() => {}} onOpenGame={() => {}} /></AuthProvider>));
     expect(requests.filter((route) => route === "/projects")).toHaveLength(1);
   });
 
@@ -382,7 +382,7 @@ describe("renderer service recovery", () => {
     }));
     await act(async () => root.render(<PluginsSettings pluginId="acme/test" onPluginChange={() => {}} onTryPlugin={async () => {}} />));
     expect(catalogReads).toBe(1);
-    const input = container.querySelector<HTMLInputElement>(".plugin-configuration input");
+    const input = document.querySelector<HTMLInputElement>(".plugin-configuration input");
     if (loaded) await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Unsaved endpoint");
       input!.dispatchEvent(new Event("input", { bubbles: true }));
@@ -392,9 +392,9 @@ describe("renderer service recovery", () => {
     await act(async () => updateRuntimeConnection(ready(2)));
     expect(catalogReads).toBe(2);
     if (loaded) {
-      expect(container.querySelector(".plugin-configuration input")).toBe(input);
+      expect(document.querySelector(".plugin-configuration input")).toBe(input);
       expect(input!.value).toBe("Unsaved endpoint");
-    } else expect(container.textContent).toContain("Test plugin");
+    } else expect(document.body.textContent).toContain("Test plugin");
   });
 
   it("resets an event cursor across daemon generations and receives low-numbered new events", async () => {

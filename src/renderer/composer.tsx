@@ -1,9 +1,10 @@
 import { DangerCircle, FileText, InfoCircle, X } from "./icons.js";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { AgentModel, AgentModelRef, AgentReasoningLevel, ConversationCapabilities, PendingPrompt, PlanState, PluginMention, PromptAttachment, PromptContext, PromptImage, PromptMode, PromptReference, ScheduledMessage } from "../shared/contracts.js";
+import type { AgentModel, AgentModelRef, AgentReasoningLevel, ConversationCapabilities, NativeTask, PendingPrompt, PlanState, PluginMention, PromptAttachment, PromptContext, PromptImage, PromptMode, PromptReference, ScheduledMessage } from "../shared/contracts.js";
 import { AttachmentStrip, appendAttachments, attachmentFiles, uploadAttachments, type ComposerAttachment } from "./composer-attachments.js";
 import type { AgentModelCatalogStatus } from "./model-selector.js";
 import { MessageQueue, ScheduledMessages } from "./message-queue.js";
+import { NativeTasks } from "./native-tasks.js";
 import { isLaterCommand, laterCommand, parseLaterCommand } from "./later-command.js";
 import { PromptBox, type DroppedFile, type PromptInput, type PromptSelection } from "./prompt-box.js";
 import { ComposerActions } from "./composer-actions.js";
@@ -17,6 +18,7 @@ import { activePluginMentions, formatPluginInvocation, formatSkillInvocation, in
 import { getCanvasDocument } from "./canvas-api.js";
 import { canvasDocumentPath } from "../shared/canvas-document.js";
 import { composerDrafts, type ComposerDraft } from "./composer-drafts.js";
+import { skillRequestContext, type SkillRequestKind } from "../shared/skill-request.js";
 import { t } from "./i18n.js";
 import type { AgentContextUsage } from "../shared/contracts.js";
 import { ComposerStatus } from "./composer-status.js";
@@ -33,6 +35,9 @@ interface ComposerProps {
   stopping: boolean;
   pendingPrompts: PendingPrompt[];
   scheduledMessages: ScheduledMessage[];
+  /** The agent's own subagents and background terminals. */
+  nativeTasks?: NativeTask[];
+  onCancelNativeTask?: (taskId: string) => Promise<void>;
   plan?: PlanState;
   notice?: string;
   /** Something to know that isn't a failure, such as a message put back in the box. */
@@ -73,6 +78,8 @@ interface ComposerProps {
   onRemoveContext?: (key: string) => void;
   canPublish?: boolean;
   onPublish?: () => void;
+  /** Offers "/skill", which asks the agent to save a Skill with the message. */
+  canSaveSkill?: boolean;
   /** Plugin commands for the "/" list and the + menu; the project shell runs them. */
   pluginCommands?: ComposerPluginCommands;
   onPluginCommand?: (command: ProjectPluginCommand) => void;
@@ -93,6 +100,8 @@ export function Composer({
   stopping,
   pendingPrompts,
   scheduledMessages,
+  nativeTasks,
+  onCancelNativeTask,
   plan,
   notice,
   status,
@@ -127,6 +136,7 @@ export function Composer({
   onRemoveContext,
   canPublish,
   onPublish,
+  canSaveSkill = false,
   pluginCommands,
   onPluginCommand,
 }: ComposerProps) {
@@ -135,7 +145,7 @@ export function Composer({
     initialDraft,
   ));
   const draft = useSyncExternalStore(draftSession.subscribe, draftSession.getSnapshot, draftSession.getSnapshot);
-  const { prompt, mentions: pluginMentions, attachments, uploaded: carried = [], designReference, reference, planning, submitting } = draft;
+  const { prompt, mentions: pluginMentions, attachments, uploaded: carried = [], designReference, skillRequest, reference, planning, submitting } = draft;
   const updateDraft = draftSession.update;
   const [referencingDesign, setReferencingDesign] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string>();
@@ -169,7 +179,7 @@ export function Composer({
 
   async function submit() {
     const value = prompt.trim();
-    if (!conversationReady || (!value && attachments.length === 0 && carried.length === 0) || stopping || draftSession.getSnapshot().submitting || !projectId) return;
+    if (!conversationReady || (!value && attachments.length === 0 && carried.length === 0 && !skillRequest) || stopping || draftSession.getSnapshot().submitting || !projectId) return;
     setAttachmentError(undefined);
     updateDraft({ submitting: true });
     try {
@@ -188,7 +198,7 @@ export function Composer({
         planning ? "planning" : "normal",
         uploaded,
         designReference?.references ?? [],
-        designReference ? [designReference.context] : [],
+        [...skillRequest ? [skillRequestContext(skillRequest, skillRequestLabel(skillRequest))] : [], ...designReference ? [designReference.context] : []],
       );
       if (submitted) {
         setHistory((current) => recordPrompt(current, value));
@@ -264,7 +274,7 @@ export function Composer({
     focusAt(inserted.cursor);
   }
 
-  const showStop = running && !prompt.trim() && attachments.length === 0 && carried.length === 0;
+  const showStop = running && !prompt.trim() && attachments.length === 0 && carried.length === 0 && !skillRequest;
   const canTogglePlanning = conversationReady && !running && !stopping;
   const showPlanCommand = canTogglePlanning && matchesPlanCommand(prompt);
   const showCompactCommand = conversationReady && !running && !stopping && matchesCompactCommand(prompt);
@@ -304,6 +314,7 @@ export function Composer({
     onTogglePlanning: () => { togglePlanning(false); },
     onCompact: conversationReady && !running && !stopping ? () => { void runCompact(compactInstructions(prompt) ?? undefined); } : undefined,
     onLater: later,
+    onSaveSkill: canSaveSkill ? () => updateDraft({ skillRequest: "conversation" }) : undefined,
     onPublish,
     onMention: selectMention,
     onChange: changePrompt,
@@ -390,7 +401,7 @@ export function Composer({
   async function scheduleLater(): Promise<void> {
     if (!conversationReady || draftSession.getSnapshot().submitting) return;
     const scheduled = parseLaterCommand(prompt);
-    const textOnly = !attachments.length && !carried.length && !reference && !designReference && !activePluginMentions(prompt, pluginMentions).length;
+    const textOnly = !attachments.length && !carried.length && !reference && !designReference && !skillRequest && !activePluginMentions(prompt, pluginMentions).length;
     const problem = planning ? t("later.planning") : !textOnly ? t("later.textOnly") : scheduled ? undefined : t("later.invalid");
     setAttachmentError(problem);
     if (problem || !scheduled) return;
@@ -425,7 +436,9 @@ export function Composer({
     if (inputDisabled || !(await onEditPending(item))) return;
     const nextPrompt = item.prompt;
     const referencedDesign = item.references.find((reference) => reference.type === "workspace-file" && /^canvas\/documents\/[a-zA-Z0-9_-]+\.md$/.test(reference.path));
+    const skill = item.contexts?.find((context) => context.kind === "skill-request");
     updateDraft({ prompt: nextPrompt, mentions: item.mentions,
+      skillRequest: skill ? skill.label === skillRequestLabel("style") ? "style" : "conversation" : undefined,
       attachments: [], reference: undefined, designReference: referencedDesign ? {
       references: [referencedDesign],
       context: {
@@ -449,6 +462,12 @@ export function Composer({
       <PlanStatus
         plan={plan}
       />
+      {nativeTasks && onCancelNativeTask ? <NativeTasks
+        tasks={nativeTasks}
+        running={running}
+        disabled={!conversationReady}
+        onCancel={onCancelNativeTask}
+      /> : null}
       <MessageQueue
         prioritizeOnly={isAgentRuntimeId(model?.provider)}
         items={pendingPrompts}
@@ -480,12 +499,17 @@ export function Composer({
           disabled={!conversationReady || running || stopping || modelChanging}
           onChange={(selected, _level, rememberedLevel, rememberedFastMode) => onModelChange(selected, rememberedLevel, rememberedFastMode)} onReasoningChange={onReasoningChange}
           showStop={showStop} stopping={stopping} onStop={onStop}
-          sendDisabled={inputDisabled || (!prompt.trim() && attachments.length === 0 && carried.length === 0) || stopping}
+          sendDisabled={inputDisabled || (!prompt.trim() && attachments.length === 0 && carried.length === 0 && !skillRequest) || stopping}
           sendLabel={running ? t("composer.queue") : t("composer.send")}
           usage={<ComposerStatus usage={runtimeUsage ?? statusUsage} />}
         />}
         content={<>
-          {contexts.length ? <div className="composer-contexts" aria-label={t("composer.contexts")}>
+          {skillRequest || contexts.length ? <div className="composer-contexts" aria-label={t("composer.contexts")}>
+            {skillRequest ? <div className="composer-context is-skill-request" title={t("skillRequest.commandHint")}>
+              <PromptContextIcon kind="skill-request" />
+              <span>{skillRequestLabel(skillRequest)}</span>
+              <button type="button" onClick={() => updateDraft({ skillRequest: undefined })} aria-label={t("composer.removeContext", { label: skillRequestLabel(skillRequest) })}><X size="xs" /></button>
+            </div> : null}
             {contexts.map((context) => <div className={`composer-context is-${context.kind}`} key={context.key} title={context.detail ?? context.label}>
               <PromptContextIcon kind={context.kind} />
               <span>{context.label}</span>
@@ -530,7 +554,7 @@ export function Composer({
         onSubmit={submitOrRunCommand}
         suggestions={contextMenu.suggestions}
         overlay={contextMenu.open ? contextMenu.overlay : null}
-        placeholder={planning ? t("creator.planPlaceholder") : running ? t("composer.placeholder.followUp") : idlePlaceholder ?? t("composer.placeholder.change")}
+        placeholder={planning ? t("creator.planPlaceholder") : skillRequest ? t("skillRequest.placeholder") : running ? t("composer.placeholder.followUp") : idlePlaceholder ?? t("composer.placeholder.change")}
         inputRef={input}
         onSelectionChange={setMentionCursor}
         value={prompt}
@@ -541,4 +565,9 @@ export function Composer({
       />
     </div>
   );
+}
+
+/** What the conversation shows for a message that asks to save a Skill. */
+export function skillRequestLabel(kind: SkillRequestKind): string {
+  return t(kind === "style" ? "skillRequest.styleLabel" : "skillRequest.label");
 }

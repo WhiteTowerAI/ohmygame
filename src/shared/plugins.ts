@@ -88,6 +88,11 @@ export interface MarketPlugin {
   createdAt?: string;
   /** The listed version's archive, in bytes. */
   size?: number;
+  /**
+   * Its newest version, when that needs a newer OhMyGame than this one.
+   * `version` is then the newest this app can run, or the same one when none can.
+   */
+  needsApp?: string;
   /** Its GitHub repository's page. */
   repository?: string;
   /** The main index checked that the repository's owner is the plugin's publisher. */
@@ -474,19 +479,6 @@ export type CanvasNodeMedia = "image" | "text" | "audio" | "video" | "model";
 /** What a project's plugins add to Asset Canvas. */
 export interface ProjectPluginCanvas {
   nodes: ProjectCanvasNode[];
-  presets: ProjectCanvasPreset[];
-}
-
-/** A group of nodes a plugin offers to add to a board (GET …/plugin-canvas/presets/:publisher/:name/:preset). */
-export interface ProjectCanvasPreset {
-  /** `publisher/name:preset`. */
-  id: string;
-  plugin: string;
-  pluginName: string;
-  title: string;
-  description?: string;
-  /** The plugin gives a picture of what it makes (GET …/plugin-canvas/presets/:publisher/:name/:preset/preview). */
-  preview?: true;
 }
 
 /** A preview device a project's plugin adds (GET /projects/:id/plugin-preview). */

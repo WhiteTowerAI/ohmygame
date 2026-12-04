@@ -86,6 +86,20 @@ After merging, close fully resolved issues or explain what remains. Clean up
 the contribution branch and keep `dev` and `main`. If a PR stalls, describe the
 remaining work and an actionable next step before closing it.
 
+## Dependency updates
+
+Dependabot opens pull requests into `dev` on the 1st and 15th of each month
+from `.github/dependabot.yml`: one for minor and patch updates of npm packages,
+one for each major update or set of packages released together, and one for
+GitHub Actions. GitHub reads that file from the default branch, so a change to
+it takes effect after the next release reaches `main`.
+
+Dependabot does not open security updates for Bun. Run `bun audit` and raise
+the package by hand.
+
+Packages patched in `patches/`, and those kept at the same version as them, are
+left out. Raise them by hand together with their patch.
+
 ## Release preparation
 
 1. Prepare the version in `package.json` and its user-visible release notes in

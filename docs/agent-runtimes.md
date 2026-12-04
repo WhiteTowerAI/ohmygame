@@ -251,11 +251,38 @@ prompt context and do not make another model call.
 An explicitly expired/not-found native resume receives one fresh-context retry,
 without appending the user message twice. Other failures remain visible.
 Moving back to Pi uses the shared messages; native hidden state is not imported.
-Native turns are replayed to Pi as text (`replay.ts`): the agent's words, each
-tool it used with bounded arguments, and bounded results, merged per turn,
-without reasoning. Replaying them as tool calls taught Pi the CLI's tool names
-and argument shapes; in a probe the text form made the next Pi turn call no
-foreign tools and cut the replayed history by about a third.
+Pi receives one attributed handoff before continuing (`replay.ts`, `history.ts`).
+It includes the original request if needed, the latest proposed plan, explicit
+answers, recorded check outcomes, and a few changed files. Recent CLI replies
+remain next to their original requests as attributed quotations, including when
+the conversation alternates between CLI agents and Pi. The handoff indexes
+older replies by item ID.
+Recorded checks include bounded command labels, tool statuses, item IDs and
+exit codes when available. A short saved result can travel as a quotation.
+Long output stays in history, and the index points to useful omitted
+commands, plans, choices and replies. Pi attributes historical results to
+the earlier agent and verifies the results of its own tools.
+
+The handoff budget accounts for the selected model window and estimates the
+input already in context. It falls back to 12,000 characters without a known
+window and is capped at 24,000. A long original request, plan or latest reply
+may be excerpted with instructions to recall the rest. Pi builds the handoff
+on the first request that needs it and reuses the rendered text on later
+full-context requests. It builds again if the source history or selected model
+changes, or if the cached text no longer fits the budget. When it shrinks a long
+handoff, it uses 2,000-character steps to keep the prompt prefix stable across
+small changes in input size. The OpenAI-compatible
+Chat Completions and Bedrock transports merge adjacent user messages after
+preparing attachments. Their text, images and historical quotations retain
+their order.
+
+When a conversation contains CLI history, Pi can search the active branch
+before the current request with `recall_history` and read saved chat items by
+ID. It can browse earlier turns with `list: true` and an optional turn
+number, without a search keyword. Reads page through the original saved
+text, including output beyond the chat preview. The tool exposes visible
+chat items only. Plans retain their recorded status as proposals until the user's
+messages establish what to carry out.
 
 ### Chat branches
 
@@ -287,10 +314,13 @@ of claiming steering parity across CLIs.
 
 A CLI idle for ten minutes is stopped and its replacement resumes the ready
 native session with the next message, so open conversations do not each keep
-a process. Codex conversations with the same executable, environment and
-staged Skills share one app server, routed by thread: thread configuration,
-permission profiles, dynamic tools and turns are per thread, and Skill roots
-are the one server-wide setting. A conversation that leaves interrupts its
+a process. A driver that reports work still running apart from its turns
+(Codex subagents and background terminals) is kept until that work ends; a
+driver that lets go of its thread stops such work first. Codex conversations
+with the same executable, environment and staged Skills share one app
+server, routed by thread: thread configuration, permission profiles, dynamic
+tools and turns are per thread, and Skill roots are the one server-wide
+setting. A conversation that leaves interrupts its
 own turn and releases the server, which stops with the last. OpenCode keeps
 one server per conversation: it registers MCP servers for the whole instance,
 so a shared server would offer every conversation the others' OhMyGame tools,
@@ -302,9 +332,15 @@ startup races. Ignore late callbacks/results after settlement.
 Register children with desktop lifecycle management and persist verified
 owner/child process identities for standalone orphan recovery. Reclaim only
 verified orphans; preserve other live daemons' processes and directories.
-Delete generated configuration and Skills after the child stops. Process-group
-cleanup cannot reclaim unidentifiable processes or children that escape the
-group; it is not an OS-wide process supervisor or resource scheduler.
+Delete generated configuration and Skills after the child stops. On macOS and
+Linux a forced stop also kills the process groups of the child's descendants,
+such as Codex background terminals, which run on a PTY in a group of their own.
+A graceful stop signals only the child's group so the CLI can end them itself;
+the descendants' groups are noted before it, because once the child exits they
+belong to init and can no longer be found from it. Cleanup still cannot reclaim
+unidentifiable processes, or descendants orphaned before anything stopped them,
+for example when the app and daemon die and the CLI dies before them; it is not
+an OS-wide process supervisor or resource scheduler.
 
 ### User input lifecycle
 
@@ -339,8 +375,17 @@ user-visible timeout policy and deliberately unsupported input types.
 | Runtime     | Interactive transport and tools                                                        | Real acceptance version |
 | ----------- | -------------------------------------------------------------------------------------- | --------------------- |
 | Claude Code | Long-lived stream-json stdin/stdout; control requests and MCP tool callbacks           | 2.1.302               |
-| Codex       | App Server JSON-RPC; native `dynamicTools`, approval responses, thread/turn lifecycle  | 0.163.0               |
+| Codex       | App Server JSON-RPC; native `dynamicTools`, approval responses, thread/turn lifecycle; subagent threads and background terminals as Codex tasks | 0.172.0 |
 | OpenCode    | Private authenticated `serve --stdio`; v2 HTTP API, SSE events, daemon MCP endpoint | 2.1.0 |
+
+Codex tasks come from App Server notifications: `subAgentActivity` and
+`collabAgentToolCall` items name subagent threads, which are routed to the
+conversation that started them; each subagent thread's own turn events give
+its status, and its turn's `rootTurnId` names the conversation's turn it works
+for. Background terminals use `thread/backgroundTerminals/list` and
+`terminate`, which need the experimental API OhMyGame already enables. Task
+snapshots are published at most every 120 ms, or every second when only
+output changed, and the event buffer keeps only a conversation's latest one.
 
 These versions record real acceptance, not minimum versions or certification of
 all later releases. Discovery checks required protocol capabilities; real drivers
@@ -386,7 +431,9 @@ tools are listed with that hint for Claude Code alone. They are not read-only;
 the hint is the only switch. Claude's plan mode then lets them through too, so
 a planning turn's tool bridge refuses them itself. Discover
 models from `initialize` or `list_models` as supported; expose failed/empty
-catalogs as diagnostics. A sole callback path is not a sufficient assumption.
+catalogs as diagnostics. The model probe reads the person's user settings
+(`--setting-sources user`) as a conversation does, so a key or gateway set
+only in the `env` of `~/.claude/settings.json` still lists models. A sole callback path is not a sufficient assumption.
 
 Codex uses the built-in permission profile the person chose: `:workspace` with
 its `on-request` approval policy, or `:danger-full-access` with `never`; planning
@@ -463,7 +510,7 @@ by its file. A restored Pi message drops its blocks and shows the `$name`
 again.
 
 New plugin capabilities must be expressible as Skills or MCP. Pi extensions are
-not portable. Native canvas file edits still need `canvas_check`; media jobs,
+not portable. Canvas edits go through `canvas_read` and `canvas_edit`; media jobs,
 artifacts, retries, defaults, and cancellation reuse their existing handlers.
 A native language model is not an image, video, or 3D model.
 

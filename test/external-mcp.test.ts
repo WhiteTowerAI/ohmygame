@@ -74,9 +74,9 @@ async function fixture() {
       },
     }),
     defineTool({
-      name: "canvas_check",
-      label: "Check Canvas",
-      description: "Check the canvas",
+      name: "canvas_read",
+      label: "Read Canvas",
+      description: "Read the canvas",
       parameters: Type.Object({}),
       execute: async () => ({
         content: [{ type: "text", text: `canvas of ${current.id}` }],
@@ -283,7 +283,7 @@ it("lists the public tools only, the same before a project is chosen", async () 
     "wait_job",
     "cancel_job",
     "generate_image",
-    "canvas_check",
+    "canvas_read",
     "game_use",
   ]);
   expect(tools.some((tool) => tool._meta)).toBe(false);
@@ -292,13 +292,13 @@ it("lists the public tools only, the same before a project is chosen", async () 
 it("binds the project containing the client's folder, until one is opened explicitly", async () => {
   const { game, story, open, call } = await fixture();
   const unbound = await open();
-  expect(await call(unbound, "canvas_check")).toMatchObject({
+  expect(await call(unbound, "canvas_read")).toMatchObject({
     isError: true,
     text: expect.stringContaining("list_projects"),
   });
 
   const session = await open([path.join(game, "src")]);
-  expect(await call(session, "canvas_check")).toEqual({
+  expect(await call(session, "canvas_read")).toEqual({
     isError: false,
     text: "canvas of game",
   });
@@ -310,7 +310,7 @@ it("binds the project containing the client's folder, until one is opened explic
   expect(
     JSON.parse((await call(session, "open_project", { project: story })).text),
   ).toMatchObject({ id: "story" });
-  expect(await call(session, "canvas_check", {}, [`file://${game}`])).toEqual({
+  expect(await call(session, "canvas_read", {}, [`file://${game}`])).toEqual({
     isError: false,
     text: "canvas of story",
   });
@@ -340,8 +340,8 @@ it("remembers which clients connected and how many tools they called", async () 
   const { game, rpc, call, service, authorization } = await fixture();
   const answer = await rpc(undefined, "initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "claude-code", version: "2.1.0" } }, [game]);
   const session = answer.headers!["mcp-session-id"]!;
-  await call(session, "canvas_check");
-  await call(session, "canvas_check");
+  await call(session, "canvas_read");
+  await call(session, "canvas_read");
   await rpc(undefined, "initialize", { protocolVersion: "2025-06-18" });
   expect(service.recentClients()).toEqual([
     { name: "claude-code", lastUsedAt: expect.any(String), calls: 2, active: true },
@@ -522,8 +522,8 @@ it("serves the public contract from the daemon without the app token", async () 
     "animate_3d_asset",
     "generate_video",
     "generate_audio",
-    "canvas_check",
-    "canvas_initialize",
+    "canvas_read",
+    "canvas_edit",
     "generate_canvas_media",
     "game_use",
   ]);

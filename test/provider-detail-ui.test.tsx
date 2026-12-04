@@ -41,6 +41,7 @@ const api = {
   })),
   listAudioModelCatalog: vi.fn(async () => ({ models: [], providers: [] })),
   listMediaGenerationOff: vi.fn(async () => []),
+  listAgentRuntimes: vi.fn(async () => []),
   setProviderEnabled: vi.fn(async (id: string, enabled: boolean) => ({
     ...audioProviders.find((provider) => provider.id === id)!,
     enabled,

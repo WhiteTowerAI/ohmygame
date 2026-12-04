@@ -8,8 +8,10 @@ import readline from "node:readline";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApprovalRequestDetails } from "../src/shared/agent-runtimes.js";
+import type { NativeActivity } from "../src/shared/contracts.js";
 import { ClaudeCodeDriver } from "../src/daemon/agent-runtimes/claude-code.js";
 import { CodexDriver } from "../src/daemon/agent-runtimes/codex.js";
+import { NativeActivityStore } from "../src/daemon/agent-runtimes/native-activity.js";
 import * as discovery from "../src/daemon/agent-runtimes/discovery.js";
 import { AgentRuntimeService } from "../src/daemon/agent-runtimes/service.js";
 import { OpenCodeDriver } from "../src/daemon/agent-runtimes/opencode.js";
@@ -1930,8 +1932,8 @@ describe("Codex adapter", () => {
       expect(transitions).toBe(1);
       expect(modes).toEqual(["default", "plan", "default"]);
       expect(policies).toEqual([approvalPolicy]);
-      // The person's Codex configuration stays theirs: no permission profiles or shell policy of OhMyGame's.
-      expect(config).toEqual({});
+      // Only the plan tool is overridden in these threads.
+      expect(config).toEqual({ "tools.update_plan.enabled": false });
     }
   });
 
@@ -1997,6 +1999,7 @@ describe("Codex adapter", () => {
       "features.hooks": false,
       "features.view_image": false,
       "features.image_generation": false,
+      "tools.update_plan.enabled": false,
       "agents_md.max_total": 0,
       web_search: "disabled",
       "mcp_servers.personal.enabled": false,
@@ -2219,7 +2222,8 @@ describe("Codex adapter", () => {
     expect(clis).toHaveLength(1);
     await vi.waitFor(() => expect(unsubscribed).toEqual([first, second]));
     await vi.waitFor(() => expect(clis[0]!.exited).toBe(true), { timeout: 6_000 });
-    await expect(stat(directory)).rejects.toThrow();
+    // The folder goes only after the process has stopped, and the idle timer awaits nobody; the next conversation waits for it.
+    await vi.waitFor(() => expect(stat(directory)).rejects.toThrow(), { timeout: 5_000 });
   });
 
   it("projects quota windows from initial limits and live updates", async () => {
@@ -4118,4 +4122,297 @@ it("rejects malformed or secret native questions rather than truncating or silen
   expect(nativeQuestions([{ question: "Pick?", options: [{ label: "First" }, { label: "Better (Recommended)" }] }], "claude").questions[0]?.options).toEqual([
     { value: "First", label: "First" }, { value: "Better (Recommended)", label: "Better (Recommended)", recommended: true },
   ]);
+});
+
+describe("Codex tasks", () => {
+  /** A fake app server whose turn-1 is held open until the test ends it; answers to its own requests are collected. */
+  function codexServer(handle?: (message: Record<string, any>, cli: FakeCli) => boolean | void) {
+    const answers = new Map<unknown, Record<string, any>>();
+    const requests: Array<{ method: string; params: Record<string, any> }> = [];
+    let turns = 0;
+    const clis = fakeCli((message, cli) => {
+      if (message.method === undefined && message.id !== undefined) { answers.set(message.id, message); return; }
+      if (message.id === undefined || typeof message.method !== "string") return;
+      const params = message.params as Record<string, any>;
+      requests.push({ method: message.method, params });
+      if (handle?.(message as Record<string, any>, cli)) return;
+      if (message.method === "thread/start" || message.method === "thread/resume")
+        return cli.send({ id: message.id, result: { thread: { id: "thread-1" }, activePermissionProfile: { id: params.permissions } } });
+      if (message.method === "turn/start") return cli.send({ id: message.id, result: { turn: { id: `turn-${++turns}` } } });
+      cli.send({ id: message.id, result: message.method === "thread/backgroundTerminals/list" ? { data: [] } : {} });
+    });
+    const cli = () => clis[0]!;
+    const notify = (method: string, params: Record<string, unknown>) => cli().send({ method, params });
+    const ask = (id: string, method: string, params: Record<string, unknown>) => cli().send({ id, method, params });
+    return { answers, requests, notify, ask, turns: () => turns };
+  }
+
+  async function start(overrides: Partial<DriverContext> = {}) {
+    const published: Array<NativeActivity | undefined> = [];
+    const ctx = await context({ onNativeActivity: (activity) => published.push(activity), ...overrides });
+    const driver = new CodexDriver(ctx);
+    cleanup.push(() => driver.dispose());
+    const recorded = recordingSink();
+    const turn = driver.runTurn({ text: "make the level", images: [], readOnly: false }, recorded.sink, new AbortController().signal);
+    return { ctx, driver, recorded, turn, published };
+  }
+
+  const root = { threadId: "thread-1", turnId: "turn-1" };
+  const child = { threadId: "child-1", turnId: "child-turn-1" };
+
+  it("follows a subagent past its parent's turn, shows its approvals in Codex tasks and keeps OhMyGame's tools to the turn it works for", async () => {
+    const server = codexServer();
+    const { ctx, driver, recorded, turn } = await start();
+    const call = vi.spyOn(ctx.bridge, "call");
+    await vi.waitFor(() => expect(server.turns()).toBe(1));
+    server.notify("item/started", { ...root, item: { type: "subAgentActivity", id: "spawn-1", kind: "started", agentThreadId: "child-1", agentPath: "/root/painter" } });
+    server.notify("item/completed", { ...root, item: { type: "subAgentActivity", id: "spawn-1", kind: "started", agentThreadId: "child-1", agentPath: "/root/painter" } });
+    server.notify("turn/started", { threadId: "child-1", turn: { id: "child-turn-1", rootTurnId: "turn-1", status: "inProgress" } });
+    // Its tool calls show in the turn it works for, OhMyGame's included.
+    server.notify("item/started", { ...child, item: { type: "commandExecution", id: "cmd-1", command: "ls", status: "inProgress" } });
+    server.notify("item/completed", { ...child, item: { type: "commandExecution", id: "cmd-1", command: "ls", status: "completed", exitCode: 0, aggregatedOutput: "art.png" } });
+    server.ask("child-tool", "item/tool/call", { ...child, callId: "call-1", tool: "echo_tool", arguments: { value: "sky" } });
+    await vi.waitFor(() => expect(server.answers.get("child-tool")?.result?.success).toBe(true));
+    expect(call).toHaveBeenCalledWith("echo_tool", { value: "sky" }, "child-1:call-1", expect.any(AbortSignal));
+    server.notify("item/agentMessage/delta", { ...child, itemId: "child-msg", delta: "not in the chat" });
+    server.notify("item/completed", { ...child, item: { type: "agentMessage", id: "child-msg", text: "Painted the sky." } });
+    server.notify("turn/completed", { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } });
+    expect(await turn).toEqual({ status: "completed" });
+    expect(recorded.calls).toEqual(expect.arrayContaining([
+      'toolCall:spawn-1:spawn_agent:{"agent":"painter"}',
+      'toolCall:child-1:cmd-1:bash:{"command":"ls","description":"painter"}',
+      "toolResult:child-1:cmd-1:false",
+    ]));
+    expect(recorded.calls.join("\n")).not.toContain("not in the chat");
+    expect(driver.hasBackgroundWork()).toBe(true);
+    expect(driver.nativeActivity()?.tasks).toEqual([expect.objectContaining({
+      id: "subagent:child-1", kind: "subagent", title: "painter", status: "running", output: "Painted the sky.\n", canCancel: true,
+    })]);
+
+    // With its parent's turn over, OhMyGame's tools have no turn to show in; its approvals wait in Codex tasks.
+    server.ask("late-tool", "item/tool/call", { ...child, callId: "call-2", tool: "echo_tool", arguments: { value: "sea" } });
+    await vi.waitFor(() => expect(server.answers.get("late-tool")?.result).toMatchObject({ success: false }));
+    expect(JSON.stringify(server.answers.get("late-tool"))).toContain("OhMyGame tools work only while one runs");
+    expect(call).toHaveBeenCalledTimes(1);
+    server.ask("approval", "item/commandExecution/requestApproval", { ...child, itemId: "cmd-2", command: "rm -rf build" });
+    await vi.waitFor(() => expect(driver.nativeActivity()?.approvals).toHaveLength(1));
+    const [approval] = driver.nativeActivity()!.approvals;
+    expect(approval).toMatchObject({ taskId: "subagent:child-1", title: "painter" });
+    expect(driver.answerNativeApproval(approval!.requestId, "allow")).toBe(true);
+    await vi.waitFor(() => expect(server.answers.get("approval")?.result).toEqual({ decision: "accept" }));
+    server.notify("turn/completed", { threadId: "child-1", turn: { id: "child-turn-1", status: "completed" } });
+    expect(driver.nativeActivity()?.tasks[0]).toMatchObject({ status: "completed", canCancel: false });
+    expect(driver.hasBackgroundWork()).toBe(false);
+  });
+
+  it("stops a subagent by interrupting its own turn, and withdraws its approval when Codex settles the request", async () => {
+    const server = codexServer();
+    const { driver, turn } = await start();
+    await vi.waitFor(() => expect(server.turns()).toBe(1));
+    server.notify("item/completed", { ...root, item: { type: "collabAgentToolCall", id: "spawn-1", tool: "spawnAgent", status: "completed", senderThreadId: "thread-1", receiverThreadIds: ["child-1"], prompt: "Draw the hero\nin pixel art", agentsStates: { "child-1": { status: "running", message: null } } } });
+    server.notify("turn/started", { threadId: "child-1", turn: { id: "child-turn-1", rootTurnId: "turn-1" } });
+    server.notify("turn/completed", { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } });
+    await turn;
+    expect(driver.nativeActivity()?.tasks[0]).toMatchObject({ title: "Draw the hero", status: "running" });
+    server.ask("approval", "item/fileChange/requestApproval", { ...child, itemId: "patch-1" });
+    await vi.waitFor(() => expect(driver.nativeActivity()?.approvals).toHaveLength(1));
+    server.notify("serverRequest/resolved", { threadId: "child-1", requestId: "approval" });
+    await vi.waitFor(() => expect(server.answers.get("approval")?.result).toEqual({ decision: "decline" }));
+    expect(driver.nativeActivity()?.approvals).toEqual([]);
+    await driver.cancelNativeTask("subagent:child-1");
+    expect(server.requests.find(({ method }) => method === "turn/interrupt")?.params).toEqual({ threadId: "child-1", turnId: "child-turn-1" });
+    expect(driver.nativeActivity()?.tasks[0]).toMatchObject({ stopping: true, canCancel: false });
+    server.notify("turn/completed", { threadId: "child-1", turn: { id: "child-turn-1", status: "interrupted" } });
+    expect(driver.nativeActivity()?.tasks[0]).toMatchObject({ status: "cancelled", stopping: false });
+  });
+
+  it("shows commands that outlive their turn as background terminals until they end or are stopped", async () => {
+    let live = [{ itemId: "server", processId: "41" }, { itemId: "build", processId: "42" }];
+    const server = codexServer((message, cli) => {
+      if (message.method !== "thread/backgroundTerminals/list") return false;
+      cli.send({ id: message.id, result: { data: live } });
+      return true;
+    });
+    const { driver, turn } = await start();
+    await vi.waitFor(() => expect(server.turns()).toBe(1));
+    server.notify("item/started", { ...root, item: { type: "commandExecution", id: "server", command: "npm run dev", status: "inProgress", processId: "41" } });
+    server.notify("item/commandExecution/outputDelta", { ...root, itemId: "server", delta: "ready on :5173\r\n" });
+    server.notify("item/started", { ...root, item: { type: "commandExecution", id: "build", command: "npm run build", status: "inProgress", processId: null } });
+    server.notify("turn/completed", { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } });
+    await turn;
+    expect(driver.hasBackgroundWork()).toBe(true);
+    expect(driver.nativeActivity()?.tasks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "terminal:thread-1:server", kind: "terminal", title: "npm run dev", output: "ready on :5173\n", status: "running", canCancel: true }),
+      expect.objectContaining({ id: "terminal:thread-1:build", canCancel: false }),
+    ]));
+    // The terminal list identifies a process the item did not.
+    await vi.waitFor(() => expect(driver.nativeActivity()?.tasks.find(({ id }) => id === "terminal:thread-1:build")?.canCancel).toBe(true));
+    // A command that ends reports it on its ended turn.
+    server.notify("item/completed", { ...root, item: { type: "commandExecution", id: "build", status: "failed", exitCode: 1, processId: "42" } });
+    expect(driver.nativeActivity()?.tasks.find(({ id }) => id === "terminal:thread-1:build")?.status).toBe("failed");
+    await driver.cancelNativeTask("terminal:thread-1:server");
+    expect(server.requests.find(({ method }) => method === "thread/backgroundTerminals/terminate")?.params).toEqual({ threadId: "thread-1", processId: "41" });
+    // Codex may not report the end of a command it stopped; the list tells.
+    live = [];
+    await vi.waitFor(() => expect(driver.nativeActivity()?.tasks.find(({ id }) => id === "terminal:thread-1:server")?.status).toBe("cancelled"), { timeout: 5_000 });
+    expect(driver.hasBackgroundWork()).toBe(false);
+  });
+
+  it("offers a turn Codex starts by itself, with what it sent and asked before the conversation took it", async () => {
+    const server = codexServer();
+    const { driver, turn } = await start();
+    let offered = 0;
+    driver.onAgentTurn(() => { offered++; return true; });
+    await vi.waitFor(() => expect(server.turns()).toBe(1));
+    server.notify("turn/completed", { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } });
+    await turn;
+    const own = { threadId: "thread-1", turnId: "turn-9" };
+    server.notify("turn/started", { threadId: "thread-1", turn: { id: "turn-9", status: "inProgress" } });
+    server.notify("item/completed", { ...own, item: { type: "agentMessage", id: "msg-9", text: "The build finished." } });
+    server.ask("own-approval", "item/commandExecution/requestApproval", { ...own, itemId: "cmd-9", command: "npm test" });
+    expect(offered).toBe(1);
+    expect(driver.hasBackgroundWork()).toBe(true);
+    const recorded = recordingSink(() => "allow");
+    const running = driver.runAgentTurn(false, recorded.sink, new AbortController().signal);
+    await vi.waitFor(() => expect(server.answers.get("own-approval")?.result).toEqual({ decision: "accept" }));
+    server.notify("turn/completed", { threadId: "thread-1", turn: { id: "turn-9", status: "completed" } });
+    expect(await running).toEqual({ status: "completed" });
+    expect(recorded.calls).toContain("textDone:msg-9:The build finished.");
+    expect(recorded.asked).toHaveLength(1);
+  });
+
+  it.each(["running", "ended"] as const)(
+    "takes over a turn Codex began by itself while a message was being prepared (%s)",
+    async (mode) => {
+      // Like Codex, a turn/start while a turn runs adds the message to that turn.
+      let own: "running" | "ended" | undefined;
+      let release!: () => void;
+      let snapshots = 0;
+      const server = codexServer((message, cli) => {
+        if (message.method !== "turn/start") return false;
+        const id = own === "running" ? "own" : `turn-${snapshots}`;
+        const steered = own === "running";
+        own = undefined;
+        cli.send({ id: message.id, result: { turn: { id } } });
+        // The turn it joined ends once its approval is answered.
+        if (steered) return true;
+        cli.send({ method: "item/completed", params: { threadId: "thread-1", turnId: id, item: { type: "agentMessage", id: `reply-${snapshots}`, text: `reply ${snapshots}` } } });
+        cli.send({ method: "turn/completed", params: { threadId: "thread-1", turn: { id, status: "completed" } } });
+        return true;
+      });
+      const ctx = await context();
+      const manager = SessionManager.inMemory(ctx.workspacePath);
+      const session = new NativeCodingSession({
+        runtime: "codex-cli", model: "gpt-test", sessionManager: manager, toolNames: [],
+        createDriver: (resume) => new CodexDriver({ ...ctx, resume }),
+        snapshotBeforeMessage: async () => {
+          if (++snapshots === 2) await new Promise<void>((resolve) => { release = resolve; });
+          return `snapshot-${snapshots}`;
+        },
+        requestUserInput: async () => { throw new Error("Unexpected user input request"); }, requestApproval: async () => "allow",
+      });
+      cleanup.push(() => session.dispose());
+      const started: string[] = [];
+      session.subscribe((event) => { if (event.type === "agent_turn_start") started.push(event.type); });
+      await session.prompt("first");
+      const second = session.prompt("second");
+      await session.followUp("third");
+      await vi.waitFor(() => expect(release).toBeDefined());
+      const ids = { threadId: "thread-1", turnId: "own" };
+      server.notify("turn/started", { threadId: "thread-1", turn: { id: "own" } });
+      server.notify("item/completed", { ...ids, item: { type: "agentMessage", id: "own-msg", text: "The build finished." } });
+      // Codex settles a turn's requests before it ends it.
+      if (mode === "running") server.ask("own-approval", "item/commandExecution/requestApproval", { ...ids, itemId: "cmd", command: "npm test" });
+      else server.notify("turn/completed", { threadId: "thread-1", turn: { id: "own", status: "completed" } });
+      own = mode;
+      release();
+      if (mode === "running") {
+        await vi.waitFor(() => expect(server.answers.get("own-approval")?.result).toEqual({ decision: "accept" }));
+        server.notify("item/completed", { ...ids, item: { type: "agentMessage", id: "reply-2", text: "reply 2" } });
+        server.notify("turn/completed", { threadId: "thread-1", turn: { id: "own", status: "completed" } });
+      }
+      await second;
+      const texts = manager.getBranch().flatMap((entry) =>
+        entry.type === "message" && entry.message.role === "assistant"
+          ? (entry.message.content as Array<{ type: string; text?: string }>).filter((part) => part.type === "text").map((part) => part.text)
+          : []);
+      // Codex's own work shows first in the message's turn, and no empty turn of its own follows.
+      expect(texts).toEqual(["reply 1", "The build finished.", "reply 2", "reply 3"]);
+      expect(started).toEqual([]);
+      expect(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === "ohmygame-agent-turn")).toBe(false);
+    },
+  );
+
+  it("lets Codex keep a turn the conversation does not take", async () => {
+    const server = codexServer();
+    const { driver, turn } = await start();
+    driver.onAgentTurn(() => false);
+    await vi.waitFor(() => expect(server.turns()).toBe(1));
+    server.notify("turn/completed", { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } });
+    await turn;
+    server.notify("turn/started", { threadId: "thread-1", turn: { id: "turn-9" } });
+    server.ask("own-tool", "item/tool/call", { threadId: "thread-1", turnId: "turn-9", callId: "x", tool: "echo_tool", arguments: { value: "a" } });
+    await vi.waitFor(() => expect(server.answers.get("own-tool")?.error).toBeDefined());
+    expect(driver.hasBackgroundWork()).toBe(false);
+  });
+
+  it("stops what still runs when the conversation lets go of its thread", async () => {
+    const server = codexServer();
+    const { driver, turn, published } = await start();
+    await vi.waitFor(() => expect(server.turns()).toBe(1));
+    server.notify("item/started", { ...root, item: { type: "subAgentActivity", id: "spawn-1", kind: "started", agentThreadId: "child-1", agentPath: "/root/painter" } });
+    server.notify("turn/started", { threadId: "child-1", turn: { id: "child-turn-1", rootTurnId: "turn-1" } });
+    server.notify("item/started", { ...root, item: { type: "commandExecution", id: "server", command: "npm run dev", status: "inProgress", processId: "41" } });
+    server.notify("turn/completed", { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } });
+    await turn;
+    await driver.dispose();
+    expect(server.requests.filter(({ method }) => method === "turn/interrupt" || method === "thread/backgroundTerminals/terminate").map(({ params }) => params))
+      .toEqual(expect.arrayContaining([{ threadId: "child-1", turnId: "child-turn-1" }, { threadId: "thread-1", processId: "41" }]));
+    expect(published.at(-1)).toBeUndefined();
+  });
+});
+
+describe("Native activity", () => {
+  it("publishes changes at most every moment, output less often, and closes with nothing left", async () => {
+    vi.useFakeTimers();
+    try {
+      const published: Array<NativeActivity | undefined> = [];
+      const store = new NativeActivityStore((activity) => published.push(activity));
+      store.run("a", "terminal", { title: "npm run dev", canCancel: true });
+      store.output("a", "one\n");
+      await vi.advanceTimersByTimeAsync(120);
+      expect(published).toHaveLength(1);
+      store.output("a", "two\n");
+      await vi.advanceTimersByTimeAsync(120);
+      expect(published).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(published.at(-1)?.tasks[0]).toMatchObject({ output: "one\ntwo\n", canCancel: true });
+      store.close();
+      expect(published.at(-1)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps running tasks and the latest finished ones, and ends approvals with their task", async () => {
+    const store = new NativeActivityStore();
+    for (let index = 0; index < 90; index++) {
+      store.run(`t${index}`, "terminal");
+      if (index > 0) store.finish(`t${index}`, "completed");
+    }
+    const { tasks } = store.snapshot();
+    expect(tasks[0]).toMatchObject({ id: "t0", status: "running" });
+    expect(tasks).toHaveLength(21);
+    expect(tasks[1]?.id).toBe("t89");
+    const decision = store.ask("t0", 7, "painter", { kind: "command", title: "rm" } as ApprovalRequestDetails);
+    expect(() => store.answer(store.snapshot().approvals[0]!.requestId, "allow-always")).toThrow("only be allowed once");
+    store.finish("t0", "completed");
+    expect(await decision).toBeUndefined();
+    expect(await store.ask("t0", 8, "painter", { kind: "command", title: "rm" } as ApprovalRequestDetails)).toBeUndefined();
+    store.run("t0", "terminal");
+    const pending = store.ask("t0", 9, "painter", { kind: "command", title: "rm" } as ApprovalRequestDetails);
+    store.disconnect();
+    expect(await pending).toBeUndefined();
+    expect(store.snapshot().tasks.find(({ id }) => id === "t0")).toMatchObject({ status: "interrupted" });
+  });
 });

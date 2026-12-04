@@ -6,7 +6,6 @@ import type { DocumentNodeRuntime } from "./canvas-document-node.js";
 import type { AssetCanvasTextReference, AgentModelRef, AgentReasoningLevel, TextEffort, ImageModelRef, ImageModelParams, ModelRef, ImageResolution, ImageAspectRatio, VideoModelRef, VideoResolution, VideoAspectRatio, AssetCanvasReference, Model3DGenerationConfig, Model3DActionId, Model3DOperation, Model3DOptions, AssetCanvasNodeType, ImageModel, BackgroundRemovalModel, MediaProviderStatus, VideoModel, Model3DModel, VideoGenerationReference } from "../shared/contracts.js";
 import type { CanvasTextModels } from "./canvas-text-composer.js";
 import type { Node } from "@xyflow/react";
-import type { PixelArtLevel } from "../shared/canvas-pixel-style.js";
 import type { CanvasNodeReferencesRuntime } from "./canvas-node-references.js";
 import type { ProjectMedia } from "./media-picker.js";
 import type { AudioKind, AudioSettings, AudioModel, AudioProviderCatalogStatus } from "../shared/audio.js";
@@ -41,8 +40,6 @@ export type AssetCanvasFlowData = AudioSettings & Record<string, unknown> & {
   backgroundRemoval?: true;
   transparentBackground?: true;
   prompt?: string;
-  sourceInput?: boolean;
-  pixelStyle?: PixelArtLevel;
   generationMode?: "character-asset" | "continuous-actions" | "all-actions";
   promptSource?: AssetCanvasTextReference;
   text?: string;
@@ -70,11 +67,6 @@ export type AssetCanvasFlowData = AudioSettings & Record<string, unknown> & {
   videoAspectRatio?: VideoAspectRatio;
   duration?: number;
   images?: AssetCanvasReference[];
-  quickReskinMode?: "person-clothing";
-  sourceInputLabel?: string;
-  exampleImage?: string;
-  /** Prompt shown when a fixed template example is selected. */
-  examplePrompt?: string;
   references?: AssetCanvasReference[];
   referenceMode?: "frame" | "reference";
   referenceMentions?: Record<string, AssetCanvasReference>;
@@ -153,8 +145,6 @@ export interface ImageNodeRuntime extends ReferenceMediaNodeRuntime {
   backgroundRemovalModels?: BackgroundRemovalModel[];
   models: ImageModel[];
   providers: MediaProviderStatus[];
-  onUploadSourceImage: (file: File) => void;
-  onSetSourceFile: (file: ProjectMedia) => void;
 }
 export interface VideoNodeRuntime extends ReferenceMediaNodeRuntime {
   models: VideoModel[];
@@ -195,8 +185,6 @@ export interface PluginNodeRuntime {
 
 export interface MediaReferenceView {
   assetId?: string;
-  /** Example image a connected template slot shows until it has an asset; generating uploads it. */
-  exampleUrl?: string;
   key: string;
   name: string;
   label: string;

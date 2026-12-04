@@ -36,6 +36,7 @@ const BUILT_IN_TOOLS: Record<string, { icon: IconComponent; key: ToolTexts }> = 
   crop_image: { icon: Maximize, key: "cropImage" },
   image_grid_split: { icon: LayoutGrid, key: "splitGrid" },
   recall_image: { icon: Image, key: "recallImage" },
+  recall_history: { icon: Search, key: "recallHistory" },
   generate_video: { icon: Film, key: "generateVideo" },
   video_frame_strip: { icon: Film, key: "videoFrames" },
   video_compose_frames: { icon: Film, key: "composeVideo" },
@@ -46,6 +47,9 @@ const BUILT_IN_TOOLS: Record<string, { icon: IconComponent; key: ToolTexts }> = 
   generate_audio: { icon: Music2, key: "generateAudio" },
   inspect_media_models: { icon: Cpu, key: "mediaModels" },
   list_background_removal_models: { icon: Cpu, key: "mediaModels" },
+  canvas_read: { icon: LayoutGrid, key: "canvasRead" },
+  canvas_edit: { icon: LayoutGrid, key: "canvasEdit" },
+  // compat: since beta.5.14, remove from beta.7 and 2027-01-05. Calls in conversations from before canvas_read and canvas_edit.
   canvas_check: { icon: LayoutGrid, key: "canvasCheck" },
   canvas_initialize: { icon: LayoutGrid, key: "canvasInit" },
   generate_canvas_media: { icon: WandSparkles, key: "canvasMedia" },

@@ -35,6 +35,8 @@ vi.doMock(path.resolve("src/renderer/sidebar-projects.ts"), async original => ({
 }));
 vi.doMock(path.resolve("src/renderer/page-frame.tsx"), () => ({ PageFrame: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
 vi.doMock(path.resolve("src/renderer/project-prompt-creator.tsx"), () => ({ ProjectPromptCreator: () => null }));
+// Home's Community shelf has its own test (home-explore); here it would need a signed-in state.
+vi.doMock(path.resolve("src/renderer/home-community.tsx"), () => ({ HomeCommunity: () => null }));
 vi.doMock(path.resolve("src/renderer/examples.tsx"), () => ({
   useExamples: () => ({ examples: [], covers: {} }),
   ExampleShelf: () => null,
@@ -53,9 +55,9 @@ function Activity({ enabled = true }: { enabled?: boolean }) {
 }
 const noop = () => undefined;
 const pages = [
-  { name: "Home", type: "web-game", view: <Home onNavigate={noop} onOpen={noop} /> },
+  { name: "Home", type: "web-game", view: <Home onNavigate={noop} onOpen={noop} onOpenGame={noop} /> },
   { name: "Projects", type: "web-game", view: <ProjectsPage onNavigate={noop} onOpenProject={noop} onFiltersChange={noop} /> },
-  { name: "Home with an Asset Canvas", type: "asset-canvas", view: <Home onNavigate={noop} onOpen={noop} /> },
+  { name: "Home with an Asset Canvas", type: "asset-canvas", view: <Home onNavigate={noop} onOpen={noop} onOpenGame={noop} /> },
 ] as const;
 beforeEach(() => {
   vi.useFakeTimers();

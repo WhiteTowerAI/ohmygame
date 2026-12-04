@@ -460,6 +460,10 @@ export async function recheckCodexImages(): Promise<ProviderSummary> {
   return request("/settings/models/providers/codex-cli/images/recheck", { method: "POST" });
 }
 
+export async function cancelNativeTask(projectId: string, conversationId: string, taskId: string): Promise<void> {
+  await request(`/projects/${projectId}/conversations/${conversationId}/native-tasks/${encodeURIComponent(taskId)}/cancel`, { method: "POST" });
+}
+
 export async function answerApproval(projectId: string, conversationId: string, requestId: string, decision: ApprovalDecision): Promise<void> {
   await request(`/projects/${projectId}/conversations/${conversationId}/approvals/${encodeURIComponent(requestId)}`, {
     method: "POST",
@@ -2231,20 +2235,6 @@ export async function pluginNetFetch(projectId: string, plugin: string, body: { 
 /** The canvas nodes of the project's active plugins, in the app's language. */
 export async function getProjectPluginCanvas(projectId: string): Promise<import("../shared/plugins.js").ProjectPluginCanvas> {
   return request(`/projects/${encodeURIComponent(projectId)}/plugin-canvas?locale=${encodeURIComponent(language)}`);
-}
-
-/** A plugin preset's preview picture; `id` is `publisher/name:preset`. */
-export async function readProjectPluginCanvasPresetPreview(projectId: string, id: string, signal?: AbortSignal): Promise<Blob> {
-  const [plugin = "", preset = ""] = id.split(":");
-  const response = await fetch(apiUrl(`/projects/${encodeURIComponent(projectId)}/plugin-canvas/presets/${plugin.split("/").map(encodeURIComponent).join("/")}/${encodeURIComponent(preset)}/preview`), { headers: projectRuntimeHeaders(projectId), signal });
-  if (!response.ok) throw await responseError(response);
-  return response.blob();
-}
-
-/** A plugin preset's nodes and edges; `id` is `publisher/name:preset`. */
-export async function getProjectPluginCanvasPreset(projectId: string, id: string): Promise<import("../shared/canvas-plugin-nodes.js").CanvasPresetBoard> {
-  const [plugin = "", preset = ""] = id.split(":");
-  return request(`/projects/${encodeURIComponent(projectId)}/plugin-canvas/presets/${plugin.split("/").map(encodeURIComponent).join("/")}/${encodeURIComponent(preset)}`);
 }
 
 export async function getPluginPageValue(projectId: string, plugin: string, key: string): Promise<unknown> {

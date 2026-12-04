@@ -114,10 +114,10 @@ it.each([
     await render();
     const choices = [
       ...host.querySelectorAll<HTMLButtonElement>(
-        ".settings-form-actions button",
+        ".settings-method-row",
       ),
     ];
-    expect(choices.map((choice) => choice.textContent)).toEqual([oauth, key]);
+    expect(choices.map((choice) => choice.querySelector("strong")?.textContent)).toEqual([oauth, key]);
     await act(async () => choices[1]!.click());
     expect(api.startModelProviderLogin).toHaveBeenCalledWith(
       "openai",
@@ -178,9 +178,9 @@ it("offers first-time chat credentials and an endpoint for an image-only OpenAI 
   });
   const choice = [
     ...host.querySelectorAll<HTMLButtonElement>(
-      ".settings-form-actions button",
+      ".settings-method-row",
     ),
-  ].find((button) => button.textContent === "OpenAI API key")!;
+  ].find((button) => button.querySelector("strong")?.textContent === "OpenAI API key")!;
   await act(async () => choice.click());
   await prompt({ type: "secret", message: "Enter OpenAI API key" });
   const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
@@ -236,8 +236,8 @@ it("offers the sign-in link to copy when the browser cannot open", async () => {
   vi.stubGlobal("ohMyGameDesktop", { openExternal });
   await render();
   const oauth = [
-    ...host.querySelectorAll<HTMLButtonElement>(".settings-form-actions button"),
-  ].find((button) => button.textContent === "Sign in with ChatGPT")!;
+    ...host.querySelectorAll<HTMLButtonElement>(".settings-method-row"),
+  ].find((button) => button.querySelector("strong")?.textContent === "Sign in with ChatGPT")!;
   await act(async () => oauth.click());
   const url = "https://auth.openai.com/authorize?state=1";
   await act(async () =>
