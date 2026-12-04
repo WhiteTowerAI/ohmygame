@@ -23,6 +23,7 @@ import type { GameRuntimeAdapter, GameUseOpenTarget } from "../shared/playtest.j
 import type { WebSearchExecution, WebSearchInput } from "../shared/web-search.js";
 import { createGameUseTool } from "./playtest-tools.js";
 import { checkCanvasWorkspace } from "./canvas-check.js";
+import { createCanvasTools } from "./canvas-agent-tools.js";
 import type { CanvasGenerationReuse, CanvasStore } from "./canvas-workspace.js";
 import { readProjectAssets, registerProjectAsset } from "./project-assets.js";
 import { CanvasError } from "./canvas-files.js";
@@ -68,7 +69,7 @@ export function projectPiToolNames(
   webSearchEnabled = true,
 ): string[] {
   return mode === "planning"
-    ? [...planningPiToolNames(webSearchEnabled), ...["canvas_check", "project_guide", "panel_screenshot", MEDIA_MODEL_QUERY, "asset_search"].filter((name) => registeredToolNames.includes(name))]
+    ? [...planningPiToolNames(webSearchEnabled), ...["canvas_check", "canvas_read", "project_guide", "panel_screenshot", MEDIA_MODEL_QUERY, "asset_search"].filter((name) => registeredToolNames.includes(name))]
     : activePiToolNames(enabledTools, registeredToolNames, webSearchEnabled);
 }
 
@@ -870,7 +871,7 @@ export function createAgentTools(
       const result = await checkCanvasWorkspace(project.workspacePath);
       return { content: [{ type: "text", text: result.ok ? "Canvas files and references are valid." : result.issues.map((issue) => `${issue.file}: ${issue.message}`).join("\n") }], details: { canvasCheck: result } };
     },
-  }), ...(canvasStore ? [defineTool({
+  }), ...(board ? createCanvasTools(project, board) : []), ...(canvasStore ? [defineTool({
     name: "canvas_initialize",
     label: "Initialize Canvas",
     description: "Initialize the canvas file contract and an empty board when the requested design or asset work needs a canvas. Preserves existing boards, documents, tables and assets. Read canvas/AGENTS.md, index.json and schemas/ afterwards. Do not use for casual conversation or planning-only requests.",

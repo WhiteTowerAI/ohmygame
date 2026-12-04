@@ -589,18 +589,19 @@ export class CanvasStore {
   /**
    * Applies operations to a board as it is on disk, so they build on whatever changed it last, an edit of
    * its file included, and tells the project's listeners. `batch` names the call for the client that made it.
+   * `ops` may be worked out from the board as it is then, inside the lock.
    */
-  async applyOps(id: string, boardId: string, ops: readonly CanvasOp[], batch?: string): Promise<{ from: string; revision: string }> {
+  async applyOps(id: string, boardId: string, change: readonly CanvasOp[] | ((board: CanvasBoardContent) => Promise<readonly CanvasOp[]>), batch?: string): Promise<{ from: string; revision: string; board: CanvasBoard }> {
     return withCanvasLock(this.#project(id).workspacePath, async () => {
-      const current = await this.#board(id, boardId);
-      let next: CanvasBoardContent;
-      try { next = applyCanvasOps(canvasBoardContent(current.board), ops).board; }
+      const current = await this.#board(id, boardId), content = canvasBoardContent(current.board);
+      let next: CanvasBoardContent, ops: readonly CanvasOp[];
+      try { ops = typeof change === "function" ? await change(content) : change; next = applyCanvasOps(content, ops).board; }
       catch (cause) { throw cause instanceof CanvasOpError ? new CanvasError(cause.message, cause.conflict ? 409 : 400) : cause; }
       const board = { ...next, editorLayout: { ...current.board.editorLayout, nodes: Object.fromEntries(next.nodes.map((node) => [node.id, canvasNodeLayout(node)])) } };
-      const { revision } = await this.#writeBoard(id, current, board);
-      const event: CanvasOpsEvent = { boardId, from: current.revision, revision, ops, ...(batch ? { batch } : {}) };
+      const written = await this.#writeBoard(id, current, board);
+      const event: CanvasOpsEvent = { boardId, from: current.revision, revision: written.revision, ops, ...(batch ? { batch } : {}) };
       for (const listener of this.#opListeners.get(id) ?? []) listener(event);
-      return { from: current.revision, revision };
+      return { from: current.revision, revision: written.revision, board: written.board };
     });
   }
   /** Hears the operations applied to a project's boards. */

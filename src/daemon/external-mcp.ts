@@ -37,6 +37,8 @@ export const EXTERNAL_PROJECT_TOOLS = [
   "animate_3d_asset",
   "generate_audio",
   "canvas_check",
+  "canvas_read",
+  "canvas_edit",
   "project_guide",
   "canvas_initialize",
   "generate_canvas_media",

@@ -599,6 +599,57 @@ describe("Markdown design workspace", () => {
     await expect.poll(async () => (await store.jobs(project.id)).find((job) => job.id === again.id)?.status).toBe("succeeded");
     expect(generate).toHaveBeenCalledTimes(2);
   });
+  it("lets the agent read the canvas in brief and change it with edits that apply together or not at all", async () => {
+    const { store, project, boardId, tools, projects, node: gardener } = await runtime();
+    const named = (name: string, of = project) => createAgentTools(of, tools, projects, undefined, undefined, undefined, undefined, store).find((tool) => tool.name === name)!;
+    const edit = (edits: unknown[]) => named("canvas_edit").execute("edit", { edits }, undefined, undefined, {} as never);
+    const read = async (input: object = {}, of = project) => ((await named("canvas_read", of).execute("read", input, undefined, undefined, {} as never)).content[0] as { text: string }).text;
+    const board = async () => (await store.board(project.id, boardId)).board;
+    await mkdir(path.join(project.workspacePath, "art"));
+    await writeFile(path.join(project.workspacePath, "art/shield.png"), Buffer.from("image"));
+    const made = await edit([
+      { op: "add", type: "text", id: "brief", data: { text: "A knight in silver armour" } },
+      { op: "add", type: "image", id: "knight", title: "Knight", data: { prompt: "Full body, front view", params: { aspectRatio: "3:4" } } },
+      { op: "add", type: "asset", id: "shield", path: "art/shield.png" },
+      { op: "connect", from: "brief", to: "knight" },
+      { op: "connect", from: "shield", to: "knight" },
+      { op: "group", ids: ["brief", "knight"], name: "Knight", id: "hero" },
+    ]);
+    expect(made.details).toEqual({ boardId, added: ["brief", "knight", "shield", "hero"] });
+    let nodes = await board();
+    const byId = (nodeId: string) => nodes.nodes.find((candidate) => candidate.id === nodeId)!;
+    expect(byId("knight")).toMatchObject({ title: "Knight", parentId: "hero", data: { prompt: "Full body, front view", promptSource: { type: "node", nodeId: "brief" }, images: [{ type: "node", nodeId: "shield" }], params: { resolution: "1K", aspectRatio: "3:4" } } });
+    expect(byId("shield").data).toMatchObject({ mediaType: "image", assetId: expect.any(String) });
+    // The group holds its nodes where they were, and comes before them.
+    const hero = byId("hero"), absolute = (nodeId: string) => ({ x: hero.position.x + byId(nodeId).position.x, y: hero.position.y + byId(nodeId).position.y });
+    expect(nodes.nodes.findIndex((candidate) => candidate.id === "hero")).toBeLessThan(nodes.nodes.findIndex((candidate) => candidate.id === "brief"));
+    const placed = absolute("knight");
+    let text = await read();
+    expect(text).toContain(`Board ${boardId} "`);
+    expect(text).toContain(`- ${gardener.id} image: default model: A gardener`);
+    expect(text).toContain('- knight image "Knight" in hero: default model: Full body, front view reads shield, brief');
+    expect(text).toContain("- shield asset: image asset → art/shield.png");
+    expect(await read({ nodeIds: ["knight", "gone"] })).toMatch(/- knight image[^\n]*\n {2}\{"id":"knight".*\nNot on this board: gone/);
+    // A list that fails anywhere changes nothing, and says what to fix.
+    const before = JSON.stringify(nodes);
+    await expect(edit([{ op: "add", type: "text", id: "note" }, { op: "connect", from: "note", to: "missing" }])).rejects.toThrow("No edit was applied: The board has no node missing. Fix that edit and send the whole list again.");
+    await expect(edit([{ op: "add", type: "image", id: "bad", data: { params: { resolution: "8K" } } }])).rejects.toThrow(/No edit was applied: Node bad \/data\/params\/resolution/);
+    await expect(edit([{ op: "connect", from: "knight", to: "brief" }, { op: "connect", from: "brief", to: "shield" }])).rejects.toThrow("A asset node can't read a text node");
+    expect(JSON.stringify(await board())).toBe(before);
+    // Removing a node drops what read it; removing a group keeps what it held where it was.
+    await edit([{ op: "remove", id: "brief" }, { op: "remove", id: "hero" }, { op: "update", id: "knight", data: { prompt: "A knight", params: { aspectRatio: "1:1" } } }]);
+    nodes = await board();
+    expect(byId("knight")).toMatchObject({ position: placed, data: { prompt: "A knight", images: [{ type: "node", nodeId: "shield" }] } });
+    expect(byId("knight")).not.toHaveProperty("parentId");
+    expect(byId("knight").data).not.toHaveProperty("promptSource");
+    expect(byId("knight").data).toMatchObject({ params: { resolution: "1K", aspectRatio: "1:1" } });
+    await expect(edit([{ op: "update", id: "knight", data: { params: { aspectRatio: null } } }])).rejects.toThrow("No edit was applied: Node knight /data/params: must have required properties aspectRatio. Fix");
+    expect(nodes.nodes.map((candidate) => candidate.id)).not.toContain("hero");
+    // Without a canvas, reading says so instead of making one.
+    const empty = await projects.create("Empty", "web-game");
+    expect(await read({}, empty)).toContain("This project has no canvas yet");
+    await expect(lstat(path.join(empty.workspacePath, "canvas"))).rejects.toThrow();
+  });
   it("puts the agent's media on the canvas, connects its inputs and makes new versions of a node it names", async () => {
     let gate = Promise.resolve(), release!: () => void;
     const generate = vi.fn(async () => { await gate; return { bytes: Buffer.from("image"), mediaType: "image/png" as const }; });

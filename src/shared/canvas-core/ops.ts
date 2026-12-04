@@ -57,8 +57,9 @@ export class CanvasOpError extends Error {
 /**
  * Applies operations in order to a copy of a board and checks the result once, so a list may pass through
  * states that aren't valid, such as removing a node before the references to it. `inverse` undoes them.
+ * Without `check`, as while building a list, the result is left unchecked.
  */
-export function applyCanvasOps(board: CanvasBoardContent, ops: readonly CanvasOp[]): { board: CanvasBoardContent; inverse: CanvasOp[] } {
+export function applyCanvasOps(board: CanvasBoardContent, ops: readonly CanvasOp[], { check = true } = {}): { board: CanvasBoardContent; inverse: CanvasOp[] } {
   const nodes = [...board.nodes], edges = [...board.edges], inverse: CanvasOp[] = [];
   const find = <T extends { id: string }>(items: T[], kind: string, itemId: string) => {
     const at = items.findIndex((item) => item.id === itemId);
@@ -82,14 +83,19 @@ export function applyCanvasOps(board: CanvasBoardContent, ops: readonly CanvasOp
       inverse.push({ op: "update-node", id: change.id, patch: undo });
     }
   }
-  const next = { ...board, nodes, edges }, issue = canvasBoardIssue(next);
+  const next = { ...board, nodes, edges }, issue = check ? canvasBoardIssue(next) : undefined;
   if (issue) throw new CanvasOpError(issue);
   return { board: next, inverse: inverse.reverse() };
 }
 
-/** Why a board can't be saved, or undefined when it can. */
+/** Why a board can't be saved, or undefined when it can; a problem in a node names the node. */
 export function canvasBoardIssue({ id: _id, ...content }: CanvasBoardContent): string | undefined {
-  if (!boardContentValidator.Check(content)) return [...Errors(ASSET_CANVAS_SCHEMA, content)].slice(0, 3).map((issue) => `${issue.instancePath || "/"}: ${issue.message}`).join("; ");
+  const where = (pointer: string) => pointer.replace(/^\/nodes\/(\d+)(\/|$)/, (_match, at: string, rest: string) => `Node ${content.nodes[Number(at)]?.id ?? at}${rest ? ` ${rest}` : ""}`) || "/";
+  if (!boardContentValidator.Check(content)) {
+    // Each node type's schema is an "else" branch, which adds a line saying only that the node didn't match.
+    const issues = [...Errors(ASSET_CANVAS_SCHEMA, content)], specific = issues.filter((issue) => !issue.message.includes('"else"'));
+    return (specific.length ? specific : issues).slice(0, 3).map((issue) => `${where(issue.instancePath)}: ${issue.message}`).join("; ");
+  }
   const layout = Object.fromEntries(content.nodes.map((node) => [node.id, canvasNodeLayout(node)]));
   try { validateAssetCanvasDocument({ ...content, editorLayout: { version: 1, nodes: layout, viewport: { x: 0, y: 0, zoom: 1 }, view: "canvas" } }); }
   catch (cause) { return cause instanceof Error ? cause.message : String(cause); }
@@ -99,7 +105,7 @@ export function canvasBoardIssue({ id: _id, ...content }: CanvasBoardContent): s
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The patched value, and the patch that turns it back. */
-function mergePatch(target: Record<string, unknown> | undefined, patch: Record<string, unknown>): [Record<string, unknown>, Record<string, unknown>] {
+export function mergePatch(target: Record<string, unknown> | undefined, patch: Record<string, unknown>): [Record<string, unknown>, Record<string, unknown>] {
   const value: Record<string, unknown> = { ...target }, undo: Record<string, unknown> = {};
   for (const [key, change] of Object.entries(patch)) {
     if (key === "__proto__") throw new CanvasOpError("A patch can't set __proto__");
