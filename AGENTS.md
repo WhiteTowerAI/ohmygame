@@ -50,3 +50,7 @@ their code, documentation, and tests.
 - Work on rebuilding the canvas (one asset registry and generation service,
   agent media on the canvas, canvas tools for agents, the new editor) follows
   [docs/canvas-plan.zh-CN.md](docs/canvas-plan.zh-CN.md) the same way.
+- Work on community Skills on Discover (publishing from GitHub, `publisher/name`
+  ids) and the Skills and plugin user docs follows
+  [docs/skills-community-plan.zh-CN.md](docs/skills-community-plan.zh-CN.md)
+  the same way.
