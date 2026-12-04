@@ -18,7 +18,8 @@ type CanvasProps = Parameters<typeof EditorCanvas<Node>>[0];
 type Interactions = NonNullable<React.ContextType<typeof import("../src/renderer/canvas-node-interactions.js")["CanvasInteractions"]>>;
 type MediaToolbar = Parameters<typeof import("../src/renderer/canvas-media-tools.js")["MediaCanvasToolbarOverlay"]>[0];
 type BatchPicker = Parameters<typeof import("../src/renderer/canvas-chain-runs.js")["BatchImagePicker"]>[0];
-const captured = { props: undefined as CanvasProps | undefined, interactions: undefined as Interactions | undefined, media: undefined as MediaToolbar | undefined, batch: undefined as BatchPicker | undefined };
+type GroupToolbar = Parameters<typeof import("../src/renderer/canvas-chain-runs.js")["GroupCanvasToolbarOverlay"]>[0];
+const captured = { group: undefined as GroupToolbar | undefined, props: undefined as CanvasProps | undefined, interactions: undefined as Interactions | undefined, media: undefined as MediaToolbar | undefined, batch: undefined as BatchPicker | undefined };
 const { CanvasInteractions } = await import("../src/renderer/canvas-node-interactions.js");
 vi.doMock(path.resolve("src/renderer/editor-canvas.tsx"), async (original) => ({
   ...(await original<typeof import("../src/renderer/editor-canvas.js")>()),
@@ -42,6 +43,7 @@ vi.doMock(path.resolve("src/renderer/canvas-chain-runs.tsx"), async (original) =
   ...(await original<typeof import("../src/renderer/canvas-chain-runs.js")>()),
   // The images a batch run is asked for, without the project's media list.
   BatchImagePicker: (props: BatchPicker) => { captured.batch = props; return null; },
+  GroupCanvasToolbarOverlay: (props: GroupToolbar) => { captured.group = props; return null; },
 }));
 const plugin: ProjectCanvasNode = { id: "studio/pixel:pixelate", plugin: "studio/pixel", pluginName: "Pixel", title: "Pixelate", inputs: [{ id: "image", title: "Image", accepts: "image" }], params: [], output: "image" };
 const model: ImageModel = { provider: "studio", providerName: "Studio", id: "painter", name: "Painter", protocol: "openai-images", sizes: [], generationOptions: [{ resolution: "1K", aspectRatio: "1:1" }], supportsReferenceImage: false, maxOutputs: 1 };
@@ -76,11 +78,13 @@ vi.doMock(path.resolve("src/renderer/canvas-api.ts"), async (original) => ({
     if (input.operation === "transcribe-audio") return { kind: "text", text: "Hold the bridge." };
     return { kind: "assets", assets: ["left", "right"].map((id) => ({ ...assets[0]!, id, name: `${id}.png` })) };
   },
+  generateCanvasText: async (_project: string, instruction: string, model: { provider: string; id: string }) => { written.push({ instruction, sent: sent.length }); return { text: "Sir Aldric", model }; },
   regenerateCanvasFrom: async (_project: string, _board: string, nodeId: string) => { regenerated.push({ nodeId, sent: sent.length }); return { nodes: [nodeId], job: job(nodeId, "running") }; },
   generateCanvasMedia: async (_project: string, boardId: string, nodeId: string) => { started.push({ nodeId, sent: sent.length }); return job(nodeId, "running"); },
 }));
 const mediaRuns: CanvasMediaRequest[] = [];
 const regenerated: Array<{ nodeId: string; sent: number }> = [];
+const written: Array<{ instruction: string; sent: number }> = [];
 let jobs: ToolJob[] = [];
 let versions: Record<string, CanvasNodeVersion[]> = {};
 const started: Array<{ nodeId: string; sent: number }> = [];
@@ -100,6 +104,7 @@ vi.doMock(path.resolve("src/renderer/asset-canvas-clipboard.ts"), async (origina
 const selections: string[][] = [];
 
 const { CanvasBoardEditorV2, formOffset } = await import("../src/renderer/canvas-editor-v2.js");
+const { ToastProvider } = await import("../src/renderer/ui/index.js");
 const { CanvasTableStorage } = await import("../src/renderer/canvas-table-storage.js");
 
 const nodes: AssetCanvasNode[] = [
@@ -114,14 +119,14 @@ const assets: CanvasAssetCatalogEntry[] = ["first", "second"].map((id) => ({ id,
 let root: ReturnType<typeof createRoot>, container: HTMLDivElement;
 const doc = (markdown: string) => ({ id: "lore", title: "Lore", markdown, revision: "1", source: "canvas/documents/lore.md", main: false });
 let documents: CanvasDocuments, tables: CanvasTables;
-const editor = () => <CanvasBoardEditorV2 project={project} boardId="main" documents={documents} tables={tables} assets={assets} onSelectionChange={(nodes) => selections.push(nodes.map((node) => node.id))} />;
+const editor = () => <ToastProvider><CanvasBoardEditorV2 project={project} boardId="main" documents={documents} tables={tables} assets={assets} onSelectionChange={(nodes) => selections.push(nodes.map((node) => node.id))} /></ToastProvider>;
 const flowNodes = () => captured.props!.nodes;
 const flush = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(1_000); }); };
 
 describe("the new canvas editor", () => {
   beforeEach(async () => {
     vi.useFakeTimers();
-    sent.length = 0; started.length = 0; mediaRuns.length = 0; regenerated.length = 0; captured.media = undefined; captured.batch = undefined; selections.length = 0; jobs = []; versions = {};
+    sent.length = 0; started.length = 0; mediaRuns.length = 0; regenerated.length = 0; written.length = 0; captured.media = undefined; captured.batch = undefined; captured.group = undefined; selections.length = 0; jobs = []; versions = {};
     detail = { revision: "1", board: { id: "main", version: 2, viewport: { width: 1280, height: 720 }, nodes: structuredClone(nodes), edges: [], editorLayout: { version: 1, nodes: {}, viewport: { x: 0, y: 0, zoom: 1 }, view: "canvas" } } };
     container = document.createElement("div");
     document.body.append(container);
@@ -237,6 +242,30 @@ describe("the new canvas editor", () => {
     expect(added[2]).toMatchObject({ parentId: added[0]!.id, data: { images: [{ type: "node", nodeId: added[1]!.id }] } });
     // Each copy runs from its image, once the copies are on the board.
     expect(regenerated).toEqual([{ nodeId: added[1]!.id, sent: 1 }, { nodeId: added[4]!.id, sent: 1 }]);
+  });
+
+  it("runs a selected group's nodes, each after what it reads, and says what failed", async () => {
+    act(() => event({ boardId: "main", from: "1", revision: "2", ops: [
+      { op: "add-node", node: { id: "batch", type: "group", position: { x: 0, y: 2000 }, width: 1200, height: 600, data: { name: "Batch" } } },
+      { op: "add-node", node: { id: "line", type: "text", title: "Name", parentId: "batch", position: { x: 20, y: 60 }, data: { text: "", instruction: "Name a knight", model: { provider: "studio", id: "writer" } } } },
+      { op: "add-node", node: { id: "art", type: "image", title: "Portrait", parentId: "batch", position: { x: 500, y: 60 }, data: { prompt: "", promptSource: { type: "node", nodeId: "line" }, model: { provider: "studio", id: "painter" }, params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } } },
+    ] }));
+    detail = { ...detail, revision: "2" };
+    await flush();
+    select("batch");
+    expect(captured.group).toMatchObject({ canExecute: true });
+    await act(async () => captured.group!.onExecute());
+    await flush();
+    // The text is written and sent before the image that reads it starts.
+    expect(written).toEqual([{ instruction: "Name a knight", sent: 0 }]);
+    expect(sent[0]).toEqual([{ op: "update-node", id: "line", patch: expect.objectContaining({ data: expect.objectContaining({ text: "Sir Aldric" }) }) }]);
+    expect(started).toEqual([{ nodeId: "art", sent: 1 }]);
+    expect(captured.group).toMatchObject({ canExecute: false });
+    jobs = [job("art", "failed", { error: "Out of credit" })];
+    await act(async () => { jobsChanged(); });
+    await flush();
+    expect(document.body.textContent).toContain("Portrait: Out of credit");
+    expect(captured.group).toMatchObject({ canExecute: true });
   });
 
   it("steps through a node's versions still in the project, and marks the ones the agent made", async () => {
