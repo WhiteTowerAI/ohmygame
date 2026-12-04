@@ -116,6 +116,8 @@ export class CanvasJobs {
   readonly subscribe = (listener: () => void): (() => void) => { this.#listeners.add(listener); return () => this.#listeners.delete(listener); };
   readonly run = (nodeId: string): CanvasNodeRun => this.#runs.get(nodeId) ?? IDLE;
   readonly upstream = (): Record<string, Record<string, string> | undefined> => this.#upstream;
+  /** Every node's run, a new map whenever one changes. */
+  readonly runs = (): ReadonlyMap<string, CanvasNodeRun> => this.#runs;
 
   /** The daemon's list of this board's jobs, and its nodes' versions. */
   set(jobs: readonly ToolJob[], versions: Readonly<Record<string, readonly CanvasNodeVersion[]>>): void {
