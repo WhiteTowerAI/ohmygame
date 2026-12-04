@@ -1,6 +1,7 @@
 // The routes: /login (from `omg open`), /pair (from `omg pair`), / (projects) and /p/<project>.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { engine } from "./engine.ts";
+import { SignInHost } from "./pages/account.tsx";
 import { Login } from "./pages/login.tsx";
 import { Pair } from "./pages/pair.tsx";
 import { Project } from "./pages/project.tsx";
@@ -46,6 +47,10 @@ export function App() {
   // Pages load their data while the check runs: waiting for it first costs a round trip, which a phone feels.
   if (signedIn === false) return <SignedOut />;
   const project = /^\/p\/([^/]+)\/?$/.exec(path);
-  if (project) return <Project key={project[1]} name={decodeURIComponent(project[1]!)} paid={paid} />;
-  return <Projects paid={paid} />;
+  return (
+    <>
+      {project ? <Project key={project[1]} name={decodeURIComponent(project[1]!)} paid={paid} /> : <Projects paid={paid} />}
+      <SignInHost />
+    </>
+  );
 }

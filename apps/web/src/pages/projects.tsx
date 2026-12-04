@@ -1,104 +1,110 @@
-// The project list: covers from the latest playtest, newest use first.
-import { Button, Input } from "@pawkit/ui";
-import { type FormEvent, useEffect, useState } from "react";
+// The project list, as OhMyGame's Projects page (projects.tsx, project-card.tsx): a search and "New project" above
+// cards with the latest playtest's picture, newest use first.
+import { type FormEvent, useState } from "react";
 import { navigate } from "../app.tsx";
-import { ago, engine, fileUrl, listProjects, type Project } from "../engine.ts";
-import { Bar, Generating, Mark } from "./parts.tsx";
+import { engine, type Project } from "../engine.ts";
+import { t } from "../i18n.ts";
+import { Plus, Spinner } from "../icons.ts";
+import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
+import { Button, Dialog, Empty, Field, Input, SearchInput } from "../ui/index.ts";
+import { Generating } from "./parts.tsx";
 
 export function Projects({ paid }: { paid: Set<string> }) {
-  const [projects, setProjects] = useState<Project[]>();
+  const projects = useProjects();
+  const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
 
-  useEffect(() => {
-    // A failed load leaves the page blank; the next one tries again. Aborted loads (navigating away) fail too.
-    void listProjects().then(setProjects, () => {});
-  }, []);
-
-  if (!projects) return null;
-  const newGame = () => setCreating(true);
+  const shown = projects?.filter((project) => project.name.toLowerCase().includes(query.trim().toLowerCase()));
   return (
-    <div className="mx-auto max-w-[1400px] px-8 pb-12 max-[700px]:px-4">
-      <Bar>
-        <Mark />
-        <div className="flex-1" />
-        <Generating paid={paid} />
-        {creating ? (
-          <NewGame suggested={suggestFolder(projects)} onCancel={() => setCreating(false)} />
+    <PageFrame active="projects">
+      <div className="projects-import-region page-wide">
+        <PageHeader
+          title={t("sidebar.projects")}
+          lead={
+            <div className="projects-search">
+              <SearchInput value={query} onChange={setQuery} label={t("projects.search")} placeholder={t("projects.search")} />
+            </div>
+          }
+          actions={
+            <div className="projects-controls">
+              <Generating paid={paid} />
+              <Button variant="primary" icon={<Plus size="sm" />} onClick={() => setCreating(true)}>
+                {t("sidebar.newProject")}
+              </Button>
+            </div>
+          }
+        />
+        {!projects ? null : projects.length === 0 ? (
+          <Empty
+            title={t("projects.emptyTitle")}
+            description={
+              <>
+                {t("projects.emptyDescription")} <code>omg new my-game</code>
+              </>
+            }
+          />
+        ) : shown!.length === 0 ? (
+          <Empty title={t("projects.noMatch", { query: query.trim() })} />
         ) : (
-          projects.length > 0 && (
-            <Button variant="primary" onClick={newGame}>
-              New game
-            </Button>
-          )
+          <div className="projects-grid">
+            {shown!.map((project) => (
+              <ProjectCard key={project.root} project={project} />
+            ))}
+          </div>
         )}
-      </Bar>
-      {projects.length ? (
-        <ul className="grid grid-cols-5 gap-x-4 gap-y-5 max-[1100px]:grid-cols-4 max-[700px]:grid-cols-2 max-[700px]:gap-x-3 max-[700px]:gap-y-4">
-          {projects.map((project) => (
-            <li key={project.root}>
-              <ProjectCard project={project} />
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <Empty onNew={newGame} creating={creating} />
-      )}
-    </div>
+      </div>
+      {creating && projects && <NewProject suggested={suggestFolder(projects)} onClose={() => setCreating(false)} />}
+    </PageFrame>
   );
 }
 
 function ProjectCard({ project }: { project: Project }) {
-  const cover = project.cover && (
-    <img src={fileUrl(project.root, project.cover)} alt="" className="size-full object-cover" />
-  );
   const body = (
     <>
-      <div className={`aspect-[16/10] overflow-hidden rounded-[10px] bg-fill ${project.cover ? "outline -outline-offset-1 outline-hairline" : ""} ${project.missing ? "opacity-35" : ""}`}>{cover}</div>
-      <div className="mt-2 truncate text-[15px] font-medium">{project.name}</div>
-      <div className={`truncate text-[13px] ${project.missing ? "text-fg-3" : "text-fg-2"}`}>
-        {project.missing ? "Folder missing" : project.cover ? ago(project.lastUsedAt) : "Not played yet"}
-      </div>
+      <span className="project-card-preview" aria-hidden="true">
+        <ProjectCover project={project} className="project-card-cover" iconSize={38} />
+      </span>
+      <span className="project-card-meta">
+        <span className="project-card-copy">
+          <span className="project-card-title">
+            <span className="project-card-name" title={project.name}>
+              {project.name}
+            </span>
+          </span>
+          <span className="project-card-details" title={project.missing ? project.root : new Date(project.lastUsedAt).toLocaleString()}>
+            <span className="project-card-time">{project.missing ? t("projects.missing") : projectTime(project.lastUsedAt)}</span>
+          </span>
+        </span>
+      </span>
     </>
   );
-  if (project.missing) return <div title={project.root}>{body}</div>;
   return (
-    <a
-      href={projectPath(project)}
-      className="block rounded-[10px] outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent"
-      onClick={(event) => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-        event.preventDefault();
-        navigate(projectPath(project));
-      }}
-    >
-      {body}
-    </a>
-  );
-}
-
-export function projectPath(project: { name: string }): string {
-  return `/p/${encodeURIComponent(project.name)}`;
-}
-
-function Empty({ onNew, creating }: { onNew: () => void; creating: boolean }) {
-  return (
-    <div className="mx-auto mt-[120px] max-w-[360px] text-center">
-      <div className="mx-auto mb-5 grid w-[200px] grid-cols-2 gap-2">
-        {[0, 1, 2, 3].map((cell) => (
-          <div key={cell} className="aspect-[16/10] rounded-md bg-fill" />
-        ))}
+    <article className={`project-card${project.missing ? " is-missing" : ""}`}>
+      <div className="project-card-body">
+        {project.missing ? (
+          <div className="project-card-open">{body}</div>
+        ) : (
+          <a className="project-card-open" href={projectPath(project)} aria-label={t("projects.open", { name: project.name })} onClick={(event) => follow(event, projectPath(project))}>
+            {body}
+          </a>
+        )}
       </div>
-      <h2 className="mb-1 text-[15px] font-medium">No games yet</h2>
-      <p className="mb-4 text-[13px] text-fg-2">
-        Start one here, or ask your agent: <code className="rounded-[5px] bg-fill px-1.5 py-0.5 font-mono text-[12.5px]">omg new my-game</code>
-      </p>
-      {!creating && (
-        <Button variant="primary" onClick={onNew}>
-          New game
-        </Button>
-      )}
-    </div>
+    </article>
   );
+}
+
+/** "4m ago", as OhMyGame's cards say it (project-card.tsx projectTime). */
+export function projectTime(value: string, now = new Date()): string {
+  const at = new Date(value);
+  const elapsed = now.getTime() - at.getTime();
+  if (!Number.isFinite(elapsed) || elapsed < 60_000) return t("projectCard.editedJustNow");
+  const minutes = Math.floor(elapsed / 60_000);
+  if (minutes < 60) return t("projectCard.editedMinutes", { count: minutes });
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return t("projectCard.editedHours", { count: hours });
+  const days = Math.floor(hours / 24);
+  if (days < 7) return t("projectCard.editedDays", { count: days });
+  return at.toLocaleDateString("en", { month: "short", day: "numeric", ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
 }
 
 /** Beside the newest project, else ~/Games. */
@@ -111,7 +117,7 @@ function suggestFolder(projects: Project[]): string {
   return `${parent}/${name}`;
 }
 
-function NewGame({ suggested, onCancel }: { suggested: string; onCancel: () => void }) {
+function NewProject({ suggested, onClose }: { suggested: string; onClose: () => void }) {
   const [folder, setFolder] = useState(suggested);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -130,22 +136,28 @@ function NewGame({ suggested, onCancel }: { suggested: string; onCancel: () => v
   };
 
   return (
-    <form onSubmit={submit} className="flex items-center gap-2">
-      {error && <span className="max-w-[360px] truncate text-[13px] text-danger" title={error}>{error}</span>}
-      <Input
-        autoFocus
-        aria-label="Folder"
-        value={folder}
-        onChange={(event) => setFolder(event.target.value)}
-        onKeyDown={(event) => event.key === "Escape" && onCancel()}
-        className="field w-[min(380px,50vw)]"
-      />
-      <Button type="button" variant="ghost" onClick={onCancel}>
-        Cancel
-      </Button>
-      <Button type="submit" variant="primary" loading={busy} disabled={!folder.trim()}>
-        Create
-      </Button>
-    </form>
+    <Dialog
+      open
+      onClose={onClose}
+      size="sm"
+      title={t("newProject.title")}
+      description={t("newProject.description")}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button variant="primary" type="submit" form="new-project" disabled={busy || !folder.trim()} icon={busy ? <Spinner size="md" aria-hidden="true" /> : undefined}>
+            {t("newProject.create")}
+          </Button>
+        </>
+      }
+    >
+      <form id="new-project" onSubmit={submit}>
+        <Field label={t("newProject.folder")} error={error}>
+          {(field) => <Input {...field} autoFocus value={folder} onChange={(event) => setFolder(event.target.value)} spellCheck={false} />}
+        </Field>
+      </form>
+    </Dialog>
   );
 }

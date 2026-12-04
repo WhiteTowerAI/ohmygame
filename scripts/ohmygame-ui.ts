@@ -4,6 +4,7 @@
 //
 //   apps/web/src/ui/           OhMyGame's src/renderer/ui/, as it is: tokens and base components
 //   apps/web/src/icons.ts      OhMyGame's icon set
+//   apps/web/src/brand/        its logo and mark
 //   apps/web/src/fonts/        the fonts the copied rules use
 //   apps/web/src/ohmygame.css  OhMyGame's page styles (SOURCES), only the rules whose classes the web UI uses
 //
@@ -34,6 +35,7 @@ const SOURCES = [
   "styles/shell.css",
   "styles/settings.css",
   "styles/pages.css",
+  "styles/project-dialogs.css",
   "styles/workspace.css",
   "styles/canvas.css",
   "styles/panels.css",
@@ -45,7 +47,7 @@ const SOURCES = [
   "styles/additions.css",
 ];
 
-const show = (file: string) => execFileSync("git", ["-C", repo, "show", `${ref}:src/renderer/${file}`], { maxBuffer: 64 << 20 });
+const show = (file: string) => execFileSync("git", ["-C", repo, "show", `${ref}:${file.startsWith("src/") ? file : `src/renderer/${file}`}`], { maxBuffer: 64 << 20 });
 const list = (folder: string) =>
   execFileSync("git", ["-C", repo, "ls-tree", "--name-only", `${ref}:src/renderer/${folder}`], { encoding: "utf8" }).split("\n").filter(Boolean);
 const commit = execFileSync("git", ["-C", repo, "rev-parse", "--short", ref], { encoding: "utf8" }).trim();
@@ -55,6 +57,10 @@ rmSync(path.join(web, "ui"), { recursive: true, force: true });
 mkdirSync(path.join(web, "ui"));
 for (const file of list("ui")) writeFileSync(path.join(web, "ui", file), show(`ui/${file}`));
 writeFileSync(path.join(web, "icons.ts"), show("icons.ts"));
+rmSync(path.join(web, "brand"), { recursive: true, force: true });
+mkdirSync(path.join(web, "brand"));
+writeFileSync(path.join(web, "brand/brand-logo.tsx"), show("brand-logo.tsx"));
+writeFileSync(path.join(web, "brand/mark.svg"), show("src/shared/assets/ohmygame-mark-v2.svg"));
 
 // Every word in the web UI's code: a superset of the classes it uses.
 const words = new Set<string>();

@@ -10,6 +10,12 @@ Newest first. Each entry: the decision, why, and what it replaces.
   it should look and work the same: `src/renderer/ui/` is ported from the
   main repo and the pages follow the app's shell, project panels, timeline
   and composer. Replaces "PawKit's React components for the web UI" below.
+  `scripts/ohmygame-ui.ts` does the copying from the main repo's `origin/dev`
+  with `git show`: `ui/`, the icons, the logo and fonts as they are, and of the
+  page styles only the rules whose classes the web UI names (`ohmygame.css`,
+  about a tenth of them). Copied files are never edited, so running it again
+  takes the app's newer look; Next's own rules go in `next.css`. Text goes
+  through `t()` with the app's keys, English only for now.
 
 - **The canvas uses OhMyGame's own canvas files unchanged, and the legacy
   daemon is their only writer while Next generates through it.** Boards,

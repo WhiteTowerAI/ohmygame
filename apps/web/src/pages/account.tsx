@@ -1,9 +1,12 @@
-// The account, at the right of the top bar: who is signed in, or a way to sign in. The engine holds the
-// sign-in (H7); this only asks it. On a paired phone only the emailed code works: a browser sign-in comes
-// back to the computer's 127.0.0.1.
-import { Avatar, Button, Input, Popover, PopoverContent, PopoverTrigger } from "@pawkit/ui";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+// The account, at the foot of the sidebar as in OhMyGame: who is signed in, or a way to sign in. The engine holds
+// the sign-in (H7); this only asks it. On a paired phone only the emailed code works: a browser sign-in comes back
+// to the computer's 127.0.0.1.
+import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import mark from "../brand/mark.svg";
 import { engine, isLocal } from "../engine.ts";
+import { t } from "../i18n.ts";
+import { Spinner, UserRound, X } from "../icons.ts";
+import { Avatar, Button, DropdownMenu, Field, IconButton, Input, type MenuEntry, Separator } from "../ui/index.ts";
 
 interface User {
   id: string;
@@ -39,51 +42,105 @@ export function useUser(): User | null | undefined {
   return user;
 }
 
-const message = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? "The engine can't be reached.";
-export const flat = "w-72 border border-hairline shadow-none data-[state=open]:animate-none data-[state=closed]:animate-none";
+const message = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? t("account.unreachable");
 
-export function Account() {
-  const user = useUser();
-  if (user === undefined) return null;
-  return user ? <SignedIn user={user} /> : <SignIn />;
+// One sign-in dialog for the page, opened from the account menu or wherever signing in is needed.
+let signInOpen = false;
+const dialogListeners = new Set<() => void>();
+export function openSignIn(): void {
+  signInOpen = true;
+  for (const listener of dialogListeners) listener();
+}
+function closeSignIn(): void {
+  signInOpen = false;
+  for (const listener of dialogListeners) listener();
 }
 
-function SignedIn({ user }: { user: User }) {
-  const [busy, setBusy] = useState(false);
-  const name = user.name ?? user.email ?? "You";
+export function SignInHost() {
+  const open = useSyncExternalStore(
+    (changed) => {
+      dialogListeners.add(changed);
+      return () => dialogListeners.delete(changed);
+    },
+    () => signInOpen,
+  );
+  const user = useUser();
+  // Signed in meanwhile, by this dialog or the command line.
+  useEffect(() => {
+    if (user) closeSignIn();
+  }, [user]);
+  return open ? <SignInDialog onClose={closeSignIn} /> : null;
+}
+
+export function AccountMenu({ avatarSize }: { avatarSize: number }) {
+  const user = useUser();
+  const name = user ? (user.name ?? user.email ?? t("account.you")) : user === undefined ? t("sidebar.loadingAccount") : t("sidebar.signIn");
   const signOut = async () => {
-    setBusy(true);
     await engine.run("account_logout", {}).catch(() => {});
     await refresh();
-    setBusy(false);
   };
+  const face = (
+    <>
+      {user ? (
+        <span className="sidebar-avatar" style={{ width: avatarSize, height: avatarSize }}>
+          <Avatar name={name} size={avatarSize} />
+        </span>
+      ) : (
+        <span className="sidebar-guest" style={{ width: avatarSize, height: avatarSize }} aria-hidden="true">
+          <UserRound size="md" />
+        </span>
+      )}
+      <span className="sidebar-item-label">
+        <strong>{name}</strong>
+      </span>
+    </>
+  );
+  // Signed out there is nothing else to choose: OhMyGame's menu also holds settings, which Next doesn't have.
+  if (!user)
+    return (
+      <button type="button" className="sidebar-account" title={name} disabled={user === undefined} onClick={openSignIn}>
+        {face}
+      </button>
+    );
+  const items: MenuEntry[] = [{ heading: user.email ?? name }, { label: t("account.signOut"), onSelect: () => void signOut() }];
   return (
-    <Popover>
-      <PopoverTrigger aria-label={`Account: ${name}`} className="rounded-full outline-offset-2">
-        <Avatar name={name} size={28} />
-      </PopoverTrigger>
-      <PopoverContent align="end" className={flat}>
-        <div className="truncate font-medium">{name}</div>
-        {user.name && user.email && <div className="truncate text-[13px] text-fg-2">{user.email}</div>}
-        <Button variant="secondary" size="sm" className="mt-3 w-full" loading={busy} onClick={signOut}>
-          Sign out
-        </Button>
-      </PopoverContent>
-    </Popover>
+    <DropdownMenu
+      placement="top-start"
+      items={items}
+      trigger={(props) => (
+        <button type="button" {...props} className="sidebar-account" title={user.email ?? name}>
+          {face}
+        </button>
+      )}
+    />
   );
 }
 
-function SignIn() {
-  const [open, setOpen] = useState(false);
+/** OhMyGame's sign-in dialog (sign-in-dialog.tsx), asking the engine instead of the app. */
+function SignInDialog({ onClose }: { onClose: () => void }) {
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button variant="ghost">Sign in</Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className={flat}>
-        {open && <SignInForm />}
-      </PopoverContent>
-    </Popover>
+    <div
+      className="ui-backdrop"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+      onKeyDown={(event) => event.key === "Escape" && onClose()}
+    >
+      <section className="ui-dialog ui-dialog-sm sign-in-dialog" role="dialog" aria-modal="true" aria-labelledby="sign-in-title">
+        <div className="ui-dialog-head">
+          <div className="sign-in-heading">
+            <img src={mark} alt="" />
+            <h2 id="sign-in-title" className="ui-dialog-title">
+              {t("signIn.title")}
+            </h2>
+          </div>
+          <IconButton size="sm" label={t("signIn.close")} className="ui-dialog-close" onClick={onClose}>
+            <X size="md" />
+          </IconButton>
+        </div>
+        <SignInForm />
+      </section>
+    </div>
   );
 }
 
@@ -96,7 +153,7 @@ export function SignInForm() {
   const waiting = useRef<AbortController>(undefined);
   const job = useRef<string>(undefined);
 
-  // Closing the popover stops waiting for the browser.
+  // Closing the dialog stops waiting for the browser.
   useEffect(() => () => stopWaiting(), []);
   const stopWaiting = () => {
     waiting.current?.abort();
@@ -126,69 +183,106 @@ export function SignInForm() {
       await refresh();
     });
 
-  const sendCode = (event: FormEvent) => {
+  const submit = (event: FormEvent) => {
     event.preventDefault();
-    const to = email.trim();
-    void attempt("email", async () => {
-      await engine.run("account_login", { with: to });
-      setSentTo(to);
-    });
+    if (sentTo)
+      void attempt("code", async () => {
+        await engine.run("account_login", { with: sentTo, code: code.trim() });
+        await refresh();
+      });
+    else {
+      const to = email.trim();
+      void attempt("email", async () => {
+        await engine.run("account_login", { with: to });
+        setSentTo(to);
+      });
+    }
   };
 
-  const verify = (event: FormEvent) => {
-    event.preventDefault();
-    void attempt("code", async () => {
-      await engine.run("account_login", { with: sentTo, code: code.trim() });
-      await refresh();
-    });
-  };
-
-  if (sentTo)
-    return (
-      <form onSubmit={verify}>
-        <p className="text-[13px] text-fg-2">Enter the code sent to {sentTo}.</p>
-        <Input aria-label="Code" value={code} onChange={(event) => setCode(event.target.value)} inputMode="numeric" autoComplete="one-time-code" autoFocus className="field mt-2 w-full text-center font-mono tracking-wider" />
-        <Button type="submit" variant="primary" className="mt-2 w-full" loading={busy === "code"} disabled={code.trim().length < 4}>
-          Sign in
-        </Button>
-        {failed && <p className="mt-2 text-[13px] text-danger">{failed}</p>}
-        <button type="button" className="mt-2 text-[13px] text-fg-2 hover:text-fg" onClick={() => (setSentTo(undefined), setCode(""), setFailed(undefined))}>
-          Use another email
-        </button>
-      </form>
-    );
-
+  const pending = busy === "github" || busy === "google" ? busy : undefined;
+  const provider = (which: "github" | "google", name: string) => (
+    <Button variant="secondary" className="sign-in-provider" disabled={!!busy} aria-busy={pending === which} onClick={() => void withBrowser(which)}>
+      {pending === which ? <Spinner size="md" aria-hidden="true" /> : which === "google" ? <GoogleIcon /> : <GitHubIcon />}
+      <span>{t("signIn.continueWith", { provider: name })}</span>
+    </Button>
+  );
   return (
-    <div>
+    <div className="sign-in-body">
+      <p className="sign-in-description">{t("signIn.description")}</p>
       {isLocal() && (
         <>
-          {busy === "github" || busy === "google" ? (
-            <div className="text-[13px] text-fg-2">
-              Finish signing in in the browser tab that opened.
-              <Button variant="secondary" size="sm" className="mt-2 w-full" onClick={stopWaiting}>
-                Cancel
-              </Button>
-            </div>
-          ) : (
-            <div className="grid gap-2">
-              <Button variant="secondary" disabled={!!busy} onClick={() => void withBrowser("github")}>
-                Continue with GitHub
-              </Button>
-              <Button variant="secondary" disabled={!!busy} onClick={() => void withBrowser("google")}>
-                Continue with Google
-              </Button>
-            </div>
-          )}
-          <div className="my-3 h-px bg-hairline" />
+          <div className="sign-in-actions">
+            {provider("google", "Google")}
+            {provider("github", "GitHub")}
+          </div>
+          <Separator label={t("signIn.or")} />
         </>
       )}
-      <form onSubmit={sendCode}>
-        <Input aria-label="Email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" autoComplete="email" className="field w-full" />
-        <Button type="submit" variant={isLocal() ? "secondary" : "primary"} className="mt-2 w-full" loading={busy === "email"} disabled={!email.includes("@") || !!busy}>
-          Email me a code
-        </Button>
+      <form className="sign-in-email" onSubmit={submit}>
+        {sentTo ? (
+          <>
+            <p className="sign-in-status" role="status">
+              {t("signIn.codeSent", { email: sentTo })}
+            </p>
+            <Field label={t("signIn.code")}>
+              {(field) => (
+                <Input {...field} autoFocus value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} inputMode="numeric" autoComplete="one-time-code" disabled={!!busy} />
+              )}
+            </Field>
+            <Button variant="primary" type="submit" className="sign-in-submit" disabled={!!busy || code.length < 4} icon={busy === "code" ? <Spinner size="md" aria-hidden="true" /> : undefined}>
+              {t("signIn.verifyCode")}
+            </Button>
+            <div className="sign-in-email-links">
+              <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => (setSentTo(undefined), setCode(""), setFailed(undefined))}>
+                {t("signIn.changeEmail")}
+              </Button>
+            </div>
+          </>
+        ) : (
+          <>
+            <Field label={t("signIn.email")}>
+              {(field) => (
+                <Input {...field} type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" autoComplete="email" spellCheck={false} disabled={!!busy} />
+              )}
+            </Field>
+            <Button variant="primary" type="submit" className="sign-in-submit" disabled={!!busy || !email.includes("@")} icon={busy === "email" ? <Spinner size="md" aria-hidden="true" /> : undefined}>
+              {t("signIn.sendCode")}
+            </Button>
+          </>
+        )}
       </form>
-      {failed && <p className="mt-2 text-[13px] text-danger">{failed}</p>}
+      {failed ? (
+        <p className="sign-in-error" role="alert">
+          {failed}
+        </p>
+      ) : pending ? (
+        <p className="sign-in-status" role="status">
+          {t("signIn.completeInBrowser", { provider: pending === "google" ? "Google" : "GitHub" })}{" "}
+          <Button variant="ghost" size="sm" onClick={stopWaiting}>
+            {t("common.cancel")}
+          </Button>
+        </p>
+      ) : null}
     </div>
+  );
+}
+
+// OhMyGame's provider marks (sign-in-dialog.tsx).
+function GoogleIcon() {
+  return (
+    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 18 18">
+      <path fill="#4285f4" d="M17.64 9.205c0-.638-.057-1.252-.164-1.841H9v3.482h4.844a4.14 4.14 0 0 1-1.797 2.715v2.258h2.909c1.702-1.567 2.684-3.874 2.684-6.614Z" />
+      <path fill="#34a853" d="M9 18c2.43 0 4.467-.806 5.956-2.181l-2.909-2.258c-.806.54-1.835.859-3.047.859-2.344 0-4.328-1.585-5.037-3.714H.956v2.332A9 9 0 0 0 9 18Z" />
+      <path fill="#fbbc05" d="M3.963 10.706A5.414 5.414 0 0 1 3.682 9c0-.592.102-1.167.281-1.706V4.962H.956A9 9 0 0 0 0 9c0 1.452.347 2.827.956 4.038l3.007-2.332Z" />
+      <path fill="#ea4335" d="M9 3.58c1.321 0 2.507.454 3.441 1.346l2.581-2.581C13.463.892 11.426 0 9 0A9 9 0 0 0 .956 4.962l3.007 2.332C4.672 5.165 6.656 3.58 9 3.58Z" />
+    </svg>
+  );
+}
+
+function GitHubIcon() {
+  return (
+    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M12 .7a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2.02c-3.22.7-3.9-1.37-3.9-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.16.08 1.77 1.2 1.77 1.2 1.04 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.74-1.55-2.57-.29-5.27-1.29-5.27-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.47.11-3.05 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.4-2.71 5.38-5.29 5.67.42.36.79 1.06.79 2.14v3.18c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .7Z" />
+    </svg>
   );
 }

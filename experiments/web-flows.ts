@@ -62,14 +62,14 @@ try {
   await page.waitForSelector("text=first");
   step("omg open signs in and lists the project");
 
-  await page.click("text=New game");
-  const suggested = await page.inputValue("input");
-  if (!suggested.endsWith("/my-game")) throw new Error(`New game suggested ${suggested}`);
-  await page.fill("input", path.join(work, "second"));
-  await page.click("button:has-text('Create')");
+  await page.click("text=New project");
+  const suggested = await page.inputValue(".ui-dialog input");
+  if (!suggested.endsWith("/my-game")) throw new Error(`New project suggested ${suggested}`);
+  await page.fill(".ui-dialog input", path.join(work, "second"));
+  await page.click(".ui-dialog button:has-text('Create')");
   await page.waitForURL(/\/p\/second$/);
   await page.waitForSelector("text=Not played yet.");
-  step(`New game suggests a folder beside the others and opens the new project`);
+  step(`New project suggests a folder beside the others and opens the new project`);
 
   await page.click("button:has-text('Playtest')");
   await page.waitForSelector("text=No errors", { timeout: 60_000 });
@@ -186,38 +186,37 @@ try {
 
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
-    await page.click("button:has-text('Sign in')");
+    await page.click(".sidebar-account");
     await page.waitForSelector("text=Continue with GitHub");
     await page.screenshot({ path: path.join(out, `sign-in-${scheme}.png`) });
     await page.fill("input[type=email]", "pat@example.com");
-    await page.click("button:has-text('Email me a code')");
-    await page.fill("input[aria-label=Code]", "000000");
+    await page.click("button:has-text('Send code')");
+    await page.fill(".sign-in-email input", "000000");
     await page.click("form button:has-text('Sign in')");
     await page.waitForSelector("text=That code is wrong or has expired.");
     if (!(await page.isEnabled("form button:has-text('Sign in')"))) throw new Error("Sign in stays disabled after a wrong code");
     await page.screenshot({ path: path.join(out, `sign-in-code-${scheme}.png`) });
-    await page.fill("input[aria-label=Code]", "123456");
+    await page.fill(".sign-in-email input", "123456");
     await page.click("form button:has-text('Sign in')");
-    await page.click("[aria-label='Account: Pat Example']");
+    await page.click(".sidebar-account:has-text('Pat Example')");
     await page.waitForSelector("text=pat@example.com");
     await page.screenshot({ path: path.join(out, `signed-in-${scheme}.png`) });
     if (omg(["whoami"]) !== "Signed in as Pat Example (pat@example.com).") throw new Error("The engine isn't signed in");
     await page.click("button:has-text('Sign out')");
-    await page.waitForSelector("button:has-text('Sign in')");
+    await page.waitForSelector(".sidebar-account:has-text('Sign in')");
     if (!omg(["whoami"]).startsWith("Not signed in")) throw new Error("The engine is still signed in");
   }
-  step("signing in by emailed code from the top bar, a wrong code first, then out again (dark and light)");
+  step("signing in by emailed code from the sidebar, a wrong code first, then out again (dark and light)");
 
   // Share asks to sign in first, right there.
   await page.goto(new URL("/p/second", page.url()).href);
   await page.click("button:has-text('Share')");
   await page.waitForSelector("text=Sign in to share your game.");
   await page.fill("input[type=email]", "pat@example.com");
-  await page.click("button:has-text('Email me a code')");
-  await page.fill("input[aria-label=Code]", "123456");
+  await page.click("button:has-text('Send code')");
+  await page.fill(".sign-in-email input", "123456");
   await page.click("form button:has-text('Sign in')");
   await page.waitForSelector("text=It won't be listed in the community.");
-  await page.waitForSelector("[aria-label='Account: Pat Example']");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.screenshot({ path: path.join(out, `share-preview-${scheme}.png`) });
@@ -275,8 +274,8 @@ try {
         await phone.waitForSelector("text=Sign in to share your game.");
         if (await phone.isVisible("text=Continue with GitHub")) throw new Error("The phone offers a browser sign-in it can't finish");
         await phone.fill("input[type=email]", "pat@example.com");
-        await phone.tap("button:has-text('Email me a code')");
-        await phone.fill("input[aria-label=Code]", "123456");
+        await phone.tap("button:has-text('Send code')");
+        await phone.fill(".sign-in-email input", "123456");
         await phone.tap("form button:has-text('Sign in')");
       }
       await phone.waitForSelector("text=Share this version");

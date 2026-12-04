@@ -6,7 +6,9 @@
     <title>OhMyGame</title>
     <script>
       // Before first paint, so a dark system never flashes light.
-      if (matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.classList.add("dark");
+      var dark = matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.dataset.appearance = dark ? "dark" : "light";
+      if (dark) document.documentElement.classList.add("dark");
     </script>
   </head>
   <body>

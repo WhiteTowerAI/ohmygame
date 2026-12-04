@@ -4,7 +4,10 @@ import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "@pawkit/ui";
 import qrcode from "qrcode-generator";
 import { useEffect, useState } from "react";
-import { flat, SignInForm, useUser } from "./account.tsx";
+import { SignInForm, useUser } from "./account.tsx";
+
+// PawKit's popover without its shadow and motion, until Share takes OhMyGame's (M7 task 3f).
+const flat = "w-72 border border-hairline shadow-none data-[state=open]:animate-none data-[state=closed]:animate-none";
 
 interface Preview {
   title: string;

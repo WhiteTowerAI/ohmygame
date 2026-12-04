@@ -1,4 +1,5 @@
-// The web UI's English text, keyed as in OhMyGame's src/renderer/locales/en.ts so the two read alike.
+// The web UI's English text, keyed as in OhMyGame's src/renderer/locales/en.ts so the two read alike;
+// text OhMyGame also shows uses its words.
 export default {
   common: {
     cancel: "Cancel",
@@ -22,5 +23,56 @@ export default {
     search: "Search",
     searchPlaceholder: "Search…",
     selectPlaceholder: "Select…",
+  },
+  sidebar: {
+    mainNavigation: "Main navigation",
+    brandHome: "OhMyGame home",
+    projects: "Projects",
+    quickAccess: "Quick access",
+    newProject: "New project",
+    collapse: "Collapse sidebar",
+    expand: "Expand sidebar",
+    loadingAccount: "Loading account",
+    signIn: "Sign in",
+  },
+  account: {
+    you: "You",
+    signOut: "Sign out",
+    unreachable: "The engine can't be reached.",
+  },
+  signIn: {
+    title: "Sign in to OhMyGame",
+    close: "Close sign in",
+    description: "Sign in to share and publish games.",
+    completeInBrowser: "Complete {{provider}} sign-in in your browser.",
+    continueWith: "Continue with {{provider}}",
+    or: "or",
+    email: "Email",
+    sendCode: "Send code",
+    codeSent: "Enter the code we sent to {{email}}.",
+    code: "Code",
+    verifyCode: "Sign in",
+    changeEmail: "Use a different email",
+  },
+  projects: {
+    search: "Search projects",
+    open: "Open {{name}}",
+    noMatch: "No projects match “{{query}}”",
+    emptyTitle: "No projects yet",
+    emptyDescription: "Start one here, or ask your agent:",
+    missing: "Folder missing",
+    generating: "{{count}} generating",
+  },
+  projectCard: {
+    editedJustNow: "Just now",
+    editedMinutes: "{{count}}m ago",
+    editedHours: "{{count}}h ago",
+    editedDays: "{{count}}d ago",
+  },
+  newProject: {
+    title: "New project",
+    description: "A web game in a new folder, ready for your agent.",
+    folder: "Folder",
+    create: "Create",
   },
 };
