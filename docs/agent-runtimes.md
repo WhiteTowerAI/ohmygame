@@ -264,8 +264,10 @@ the earlier agent and verifies the results of its own tools.
 The handoff budget accounts for the selected model window and estimates the
 input already in context. It falls back to 12,000 characters without a known
 window and is capped at 24,000. A long original request, plan or latest reply
-may be excerpted with instructions to recall the rest. Pi can attach the same
-handoff to full-context requests while the CLI history remains in its context.
+may be excerpted with instructions to recall the rest. Pi builds the handoff
+on the first request that needs it and reuses the rendered text on later
+full-context requests. It builds again if the source history or selected model
+changes, or if the cached text no longer fits the budget.
 
 When a conversation contains CLI history, Pi can search the active branch
 before the current request with `recall_history` and read saved chat items by

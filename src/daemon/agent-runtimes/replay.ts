@@ -22,16 +22,23 @@ export function isNativeAssistant(message: unknown): boolean {
   return data?.role === "assistant" && data.api === NATIVE_API;
 }
 
+type NativeReply = { agent: string; text: string };
+
+export interface NativeHandoffMemo {
+  entry?: { key: string; replies: NativeReply[]; text: string };
+}
+
 /** Quote native replies as historical context for Pi. Native tool calls and their
  * results never become assistant examples or tool messages in a Pi request. */
 export function replayNativeMessages<Message>(
   messages: readonly Message[],
   handoff: (budget: number, included: ReadonlySet<string>) => string,
   budgetFor: (retained: readonly Message[]) => number = () => DEFAULT_HANDOFF_CHARS,
+  reuse?: { memo: NativeHandoffMemo; key: () => string },
 ): Array<Message | UserMessage> {
   const nativeCalls = new Set<string>();
   const retained: Message[] = [];
-  const replies: Array<{ agent: string; text: string }> = [];
+  const replies: NativeReply[] = [];
   let handoffIndex = -1;
   let handoffTime = 0;
   for (const message of messages) {
@@ -65,6 +72,22 @@ export function replayNativeMessages<Message>(
 
   const budget = budgetFor(retained);
   if (budget < 256) return retained;
+  const key = reuse?.key();
+  const previous = reuse?.memo.entry;
+  const canReuse = previous && previous.key === key && previous.text.length <= budget &&
+    previous.replies.length === replies.length &&
+    replies.every((reply, index) => reply.agent === previous.replies[index]?.agent && reply.text === previous.replies[index]?.text);
+  const text = canReuse ? previous.text : renderHandoff(replies, budget, handoff);
+  if (reuse && key !== undefined && !canReuse) reuse.memo.entry = { key, replies, text };
+  const message: UserMessage = { role: "user", content: [{ type: "text", text }], timestamp: handoffTime };
+  return [...retained.slice(0, handoffIndex), message, ...retained.slice(handoffIndex)];
+}
+
+function renderHandoff(
+  replies: readonly NativeReply[],
+  budget: number,
+  handoff: (budget: number, included: ReadonlySet<string>) => string,
+): string {
   // Leave room for the handoff facts and the index of omitted records.
   const factsBudget = Math.floor(budget / 2);
   let remaining = budget - factsBudget;
@@ -85,9 +108,7 @@ export function replayNativeMessages<Message>(
   }
 
   const facts = handoff(factsBudget + remaining, included);
-  const text = historicalText([facts, ...excerpts.reverse()].filter(Boolean).join("\n\n"));
-  const message: UserMessage = { role: "user", content: [{ type: "text", text }], timestamp: handoffTime };
-  return [...retained.slice(0, handoffIndex), message, ...retained.slice(handoffIndex)];
+  return historicalText([facts, ...excerpts.reverse()].filter(Boolean).join("\n\n"));
 }
 
 function truncatedText(text: string, limit: number): string {

@@ -17,6 +17,23 @@ const user = (content: string) => ({ role: "user", content, timestamp: 1 });
 const handoff = () => codingAgentHandoff([], false);
 
 describe("replaying coding agent history for Pi", () => {
+  it("reuses the rendered handoff across requests and rebuilds it when its source or available space changes", () => {
+    const reply = native([text("Completed work " + "x".repeat(800))]);
+    const build = vi.fn(handoff);
+    let key = "first branch";
+    const reuse = { memo: {}, key: () => key };
+    const first = replayNativeMessages([reply, user("continue")], build, () => 4_000, reuse);
+    const next = replayNativeMessages([reply, user("continue"), user("follow up")], build, () => 3_000, reuse);
+    expect(next[0]).toEqual(first[0]);
+    expect(build).toHaveBeenCalledTimes(1);
+
+    key = "another branch";
+    replayNativeMessages([reply, user("continue")], build, () => 4_000, reuse);
+    expect(build).toHaveBeenCalledTimes(2);
+    replayNativeMessages([reply, user("continue")], build, () => 500, reuse);
+    expect(build).toHaveBeenCalledTimes(3);
+  });
+
   it("adjusts handoff size using the existing input and the model window", () => {
     expect(handoffCharacterBudget(undefined, 0, 900)).toBe(12_000);
     expect(handoffCharacterBudget(8_000, 3_000, 5_000)).toBe(1_000);

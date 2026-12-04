@@ -26,7 +26,7 @@ import type { RuntimeEventBus } from "../shared/events.js";
 import { terminalAgentItemId } from "../shared/turns.js";
 import type { AgentRuntimeId, ApprovalDecision, ApprovalRequestDetails } from "../shared/agent-runtimes.js";
 import { NATIVE_FAST_MODE_ENTRY, NATIVE_REASONING_ENTRY, savedConversationReasoningLevel, type StoredConversation } from "./conversations.js";
-import { handoffCharacterBudget, isNativeAssistant, replayNativeMessages } from "./agent-runtimes/replay.js";
+import { handoffCharacterBudget, isNativeAssistant, replayNativeMessages, type NativeHandoffMemo } from "./agent-runtimes/replay.js";
 import { codingAgentHandoff, createHistoryTool, HISTORY_GUIDANCE, RECALL_HISTORY } from "./agent-runtimes/history.js";
 import { PROPOSED_PLAN_TOOL } from "./agent-runtimes/driver-context.js";
 import { invokedSkills } from "./agent-runtimes/skills.js";
@@ -3248,25 +3248,31 @@ export async function createPiSession(
     return streamFunction(...args);
   };
   const convertToLlm = session.agent.convertToLlm;
-  let handoffProjection: { key: string; items: ThreadItem[] } | undefined;
+  const handoffMemo: NativeHandoffMemo = {};
   session.agent.convertToLlm = async (messages) => {
-    // Quote recent coding agent turns as historical context for Pi's model.
-    const converted = await convertToLlm(replayNativeMessages(messages, (budget, included) => {
+    const handoffSource = () => {
       const entries = historyEntries();
       const lastNative = entries.findLastIndex((entry) => entry.type === "message" && isNativeAssistant(entry.message));
       const nextTurn = entries.findIndex((entry, index) => index > lastNative && entry.type === "message" && entry.message.role === "user");
       const earlier = nextTurn < 0 ? entries : entries.slice(0, nextTurn);
       const original = earlier.find((entry) => entry.type === "message" && entry.message.role === "user");
       const request = original?.type === "message" && original.message.role === "user" ? original.message : undefined;
-      // Pi's extension runner clones the messages, so find the original request by its content.
+      // Pi's extension runner can clone messages.
       const inContext = request && messages.some((candidate) => candidate === request || (candidate.role === "user"
         && candidate.timestamp === request.timestamp && JSON.stringify(candidate.content) === JSON.stringify(request.content)));
-      // Entry IDs identify an immutable path. Later context edits can hide items on that path.
-      const key = JSON.stringify([earlier.at(-1)?.id, ...entries.filter((entry) => entry.type === "context_edit").map((entry) => entry.id)]);
-      if (handoffProjection?.key !== key) handoffProjection = { key, items: conversationItems(earlier, false) };
-      return codingAgentHandoff(handoffProjection.items, !!request && !inContext, budget, included);
+      const includeOriginal = !!request && !inContext;
+      const key = JSON.stringify([earlier.at(-1)?.id, includeOriginal, session.model?.provider, session.model?.id,
+        ...entries.filter((entry) => entry.type === "context_edit").map((entry) => entry.id)]);
+      return { earlier, includeOriginal, key };
+    };
+    let source: ReturnType<typeof handoffSource> | undefined;
+    const getSource = () => source ??= handoffSource();
+    const converted = await convertToLlm(replayNativeMessages(messages, (budget, included) => {
+      const { earlier, includeOriginal } = getSource();
+      return codingAgentHandoff(conversationItems(earlier, false), includeOriginal, budget, included);
     }, (retained) => handoffCharacterBudget(session.model?.contextWindow, session.model?.maxTokens ?? 0,
-      retained.reduce((total, message) => total + estimateTokens(message), 0))));
+      retained.reduce((total, message) => total + estimateTokens(message), 0)),
+    { memo: handoffMemo, key: () => getSource().key }));
     return converted.map((message) => message.role === "assistant" ? normalizeAssistantMessage(message) : message);
   };
   installDeepSeekImageFiles(session, agentDir);
