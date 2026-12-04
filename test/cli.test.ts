@@ -1,6 +1,6 @@
 // The real `omg` binary against a real engine it starts itself, in a temp home.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -30,6 +30,7 @@ beforeAll(() => {
 
 afterAll(() => {
   if (home) omg("stop", "--no-start");
+  rmSync(home, { recursive: true, force: true });
 });
 
 describe("before the engine runs", () => {
@@ -168,6 +169,7 @@ describe("with the legacy bridge", () => {
 
   afterAll(() => {
     legacy("stop", "--no-start");
+    rmSync(legacyHome, { recursive: true, force: true });
   });
 
   test("the very first command can be a bridged one", () => {

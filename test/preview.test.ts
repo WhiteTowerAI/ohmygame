@@ -38,6 +38,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await engine.close();
+  rmSync(home, { recursive: true, force: true });
 });
 
 describe("preview", () => {

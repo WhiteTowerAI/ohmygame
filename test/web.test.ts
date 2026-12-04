@@ -1,5 +1,5 @@
 // The engine as a web server: the app, browser sign-in, and GET /v1/files.
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -22,6 +22,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await engine.close();
+  rmSync(home, { recursive: true, force: true });
   if (previousWebDir === undefined) delete process.env.OMG_WEB_DIR;
   else process.env.OMG_WEB_DIR = previousWebDir;
 });

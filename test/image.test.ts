@@ -1,5 +1,5 @@
 // Image tools that run on this computer (packages/engine/src/image/).
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import jpeg from "../packages/engine/node_modules/jpeg-js/index.js";
@@ -75,6 +75,7 @@ describe("omg image cutout", () => {
 
   afterEach(async () => {
     await engine.close();
+    rmSync(home, { recursive: true, force: true });
   });
 
   test("writes a PNG next to the picture, reads JPEG too, and stays in the project", async () => {

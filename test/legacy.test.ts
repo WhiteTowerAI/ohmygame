@@ -1,5 +1,5 @@
 // The legacy bridge against a fake old daemon (test/fixtures/fake-legacy.ts).
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -35,6 +35,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await engine.close();
+  rmSync(home, { recursive: true, force: true });
 });
 
 describe("legacy bridge", () => {
@@ -151,8 +152,12 @@ describe("legacy bridge", () => {
   test("without a checkout, legacy commands say how to set one up", async () => {
     await engine.close();
     const bare = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-legacy-bare-")));
-    engine = await startEngine({ home: bare, modules: [legacyModule()] });
-    expect((await client(bare).run("legacy_status", {})).text).toContain("not set up; run `omg config set legacy.root");
+    try {
+      engine = await startEngine({ home: bare, modules: [legacyModule()] });
+      expect((await client(bare).run("legacy_status", {})).text).toContain("not set up; run `omg config set legacy.root");
+    } finally {
+      rmSync(bare, { recursive: true, force: true });
+    }
   });
 });
 

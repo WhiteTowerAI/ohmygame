@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -18,6 +18,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await engine.close();
+  rmSync(home, { recursive: true, force: true });
 });
 
 async function request(pathname: string, init: RequestInit & { cwd?: string } = {}) {
@@ -205,6 +206,8 @@ describe("client", () => {
   test("connectLocal finds the engine from its home", async () => {
     const local = await connectLocal({ home, cwd: "/x" });
     expect(local.url).toBe(engine.url);
-    await expect(connectLocal({ home: mkdtempSync(path.join(os.tmpdir(), "omg-none-")) })).rejects.toThrow(/omg status/);
+    const none = mkdtempSync(path.join(os.tmpdir(), "omg-none-"));
+    await expect(connectLocal({ home: none })).rejects.toThrow(/omg status/);
+    rmSync(none, { recursive: true });
   });
 });

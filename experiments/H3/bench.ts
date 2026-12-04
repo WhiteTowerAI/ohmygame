@@ -2,7 +2,7 @@
 // Builds the release binary, runs it in a temp home and fails if a target is missed.
 // RUNS=40 by default; the cold start runs RUNS / 4 times.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, statSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -46,6 +46,7 @@ const rows = [
   cold,
 ];
 stop();
+rmSync(home, { recursive: true, force: true });
 
 const targets: Record<string, number> = { [cold.name]: 1500 };
 const readTarget = 100;
