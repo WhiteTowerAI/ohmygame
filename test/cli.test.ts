@@ -225,6 +225,54 @@ describe("with the engine", () => {
     expect(existsSync(path.join(home, "nothing"))).toBe(false);
   });
 
+  test("omg export packs a project; omg new --from starts one from that zip, a zipped folder, a folder or a page's upload", async () => {
+    expect(omg("new", "packed").code).toBe(0);
+    const game = path.join(home, "packed");
+    const put = (file: string, text = "x") => {
+      mkdirSync(path.dirname(path.join(game, file)), { recursive: true });
+      writeFileSync(path.join(game, file), text);
+    };
+    // Travels: the game, its canvas, chats and generated media. Stays: dependencies, history, keys, running state.
+    for (const file of ["canvas/index.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", ".ohmygame/assets.json", ".env.example"]) put(file);
+    for (const file of ["node_modules/lib/index.js", ".git/HEAD", ".env", ".env.local", ".ohmygame/jobs/j1.json", ".ohmygame/playtest/1/shot.png", ".ohmygame/share.json", "assets/.DS_Store"]) put(file);
+    const exported = run({ home, cwd: game }, ["export", "--json"]);
+    expect(exported.code).toBe(0);
+    expect(JSON.parse(exported.stdout).result.data).toMatchObject({ file: path.join(home, "packed.zip"), files: 9 });
+    const unpacked = path.join(home, "packed-unzipped");
+    expect((await unzip(readFileSync(path.join(home, "packed.zip")), unpacked, { maxFiles: 100, maxBytes: 10_000_000 })).sort()).toEqual([
+      ".env.example", ".gitignore", ".ohmygame/assets.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", "canvas/index.json", "game.js", "index.html", "ohmygame.json",
+    ]);
+    expect(run({ home, cwd: game }, ["export"])).toMatchObject({ code: 1, stderr: expect.stringContaining("packed.zip is already there; give another name.") });
+
+    expect(omg("new", "moved", "--from", "packed.zip")).toMatchObject({ code: 0, stdout: "Made moved from packed.zip: 9 files.\nNext: cd moved && omg play" });
+    expect(readFileSync(path.join(home, "moved/.ohmygame/chats/c1.jsonl"), "utf8")).toBe("x");
+    expect(omg("projects").stdout).toContain(path.join(home, "moved"));
+
+    // Someone's game: a zipped folder, without ohmygame.json, its node_modules left behind.
+    const theirs = path.join(home, "theirs");
+    mkdirSync(path.join(theirs, "space/node_modules/x"), { recursive: true });
+    writeFileSync(path.join(theirs, "space/index.html"), "<title>Space</title>");
+    writeFileSync(path.join(theirs, "space/node_modules/x/a.js"), "x");
+    await writeZip(theirs, [{ path: "space/index.html", bytes: 20 }, { path: "space/node_modules/x/a.js", bytes: 1 }], path.join(home, "space.zip"));
+    expect(omg("new", "space-copy", "--from", "space.zip")).toMatchObject({ code: 0, stdout: expect.stringContaining("Made space-copy from space.zip: 1 file, and ohmygame.json.") });
+    expect([existsSync(path.join(home, "space-copy/index.html")), existsSync(path.join(home, "space-copy/node_modules")), existsSync(path.join(home, "space-copy/ohmygame.json"))]).toEqual([true, false, true]);
+    expect(omg("new", "space-folder", "--from", "theirs/space")).toMatchObject({ code: 0, stdout: expect.stringContaining("Made space-folder from space: 1 file, and ohmygame.json.") });
+    expect(omg("new", "theirs/space/inner", "--from", "theirs/space")).toMatchObject({ code: 2, stderr: expect.stringContaining("The new project can't be inside the folder it starts from.") });
+    writeFileSync(path.join(home, "not.zip"), "hello");
+    expect(omg("new", "broken", "--from", "not.zip")).toMatchObject({ code: 2, stderr: expect.stringContaining("not.zip isn't a ZIP.") });
+    expect(existsSync(path.join(home, "broken"))).toBe(false);
+    expect(omg("new", "both", "--from", "not.zip", "--template", "phaser")).toMatchObject({ code: 2, stderr: expect.stringContaining("Start from a template, an example or --from, only one.") });
+
+    // The new-project dialog uploads a dropped ZIP, then starts from it; the upload is gone afterwards.
+    const endpoint = JSON.parse(readFileSync(path.join(home, "run/endpoint.json"), "utf8")) as { url: string; token: string };
+    const uploaded = await fetch(`${endpoint.url}/v1/uploads`, { method: "PUT", headers: { authorization: `Bearer ${endpoint.token}` }, body: readFileSync(path.join(home, "space.zip")) });
+    const { path: upload } = (await uploaded.json()) as { path: string };
+    expect([uploaded.status, path.dirname(upload)]).toEqual([200, path.join(home, "uploads")]);
+    expect(omg("new", "from-page", "--from", upload)).toMatchObject({ code: 0, stdout: expect.stringContaining("1 file, and ohmygame.json.") });
+    expect(existsSync(upload)).toBe(false);
+    expect((await fetch(`${endpoint.url}/v1/uploads`, { method: "PUT", body: "x" })).status).toBe(401);
+  });
+
   test("a plugin's template starts a project: omg plugin add, omg templates, omg new --template", () => {
     const kit = path.join(home, "kit");
     mkdirSync(path.join(kit, "starts/tiny"), { recursive: true });

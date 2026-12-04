@@ -1,8 +1,9 @@
 // The engine as a web server: the app, browser sign-in, and GET /v1/files.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 
@@ -75,6 +76,22 @@ describe("web UI", () => {
     // A game preview on another local port is the same site, but not the same origin.
     expect((await call({ "x-omg-web": "1", origin: "http://127.0.0.1:1234" })).status).toBe(401);
     expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie: "omg_session=forged" } })).status).toBe(401);
+  });
+
+  test("a folder the page packs uploads with the web header and starts a project as it was", async () => {
+    const cookie = await signIn();
+    const picked = [
+      { path: "index.html", file: new File(["<title>Drop</title>"], "index.html") },
+      { path: "art/ship 1.png", file: new File([new Uint8Array([137, 80, 78, 71, 0, 255])], "ship 1.png") },
+      { path: "说明.txt", file: new File(["你好"], "说明.txt") },
+    ];
+    const zip = await zipFiles(picked);
+    const upload = (headers: Record<string, string>) => fetch(`${engine.url}/v1/uploads`, { method: "PUT", headers: { cookie, ...headers }, body: zip });
+    expect((await upload({})).status).toBe(401);
+    const sent = await upload({ "x-omg-web": "1" });
+    const { path: file } = (await sent.json()) as { path: string };
+    await tokenClient(home).run("project_new", { folder: "dropped", from: file });
+    expect([readFileSync(path.join(home, "dropped/index.html"), "utf8"), [...readFileSync(path.join(home, "dropped/art/ship 1.png"))], readFileSync(path.join(home, "dropped/说明.txt"), "utf8"), existsSync(file)]).toEqual(["<title>Drop</title>", [137, 80, 78, 71, 0, 255], "你好", false]);
   });
 
   test("GET /v1/files serves known projects' files only", async () => {

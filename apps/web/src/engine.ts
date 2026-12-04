@@ -1,6 +1,6 @@
 // The page the engine served talks to that engine, signed in by its cookie.
 import { EngineClient } from "@omg/client";
-import type { EngineEvent, JobState } from "@omg/protocol";
+import { type EngineEvent, type JobState, WEB_HEADER } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
 import { language, t } from "./i18n.ts";
 
@@ -22,6 +22,14 @@ export interface Project {
   missing: boolean;
   lastUsedAt: string;
   cover?: string;
+}
+
+/** Sends a file to the engine (PUT /v1/uploads) and returns where it keeps it, for an entry such as `project_new --from`. */
+export async function upload(body: Blob): Promise<string> {
+  const response = await fetch("/v1/uploads", { method: "PUT", headers: { [WEB_HEADER]: "1" }, body });
+  const answer = (await response.json().catch(() => ({}))) as { ok?: boolean; path?: string; error?: { message?: string } };
+  if (!response.ok || !answer.path) throw new Error(answer.error?.message ?? `${response.status}`);
+  return answer.path;
 }
 
 export async function listProjects(): Promise<Project[]> {

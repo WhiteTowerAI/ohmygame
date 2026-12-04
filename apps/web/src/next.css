@@ -709,3 +709,47 @@ textarea.prompt-editor {
 .projects-missing {
   margin-bottom: var(--space-4);
 }
+
+/* Starting from a game's ZIP or folder: a dashed box that takes a drop, or shows what was chosen. */
+.new-project-drop {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 88px;
+  padding: var(--space-3) var(--space-4);
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.new-project-drop:not(:has(.new-project-drop-text)) {
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+}
+
+.new-project-drop.is-over {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.new-project-drop-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.new-project-drop-text strong {
+  overflow: hidden;
+  color: var(--color-text);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-project-drop-actions {
+  display: flex;
+  gap: var(--space-2);
+}

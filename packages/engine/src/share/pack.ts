@@ -160,14 +160,14 @@ export async function builtFolder(root: string): Promise<{ folder: string; build
 const STORED = new Set([".avif", ".gif", ".jpeg", ".jpg", ".png", ".webp", ".m4a", ".mp3", ".ogg", ".mp4", ".mov", ".webm", ".woff2", ".zip", ".glb", ".wasm"]);
 
 /** Writes `files` from `folder` as a zip at `out`, `replaced` ones with other contents. Timestamps are fixed, so the same files give the same zip. */
-export async function writeZip(folder: string, files: PackFile[], out: string, maxBytes = MAX_SHARE_BYTES, replaced: Record<string, Buffer> = {}): Promise<{ bytes: number; sha256: string }> {
-  if (files.length > 0xffff) throw new EngineError("invalid_input", `The game has ${files.length} files, more than sharing takes (65,535).`);
+export async function writeZip(folder: string, files: PackFile[], out: string, maxBytes = MAX_SHARE_BYTES, replaced: Record<string, Buffer> = {}, purpose = "sharing"): Promise<{ bytes: number; sha256: string }> {
+  if (files.length > 0xffff) throw new EngineError("invalid_input", `The game has ${files.length} files, more than ${purpose} takes (65,535).`);
   const handle = await open(out, "wx", 0o600);
   const hash = createHash("sha256");
   let offset = 0;
   const write = async (buffer: Buffer) => {
     offset += buffer.length;
-    if (offset > maxBytes) throw new EngineError("invalid_input", `The game is larger than ${maxBytes / 1024 / 1024} MB packed, more than sharing takes.`);
+    if (offset > maxBytes) throw new EngineError("invalid_input", `The game is larger than ${maxBytes / 1024 / 1024} MB packed, more than ${purpose} takes.`);
     hash.update(buffer);
     await handle.write(buffer);
   };

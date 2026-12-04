@@ -29,6 +29,8 @@ own, point it at an OhMyGame checkout (its dependencies installed):
 ```sh
 bun run omg config set legacy.root ~/Git/ohmygame
 cd some/game && bun run omg init && bun run omg gen image "a pixel spaceship"
+bun run omg export game.zip   # in a project: the files that move with it, without node_modules, .git or .env
+bun run omg new copy --from game.zip   # or a game's folder; the new-project dialog takes a drop
 ```
 
 The engine keeps its state in `~/.ohmygame-next` (or `OMG_HOME`) and stops
@@ -101,6 +103,7 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `POST /v1/jobs/<id>/cancel` | Cancels it |
 | `GET /v1/events?since=<id>` | Server-sent events |
 | `GET /v1/files?root=&path=` | A file of a known project, for `<img>` |
+| `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
 | `POST /v1/login` | Trades `omg open`'s one-time code for the web UI's cookie |
 | `POST /v1/pair` | Trades `omg pair`'s code for a paired device's cookie (network listener only) |
 | `GET /auth/callback/<id>` | Where the browser comes back after `omg login github` (this computer only) |

@@ -1,12 +1,14 @@
 // The project list, as OhMyGame's Projects page (projects.tsx, project-card.tsx): a search and "New project" above
 // cards with the latest playtest's picture, newest use first.
-import { type FormEvent, useEffect, useState } from "react";
+import { type DragEvent, type FormEvent, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { ago, engine, type Project } from "../engine.ts";
+import { ago, engine, type Project, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { Plus, Spinner } from "../icons.ts";
+import { Archive, FolderOpen, Plus, Spinner } from "../icons.ts";
 import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
 import { Alert, Button, Dialog, Empty, Field, Input, SearchInput, SegmentedControl, Select } from "../ui/index.ts";
+import { filesInEntry, filesInPicked } from "../pick.ts";
+import { type PickedFile, zipFiles } from "../zip.ts";
 import { Generating } from "./parts.tsx";
 import { type Check, checkTitle } from "./settings.tsx";
 
@@ -134,18 +136,51 @@ const exampleText = (example: Example) => {
   return t(key) === key ? example.description : t(key);
 };
 
+/** A game to start from, dropped or picked: a ZIP as it is, or a folder's files, packed when the project is made. */
+type Source = { name: string; zip: File } | { name: string; files: PickedFile[] };
+
+const fileSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
+
 function NewProject({ suggested, onClose }: { suggested: string; onClose: () => void }) {
   const [folder, setFolder] = useState(suggested);
   const [templates, setTemplates] = useState<Template[]>();
   const [template, setTemplate] = useState<string>();
   const [examples, setExamples] = useState<Example[]>([]);
   const [example, setExample] = useState<string>();
-  const [from, setFrom] = useState<"template" | "example">("template");
-  // Starting from an example names the folder after it, until the person names it.
+  const [from, setFrom] = useState<"template" | "example" | "file">("template");
+  const [source, setSource] = useState<Source>();
+  const [over, setOver] = useState(false);
+  const zipInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
+  // Starting from an example or a game names the folder after it, until the person names it.
   const [named, setNamed] = useState(false);
+  const nameAfter = (name: string) => {
+    if (!named) setFolder(`${suggested.slice(0, suggested.lastIndexOf("/") + 1)}${name}`);
+  };
   const pickExample = (id: string) => {
     setExample(id);
-    if (!named) setFolder(`${suggested.slice(0, suggested.lastIndexOf("/") + 1)}${id}`);
+    nameAfter(id);
+  };
+  const choose = (chosen: Source) => {
+    setFrom("file");
+    setSource(chosen);
+    setError(undefined);
+    nameAfter(chosen.name.replace(/\.zip$/i, "").replace(/[^\w.-]+/g, "-") || "my-game");
+  };
+  // A ZIP or a folder dropped anywhere on the dialog.
+  const drop = async (event: DragEvent) => {
+    event.preventDefault();
+    setOver(false);
+    const item = [...event.dataTransfer.items].find((each) => each.kind === "file");
+    const entry = item?.webkitGetAsEntry();
+    const file = item?.getAsFile();
+    try {
+      if (entry?.isDirectory) choose({ name: entry.name, files: await filesInEntry(entry as FileSystemDirectoryEntry) });
+      else if (file && /\.zip$/i.test(file.name)) choose({ name: file.name, zip: file });
+      else setError(t("newProject.dropWhat"));
+    } catch (cause) {
+      setError(cause instanceof Error && cause.message === "tooMany" ? t("newProject.tooMany") : String(cause));
+    }
   };
   useEffect(() => {
     void engine
@@ -171,7 +206,8 @@ function NewProject({ suggested, onClose }: { suggested: string; onClose: () => 
     setBusy(true);
     setError(undefined);
     try {
-      const start = from === "example" && example ? { example } : template ? { template } : {};
+      let start: Record<string, string> = from === "example" && example ? { example } : template ? { template } : {};
+      if (from === "file" && source) start = { from: await upload("zip" in source ? source.zip : await zipFiles(source.files)) };
       const made = (await engine.run("project_new", { folder: folder.trim(), ...start })).data as { root: string };
       navigate(projectPath({ name: made.root.slice(made.root.lastIndexOf("/") + 1) }));
     } catch (cause) {
@@ -192,29 +228,93 @@ function NewProject({ suggested, onClose }: { suggested: string; onClose: () => 
           <Button variant="ghost" onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button variant="primary" type="submit" form="new-project" disabled={busy || !folder.trim()} icon={busy ? <Spinner size="md" aria-hidden="true" /> : undefined}>
+          <Button variant="primary" type="submit" form="new-project" disabled={busy || !folder.trim() || (from === "file" && !source)} icon={busy ? <Spinner size="md" aria-hidden="true" /> : undefined}>
             {t("newProject.create")}
           </Button>
         </>
       }
     >
-      <form id="new-project" className="new-project-form" onSubmit={submit}>
-        {examples.length ? (
-          <SegmentedControl
-            label={t("newProject.startFrom")}
-            value={from}
-            options={[
-              { value: "template", label: t("newProject.fromTemplate") },
-              { value: "example", label: t("newProject.fromExample") },
-            ]}
-            onChange={(next) => {
-              setFrom(next);
-              if (next === "example" && !example && examples[0]) pickExample(examples[0].id);
-              if (next === "template" && !named) setFolder(suggested);
-            }}
-          />
-        ) : null}
-        {from === "example" ? (
+      <form
+        id="new-project"
+        className="new-project-form"
+        onSubmit={submit}
+        onDragOver={(event) => {
+          if (![...event.dataTransfer.types].includes("Files")) return;
+          event.preventDefault();
+          setOver(true);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(false);
+        }}
+        onDrop={(event) => void drop(event)}
+      >
+        <SegmentedControl
+          label={t("newProject.startFrom")}
+          value={from}
+          options={[
+            { value: "template", label: t("newProject.fromTemplate") },
+            ...(examples.length ? [{ value: "example" as const, label: t("newProject.fromExample") }] : []),
+            { value: "file", label: t("newProject.fromFile") },
+          ]}
+          onChange={(next) => {
+            setFrom(next);
+            setError(undefined);
+            if (next === "example" && !example && examples[0]) pickExample(examples[0].id);
+            if (next === "example" && example) nameAfter(example);
+            if (next === "file" && source) nameAfter(source.name.replace(/\.zip$/i, ""));
+            if (next === "template" && !named) setFolder(suggested);
+          }}
+        />
+        {from === "file" ? (
+          <div className={`new-project-drop${over ? " is-over" : ""}`}>
+            {source ? (
+              <>
+                {"zip" in source ? <Archive size="lg" aria-hidden="true" /> : <FolderOpen size="lg" aria-hidden="true" />}
+                <div className="new-project-drop-text">
+                  <strong>{source.name}</strong>
+                  <span>{"zip" in source ? fileSize(source.zip.size) : source.files.length === 1 ? t("newProject.oneFile") : t("newProject.files", { count: source.files.length })}</span>
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => setSource(undefined)}>
+                  {t("newProject.change")}
+                </Button>
+              </>
+            ) : (
+              <>
+                <span>{t("newProject.drop")}</span>
+                <div className="new-project-drop-actions">
+                  <Button size="sm" onClick={() => zipInput.current?.click()}>
+                    {t("newProject.chooseZip")}
+                  </Button>
+                  <Button size="sm" onClick={() => folderInput.current?.click()}>
+                    {t("newProject.chooseFolder")}
+                  </Button>
+                </div>
+              </>
+            )}
+            <input
+              ref={zipInput}
+              type="file"
+              accept=".zip,application/zip"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) choose({ name: file.name, zip: file });
+                event.target.value = "";
+              }}
+            />
+            <input
+              ref={folderInput}
+              type="file"
+              hidden
+              {...{ webkitdirectory: "" }}
+              onChange={(event) => {
+                const files = event.target.files;
+                if (files?.length) choose({ name: files[0]!.webkitRelativePath.split("/")[0] ?? "game", files: filesInPicked(files) });
+                event.target.value = "";
+              }}
+            />
+          </div>
+        ) : from === "example" ? (
           <Field label={t("newProject.fromExample")}>
             {(field) => (
               <Select

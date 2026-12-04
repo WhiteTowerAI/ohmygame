@@ -10,6 +10,8 @@ import { EngineError } from "../errors.ts";
 import { serveFile } from "../files.ts";
 import type { EngineModule } from "../module.ts";
 import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
+import { UPLOADS } from "../server.ts";
+import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
 import { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
 import { ProjectRegistry } from "./registry.ts";
@@ -20,6 +22,8 @@ export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./pat
 export function projectModule(): EngineModule {
   return ({ home, catalog, config, log, onCall, route }) => {
     const registry = ProjectRegistry.for(home);
+    // Uploads a page left behind (a dialog closed before starting the project).
+    void forgetUploads(path.join(home, UPLOADS), DAY_MS);
     // GET /v1/example-cover?id=<example>: the covers the new-project dialog shows.
     route("example-cover", async (url, response) => {
       const cover = coverOf(url.searchParams.get("id") ?? "");
@@ -83,7 +87,7 @@ export function projectModule(): EngineModule {
         name: "project_new",
         command: ["new"],
         summary: "Make a new web game project to start from",
-        description: `Makes the folder with a small playable web game from a template (index.html, game.js, ${PROJECT_FILE}): a player moved with the arrow keys, WASD or by holding a finger on the screen, a score, and the window.__OHMYGAME_PLAYTEST__ hook \`omg play\` reads. Replace it with the real game. Templates: canvas (Canvas 2D, no library; the default), phaser (Phaser 4) and three (three.js), with the library copied into vendor/ so no network or build step is needed; plugins add theirs as <plugin>/<template>. \`omg templates\` lists them all. The folder must not exist yet, or be empty.`,
+        description: `Makes the folder with a small playable web game from a template (index.html, game.js, ${PROJECT_FILE}): a player moved with the arrow keys, WASD or by holding a finger on the screen, a score, and the window.__OHMYGAME_PLAYTEST__ hook \`omg play\` reads. Replace it with the real game. Templates: canvas (Canvas 2D, no library; the default), phaser (Phaser 4) and three (three.js), with the library copied into vendor/ so no network or build step is needed; plugins add theirs as <plugin>/<template>. \`omg templates\` lists them all. --from <zip or folder> starts from a game instead: an \`omg export\` ZIP, the old app's, any zipped game folder (one folder at the top is taken as the game) or a folder, copied without node_modules, .git, .env files or the running state of the computer it came from. The folder must not exist yet, or be empty.`,
         risk: "write",
         scope: "global",
         positional: ["folder"],
@@ -91,9 +95,10 @@ export function projectModule(): EngineModule {
           folder: Type.String({ minLength: 1, description: "The folder to make, relative to here, or ~/..." }),
           template: Type.Optional(Type.String({ minLength: 1, description: `What to start from; \`omg templates\` lists them. Default ${DEFAULT_TEMPLATE}` })),
           example: Type.Optional(Type.String({ minLength: 1, description: "Start from a finished example game instead (`omg examples` lists them); downloaded the first time" })),
+          from: Type.Optional(Type.String({ minLength: 1, description: "Start from a game's .zip or folder instead, such as one `omg export` made" })),
         }),
         async run(input, context) {
-          if (input.example && input.template) throw new EngineError("invalid_input", "Start from a template or an example, not both.");
+          if ([input.example, input.template, input.from].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Start from a template, an example or --from, only one.");
           const example = input.example ? exampleCatalog().examples.find((candidate) => candidate.id === input.example) : undefined;
           if (input.example && !example) throw new EngineError("invalid_input", `There is no example ${input.example}; there are ${exampleCatalog().examples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
           const templates = await allTemplates(home);
@@ -109,6 +114,26 @@ export function projectModule(): EngineModule {
           });
           if (present.some((name) => name !== ".DS_Store")) throw new EngineError("conflict", `${input.folder} already has files in it; use \`omg init\` there to make it a project as it is.`);
           const next = `Next: cd ${/\s/.test(input.folder) ? JSON.stringify(input.folder) : input.folder} && omg play`;
+          if (input.from) {
+            const source = path.resolve(context.cwd ?? process.cwd(), input.from.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir()));
+            let copied: string[];
+            try {
+              copied = await startFrom(source, root, context.progress);
+            } catch (cause) {
+              // Only what this made: the folder was empty or not there.
+              for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
+              throw cause;
+            } finally {
+              // A page's upload (PUT /v1/uploads) is used once.
+              if (path.dirname(source) === path.join(home, UPLOADS)) await rm(source, { force: true });
+            }
+            const made = !copied.includes(PROJECT_FILE);
+            if (made) await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
+            const playable = copied.includes("index.html") || copied.includes("package.json") || !made;
+            await remember(await realpath(root), true);
+            const notes = [`Made ${input.folder} from ${path.basename(source)}: ${copied.length} file${copied.length === 1 ? "" : "s"}${made ? `, and ${PROJECT_FILE}` : ""}.`, ...(playable ? [] : ["It has no index.html at the top, so there is nothing to play yet."]), next];
+            return { text: notes.join("\n"), data: { root: await realpath(root), from: source, files: copied.length } };
+          }
           if (example) {
             try {
               await copyExample(home, config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL, example, root, context.progress);
@@ -136,6 +161,31 @@ export function projectModule(): EngineModule {
             text: `Made ${input.folder} from the ${template!.title} template: ${files.join(", ")}.\n${next}`,
             data: { root: await realpath(root), template: template!.name, files },
           };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_export",
+        command: ["export"],
+        summary: "Pack this project into a ZIP, to move it or give it to someone",
+        description: `Writes the project's files into a new .zip (not replacing one): the game, ${PROJECT_FILE}, the canvas, the chats and the generated media, without node_modules, .git, .env files, a build the game's build script makes again, or what only this computer needs (running jobs, playtests, the share link, checkpoints). \`omg new <folder> --from <zip>\` starts a project from it, here or on another computer.`,
+        risk: "write",
+        scope: "project",
+        positional: ["file"],
+        input: Type.Object({
+          file: Type.Optional(Type.String({ minLength: 1, description: "The .zip to write; <project>.zip next to the project by default" })),
+        }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const named = input.file ? input.file.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir()) : path.join(path.dirname(root), `${path.basename(root)}.zip`);
+          const out = path.resolve(context.cwd ?? process.cwd(), named.toLowerCase().endsWith(".zip") ? named : `${named}.zip`);
+          context.progress(`Packing ${path.basename(root)}`);
+          const { files, bytes } = await exportProject(root, out).catch((cause: NodeJS.ErrnoException) => {
+            if (cause.code === "EEXIST") throw new EngineError("conflict", `${out} is already there; give another name.`);
+            throw cause;
+          });
+          return { text: `Wrote ${out}: ${files} file${files === 1 ? "" : "s"}, ${size(bytes)}. \`omg new <folder> --from ${path.basename(out)}\` starts a project from it.`, data: { root, file: out, files, bytes }, files: [out] };
         },
       }),
     );

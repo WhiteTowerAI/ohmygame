@@ -1,4 +1,9 @@
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
+import path from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { CHAT_HEADER, CWD_HEADER, HTTP_STATUS, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
 import { Default } from "typebox/value";
@@ -14,6 +19,9 @@ import { serveApp, sessionCookie, type WebAccess } from "./web.ts";
 export type RouteHandler = (url: URL, response: ServerResponse) => Promise<void>;
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+/** Where PUT /v1/uploads keeps files, in the engine's home; the entry that takes one removes it. */
+export const UPLOADS = "uploads";
 /** Below Codex's 60-second MCP timeout and Claude Code's 2-minute Bash default. */
 export const DEFAULT_WAIT_MS = 45_000;
 const MAX_WAIT_MS = 5 * 60_000;
@@ -113,6 +121,7 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "POST jobs" && parts.length === 4 && parts[3] === "cancel")
       return sendJob(response, options.jobs.cancel(parts[2]!));
     if (route === "GET events" && parts.length === 2) return stream(request, response, Number(url.searchParams.get("since") ?? 0) || 0);
+    if (route === "PUT uploads" && parts.length === 2) return upload(request, response);
     const handler = request.method === "GET" && parts.length === 2 ? options.routes?.get(parts[1]!) : undefined;
     if (handler) return handler(url, response);
     return fail(response, new EngineError("not_found", `No route ${request.method} ${url.pathname}`));
@@ -173,6 +182,27 @@ export function createEngineServer(options: ServerOptions): Server {
       about,
     );
     return sendJob(response, await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS)));
+  }
+
+  /** PUT /v1/uploads: a file from a page (a game's ZIP to start from), kept in <home>/uploads for an entry to take. */
+  async function upload(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const folder = path.join(options.home, UPLOADS);
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    const file = path.join(folder, `${randomUUID()}.zip`);
+    let size = 0;
+    const limit = new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+        size += chunk.length;
+        done(size > MAX_UPLOAD_BYTES ? new EngineError("invalid_input", `The file is larger than ${MAX_UPLOAD_BYTES / 1024 ** 3} GB.`) : null, chunk);
+      },
+    });
+    try {
+      await pipeline(request, limit, createWriteStream(file, { flags: "wx", mode: 0o600 }));
+    } catch (cause) {
+      await rm(file, { force: true });
+      throw cause instanceof EngineError ? cause : new EngineError("failed", `The upload stopped: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+    return send(response, 200, { ok: true, path: file, bytes: size });
   }
 
   function stream(request: IncomingMessage, response: ServerResponse, since: number): void {
