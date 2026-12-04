@@ -54,18 +54,20 @@ export function CanvasNodeRenameInput({ name, placeholder, maxLength = 200, onFi
   />;
 }
 
-export function CanvasNodeLabel({ icon: Icon, label, details, titleEditor, trailing, className = "" }: {
+export function CanvasNodeLabel({ icon: Icon, label, details, titleEditor, trailing, maxLength, className = "" }: {
   icon: IconComponent;
   label: string;
   details?: CanvasNodeDetails;
   titleEditor?: ReactNode;
   trailing?: ReactNode;
+  /** The longest name the node's type stores, when it is shorter than the usual limit. */
+  maxLength?: number;
   className?: string;
 }) {
   const title = details?.title;
   return <header className={`canvas-media-node-label canvas-node-label ${className}`} title={details?.description}>
     <Icon size={14} />
-    {details?.rename ? <CanvasNodeRenameInput name={title || label} placeholder={label} onFinish={details.rename} /> : title ? <span title={title}>{title}</span> : titleEditor ?? <span title={label}>{label}</span>}
+    {details?.rename ? <CanvasNodeRenameInput name={title || label} placeholder={label} {...(maxLength ? { maxLength } : {})} onFinish={details.rename} /> : title ? <span title={title}>{title}</span> : titleEditor ?? <span title={label}>{label}</span>}
     {trailing ? <div className="canvas-node-meta">{trailing}</div> : null}
     {details?.byAgent ? <small className="canvas-node-status is-accent" title={t("canvasNode.byAgentHint")}>{t("canvasNode.byAgent")}</small> : null}
     {details?.versions ? <CanvasNodeVersions {...details.versions} /> : null}

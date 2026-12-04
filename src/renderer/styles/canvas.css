@@ -106,7 +106,7 @@
   margin-left: var(--space-2);
 }
 
-.canvas-flow[data-zoomed-out] .react-flow__node:not(.selected) .canvas-node-label {
+.canvas-flow[data-zoomed-out] .react-flow__node:not(.selected, .react-flow__node-group) .canvas-node-label {
   visibility: hidden;
 }
 
@@ -330,20 +330,16 @@
   box-shadow: 0 0 0 var(--canvas-px, 1px) var(--color-accent);
 }
 
-.canvas-text-output .canvas-media-node-label {
-  padding: 0 11px;
-}
-
+/* The text fills its frame, as a document's does; the frame is its only border. */
 .canvas-text-output > textarea {
   display: block;
-  width: calc(100% - 20px);
-  margin: 0 10px 10px;
-  padding: 9px 10px;
+  width: 100%;
+  padding: var(--space-3) var(--space-4);
   resize: none;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  border: 0;
+  border-radius: 0;
   outline: 0;
-  background: var(--canvas-editor-surface);
+  background: transparent;
   color: var(--color-text);
   font: inherit;
   font-size: var(--text-lg);
@@ -431,10 +427,48 @@
 /* A label above a node's frame is drawn at
    screen size, standing on the frame and as wide as it, so a long title is cut
    at the frame's edge. */
-:is(.canvas-media-node, .design-document-node) > .canvas-node-label {
+:is(.canvas-media-node, .design-document-node, .canvas-plugin-node) > .canvas-node-label {
   width: calc(100% * var(--canvas-zoom, 1));
   transform-origin: left bottom;
   scale: var(--canvas-chrome-scale, 1);
+}
+
+/* A group is a frame behind what it holds, named above it like any node.
+   Groups lay out large areas and are read zoomed out, so their names stay
+   then. The name is what takes the pointer: dragging it moves the group. */
+.canvas-group-node {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  border: var(--canvas-px, 1px) solid var(--color-border-strong);
+  border-radius: var(--canvas-node-radius, var(--radius-lg));
+  background: color-mix(in srgb, var(--color-text) 3%, transparent);
+  text-align: start;
+  transition: border-color var(--duration-fast), box-shadow var(--duration-fast);
+}
+
+.canvas-group-node.is-selected {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 var(--canvas-px, 1px) var(--color-accent);
+}
+
+.canvas-group-node .react-flow__resize-control {
+  pointer-events: auto;
+}
+
+.canvas-group-node > .canvas-node-label {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  width: calc(100% * var(--canvas-zoom, 1));
+  transform-origin: left bottom;
+  scale: var(--canvas-chrome-scale, 1);
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.canvas-group-node.is-selected > .canvas-node-label {
+  color: var(--color-text);
 }
 
 .canvas-node.is-selected .canvas-media-node-label {
@@ -615,109 +649,68 @@
   opacity: 0.4;
 }
 
-/* A plugin's node: one row and port per input, then its output. */
+/* A plugin's node, drawn as a built-in one: its label above a frame that shows its output. */
 .canvas-plugin-node {
-  width: 320px;
+  width: 360px;
   overflow: visible;
-}
-
-.canvas-plugin-inputs {
-  display: flex;
-  flex-direction: column;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.canvas-plugin-input {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 6px;
-  padding: 6px 12px;
-  font-size: var(--text-xs);
-}
-
-.canvas-plugin-input-title {
-  color: var(--color-text-secondary);
-  font-weight: var(--weight-semibold);
-}
-
-.canvas-plugin-input-title small {
-  margin-left: 4px;
-  color: var(--color-text-tertiary);
-  font-weight: var(--weight-regular);
-}
-
-.canvas-plugin-source {
-  display: inline-flex;
-  max-width: 100%;
-  align-items: center;
-  gap: 2px;
-  padding: 1px 2px 1px 6px;
-  border-radius: var(--radius-pill);
-  background: var(--color-surface-raised);
-}
-
-.canvas-plugin-source > span {
-  overflow: hidden;
-  max-width: 160px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.canvas-plugin-source button {
-  display: inline-grid;
-  width: 16px;
-  height: 16px;
-  place-items: center;
-  padding: 0;
   border: 0;
-  border-radius: 50%;
   background: transparent;
-  color: var(--color-text-tertiary);
 }
 
-.canvas-plugin-source button:hover:not(:disabled) {
-  color: var(--color-text);
-}
-
-.canvas-plugin-empty {
-  color: var(--color-text-tertiary);
+.canvas-plugin-node:hover,
+.canvas-plugin-node.is-selected {
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .canvas-plugin-output {
   display: grid;
-  min-height: 140px;
+  min-height: 160px;
+  overflow: hidden;
   place-items: center;
-  padding: 10px;
+  border: var(--canvas-px, 1px) solid var(--color-border);
+  border-radius: var(--canvas-node-radius, var(--radius-lg));
+  background: var(--canvas-editor-stage);
+  transition: border-color var(--duration-fast), box-shadow var(--duration-fast);
+}
+
+.canvas-plugin-node:hover .canvas-plugin-output {
+  border-color: var(--color-border-strong);
+}
+
+.canvas-plugin-node.is-selected .canvas-plugin-output {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 var(--canvas-px, 1px) var(--color-accent);
 }
 
 .canvas-plugin-output img,
 .canvas-plugin-output video {
-  max-width: 100%;
-  max-height: 280px;
-  border-radius: var(--radius-sm);
+  display: block;
+  width: 100%;
+  max-height: 360px;
+  object-fit: contain;
 }
 
 .canvas-plugin-output audio {
-  width: 100%;
+  width: calc(100% - 24px);
 }
 
+/* Words a plugin wrote read as a text node's do. */
 .canvas-plugin-text {
   overflow: auto;
-  max-height: 220px;
+  max-height: 280px;
   margin: 0;
+  padding: var(--space-3) var(--space-4);
   justify-self: stretch;
-  font-size: var(--text-sm);
+  align-self: start;
+  font-size: var(--text-lg);
   line-height: 1.5;
   white-space: pre-wrap;
 }
 
 .canvas-plugin-off,
 .canvas-plugin-error {
-  margin: 0;
-  padding: 0 12px 10px;
+  margin: 6px 0 0;
   font-size: var(--text-xs);
   line-height: 1.4;
 }
@@ -730,15 +723,100 @@
   color: var(--color-danger);
 }
 
-.canvas-node > .canvas-plugin-output-handle {
-  top: 50%;
+.canvas-node > .canvas-plugin-port {
+  top: calc(50% + var(--canvas-card-title-height, 28px) / 2);
 }
 
 .canvas-plugin-description {
-  margin: 0 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 10px;
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
   line-height: 1.4;
+}
+
+.canvas-plugin-description small {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+/* Its inputs, each with what it reads, in the form. */
+.canvas-plugin-inputs {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.canvas-plugin-input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  min-height: 24px;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-xs);
+}
+
+.canvas-plugin-input-title {
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-plugin-input-title small {
+  margin-left: 4px;
+  color: var(--color-text-tertiary);
+}
+
+.canvas-plugin-sources {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.canvas-plugin-source {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 2px 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.canvas-plugin-source > span {
+  overflow: hidden;
+  max-width: 160px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-plugin-source button,
+.canvas-plugin-pick {
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.canvas-plugin-source button:hover:not(:disabled),
+.canvas-plugin-pick:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.canvas-plugin-empty {
+  color: var(--color-text-tertiary);
 }
 
 .canvas-plugin-params {
@@ -749,10 +827,16 @@
 
 .canvas-plugin-param {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   align-items: center;
   gap: 8px;
   font-size: var(--text-xs);
+}
+
+/* Words a setting takes get the whole width, below its name. */
+.canvas-plugin-param.is-text {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
 }
 
 .canvas-plugin-param > span {
@@ -763,14 +847,20 @@
 }
 
 .canvas-plugin-param input:not([type="checkbox"]),
-.canvas-plugin-param select {
+.canvas-plugin-param select,
+.canvas-plugin-param textarea {
   min-width: 0;
-  padding: 3px 6px;
+  padding: 4px 8px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--canvas-editor-surface);
   color: var(--color-text);
   font: inherit;
+}
+
+.canvas-plugin-param textarea {
+  resize: vertical;
+  line-height: 1.5;
 }
 
 .canvas-plugin-param.is-boolean input {

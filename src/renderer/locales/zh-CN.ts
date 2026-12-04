@@ -3663,6 +3663,8 @@ const zhCN: typeof en = {
       optional: "可选",
       connect: "连接{{media}}",
       removeInput: "断开 {{name}}",
+      inputs: "输入",
+      pick: "从画布选择{{input}}",
       settings: "设置",
       media: {
         image: "图片",

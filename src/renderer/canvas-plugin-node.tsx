@@ -5,13 +5,14 @@ import { CanvasNodeLabel } from "./canvas-node-label.js";
 import { CanvasComposer, CanvasPort } from "./canvas-node-interactions.js";
 import { ModelPreview } from "./model-preview.js";
 import { LargeModelPlaceholder, useCanvasMedia } from "./asset-canvas-nodes.js";
-import { ArrowUp, Spinner, Plug, Stop, X } from "./icons.js";
+import { ArrowUp, MousePointer2, Spinner, Plug, Stop, X } from "./icons.js";
 import { t } from "./i18n.js";
 import { canvasNodeParamValue } from "../shared/canvas-plugin-nodes.js";
-import type { ProjectCanvasNode } from "../shared/plugins.js";
 
-// A node a plugin adds to the canvas: one row per input, each with its own
-// port, the plugin's settings in the composer, and its one output.
+// A node a plugin adds to the canvas, drawn as the built-in ones are: its label
+// above a frame that shows its one output, a port on each side, and its inputs
+// and settings in the form below. A line drawn to it goes to the first input
+// that takes it.
 
 export function PluginNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
   const runtime = data.pluginRuntime;
@@ -25,25 +26,10 @@ export function PluginNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNod
   const label = ran ? t("assetCanvas.plugin.runAgain") : t("assetCanvas.plugin.run");
   // Settings an update of the plugin took away are dropped, so the board stays within the settings it can save.
   const set = (key: string, value: string | number | boolean) => runtime?.onChange({ ...Object.fromEntries(Object.entries(values).filter(([name]) => definition?.params.some((param) => param.key === name))), [key]: value });
-  // While its plugin is off the node keeps its ports, so its connections stay drawn, and its last output.
-  const inputs: Array<{ id: string; title: string; accepts?: ProjectCanvasNode["output"]; optional?: boolean }> = definition?.inputs ?? Object.keys(data.inputs ?? {}).map((id) => ({ id, title: id }));
   const title = definition?.title ?? data.node?.slice(data.node.lastIndexOf(":") + 1) ?? "";
   return (
-    <div className={`canvas-node canvas-plugin-node${selected ? " is-selected" : ""}`}>
-      <CanvasNodeLabel icon={Plug} label={title} details={data.nodeDetails} trailing={definition ? <small>{definition.pluginName}</small> : undefined} />
-      {inputs.length ? <div className="canvas-plugin-inputs">
-        {inputs.map((input) => {
-          const sources = runtime?.sources[input.id] ?? [];
-          return <div key={input.id} className="canvas-plugin-input">
-            <CanvasPort className="canvas-plugin-input-handle" id={input.id} type="target" />
-            <span className="canvas-plugin-input-title">{input.title}{input.optional ? <small>{t("assetCanvas.plugin.optional")}</small> : null}</span>
-            {sources.length ? sources.map((source, index) => <span key={`${source.nodeId ?? "library"}:${index}`} className="canvas-plugin-source">
-              <span>{source.name}</span>
-              <button className="nodrag" type="button" disabled={disabled} title={t("assetCanvas.plugin.removeInput", { name: source.name })} aria-label={t("assetCanvas.plugin.removeInput", { name: source.name })} onClick={() => runtime?.onRemoveInput(input.id, index)}><X size="xs" /></button>
-            </span>) : input.accepts ? <span className="canvas-plugin-empty">{t("assetCanvas.plugin.connect", { media: t(`assetCanvas.plugin.media.${input.accepts}`) })}</span> : null}
-          </div>;
-        })}
-      </div> : null}
+    <div className={`canvas-node canvas-plugin-node is-${output ?? "text"}${selected ? " is-selected" : ""}`}>
+      <CanvasNodeLabel icon={Plug} label={title} details={data.nodeDetails} className={`is-${output ?? "text"}`} />
       <div ref={stageRef} data-alignment-frame className={`canvas-plugin-output${runtime?.generating ? " is-generating" : ""}`}>
         {runtime?.generating ? <div className="canvas-media-empty" role="status"><Spinner size="lg" /><strong>{t("assetCanvas.plugin.running")}</strong></div>
           : data.text !== undefined ? <p className="canvas-plugin-text nowheel">{data.text}</p>
@@ -57,9 +43,25 @@ export function PluginNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNod
       </div>
       {!definition && runtime ? <p className="canvas-plugin-off">{t("assetCanvas.plugin.off")}</p> : null}
       {runtime?.error ? <p className="canvas-plugin-error" role="alert">{runtime.error}</p> : null}
-      <CanvasPort className="canvas-plugin-output-handle" id={OUTPUT_HANDLE} type="source" />
+      <CanvasPort className="canvas-plugin-port" type="target" />
+      <CanvasPort className="canvas-plugin-port" id={OUTPUT_HANDLE} type="source" />
       {data.panelOpen && definition ? <div className="canvas-node-auxiliary"><CanvasComposer className="canvas-media-composer canvas-plugin-composer nodrag nowheel">
-        {definition.description ? <div className="canvas-plugin-description">{definition.description}</div> : null}
+        <div className="canvas-plugin-description"><small>{definition.pluginName}</small>{definition.description ? <span>{definition.description}</span> : null}</div>
+        {definition.inputs.length ? <div className="canvas-plugin-inputs" role="group" aria-label={t("assetCanvas.plugin.inputs")}>
+          {definition.inputs.map((input) => {
+            const sources = runtime?.sources[input.id] ?? [];
+            return <div key={input.id} className="canvas-plugin-input">
+              <span className="canvas-plugin-input-title">{input.title}{input.optional ? <small>{t("assetCanvas.plugin.optional")}</small> : null}</span>
+              <span className="canvas-plugin-sources">
+                {sources.length ? sources.map((source, index) => <span key={`${source.nodeId ?? "library"}:${index}`} className="canvas-plugin-source">
+                  <span>{source.name}</span>
+                  <button type="button" disabled={disabled} title={t("assetCanvas.plugin.removeInput", { name: source.name })} aria-label={t("assetCanvas.plugin.removeInput", { name: source.name })} onClick={() => runtime?.onRemoveInput(input.id, index)}><X size="xs" /></button>
+                </span>) : <span className="canvas-plugin-empty">{t("assetCanvas.plugin.connect", { media: t(`assetCanvas.plugin.media.${input.accepts}`) })}</span>}
+              </span>
+              {runtime?.onPickInput ? <button type="button" className="canvas-plugin-pick" disabled={disabled} title={t("assetCanvas.plugin.pick", { input: input.title })} aria-label={t("assetCanvas.plugin.pick", { input: input.title })} onClick={() => runtime.onPickInput?.(input.id)}><MousePointer2 size="xs" /></button> : null}
+            </div>;
+          })}
+        </div> : null}
         {definition.params.length ? <div className="canvas-plugin-params" role="group" aria-label={t("assetCanvas.plugin.settings")}>
           {definition.params.map((param) => {
             const value = canvasNodeParamValue(param, Object.hasOwn(values, param.key) ? values[param.key] : undefined);
@@ -70,7 +72,7 @@ export function PluginNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNod
                   {(param.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.title}</option>)}
                 </select>
                   : param.type === "number" ? <input className="nokey" type="number" value={String(value)} min={param.minimum} max={param.maximum} disabled={disabled} onChange={(event) => { if (event.target.value !== "") set(param.key, Number(event.target.value)); }} />
-                    : <input className="nokey" type="text" maxLength={4000} value={String(value)} disabled={disabled} onChange={(event) => set(param.key, event.target.value)} />}
+                    : <textarea className="nokey" rows={2} maxLength={4000} value={String(value)} disabled={disabled} onChange={(event) => set(param.key, event.target.value)} />}
             </label>;
           })}
         </div> : null}

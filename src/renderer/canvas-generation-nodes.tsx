@@ -14,6 +14,7 @@ import type { CanvasNodeDetails } from "./canvas-node-label.js";
 import type { CanvasNodeReferencesRuntime } from "./canvas-node-references.js";
 import type { CanvasTextModels } from "./canvas-text-composer.js";
 import { PluginNode } from "./canvas-plugin-node.js";
+import { CanvasInteractions } from "./canvas-node-interactions.js";
 import { useItems, useSourceDocuments, type CanvasDocument } from "./canvas-content.js";
 import { t } from "./i18n.js";
 
@@ -177,7 +178,7 @@ export function TextBody({ node, selected, formOpen, actions }: BodyProps) {
 
 /** A plugin's node: its settings form, run through the daemon like the others. */
 export function PluginBody({ node, selected, formOpen, actions }: BodyProps) {
-  const generation = useGeneration(), run = useCanvasNodeRun(generation.jobs, node.id);
+  const generation = useGeneration(), run = useCanvasNodeRun(generation.jobs, node.id), interactions = useContext(CanvasInteractions);
   const read = useFormNodes(generation, node), change = useFormChange(generation, node, actions, run);
   if (node.type !== "plugin") return null;
   const definitions = generation.plugins, generating = run.job?.status === "running", error = runError(run);
@@ -196,6 +197,7 @@ export function PluginBody({ node, selected, formOpen, actions }: BodyProps) {
     onCancel: generating ? () => generation.cancel(node.id) : undefined,
     onChange: (params) => change({ ...read.flow.data, params }),
     onRemoveInput: (input, index) => change({ ...read.flow.data, inputs: { ...node.data.inputs, [input]: (node.data.inputs?.[input] ?? []).filter((_, position) => position !== index) } }),
+    ...(interactions?.canPickReferences(node.id) ? { onPickInput: (input: string) => interactions.pickReferences(node.id, input) } : {}),
     onGenerate: () => generation.generate(node.id),
   };
   return <PluginNode selected={selected} data={{ ...read.flow.data, panelOpen: formOpen, pluginRuntime: runtime, nodeDetails: runDetails(versionDetails(actions.details(node), run, node.data.assetId, actions, node.id), run), assetAspectRatio: mediaAspectRatio(asset) }} />;

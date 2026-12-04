@@ -557,7 +557,9 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   const canRead = useMemo(() => {
     const { image, video, model3D } = generation.catalogs;
     let context: CanvasLinkContext | undefined, byId = new Map<string, AssetCanvasFlowNode>();
-    return (from: AssetCanvasNode, to: AssetCanvasNode, input?: string): boolean => {
+    const read = (from: AssetCanvasNode, to: AssetCanvasNode, input?: string): boolean => {
+      // A plugin node reads a node when one of its inputs can.
+      if (to.type === "plugin" && input === undefined) return (generation.plugins.find((node) => node.id === to.data.node)?.inputs ?? []).some((candidate) => read(from, to, candidate.id));
       if (!canvasReadsAs(from, to, input)) return false;
       if (!context) {
         const nodes = board.nodes.map((node) => toFlowNode(node, image.models, video.models));
@@ -568,7 +570,19 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
       const flow = (node: AssetCanvasNode) => byId.get(node.id) ?? toFlowNode(node, image.models, video.models);
       return canvasCanLink(flow(from), flow(to), input, context);
     };
+    return read;
   }, [board.nodes, generation.catalogs, generation.plugins, media]);
+  /**
+   * The patch that makes `to` read `from`. On a plugin node it goes to `input`, or else to the first input that
+   * can read `from`, one still empty before one that already reads something.
+   */
+  function linkPatch(to: AssetCanvasNode, from: AssetCanvasNode, input?: string): Record<string, unknown> | undefined {
+    if (to.type === "plugin" && input === undefined) {
+      const open = (generation.plugins.find((node) => node.id === to.data.node)?.inputs ?? []).filter((candidate) => canRead(from, to, candidate.id));
+      input = (open.find((candidate) => !to.data.inputs?.[candidate.id]?.length) ?? open[0])?.id;
+    }
+    return withCanvasSource(to, from, input);
+  }
   function add({ action }: CanvasNodeCreationLeaf, position: { x: number; y: number }): void {
     if (store.state().board.nodes.length >= MAX_ASSET_CANVAS_NODES) { report(t("assetCanvas.nodeLimit")); return; }
     void newNode(action, position).then((node) => { if (node) addNodes([node]); }, (cause: unknown) => report(errorMessage(cause)));
@@ -593,7 +607,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
         const patch = withCanvasSource(node, current);
         addNodes([patch ? { ...node, data: mergePatch(node.data as Record<string, unknown>, patch)[0] } as AssetCanvasNode : node]);
       } else {
-        const patch = withCanvasSource(current, node, from.handle);
+        const patch = linkPatch(current, node, from.handle);
         addNodes([node], [], patch ? [{ op: "update-node", id: current.id, patch: { data: patch } }] : []);
       }
     }, (cause: unknown) => report(errorMessage(cause)));
@@ -612,7 +626,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   function pick(sourceId: string): void {
     const nodes = store.state().board.nodes, target = nodes.find((node) => node.id === picking?.nodeId), source = nodes.find((node) => node.id === sourceId);
     if (!picking || !target || !source || source.id === target.id) return;
-    const patch = withoutCanvasSource(target, source.id, picking.handle) ?? (canRead(source, target, picking.handle) ? withCanvasSource(target, source, picking.handle) : undefined);
+    const patch = withoutCanvasSource(target, source.id, picking.handle) ?? (canRead(source, target, picking.handle) ? linkPatch(target, source, picking.handle) : undefined);
     if (patch) actions.change(target.id, { data: patch });
   }
   const pickTarget = picking ? board.nodes.find((node) => node.id === picking.nodeId) : undefined;
@@ -662,7 +676,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   const pastePosition = () => pointer.current && instance.current ? instance.current.screenToFlowPosition(pointer.current) : center();
   function connect(connection: Connection): void {
     const current = store.state().board, source = current.nodes.find((node) => node.id === connection.source), target = current.nodes.find((node) => node.id === connection.target);
-    const patch = source && target ? withCanvasSource(target, source, connection.targetHandle ?? undefined) : undefined;
+    const patch = source && target ? linkPatch(target, source, connection.targetHandle ?? undefined) : undefined;
     if (patch && target) actions.change(target.id, { data: patch });
   }
   function disconnect(edgeId: string): void {
@@ -965,13 +979,14 @@ function toFlowNodes(nodes: readonly AssetCanvasNode[], current: readonly Canvas
   return orderedCanvasNodes(nodes).map((node) => {
     const shown = previous.get(node.id);
     if (shown && shown.data.node === node && !dragging.has(node.id)) return shown;
-    const sized = isResizableCanvasNodeType(node.type) && node.width !== undefined && node.height !== undefined;
+    // A resizable node saved without a size, as the agent may add one, takes its type's size rather than its content's.
+    const size = isResizableCanvasNodeType(node.type) ? RESIZABLE_CANVAS_NODE_SIZES[node.type] : undefined;
     return {
       id: node.id, type: node.type, data: { node },
       // A node being dragged stays under the pointer until it is dropped.
       position: shown && dragging.has(node.id) ? shown.position : node.position,
       ...(node.parentId ? { parentId: node.parentId } : {}),
-      ...(sized ? { width: node.width, height: node.height } : {}),
+      ...(size ? { width: node.width ?? size.width, height: node.height ?? size.height } : {}),
       ...(shown?.selected ? { selected: true } : {}),
       ...(shown?.measured ? { measured: shown.measured } : {}),
       deletable: true,
@@ -994,9 +1009,9 @@ export function formOffset(form: DOMRect, surface: DOMRect, toolbar?: DOMRect): 
 function readsEdges(board: CanvasBoardContent): Edge[] {
   const ids = new Set(board.nodes.map((node) => node.id));
   const reads = board.nodes.flatMap((node): Edge[] => {
-    // A plugin node's line goes to the input that reads the node.
+    // A plugin node has one line for each input that reads the node, all to its one input port.
     if (node.type === "plugin") return Object.entries(node.data.inputs ?? {}).flatMap(([input, list]) => canvasNodeSourceIds({ type: "plugin", data: { inputs: { [input]: list } } } as Pick<AssetCanvasNode, "type" | "data">)
-      .filter((source) => ids.has(source)).map((source) => ({ id: `${readsEdgeId(node.id, source)}:${input}`, source, target: node.id, targetHandle: input, type: "reference" })));
+      .filter((source) => ids.has(source)).map((source) => ({ id: `${readsEdgeId(node.id, source)}:${input}`, source, target: node.id, type: "reference" })));
     return canvasNodeSourceIds(node).filter((source) => ids.has(source)).map((source) => ({ id: readsEdgeId(node.id, source), source, target: node.id, type: "reference" }));
   });
   return [...reads, ...board.edges.map((edge) => ({ ...edge, type: "reference" }))];
