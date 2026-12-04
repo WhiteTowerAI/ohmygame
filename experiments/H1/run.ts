@@ -71,6 +71,19 @@ try {
 } catch {
   // The engine already stopped.
 }
+// The same check for every game afterwards: does it load, run and react, without errors?
+let finalCheck: Record<string, unknown> = {};
+if (existsSync(path.join(game, "index.html"))) {
+  const steps = ["press Enter", "press Space", "hold ArrowLeft 600", "hold Space+ArrowRight 600", "wait 1500"];
+  try {
+    const report = JSON.parse(execFileSync(omg, ["play", "--json", "--settle", "1500", ...steps.flatMap((step) => ["--step", step])], { cwd: game, env, encoding: "utf8" }));
+    const data = report.result?.data ?? {};
+    finalCheck = { errors: data.errors, failedRequests: data.failedRequests, console: data.console, state: data.state, stoppedAt: data.stoppedAt };
+    cpSync(data.screenshots.at(-1), path.join(run, "final.png"));
+  } catch (cause) {
+    finalCheck = { failed: cause instanceof Error ? cause.message.split("\n")[0] : String(cause) };
+  }
+}
 execFileSync(omg, ["stop", "--no-start"], { env, stdio: "ignore" });
 
 const events = readFileSync(path.join(run, "transcript.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => {
@@ -93,6 +106,10 @@ const result = {
   agent,
   engineCalls: countBy(jobs.map((job) => `${job.entry}:${job.status}`)),
   generations: jobs.filter((job) => job.entry.startsWith("legacy_generate")).length,
+  // Listed before the final check, so these are the agent's own.
+  playtests: jobs.filter((job) => job.entry === "play").length,
+  hook: page.includes("__OHMYGAME_PLAYTEST__") || listFiles(game).some((file) => file.endsWith(".js") && readFileSync(path.join(game, file), "utf8").includes("__OHMYGAME_PLAYTEST__")),
+  finalCheck,
   game: { indexHtml: !!page, generated, referenced, missing },
 };
 writeFileSync(path.join(run, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
