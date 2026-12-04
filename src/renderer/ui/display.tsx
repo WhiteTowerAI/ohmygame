@@ -582,7 +582,6 @@ export function Stat({
   );
 }
 
-/** Text people copy into another tool: a command, a config snippet. */
 /** Code to read and copy. Without a title (when a heading above already names it) only the copy button shows, in the corner. */
 export function CodeBlock({ code, title }: { code: string; title?: string }) {
   const [copied, setCopied] = useState(false);
