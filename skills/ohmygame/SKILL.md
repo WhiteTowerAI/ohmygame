@@ -55,6 +55,14 @@ Steps run in order: `wait <ms>`, `press <key>`, `hold <keys> <ms>`,
 always taken at the end. `omg preview` prints an address to open the game
 in a normal browser.
 
+Let the game report its own state, so a playtest can check more than
+pixels. In the game's code:
+
+    window.__OHMYGAME_PLAYTEST__ = () => ({ scene, score, lives, player: { x, y } });
+
+`omg play` prints what it returns after the last step ("Game state: ...").
+Keep it small, plain data and cheap to compute.
+
 ## Long work, results and errors
 
 - Commands wait up to 45 seconds. If work takes longer, `omg` exits 5 and
