@@ -50,13 +50,12 @@ describe("replaying coding agent history for Pi", () => {
     expect(unused).not.toHaveBeenCalled();
   });
 
-  it("keeps the newest complete replies that fit, without budgeting the user's messages", () => {
+  it("keeps the newest replies that fit and truncates an oversized latest one, without budgeting the user's messages", () => {
     const users = Array.from({ length: 20 }, (_, index) => user(`Request ${index}`));
     const turns = users.map((_user, index) => native([text(`Reply ${index}.`)]));
     const latest = user("latest");
     const replayed = replayNativeMessages([
-      ...users.flatMap((item, index) => [item, turns[index]!]),
-      native([text("oversized ".repeat(1_000))]),
+      ...users.flatMap((item, index) => [item, turns[index]!, ...index === 15 ? [native([text("oversized ".repeat(1_000))])] : []]),
       latest,
     ], handoff);
     expect(replayed.filter(({ content }) => typeof content === "string")).toEqual([...users, latest]);
@@ -68,6 +67,17 @@ describe("replaying coding agent history for Pi", () => {
     expect(JSON.stringify(context)).not.toContain("oversized");
     expect(replayed.at(-1)).toBe(latest);
     expect(turns[0]).toMatchObject({ role: "assistant", api: NATIVE_API, content: [text("Reply 0.")] });
+
+    const summary = replayNativeMessages([
+      users[0]!, turns[0]!, native([text(`Summary start. ${"detail ".repeat(2_000)}Summary end.`)]), latest,
+    ], handoff);
+    const kept = summary.flatMap(({ content }) => Array.isArray(content) ? content.map((part) => (part as { text: string }).text) : []);
+    expect(kept).toHaveLength(2);
+    expect(kept[0]!.length).toBeLessThanOrEqual(8_000);
+    expect(kept[0]).toMatch(/^<conversation-history>\nReply from Codex\nSummary start\. detail/);
+    expect(kept[0]).toContain("use recall_history to read it.]\n</conversation-history>");
+    expect(kept[0]).not.toContain("Summary end.");
+    expect(JSON.stringify(summary)).not.toContain("Reply 0.");
   });
 
   it("uses the shared character budget across complete replies", () => {
@@ -114,7 +124,7 @@ describe("handoff and branch history", () => {
     expect(codingAgentHandoff(history, false)).not.toContain("Original request");
     expect(codingAgentHandoff([...history, item("next", "Carry on.")], false)).not.toContain("bash [failed]");
     expect(codingAgentHandoff([item("long-start", "a".repeat(5_000)), ...history.slice(1)], true))
-      .toContain("Original request [long-start]: Use recall_history with this ID");
+      .toContain(`Original request [long-start]: ${"a".repeat(1_800)}…\n[Truncated. Use recall_history with this ID`);
   });
 
   it("finds matches newest first, pages intact text, and reads only an eligible item on the current branch", async () => {
@@ -201,6 +211,8 @@ describe("handoff and branch history", () => {
         expect(received).toHaveLength(early ? 2 : 3);
         const first = JSON.stringify(received[0]);
         expect(first).toContain("look it up before acting");
+        // The original request is still in Pi's context, so the handoff does not repeat it.
+        expect(first).not.toContain("Original request");
         expect(JSON.stringify(received)).not.toMatch(/old command|native tool output to omit/);
         if (early) {
           expect(first).toContain(marker);

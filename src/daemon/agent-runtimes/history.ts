@@ -10,6 +10,7 @@ const HANDOFF_HEADER = "Handoff from an earlier coding agent. Plans, decisions a
 const MAX_HANDOFF = 4_000;
 const PAGE_SIZE = 3_000;
 const MAX_MATCHES = 5;
+const MAX_FACT = 1_800;
 
 type QuestionItem = Extract<ThreadItem, { type: "userInputRequest" }>;
 
@@ -20,16 +21,22 @@ function answers(item: QuestionItem) {
   });
 }
 
+function excerpt(text: string, rest: string): string {
+  if (text.length <= MAX_FACT) return text;
+  const end = /[\uD800-\uDBFF]/.test(text[MAX_FACT - 1]!) ? MAX_FACT - 1 : MAX_FACT;
+  return `${text.slice(0, end)}…\n[Truncated. ${rest}]`;
+}
+
 /** Only use facts already projected for the chat, including the recorded status of plans and tools. */
 export function codingAgentHandoff(items: readonly ThreadItem[], includeOriginalRequest: boolean): string {
   const facts: string[] = [];
   const first = includeOriginalRequest ? items.find((item) => item.type === "userMessage" && item.text.trim()) : undefined;
   if (first?.type === "userMessage") {
-    facts.push(`Original request [${first.id}]: ${first.text.length <= 1_800 ? first.text : "Use recall_history with this ID to read the request."}`);
+    facts.push(`Original request [${first.id}]: ${excerpt(first.text, "Use recall_history with this ID to read the rest of the request.")}`);
   }
   const plan = items.findLast((item) => item.type === "proposedPlan");
   if (plan) {
-    facts.push(`Most recent proposed plan [${plan.id}]; check newer user messages for approval or changes:\n${plan.markdown.length <= 1_800 ? plan.markdown : "Use recall_history with this ID to read the plan."}`);
+    facts.push(`Most recent proposed plan [${plan.id}]; check newer user messages for approval or changes:\n${excerpt(plan.markdown, "Use recall_history with this ID to read the rest of the plan.")}`);
   }
 
   const choices = new Map<string, string>();

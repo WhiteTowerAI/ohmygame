@@ -254,9 +254,11 @@ Moving back to Pi uses the shared messages; native hidden state is not imported.
 Pi receives a bounded handoff and recent CLI replies as attributed historical
 context (`replay.ts`, `history.ts`). The handoff has up to 4,000 characters for
 the original request if needed, the latest proposed plan, explicit answers,
-outstanding tool failures and a few changed files. Recent replies use up to
-8,000 characters and 12 assistant records, skipping records that do not fit
-and preserving the order of the selected replies. CLI tool arguments,
+outstanding tool failures and a few changed files; a request or plan over 1,800
+characters keeps its start and points to `recall_history`. Recent replies use
+up to 8,000 characters and 12 assistant records, preserving the order of the
+selected replies. The newest reply is cut to fit with a `recall_history`
+pointer; older records that do not fit are skipped. CLI tool arguments,
 outputs and reasoning are excluded from automatic replay. Pi uses its own
 tools and verifies their results.
 

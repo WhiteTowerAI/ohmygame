@@ -3251,7 +3251,11 @@ export async function createPiSession(
       const nextTurn = entries.findIndex((entry, index) => index > lastNative && entry.type === "message" && entry.message.role === "user");
       const earlier = nextTurn < 0 ? entries : entries.slice(0, nextTurn);
       const original = earlier.find((entry) => entry.type === "message" && entry.message.role === "user");
-      return codingAgentHandoff(conversationItems(earlier, false), original?.type === "message" && !messages.includes(original.message));
+      const request = original?.type === "message" && original.message.role === "user" ? original.message : undefined;
+      // Pi's extension runner clones the messages, so find the original request by its content.
+      const inContext = request && messages.some((candidate) => candidate === request || (candidate.role === "user"
+        && candidate.timestamp === request.timestamp && JSON.stringify(candidate.content) === JSON.stringify(request.content)));
+      return codingAgentHandoff(conversationItems(earlier, false), !!request && !inContext);
     }));
     return converted.map((message) => message.role === "assistant" ? normalizeAssistantMessage(message) : message);
   };
