@@ -233,6 +233,10 @@ describe("Markdown design workspace", () => {
       expect(events[3]!.from).toBe(events[2]!.revision);
       expect(events[3]!.revision).toBe(board.revision);
       expect(third.json()).toEqual({ from: events[2]!.from, revision: events[2]!.revision });
+      // The view is this computer's, kept apart from the board, and doesn't change its revision.
+      expect((await app.inject({ method: "PUT", url: `${url}/view`, payload: { x: 12, y: -4, zoom: 0.5 } })).statusCode).toBe(204);
+      expect((await app.inject(url)).json()).toMatchObject({ revision: board.revision, board: { editorLayout: { viewport: { x: 12, y: -4, zoom: 0.5 } } } });
+      expect((await app.inject({ method: "PUT", url: `${base}/boards/missing/view`, payload: { x: 0, y: 0, zoom: 1 } })).statusCode).toBe(404);
     } finally { streaming.abort(); }
   });
   it("keeps imported files beside the project's media and reports file nodes whose file is gone", async () => {

@@ -1,0 +1,323 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { applyNodeChanges, type Connection, type Edge, type NodeChange, type ReactFlowInstance } from "@xyflow/react";
+import type { AssetCanvasNode, ProjectState } from "../shared/contracts.js";
+import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
+import { canvasDiffOps, mergePatch, type CanvasBoardContent } from "../shared/canvas-core/ops.js";
+import { canvasReadsAs, withCanvasSource, withoutCanvasSource } from "../shared/canvas-core/references.js";
+import { canvasNodeSourceIds } from "../shared/canvas-chains.js";
+import { RESIZABLE_CANVAS_NODE_SIZES, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
+import { MAX_ASSET_CANVAS_NODES } from "../shared/asset-canvas-schema.js";
+import { CanvasBoardStore, type CanvasBoardState } from "./canvas-board-store.js";
+import { CANVAS_EDITOR_NODE_TYPES, CanvasNodeActionsContext, type CanvasEditorFlowNode, type CanvasNodeActions } from "./canvas-node-registry.js";
+import { CanvasContextMenu, EditorCanvas, isTextEntry, undoShortcut, type CanvasContextMenuState } from "./editor-canvas.js";
+import { CanvasInteractions, CANVAS_CONNECTION_DRAG_THRESHOLD, CANVAS_REFERENCE_EDGE_TYPES } from "./canvas-node-interactions.js";
+import { canvasAbsolutePosition, canvasDescendantIds, canvasDropGroup, canvasSelectionRoots, expandCanvasGroups, orderedCanvasNodes, reparentCanvasNode } from "./canvas-groups.js";
+import { getCanvasBoard, saveCanvasBoardView, sendCanvasOps } from "./canvas-api.js";
+import { followCanvasChanges, followCanvasOps } from "./canvas-sync.js";
+import { workspaceVersion } from "./workspace-version.js";
+import { NodeToolbar, Position } from "@xyflow/react";
+import { Empty, Loading, Button, useToast } from "./ui/index.js";
+import { Layers3, Plus, Trash2, TriangleAlert, Type } from "./icons.js";
+import { t } from "./i18n.js";
+
+const EDGE_PREFIX = "reads:";
+const readsEdgeId = (target: string, source: string) => `${EDGE_PREFIX}${target}:${source}`;
+
+/**
+ * The new board editor (canvas plan, PR 8), behind a switch until it does all the old one does. The board lives
+ * in a `CanvasBoardStore`: each change shows at once and goes to the daemon as operations, and what the agent or
+ * another window changes arrives the same way. React Flow places the nodes; each node's body draws again only
+ * when its own node changes.
+ */
+export function CanvasBoardEditorV2({ project, boardId, assets, overlay, onSaveReady }: {
+  project: ProjectState;
+  boardId: string;
+  assets: readonly CanvasAssetCatalogEntry[];
+  overlay?: ReactNode;
+  onSaveReady?: (save: (() => Promise<void>) | undefined) => void;
+}) {
+  const toast = useToast();
+  const report = useCallback((message: string) => toast({ title: t("canvas.actionFailed"), description: message, tone: "danger" }), [toast]);
+  const [opened, setOpened] = useState<{ store: CanvasBoardStore; view?: { x: number; y: number; zoom: number } } | { error: string }>();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true, store: CanvasBoardStore | undefined;
+    const version = workspaceVersion(project.id);
+    let view: { x: number; y: number; zoom: number } | undefined;
+    const transport = {
+      load: async (knownRevision?: string) => {
+        const detail = knownRevision ? await getCanvasBoard(project.id, boardId, knownRevision) : await getCanvasBoard(project.id, boardId);
+        if (!detail) return undefined;
+        const { editorLayout, ...board } = detail.board;
+        if (!editorLayout.fitView) view = editorLayout.viewport;
+        return { board: board as CanvasBoardContent, revision: detail.revision };
+      },
+      send: (ops: Parameters<typeof sendCanvasOps>[2], batch: string) => sendCanvasOps(project.id, boardId, ops, batch, version),
+    };
+    CanvasBoardStore.open(transport, report).then((opened) => {
+      if (!active) { opened.close(); return; }
+      store = opened;
+      setOpened({ store: opened, view });
+    }, (cause: unknown) => { if (active) setOpened({ error: cause instanceof Error ? cause.message : String(cause) }); });
+    return () => { active = false; store?.close(); setOpened(undefined); };
+  }, [project.id, boardId, attempt, report]);
+  const store = opened && "store" in opened ? opened.store : undefined;
+  useEffect(() => {
+    if (!store) return;
+    const stopOps = followCanvasOps(project.id, (event) => store.receive(event));
+    const stopFile = followCanvasChanges(project.id, "board", () => store.refresh());
+    onSaveReady?.(() => store.flush());
+    return () => { stopOps(); stopFile(); onSaveReady?.(undefined); };
+  }, [project.id, store, onSaveReady]);
+  if (!opened) return <section className="viewer-pane canvas-pane"><div className="canvas-state"><Loading label={t("assetCanvas.loading")} /></div></section>;
+  if ("error" in opened) return <section className="viewer-pane canvas-pane"><div className="canvas-state"><Empty fill tone="error" icon={<TriangleAlert size="md" />} title={t("assetCanvas.loadFailed", { error: opened.error })}
+    action={<Button variant="primary" onClick={() => setAttempt((value) => value + 1)}>{t("assetCanvas.reload")}</Button>} /></div></section>;
+  return <BoardCanvas key={opened.store.boardId} projectId={project.id} store={opened.store} view={opened.view} assets={assets} overlay={overlay} report={report} />;
+}
+
+function BoardCanvas({ projectId, store, view, assets, overlay, report }: {
+  projectId: string;
+  store: CanvasBoardStore;
+  view?: { x: number; y: number; zoom: number };
+  assets: readonly CanvasAssetCatalogEntry[];
+  overlay?: ReactNode;
+  report: (message: string) => void;
+}) {
+  const state: CanvasBoardState = useSyncExternalStore(store.subscribe, store.state);
+  const board = state.board;
+  const [flow, setFlow] = useState<CanvasEditorFlowNode[]>([]);
+  const flowRef = useRef(flow); flowRef.current = flow;
+  const dragging = useRef(new Set<string>());
+  const instance = useRef<ReactFlowInstance<CanvasEditorFlowNode, Edge>>(null);
+  const [renaming, setRenaming] = useState<string>();
+  const [menu, setMenu] = useState<CanvasContextMenuState>();
+  // The board's nodes as React Flow's: a node keeps its object while nothing about it changed, so it isn't drawn again.
+  useEffect(() => setFlow((current) => toFlowNodes(board.nodes, current, dragging.current)), [board.nodes]);
+  /** Shows and sends a change, or says why it can't apply. */
+  const apply = useCallback((ops: Parameters<CanvasBoardStore["apply"]>[0], options?: Parameters<CanvasBoardStore["apply"]>[1]) => {
+    try { store.apply(ops, options); } catch (cause) { report(cause instanceof Error ? cause.message : String(cause)); }
+  }, [store, report]);
+  /** Changes the board to `next`, made with the same rules as the old editor, sending only what differs. */
+  const commit = useCallback((next: Pick<CanvasBoardContent, "nodes" | "edges">) => apply(canvasDiffOps(store.state().board, next)), [store, apply]);
+  /** The board with each node placed where React Flow has it now. */
+  const placed = useCallback((nodes: readonly CanvasEditorFlowNode[]): AssetCanvasNode[] => {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    return store.state().board.nodes.map((node) => {
+      const shown = byId.get(node.id);
+      if (!shown) return node;
+      const { parentId: _parentId, width: _width, height: _height, ...rest } = node;
+      return {
+        ...rest, position: shown.position, ...(shown.parentId ? { parentId: shown.parentId } : {}),
+        ...(isResizableCanvasNodeType(node.type) && shown.width !== undefined && shown.height !== undefined ? { width: Math.round(shown.width), height: Math.round(shown.height) } : {}),
+      } as AssetCanvasNode;
+    });
+  }, [store]);
+  const remove = useCallback((ids: ReadonlySet<string>) => {
+    const current = store.state().board, gone = new Set([...ids, ...canvasDescendantIds(current.nodes, ids)]);
+    const nodes = current.nodes.filter((node) => !gone.has(node.id)).map((node) => {
+      let data = node.data as Record<string, unknown>;
+      for (const id of gone) { const patch = withoutCanvasSource({ ...node, data } as AssetCanvasNode, id); if (patch) data = mergePatch(data, patch)[0]; }
+      return data === node.data ? node : { ...node, data } as AssetCanvasNode;
+    });
+    commit({ nodes, edges: current.edges.filter((edge) => !gone.has(edge.source) && !gone.has(edge.target)) });
+  }, [store, commit]);
+  const actions = useMemo<CanvasNodeActions>(() => {
+    const byId = new Map(assets.map((asset) => [asset.id, asset]));
+    return {
+      assets: byId,
+      change: (id, patch, coalesce) => apply([{ op: "update-node", id, patch }], coalesce ? { coalesce } : {}),
+      settle: () => store.settle(),
+      details: (node) => ({
+        title: node.title?.trim(), description: node.description, edit: () => setRenaming(node.id),
+        ...(renaming === node.id ? { rename: (name?: string) => {
+          setRenaming(undefined);
+          if (name === undefined) return;
+          const title = name.trim();
+          if (title !== (node.title ?? "")) actions.change(node.id, { title: title || null });
+        } } : {}),
+      }),
+      resize: (node) => {
+        if (!isResizableCanvasNodeType(node.type)) return undefined;
+        const size = RESIZABLE_CANVAS_NODE_SIZES[node.type];
+        return { end: () => commit({ nodes: placed(flowRef.current), edges: store.state().board.edges }), reset: () => actions.change(node.id, { ...size }) };
+      },
+    };
+  }, [assets, store, apply, renaming, commit, placed]);
+  const edges = useMemo(() => readsEdges(board), [board]);
+  const selected = flow.filter((node) => node.selected);
+  const canGroup = canvasSelectionRoots(flow, new Set(selected.map((node) => node.id))).length > 1;
+  const canUngroup = selected.some((node) => node.type === "group");
+
+  function finishDrag(dragged: readonly CanvasEditorFlowNode[]): void {
+    const ids = new Set(dragged.map((node) => node.id));
+    let next = flowRef.current;
+    for (const node of canvasSelectionRoots(next, ids)) {
+      const target = canvasDropGroup(node, next, ids);
+      if (target !== node.parentId) next = next.map((candidate) => candidate.id === node.id ? reparentCanvasNode(candidate, target, next) : candidate);
+    }
+    dragging.current.clear();
+    commit({ nodes: placed(expandCanvasGroups(orderedCanvasNodes(next))), edges: store.state().board.edges });
+  }
+  function group(): void {
+    const nodes = flowRef.current, roots = canvasSelectionRoots(nodes, new Set(nodes.filter((node) => node.selected).map((node) => node.id)));
+    if (roots.length < 2) return;
+    if (nodes.length >= MAX_ASSET_CANVAS_NODES) { report(t("assetCanvas.nodeLimit")); return; }
+    const parentId = roots.every((node) => node.parentId === roots[0]?.parentId) ? roots[0]?.parentId : undefined;
+    const parent = nodes.find((node) => node.id === parentId), origin = parent ? canvasAbsolutePosition(parent, nodes) : { x: 0, y: 0 };
+    const at = roots.map((node) => ({ node, at: canvasAbsolutePosition(node, nodes) }));
+    const left = Math.min(...at.map(({ at }) => at.x)) - 28, top = Math.min(...at.map(({ at }) => at.y)) - 54;
+    const right = Math.max(...at.map(({ node, at }) => at.x + (node.width ?? node.measured?.width ?? 440))) + 28;
+    const bottom = Math.max(...at.map(({ node, at }) => at.y + (node.height ?? node.measured?.height ?? 320))) + 28;
+    if (right - left > 4096 || bottom - top > 4096) { report(t("assetCanvas.groupTooLarge")); return; }
+    const id = crypto.randomUUID(), members = new Set(roots.map((node) => node.id));
+    const frame = { id, type: "group" as const, position: { x: left - origin.x, y: top - origin.y }, width: Math.min(4096, Math.max(500, right - left)), height: Math.min(4096, Math.max(400, bottom - top)), data: { name: t("assetCanvas.groupName") }, ...(parentId ? { parentId } : {}) };
+    const moved = nodes.map((node) => members.has(node.id) ? { ...node, parentId: id, position: { x: canvasAbsolutePosition(node, nodes).x - left, y: canvasAbsolutePosition(node, nodes).y - top } } : node);
+    const current = store.state().board;
+    commit({ nodes: [frame, ...placed(moved)], edges: current.edges });
+  }
+  function ungroup(): void {
+    const nodes = flowRef.current, groups = new Set(nodes.filter((node) => node.selected && node.type === "group").map((node) => node.id));
+    if (!groups.size) return;
+    const kept = nodes.filter((node) => !groups.has(node.id)).map((node) => {
+      if (!node.parentId || !groups.has(node.parentId)) return node;
+      let destination = nodes.find((candidate) => candidate.id === node.parentId)?.parentId;
+      while (destination && groups.has(destination)) destination = nodes.find((candidate) => candidate.id === destination)?.parentId;
+      return reparentCanvasNode(node, destination, nodes);
+    });
+    const current = store.state().board;
+    commit({ nodes: placed(kept).filter((node) => !groups.has(node.id)), edges: current.edges.filter((edge) => !groups.has(edge.source) && !groups.has(edge.target)) });
+  }
+  function add(type: "text" | "group", position: { x: number; y: number }): void {
+    const id = crypto.randomUUID(), size = RESIZABLE_CANVAS_NODE_SIZES[type];
+    const node = type === "text"
+      ? { id, type, position, ...size, data: { text: "", instruction: "" } }
+      : { id, type, position, ...size, data: { name: t("assetCanvas.groupName") } };
+    apply([{ op: "add-node", node: node as AssetCanvasNode }]);
+    setMenu(undefined);
+  }
+  function connect(connection: Connection): void {
+    const current = store.state().board, source = current.nodes.find((node) => node.id === connection.source), target = current.nodes.find((node) => node.id === connection.target);
+    const patch = source && target ? withCanvasSource(target, source) : undefined;
+    if (patch && target) actions.change(target.id, { data: patch });
+  }
+  function disconnect(edgeId: string): void {
+    if (!edgeId.startsWith(EDGE_PREFIX)) {
+      apply([{ op: "remove-edge", id: edgeId }]);
+      return;
+    }
+    const [targetId, sourceId] = edgeId.slice(EDGE_PREFIX.length).split(":");
+    const target = store.state().board.nodes.find((node) => node.id === targetId), patch = target && sourceId ? withoutCanvasSource(target, sourceId) : undefined;
+    if (patch && target) actions.change(target.id, { data: patch });
+  }
+  const addMenu = (position: { x: number; y: number }) => <>
+    <button type="button" role="menuitem" onClick={() => add("text", position)}><Type size="sm" /><span>{t("assetCanvas.node.text")}</span></button>
+    <button type="button" role="menuitem" onClick={() => add("group", position)}><Layers3 size="sm" /><span>{t("assetCanvas.groupName")}</span></button>
+  </>;
+  const surface = useRef<HTMLDivElement>(null);
+  const center = () => {
+    const bounds = surface.current?.getBoundingClientRect();
+    return instance.current && bounds ? instance.current.screenToFlowPosition({ x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 }) : { x: 96, y: 96 };
+  };
+  const viewTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const saveView = (viewport: { x: number; y: number; zoom: number }) => {
+    clearTimeout(viewTimer.current);
+    viewTimer.current = setTimeout(() => { void saveCanvasBoardView(projectId, store.boardId, viewport).catch(() => {}); }, 500);
+  };
+  useEffect(() => () => clearTimeout(viewTimer.current), []);
+
+  return <CanvasInteractions.Provider value={{
+    portsDisabled: false, openPort: () => {}, pickReferences: () => {}, canPickReferences: () => false,
+    disconnect, canDisconnect: () => true,
+  }}>
+    <CanvasNodeActionsContext.Provider value={actions}>
+      <section className="viewer-pane canvas-pane" aria-label={t("canvas.assetCanvasWorkspace")}>
+        <div className="canvas-pane-body">
+          <div ref={surface} className="canvas-surface" tabIndex={0} onKeyDown={(event) => {
+            if (isTextEntry(event.target)) return;
+            const undo = undoShortcut(event.nativeEvent);
+            if (undo) { event.preventDefault(); if (undo === "undo") store.undo(); else store.redo(); return; }
+            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "g") { event.preventDefault(); if (event.shiftKey) ungroup(); else group(); }
+          }}>
+            {overlay}
+            <EditorCanvas<CanvasEditorFlowNode>
+              nodes={flow}
+              edges={edges}
+              nodeTypes={CANVAS_EDITOR_NODE_TYPES}
+              edgeTypes={CANVAS_REFERENCE_EDGE_TYPES}
+              connectOnClick={false}
+              connectionRadius={28}
+              connectionDragThreshold={CANVAS_CONNECTION_DRAG_THRESHOLD}
+              onInit={(flowInstance) => { instance.current = flowInstance; }}
+              addControl={<Button size="sm" variant="ghost" aria-label={t("common.add")} title={t("common.add")} onClick={(event) => {
+                const bounds = event.currentTarget.getBoundingClientRect();
+                setMenu({ kind: "add", screenPosition: { x: bounds.left, y: bounds.bottom + 6 }, flowPosition: center() });
+              }}><Plus size="md" /></Button>}
+              onOpenMenu={setMenu}
+              addOnDoubleClick
+              emptyHint={{ title: t("assetCanvas.emptyTitle"), description: t("assetCanvas.emptyHint") }}
+              deleteKeyCode={["Backspace", "Delete"]}
+              onNodesChange={(changes: NodeChange<CanvasEditorFlowNode>[]) => setFlow((current) => applyNodeChanges(changes.filter((change) => change.type !== "remove"), current))}
+              onDelete={({ nodes, edges: lines }) => {
+                // Removing a node takes what reads it and its lines with it; other lines are cut on their own.
+                const gone = new Set(nodes.map((node) => node.id));
+                if (gone.size) remove(gone);
+                for (const line of lines) if (!gone.has(line.source) && !gone.has(line.target)) disconnect(line.id);
+              }}
+              onNodeDragStart={(_event, _node, dragged) => { for (const node of dragged) dragging.current.add(node.id); setMenu(undefined); }}
+              onNodeDragStop={(_event, _node, dragged) => finishDrag(dragged)}
+              onNodeDoubleClick={(_event, node) => { if (node.type === "group") setRenaming(node.id); }}
+              onConnect={connect}
+              isValidConnection={(connection) => {
+                const nodes = store.state().board.nodes, source = nodes.find((node) => node.id === connection.source), target = nodes.find((node) => node.id === connection.target);
+                return Boolean(source && target && source.id !== target.id && canvasReadsAs(source, target));
+              }}
+              onMoveStart={() => setMenu(undefined)}
+              onMoveEnd={(_event, viewport) => saveView(viewport)}
+              onInitialFit={saveView}
+              {...(view ? { defaultViewport: view } : { fitViewOnLoad: true })}
+            >
+              {selected.length > 1 && (canGroup || canUngroup) ? <NodeToolbar nodeId={selected.map((node) => node.id)} isVisible position={Position.Top} offset={10} className="asset-media-toolbar-panel nodrag nopan nowheel">
+                <div className="asset-media-toolbar">
+                  {canGroup ? <button className="asset-media-toolbar-button" type="button" onClick={group}><Layers3 size="md" /><span>{t("assetCanvas.createGroup")}</span></button> : null}
+                  {canUngroup ? <button className="asset-media-toolbar-button" type="button" onClick={ungroup}><Layers3 size="md" /><span>{t("assetCanvas.ungroup")}</span></button> : null}
+                </div>
+              </NodeToolbar> : null}
+            </EditorCanvas>
+          </div>
+        </div>
+        {menu ? <CanvasContextMenu screenPosition={menu.screenPosition} label={t(menu.kind === "node" ? "assetCanvas.nodeActions" : "assetCanvas.addNode")} onClose={() => setMenu(undefined)}>
+          {menu.kind === "node" && menu.nodeId
+            ? <button className="is-danger" type="button" role="menuitem" onClick={() => { remove(new Set([menu.nodeId!])); setMenu(undefined); }}><Trash2 size="sm" /><span>{t("common.delete")}</span></button>
+            : addMenu(menu.flowPosition)}
+        </CanvasContextMenu> : null}
+      </section>
+    </CanvasNodeActionsContext.Provider>
+  </CanvasInteractions.Provider>;
+}
+
+/** React Flow's nodes for the board, parents first, reusing each one whose node and place didn't change. */
+function toFlowNodes(nodes: readonly AssetCanvasNode[], current: readonly CanvasEditorFlowNode[], dragging: ReadonlySet<string>): CanvasEditorFlowNode[] {
+  const previous = new Map(current.map((node) => [node.id, node]));
+  return orderedCanvasNodes(nodes).map((node) => {
+    const shown = previous.get(node.id);
+    if (shown && shown.data.node === node && !dragging.has(node.id)) return shown;
+    const sized = isResizableCanvasNodeType(node.type) && node.width !== undefined && node.height !== undefined;
+    return {
+      id: node.id, type: node.type, data: { node },
+      // A node being dragged stays under the pointer until it is dropped.
+      position: shown && dragging.has(node.id) ? shown.position : node.position,
+      ...(node.parentId ? { parentId: node.parentId } : {}),
+      ...(sized ? { width: node.width, height: node.height } : {}),
+      ...(shown?.selected ? { selected: true } : {}),
+      ...(shown?.measured ? { measured: shown.measured } : {}),
+      deletable: true,
+    };
+  });
+}
+
+/** The lines the board shows: what each node reads, and the board's own edges. */
+function readsEdges(board: CanvasBoardContent): Edge[] {
+  const ids = new Set(board.nodes.map((node) => node.id));
+  const reads = board.nodes.flatMap((node) => canvasNodeSourceIds(node).filter((source) => ids.has(source)).map((source) => ({ id: readsEdgeId(node.id, source), source, target: node.id, type: "reference" })));
+  return [...reads, ...board.edges.map((edge) => ({ ...edge, type: "reference" }))];
+}

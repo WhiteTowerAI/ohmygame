@@ -9,13 +9,14 @@ import { canvasBoardPath } from "../shared/canvas-workspace.js";
 import { canvasNodeTitle } from "../shared/canvas-assets.js";
 import { canvasDocumentPath } from "../shared/canvas-document.js";
 import { CanvasBoardEditor } from "./asset-canvas-workspace.js";
+import { CanvasBoardEditorV2 } from "./canvas-editor-v2.js";
 import { createCanvasBoardStorage, type CanvasBoardConflict, type CanvasBoardStorage } from "./canvas-board-storage.js";
 import { MediaPicker } from "./media-picker.js";
 import { addCanvasMediaFromProject } from "./api.js";
 import { changeCanvasBoard, createCanvasBoard, deleteCanvasBoard } from "./canvas-api.js";
 import { useCanvasDocuments, type CanvasDocumentsState } from "./use-canvas-documents.js";
 import type { CanvasDocuments } from "./canvas-document-node.js";
-import { ChevronLeft, ChevronRight, Layers3, MoreHorizontal, Pencil, Plus, Trash2, X } from "./icons.js";
+import { Check, ChevronLeft, ChevronRight, Layers3, MoreHorizontal, Pencil, Plus, Trash2, X } from "./icons.js";
 import { CanvasChipSelect } from "./canvas-chip-select.js";
 import { CanvasContextMenu } from "./editor-canvas.js";
 import { CanvasAssetProvider, canvasAssetSources } from "./use-workspace-asset-url.js";
@@ -31,6 +32,14 @@ export function canvasBoardLabel(name: string): string {
   if (name === "Main") return t("canvas.mainBoard");
   if (name === "Untitled") return t("canvas.untitledBoard");
   return name;
+}
+
+// The new editor (canvas plan, PR 8) is offered only in development builds, per project, until PR 9 makes it the editor.
+const NEW_EDITOR_OFFERED = import.meta.env.DEV;
+const newEditorKey = (projectId: string) => `canvas-editor-v2:${projectId}`;
+function newEditorOn(projectId: string): boolean {
+  if (!NEW_EDITOR_OFFERED) return false;
+  try { return localStorage.getItem(newEditorKey(projectId)) === "on"; } catch { return false; }
 }
 
 class CanvasSaveFailure extends Error {
@@ -70,6 +79,7 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
   const [error, setError] = useState<string>();
   const [noticeStack, setNoticeStack] = useState<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
+  const [newEditor, setNewEditor] = useState(() => newEditorOn(project.id));
   const [boardSyncFailed, setBoardSyncFailed] = useState(false);
   const boardSave = useRef<(() => Promise<void>) | undefined>(undefined);
   const boardSync = useRef<(() => Promise<void>) | undefined>(undefined);
@@ -168,11 +178,18 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
       setBoardConflict(undefined);
     })}>{version === "remote" ? t("canvas.useDisk") : t("canvas.keepMine")}</button>)}</CanvasNotice> : null}
     </div></div>
-    {workspace && adapter ? <CanvasBoardEditor key={adapter.key} project={project} storage={adapter} documents={design} tables={tables} assets={workspace.assets} onAssetsAdded={docs.addAssets} conflicted={!!boardConflict} overlay={floating} onSaveReady={registerSave} onSyncReady={registerSync} onResolveReady={registerResolve} noticeTarget={noticeStack} onSyncFailedChange={setBoardSyncFailed} onSelectionChange={setSelectedNodes} onSaveStyleSkill={onSaveStyleSkill} expandedDocument={documentView ? { ...documentView, busy, onClose: () => void run(async () => { await docsRef.current.flush(); setDocumentView(undefined); }) } : undefined} /> : docs.loadError ? <div className="design-loading"><span>{t("canvas.restoreWorkspace")}</span></div> : <Loading label={t("assetCanvas.loading")} />}
+    {workspace && activeId && newEditor ? <CanvasBoardEditorV2 key={`${project.id}:${activeId}`} project={project} boardId={activeId} assets={workspace.assets} overlay={floating} onSaveReady={registerSave} />
+      : workspace && adapter ? <CanvasBoardEditor key={adapter.key} project={project} storage={adapter} documents={design} tables={tables} assets={workspace.assets} onAssetsAdded={docs.addAssets} conflicted={!!boardConflict} overlay={floating} onSaveReady={registerSave} onSyncReady={registerSync} onResolveReady={registerResolve} noticeTarget={noticeStack} onSyncFailedChange={setBoardSyncFailed} onSelectionChange={setSelectedNodes} onSaveStyleSkill={onSaveStyleSkill} expandedDocument={documentView ? { ...documentView, busy, onClose: () => void run(async () => { await docsRef.current.flush(); setDocumentView(undefined); }) } : undefined} /> : docs.loadError ? <div className="design-loading"><span>{t("canvas.restoreWorkspace")}</span></div> : <Loading label={t("assetCanvas.loading")} />}
     {boardOptions && workspace && optionsBoard ? <CanvasContextMenu screenPosition={boardOptions} label={t("canvas.boardOptions", { name: canvasBoardLabel(optionsBoard.name) })} onClose={() => setBoardOptions(undefined)}>
       <button type="button" role="menuitem" onClick={() => { setBoardOptions(undefined); setName(canvasBoardLabel(optionsBoard.name)); setDialog({ type: "rename", id: optionsBoard.id }); }}><Pencil size="sm" /><span>{t("common.rename")}</span></button>
       {([-1, 1] as const).map((direction) => <button type="button" role="menuitem" key={direction} disabled={workspace.boards.findIndex((board) => board.id === optionsBoard.id) === (direction === -1 ? 0 : workspace.boards.length - 1)} onClick={() => { setBoardOptions(undefined); void run(async () => { await flush(); await changeCanvasBoard(project.id, optionsBoard.id, { direction }, writeVersion); await docsRef.current.refresh(); }); }}>{direction === -1 ? <ChevronLeft size="sm" /> : <ChevronRight size="sm" />}<span>{direction === -1 ? t("canvas.moveUp") : t("canvas.moveDown")}</span></button>)}
       <button type="button" role="menuitem" disabled={workspace.boards.length === 1} onClick={() => { setBoardOptions(undefined); setDialog({ type: "delete", id: optionsBoard.id }); }}><Trash2 size="sm" /><span>{t("canvas.deleteBoard")}</span></button>
+      {NEW_EDITOR_OFFERED ? <button type="button" role="menuitemcheckbox" aria-checked={newEditor} onClick={() => void run(async () => {
+        setBoardOptions(undefined);
+        await flush();
+        try { localStorage.setItem(newEditorKey(project.id), newEditor ? "off" : "on"); } catch { /* The choice lasts for this session. */ }
+        setNewEditor(!newEditor);
+      })}>{newEditor ? <Check size="sm" /> : <Layers3 size="sm" />}<span>{t("canvas.newEditor")}</span></button> : null}
     </CanvasContextMenu> : null}
     {expandedTable && tableStorage.sessions.get(expandedTable.id) ? <div className="design-expanded-document canvas-expanded-table" role="dialog" aria-modal="true" aria-label={t("canvas.expandedTable")}>
       <ExpandedCanvasTable key={expandedTable.id} table={tableStorage.sessions.get(expandedTable.id)!.local} tables={tables} initialMode={expandedTable.mode} />

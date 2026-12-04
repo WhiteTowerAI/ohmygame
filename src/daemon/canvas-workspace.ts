@@ -27,7 +27,7 @@ import { readProjectAssets, registerProjectAsset } from "./project-assets.js";
 import { pruneMediaJobs, readMediaJobs, writeMediaJob, type StoredJob } from "./media-jobs.js";
 import { sameJson } from "../shared/same-json.js";
 import { applyCanvasOps, CanvasOpError, type CanvasBoardContent, type CanvasOp } from "../shared/canvas-core/ops.js";
-import { canvasViewStorage, readCanvasView, saveCanvasView } from "./canvas-views.js";
+import { canvasViewStorage, readCanvasView, saveCanvasView, type CanvasView } from "./canvas-views.js";
 import type { ProjectWrites } from "./project-writes.js";
 export { CanvasError } from "./canvas-files.js";
 
@@ -580,6 +580,13 @@ export class CanvasStore {
       // The view stays on this computer, once the editor has fitted a board it hadn't shown.
       if (!board.editorLayout.fitView) await saveCanvasView(canvasViewStorage(this.#project(id)), board.id, board.editorLayout.viewport);
       return this.#withView(id, detail);
+    });
+  }
+  /** Keeps where this computer shows a board, which isn't part of the board. */
+  async saveView(id: string, boardId: string, view: CanvasView): Promise<void> {
+    await withCanvasLock(this.#project(id).workspacePath, async () => {
+      if (!(await readCanvasIndex(this.#project(id).workspacePath))?.boards.some((board) => board.id === boardId)) throw new CanvasError("Canvas board not found", 404);
+      await saveCanvasView(canvasViewStorage(this.#project(id)), boardId, view);
     });
   }
   /**

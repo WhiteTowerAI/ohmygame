@@ -4,6 +4,7 @@ import { ASSET_CANVAS_SCHEMA } from "../asset-canvas-schema.js";
 import { validateAssetCanvasDocument } from "../asset-canvas.js";
 import { boardContentValidator } from "../canvas-validators.js";
 import { canvasNodeLayout } from "../canvas-node-layout.js";
+import { sameJson } from "../same-json.js";
 
 /** A board as its file stores it: each node with its place, without this computer's view. */
 export interface CanvasBoardContent {
@@ -103,6 +104,44 @@ export function canvasBoardIssue({ id: _id, ...content }: CanvasBoardContent): s
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The operations that turn one board into another, so an editor can make a change with the same rules it always
+ * used and send only what changed. Nodes added go where `after` has them; an edge or a node that changed type is
+ * removed and added again.
+ */
+export function canvasDiffOps(before: Pick<CanvasBoardContent, "nodes" | "edges">, after: Pick<CanvasBoardContent, "nodes" | "edges">): CanvasOp[] {
+  const ops: CanvasOp[] = [], updates: CanvasOp[] = [], added: CanvasOp[] = [];
+  const old = new Map(before.nodes.map((node) => [node.id, node])), next = new Map(after.nodes.map((node) => [node.id, node]));
+  const oldEdges = new Map(before.edges.map((edge) => [edge.id, edge])), nextEdges = new Map(after.edges.map((edge) => [edge.id, edge]));
+  const changedEdge = (id: string) => !sameJson(oldEdges.get(id), nextEdges.get(id));
+  for (const edge of before.edges) if (changedEdge(edge.id)) ops.push({ op: "remove-edge", id: edge.id });
+  for (const node of before.nodes) if (next.get(node.id)?.type !== node.type) ops.push({ op: "remove-node", id: node.id });
+  for (const [index, node] of after.nodes.entries()) {
+    const previous = old.get(node.id);
+    if (previous?.type !== node.type) { added.push({ op: "add-node", node, index }); continue; }
+    const { id: _id, type: _type, ...from } = previous, { id: _nextId, type: _nextType, ...to } = node;
+    const patch = mergePatchBetween(from, to);
+    if (patch) updates.push({ op: "update-node", id: node.id, patch });
+  }
+  ops.push(...added, ...updates);
+  for (const edge of after.edges) if (changedEdge(edge.id)) ops.push({ op: "add-edge", edge });
+  return ops;
+}
+
+/** The JSON Merge Patch that turns `from` into `to`, or undefined when they are the same; lists are replaced whole. */
+function mergePatchBetween(from: Record<string, unknown>, to: Record<string, unknown>): Record<string, unknown> | undefined {
+  const patch: Record<string, unknown> = {};
+  for (const key of Object.keys(from)) if (!Object.hasOwn(to, key) || to[key] === undefined) { if (from[key] !== undefined) patch[key] = null; }
+  for (const [key, value] of Object.entries(to)) {
+    if (value === undefined) continue;
+    const previous = from[key];
+    if (isObject(previous) && isObject(value)) { const inner = mergePatchBetween(previous, value); if (inner) patch[key] = inner; }
+    else if (!sameJson(previous, value)) patch[key] = value;
+  }
+  return Object.keys(patch).length ? patch : undefined;
+}
+
 
 /** The patched value, and the patch that turns it back. */
 export function mergePatch(target: Record<string, unknown> | undefined, patch: Record<string, unknown>): [Record<string, unknown>, Record<string, unknown>] {

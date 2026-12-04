@@ -3,8 +3,8 @@ import type { AssetCanvasDocument, ImageModel, ImageModelParams, ImageResolution
 import type { NodeProps } from "@xyflow/react";
 import { type AssetCanvasFlowNode, OUTPUT_HANDLE, sameImageModel, effectivePrompt, modelRefKey, sameModel, errorMessage, modelKey, type AssetCanvasFlowData, nodeModel3DConfig, nodeModel3D, modelRef, titleCase, MediaViewButton, type MediaNodeRuntime, type ReferenceStripRuntime, MEDIA_NODE_MAX_HEIGHT, MEDIA_NODE_MAX_WIDTH, MEDIA_NODE_MIN_WIDTH, MEDIA_NODE_MIN_HEIGHT } from "./asset-canvas-flow.js";
 import { CanvasNodeResizer } from "./canvas-node-resizer.js";
-import { CanvasNodeLabel, type CanvasNodeDetails } from "./canvas-node-label.js";
-import { Type, Maximize, Film, Music2, Box, Image as ImageIcon, Folder, Package, Running, X, Search, Spinner, Check, Plus, Pause, Play, VolumeX, Volume2, Stop, ArrowUp, SlidersHorizontal, ChevronDown } from "./icons.js";
+import { CanvasNodeLabel, CanvasNodeRenameInput, type CanvasNodeDetails } from "./canvas-node-label.js";
+import { Type, Maximize, Layers3, Film, Music2, Box, Image as ImageIcon, Folder, Package, Running, X, Search, Spinner, Check, Plus, Pause, Play, VolumeX, Volume2, Stop, ArrowUp, SlidersHorizontal, ChevronDown } from "./icons.js";
 import { t, tNodes } from "./i18n.js";
 import { CanvasTextarea, CanvasTextComposer, textEffortData } from "./canvas-text-composer.js";
 import { CanvasComposer, CanvasPort } from "./canvas-node-interactions.js";
@@ -555,6 +555,18 @@ export function FileNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>
       </div>
     </div>
   );
+}
+
+/** A group: a frame named in its heading, which the board draws behind what it holds. */
+export function CanvasGroupNode({ data, selected }: Pick<NodeProps<AssetCanvasFlowNode>, "data" | "selected">) {
+  const automaticName = data.name || t("assetCanvas.groupName");
+  const name = data.nodeDetails?.title || automaticName;
+  return <div className={`canvas-group-node${selected ? " is-selected" : ""}`}>
+    <CanvasNodeResizer selected={selected} runtime={data.resizeRuntime} />
+    <div className="canvas-group-heading"><Layers3 size="sm" />{data.nodeDetails?.rename
+      ? <CanvasNodeRenameInput name={name} placeholder={data.nodeDetails.title ? automaticName : t("assetCanvas.groupName")} maxLength={120} onFinish={data.nodeDetails.rename} />
+      : <strong>{name}</strong>}</div>
+  </div>;
 }
 
 export function FolderImportDialog({ folders, onAnswer }: { folders: DroppedFolder[]; onAnswer: (choice: "folder" | "files" | undefined) => void }) {
