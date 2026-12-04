@@ -175,3 +175,38 @@ Claude Code 在 `~/.claude/projects/` 下为这个临时文件夹留了一个记
 ### 记下来
 
 同上：哪一步和「应该看到」不一样，写下步骤号、看到了什么、手机型号和系统版本、用的是哪个 Agent。全部通过就在 [计划](plan.zh-CN.md) 里勾上 M6 任务 10。
+
+## M7：自己用 Next 做一个游戏
+
+M7 任务 11：用 Next 做一个你真想做的游戏，记下卡住、绕路、找不到的地方。这一次用你自己的数据：`omg import` 只读旧应用的文件夹，把项目复制出来或原地登记。Claude 在临时目录里用你数据的副本试过（见计划 M7 任务 9）。时间不限，几天里断断续续用都行。
+
+需要：Claude Code 或 Codex（你自己的）；OhMyGame 仓库装好依赖，给生成用。
+
+### 准备
+
+```sh
+cd ~/Git/ohmygame-next && bun install && bun run build:web && bun run build:cli
+alias omg="$PWD/crates/omg/target/release/omg"    # 数据在默认的 ~/.ohmygame-next
+omg config set legacy.root ~/Git/ohmygame
+omg import                                         # 先看会搬什么：复制到 ~/Games，自己文件夹里的原地登记
+omg import --yes
+omg plugin add ~/Git/ohmygame-next/plugins/pixel-sprites --yes
+omg open
+```
+
+### 要试的
+
+| # | 做 | 应该看到 |
+| --- | --- | --- |
+| 1 | 「Projects」里找到搬过来的项目，打开一个 | 名字和旧应用里一样；游戏能跑；旧应用里它还在，照常能开 |
+| 2 | 新建一个项目，在对话里让 Agent 做你想做的游戏 | 花钱的生成先问你；做完它自己试玩过 |
+| 3 | 「+」→「Pixel sprites」，搜几个词，点一个 | 第一次要等下载；精灵加进 `assets/sprites/`，Agent 能直接用 |
+| 4 | 画布上加图片节点、选模型和比例、运行、切版本、⌘Z | 和旧应用的画布用起来差不多 |
+| 5 | 「Share」 | 得到能玩的链接 |
+| 6 | 有 ElevenLabs 的 key 的话：`omg plugin add ~/Git/ohmygame-next/plugins/elevenlabs --yes`，`omg plugin config elevenlabs apiKey <key>`，`omg elevenlabs voices`，在项目里 `omg elevenlabs sound "coin pickup"` | 列出声音；音效存进项目（会花 ElevenLabs 的额度） |
+
+### 记下来
+
+每次卡住就记一行：在做什么、想要什么、Next 做了什么（或者找不到在哪）。比「哪一步不对」更要紧的是「哪里比旧应用慢、绕、少了东西」。记完在 [计划](plan.zh-CN.md) 里勾上 M7 任务 11，把记录交给 Claude 排下一个里程碑。
+
+不想用了：`rm -rf ~/.ohmygame-next`，`~/Games` 里复制出来的项目照你的意思留或删；旧应用的数据从头到尾没动过。
