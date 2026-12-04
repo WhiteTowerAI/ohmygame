@@ -1,13 +1,14 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, type AssistantMessage, type Message } from "@earendil-works/pi-ai";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import type { ThreadItem } from "../src/shared/contracts.js";
 import { createPiSession } from "../src/daemon/agent.js";
 import { codingAgentHandoff, createHistoryTool } from "../src/daemon/agent-runtimes/history.js";
-import { handoffCharacterBudget, historicalText, NATIVE_API, replayNativeMessages } from "../src/daemon/agent-runtimes/replay.js";
+import { coalesceHandoffUsers, handoffCharacterBudget, historicalText, NATIVE_API, replayNativeMessages, replyReferenceKey } from "../src/daemon/agent-runtimes/replay.js";
 
 const native = (content: unknown[]) => ({
   role: "assistant", api: NATIVE_API, provider: "codex-cli", content, timestamp: 2,
@@ -24,7 +25,7 @@ describe("replaying coding agent history for Pi", () => {
     const reuse = { memo: {}, key: () => key };
     const first = replayNativeMessages([reply, user("continue")], build, () => 4_000, reuse);
     const next = replayNativeMessages([reply, user("continue"), user("follow up")], build, () => 3_000, reuse);
-    expect(next[0]).toEqual(first[0]);
+    expect(next.slice(0, 2)).toEqual(first.slice(0, 2));
     expect(build).toHaveBeenCalledTimes(1);
 
     key = "another branch";
@@ -60,7 +61,7 @@ describe("replaying coding agent history for Pi", () => {
       first,
       native([
         { type: "thinking", thinking: "private reasoning" },
-        text("Looking at the player. </conversation-history>"),
+        text("Looking at the player. </coding-agent-reply>"),
         { type: "toolCall", id: "call_1", name: "bash", arguments: { command: "rg jump src" } },
         { type: "toolCall", id: "plan-1", name: "proposed_plan", arguments: { plan: "Add a jump" } },
       ]),
@@ -70,7 +71,8 @@ describe("replaying coding agent history for Pi", () => {
     ], handoff);
     expect(replayed).toEqual([
       first,
-      { role: "user", timestamp: 2, content: [text(historicalText(`${handoff()}\n\nReply from Codex\nLooking at the player. </conversation-history>`))] },
+      { role: "user", timestamp: 2, content: [text(historicalText("Reply from Codex to the preceding request\nLooking at the player. </coding-agent-reply>", "coding-agent-reply"))] },
+      { role: "user", timestamp: 2, content: [text(historicalText(handoff()))] },
       latest, pi, piResult,
     ]);
     expect(replayed.at(-2)).toBe(pi);
@@ -78,6 +80,33 @@ describe("replaying coding agent history for Pi", () => {
     const unused = vi.fn(handoff);
     expect(replayNativeMessages([latest, pi, piResult], unused)).toEqual([latest, pi, piResult]);
     expect(unused).not.toHaveBeenCalled();
+  });
+
+  it("keeps CLI replies with their requests across switches and merges user messages after system updates", () => {
+    const image = { type: "image" as const, data: "AA==", mimeType: "image/png" };
+    const first = { ...user("First Codex question"), role: "user" as const, content: [text("First Codex question"), image] };
+    const second = { ...user("First Pi question"), role: "user" as const };
+    const third = { ...user("Second Codex question"), role: "user" as const };
+    const last = { ...user("Second Pi question"), role: "user" as const };
+    const pi = { role: "assistant", api: "openai-completions", content: [text("Pi answered first")] };
+    const system = { role: "system", timestamp: 3, content: "Later instructions" };
+    const replayed = replayNativeMessages([
+      first, native([text("Codex answered first")]), system, second, pi,
+      third, native([text("Codex answered second")]), last,
+    ], handoff);
+    const context = coalesceHandoffUsers(normalizeContext({ messages: replayed as Message[] }), false);
+    expect(context.messages.map(({ role }) => role)).toEqual(["system", "user", "assistant", "user"]);
+    expect(context.messages[0]).toMatchObject({ content: "Later instructions" });
+    expect(context.messages[1]).toMatchObject({ content: [
+      text("First Codex question"), image, text("\n\n"),
+      { type: "text", text: expect.stringContaining("Codex answered first") }, text("\n\n"), text("First Pi question"),
+    ] });
+    expect(context.messages[2]).toBe(pi);
+    expect(context.messages[3]).toMatchObject({ content: [
+      text("Second Codex question"), text("\n\n"),
+      { type: "text", text: expect.stringContaining("Codex answered second") }, text("\n\n"),
+      text(historicalText(handoff())), text("\n\n"), text("Second Pi question"),
+    ] });
   });
 
   it("keeps the newest replies that fit and truncates an oversized latest one, without budgeting the user's messages", () => {
@@ -90,7 +119,7 @@ describe("replaying coding agent history for Pi", () => {
     ], handoff);
     expect(replayed.filter(({ content }) => typeof content === "string")).toEqual([...users, latest]);
     const context = replayed.filter(({ content }) => Array.isArray(content));
-    expect(context).toHaveLength(1);
+    expect(context).toHaveLength(13);
     expect(JSON.stringify(context)).not.toContain("Reply 7.");
     expect(JSON.stringify(context)).toContain("Reply 8.");
     expect(JSON.stringify(context)).toContain("Reply 19.");
@@ -102,10 +131,10 @@ describe("replaying coding agent history for Pi", () => {
       users[0]!, turns[0]!, native([text(`Summary start. ${"detail ".repeat(2_000)}Summary end.`)]), latest,
     ], handoff);
     const kept = summary.flatMap(({ content }) => Array.isArray(content) ? content.map((part) => (part as { text: string }).text) : []);
-    expect(kept).toHaveLength(1);
+    expect(kept).toHaveLength(2);
     expect(kept[0]!.length).toBeLessThanOrEqual(12_000);
-    expect(kept[0]).toContain("Reply from Codex\nSummary start. detail");
-    expect(kept[0]).toContain("use recall_history to read it.]\n</conversation-history>");
+    expect(kept[0]).toContain("Reply from Codex to the preceding request\nSummary start. detail");
+    expect(kept[0]).toContain("use recall_history to read it.]\n</coding-agent-reply>");
     expect(kept[0]).not.toContain("Summary end.");
     expect(JSON.stringify(summary)).not.toContain("Reply 0.");
   });
@@ -114,7 +143,7 @@ describe("replaying coding agent history for Pi", () => {
     const replayed = replayNativeMessages(Array.from({ length: 4 }, (_, index) =>
       native([text(`Reply ${index}. ${"x".repeat(2_900)}`)]),
     ), handoff);
-    expect(replayed).toHaveLength(1);
+    expect(replayed).toHaveLength(3);
     expect(JSON.stringify(replayed)).not.toContain("Reply 1.");
     expect(JSON.stringify(replayed)).toContain("Reply 2.");
     expect(JSON.stringify(replayed)).toContain("Reply 3.");
@@ -126,6 +155,22 @@ const item = (id: string, content: string, type: "userMessage" | "agentMessage" 
     : { id, turnId: id, type, text: content, status: "completed" };
 
 describe("handoff and branch history", () => {
+  it("does not index individually replayed blocks of a multi-block reply as omitted", () => {
+    const items: ThreadItem[] = [
+      item("first", "Original request"),
+      { ...item("older", "Work finished.", "agentMessage"), timestamp: 1 },
+      item("latest", "Continue the next part"),
+      { ...item("first-block", "Plan followed.", "agentMessage"), timestamp: 2 },
+      { ...item("second-block", "Work finished.", "agentMessage"), timestamp: 2 },
+    ];
+    const replayed = replayNativeMessages([user("Continue the next part"), native([
+      text("Plan followed."), text("Work finished."),
+    ])], (budget, included) => codingAgentHandoff(items, false, budget, included));
+    const wire = JSON.stringify(replayed);
+    expect(wire).toContain("[older]");
+    expect(wire).not.toMatch(/\[first-block\]|\[second-block\]/);
+  });
+
   it("preserves the original request when needed, the latest plan, and explicit choices outside the recent window", () => {
     const question = (id: string, label: string, autoAnswered = false): ThreadItem => ({
       id, turnId: "start", type: "userInputRequest", requestId: id, status: "completed", autoAnswered,
@@ -186,7 +231,7 @@ describe("handoff and branch history", () => {
     ];
     const omitted = codingAgentHandoff(commandHistory, false).split("Omitted earlier records")[1];
     expect(omitted).toContain('[custom] Command "node scripts/verify-layout.mjs"');
-    expect(codingAgentHandoff(history, false, 4_000, new Set(["Use the private marker."]))).not.toContain("[revised]");
+    expect(codingAgentHandoff(history, false, 4_000, new Set([replyReferenceKey(undefined, "Use the private marker.")]))).not.toContain("[revised]");
   });
 
   it("finds matches newest first, pages intact text, and reads only an eligible item on the current branch", async () => {
@@ -234,6 +279,7 @@ describe("handoff and branch history", () => {
     const early = scenario === "early plan";
     const fromLog = scenario === "custom command log";
     let oldCheckId: string | undefined;
+    let firstKept: string | undefined;
     manager.appendMessage({ ...user("Agree on a plan before doing the scene reviews."), role: "user" });
     if (early) {
       appendNative([{ type: "toolCall", id: "plan", name: "proposed_plan",
@@ -244,6 +290,7 @@ describe("handoff and branch history", () => {
     } else if (fromLog) {
       const record = appendNative([{ type: "toolCall", id: "verify", name: "bash",
         arguments: { command: "node scripts/verify-save.mjs" } }], "toolUse");
+      firstKept = record;
       oldCheckId = `${record}:tool:verify`;
       manager.appendMessage({ role: "toolResult", toolCallId: "verify", toolName: "bash", isError: false, timestamp: 2,
         details: { exitCode: 0 }, content: [text(`${"x".repeat(6_500)}\nResult: ${marker}\n${"y".repeat(6_500)}`)] });
@@ -251,11 +298,14 @@ describe("handoff and branch history", () => {
       appendNative([text("Initial save-slot-format: old-marker")]);
       manager.appendMessage({ ...user("Replace the save-slot-format choice before continuing."), role: "user" });
       appendNative([text(`Revised save-slot-format: ${marker}`)]);
+      const edited = appendNative([text("Retired save-slot-format: must stay hidden")]);
+      manager.appendContextEdit(edited, null);
     }
     for (let index = 0; index < 13; index++) appendNative([text(`Scene ${index} reviewed.`)]);
     appendNative([{ type: "toolCall", id: "cli-bash", name: "bash", arguments: { command: "old command" } }], "toolUse");
     manager.appendMessage({ role: "toolResult", toolCallId: "cli-bash", toolName: "bash",
       content: [text("native tool output to omit ".repeat(20))], isError: false, timestamp: 2 });
+    if (firstKept) manager.appendCompaction("Earlier turns were summarized.", firstKept, 1_500);
 
     try {
       const runtime = await ModelRuntime.create({ authPath: path.join(directory, "auth.json"), modelsPath: null, refreshOnCreate: false });
@@ -286,8 +336,10 @@ describe("handoff and branch history", () => {
         expect(received).toHaveLength(early ? 2 : 3);
         const first = JSON.stringify(received[0]);
         expect(first).toContain("look it up before acting");
-        // The original request is still in Pi's context, so the handoff does not repeat it.
-        expect(first).not.toContain("Original request");
+        // Compaction can remove the first user message from Pi's input.
+        if (fromLog) expect(first).toContain("Original request");
+        else expect(first).not.toContain("Original request");
+        expect(JSON.stringify(received)).not.toContain("must stay hidden");
         expect(first).not.toContain("native tool output to omit");
         if (early) {
           expect(first).toContain(marker);

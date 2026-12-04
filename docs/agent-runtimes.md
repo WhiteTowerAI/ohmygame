@@ -253,8 +253,10 @@ without appending the user message twice. Other failures remain visible.
 Moving back to Pi uses the shared messages; native hidden state is not imported.
 Pi receives one attributed handoff before continuing (`replay.ts`, `history.ts`).
 It includes the original request if needed, the latest proposed plan, explicit
-answers, recorded check outcomes, and a few changed files. It also includes
-recent CLI replies and an index of older replies with item IDs for recall.
+answers, recorded check outcomes, and a few changed files. Recent CLI replies
+remain next to their original requests as attributed quotations, including when
+the conversation alternates between CLI agents and Pi. The handoff indexes
+older replies by item ID.
 Recorded checks include bounded command labels, tool statuses, item IDs and
 exit codes when available. A short saved result can travel as a quotation.
 Long output stays in history, and the index points to useful omitted
@@ -267,7 +269,12 @@ window and is capped at 24,000. A long original request, plan or latest reply
 may be excerpted with instructions to recall the rest. Pi builds the handoff
 on the first request that needs it and reuses the rendered text on later
 full-context requests. It builds again if the source history or selected model
-changes, or if the cached text no longer fits the budget.
+changes, or if the cached text no longer fits the budget. When it shrinks a long
+handoff, it uses 2,000-character steps to keep the prompt prefix stable across
+small changes in input size. The OpenAI-compatible
+Chat Completions and Bedrock transports merge adjacent user messages after
+preparing attachments. Their text, images and historical quotations retain
+their order.
 
 When a conversation contains CLI history, Pi can search the active branch
 before the current request with `recall_history` and read saved chat items by

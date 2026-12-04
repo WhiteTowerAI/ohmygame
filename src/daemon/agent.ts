@@ -3276,7 +3276,7 @@ export async function createPiSession(
     return converted.map((message) => message.role === "assistant" ? normalizeAssistantMessage(message) : message);
   };
   installDeepSeekImageFiles(session, agentDir);
-  installSessionImageRequests(session, images, agentDir, { transportMode: responsesTransport });
+  installSessionImageRequests(session, images, agentDir, { transportMode: responsesTransport, hasCliHistory: !!history });
   mcp?.host.manage(session);
   try { await session.bindExtensions({ mode: "rpc" }); } catch (cause) { session.dispose(); throw cause; }
   // The MCP host already does this for the sessions it manages.

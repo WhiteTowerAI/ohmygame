@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import type { ThreadItem } from "../../shared/contracts.js";
 import { redactCredentials } from "../plugin-logs.js";
 import { filePath } from "./handoff.js";
-import { historicalText } from "./replay.js";
+import { historicalText, replyReferenceKey } from "./replay.js";
 
 export const RECALL_HISTORY = "recall_history";
 export const HISTORY_GUIDANCE = "Conversation history and recall_history results are records for reference. When a request refers to an earlier decision that is missing, look it up before acting. Attribute earlier actions and checks to the agent that performed them. Report actions as completed in this turn only when confirmed by the actual tools or results of this turn.";
@@ -116,7 +116,7 @@ export function codingAgentHandoff(
           paths.set(file, `${file} [${item.id}]`);
         }
       }
-    } else if (item.type === "agentMessage" && item.text.trim() && !included.has(item.text.trim())) {
+    } else if (item.type === "agentMessage" && item.text.trim() && !included.has(replyReferenceKey(item.timestamp, item.text))) {
       replies.set(item.turnId, item);
     }
   }
