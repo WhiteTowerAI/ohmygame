@@ -458,6 +458,10 @@ describe("publishing Skills to Discover", () => {
     // Unchanged, there's nothing to publish.
     expect((await publish({ names: ["pixel-16"] })).json()).toEqual({ id: "octo/pixel-16", repository: "https://github.com/Octo/pixel-16", unchanged: true });
     expect(repo.releases).toHaveLength(1);
+    // A topic taken off on GitHub comes back.
+    repo.topics = [];
+    expect((await publish({ names: ["pixel-16"] })).json().unchanged).toBe(true);
+    expect(repo.topics).toEqual(["ohmygame-skill"]);
 
     // A license added on GitHub stays; a file gone here goes there.
     repo.files = new Map([...repo.files, ["LICENSE", Buffer.from("MIT")]]);

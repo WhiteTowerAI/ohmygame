@@ -109,15 +109,19 @@ async function publish(github: GitHubApi, wait: (ms: number) => Promise<unknown>
     parent = String(head.data.object.sha);
     // One Skill's repository has it at the top; a collection's has the topic, and no Skill at the top.
     const top = await github.request("GET", `${repo}/contents/SKILL.md?ref=${parent}`);
-    if (one ? top.status !== 200 || skillName(top.data?.content) !== one : top.status === 200 || !topics.includes(TOPIC)) throw taken();
+    if (top.status !== 404) github.check("GET", `${repo}/contents/SKILL.md`, top);
+    if (one ? skillName(top.data?.content) !== one : top.status !== 404 || !topics.includes(TOPIC)) throw taken();
+    // A topic taken off on GitHub comes back, even when nothing else changed.
+    if (!topics.includes(TOPIC)) await github.ok("PUT", `${repo}/topics`, { names: [...topics, TOPIC] });
     const latest = await github.request("GET", `${repo}/releases/latest`);
     if (latest.status === 200 && (latest.data.tag_name === tag || String(latest.data.tag_name).startsWith(`${tag}-`)))
       return { id, repository: String(repository.html_url), unchanged: true };
   } else if (head.status !== 404 && head.status !== 409) github.check("GET", `${repo}/git/ref/heads/${branch}`, head);
-  if (!topics.includes(TOPIC)) await github.ok("PUT", `${repo}/topics`, { names: [...topics, TOPIC] });
+  else if (!topics.includes(TOPIC)) await github.ok("PUT", `${repo}/topics`, { names: [...topics, TOPIC] });
 
-  // Only the contents API writes to an empty repository.
-  const first = files[0]!;
+  // Only the contents API writes to an empty repository. A Skill's SKILL.md goes first, so a publish
+  // stopped after it finds the repository its own.
+  const first = files.find((file) => file.path === "SKILL.md") ?? files[0]!;
   parent ??= String((await github.ok("PUT", `${repo}/contents/${first.path.split("/").map(encodeURIComponent).join("/")}`,
     { message: `Publish ${tag}`, content: first.bytes.toString("base64") })).commit.sha);
   const tree = await mapConcurrent(files, 4, async (file) => {
@@ -145,7 +149,10 @@ async function publish(github: GitHubApi, wait: (ms: number) => Promise<unknown>
 
   // The same files published again after others need a tag of their own.
   let released = tag;
-  for (let count = 2; (await github.request("GET", `${repo}/git/ref/tags/${released}`)).status === 200; count++) {
+  for (let count = 2; ; count++) {
+    const found = await github.request("GET", `${repo}/git/ref/tags/${released}`);
+    if (found.status === 404) break;
+    github.check("GET", `${repo}/git/ref/tags/${released}`, found);
     if (count > 20) throw new GitHubError(`The repository already has too many tags named ${tag}.`, 409);
     released = `${tag}-${count}`;
   }
