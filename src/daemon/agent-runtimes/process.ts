@@ -115,7 +115,7 @@ export class AgentProcess {
    * reports it going away.
    */
   answer(message: unknown): void {
-    if (!this.running || !this.child.stdin || this.child.stdin.destroyed || this.child.stdin.writableEnded) return;
+    if (!this.running || !this.child.stdin || this.child.stdin.destroyed) return;
     this.child.stdin.write(`${JSON.stringify(message)}\n`);
   }
 

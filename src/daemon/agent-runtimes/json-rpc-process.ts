@@ -17,11 +17,6 @@ export function rpcErrorCode(cause: unknown): number | undefined {
   return typeof code === "number" ? code : undefined;
 }
 
-/** The `data` of a JSON-RPC error the other side returned. */
-export function rpcErrorData(cause: unknown): unknown {
-  return (cause as { rpcData?: unknown } | undefined)?.rpcData;
-}
-
 /**
  * A JSON-RPC 2.0 connection to a CLI over its stdio, one message per line
  * each way, as Codex's app server and the Agent Client Protocol speak it.
@@ -157,15 +152,13 @@ export class JsonRpcProcess {
             String(error.message ?? `${this.name} request failed`),
           ),
           typeof error.code === "number" ? error.code : undefined,
-          error.data,
         ),
       );
     else pending.resolve(message.result);
   }
 
   /** What a request the other side refused rejects with. */
-  protected requestError(failure: Error, code: number | undefined, data?: unknown): Error {
-    if (code === undefined) return failure;
-    return Object.assign(failure, { rpcCode: code, ...(data !== undefined ? { rpcData: data } : {}) });
+  protected requestError(failure: Error, code: number | undefined): Error {
+    return code === undefined ? failure : Object.assign(failure, { rpcCode: code });
   }
 }

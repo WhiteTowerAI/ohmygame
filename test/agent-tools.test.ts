@@ -600,7 +600,7 @@ describe("agent tools", () => {
     }, undefined, { journal: expect.any(Object), outputs: 1 });
   });
 
-  it("publishes a validated structured plan", async () => {
+  it("publishes and clears a validated structured plan", async () => {
     const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-agent-tool-"));
     const projects = new ProjectManager(dataDirectory);
     await projects.load();
@@ -626,6 +626,15 @@ describe("agent tools", () => {
       ],
     } });
     expect(result.content).toEqual([{ type: "text", text: "Plan updated: 1/2 steps completed." }]);
+
+    // The coding agents go through the bridge, which validates the input schema.
+    await expect(new ToolBridge([tool]).call("update_plan", { plan: [] }, "call-clear")).resolves.toMatchObject({
+      isError: false,
+      result: {
+        content: [{ type: "text", text: "Plan cleared." }],
+        details: { plan: { steps: [] } },
+      },
+    });
 
     await expect(tool.execute("call-invalid", {
       plan: [

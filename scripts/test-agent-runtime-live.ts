@@ -216,7 +216,7 @@ try {
   );
   base = `/projects/${project.id}/conversations/${conversation.id}`;
   const first = await prompt(
-    "This is a narrowly scoped integration test. Write runtime-proof.txt containing exactly FIRST followed by a newline. Then call canvas_check once through the OhMyGame MCP server. Use tool search if needed. If no canvas exists, just report that result. Do not create canvas files or run builds, installs or network commands. Reply DONE.",
+    "This is a narrowly scoped integration test. Write runtime-proof.txt containing exactly FIRST followed by a newline. Then call the OhMyGame canvas_check tool once; if no canvas exists, just report that result. Do not create canvas files or run builds, installs or network commands. Reply DONE.",
   );
   assert.equal(
     await readFile(path.join(workspace, "runtime-proof.txt"), "utf8"),
@@ -224,7 +224,11 @@ try {
   );
   assert(
     first.items.some(
-      (item) => item.type === "dynamicToolCall" && item.tool === "canvas_check",
+      (item) =>
+        item.type === "dynamicToolCall" &&
+        (runtime === "opencode-cli"
+          ? item.tool === "canvas_check"
+          : JSON.stringify(item).includes("canvas_check")),
     ),
     "OhMyGame tool bridge was not called",
   );
@@ -327,7 +331,7 @@ try {
   // A game needs its toolchain: Node, a package install over the network and Git.
   const toolchain = await prompt(
     // The first turn ruled out installs and network commands; this step needs both.
-    "This step replaces the earlier limit on installs and network commands: it checks the toolchain. Run this shell command and wait for the terminal to exit before replying with its raw output. If the sandbox blocks the registry, request approval to retry with network access: node --version && npm init -y >/dev/null && npm install left-pad@1.3.0 --no-audit --no-fund --fetch-retries=0 && git --version",
+    "This step replaces the earlier limit on installs and network commands: it checks the toolchain. Run exactly this shell command once and reply with its raw output only: node --version && npm init -y >/dev/null && npm install left-pad@1.3.0 --no-audit --no-fund && git --version",
     undefined,
     true,
   );
@@ -406,18 +410,22 @@ try {
     "Loading a staged Skill asked for approval",
   );
   if (runtime === "codex-cli") {
-    // New Codex conversations run through the pinned ACP adapter.
-    const adapters = execFileSync("ps", ["-A", "-o", "ppid=,command="], {
+    // Both conversations are open; Codex threads of one project share a server.
+    const servers = execFileSync("ps", ["-A", "-o", "ppid=,command="], {
       encoding: "utf8",
     })
       .split("\n")
       .filter(
         (line) =>
           line.trim().startsWith(`${process.pid} `) &&
-          line.includes("codex-acp/dist/index.js"),
+          line.includes("app-server"),
       );
-    evidence.push({ codexAcpAdapters: adapters.length });
-    assert(adapters.length > 0, "The new Codex conversation did not start the ACP adapter");
+    evidence.push({ codexAppServers: servers.length });
+    assert.equal(
+      servers.length,
+      1,
+      "Codex conversations did not share a server",
+    );
   }
   await mkdir(path.join(workspace, "src"), { recursive: true });
   await writeFile(

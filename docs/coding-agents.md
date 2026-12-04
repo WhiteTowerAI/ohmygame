@@ -386,54 +386,54 @@ conversation manager or event database is needed.
 | Agent       | Transport                                                        | OhMyGame tools                                          | Approvals                                            |
 | ----------- | ---------------------------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------- |
 | Claude Code | `claude -p` with stream-json in and out; one process per session | In-process MCP server answered over the same pipe       | `can_use_tool` control requests                      |
-| Codex       | ACP v2 via `codex-acp` for new conversations; App Server JSON-RPC for existing ones | HTTP MCP for ACP; dynamic tools for App Server | ACP permission requests or App Server approvals |
+| Codex       | `codex app-server` JSON-RPC; one thread per conversation         | The thread's dynamic tools, answered over the same pipe | App server approval requests                         |
 | OpenCode    | `opencode serve` on loopback with its own password               | Remote MCP on the daemon with a turn token              | `permission.asked` events, answered on the server    |
 
-New Codex conversations select ACP v2 when they are created. The adapter uses
-the installed Codex executable and the conversation's selected account. Existing
-conversations continue to use their original App Server driver and session IDs.
-Codex discovery, the dedicated image provider, and sealed runs also use App
-Server. In ACP a prompt acknowledgement means Codex accepted the message. The
-foreground turn ends when the main session reports completion. **Codex tasks**
-above the chat composer lists subagents and background terminals, with their
-status and recent output. Finished tasks fold into one row and are put away
-when the next message starts a turn; their results stay in the conversation.
-**Stop task** targets only the selected task when Codex advertises cancellation. Subagent approval cards remain answerable if
-the foreground turn ends while the subagent is still working. Planning and
-the conversation's permission mode still apply. A compaction Codex starts by
-itself shows in the timeline like any other compaction, not as a tool call.
-The task list Codex keeps with its built-in `update_plan` shows as the
-conversation's plan above the composer and disappears as soon as Codex clears it.
-The daemon logs once each ACP session update kind it does not read, so a
-Codex upgrade that adds one is visible.
+### Codex subagents, background terminals and plans
 
-Codex can also start a turn by itself, for example when background work it was
-waiting for ends. That turn shows in the conversation as a turn with no message
-of the person's. It runs, can be stopped, and messages sent meanwhile wait for
-it, as for any turn. Its changes have no checkpoint of their own, so Undo of the
-turn before it does not cover them. A turn ends only on the completion Codex
-reports after it recorded the turn's message, so the end of an earlier or
-self-started turn never ends a new one. A turn that Codex starts while OhMyGame
-is closing the previous turn appears separately, before queued messages.
-**Stop** waits a moment for Codex to report the turn stopped and then ends the
-turn without stopping Codex, so its
-background work keeps running. If Codex closes the session, the turn fails and
-the next message opens it again. A failed resume keeps the native session ID
-for retry. If Codex reports that the session is missing or archived, the
-conversation continues in a new native session using its history. A subagent's
-tool calls show in the turn that started it while that turn runs; after that,
-**Codex tasks** shows its work and
-no later turn lists it. OhMyGame tools answer only while a turn runs,
-including one Codex started; a call outside any turn is refused with a message
-saying so.
+**Codex tasks** above the chat composer lists Codex's subagents and the
+commands that outlive their turn, with their status and recent output. The
+driver follows them from the app server's notifications for the
+conversation's thread and its subagents' threads, so they stay visible after
+the turn that started them ends. Finished tasks fold into one row and are put
+away when the next message starts a turn; their results stay in the
+conversation.
 
-Reported background work keeps the process from being reclaimed by the idle
-timer. The task list is live session state. Reopening a chat in the same daemon
-shows its current tasks. After restarting the daemon, the next Codex resume can
-report live work again. OhMyGame stores the conversation's turn history in its
-usual session file.
+- **Subagents.** A subagent appears when Codex reports starting it
+  (`subAgentActivity`, or a `spawnAgent` call). Its tool calls show in the
+  turn it works for while that turn runs, labelled with its name; its
+  messages show in its task. Its approval cards show in Codex tasks and stay
+  answerable after the turn ends. Planning and the conversation's permission
+  mode still apply. **Stop task** interrupts the subagent's own turn.
+- **OhMyGame tools.** A subagent's call to OhMyGame's tools runs only while
+  the turn it works for runs, and its card shows there. Outside that turn the
+  call is refused with a message saying so, since nothing would show its
+  result. Questions a subagent asks are answered empty.
+- **Background terminals.** A command still running when its turn ends
+  becomes a terminal task. Its end arrives later on the ended turn; the
+  driver also checks `thread/backgroundTerminals/list`, since Codex can end
+  a turn without reporting the end of a command whose shell already exited.
+  **Stop task** terminates the command.
+- **Plans.** Codex updates the conversation's checklist above the composer
+  through `ohmygame_update_plan`. An empty list clears the checklist. OhMyGame
+  selects this tool in its Codex threads, including when the user's Codex
+  configuration enables the built-in checklist.
 
-Each stdin stays open for the session. A CLI that no message has used for ten minutes is stopped; the next message starts a new process that resumes the same native session. Legacy Codex conversations with the same executable, environment and staged Skills share one app server, routed by thread; it stops with its last conversation. OpenCode keeps a server per conversation because its MCP servers, and so OhMyGame's tools, are registered for the whole instance. After **Stop**, once Claude Code or Codex has reported that the turn ended, the next message continues the same session and tells it the turn was stopped. A forced stop still requires a history handoff, as does every OpenCode stop. Native queue prioritization means
+Tasks keep the process from being reclaimed by the idle timer. Letting go of
+the thread, such as when the conversation closes or its native context is
+reset, stops what still runs. The task list is live session state: after the
+daemon restarts, running work is not restored.
+
+Codex can also start a turn by itself. That turn shows in the conversation as
+a turn with no message of the person's. It runs, can be stopped, and messages
+sent meanwhile wait for it, as for any turn. Its changes have no checkpoint of
+their own, so Undo of the turn before it does not cover them. A turn that
+Codex starts while OhMyGame is closing the previous turn appears separately,
+before queued messages. **Stop** interrupts only the conversation's own turn,
+so subagents and background terminals keep running until stopped from their
+task.
+
+Each stdin stays open for the session. A CLI that no message has used for ten minutes is stopped; the next message starts a new process that resumes the same native session. Codex conversations with the same executable, environment and staged Skills share one app server, routed by thread; it stops with its last conversation. OpenCode keeps a server per conversation because its MCP servers, and so OhMyGame's tools, are registered for the whole instance. After **Stop**, once Claude Code or Codex has reported that the turn ended, the next message continues the same session and tells it the turn was stopped. A forced stop still requires a history handoff, as does every OpenCode stop. Native queue prioritization means
 **Next**: after the current turn, before ordinary follow-ups. Mid-turn native
 injection is excluded because concurrent file writes cannot provide an
 independent checkpoint before delivery. Processes run in their

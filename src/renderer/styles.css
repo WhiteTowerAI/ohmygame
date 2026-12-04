@@ -9589,7 +9589,7 @@ summary.work-summary:hover {
 }
 
 .native-task:is(.is-running, .is-stopping) .message-queue-marker {
-  color: var(--theme-accent);
+  color: var(--color-accent);
 }
 
 .native-task:is(.is-failed, .is-interrupted) .message-queue-marker {
