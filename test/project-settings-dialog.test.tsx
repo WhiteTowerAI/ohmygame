@@ -12,6 +12,8 @@ const getCheckpointHistory = vi.fn<(...args: unknown[]) => Promise<{ bytes: numb
 const clearCheckpointHistory = vi.fn<(...args: unknown[]) => Promise<void>>();
 const getFileHistorySettings = vi.fn(async () => ({ autoClearDays: 0 }));
 const setFileHistorySettings = vi.fn(async (autoClearDays: number) => ({ autoClearDays }));
+const setProjectCover = vi.fn();
+const getWorkspaceAsset = vi.fn(async () => new Blob(["title"], { type: "image/webp" }));
 vi.doMock(path.resolve("src/renderer/api.ts"), () => ({
   inspectProjectPreview,
   updateProjectRunSettings,
@@ -23,9 +25,16 @@ vi.doMock(path.resolve("src/renderer/api.ts"), () => ({
   getFileHistorySettings,
   setFileHistorySettings,
   setProjectAppearance,
-  setProjectCover: vi.fn(),
+  setProjectCover,
   setProjectCoverMode: vi.fn(),
   setProjectLogo: vi.fn(),
+  listProjects: async () => [],
+  listWorkspaceFiles: async () => [{ path: "art/title.webp", mediaType: "image" }],
+  getWorkspaceAsset,
+}));
+vi.doMock(path.resolve("src/renderer/image.ts"), () => ({
+  imageToLogo: vi.fn(),
+  imageToWebP: vi.fn(async () => new Blob(["cover"], { type: "image/webp" })),
 }));
 const { ProjectPreviewSettings } =
   await import("../src/renderer/project-preview-settings.js");
@@ -313,6 +322,19 @@ describe("the project's settings", () => {
     expect(radio("Rocket").getAttribute("aria-checked")).toBe("true");
     await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((button) => button.textContent === "Template")!.click());
     expect(setProjectAppearance).toHaveBeenLastCalledWith(project.id, { icon: "rocket", cover: "template" });
+  });
+
+  it("opens the project's pictures for an image cover", async () => {
+    vi.mocked(setProjectAppearance).mockImplementation(async (_id, appearance) => ({ ...project, appearance }));
+    await general(() => {});
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((button) => button.textContent === "Image")!.click());
+    expect(setProjectCover).not.toHaveBeenCalled();
+    const item = document.querySelector<HTMLButtonElement>(".canvas-video-picker-list button")!;
+    expect(item.title).toBe("title.webp");
+    await act(async () => item.click());
+    expect(document.querySelector(".canvas-video-picker")).toBeNull();
+    expect(getWorkspaceAsset).toHaveBeenCalledWith(project.id, "art/title.webp");
+    expect(setProjectCover).toHaveBeenCalledWith(project.id, expect.any(Blob));
   });
 
   it("shows what the file history takes, and clears older history only after saying what that takes", async () => {
