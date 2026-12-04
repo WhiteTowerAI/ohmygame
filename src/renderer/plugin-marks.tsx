@@ -22,10 +22,17 @@ const LABELS = {
 } as const satisfies Record<PluginMark, string>;
 const ALERTS: ReadonlySet<PluginMark> = new Set(["development-error", "stopped", "blocked"]);
 
-/** The marks after a plugin's name. */
-export function PluginMarks({ marks = [] }: { marks?: readonly (PluginMark | false | undefined)[] }): ReactNode {
+/**
+ * The marks after a plugin's name. In a list (`quiet`) only the alerts are
+ * badges; the rest are plain text at the end of the name's line.
+ */
+export function PluginMarks({ marks = [], quiet = false }: { marks?: readonly (PluginMark | false | undefined)[]; quiet?: boolean }): ReactNode {
   const shown = marks.filter((mark): mark is PluginMark => Boolean(mark));
   return <>
-    {shown.map((mark) => <Badge key={mark} tone={ALERTS.has(mark) ? "danger" : "outline"}>{t(LABELS[mark])}</Badge>)}
+    {shown.map((mark) => ALERTS.has(mark)
+      ? <Badge key={mark} tone="danger">{t(LABELS[mark])}</Badge>
+      : quiet
+        ? <span key={mark} className="plugin-mark-quiet">{t(LABELS[mark])}</span>
+        : <Badge key={mark} tone="outline">{t(LABELS[mark])}</Badge>)}
   </>;
 }

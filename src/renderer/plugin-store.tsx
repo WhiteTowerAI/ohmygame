@@ -243,7 +243,7 @@ export function StorePluginRow({ group, market, updates, selected, showEveryProj
           <span className="installed-plugin-identity">
             <span className="installed-plugin-name" title={plugin.displayName}>{plugin.displayName}</span>
           </span>
-          <PluginMarks marks={[
+          <PluginMarks quiet marks={[
             showEveryProject && enabled && "every-project",
             marketBlocks(group.versions, market).length > 0 && "blocked",
             enabled && plugin.quarantined && "stopped",

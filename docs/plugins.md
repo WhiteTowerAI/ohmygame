@@ -40,8 +40,8 @@ installed plugin without an icon shows its first letter on a colour its id
 picks (`PluginMonogram`), and `ohmygame-plugin check` warns about it.
 
 The marks beside a plugin's name are defined once (`src/renderer/plugin-marks.tsx`):
-quiet text labels (**Beta**, **In development**, **Update available**), red
-only when it needs the person (**Stopped**, **Blocked**, a development build
+quiet text labels (**Beta**, **In development**, **Update available**; in a
+list, plain text with no outline), red only when it needs the person (**Stopped**, **Blocked**, a development build
 that failed). Whose a plugin is isn't a mark. Nearly every plugin listed is
 OhMyGame's own (bundled, from its `@ohmygame` npm scope, or released from a
 `WhiteTowerAI/` repository), so Discover and Installed name a publisher, as
@@ -67,8 +67,9 @@ page says whose it is under **Source** or **Publisher**.
   the id it runs as: what it adds so far, **Keep making**, which opens its
   workspace, and ⋯ or right-click to delete it after asking. A package added
   from a folder or file is someone's release, so it's only in Installed. A row is
-  marked as Discover's are: its name with **On everywhere** when it is on in
-  every project and its state (**Disabled**, stopped, blocked), then
+  marked as Discover's are: its name with, quietly at the end of its line,
+  **On everywhere** when it is on in every project or **Disabled**, and a red
+  badge when it's stopped or blocked; then
   **Community** and the publisher for one not OhMyGame's or the person's own,
   else its description. Beta, Built-in and the version are
   on its page.

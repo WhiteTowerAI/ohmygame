@@ -726,6 +726,17 @@
   flex-shrink: 0;
 }
 
+/* A list's plain marks sit quietly at the end of the name's line, as Installed does in Discover. */
+.plugin-mark-quiet {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+}
+
+.installed-plugin-title > .plugin-mark-quiet {
+  margin-left: auto;
+}
+
 .installed-plugin-identity {
   display: flex;
   align-items: center;
