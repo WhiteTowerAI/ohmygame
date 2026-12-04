@@ -1,6 +1,6 @@
 // The real `omg` binary against a real engine it starts itself, in a temp home.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -276,6 +276,23 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test("the Tiled plugin's template plays its map, and the map checks without Tiled", () => {
+    // Its own engine, with no tiled on its PATH: a .tmj map needs none.
+    const tiledHome = path.join(home, "tiled-home");
+    mkdirSync(tiledHome);
+    const there = (cwd: string, ...args: string[]) => run({ home: tiledHome, cwd }, args);
+    try {
+      expect(there(tiledHome, "plugin", "add", path.join(root, "plugins/tiled"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed tiled 0.1.0: 3 entries") });
+      expect(there(tiledHome, "new", "level", "--template", "tiled/phaser").stdout).toContain("Made level from the Phaser + Tiled template:");
+      const game = path.join(tiledHome, "level");
+      expect(there(game, "tiled", "export", "maps/level.tmj")).toMatchObject({ code: 0, stdout: expect.stringContaining("maps/level.tmj is ready for Phaser: 40×15 tiles of 32×32") });
+      const played = JSON.parse(there(game, "play", "--json", "--settle", "500").stdout);
+      expect(played.result.data).toMatchObject({ state: { coins: 13, score: 0, onGround: true }, errors: [] });
+    } finally {
+      run({ home: tiledHome }, ["stop", "--no-start"]);
+    }
+  }, 60_000);
+
   test("omg chat sends a message and shows the chat", () => {
     const game = path.join(home, "chat-game");
     mkdirSync(game);
@@ -320,6 +337,10 @@ describe("installed as `bun run package` lays it out", () => {
     execFileSync("bun", ["build", path.join(root, "packages/engine/src/main.ts"), "--target=node", "--format=esm", "--external", "playwright-core", "--outfile", path.join(engine, "main.mjs")], { stdio: "ignore" });
     symlinkSync(realpathSync(path.join(root, "packages/engine/node_modules/playwright-core")), path.join(engine, "node_modules/playwright-core"));
     writeFileSync(path.join(engine, "defaults.json"), JSON.stringify({ "cloud.url": "https://cloud.example.test", "legacy.root": "/ignored" }));
+    // The built-in templates with their libraries in them, and no node_modules to take Phaser from.
+    cpSync(path.join(root, "packages/engine/src/project/templates"), path.join(engine, "templates"), { recursive: true });
+    mkdirSync(path.join(engine, "templates/phaser/vendor"), { recursive: true });
+    copyFileSync(path.join(root, "packages/engine/node_modules/phaser/dist/phaser.esm.min.js"), path.join(engine, "templates/phaser/vendor/phaser.js"));
     copyFileSync(binary, path.join(installed, "bin/omg"));
     symlinkSync(process.execPath, path.join(installed, "lib/omg/node"));
     symlinkSync(path.join(installed, "bin/omg"), path.join(home, "link/omg"));
@@ -346,6 +367,10 @@ describe("installed as `bun run package` lays it out", () => {
       expect(omgThere("config", "unset", "cloud.url").stdout).toBe("cloud.url back to its default, https://cloud.example.test");
       expect(omgThere("update", "--check").stdout).toBe("omg 9.9.9 is available (this is 0.1.0). `omg update` installs it.");
       expect(omgThere("status").stdout).toContain("omg 9.9.9 is available: omg update");
+      // A plugin's template takes the Phaser a built-in template carries.
+      expect(omgThere("plugin", "add", path.join(root, "plugins/tiled"), "--yes").code).toBe(0);
+      expect(omgThere("new", "level", "--template", "tiled/phaser").code).toBe(0);
+      expect(readFileSync(path.join(home, "level/vendor/phaser.js"))).toEqual(readFileSync(path.join(engine, "templates/phaser/vendor/phaser.js")));
     } finally {
       omgThere("stop", "--no-start");
     }

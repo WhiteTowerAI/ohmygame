@@ -29,7 +29,7 @@ M7 任务 1（2026-12-04），任务 12 时（2026-12-05）按任务 4–9 更�
 
 | 功能 | 旧版 | Next | 挡替换 |
 | --- | --- | --- | --- |
-| 插件：装、卸、更新 | 插件页、发现、GitHub 发布、项目自带的插件、预装 Godot、Unity、Unreal、Blender、Aseprite、Tiled、小游戏平台 | **部分**：新的扩展模型（[插件](plugins.zh-CN.md)，M7 任务 7、8）：`omg plugin add <文件夹或 GitHub>`、`list`、`remove`、`config`，单独进程、密钥只在引擎手里；ElevenLabs、pixel-sprites 已重写。网页插件页能看、装（先看预览）、卸、填密钥（M8 任务 7）；没有发现、自动更新；引擎类插件重写了 Godot（M9 任务 6：模板、无窗口运行、网页导出给预览和分享），Unity、Unreal、Blender、Aseprite、Tiled 还没有；旧插件的工具 Next 不登记 | 是：其余引擎类插件要一个个重写 |
+| 插件：装、卸、更新 | 插件页、发现、GitHub 发布、项目自带的插件、预装 Godot、Unity、Unreal、Blender、Aseprite、Tiled、小游戏平台 | **部分**：新的扩展模型（[插件](plugins.zh-CN.md)，M7 任务 7、8）：`omg plugin add <文件夹或 GitHub>`、`list`、`remove`、`config`，单独进程、密钥只在引擎手里；ElevenLabs、pixel-sprites 已重写。网页插件页能看、装（先看预览）、卸、填密钥（M8 任务 7）；没有发现、自动更新；引擎类插件重写了 Godot（M9 任务 6：模板、无窗口运行、网页导出给预览和分享），Aseprite、Tiled 也重写了（M10 任务 5、6），Unity、Unreal、Blender 还没有；旧插件的工具 Next 不登记 | 是：其余引擎类插件要一个个重写 |
 | 插件面板、页面、项目类型 | 有 | **部分**：面板（沙箱 iframe，调自己的条目）；模板（M9 任务 2）；`web` 让插件替一种项目做网页版，预览、试玩、分享都用它（M9 任务 6）；`programs` 让插件起本机的程序；没有插件自己的页面 | 否 |
 | 插件构建器 | 有 | **没有** | 否 |
 | Skill | Skills 页、发现、装到全局或项目、从对话存成 Skill、社区发布 | **部分**：`ohmygame` Skill 随 `omg setup <agent>` 装进项目；Claude Code、Codex 自己的 Skill 照常能用；没有 Skill 库和发现页 | 否：Agent CLI 自己就管 Skill |
@@ -57,7 +57,7 @@ M9 任务 7 时（详见[评估](evaluation.zh-CN.md)）：
 
 1. **稳定**：维护者还没自己用过（计划第 7 节第 3 条），真机清单 M4–M7 等着。
 2. **签名和第一次发布**：`omg update` 已经接好（M9 任务 5），证书和 GitHub Release 要维护者来。
-3. **引擎类插件**：Godot 做完（M9 任务 6），Aseprite、Tiled、Blender、Unity、Unreal 还没有；对用它们的人挡。
+3. **引擎类插件**：Godot、Aseprite、Tiled 做完（M9 任务 6，M10 任务 5、6），Blender、Unity、Unreal 还没有；对用它们的人挡。
 4. **Agent**：Next 要求本机有 Claude Code 或 Codex。旧版没装它们的人只能用自带的 Pi Agent。建议引导安装，不自带。
 5. **多人游戏**：对用到它的游戏。
 6. **模型商**：Next 自己的只有 Codex Image、fal、OpenAI、ElevenLabs；fal 一个就覆盖了图片、视频、3D、音效，别的按需要加。

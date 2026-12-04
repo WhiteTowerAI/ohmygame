@@ -375,6 +375,52 @@ describe("the Aseprite plugin", () => {
   });
 });
 
+describe("the Tiled plugin", () => {
+  const PATH = process.env.PATH;
+  let log: string;
+  let bin: string;
+  beforeEach(() => {
+    // A fake tiled first on the PATH, where the plugin looks for it.
+    bin = path.join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "tiled"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-tiled.ts"))} "$@"\n`, { mode: 0o755 });
+    log = path.join(home, "tiled.log");
+    process.env.PATH = `${bin}${path.delimiter}${PATH}`;
+    process.env.FAKE_TILED_LOG = log;
+  });
+  afterEach(() => {
+    process.env.PATH = PATH;
+    delete process.env.FAKE_TILED_LOG;
+  });
+
+  test("starts a Phaser game on a Tiled map, checks .tmj maps and exports .tmx ones with their tilesets", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    await client().run("plugin_add", { source: path.resolve("plugins/tiled") }, { yes: true });
+    const folder = path.join(home, "level");
+    await client(home).run("project_new", { folder, template: "tiled/phaser" });
+    expect(["index.html", "game.js", "AGENTS.md", "maps/level.tmj", "maps/tiles.png", "vendor/phaser.js"].every((file) => existsSync(path.join(folder, file)))).toBe(true);
+    expect((await client(folder).run("tiled_export", { file: "maps/level.tmj" })).text).toBe("maps/level.tmj is ready for Phaser: 40×15 tiles of 32×32; layers: ground (tiles), objects (14 objects); tilesets: tiles.");
+
+    writeFileSync(path.join(folder, "maps/cave.tmx"), "<map/>");
+    writeFileSync(path.join(folder, "maps/tiles.png"), "png");
+    const exported = await client(folder).run("tiled_export", { file: "maps/cave.tmx" });
+    expect(exported.text).toBe("Exported maps/cave.tmx to maps/cave.json: 10×8 tiles of 16×16; layers: ground (tiles), spawns (1 objects); tilesets: tiles.");
+    expect(exported.files).toEqual([path.join(folder, "maps/cave.json")]);
+    expect(readFileSync(log, "utf8").trim().split("\n").at(-1)).toBe("--export-map json --embed-tilesets --resolve-types-and-properties maps/cave.tmx maps/cave.json");
+    // A tileset image that isn't there, or a map out of the project, is said plainly.
+    rmSync(path.join(folder, "maps/tiles.png"));
+    await expect(client(folder).run("tiled_export", { file: "maps/cave.tmx", to: "levels" })).rejects.toMatchObject({ body: { message: "levels/cave.json won't load in Phaser as it is:\nthe tileset tiles uses levels/tiles.png, which isn't there" } });
+    await expect(client(folder).run("tiled_export", { file: "../cave.tmx" })).rejects.toMatchObject({ body: { message: expect.stringContaining("must be a path inside the project") } });
+
+    // Without Tiled: .tmj maps still check; .tmx ones say where to get it.
+    writeFileSync(path.join(folder, "maps/tiles.png"), "png");
+    rmSync(path.join(bin, "tiled"));
+    expect((await client(folder).run("tiled_status", {})).text).toContain("Tiled isn't on this computer. Get it from mapeditor.org");
+    await expect(client(folder).run("tiled_export", { file: "maps/cave.tmx" })).rejects.toMatchObject({ body: { message: expect.stringContaining("a .tmx map needs it to become JSON") } });
+    expect((await client(folder).run("tiled_export", { file: "maps/level.tmj" })).text).toContain("is ready for Phaser");
+  });
+});
+
 describe("the fal and OpenAI plugins", () => {
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();

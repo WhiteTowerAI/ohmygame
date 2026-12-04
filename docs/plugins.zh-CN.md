@@ -1,6 +1,6 @@
 # 插件
 
-一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](../experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)（模型商，要密钥）、[`plugins/fal/`](../plugins/fal/)（图片、视频、3D、音效，走 fal.ai 的队列）、[`plugins/openai/`](../plugins/openai/)（GPT Image）、[`plugins/pixel-sprites/`](../plugins/pixel-sprites/)（素材来源，下载数据到 `host.data`，带面板）、[`plugins/godot/`](../plugins/godot/)（引擎类：起 Godot、模板、网页导出）、[`plugins/aseprite/`](../plugins/aseprite/)（工具类：起 Aseprite 导出精灵表、跑 Lua 脚本）。
+一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](../experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)（模型商，要密钥）、[`plugins/fal/`](../plugins/fal/)（图片、视频、3D、音效，走 fal.ai 的队列）、[`plugins/openai/`](../plugins/openai/)（GPT Image）、[`plugins/pixel-sprites/`](../plugins/pixel-sprites/)（素材来源，下载数据到 `host.data`，带面板）、[`plugins/godot/`](../plugins/godot/)（引擎类：起 Godot、模板、网页导出）、[`plugins/aseprite/`](../plugins/aseprite/)（工具类：起 Aseprite 导出精灵表、跑 Lua 脚本）、[`plugins/tiled/`](../plugins/tiled/)（工具类加模板：Tiled 地图和读它的 Phaser 游戏）。
 
 ## omg-plugin.json
 
@@ -100,7 +100,7 @@ const call = (entry, input = {}) =>
 
 - 名字是 `<插件>/<文件夹>`：`omg new my-game --template godot/2d`。`omg templates` 和网页的新建对话框列出所有模板，插件的在引擎的后面；插件页和「添加插件」的预览也列出来。
 - 复制时去掉 `template.json` 和所有链接（链接可能指向这台电脑上的任何地方）。有 `index.html` 时，里面的 `<title>New game</title>` 换成项目名。
-- 模板不跑代码。要库就放在模板里（引擎自带的模板用 `vendor` 从引擎的依赖复制，插件的模板直接带文件）。
+- 模板不跑代码。要库就放在模板里（引擎自带的模板用 `vendor` 从引擎的依赖复制；插件的模板直接带文件，或者也写 `vendor`：装好的引擎没有依赖文件夹，就用自带模板里同一个文件）。
 
 ## 运行
 
@@ -121,6 +121,8 @@ const call = (entry, input = {}) =>
 [`plugins/godot/`](../plugins/godot/)：`omg godot run`（无窗口跑若干帧，报脚本错误和位置）、`export`（网页导出，`web` 用它）、`open`（打开编辑器）、`status`、`templates`（Godot 没有网页导出模板时，从官方发布的 1 GB 包里按范围只读网页用的两个文件，约 18 MB，放在插件自己的文件夹；导出时把 Godot 的 HOME 指过去。导出发现没有模板时自己调它，不用人去终端）；模板 `godot/2d` 带一份 `AGENTS.md` 教 Agent 用这些命令。和旧版比：旧版 951 行（代码、manifest、工具 schema、两种语言），外加一个 npx 起的 Godot MCP；Next 272 行（`entries.mjs` 257 + manifest 15），引擎加了 150 行（`programs.ts`、`project/web.ts`）。没搬：Godot MCP 的建场景工具（Agent 直接改 `.tscn` 和 `.gd`，`run` 报错）、Windows 上找 Godot、设置里选 Godot 的路径（按 PATH 和常见位置找）。
 
 [`plugins/aseprite/`](../plugins/aseprite/)：`omg aseprite export <文件>` 把 `.aseprite` 导出成 `assets/` 里的 PNG 精灵表和 JSON（帧按序号命名的 hash 格式，Phaser 的 `load.aseprite` 加 `anims.createFromAseprite` 直接能用；默认紧排，`--grid` 等大格子，`--scale` 整数放大，`--trim`），导出后查每帧在图里、每个标签指向存在的帧；`script <lua>` 不开窗口跑 Lua 脚本（Aseprite 改图的正路，`--param` 给 `app.params`）；`open`、`status`。和旧版比：旧版是一份 Skill，教 Agent 自己找 Aseprite（含 Steam、Windows）、拼导出命令、自己检查；Next 把这些做进条目，Agent 只给文件名。没搬：Windows 上找 Aseprite。注意：macOS 上 Aseprite 不认 HOME，每次运行都会改写这个人的 `~/Library/Application Support/Aseprite/aseprite.ini`（批量模式不加最近文件），和他自己打开一样。
+
+[`plugins/tiled/`](../plugins/tiled/)：模板 `tiled/phaser`（`omg new <文件夹> --template tiled/phaser`）是一张 Tiled 的 JSON 地图 `maps/level.tmj` 加读它的 Phaser 平台跳跃：`ground` 层里属性 `solid` 的图块挡人，`objects` 层放玩家和金币，改地图不用改代码。`omg tiled export <地图>`：`.tmx` 用 Tiled 的 `--export-map json --embed-tilesets` 导出成 JSON（Phaser 只认嵌进去的图块集）；`.tmj` 本来就是游戏能读的，只检查。都查 Phaser 读得了：不是无限地图、图块集在文件里、图块集的图片在项目里。没装 Tiled 时 `.tmj` 照样查，`.tmx` 说去哪下。`open`、`status`。和旧版比：旧版是一份 Skill 加说明，教 Agent 自己找 Tiled、拼命令；Next 118 行条目加一个模板。没搬：Windows 上找 Tiled。真 Tiled 还没在本机跑过（见[真机清单](real-device.zh-CN.md#m7自己用-next-做一个游戏)第 7 行）。
 
 ## 生成（M8）
 

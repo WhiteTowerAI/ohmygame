@@ -205,6 +205,7 @@ omg open
 | 4 | 画布上加图片节点、选模型和比例、运行、切版本、⌘Z | 和旧应用的画布用起来差不多 |
 | 5 | 「Share」 | 得到能玩的链接 |
 | 6 | 有 ElevenLabs 的 key 的话：`omg plugin add ~/Git/ohmygame-next/plugins/elevenlabs --yes`，`omg plugin config elevenlabs apiKey <key>`，`omg elevenlabs voices`，在项目里 `omg elevenlabs sound "coin pickup"` | 列出声音；音效存进项目（会花 ElevenLabs 的额度） |
+| 7 | 装了 Tiled 的话：`omg plugin add ~/Git/ohmygame-next/plugins/tiled --yes`，`omg new level --template tiled/phaser`，`omg tiled open maps/level.tmj`，改几格存上，`omg play`；再在 Tiled 里另存一份 `maps/cave.tmx`，`omg tiled export maps/cave.tmx` | `omg tiled status` 说出版本；游戏里是改过的地图；导出写出 `maps/cave.json` 并说「ready for Phaser」（Claude 没能跑真 Tiled：下载的程序不让起） |
 
 ### 记下来
 

@@ -86,6 +86,13 @@ async function packageFile(spec: string): Promise<string | undefined> {
   }
 }
 
+/** The library file `spec` where a built-in template already has it (a packaged engine). */
+async function vendoredCopy(spec: string): Promise<string | undefined> {
+  for (const template of await builtInTemplates())
+    for (const [target, candidate] of Object.entries(template.vendor)) if (candidate === spec && (await exists(path.join(template.folder, target)))) return path.join(template.folder, target);
+  return undefined;
+}
+
 /** Copies the template into `root` (which exists and is empty), libraries included. */
 export async function copyTemplate(template: Template, root: string): Promise<void> {
   // Links are left out: one in a plugin's template could point anywhere on this computer.
@@ -93,7 +100,8 @@ export async function copyTemplate(template: Template, root: string): Promise<vo
   for (const [target, spec] of Object.entries(template.vendor)) {
     const destination = path.join(root, target);
     if (await exists(destination)) continue;
-    const source = await packageFile(spec);
+    // A packaged engine has no node_modules: its own templates carry the libraries, which a plugin's template can share.
+    const source = (await packageFile(spec)) ?? (await vendoredCopy(spec));
     if (!source) throw new EngineError("unavailable", `The ${template.name} template needs ${spec}, which this installation doesn't have.`);
     await mkdir(path.dirname(destination), { recursive: true });
     await copyFile(source, destination);
