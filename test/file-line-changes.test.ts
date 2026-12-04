@@ -6,6 +6,7 @@ import {
   createTrackedWriteTool,
   fileChangeMetadata,
 } from "../src/daemon/file-line-changes.js";
+import { codexFileChangeResult } from "../src/daemon/agent-runtimes/codex-file-changes.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -154,5 +155,154 @@ describe("file tool line counts", () => {
         removed: 0,
       });
     }
+  });
+});
+
+describe("Codex file changes", () => {
+  const change = (
+    path: string,
+    kind: Record<string, unknown>,
+    diff: string,
+  ) => ({ path, kind, diff });
+  const metadata = (item: Record<string, unknown>) =>
+    fileChangeMetadata(
+      codexFileChangeResult(item).details as Record<string, unknown>,
+    );
+
+  it("shows each file of a change, with added and deleted files as whole-file patches", () => {
+    const result = codexFileChangeResult({
+      status: "completed",
+      changes: [
+        change(
+          "/w/hello.txt",
+          { type: "update", move_path: null },
+          "@@ -1 +1 @@\n-Hello\n+Hi\n",
+        ),
+        change("/w/notes.md", { type: "add" }, "a\nb\n"),
+        change("/w/old.md", { type: "delete" }, "gone"),
+        change("/w/a.ts", { type: "update", move_path: "/w/b.ts" }, ""),
+        change("/w/empty.txt", { type: "add" }, ""),
+      ],
+    });
+    expect(result.content).toEqual([
+      {
+        type: "text",
+        text: "Updated /w/hello.txt\nAdded /w/notes.md\nDeleted /w/old.md\nUpdated /w/a.ts\nAdded /w/empty.txt",
+      },
+    ]);
+    const { lineChanges, fileDiffs, fileDiff } = fileChangeMetadata(
+      result.details as Record<string, unknown>,
+    );
+    expect(fileDiff).toBeUndefined();
+    expect(lineChanges).toEqual({ added: 3, removed: 2 });
+    expect(fileDiffs).toEqual([
+      {
+        path: "/w/hello.txt",
+        change: "update",
+        hunks: [
+          [
+            { kind: "removed", text: "Hello", before: 1 },
+            { kind: "added", text: "Hi", after: 1 },
+          ],
+        ],
+      },
+      {
+        path: "/w/notes.md",
+        change: "add",
+        hunks: [
+          [
+            { kind: "added", text: "a", after: 1 },
+            { kind: "added", text: "b", after: 2 },
+          ],
+        ],
+      },
+      {
+        path: "/w/old.md",
+        change: "delete",
+        hunks: [[{ kind: "removed", text: "gone", before: 1 }]],
+      },
+      { path: "/w/b.ts", change: "update", from: "/w/a.ts", hunks: [] },
+      { path: "/w/empty.txt", change: "add", hunks: [] },
+    ]);
+  });
+
+  it("keeps no patch for a change that was declined or failed", () => {
+    for (const status of ["declined", "failed", "inProgress"]) {
+      const result = codexFileChangeResult({
+        status,
+        changes: [change("/w/a.txt", { type: "add" }, "a\n")],
+      });
+      expect(result.details).toBeUndefined();
+      expect(result.content).toEqual([
+        { type: "text", text: "Added /w/a.txt" },
+      ]);
+    }
+  });
+
+  it("stores a bounded patch but counts every changed line", () => {
+    const lines = Array.from({ length: 5_000 }, (_, i) => `line ${i}`);
+    const result = codexFileChangeResult({
+      status: "completed",
+      changes: [change("/w/big.txt", { type: "add" }, `${lines.join("\n")}\n`)],
+    });
+    const [file] = (
+      result.details as { files: Array<{ patch: string; truncated?: boolean }> }
+    ).files;
+    expect(file!.patch.length).toBeLessThanOrEqual(32 * 1024);
+    expect(file!.patch.endsWith("\n")).toBe(true);
+    expect(file!.truncated).toBe(true);
+    const shown = metadata({
+      status: "completed",
+      changes: [change("/w/big.txt", { type: "add" }, `${lines.join("\n")}\n`)],
+    });
+    expect(shown.lineChanges).toEqual({ added: 5_000, removed: 0 });
+    expect(shown.fileDiffs?.[0]?.truncated).toBe(true);
+  });
+
+  it("bounds the patches of all files together and keeps part of a very long first line", () => {
+    const big = `${"x".repeat(20_000)}\n`;
+    const result = codexFileChangeResult({
+      status: "completed",
+      changes: [
+        change("/w/a.min.js", { type: "add" }, "y".repeat(40_000)),
+        change("/w/b.txt", { type: "add" }, big),
+        change("/w/c.txt", { type: "add" }, "a\r\nb\r\n"),
+      ],
+    });
+    const files = (
+      result.details as { files: Array<{ patch: string; truncated?: boolean }> }
+    ).files;
+    expect(
+      files.reduce((size, file) => size + file.patch.length, 0),
+    ).toBeLessThanOrEqual(32 * 1024);
+    expect(files[0]!.patch).toMatch(/^@@ -0,0 \+1,1 @@\n\+y+\n$/);
+    expect(files.map(({ truncated }) => truncated)).toEqual([true, true, true]);
+    expect(files[2]!.patch).toBe("");
+    const shown = fileChangeMetadata(result.details as Record<string, unknown>);
+    expect(shown.lineChanges).toEqual({ added: 4, removed: 0 });
+    expect(shown.fileDiffs?.[0]?.hunks[0]?.[0]?.kind).toBe("added");
+    expect(
+      codexFileChangeResult({
+        status: "completed",
+        changes: [change("/w/c.txt", { type: "add" }, "a\r\nb\r\n")],
+      }).details,
+    ).toMatchObject({ files: [{ patch: "@@ -0,0 +1,2 @@\n+a\n+b\n" }] });
+  });
+
+  it("shares one preview budget across the files of a change", () => {
+    const patch = `@@ -0,0 +1,200 @@\n${Array.from({ length: 200 }, (_, i) => `+${i}`).join("\n")}\n`;
+    const shown = fileChangeMetadata({
+      files: [
+        { path: "a", change: "update", patch },
+        { path: "b", change: "update", patch },
+        { path: "c", change: "nonsense", patch },
+      ],
+    });
+    expect(shown.fileDiffs?.map(({ path }) => path)).toEqual(["a", "b"]);
+    expect(shown.fileDiffs!.flatMap(({ hunks }) => hunks.flat())).toHaveLength(
+      300,
+    );
+    expect(shown.fileDiffs?.[1]?.truncated).toBe(true);
+    expect(shown.lineChanges).toEqual({ added: 400, removed: 0 });
   });
 });

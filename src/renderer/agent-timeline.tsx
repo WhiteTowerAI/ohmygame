@@ -28,7 +28,8 @@ import {
 } from "./icons.js";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { ConversationAttachment, ConversationCapabilities, LimitResume, PromptContextLabel, PromptImage, ThreadItem, ThreadItemError, ToolArtifact, Turn as ThreadTurn } from "../shared/contracts.js";
+import type { DiffHunk } from "../shared/line-diff.js";
+import type { ConversationAttachment, ConversationCapabilities, FileDiffPreview, LimitResume, PromptContextLabel, PromptImage, ThreadItem, ThreadItemError, ToolArtifact, Turn as ThreadTurn } from "../shared/contracts.js";
 import { getWorkspaceAsset } from "./api.js";
 import { terminalAgentItemId } from "../shared/turns.js";
 import { splitPluginMentions } from "../shared/plugins.js";
@@ -978,17 +979,35 @@ function FileOperationDetails({ item, args }: { item: ToolCallItem; args: Record
 }
 
 function FileChangeDetails({ item, args }: { item: ToolCallItem; args: Record<string, unknown> | undefined }) {
-  const diff = item.type === "dynamicToolCall" && item.status === "completed" ? item.fileDiff : undefined;
+  const completed = item.type === "dynamicToolCall" && item.status === "completed";
+  const diff = completed ? item.fileDiff : undefined;
+  const files = completed ? item.fileDiffs : undefined;
   return <div className="tool-details">
-    <ToolDetailBlock label={t("timeline.detail.file")}><code>{text(args?.path) || text(args?.file_path) || t("timeline.detail.unknownFile")}</code></ToolDetailBlock>
-    {diff ? <ToolDetailBlock label={t("timeline.detail.diff")}>
-      {diff.hunks.length ? <FileDiff hunks={diff.hunks} /> : <p className="turn-changes-note">{t("checkpoints.sameLines")}</p>}
-      {diff.truncated ? <p className="tool-details-truncated">{t("timeline.detail.diffTruncated")}</p> : null}
-    </ToolDetailBlock> : null}
+    {files?.length ? files.map((file, index) => <ToolDetailBlock key={index} label={fileChangeLabel(file)}>
+      <code>{file.path}</code>
+      <ToolDiff diff={file} sameLines={file.change === "update" && !file.from && !file.truncated} />
+    </ToolDetailBlock>) : <>
+      <ToolDetailBlock label={t("timeline.detail.file")}><code>{text(args?.path) || text(args?.file_path) || t("timeline.detail.unknownFile")}</code></ToolDetailBlock>
+      {diff ? <ToolDetailBlock label={t("timeline.detail.diff")}><ToolDiff diff={diff} /></ToolDetailBlock> : null}
+    </>}
     {item.output ? <ToolDetailBlock label={t("timeline.detail.result")}><pre>{item.output}</pre></ToolDetailBlock> : null}
     {item.truncated ? <p className="tool-details-truncated">{t("timeline.detail.resultTruncated")}</p> : null}
     {!item.output && item.status === "failed" ? <p className="tool-details-error">{t("timeline.detail.fileChangeFailed")}</p> : null}
   </div>;
+}
+
+/** `sameLines`: whether a diff without hunks means only line endings or permissions changed. */
+function ToolDiff({ diff, sameLines = true }: { diff: { hunks: DiffHunk[]; truncated?: boolean }; sameLines?: boolean }) {
+  return <>
+    {diff.hunks.length ? <FileDiff hunks={diff.hunks} /> : sameLines ? <p className="turn-changes-note">{t("checkpoints.sameLines")}</p> : null}
+    {diff.truncated ? <p className="tool-details-truncated">{t("timeline.detail.diffTruncated")}</p> : null}
+  </>;
+}
+
+function fileChangeLabel(file: FileDiffPreview): string {
+  if (file.change === "add") return t("timeline.detail.addedFile");
+  if (file.change === "delete") return t("timeline.detail.deletedFile");
+  return file.from ? t("timeline.detail.movedFile", { path: file.from }) : t("timeline.detail.file");
 }
 
 function StructuredToolDetails({ item }: { item: ToolCallItem }) {
@@ -1025,7 +1044,7 @@ function hasToolDetails(item: ToolCallItem): boolean {
   if (item.status === "failed" || item.truncated) return true;
   if (item.type === "mcpToolCall") return item.arguments !== undefined || Boolean(item.output) || Boolean(item.images?.length);
   if (item.tool === "bash") return Boolean(text(record(item.arguments)?.command) || item.output);
-  if (["edit", "write"].includes(item.tool)) return Boolean(item.output || item.fileDiff);
+  if (["edit", "write"].includes(item.tool)) return Boolean(item.output || item.fileDiff || item.fileDiffs?.length);
   if (["read", "grep", "find", "ls"].includes(item.tool)) return Boolean(item.output || item.images?.length);
   return item.arguments !== undefined || Boolean(item.output) || Boolean(item.images?.length);
 }

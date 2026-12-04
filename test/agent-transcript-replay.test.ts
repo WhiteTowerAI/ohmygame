@@ -26,7 +26,7 @@ afterEach(async () => {
 interface Reported {
   outcome: unknown;
   texts: string[];
-  tools: Array<{ callId: string; name: string; args: Record<string, unknown>; result?: { isError: boolean; text: string } }>;
+  tools: Array<{ callId: string; name: string; args: Record<string, unknown>; result?: { isError: boolean; text: string; details?: unknown } }>;
   plans: string[];
   approvals: unknown[];
 }
@@ -64,7 +64,7 @@ async function replay(runtime: string, scenario: string): Promise<Reported> {
     toolUpdate: () => {},
     toolResult: (callId, result, isError) => {
       const tool = reported.tools.find((item) => item.callId === callId);
-      if (tool) tool.result = { isError, text: text(result) };
+      if (tool) tool.result = { isError, text: text(result), ...(result.details !== undefined ? { details: result.details } : {}) };
     },
     proposedPlan: (_callId, markdown) => { reported.plans.push(markdown); },
     usage: () => {},
@@ -119,6 +119,12 @@ describe("recorded Codex turns", () => {
     expect(edits.flatMap(({ args }) => (args.files as string[] | undefined) ?? [String(args.path)]).map((file) => path.basename(file)).sort())
       .toEqual(["hello.txt", "notes.md"]);
     expect(edits.every(({ result }) => result?.isError === false)).toBe(true);
+    // The patches Codex sent, so the conversation shows what each change did.
+    expect(edits.flatMap(({ result }) => (result?.details as { files?: Array<{ change: string; patch: string }> } | undefined)?.files ?? []))
+      .toEqual([
+        expect.objectContaining({ change: "update", patch: "@@ -1 +1 @@\n-Hello\n+Hi\n" }),
+        expect.objectContaining({ change: "add", patch: "@@ -0,0 +1,1 @@\n+done\n" }),
+      ]);
     expect(reported.approvals).toEqual([]);
   });
 

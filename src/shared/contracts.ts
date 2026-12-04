@@ -998,6 +998,8 @@ export type ThreadItem = (
       lineChanges?: LineChanges;
       /** Bounded preview of this tool's actual file mutation, independent of turn checkpoints. */
       fileDiff?: { hunks: DiffHunk[]; truncated?: boolean };
+      /** The same preview per file, for a tool that changed several or added, deleted or moved one. */
+      fileDiffs?: FileDiffPreview[];
     }
   | {
       id: string;
@@ -1323,6 +1325,16 @@ export type LibraryUploadMediaType = MediaContentType;
 export interface LineChanges {
   added: number;
   removed: number;
+}
+
+/** One file's part of a tool's change. */
+export interface FileDiffPreview {
+  path: string;
+  change: "add" | "delete" | "update";
+  /** Where a moved file was before. */
+  from?: string;
+  hunks: DiffHunk[];
+  truncated?: boolean;
 }
 
 /** The file changes of one Agent turn. */

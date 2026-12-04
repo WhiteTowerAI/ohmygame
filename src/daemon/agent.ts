@@ -415,6 +415,7 @@ export function conversationItems(
         if (result.images?.length) tool.images = result.images;
         if (tool.type === "dynamicToolCall" && result.lineChanges) tool.lineChanges = result.lineChanges;
         if (tool.type === "dynamicToolCall" && result.fileDiff) tool.fileDiff = result.fileDiff;
+        if (tool.type === "dynamicToolCall" && result.fileDiffs) tool.fileDiffs = result.fileDiffs;
       }
     }
   }
@@ -2936,7 +2937,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 function toolOutput(result: unknown): Pick<
   Extract<ThreadItem, { type: "dynamicToolCall" }>,
-  "output" | "truncated" | "artifact" | "images" | "webSearch" | "lineChanges" | "fileDiff"
+  "output" | "truncated" | "artifact" | "images" | "webSearch" | "lineChanges" | "fileDiff" | "fileDiffs"
 > {
   const details = record(record(result)?.details);
   const artifact = toolArtifact(result);

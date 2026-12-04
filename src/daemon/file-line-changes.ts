@@ -3,7 +3,11 @@ import {
   createWriteToolDefinition,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { LineChanges, ThreadItem } from "../shared/contracts.js";
+import type {
+  FileDiffPreview,
+  LineChanges,
+  ThreadItem,
+} from "../shared/contracts.js";
 import { lineDiff, type DiffLine } from "../shared/line-diff.js";
 
 export const MAX_CHANGE_BYTES = 256 * 1024;
@@ -21,37 +25,119 @@ export function changeText(bytes: Uint8Array | undefined): string | undefined {
 
 type FileChangeMetadata = Pick<
   Extract<ThreadItem, { type: "dynamicToolCall" }>,
-  "lineChanges" | "fileDiff"
+  "lineChanges" | "fileDiff" | "fileDiffs"
 >;
 const MAX_PREVIEW_LINES = 300;
 const MAX_PREVIEW_CHARS = 32 * 1024;
+const FILE_CHANGES = new Set(["add", "delete", "update"]);
 
-/** Pi returns a unified patch, or (in older records) a numbered display diff. */
+/** What a tool's previews have kept so far, shared by every file it changed. */
+interface PreviewBudget {
+  lines: number;
+  chars: number;
+}
+
+/**
+ * Pi returns a unified patch, or (in older records) a numbered display diff.
+ * A coding agent's change gives one patch per file in `files`.
+ */
 export function fileChangeMetadata(
   details: Record<string, unknown> | undefined,
 ): FileChangeMetadata {
-  const patch = typeof details?.patch === "string" ? details.patch : undefined;
-  const diff = typeof details?.diff === "string" ? details.diff : undefined;
+  const budget: PreviewBudget = { lines: 0, chars: 0 };
+  const lines = details?.lineChanges as Partial<LineChanges> | undefined;
+  const stated =
+    lines &&
+    Number.isSafeInteger(lines.added) &&
+    Number.isSafeInteger(lines.removed) &&
+    Number(lines.added) >= 0 &&
+    Number(lines.removed) >= 0
+      ? { added: Number(lines.added), removed: Number(lines.removed) }
+      : undefined;
+  if (Array.isArray(details?.files)) {
+    const counts = { added: 0, removed: 0 };
+    const fileDiffs: FileDiffPreview[] = [];
+    for (const value of details.files as unknown[]) {
+      const file =
+        value && typeof value === "object"
+          ? (value as Record<string, unknown>)
+          : undefined;
+      if (
+        typeof file?.path !== "string" ||
+        typeof file.change !== "string" ||
+        !FILE_CHANGES.has(file.change)
+      )
+        continue;
+      const read = readDiff(
+        typeof file.patch === "string" ? file.patch : "",
+        undefined,
+        budget,
+      );
+      counts.added += read.counts.added;
+      counts.removed += read.counts.removed;
+      fileDiffs.push({
+        path: file.path,
+        change: file.change as FileDiffPreview["change"],
+        ...(typeof file.from === "string" ? { from: file.from } : {}),
+        hunks: read.hunks,
+        ...(read.truncated || file.truncated === true
+          ? { truncated: true }
+          : {}),
+      });
+    }
+    if (!fileDiffs.length) return stated ? { lineChanges: stated } : {};
+    return { lineChanges: stated ?? counts, fileDiffs };
+  }
+  const read = readDiff(
+    typeof details?.patch === "string" ? details.patch : undefined,
+    typeof details?.diff === "string" ? details.diff : undefined,
+    budget,
+  );
+  const lineChanges = stated ?? (read.valid ? read.counts : undefined);
+  return {
+    ...(lineChanges ? { lineChanges } : {}),
+    ...(read.valid
+      ? {
+          fileDiff: {
+            hunks: read.hunks,
+            ...(read.truncated ? { truncated: true } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+function readDiff(
+  patch: string | undefined,
+  diff: string | undefined,
+  budget: PreviewBudget,
+): {
+  valid: boolean;
+  counts: LineChanges;
+  hunks: DiffLine[][];
+  truncated: boolean;
+} {
   const counts = { added: 0, removed: 0 };
   const hunks: DiffLine[][] = [];
   let hunk: DiffLine[] | undefined;
   let before = 0,
     after = 0,
-    retained = 0,
-    chars = 0,
     truncated = false;
   const append = (line: DiffLine) => {
     if (line.kind !== "same") counts[line.kind] += 1;
-    if (retained >= MAX_PREVIEW_LINES || chars >= MAX_PREVIEW_CHARS) {
+    if (
+      budget.lines >= MAX_PREVIEW_LINES ||
+      budget.chars >= MAX_PREVIEW_CHARS
+    ) {
       truncated = true;
       return;
     }
     hunk ??= [];
     if (!hunk.length) hunks.push(hunk);
-    const text = line.text.slice(0, MAX_PREVIEW_CHARS - chars);
+    const text = line.text.slice(0, MAX_PREVIEW_CHARS - budget.chars);
     truncated ||= text.length < line.text.length;
-    chars += text.length;
-    retained += 1;
+    budget.chars += text.length;
+    budget.lines += 1;
     hunk.push({ ...line, text });
   };
   let valid = patch === "" || (patch?.startsWith("--- ") ?? false);
@@ -99,23 +185,7 @@ export function fileChangeMetadata(
       });
     }
   }
-  const lines = details?.lineChanges as Partial<LineChanges> | undefined;
-  const lineChanges =
-    lines &&
-    Number.isSafeInteger(lines.added) &&
-    Number.isSafeInteger(lines.removed) &&
-    Number(lines.added) >= 0 &&
-    Number(lines.removed) >= 0
-      ? { added: Number(lines.added), removed: Number(lines.removed) }
-      : valid
-        ? counts
-        : undefined;
-  return {
-    ...(lineChanges ? { lineChanges } : {}),
-    ...(valid
-      ? { fileDiff: { hunks, ...(truncated ? { truncated: true } : {}) } }
-      : {}),
-  };
+  return { valid, counts, hunks, truncated };
 }
 
 async function readBefore(filePath: string): Promise<string | undefined> {
