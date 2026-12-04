@@ -235,8 +235,7 @@ export function AssetCanvasContextMenu({
   onRedo: () => unknown;
   onPaste: () => void;
   onAdd: (item: CanvasNodeCreationLeaf) => void;
-  /** Absent where the editor can't import files yet. */
-  onUpload?: (files: File[]) => void;
+  onUpload: (files: File[]) => void;
   onView: () => void;
   onDownload: () => void;
   onSendToProject: () => void;
@@ -335,21 +334,19 @@ export function AssetCanvasContextMenu({
             {creationBranch}
           </div> : null}
         </div>
-        {onUpload ? <>
-          <button type="button" role="menuitem" disabled={importing} onClick={() => uploadInput.current?.click()}><Upload size="sm" /><span>{importing ? t("assetCanvas.uploading") : t("assetCanvas.upload")}</span></button>
-          <input
-            ref={uploadInput}
-            hidden
-            type="file"
-            multiple
-            onChange={(event) => {
-              const files = [...(event.target.files ?? [])];
-              event.target.value = "";
-              if (files.length) onUpload(files);
-              onClose();
-            }}
-          />
-        </> : null}
+        <button type="button" role="menuitem" disabled={importing} onClick={() => uploadInput.current?.click()}><Upload size="sm" /><span>{importing ? t("assetCanvas.uploading") : t("assetCanvas.upload")}</span></button>
+        <input
+          ref={uploadInput}
+          hidden
+          type="file"
+          multiple
+          onChange={(event) => {
+            const files = [...(event.target.files ?? [])];
+            event.target.value = "";
+            if (files.length) onUpload(files);
+            onClose();
+          }}
+        />
         <div className="canvas-project-menu-separator" role="separator" />
         <button type="button" role="menuitem" disabled={!canUndo} onClick={() => run(onUndo)}><Undo2 size="sm" /><span>{t("assetCanvas.undo")}</span></button>
         <button type="button" role="menuitem" disabled={!canRedo} onClick={() => run(onRedo)}><Redo2 size="sm" /><span>{t("assetCanvas.redo")}</span></button>
