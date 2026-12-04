@@ -92,8 +92,8 @@ vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   getWorkspaceAsset,
 }));
 const { ReactFlowProvider } = await import("@xyflow/react");
-const { CanvasBoardEditorV2 } =
-  await import("../src/renderer/canvas-editor-v2.js");
+const { CanvasBoardEditor } =
+  await import("../src/renderer/canvas-board-editor.js");
 const { ToastProvider } = await import("../src/renderer/ui/index.js");
 const { AssetNode } = await import("../src/renderer/asset-canvas-nodes.js");
 const { PluginNode } = await import("../src/renderer/canvas-plugin-node.js");
@@ -210,7 +210,7 @@ beforeEach(async () => {
     root.render(
       <ToastProvider><PluginSlotsContext value={pluginSlots}>
         <CanvasAssetProvider assets={canvasAssetSources("download", assets)}>
-          <CanvasBoardEditorV2
+          <CanvasBoardEditor
             project={{ id: "download", type: "web-game" } as ProjectState}
             boardId="b"
             documents={{ documents: [] } as unknown as CanvasDocuments}

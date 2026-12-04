@@ -8,7 +8,7 @@ import type { AssetCanvasNode, ProjectState, PromptContext } from "../shared/con
 import { canvasBoardPath } from "../shared/canvas-workspace.js";
 import { canvasNodeTitle } from "../shared/canvas-assets.js";
 import { canvasDocumentPath } from "../shared/canvas-document.js";
-import { CanvasBoardEditorV2, type CanvasSyncPause } from "./canvas-editor-v2.js";
+import { CanvasBoardEditor, type CanvasSyncPause } from "./canvas-board-editor.js";
 import { MediaPicker } from "./media-picker.js";
 import { addCanvasMediaFromProject } from "./api.js";
 import { changeCanvasBoard, createCanvasBoard, deleteCanvasBoard } from "./canvas-api.js";
@@ -147,7 +147,7 @@ export function CanvasWorkspace({ project, documents, headerActionsTarget = null
     {tableStorage.error && !tableConflicts.length ? <CanvasNotice key="tables" tone="error" dismissible={false} message={t("canvas.tablesSaveFailed")} detail={tableStorage.error} actionLabel={t("canvas.retrySave")} onAction={() => tableStorage.flush()} /> : null}
     {tableConflicts.map((conflict) => <CanvasTableConflictNotice key={conflict.local.id} conflict={conflict} storage={tableStorage} />)}
     </div></div>
-    {workspace && activeId ? <CanvasBoardEditorV2 key={`${project.id}:${activeId}`} project={project} boardId={activeId} documents={design} tables={tables} assets={workspace.assets} expandedDocument={expandedDocument} onSelectionChange={setSelectedNodes} onAssetsAdded={docs.addAssets} overlay={floating} onSaveReady={registerSave} onSyncPaused={setBoardPaused} onSaveStyleSkill={onSaveStyleSkill} />
+    {workspace && activeId ? <CanvasBoardEditor key={`${project.id}:${activeId}`} project={project} boardId={activeId} documents={design} tables={tables} assets={workspace.assets} expandedDocument={expandedDocument} onSelectionChange={setSelectedNodes} onAssetsAdded={docs.addAssets} overlay={floating} onSaveReady={registerSave} onSyncPaused={setBoardPaused} onSaveStyleSkill={onSaveStyleSkill} />
       : docs.loadError ? <div className="design-loading"><span>{t("canvas.restoreWorkspace")}</span></div> : <Loading label={t("assetCanvas.loading")} />}
     {boardOptions && workspace && optionsBoard ? <CanvasContextMenu screenPosition={boardOptions} label={t("canvas.boardOptions", { name: canvasBoardLabel(optionsBoard.name) })} onClose={() => setBoardOptions(undefined)}>
       <button type="button" role="menuitem" onClick={() => { setBoardOptions(undefined); setName(canvasBoardLabel(optionsBoard.name)); setDialog({ type: "rename", id: optionsBoard.id }); }}><Pencil size="sm" /><span>{t("common.rename")}</span></button>

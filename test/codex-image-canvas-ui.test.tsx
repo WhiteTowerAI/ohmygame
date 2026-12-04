@@ -84,8 +84,8 @@ vi.doMock(path.resolve("src/renderer/canvas-sync.ts"), () => ({
   followCanvasOps: () => () => {},
   followCanvasChanges: () => () => {},
 }));
-const { CanvasBoardEditorV2 } =
-  await import("../src/renderer/canvas-editor-v2.js");
+const { CanvasBoardEditor } =
+  await import("../src/renderer/canvas-board-editor.js");
 const { ToastProvider } = await import("../src/renderer/ui/index.js");
 const { CanvasTableStorage } =
   await import("../src/renderer/canvas-table-storage.js");
@@ -119,7 +119,7 @@ it.each([
   root = createRoot(host);
   await act(async () =>
     root.render(
-      <ToastProvider><CanvasBoardEditorV2
+      <ToastProvider><CanvasBoardEditor
         project={{ id: "codex", type: "asset-canvas" } as ProjectState}
         boardId="board"
         documents={{ documents: [] } as unknown as CanvasDocuments}

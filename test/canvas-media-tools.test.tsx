@@ -108,8 +108,8 @@ const { ToastProvider } = await import("../src/renderer/ui/index.js");
 // The files the board's nodes show: two images, a video and a GIF.
 const file = (id: string, name: string, mediaType: "image" | "video", contentType: string) => ({ id, name, path: name, size: 1, mediaType, contentType, createdAt: "2026-01-01T00:00:00.000Z" });
 const ASSETS = [file("first", "first.png", "image", "image/png"), file("second", "second.png", "image", "image/png"), file("video", "clip.mp4", "video", "video/mp4"), file("gif", "loop.gif", "image", "image/gif")];
-const { CanvasBoardEditorV2 } =
-  await import("../src/renderer/canvas-editor-v2.js");
+const { CanvasBoardEditor } =
+  await import("../src/renderer/canvas-board-editor.js");
 const { CanvasTableStorage } =
   await import("../src/renderer/canvas-table-storage.js");
 let root: ReturnType<typeof createRoot>;
@@ -153,7 +153,7 @@ beforeEach(async () => {
   root = createRoot(container);
   await act(async () =>
     root.render(
-      <ToastProvider><CanvasAssetProvider assets={canvasAssetSources("p", ASSETS)}><CanvasBoardEditorV2
+      <ToastProvider><CanvasAssetProvider assets={canvasAssetSources("p", ASSETS)}><CanvasBoardEditor
         project={project}
         boardId="b"
         documents={{ documents: [] } as unknown as CanvasDocuments}

@@ -38,7 +38,7 @@ async function buildAndRun() {
             if (
               !id
                 .replaceAll("\\", "/")
-                .endsWith("/src/renderer/canvas-editor-v2.tsx")
+                .endsWith("/src/renderer/canvas-board-editor.tsx")
             )
               return;
             const ast = ts.createSourceFile(
