@@ -1,0 +1,8 @@
+{
+  "name": "fal",
+  "version": "0.1.0",
+  "description": "fal.ai pictures, video, 3D models and sound, on your fal.ai account",
+  "secrets": { "apiKey": "fal.ai API key, from fal.ai/dashboard/keys" },
+  "network": ["queue.fal.run", "fal.media", "*.fal.media"],
+  "entries": "./entries.mjs"
+}

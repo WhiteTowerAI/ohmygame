@@ -204,3 +204,89 @@ describe("the ElevenLabs plugin", () => {
     await expect(client().run("elevenlabs_speak", { text: "hi" }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
   });
 });
+
+describe("the fal and OpenAI plugins", () => {
+  test("install from the repository's folders and ask for their keys before calling out", async () => {
+    await start();
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/fal") }, { yes: true })).text).toContain("Installed fal 0.1.0: 4 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/openai") }, { yes: true })).text).toContain("Installed openai 0.1.0: 1 entry");
+    expect(await commands()).toEqual(expect.arrayContaining(["fal image", "fal video", "fal 3d", "fal sound", "openai image"]));
+    await expect(client().run("fal_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fal apiKey <value>" } });
+    await expect(client().run("openai_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openai apiKey <value>" } });
+  });
+
+  /** Runs an entry of a plugin's module with a host that answers like the provider, and records what was sent. */
+  async function sent(plugin: string, entry: string, input: Record<string, unknown>, answer: (url: string, init: RequestInit) => Response) {
+    const module = (await import(path.resolve(`plugins/${plugin}/entries.mjs`))) as { default: { name: string; run(input: unknown, host: unknown): Promise<unknown> }[] };
+    const requests: { url: string; method: string; body?: unknown }[] = [];
+    const saved: string[] = [];
+    const host = {
+      signal: new AbortController().signal,
+      progress() {},
+      read: async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      save: async (file: string) => (saved.push(file), file),
+      fetch: async (url: string, init: RequestInit = {}) => {
+        const body = typeof init.body === "string" ? JSON.parse(init.body) : init.body instanceof FormData ? Object.fromEntries([...init.body.keys()].map((key) => [key, init.body instanceof FormData ? init.body.getAll(key).length : 0])) : undefined;
+        requests.push({ url, method: init.method ?? "GET", ...(body ? { body } : {}) });
+        return answer(url, init);
+      },
+    };
+    const result = await module.default.find((item) => item.name === entry)!.run(input, host).catch((cause: Error) => cause);
+    return { requests, saved, result, failed: result instanceof Error ? result.message : undefined };
+  }
+  const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
+
+  test("fal goes through its queue and downloads the file", async () => {
+    const queue = "https://queue.fal.run/fal-ai/flux/requests/1";
+    let polls = 0;
+    const { requests, saved } = await sent("fal", "image", { prompt: "a ship", model: "flux-schnell", aspectRatio: "16:9" }, (url) => {
+      if (url === "https://queue.fal.run/fal-ai/flux/schnell") return json({ status_url: `${queue}/status`, response_url: queue, cancel_url: `${queue}/cancel` });
+      if (url.endsWith("/status")) return json({ status: polls++ ? "COMPLETED" : "IN_PROGRESS" });
+      if (url === queue) return json({ images: [{ url: "https://v3.fal.media/files/ship.png" }] });
+      return new Response(new Uint8Array([1, 2, 3]));
+    });
+    expect(requests[0]).toEqual({ url: "https://queue.fal.run/fal-ai/flux/schnell", method: "POST", body: { prompt: "a ship", image_size: "landscape_16_9", num_images: 1, output_format: "png" } });
+    expect(requests.map((request) => request.url)).toEqual(["https://queue.fal.run/fal-ai/flux/schnell", `${queue}/status`, `${queue}/status`, queue, "https://v3.fal.media/files/ship.png"]);
+    expect(saved[0]).toMatch(/^flux-\d+\.png$/);
+
+    // A picture makes Nano Banana an edit; video and 3D take theirs as the first frame and the object.
+    const edit = await sent("fal", "image", { prompt: "a ship", model: "nano-banana", images: ["a.png"] }, () => new Response(JSON.stringify({ detail: [{ loc: ["body", "prompt"], msg: "too long" }] }), { status: 422 }));
+    expect(edit.failed).toBe("fal.ai HTTP 422: prompt: too long");
+    expect(edit.requests[0]!.url).toBe("https://queue.fal.run/fal-ai/nano-banana/edit");
+    expect((edit.requests[0]!.body as { image_urls: string[] }).image_urls[0]).toMatch(/^data:image\/png;base64,/);
+  });
+
+  test("fal says what it refused, and takes a cancelled request off its queue", async () => {
+    const video = await sent("fal", "video", { prompt: "waves", images: ["a.png", "b.png"], seconds: 5 }, () => json({}));
+    expect(video.failed).toBe("fal.ai returned no request to follow");
+    expect(video.requests[0]!.body).toMatchObject({ prompt: "waves", duration: "5", image_url: expect.stringMatching(/^data:/), end_image_url: expect.stringMatching(/^data:/) });
+    const controller = new AbortController();
+    const module = (await import(path.resolve("plugins/fal/entries.mjs"))) as { default: { name: string; run(input: unknown, host: unknown): Promise<unknown> }[] };
+    const urls: string[] = [];
+    const host = {
+      signal: controller.signal,
+      progress() {},
+      read: async () => new Uint8Array([1]),
+      save: async (file: string) => file,
+      fetch: async (url: string, init: RequestInit = {}) => {
+        urls.push(`${init.method ?? "GET"} ${url}`);
+        if (url.endsWith("/stable-audio")) return json({ status_url: "https://queue.fal.run/r/status", response_url: "https://queue.fal.run/r", cancel_url: "https://queue.fal.run/r/cancel" });
+        setTimeout(() => controller.abort(new Error("stopped")), 10);
+        return json({ status: "IN_QUEUE" });
+      },
+    };
+    await expect(module.default.find((item) => item.name === "sound")!.run({ prompt: "a coin", seconds: 2 }, host)).rejects.toThrow("stopped");
+    expect(urls.at(-1)).toBe("PUT https://queue.fal.run/r/cancel");
+  });
+
+  test("OpenAI generates with a size for the ratio, and edits with pictures", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+    const made = await sent("openai", "image", { prompt: "a ship", model: "gpt-image-2", aspectRatio: "16:9", resolution: "2K" }, () => json({ data: [{ b64_json: png }] }));
+    expect(made.requests[0]).toEqual({ url: "https://api.openai.com/v1/images/generations", method: "POST", body: { model: "gpt-image-2", prompt: "a ship", size: "2048x1152", quality: "medium", n: 1 } });
+    expect(made.saved[0]).toMatch(/^gpt-image-2-\d+\.png$/);
+    const edit = await sent("openai", "image", { prompt: "a ship", model: "gpt-image-2", images: ["a.png", "b.png"] }, () => json({ data: [{ b64_json: png }] }));
+    expect(edit.requests[0]).toMatchObject({ url: "https://api.openai.com/v1/images/edits", body: { model: 1, "image[]": 2 } });
+    expect((await sent("openai", "image", { prompt: "a ship", model: "gpt-image-1", aspectRatio: "16:9" }, () => json({}))).failed).toBe("gpt-image-1 takes 1:1, 2:3, 3:2");
+    expect((await sent("openai", "image", { prompt: "a ship", model: "gpt-image-2" }, () => new Response(JSON.stringify({ error: { message: "bad key" } }), { status: 401 }))).failed).toContain("OpenAI turned the API key down");
+  });
+});
