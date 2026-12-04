@@ -66,16 +66,16 @@ async function fixture(gameName = "game") {
   let generation: Promise<void> = Promise.resolve();
   const tools = (project: ProjectState) => [
     defineTool({
-      name: "canvas_check",
-      label: "Check Canvas",
-      description: "Check the canvas",
+      name: "canvas_read",
+      label: "Read Canvas",
+      description: "Read the canvas",
       parameters: Type.Object({}),
       execute: async () => ({
         content: [{ type: "text", text: `canvas of ${project.id}` }],
         details: {},
       }),
     }),
-    ...["generate_image", "canvas_initialize"].map((name) =>
+    ...["generate_image", "canvas_edit"].map((name) =>
       defineTool({
         name,
         label: name,
@@ -261,7 +261,7 @@ it("answers the handshake and tool list itself, without starting OhMyGame", asyn
     (listed?.result as { tools: Array<{ name: string }> }).tools.map(
       (tool) => tool.name,
     ),
-  ).toContain("canvas_check");
+  ).toContain("canvas_read");
   expect(requests).toEqual([]);
   expect(starts()).toBe(0);
 });
@@ -270,7 +270,7 @@ it("explains how to turn the feature on instead of starting the app", async () =
   const { create, ask, call, starts } = await fixture();
   const launcher = create();
   await ask(launcher, "initialize", { capabilities: {} });
-  expect(await call(launcher, "canvas_check")).toEqual({
+  expect(await call(launcher, "canvas_read")).toEqual({
     isError: true,
     text: expect.stringContaining(
       "turn on the MCP Server switch in Settings → MCP Server",
@@ -290,7 +290,7 @@ it("starts OhMyGame on the first tool call and binds the folder the client works
     },
   });
   await ask(launcher, "initialize", { capabilities: {} });
-  expect(await call(launcher, "canvas_check")).toEqual({
+  expect(await call(launcher, "canvas_read")).toEqual({
     isError: false,
     text: "canvas of game",
   });
@@ -304,7 +304,7 @@ it("starts OhMyGame on the first tool call and binds the folder the client works
   // The daemon restarts with a new token; the launcher connects again by itself.
   await service.setEnabled(false);
   await service.setEnabled(true);
-  expect(await call(launcher, "canvas_check")).toEqual({
+  expect(await call(launcher, "canvas_read")).toEqual({
     isError: false,
     text: "canvas of game",
   });
@@ -353,7 +353,7 @@ it("waits for an app that is already starting instead of starting a second one",
     () => void service.listening("http://127.0.0.1:1/external-mcp"),
     700,
   );
-  expect(await call(launcher, "canvas_check")).toEqual({
+  expect(await call(launcher, "canvas_read")).toEqual({
     isError: false,
     text: "canvas of game",
   });
@@ -367,12 +367,12 @@ it("looks for the daemon again after a dropped connection, then explains", async
   const launcher = create();
   await ask(launcher, "initialize", { capabilities: {} });
   failNext(1);
-  expect(await call(launcher, "canvas_check")).toEqual({
+  expect(await call(launcher, "canvas_read")).toEqual({
     isError: false,
     text: "canvas of game",
   });
   failNext(2);
-  expect(await call(launcher, "canvas_check")).toEqual({
+  expect(await call(launcher, "canvas_read")).toEqual({
     isError: true,
     text: "Could not reach OhMyGame (fetch failed). Open the OhMyGame app and try again.",
   });
@@ -410,7 +410,7 @@ it("uses the client's MCP roots when it offers them", async () => {
     id: rootsRequest!.id,
     result: { roots: [{ uri: `file://${game}`, name: "game" }] },
   });
-  expect(await call(launcher, "canvas_check")).toEqual({
+  expect(await call(launcher, "canvas_read")).toEqual({
     isError: false,
     text: "canvas of game",
   });
@@ -450,7 +450,7 @@ it.each(["cwd", "environment", "roots", "encoded roots"] as const)(
         result: { roots: [{ uri, name: "Game" }] },
       });
     }
-    expect(await call(launcher, "canvas_check")).toEqual({
+    expect(await call(launcher, "canvas_read")).toEqual({
       isError: false,
       text: "canvas of game",
     });
@@ -511,7 +511,7 @@ it("writes a launcher script that keeps arguments with spaces and quotes intact"
   });
 });
 
-it.each(["generate_image", "canvas_initialize"])(
+it.each(["generate_image", "canvas_edit"])(
   "does not replay %s after execution when its response is lost",
   async (name) => {
     const { service, create, call, loseResponse, executions } = await fixture();
@@ -524,7 +524,7 @@ it.each(["generate_image", "canvas_initialize"])(
       text: expect.stringContaining("not automatically retried"),
     });
     expect(executions).toEqual([`${name}:game`]);
-    expect(await call(launcher, "canvas_check")).toEqual({
+    expect(await call(launcher, "canvas_read")).toEqual({
       isError: false,
       text: "canvas of game",
     });
@@ -685,7 +685,7 @@ it("blocks project tools when the explicit project is gone and permits selecting
     isError: true,
     text: expect.stringContaining("No OhMyGame project"),
   });
-  expect(await call(launcher, "canvas_initialize")).toMatchObject({
+  expect(await call(launcher, "canvas_edit")).toMatchObject({
     isError: true,
   });
   expect(executions).toEqual([]);

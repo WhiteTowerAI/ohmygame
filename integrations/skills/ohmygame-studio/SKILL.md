@@ -57,9 +57,11 @@ waiting; `cancel_job` stops a job the person no longer wants.
 ## Canvas
 
 Projects keep design docs, concept art and assets on a canvas under
-`canvas/`. If you change files there, run `canvas_check` and fix what it
-reports. `canvas_initialize` creates the canvas in a project without one.
-`generate_canvas_media` generates nodes you wrote into the board files.
+`canvas/`. `canvas_read` shows it in brief: each node's ID, title, output
+file and state. Change boards with `canvas_edit` (add, update, remove,
+group, connect) instead of writing their files; it makes the canvas when
+there is none. `generate_canvas_media` generates the nodes you added or
+changed. Documents are Markdown files in `canvas/documents/`.
 
 ## Playtest
 

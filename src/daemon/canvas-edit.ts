@@ -6,6 +6,7 @@ import { createAssetGenerationNode } from "../shared/asset-canvas.js";
 import { RESIZABLE_CANVAS_NODE_SIZES, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
 import { DEFAULT_CHARACTER_HEIGHT_METERS } from "../shared/generation-config.js";
 import { fitCanvasLayout } from "../shared/canvas-workspace.js";
+import { createCanvasDocument, type CanvasMarkdownDocument } from "../shared/canvas-document.js";
 
 const NODE_TYPES = ["text", "image", "video", "audio", "model-3d", "animate-3d", "asset", "file", "document", "table", "group", "plugin"] as const;
 const id = Type.String({ minLength: 1, maxLength: 120 });
@@ -20,6 +21,7 @@ export const CANVAS_EDIT_SCHEMA = Type.Array(Type.Union([
     id: Type.Optional(Type.String({ pattern: "^[a-zA-Z0-9_-]{1,100}$", description: "Name the node to refer to it in later edits of the same call; otherwise one is made." })),
     title: Type.Optional(Type.String({ maxLength: 200 })), description: Type.Optional(Type.String({ maxLength: 2000 })),
     path: Type.Optional(Type.String({ minLength: 1, maxLength: 1000, description: "asset and file nodes: the project file (or, for file, folder) they show." })),
+    markdown: Type.Optional(Type.String({ maxLength: 2_000_000, description: "document nodes without data.documentId: the body of a new document, titled by title." })),
     data: Type.Optional(data), position: Type.Optional(position), width: Type.Optional(size), height: Type.Optional(size), parentId: Type.Optional(id),
   }, { additionalProperties: false }),
   Type.Object({
@@ -90,11 +92,12 @@ function withoutSource(node: AssetCanvasNode, nodeId: string): Record<string, un
 
 /**
  * Works out the operations for a call of canvas_edit on the board as it is. `media` records a project file and
- * says what it is. Returns the operations and the IDs of the nodes the call added, by edit.
+ * says what it is. Returns the operations, the IDs of the nodes the call added, by edit, and the new documents
+ * their nodes show, for the caller to write once the operations are known to apply.
  */
-export async function canvasEditOps(board: CanvasBoardContent, edits: readonly CanvasEdit[], media: (file: string) => Promise<{ assetId: string; mediaType: "image" | "video" | "audio" | "model" }>): Promise<{ ops: CanvasOp[]; added: string[] }> {
+export async function canvasEditOps(board: CanvasBoardContent, edits: readonly CanvasEdit[], media: (file: string) => Promise<{ assetId: string; mediaType: "image" | "video" | "audio" | "model" }>): Promise<{ ops: CanvasOp[]; added: string[]; documents: CanvasMarkdownDocument[] }> {
   let work = board;
-  const ops: CanvasOp[] = [], added: string[] = [];
+  const ops: CanvasOp[] = [], added: string[] = [], documents: CanvasMarkdownDocument[] = [];
   const push = (...next: CanvasOp[]) => { work = applyCanvasOps(work, next, { check: false }).board; ops.push(...next); };
   const node = (nodeId: string) => {
     const found = work.nodes.find((candidate) => candidate.id === nodeId);
@@ -122,6 +125,11 @@ export async function canvasEditOps(board: CanvasBoardContent, edits: readonly C
       if (edit.path && edit.type === "asset") data = { ...data, ...await media(edit.path) };
       else if (edit.path && edit.type === "file") data = { ...data, path: edit.path };
       else if (edit.path) throw new CanvasEditError(`Only asset and file nodes take a path; give a ${edit.type} node's inputs with connect`);
+      if (edit.type === "document" && data.documentId === undefined) {
+        const document = { ...createCanvasDocument(edit.title?.trim() || "Untitled document"), markdown: edit.markdown ?? "" };
+        documents.push(document);
+        data = { ...data, documentId: document.id };
+      } else if (edit.markdown !== undefined) throw new CanvasEditError("Only a new document node takes markdown; edit an existing document's file");
       if (edit.type === "group" && data.name === undefined) data = { ...data, name: edit.title ?? "Group" };
       if (edit.parentId) node(edit.parentId);
       const size = edit.type === "group" ? RESIZABLE_CANVAS_NODE_SIZES.group : {};
@@ -177,5 +185,5 @@ export async function canvasEditOps(board: CanvasBoardContent, edits: readonly C
       push({ op: "update-node", id: to.id, patch: { data: key ? { inputs: { [key]: [...list, reference] } } : { [field]: [...list, reference] } } });
     }
   }
-  return { ops, added };
+  return { ops, added, documents };
 }

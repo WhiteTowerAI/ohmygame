@@ -152,7 +152,7 @@ for models that speak; sound-effect and music-only models ignore them.
 Audio reference uploads, trimming and image/audio references are no longer
 available in audio nodes or generation requests. Saved `audioReferences`,
 `audioReferenceSerial` and `subtitles` are dropped when a board, draft, copied
-node or plugin preset loads, and canvas_check reports those nodes until the
+node or plugin preset loads, and canvas_read reports those nodes until the
 board is saved. Image and video generation keep their references.
 
 Node settings survive save/reopen and copy/paste. A new audio node starts

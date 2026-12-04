@@ -195,6 +195,8 @@
 
 **完成**：评测任务里 Agent 没有手写画布 JSON；画布 JSON 的调用错误为零。
 
+**拆分**：分两步合并。7a `feat/canvas-agent-tools` 加上两个工具（#1355）；7b `refactor/canvas-tools-only` 删掉 `canvas_check`、`canvas_initialize`，系统提示词、`canvas/AGENTS.md` 和 `ohmygame-studio` Skill 改为只教这两个工具，`canvas_edit` 能新建文档，并跑评测。文档正文仍是 Agent 直接读写的 Markdown 文件。
+
 ### PR 8 · `feat/canvas-editor-v2`：新编辑器（决策 9、10、11）
 
 分几步合进 `dev`，都在项目级开关后面：

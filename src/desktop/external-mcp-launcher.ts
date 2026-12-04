@@ -18,7 +18,6 @@ const READ_ONLY_TOOLS = new Set([
   "get_project",
   "get_job",
   "wait_job",
-  "canvas_check",
   "canvas_read",
 ]);
 const PROJECT_INDEPENDENT_TOOLS = new Set([

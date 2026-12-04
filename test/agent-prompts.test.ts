@@ -14,8 +14,8 @@ describe("OhMyGame system prompt", () => {
       expect(text).toContain("update_plan");
       expect(text).toContain("Do not create or change files for casual conversation");
       expect(text).toContain("do not revert changes you did not make");
-      expect(text).toContain("relevant boards/documents before canvas, design or asset work");
-      expect(text).toContain("a board or document also when its revision changed");
+      expect(text).toContain("For canvas, design or asset work, see the canvas with canvas_read");
+      expect(text).toContain("read a board or document again when its revision changed");
       expect(text).toContain("For game implementation, also read the main document if one is selected");
       expect(text).not.toContain("may be empty");
     }
@@ -95,11 +95,10 @@ describe("OhMyGame system prompt", () => {
     const text = prompt({ type: "web-game" });
 
     expect(text).toContain("explicitly referenced document snapshots");
-    expect(text).toContain("canvas/AGENTS.md");
-    expect(text).toContain("read/edit/write");
-    expect(text).toContain("canvas_check");
+    expect(text).toContain("see the canvas with canvas_read and change boards with canvas_edit; don't write board files");
+    expect(text).not.toContain("canvas_check");
     expect(text).toContain("Read actual image files");
-    expect(text).toContain("Editing a prompt or reference does not request generation");
+    expect(text).toContain("editing a prompt or reference does not request generation");
   });
 
   it("describes the configured run settings and external workspaces", () => {

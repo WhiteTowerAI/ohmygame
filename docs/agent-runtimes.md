@@ -463,7 +463,7 @@ by its file. A restored Pi message drops its blocks and shows the `$name`
 again.
 
 New plugin capabilities must be expressible as Skills or MCP. Pi extensions are
-not portable. Native canvas file edits still need `canvas_check`; media jobs,
+not portable. Canvas edits go through `canvas_read` and `canvas_edit`; media jobs,
 artifacts, retries, defaults, and cancellation reuse their existing handlers.
 A native language model is not an image, video, or 3D model.
 

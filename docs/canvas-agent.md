@@ -54,14 +54,14 @@ Generation sends a node's prompt as it is: a node holds what its model is
 asked. A prompt that still holds `{USER_ACTION}` can't generate until the
 placeholder is replaced with the action.
 
-Boards saved by earlier versions open in the current shape, and canvas_check
+Boards saved by earlier versions open in the current shape, and canvas_read
 notes each node that changed:
 
 - Image nodes that kept an Asset preset's settings (`presetId`,
   `promptExpanded`, `materialStyle`, `effectBasePrompt`, `effectColor`,
   `effectRhythm`, `actionDescription`) open with the prompt generation would
   have sent. A preset that wrapped the text a node linked to takes that text
-  into the prompt and drops `promptSource`, and canvas_check says which ones
+  into the prompt and drops `promptSource`, and canvas_read lists which ones
   lost a link. An effect sheet keeps `transparentBackground: true`.
 - Fields only the preset editor read go: an upload slot (`sourceInput`) that
   holds a picture opens as an asset node of it and an empty one as an empty
@@ -171,7 +171,7 @@ settings; a video's `resolution`, `aspectRatio` and `duration`; a 3D model's
 `targetPolycount`, `texture`, `pbr` and options such as `pose`; an animation's
 `heightMeters` and options; a Text node's reasoning level. Boards saved with
 these at the top of `data` open with them moved into `params`, asking the model
-for exactly what they asked before, and canvas_check asks for them to be saved
+for exactly what they asked before, and canvas_read asks for them to be saved
 that way.
 
 One audio node makes speech, sound effects and music. An optional `kind` selects
@@ -180,7 +180,7 @@ The chosen model still determines its supported controls.
 For a text-to-speech model, `prompt` is the line to speak word for word; for
 the others it describes the audio. Options the model doesn't take are left
 out of the request. Boards saved with the older `speech`, `sound-effect`,
-`music` or `audio-scene` nodes open as audio nodes, and canvas_check asks for
+`music` or `audio-scene` nodes open as audio nodes, and canvas_read asks for
 them to be saved that way.
 
 Text and Document nodes accept up to 14 connected Text, Document, Image or image
@@ -196,7 +196,7 @@ itself or, for Document nodes, another node pointing to the same document.
 
 Each node's `position`, and the width/height of text, document, table and group
 nodes, live in its board file. Media and generation nodes size to their content:
-the editor ignores a width/height on them and canvas_check reports it. A node
+the editor ignores a width/height on them and canvas_read reports it. A node
 without a position is placed automatically. Pan and zoom are not part of the
 project: the app keeps each board's view in `canvas-views.json` with the
 project's app data, and fits a board it hasn't shown to its nodes. A version 1
@@ -295,7 +295,7 @@ the files needed for that operation; unrelated missing assets do not block it.
 Deleting a node keeps the resource registration and file for reuse and undo.
 An unused registration for a missing file does not block the editor. Remove
 such a registration only after checking other boards and document links.
-`canvas_check` still reports missing files as diagnostics.
+`canvas_read` still reports missing files as problems.
 
 While a canvas is open, the daemon watches `canvas/` and `assets/` and batches
 file notifications for 75 ms. Connected editors re-read the affected workspace,
@@ -324,12 +324,17 @@ results also require review. Responses with no document text preserve the docume
 and instruction and allow retrying or choosing another model. Thinking and tool
 output are never used as document Markdown.
 
-Two tools read and change boards without writing their files:
+The agent reads and changes boards with two tools instead of writing their
+files; the system prompt, `canvas/AGENTS.md` and the `ohmygame-studio` Skill
+teach them. A project's `canvas/AGENTS.md` written before them has its lines
+about writing files, laying out nodes and groups, and running `canvas_check`
+replaced or removed when the canvas opens.
 
 - `canvas_read` gives the canvas in brief: boards, documents and tables, and per
   node its ID, type, title, gist, the file it made, whether it is generating, its
   last run failed or it is out of date, and what it reads, followed by the
-  problems `canvas_check` reports. It lists 120 nodes a board; `boardId` gives all
+  problems in the canvas files: schemas, document and table references, asset
+  paths and media types. It lists 120 nodes a board; `boardId` gives all
   of one board's, and `nodeIds` those nodes' full data. A project without a canvas
   is said to have none, and none is made. It is read-only and available in
   planning mode.
@@ -342,15 +347,14 @@ Two tools read and change boards without writing their files:
   read from the node and its lines, and keeps what a removed group held.
   `group` puts nodes in a new group sized around them. `connect` and
   `disconnect` set what a node reads by the two nodes' types: prompt text,
-  reference images, a source model or a plugin node's named input. It makes the
-  canvas when there is none and returns the IDs it added.
+  reference images, a source model or a plugin node's named input. A
+  `document` node without a `documentId` makes a new document from `title` and
+  `markdown`, written only once the edits are known to apply. It makes the
+  canvas when there is none and returns the IDs it added. Document bodies stay
+  Markdown files the agent reads and edits directly.
 
-Three more tools supplement ordinary file editing:
+Generation is its own tool:
 
-- `canvas_initialize` creates the file contract and an empty board on demand,
-  preserving existing content. It is unavailable in planning mode.
-- `canvas_check` validates schemas, document/table references, asset paths and media
-  types. It is read-only and available in planning mode.
 - `generate_canvas_media(boardId, nodeIds)` executes the saved settings of up
   to eight nodes when generation is requested, including necessary media for a
   game-creation request unless the user limits its scope. Listed nodes generate
@@ -386,7 +390,7 @@ project-relative path. Like OhMyGame's other media it travels with the project
 but no build ships it; the game uses a file by copying it into its own files.
 Files imported into `assets/files/` before this stay there and keep shipping
 until they are moved or deleted. File nodes stay in their project:
-pasting one into another project is refused. `canvas_check` reports a file
+pasting one into another project is refused. `canvas_read` reports a file
 node whose file is missing. System files such as `.DS_Store`, `__MACOSX` and
 hidden entries inside a dropped folder are left out.
 
