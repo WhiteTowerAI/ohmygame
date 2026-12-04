@@ -11,6 +11,8 @@ const getProjectCover = vi.fn<() => Promise<Blob | undefined>>();
 const getProjectCoverState = vi.fn<() => Promise<ProjectCoverState>>();
 const setProjectCover = vi.fn<() => Promise<void>>();
 const setProjectCoverMode = vi.fn<() => Promise<void>>();
+const listWorkspaceFiles = vi.fn();
+const getWorkspaceAsset = vi.fn<() => Promise<Blob>>();
 vi.doMock(path.resolve("src/renderer/api.ts"), () => ({
   getProjectCover,
   getProjectCoverState,
@@ -18,6 +20,9 @@ vi.doMock(path.resolve("src/renderer/api.ts"), () => ({
   setProjectCover,
   setProjectCoverMode,
   getExploreGameCover: vi.fn(),
+  listProjects: async () => [],
+  listWorkspaceFiles,
+  getWorkspaceAsset,
 }));
 vi.doMock(path.resolve("src/renderer/image.ts"), () => ({
   imageToWebP: vi.fn(async () => new Blob(["custom"], { type: "image/webp" })),
@@ -154,5 +159,35 @@ describe("publish cover controls", () => {
     expect(container.textContent).toContain("Cover applied.");
     expect(container.querySelector('[role="status"]')).toBe(status);
     expect(status?.textContent).toBe("Cover applied.");
+  });
+
+  it("takes a cover from the project's pictures, or an upload from the picker", async () => {
+    listWorkspaceFiles.mockResolvedValue([
+      { path: "art/title.png", mediaType: "image" },
+      { path: "art/logo.svg", mediaType: "image" },
+      { path: "clips/intro.mp4", mediaType: "video" },
+    ]);
+    getWorkspaceAsset.mockResolvedValue(new Blob(["title"], { type: "image/png" }));
+    await renderDialog();
+    const cover = container.querySelector<HTMLButtonElement>(".publish-cover-preview")!;
+    await act(async () => cover.click());
+    const picker = document.querySelector('[role="dialog"][aria-labelledby="canvas-video-picker-title"]')!;
+    expect(picker.textContent).toContain("Choose cover");
+    const items = [...picker.querySelectorAll<HTMLButtonElement>(".canvas-video-picker-list button")];
+    expect(items.map((item) => item.title)).toEqual(["title.png"]);
+    await act(async () => items[0]!.click());
+    expect(document.querySelector(".canvas-video-picker")).toBeNull();
+    expect(getWorkspaceAsset).toHaveBeenCalledWith(project.id, "art/title.png");
+    expect(container.textContent).toContain("Apply or cancel");
+
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const openFiles = vi.spyOn(input, "click").mockImplementation(() => {});
+    const cancel = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Cancel selection")!;
+    await act(async () => cancel.click());
+    await act(async () => cover.click());
+    const upload = [...document.querySelectorAll<HTMLButtonElement>(".canvas-video-picker-upload")][0]!;
+    await act(async () => upload.click());
+    expect(document.querySelector(".canvas-video-picker")).toBeNull();
+    expect(openFiles).toHaveBeenCalled();
   });
 });

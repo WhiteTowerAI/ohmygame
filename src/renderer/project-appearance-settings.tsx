@@ -5,14 +5,16 @@ import {
   getProjectCover,
   getProjectCoverState,
   getProjectLogo,
+  getWorkspaceAsset,
   setProjectAppearance,
   setProjectCover,
   setProjectCoverMode,
   setProjectLogo,
 } from "./api.js";
 import { refreshSidebarProject } from "./sidebar-projects.js";
-import { ChevronDown, Spinner, Upload } from "./icons.js";
+import { ChevronDown, Image, Spinner, Upload } from "./icons.js";
 import { imageToLogo, imageToWebP } from "./image.js";
+import { isCoverImage, MediaPicker } from "./media-picker.js";
 import { PROJECT_ICON_SYMBOLS, ProjectPlaceholder } from "./project-placeholder.js";
 import { ProjectFileHistory } from "./project-file-history.js";
 import { Button, Field, Input, SegmentedControl } from "./ui/index.js";
@@ -23,7 +25,7 @@ type CoverChoice = ProjectCoverMode | "template";
 /**
  * The project's icon and cover, applied as soon as they change. The icon is an
  * uploaded logo or one from the default library; the cover is captured from the
- * preview, the default template, or an uploaded image.
+ * preview, the default template, or an image from a project or this computer.
  */
 function ProjectAppearanceSettings({ project }: { project: ProjectState }) {
   const logoInput = useRef<HTMLInputElement>(null);
@@ -34,6 +36,7 @@ function ProjectAppearanceSettings({ project }: { project: ProjectState }) {
   const [logoUrl, setLogoUrl] = useState<string>();
   // The default icons and colours fold away until asked for.
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [choosingCover, setChoosingCover] = useState(false);
   const libraryId = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -102,7 +105,7 @@ function ProjectAppearanceSettings({ project }: { project: ProjectState }) {
   function chooseCover(choice: CoverChoice): void {
     if (choice === cover) return;
     if (choice === "custom" && coverMode !== "custom") {
-      coverInput.current?.click();
+      setChoosingCover(true);
       return;
     }
     void apply(async () => {
@@ -114,10 +117,12 @@ function ProjectAppearanceSettings({ project }: { project: ProjectState }) {
     });
   }
 
-  function uploadCover(file: File | undefined): void {
+  /** A file from this computer, or a picture already in a project. */
+  function setCoverImage(file: Blob | { projectId: string; path: string } | undefined): void {
     if (!file) return;
     void apply(async () => {
-      await setProjectCover(current.id, await imageToWebP(file));
+      const image = file instanceof Blob ? file : await getWorkspaceAsset(file.projectId, file.path);
+      await setProjectCover(current.id, await imageToWebP(image));
       setCoverMode("custom");
       return save({ ...saved, cover: undefined });
     });
@@ -189,12 +194,16 @@ function ProjectAppearanceSettings({ project }: { project: ProjectState }) {
             />
           </div>
           {cover === "custom"
-            ? <Button size="sm" icon={<Upload size="sm" />} onClick={() => coverInput.current?.click()}>{t("projectAppearance.replace")}</Button>
+            ? <Button size="sm" icon={<Image size="sm" />} onClick={() => setChoosingCover(true)}>{t("projectAppearance.replace")}</Button>
             : null}
           <input ref={coverInput} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => {
-            uploadCover(event.target.files?.[0]);
+            setCoverImage(event.target.files?.[0]);
             event.target.value = "";
           }} />
+          {choosingCover ? <MediaPicker title={t("publish.chooseCover")} projectId={current.id} accept={isCoverImage}
+            onUpload={() => { setChoosingCover(false); coverInput.current?.click(); }}
+            onClose={() => setChoosingCover(false)}
+            onSelect={(file) => { setChoosingCover(false); setCoverImage(file); }} /> : null}
         </div>
         {busy ? <p className="project-settings-hint" role="status"><Spinner size="sm" />{t("common.saving")}</p> : null}
         {error ? <p className="project-settings-error" role="alert">{error}</p> : null}

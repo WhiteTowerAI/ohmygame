@@ -1697,7 +1697,7 @@ const en = {
     coverHint: {
       auto: "Captured from the preview while you play.",
       template: "The icon on its background.",
-      custom: "An image you uploaded.",
+      custom: "An image you chose.",
     },
     coverAuto: "Captured",
     coverTemplate: "Template",
@@ -2843,6 +2843,7 @@ const en = {
     noCover: "No cover selected",
     autoCaptured: "The preview is captured automatically",
     replaceCover: "Replace cover",
+    chooseCover: "Choose cover",
     cancelSelection: "Cancel selection",
     localCover:
       "This is your local project cover. Publish an update to change the Community cover.",

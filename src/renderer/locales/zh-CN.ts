@@ -1678,7 +1678,7 @@ const zhCN: typeof en = {
     coverHint: {
       auto: "试玩时从预览自动截取。",
       template: "图标加背景色的默认模板。",
-      custom: "你上传的图片。",
+      custom: "你选的图片。",
     },
     coverAuto: "自动截图",
     coverTemplate: "默认模板",
@@ -2798,6 +2798,7 @@ const zhCN: typeof en = {
     noCover: "未选择封面",
     autoCaptured: "会自动截取预览画面",
     replaceCover: "更换封面",
+    chooseCover: "选择封面",
     cancelSelection: "取消选择",
     localCover: "这是本地项目的封面。发布更新后才会改变社区中的封面。",
     description: "简介",

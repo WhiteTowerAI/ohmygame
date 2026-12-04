@@ -1,5 +1,5 @@
 import { t } from "./i18n.js";
-export async function imageToWebP(file: File): Promise<Blob> {
+export async function imageToWebP(file: Blob): Promise<Blob> {
   const image = await createImageBitmap(file);
   try {
     const maximumWidth = 1600;

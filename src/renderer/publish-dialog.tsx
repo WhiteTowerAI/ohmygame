@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { ProjectCoverMode, ProjectState, PublicationState } from "../shared/contracts.js";
-import { ApiError, communityGameNameAvailability, getExploreGameCover, getMyCommunityGames, getProjectCover, getProjectCoverState, getPublishContents, setCommunityGameName, setProjectCoverMode, setProjectCover } from "./api.js";
+import { ApiError, communityGameNameAvailability, getExploreGameCover, getMyCommunityGames, getProjectCover, getProjectCoverState, getPublishContents, getWorkspaceAsset, setCommunityGameName, setProjectCoverMode, setProjectCover } from "./api.js";
 import { GAME_NAME_MAX_LENGTH, GAME_NAME_PATTERN, gameShareUrl, hasGamePage, normalizeGameName, PUBLISH_ARTIFACT_MAX_BYTES, readableUrl, withRename, type GameNameAvailability, type GameRename, type PublishContents } from "../shared/publish-v1.js";
 import { formatBytes } from "./format-bytes.js";
 import { imageToWebP } from "./image.js";
+import { isCoverImage, MediaPicker } from "./media-picker.js";
 import { Check, ChevronRight, Copy, ExternalLink, Image, InfoCircle, Spinner, Pencil, Upload, X } from "./icons.js";
 import { Button, Field, IconButton, Input, Switch, Textarea } from "./ui/index.js";
 import { localDebug, useOptionalAuth } from "./auth.js";
@@ -28,9 +29,10 @@ export function PublishDialog({ project, publishing, justPublished = false, init
   onPublish: (details: PublishDetails) => Promise<boolean>;
 }) {
   const titleId = useId();
-  const coverInputId = useId();
   const dialog = useRef<HTMLElement>(null);
   const titleInput = useRef<HTMLInputElement>(null);
+  const coverInput = useRef<HTMLInputElement>(null);
+  const coverButton = useRef<HTMLButtonElement>(null);
   const coverSelection = useRef(0);
   const [title, setTitle] = useState(project.publication?.title ?? project.name);
   const [description, setDescription] = useState(project.publication?.description ?? "");
@@ -41,6 +43,7 @@ export function PublishDialog({ project, publishing, justPublished = false, init
   const [coverLoading, setCoverLoading] = useState(true);
   const [coverOperation, setCoverOperation] = useState<"process" | "apply" | "mode">();
   const [coverNotice, setCoverNotice] = useState<string>();
+  const [choosingCover, setChoosingCover] = useState(false);
   const [error, setError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
   const [editing, setEditing] = useState(!project.publication || initialEditing);
@@ -105,14 +108,17 @@ export function PublishDialog({ project, publishing, justPublished = false, init
     return () => window.removeEventListener("keydown", handleKeyboard);
   }, [busy, onClose]);
 
-  async function selectCover(file: File | undefined): Promise<void> {
+  /** A file from this computer, or a picture already in a project. */
+  async function selectCover(file: Blob | { projectId: string; path: string } | undefined): Promise<void> {
     if (!file) return;
     const selection = ++coverSelection.current;
     setError(undefined);
     setCoverNotice(undefined);
     setCoverOperation("process");
     try {
-      const nextCover = await imageToWebP(file);
+      const image = file instanceof Blob ? file : await getWorkspaceAsset(file.projectId, file.path);
+      if (selection !== coverSelection.current) return;
+      const nextCover = await imageToWebP(image);
       if (selection !== coverSelection.current) return;
       setPendingCover(nextCover);
     } catch (cause) {
@@ -205,14 +211,18 @@ export function PublishDialog({ project, publishing, justPublished = false, init
                 {t("publish.automatic")}<Switch size="sm" label={t("publish.automaticLabel")} checked={coverMode === "auto"} disabled={busy || coverLoading || Boolean(pendingCover) || !coverMode} onChange={() => void toggleAutomaticCover()} />
               </span>
             </div>
-            <label htmlFor={coverInputId} className="publish-cover-preview">
+            <button ref={coverButton} type="button" className="publish-cover-preview" disabled={busy || coverLoading} onClick={() => setChoosingCover(true)}>
               {coverUrl ? <img src={coverUrl} alt={t("publish.coverPreview")} /> : <span className="publish-cover-empty">{coverLoading ? <Spinner size="lg" /> : <Image size="lg" />}{coverLoading ? t("publish.loadingCover") : coverMode === "custom" ? t("publish.noCover") : t("publish.autoCaptured")}</span>}
-              <span className="publish-cover-action"><Upload size="sm" />{t("publish.replaceCover")}</span>
-            </label>
-            <input id={coverInputId} hidden type="file" accept="image/png,image/jpeg,image/webp" disabled={busy || coverLoading} onChange={(event) => {
+              <span className="publish-cover-action"><Image size="sm" />{t("publish.replaceCover")}</span>
+            </button>
+            <input ref={coverInput} hidden type="file" accept="image/png,image/jpeg,image/webp" disabled={busy || coverLoading} onChange={(event) => {
               void selectCover(event.target.files?.[0]);
               event.target.value = "";
             }} />
+            {choosingCover ? <MediaPicker title={t("publish.chooseCover")} projectId={project.id} accept={isCoverImage}
+              onUpload={() => { setChoosingCover(false); coverInput.current?.click(); }}
+              onClose={() => { setChoosingCover(false); coverButton.current?.focus(); }}
+              onSelect={(file) => { setChoosingCover(false); void selectCover(file); }} /> : null}
             {pendingCover ? <div className="publish-cover-controls">
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setPendingCover(undefined); setError(undefined); setCoverNotice(undefined); }}>{t("publish.cancelSelection")}</Button>
               <Button size="sm" variant="primary" disabled={busy} icon={coverOperation === "apply" ? <Spinner size="sm" /> : <Check size="sm" />} onClick={() => void applyCover()}>{t("publish.applyCoverButton")}</Button>

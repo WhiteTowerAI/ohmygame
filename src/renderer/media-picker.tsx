@@ -16,6 +16,13 @@ export interface ProjectMedia extends BrowsableAsset {
   contentType?: string;
 }
 
+const COVER_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+/** A picture that can become a cover: the formats an uploaded cover takes. */
+export function isCoverImage(file: ProjectMedia): boolean {
+  return COVER_TYPES.has(file.contentType ?? "");
+}
+
 /**
  * The media picker the canvases share: the project's media, or another
  * project's, and the upload behind it. A reference sent in a conversation is

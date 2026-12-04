@@ -750,11 +750,14 @@
   overflow: hidden;
   border-radius: var(--radius-md);
   background: var(--color-stage);
+  padding: 0;
+  border: 0;
   color: var(--color-text-tertiary);
+  font: inherit;
   cursor: pointer;
 }
 
-.publish-cover-preview:has(+ input:disabled) {
+.publish-cover-preview:disabled {
   cursor: default;
 }
 
