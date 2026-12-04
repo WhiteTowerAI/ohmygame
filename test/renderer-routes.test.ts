@@ -110,10 +110,12 @@ describe("renderer routes", () => {
   it("parses and formats Settings routes", () => {
     expect(DEFAULT_SETTINGS_SECTION).toBe("general");
     expect(parseAppRoute("#/settings")).toEqual({ page: "settings", section: "general" });
-    for (const section of ["general", "account", "billing", "appearance", "providers", "agents", "web-search", "network", "connections", "mcp-server", "usage", "about"] as const) {
+    for (const section of ["general", "account", "billing", "appearance", "providers", "agents", "web-search", "network", "connections", "mcp-server", "about"] as const) {
       expect(parseAppRoute(`#/settings/${section}`)).toEqual({ page: "settings", section });
       expect(settingsHash(section)).toBe(`#/settings/${section}`);
     }
+    // Usage moved into Account; its old link lands there.
+    expect(parseAppRoute("#/settings/usage")).toEqual({ page: "settings", section: "account" });
     expect(parseAppRoute("#/settings/agents/claude-code-cli")).toEqual({ page: "settings", section: "agents", agent: "claude-code-cli" });
     expect(parseAppRoute("#/settings/agents/agent.acme.fake-acp.fake")).toEqual({ page: "settings", section: "agents", agent: "agent.acme.fake-acp.fake" });
     expect(settingsHash("agents", "ohmygame")).toBe("#/settings/agents/ohmygame");

@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { ArrowLeft, Cloud, ExternalLink, Globe2, MessageCircle } from "./icons.js";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, Cloud, ExternalLink, Globe2, MessageCircle, Pencil, User } from "./icons.js";
 import githubMark from "@lobehub/icons-static-svg/icons/github.svg";
 import { useAuth } from "./auth.js";
 import { ModelsSettings, type ModelsView, type ProvidersLink } from "./models-settings.js";
@@ -27,7 +27,7 @@ import { ChangelogPanel } from "./changelog-panel.js";
 import { ApiError, exportDiagnostics, getProjectLocation, listPluginThemes, setProjectLocation } from "./api.js";
 import { accountNameProblem, normalizeAccountName } from "../shared/account-names.js";
 import { readGeneralPreferences, setGeneralPreference, type GeneralPreferences } from "./general-preferences.js";
-import { Badge, Button, Dialog, Disclosure, Field, Input, Progress, SegmentedControl, Select, Spinner, Switch, Tooltip } from "./ui/index.js";
+import { Badge, Button, Disclosure, IconButton, Input, Progress, SegmentedControl, Select, Spinner, Switch, Tooltip } from "./ui/index.js";
 import { SettingsGroup, SettingsNote, SettingsRow } from "./settings-parts.js";
 import { FileHistoryAutoClear } from "./project-file-history.js";
 import { ExternalLinkFallback, useExternalLink } from "./external-link.js";
@@ -110,7 +110,6 @@ export function SettingsPage({ section, agent, providersLink, onSectionChange, o
           {section === "providers" ? <ModelsSettings view={modelsView} link={providersLink} onViewChange={setModelsView} onOpenAgents={(agent) => onSectionChange("agents", agent)} /> : null}
           {section === "agents" ? <AgentsSettings agent={agent} onOpen={(id) => onSectionChange("agents", id)} onBack={() => onSectionChange("agents")} onOpenSection={chooseSection} /> : null}
           {section === "web-search" ? <WebSearchSettingsPanel /> : null}
-          {section === "usage" ? <TokenUsage /> : null}
           {section === "network" ? <NetworkSettingsPanel /> : null}
           {section === "connections" ? <ConnectionsSettings /> : null}
           {section === "mcp-server" ? <ExternalAgentsSettings /> : null}
@@ -436,37 +435,42 @@ function AccountSettings() {
   const auth = useAuth();
   const link = useExternalLink();
   const [error, setError] = useState<string>();
-  const [renaming, setRenaming] = useState(false);
+  // Usage is this machine's, so it shows signed in or not.
   if (auth.state.status !== "signed-in") {
     const loading = auth.state.status === "loading";
     return (
-      <SettingsGroup>
-        <SettingsRow title={loading ? t("settings.account.loading") : t("settings.account.signedOut")} description={t("settings.account.signedOutHint")}>
+      <>
+        <section className="settings-identity" aria-label={t("settings.nav.account")}>
+          <span className="settings-avatar" aria-hidden="true"><User size="lg" /></span>
+          <div className="settings-identity-text">
+            <strong>{loading ? t("settings.account.loading") : t("settings.account.signedOut")}</strong>
+            <span className="settings-identity-detail">{t("settings.account.signedOutHint")}</span>
+          </div>
           <Button variant="primary" disabled={loading} onClick={auth.openSignIn}>{t("common.signIn")}</Button>
-        </SettingsRow>
-      </SettingsGroup>
+        </section>
+        <TokenUsage />
+      </>
     );
   }
   const { user } = auth.state;
   return (
     <>
-      <SettingsGroup>
-        <div className="settings-identity">
-          <UserAvatar className="settings-avatar" name={user.name} avatarUrl={user.avatarUrl} />
-          <div className="settings-identity-text">
-            <strong>{user.name}</strong>
-            <span>{user.email ? t("settings.account.signedInWith", { email: user.email }) : t("settings.account.signedInAs")}</span>
-          </div>
-          {auth.rename ? <Button onClick={() => setRenaming(true)}>{t("settings.account.changeName")}</Button> : null}
-          <Button onClick={() => void auth.signOut().catch((cause) => setError(errorMessage(cause)))}>{t("common.signOut")}</Button>
+      <section className="settings-identity" aria-label={t("settings.nav.account")}>
+        <UserAvatar className="settings-avatar" name={user.name} avatarUrl={user.avatarUrl} />
+        <div className="settings-identity-text">
+          <AccountName key={user.id} name={user.name} onRename={auth.rename} />
+          {user.email ? <span className="settings-identity-detail">{user.email}</span> : null}
         </div>
-        <SettingsRow title={t("settings.account.signInMethods")} description={t("settings.account.signInMethodsHint")}>
-          <Button icon={<ExternalLink size="sm" />} onClick={() => void link.open(SIGN_IN_METHODS_URL)}>{t("settings.account.manage")}</Button>
+        <Button variant="ghost" onClick={() => void auth.signOut().catch((cause) => setError(errorMessage(cause)))}>{t("common.signOut")}</Button>
+      </section>
+      {error ? <SettingsNote tone="danger" role="alert">{error}</SettingsNote> : null}
+      <SettingsGroup>
+        <SettingsRow title={t("settings.account.signInMethods")}>
+          <Button variant="ghost" icon={<ExternalLink size="sm" />} onClick={() => void link.open(SIGN_IN_METHODS_URL)}>{t("settings.account.manage")}</Button>
         </SettingsRow>
         <ExternalLinkFallback url={link.failedUrl} />
       </SettingsGroup>
-      {error ? <SettingsNote tone="danger">{error}</SettingsNote> : null}
-      {renaming && auth.rename ? <RenameAccountDialog name={user.name} onRename={auth.rename} onClose={() => setRenaming(false)} /> : null}
+      <TokenUsage />
     </>
   );
 }
@@ -477,45 +481,74 @@ const NAME_PROBLEMS = {
   reserved: "settings.account.nameReserved",
 } as const;
 
-/** Changes the account's name, which the Cloud keeps and Community and games show. */
-function RenameAccountDialog({ name, onRename, onClose }: { name: string; onRename: (name: string) => Promise<void>; onClose: () => void }) {
+/**
+ * The account's name, which the Cloud keeps and Community and games show.
+ * The pencil turns it into a field in place: Enter or leaving it saves, Escape
+ * puts the name back.
+ */
+function AccountName({ name, onRename }: { name: string; onRename?: (name: string) => Promise<void> }) {
+  const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(name);
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
+  // Set once Enter or Escape has settled the edit, so the blur as the field goes doesn't save again.
+  const settled = useRef(false);
   const next = normalizeAccountName(value);
   const problem = accountNameProblem(next);
   const error = problem && problem !== "empty" ? t(NAME_PROBLEMS[problem]) : failure;
-  async function save() {
-    if (problem || busy) return;
-    if (next === name) return onClose();
+  function edit() {
+    settled.current = false;
+    setValue(name);
+    setFailure(undefined);
+    setEditing(true);
+  }
+  function cancel() {
+    settled.current = true;
+    setEditing(false);
+    setValue(name);
+    setFailure(undefined);
+  }
+  async function save(leaving: boolean) {
+    if (settled.current || !onRename) return;
+    // Nothing to save, or leaving a name that can't be saved: the old name stays.
+    if (problem === "empty" || next === name || (problem && leaving)) return cancel();
+    if (problem) return;
+    settled.current = true;
     setBusy(true);
     setFailure(undefined);
     try {
       await onRename(next);
-      onClose();
+      setEditing(false);
     } catch (cause) {
+      // The field stays, with what was typed, to try again.
+      settled.current = false;
       setFailure(cause instanceof ApiError && cause.code === "rate_limited" ? t("settings.account.nameRateLimited") : errorMessage(cause));
+    } finally {
       setBusy(false);
     }
   }
+  if (!editing || !onRename) {
+    return (
+      <span className="settings-identity-name">
+        <strong>{name}</strong>
+        {onRename ? <IconButton size="sm" label={t("settings.account.changeName")} onClick={edit}><Pencil size="sm" /></IconButton> : null}
+      </span>
+    );
+  }
   return (
-    <Dialog
-      open
-      size="sm"
-      onClose={() => { if (!busy) onClose(); }}
-      title={t("settings.account.changeName")}
-      footer={<>
-        <Button onClick={onClose} disabled={busy}>{t("common.cancel")}</Button>
-        <Button variant="primary" type="submit" form="rename-account" disabled={busy || Boolean(problem)}>{t("common.save")}</Button>
-      </>}
-    >
-      <form id="rename-account" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-        <Field label={t("settings.account.name")} hint={t("settings.account.nameHint")} error={error}>
-          {(props) => <Input {...props} autoFocus maxLength={64} autoComplete="nickname" value={value}
-            onChange={(event) => { setValue(event.target.value); setFailure(undefined); }} />}
-        </Field>
-      </form>
-    </Dialog>
+    <span className="settings-identity-name is-editing">
+      <Input className="settings-identity-input" aria-label={t("settings.account.name")} aria-invalid={Boolean(error)}
+        autoFocus maxLength={64} autoComplete="nickname" value={value} disabled={busy}
+        onFocus={(event) => event.currentTarget.select()}
+        onChange={(event) => { setValue(event.target.value); setFailure(undefined); }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") { event.preventDefault(); void save(false); }
+          if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancel(); }
+        }}
+        onBlur={() => void save(true)} />
+      {busy ? <Spinner size={14} /> : null}
+      {error ? <span className="settings-identity-error" role="alert">{error}</span> : null}
+    </span>
   );
 }
 

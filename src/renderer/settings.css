@@ -599,44 +599,68 @@
 
 /* ---------- account and about ---------- */
 
+/* Account's head: who is signed in, on the page itself rather than in a card. */
 .settings-identity {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-4);
+  gap: var(--space-4);
+  min-width: 0;
 }
 
 .settings-identity-text {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-1);
   min-width: 0;
 }
 
-.settings-identity-text strong {
-  font-size: var(--text-lg);
-  font-weight: var(--weight-semibold);
+.settings-identity-detail {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
 }
 
-.settings-identity-text span {
-  color: var(--color-text-tertiary);
+.settings-identity-text > strong,
+.settings-identity-name strong {
+  overflow: hidden;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: 28px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The name, its pencil beside it; editing, a field of the same height. */
+.settings-identity-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+.settings-identity-input {
+  width: min(320px, 100%);
+}
+
+.settings-identity-error {
+  flex-basis: 100%;
+  color: var(--color-danger);
   font-size: var(--text-sm);
-  overflow-wrap: anywhere;
 }
 
 .settings-avatar {
   display: grid;
-  width: 48px;
-  height: 48px;
+  width: 56px;
+  height: 56px;
   flex: none;
   overflow: hidden;
   place-items: center;
   border-radius: var(--radius-pill);
-  background: var(--color-surface);
+  background: var(--color-fill);
   color: var(--color-text-secondary);
-  font-size: var(--text-md);
+  font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
   object-fit: cover;
 }
