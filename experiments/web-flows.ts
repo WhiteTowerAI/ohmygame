@@ -84,10 +84,21 @@ try {
       if (new URL(src!).hostname !== new URL(pair.url).hostname) throw new Error(`The phone's game comes from ${src}`);
       await phone.waitForTimeout(1500);
       const frame = phone.frames().find((candidate) => candidate.url().startsWith(src!));
-      if (!(await frame?.locator("canvas").count())) throw new Error("The game didn't load on the phone");
+      if (!frame || !(await frame.locator("canvas").count())) throw new Error("The game didn't load on the phone");
+      // A finger held on the right of the game: the player heads there.
+      const state = () => frame.evaluate("window.__OHMYGAME_PLAYTEST__()") as Promise<{ player: { x: number } }>;
+      const before = (await state()).player.x;
+      const box = (await (await phone.$("iframe"))!.boundingBox())!;
+      const cdp = await context.newCDPSession(phone);
+      const finger = [{ x: box.x + box.width * 0.9, y: box.y + box.height / 2 }];
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: finger });
+      await phone.waitForTimeout(600);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      const after = (await state()).player.x;
+      if (!(after > before + 40)) throw new Error(`Touch didn't move the player (x ${before} → ${after})`);
       await phone.screenshot({ path: path.join(out, `phone-project-${scheme}.png`), fullPage: true });
       await context.close();
-      step(`a phone pairs over ${new URL(pair.url).host} by ${index === 0 ? "QR link" : "typed code"} and plays the game (${scheme})`);
+      step(`a phone pairs over ${new URL(pair.url).host} by ${index === 0 ? "QR link" : "typed code"} and plays the game by touch (${scheme})`);
     }
     for (const name of ["iPhone", "iPhone 2"]) omg(["unpair", name]);
     if (!omg(["devices"]).startsWith("No paired devices")) throw new Error("Devices are left paired");

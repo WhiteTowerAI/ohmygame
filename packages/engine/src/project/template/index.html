@@ -6,7 +6,8 @@
     <title>New game</title>
     <style>
       html, body { margin: 0; height: 100%; background: #111; }
-      canvas { display: block; width: 100%; height: 100%; }
+      /* Dragging on a phone moves the player, not the page. */
+      canvas { display: block; width: 100%; height: 100%; touch-action: none; }
     </style>
   </head>
   <body>
