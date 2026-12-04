@@ -1772,6 +1772,10 @@ describe("onboarding navigation state", () => {
     expect(state.replaying).toBe(true);
     expect(state.state).toEqual(INITIAL_ONBOARDING_STATE);
     expect(api.updateOnboardingState).not.toHaveBeenCalled();
+    // Moving on during a replay isn't saved, so closing it leaves Home as it was.
+    await act(async () => state.changeStep("connect"));
+    expect(state.state?.step).toBe("connect");
+    expect(api.updateOnboardingState).not.toHaveBeenCalled();
     await act(async () => state.close());
     expect(state.replaying).toBe(false);
     await act(async () => state.open());
