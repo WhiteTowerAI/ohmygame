@@ -7,6 +7,8 @@
 //   slow   streams a line every 20 ms until turn/interrupt
 //   die    quits with an error
 //   which model  says the thread's model (thread/start's, then a turn's)
+// A thread started with the image instructions (Codex Image) draws one picture instead: "refuse" makes none,
+// "slow" waits to be stopped; its revised prompt says the prompt and the pictures that came.
 // Anything else: "You said: <message>", and the pictures (localImage) if any came. `model/list` gives two models
 // on two pages, as codex-cli 0.172.0 lists them. FAKE_CODEX_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
@@ -20,6 +22,9 @@ const args = process.argv.slice(2);
 if (process.env.FAKE_CODEX_ARGS) writeFileSync(process.env.FAKE_CODEX_ARGS, JSON.stringify(args));
 const settings = new Map(args.flatMap((arg, index) => (args[index - 1] === "-c" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] as const] : [])));
 const threads = new Set<string>();
+const drawing = new Set<string>();
+/** A 1×1 PNG. */
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const out = (message: Message): void => void process.stdout.write(`${JSON.stringify(message)}\n`);
 const notify = (method: string, params: Message) => out({ method, params });
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -51,6 +56,18 @@ function say(threadId: string, turnId: string, text: string): void {
 async function turn(threadId: string, turnId: string, text: string, pictures: string[]): Promise<void> {
   interrupted = false;
   const done = (status = "completed", error?: string) => notify("turn/completed", { threadId, turn: { id: turnId, status, error: error ? { message: error } : null, items: [] } });
+  if (drawing.has(threadId)) {
+    if (text.includes("slow")) await pause(60_000);
+    if (text.includes("refuse")) {
+      say(threadId, turnId, "I can't draw that.");
+      return done();
+    }
+    const item = { type: "imageGeneration", id: `ig_${++items}`, status: "completed", revisedPrompt: `${text}${pictures.length ? ` (pictures: ${pictures.join(", ")})` : ""}`, result: PNG };
+    notify("item/started", { threadId, turnId, item: { ...item, status: "inProgress", result: "" } });
+    notify("item/completed", { threadId, turnId, item });
+    say(threadId, turnId, "Here it is.");
+    return done();
+  }
   if (text.includes("die")) {
     process.stderr.write("boom: the fake ran out of luck\n");
     process.exit(3);
@@ -126,8 +143,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       model = params.model ?? model;
       const id = randomUUID();
       threads.add(id);
-      return reply({ thread: { id }, model: "fake", sandbox: params.sandbox, approvalPolicy: params.approvalPolicy, instructions: params.developerInstructions });
+      if (String(params.developerInstructions).startsWith("Generate exactly one image")) drawing.add(id);
+      if (process.env.FAKE_CODEX_THREAD) writeFileSync(process.env.FAKE_CODEX_THREAD, JSON.stringify(params));
+      return reply({ thread: { id }, model: "fake", sandbox: params.sandbox, approvalPolicy: params.approvalPolicy, instructions: params.developerInstructions, ...(params.permissions && !process.env.FAKE_CODEX_OLD ? { activePermissionProfile: { id: params.permissions } } : {}) });
     }
+    case "config/read":
+      return reply({ config: { model, mcp_servers: { mine: { command: "mine" } } } });
     case "thread/resume":
       // A new process knows threads by id, as Codex reads them from disk; "gone-" ones aren't there.
       if (String(params.threadId).startsWith("gone-")) return out({ id: message.id, error: { code: -32600, message: "no rollout found" } });

@@ -9,6 +9,7 @@ import { EngineClient } from "../packages/client/src/index.ts";
 import { generateModule, legacyModule, pluginsModule, projectModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
 
 const fake = path.resolve(import.meta.dirname, "fixtures/fake-legacy.ts");
+const codex = { command: [process.execPath, path.resolve(import.meta.dirname, "fixtures/fake-codex.ts")] };
 let home: string;
 let game: string;
 let engine: RunningEngine | undefined;
@@ -60,7 +61,7 @@ afterEach(async () => {
 });
 
 const start = async (...extra: EngineModule[]) => {
-  engine = await startEngine({ home, modules: [projectModule(), ...extra, pluginsModule(), generateModule()] });
+  engine = await startEngine({ home, modules: [projectModule(), ...extra, pluginsModule(), generateModule({ codex })] });
   await client().run("plugin_add", { source: path.join(home, "pics") }, { yes: true });
 };
 const client = (cwd = game) => new EngineClient({ url: engine!.url, token: engine!.token, cwd });
@@ -70,10 +71,11 @@ describe("with plugins", () => {
   test("models lists what plugins provide; gen runs the default or the one asked for", async () => {
     await start();
     const models = await client().run("models", { media: "image" });
-    expect(models.text).toBe("image:\n  pics/sketch  (default)\n  pics/paint");
+    // Codex Image first, when there is a Codex.
+    expect(models.text).toBe("image:\n  codex/codex-image  (default)\n  pics/sketch\n  pics/paint");
     expect((await client().run("models", { media: "audio" })).text).toContain("pics/beep  (default)");
 
-    const first = await client().run("gen_image", { prompt: "a ship" });
+    const first = await client().run("gen_image", { prompt: "a ship", model: "pics/sketch" });
     expect(first.text).toBe("Drew drawing.png");
     expect(first.data).toMatchObject({ model: "pics/sketch", prompt: "a ship", aspectRatio: null });
     expect(first.files).toEqual([path.join(game, ".ohmygame/media/plugins/pics/drawing.png")]);
@@ -82,26 +84,26 @@ describe("with plugins", () => {
     // The setting picks the default.
     await client().run("config_set", { key: "gen.image", value: "pics/paint" });
     expect((await client().run("gen_image", { prompt: "a ship" })).data).toMatchObject({ model: "pics/paint" });
-    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  pics/sketch\n  pics/paint  (default)");
+    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  codex/codex-image\n  pics/sketch\n  pics/paint  (default)");
   });
 
   test("an unknown model or a setting the model doesn't take is refused, not ignored", async () => {
     await start();
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/oil" })).rejects.toMatchObject({ body: { code: "not_found", next: "omg models image" } });
-    await expect(client().run("gen_image", { prompt: "a ship", resolution: "2K" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "pics/sketch takes no resolution." } });
-    await expect(client().run("gen_image", { prompt: "a ship", aspectRatio: "4:3" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", resolution: "2K" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "pics/sketch takes no resolution." } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", aspectRatio: "4:3" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await expect(client().run("gen_video", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "unavailable" } });
   });
 
   test("--save-as copies it into the game and --transparent removes the background", async () => {
     await start();
     mkdirSync(path.join(game, "src"));
-    const saved = await client(path.join(game, "src")).run("gen_image", { prompt: "a ship", saveAs: "../assets/ship.jpg" });
+    const saved = await client(path.join(game, "src")).run("gen_image", { prompt: "a ship", model: "pics/sketch", saveAs: "../assets/ship.jpg" });
     expect(saved.text).toContain("Copied to ../assets/ship.png (the file is .png).");
     expect(existsSync(path.join(game, "assets/ship.png"))).toBe(true);
-    await expect(client().run("gen_image", { prompt: "a ship", saveAs: "../away.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", saveAs: "../away.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
 
-    const clear = await client().run("gen_image", { prompt: "a ship.", transparent: true, saveAs: "assets/clear.png" });
+    const clear = await client().run("gen_image", { prompt: "a ship.", model: "pics/sketch", transparent: true, saveAs: "assets/clear.png" });
     expect((clear.data as { prompt: string }).prompt).toMatch(/^a ship\. Draw it on a plain, flat, solid magenta/);
     expect(clear.text).toContain("Removed the #ff00ff background");
     const picture = await readPicture(path.join(game, "assets/clear.png"));
@@ -112,12 +114,46 @@ describe("with plugins", () => {
   test("a paid card names the plugin's model, and cancelling stops the plugin", async () => {
     await start();
     expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship", model: "pics/paint" }, context())).toEqual({ model: "pics/paint", free: false, note: "The pics plugin runs it on your pics account; OhMyGame doesn't know the price." });
-    const started = await client().call("gen_image", { prompt: "slow" }, { wait: 100 });
+    const started = await client().call("gen_image", { prompt: "slow", model: "pics/sketch" }, { wait: 100 });
     if (!("job" in started)) throw new Error("expected a job");
     await client().cancel(started.job.id);
     let state = await client().job(started.job.id);
     for (let attempt = 0; attempt < 50 && "job" in state && state.job.status === "running"; attempt++) state = await client().job(started.job.id, 100);
     expect(state).toMatchObject({ error: { code: "cancelled" } });
+  });
+});
+
+describe("Codex Image", () => {
+  afterEach(() => {
+    delete process.env.FAKE_CODEX_THREAD;
+    delete process.env.FAKE_CODEX_OLD;
+  });
+
+  test("draws in a sealed thread, saves into the project's media, and costs nothing extra", async () => {
+    await start();
+    process.env.FAKE_CODEX_THREAD = path.join(home, "thread.json");
+    mkdirSync(path.join(game, "art"));
+    writeFileSync(path.join(game, "art/hero.png"), "not really");
+    const made = await client().run("gen_image", { prompt: "a red ship", images: ["art/hero.png"] });
+    expect(made.text).toBe("Drew it with Codex Image:");
+    expect(path.relative(game, made.files![0]!)).toMatch(/^\.ohmygame\/media\/codex\/codex-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+    expect(made.data).toMatchObject({ model: "codex/codex-image", revisedPrompt: "a red ship (pictures: hero.png)" });
+    expect(readFileSync(made.files![0]!).subarray(1, 4).toString()).toBe("PNG");
+    const thread = JSON.parse(readFileSync(path.join(home, "thread.json"), "utf8"));
+    expect(thread).toMatchObject({ ephemeral: true, approvalPolicy: "never", permissions: "ohmygame-image" });
+    expect(thread.config).toMatchObject({ "features.shell_tool": false, "features.image_generation": true, "mcp_servers.mine.enabled": false, web_search: "disabled" });
+    expect(thread.cwd).not.toBe(game);
+    expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship" }, context())).toEqual({ model: "Codex Image", free: true, note: "No extra cost: it runs on your own Codex sign-in." });
+  });
+
+  test("says why when Codex makes no picture, is too old, or isn't there", async () => {
+    await start();
+    await expect(client().run("gen_image", { prompt: "refuse" })).rejects.toThrow("Codex made no picture");
+    process.env.FAKE_CODEX_OLD = "1";
+    await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toThrow("This Codex is too old for Codex Image");
+    await engine!.close();
+    engine = await startEngine({ home, modules: [projectModule(), generateModule({ codex: { command: [path.join(home, "no-codex")] } })] });
+    await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toThrow("Could not run Codex");
   });
 });
 

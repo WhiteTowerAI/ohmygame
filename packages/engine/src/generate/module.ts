@@ -12,6 +12,7 @@ import { defineEntry, type CallContext, type Cost, type Entry } from "../entry.t
 import { EngineError } from "../errors.ts";
 import { cutoutFile, describeCutout, ON_MAGENTA } from "../image/module.ts";
 import type { EngineModule } from "../module.ts";
+import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
 import { findProject, projectRoot } from "../project/module.ts";
 
 export const GEN_MEDIA = ["image", "video", "3d", "audio"] as const;
@@ -34,10 +35,10 @@ export interface Model {
   default?: boolean;
 }
 
-type Properties = Record<string, { enum?: unknown[]; default?: unknown; description?: string; anyOf?: { const?: unknown }[] }>;
+type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown }[] }>;
 const propertiesOf = (descriptor: EntryDescriptor) => ((descriptor.input as { properties?: Properties }).properties ?? {}) as Properties;
 const choices = (property: Properties[string] | undefined): string[] | undefined => {
-  const values = property?.enum ?? property?.anyOf?.map((option) => option.const);
+  const values = property?.enum ?? property?.anyOf?.map((option) => option.const) ?? (property?.const === undefined ? undefined : [property.const]);
   return values?.every((value) => typeof value === "string") ? (values as string[]) : undefined;
 };
 
@@ -83,6 +84,10 @@ async function legacyModels(catalog: EntryCatalog, media: GenMedia, context: Cal
   }
 }
 
+/** Without a setting or the old app: Codex Image when there is a Codex, else the first. */
+const preferred = (own: Model[], codex: boolean) => (codex ? own.find((model) => model.name === CODEX_IMAGE) : undefined) ?? own[0];
+const CODEX_IMAGE = "codex/codex-image";
+
 interface Choice {
   model: string;
   via: "entry" | "legacy";
@@ -92,7 +97,7 @@ interface Choice {
 }
 
 /** Which entry runs `model` (or the default) for `media`. */
-function choose(catalog: EntryCatalog, config: Config, media: GenMedia, model: string | undefined): Choice {
+function choose(catalog: EntryCatalog, config: Config, media: GenMedia, model: string | undefined, codex: boolean): Choice {
   const asked = model ?? config.get(`gen.${media}` as ConfigKey).value;
   const own = entryModels(catalog, media);
   const legacy = catalog.get(LEGACY[media]);
@@ -111,7 +116,8 @@ function choose(catalog: EntryCatalog, config: Config, media: GenMedia, model: s
   }
   // The old app's default while it is set up: what people chose there.
   if (legacy) return { model: "", via: "legacy", entry: legacy };
-  if (own[0]) return pick(own[0]);
+  const first = preferred(own, codex);
+  if (first) return pick(first);
   throw new EngineError("unavailable", `Nothing here makes ${media === "3d" ? "3D models" : media} yet. A plugin that provides ${media} adds its models.`, { next: "omg plugin add <folder | owner/repo>" });
 }
 
@@ -204,15 +210,22 @@ async function finish(result: CallResult, value: GenInput, context: CallContext)
 
 const MEDIA_WORD: Record<GenMedia, string> = { image: "an image", video: "a video", "3d": "a 3D model", audio: "a sound, music or speech" };
 
-export function generateModule(): EngineModule {
+export interface GenerateOptions {
+  /** How Codex Image runs Codex (tests use a fake one). */
+  codex?: CodexImageOptions;
+}
+
+export function generateModule(options: GenerateOptions = {}): EngineModule {
   return ({ catalog, config }) => {
+    const codex = codexFound(options.codex ?? {});
     const prepare = (media: GenMedia, value: GenInput) => {
-      const choice = choose(catalog, config, media, value.model);
+      const choice = choose(catalog, config, media, value.model, codex);
       const call = choice.via === "legacy" ? legacyInput(media, choice.model, value) : entryInput(choice, value);
       catalog.validate(choice.entry, call);
       return { choice, call };
     };
     catalog.register(
+      codexImageEntry(options.codex),
       ...GEN_MEDIA.map((media) =>
         defineEntry({
           name: `gen_${media}`,
@@ -226,6 +239,7 @@ export function generateModule(): EngineModule {
           async cost(value, context) {
             const { choice, call } = prepare(media, value as GenInput);
             if (choice.via === "legacy") return choice.entry.cost?.(call, context);
+            if (choice.entry.cost) return choice.entry.cost(call, context);
             const owner = choice.model.slice(0, choice.model.indexOf("/"));
             return { model: choice.model, free: false, note: `The ${owner} plugin runs it on your ${owner} account; OhMyGame doesn't know the price.` } satisfies Cost;
           },
@@ -257,7 +271,8 @@ export function generateModule(): EngineModule {
             const legacy = inProject ? await legacyModels(catalog, media, context) : { models: [] as Model[], ...(catalog.get(LEGACY[media]) ? { problem: "The OhMyGame app's models show in a project folder." } : {}) };
             const configured = config.get(`gen.${media}` as ConfigKey).value;
             const models = [...own, ...legacy.models.filter((model) => !own.some((item) => item.name === model.name))].map((model) => ({ ...model, default: configured ? model.name === configured : !!model.default }));
-            if (!configured && !models.some((model) => model.default) && models[0] && !catalog.get(LEGACY[media])) models[0].default = true;
+            const first = !configured && !models.some((model) => model.default) && !catalog.get(LEGACY[media]) ? preferred(models, codex) : undefined;
+            if (first) first.default = true;
             lists.push({ media, models, ...(legacy.problem ? { problem: legacy.problem } : {}) });
           }
           const text = lists

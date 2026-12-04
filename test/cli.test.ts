@@ -243,6 +243,19 @@ describe("with the legacy bridge", () => {
     expect(legacy("gen", "image", "--help").stdout).toContain("Risk: paid");
   });
 
+  test("models lists the app's models and Next's own; --model picks one", () => {
+    // Codex Image through a stand-in for the Codex CLI.
+    const codex = path.join(legacyHome, "codex");
+    writeFileSync(codex, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-codex.ts"))} "$@"\n`, { mode: 0o755 });
+    const withCodex = (...args: string[]) => run({ home: legacyHome, cwd: game, env: { OMG_LEGACY_COMMAND: JSON.stringify([process.execPath, fake]), OMG_CODEX: codex } }, args);
+    withCodex("stop");
+    const models = withCodex("models", "image");
+    expect(models.stdout).toContain("codex/codex-image\n");
+    expect(models.stdout).toContain("codex-cli/codex-image  Codex Image  (OhMyGame app)  (default)");
+    expect(withCodex("gen", "image", "a ship", "--model", "codex/codex-image").stdout).toMatch(/^Drew it with Codex Image:\n\.ohmygame\/media\/codex\/codex-.+\.png$/);
+    withCodex("stop");
+  });
+
   test("a slow generation returns a job that finishes later", () => {
     const started = legacy("gen", "image", "slow1500", "--wait", "0.2", "--json");
     expect(started.code).toBe(5);

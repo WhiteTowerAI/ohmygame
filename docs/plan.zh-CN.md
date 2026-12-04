@@ -303,7 +303,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 - [x] **1. 生成的设计**：生成怎么走插件：`provides` 的条目和一个 `models` 条目的约定（模型、能力、价钱），`omg models`、`omg gen`、画布的模型菜单怎么同时列旧版和插件的模型、默认模型怎么定；Codex Image 放在哪（引擎自带的插件）。查旧版哪些模型商最常用（只读代码和插件仓库）。写进 `docs/plugins.zh-CN.md` 和 decisions。 2026-12-05 完成：生成就是带 `provides` 的条目，模型和选项写在输入 Schema 的 `model`、`aspectRatio`、`seconds` 里，不另设 `models` 条目；模型全名 `<插件>/<模型>`；`gen`、`models` 成为引擎自己的条目，统一做 `--save-as`、抠图、任务和确认；Codex Image 是引擎自带的条目，复用对话的 Codex 驱动。旧版的模型商没有使用数据，按覆盖面先做 fal（图片、视频、3D 一个 key）和 OpenAI 图片。见 [插件](plugins.zh-CN.md#生成m8) 和 decisions。
 - [x] **2. `gen` 接插件**：按第 1 项实现；用假插件测 `omg models`、`omg gen image --model <插件>/<模型>`、`--save-as`、任务和取消、花钱的确认；画布的模型菜单列出插件的模型。 2026-12-05 完成：`generate/module.ts` 的 `gen image|video|3d|audio` 和 `models`；旧版的生成挪到 `legacy gen …`，旧版接着时它的默认仍是默认，`--model <provider>/<id>` 也能到它；设置 `gen.<媒体>` 定默认；模型不收的设置报错。`test/generate.test.ts`。画布的模型菜单挪到第 5 项（画布由 Next 写时一起换）。
-- [ ] **3. Codex Image**：引擎自带的图片插件，调本机 Codex CLI（和旧版一样，不另外花钱）；没有旧版守护进程时就是默认的图片模型。真机在临时目录里生成一张（临时 `CODEX_HOME`）。
+- [x] **3. Codex Image**：引擎自带的图片插件，调本机 Codex CLI（和旧版一样，不另外花钱）；没有旧版守护进程时就是默认的图片模型。真机在临时目录里生成一张（临时 `CODEX_HOME`）。 2026-12-05 完成：`generate/codex-image.ts`，和旧版一样的封住的临时线程；假 Codex 学会了画图（`test/generate.test.ts`、`cli.test.ts`）。真机：临时 `CODEX_HOME`（只有 `auth.json` 的副本）里 `omg gen image … --transparent --save-as` 37 秒出一张能用的透明精灵；踩到两处：`thread/start.permissions` 要在 initialize 里声明 `experimentalApi`，macOS 沙箱不认经过链接启动的 Codex（用真实路径）。做完删了临时目录。
 - [ ] **4. 常用模型商**：按第 1 项查到的，把两三个最常用的重写成插件（图片、视频、3D 至少各一）；没有 key 的只测到「要密钥」。
 - [ ] **5. 画布由 Next 写**：`canvas edit`、`canvas gen` 由 Next 自己实现（文件格式不变），生成走第 2 项；旧版守护进程不再写画布。旧版的画布测试场景（`canvas-smoke.ts`）对 Next 跑一遍。
 - [ ] **6. 中文界面**：`zh-CN` 文案、跟随系统并能在账号菜单里切换；`omg` 的输出和给 Agent 的文字保持英文。亮暗、手机截图。
