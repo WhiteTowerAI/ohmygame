@@ -48,7 +48,7 @@ const EDGE_OPTIONS = {
   markerEnd: { type: MarkerType.ArrowClosed, width: 12, height: 12, color: EDGE_COLOR },
 };
 // The edge options set the stroke inline, which React Flow's `.selected` CSS cannot override, so selection restyles the edge itself.
-const SELECTED_EDGE_COLOR = "var(--theme-accent)";
+const SELECTED_EDGE_COLOR = "var(--color-ink)";
 const SELECTED_EDGE_OPTIONS = {
   style: { stroke: SELECTED_EDGE_COLOR, strokeWidth: 2 },
   markerEnd: { ...EDGE_OPTIONS.markerEnd, color: SELECTED_EDGE_COLOR },

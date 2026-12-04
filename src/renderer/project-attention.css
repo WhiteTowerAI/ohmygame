@@ -4,10 +4,10 @@
   height: 14px;
   flex: none;
   place-items: center;
-  color: var(--warning);
+  color: var(--color-warning);
 }
 
-.project-attention-mark.is-running { color: var(--text-muted); }
+.project-attention-mark.is-running { color: var(--color-text-secondary); }
 
 .project-attention-mark.is-unread::before {
   content: "";
@@ -23,5 +23,5 @@
   top: 1px;
   right: 1px;
   border-radius: 50%;
-  background: var(--surface);
+  background: var(--color-surface);
 }

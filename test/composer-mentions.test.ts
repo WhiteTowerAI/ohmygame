@@ -91,6 +91,8 @@ describe("composer mentions", () => {
     expect(skillDisplayName("plugin-creator")).toBe("Plugin Creator");
     expect(skillDisplayName("godot-gdscript")).toBe("Godot GDScript");
     expect(skillDisplayName("godot-2d-movement")).toBe("Godot 2D Movement");
+    expect(skillDisplayName("game-qa")).toBe("Game QA");
+    expect(skillDisplayName("three-webgl-game")).toBe("Three WebGL Game");
   });
 
   it("formats a plugin invocation without changing the wire text", () => {

@@ -3267,7 +3267,6 @@ const zhCN: typeof en = {
     workspaces: "插件工作区",
     startTitle: "你的插件要做什么？",
     starter: {
-      skill: { label: "技能", prompt: "做一个技能，让 Agent 学会" },
       panel: { label: "面板", prompt: "做一个放在项目工作区里的面板，用来显示" },
       tool: { label: "工具", prompt: "做一个 Agent 能调用的工具，用来" },
       mcp: { label: "MCP", prompt: "接入这个 MCP 服务：" },
