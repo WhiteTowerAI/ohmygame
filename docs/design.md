@@ -9,10 +9,10 @@ what the app has settled on. Copy has its own page:
 ## Feel
 
 Quiet, soft and tactile. The tool stays nearly colourless so that the work on
-it, the art, the game and the canvas, carries the colour. Surfaces are told
-apart by small steps of grey and a soft shadow, not by outlines. Motion has a
-little weight. A screen gets at most one small delight, such as the pixel pup
-on first run.
+it, the art, the game and the canvas, carries the colour. The look is flat:
+surfaces are told apart by small steps of grey, not by shadows or heavy
+outlines. Motion has a little weight. A screen gets at most one small delight,
+such as the pixel pup on first run.
 
 ## Rules
 
@@ -21,10 +21,11 @@ on first run.
 2. **Spacing before decoration.** When something feels off, check spacing and
    alignment first. Group related things tightly and separate groups
    generously, on the 4px grid (`--space-*`).
-3. **Layer with grey, not lines.** Cards sit on the page by a step of grey and
-   a soft shadow (`--shadow-edge`, `--shadow-raised`). A thin line only
-   separates rows inside a list, starting after the row's icon. Outlines are
-   for things you type into.
+3. **Flat, layered with grey.** Surfaces are told apart by a step of grey
+   and at most a 0.5px edge (`--shadow-edge`); resting cards carry no drop
+   shadow. Shadows are for things that float: menus, popovers, dialogs and
+   the composer. Rows inside a card are divided by a hairline. Fields (inputs,
+   dropdowns) keep a thin outline, firmer while you type.
 4. **Few colours, each with one meaning.**
    - `--color-ink` (near white in dark, near black in light) is the primary
      button: the one action a screen leads with.
@@ -61,14 +62,14 @@ them. A plugin theme sets the primitives listed in `THEME_TOKENS`
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Surfaces  | `--color-app` (the window), `--color-stage` (behind a game or canvas), `--color-surface` (cards), `--color-surface-raised` (menus, popovers)                              |
 | States    | `--color-hover`, `--color-selected`, `--color-focus`                                                                                                                      |
-| Lines     | `--color-border`, `--color-border-strong`                                                                                                                                 |
+| Lines     | `--color-hairline` (between rows), `--color-border`, `--color-border-strong`                                                                                              |
 | Text      | `--color-text`, `--color-text-secondary`, `--color-text-tertiary`                                                                                                         |
 | Emphasis  | `--color-ink`, `--color-on-ink`, `--color-ink-hover`, `--color-accent`, `--color-on-accent`                                                                               |
 | Status    | `--color-success`, `--color-danger`, `--color-warning`                                                                                                                    |
-| Elevation | `--shadow-edge` (a resting card's edge), `--shadow-raised` (the composer, project cards), `--shadow-float` (menus, popovers), `--shadow-overlay` (dialogs)                |
+| Elevation | `--shadow-edge` (a card's 0.5px edge), `--shadow-raised` (the composer, project cards), `--shadow-float` (menus, popovers), `--shadow-overlay` (dialogs)                  |
 | Type      | `--text-xs` 11 · `--text-sm` 12 · `--text-md` 13 (body) · `--text-lg` 15 · `--text-title` 17 · `--text-xl` 20; `--weight-regular`, `--weight-medium`, `--weight-semibold` |
 | Shape     | `--radius-sm` 6 · `--radius-md` 8 · `--radius-lg` 12 · `--radius-pill`. A nested corner is the outer radius minus the padding between them.                               |
-| Motion    | `--ease-out`; `--duration-fast` 120ms (hover, press), `--duration-reveal` 150ms (menus appearing), `--duration-base` 200ms                                                |
+| Motion    | `--ease-pk` (fades, presses), `--ease-spring` (things that move into place); `--duration-fast` 120ms, `--duration-reveal` 150ms, `--duration-base` 200ms                  |
 | Layers    | `--z-*`                                                                                                                                                                   |
 
 `bun run lint` fails when a stylesheet writes out a colour, font size, weight,
@@ -97,8 +98,10 @@ with `ui-`, and `test/ui-components.test.tsx` covers them.
 - **Icons** come from `src/renderer/icons.ts` at `size="xs" | "sm" | "md" |
 "lg"` (12, 14, 16, 20px), drawn with a 1.25px stroke. One icon set; no
   numeric sizes (`bun run lint:icons`).
-- **Lists** are grouped like iOS settings: rows at least 40px tall, an icon
-  tile, the title, optional one-line meta, actions on the right.
+- **Lists** are grouped like iOS settings (`SettingsGroup` and `SettingsRow`
+  in `settings-parts.tsx`): rows at least 44px tall, an icon, the title, one
+  line of quiet meta ("API key · Language · Image" rather than a pill per
+  fact), actions on the right.
 - **Menus** group by space rather than heavy rules and show shortcuts with
   `Kbd`.
 - **Dialogs** answer one question. Put the main choice first, fold advanced
@@ -118,10 +121,12 @@ with `ui-`, and `test/ui-components.test.tsx` covers them.
 
 ## Motion
 
-- Use `--ease-out` with the duration tokens rather than literal timings.
-- Something pressed may give a little squish (`scale(0.97)` while
-  `:active`). Nothing animates longer than 400ms, and an animation can be
-  interrupted.
+- Things that move into place use `--ease-spring`; fades and presses use
+  `--ease-pk`, with the duration tokens rather than literal timings.
+- A button, icon button or chip squishes to `scale(0.97)` while held. A
+  switch's thumb stretches while held and springs across; a checkbox squishes
+  and its mark pops in. Nothing animates longer than 400ms, and an animation
+  can be interrupted.
 - Animate `transform` and `opacity`; list the properties a transition covers
   rather than `all`.
 - Honour `prefers-reduced-motion`: drop movement and keep at most a fade.

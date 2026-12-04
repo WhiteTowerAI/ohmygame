@@ -173,7 +173,27 @@
   background: var(--color-stage);
   box-shadow: inset 0 0 0 1px var(--color-border-strong);
   color: var(--color-on-accent);
-  transition: background var(--duration-fast);
+  transition:
+    background var(--duration-fast),
+    box-shadow var(--duration-fast),
+    transform var(--duration-base) var(--ease-spring);
+}
+
+/* A small squish while held; the mark pops in when checked. */
+.ui-check:not(.is-disabled):active .ui-check-box {
+  transform: scale(0.9);
+}
+
+.ui-check input:checked + .ui-check-box > *,
+.ui-check input:indeterminate + .ui-check-box > * {
+  animation: ui-check-pop var(--duration-base) var(--ease-spring);
+}
+
+@keyframes ui-check-pop {
+  from {
+    transform: scale(0.4);
+    opacity: 0;
+  }
 }
 
 .ui-check input:checked + .ui-check-box,
@@ -224,6 +244,7 @@
 /* switch */
 .ui-switch {
   position: relative;
+  container-type: inline-size;
   flex: none;
   padding: 0;
   border: 0;
@@ -235,10 +256,12 @@
 }
 
 .ui-switch-md {
+  --ui-switch-thumb: 16px;
   width: 34px;
   height: 20px;
 }
 .ui-switch-sm {
+  --ui-switch-thumb: 12px;
   width: 28px;
   height: 16px;
 }
@@ -252,33 +275,33 @@
   cursor: default;
 }
 
+/* The thumb travels the track's width less its own and the 2px insets. The
+   size comes from --ui-switch-thumb, so a smaller switch only sets that. */
 .ui-switch-thumb {
+  --ui-switch-stretch: 0px;
   position: absolute;
   top: 2px;
   left: 2px;
-  border-radius: 50%;
+  width: calc(var(--ui-switch-thumb) + var(--ui-switch-stretch));
+  height: var(--ui-switch-thumb);
+  border-radius: var(--radius-pill);
   background: var(--color-control-thumb);
   box-shadow: 0 1px 2px rgb(0 0 0 / 30%);
-  transition: transform var(--duration-base) var(--ease-out);
+  transition:
+    transform 300ms var(--ease-spring),
+    width 300ms var(--ease-spring);
 }
 
 .ui-switch.is-on .ui-switch-thumb {
   background: var(--color-on-accent);
+  transform: translateX(
+    calc(100cqw - var(--ui-switch-thumb) - 4px - var(--ui-switch-stretch))
+  );
 }
 
-.ui-switch-md .ui-switch-thumb {
-  width: 16px;
-  height: 16px;
-}
-.ui-switch-sm .ui-switch-thumb {
-  width: 12px;
-  height: 12px;
-}
-.ui-switch-md.is-on .ui-switch-thumb {
-  transform: translateX(14px);
-}
-.ui-switch-sm.is-on .ui-switch-thumb {
-  transform: translateX(12px);
+/* While held, the thumb stretches toward where it will go. */
+.ui-switch:not(:disabled):active .ui-switch-thumb {
+  --ui-switch-stretch: calc(var(--ui-switch-thumb) / 4);
 }
 
 /* slider */

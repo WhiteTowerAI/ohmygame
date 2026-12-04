@@ -71,7 +71,7 @@
   },
   "src/renderer/settings.css": {
     "fontSize": 1,
-    "radius": 5,
+    "radius": 4,
     "shadow": 11
   },
   "src/renderer/styles.css": {

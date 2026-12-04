@@ -4541,7 +4541,22 @@ button {
   font: inherit;
   font-size: var(--text-xs);
   white-space: nowrap;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    transform var(--duration-fast) var(--ease-pk);
+}
+
+.canvas-chip:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 60ms;
+}
+
+/* A chip that wraps a select (duration, voice, speed) shows the select's
+   keyboard focus, which the select itself can't draw. */
+.canvas-chip:has(> select:focus-visible) {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
 }
 
 .canvas-chip > span {
@@ -5449,6 +5464,15 @@ button {
   font-size: var(--text-sm);
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color var(--duration-fast),
+    color var(--duration-fast),
+    transform var(--duration-fast) var(--ease-pk);
+}
+
+.asset-media-toolbar-button:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 60ms;
 }
 
 .asset-media-toolbar-button:hover:not(:disabled) {
@@ -7060,6 +7084,7 @@ button {
   border-radius: var(--radius-sm);
   cursor: pointer;
   list-style: none;
+  font-variant-numeric: tabular-nums;
 }
 
 summary.work-summary:hover {
@@ -9580,11 +9605,13 @@ summary.work-summary:hover {
     background-color 120ms ease,
     border-color 120ms ease,
     color 120ms ease,
-    transform 80ms ease;
+    transform var(--duration-fast) var(--ease-pk);
 }
 
+/* A little squish while held, as .ui-button. */
 .icon-button:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: scale(0.97);
+  transition-duration: 60ms;
 }
 
 .icon-button:disabled {
@@ -10118,6 +10145,7 @@ summary.work-summary:hover {
   gap: 7px;
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .code-view {
