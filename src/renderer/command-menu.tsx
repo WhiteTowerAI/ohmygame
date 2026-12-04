@@ -9,7 +9,6 @@ import { leave } from "./app-navigation.js";
 import { openNewGame } from "./new-game.js";
 import { ProjectTypeIcon, projectTypeLabel } from "./project-types.js";
 import { t } from "./i18n.js";
-import { SKILLS_ENTRY_VISIBLE } from "./skills-entry.js";
 import type { ProjectState } from "../shared/contracts.js";
 
 // The command menu (⌘K, Ctrl+K elsewhere) lists the app's pages, projects,
@@ -95,7 +94,7 @@ const PAGES: { page: SidebarPage; label: () => string; icon: typeof House }[] = 
   { page: "home", label: () => t("sidebar.home"), icon: House },
   { page: "projects", label: () => t("sidebar.projects"), icon: FolderWithFiles },
   { page: "community", label: () => t("sidebar.community"), icon: UsersGroupRounded },
-  ...(SKILLS_ENTRY_VISIBLE ? [{ page: "skills" as const, label: () => t("sidebar.skills"), icon: Skill }] : []),
+  { page: "skills", label: () => t("sidebar.skills"), icon: Skill },
   { page: "plugins", label: () => t("sidebar.plugins"), icon: Plug },
 ];
 
