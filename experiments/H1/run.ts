@@ -7,7 +7,7 @@
 // Skill), codex-mcp (Codex, omg mcp plus the Skill). Needs OMG_LEGACY_ROOT.
 // Output goes to experiments/H1/raw/<time>-<arm>/ (not committed).
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -115,6 +115,7 @@ const result = {
 writeFileSync(path.join(run, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
 // Keep the game (not the engine home: it may hold copied settings).
 cpSync(game, path.join(run, "game"), { recursive: true });
+rmSync(work, { recursive: true, force: true });
 console.log(JSON.stringify(result, null, 2));
 
 function claudeStats(events: Record<string, any>[]) {
