@@ -493,6 +493,14 @@ function AccountName({ name, onRename }: { name: string; onRename?: (name: strin
   const [busy, setBusy] = useState(false);
   // Set once Enter or Escape has settled the edit, so the blur as the field goes doesn't save again.
   const settled = useRef(false);
+  // Enter or Escape gives focus back to the pencil; leaving the field keeps it where it went.
+  const pencil = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (editing || !refocus.current) return;
+    refocus.current = false;
+    pencil.current?.focus();
+  }, [editing]);
   const next = normalizeAccountName(value);
   const problem = accountNameProblem(next);
   const error = problem && problem !== "empty" ? t(NAME_PROBLEMS[problem]) : failure;
@@ -522,6 +530,7 @@ function AccountName({ name, onRename }: { name: string; onRename?: (name: strin
     } catch (cause) {
       // The field stays, with what was typed, to try again.
       settled.current = false;
+      refocus.current = false;
       setFailure(cause instanceof ApiError && cause.code === "rate_limited" ? t("settings.account.nameRateLimited") : errorMessage(cause));
     } finally {
       setBusy(false);
@@ -531,7 +540,7 @@ function AccountName({ name, onRename }: { name: string; onRename?: (name: strin
     return (
       <span className="settings-account-name">
         <strong>{name}</strong>
-        {onRename ? <IconButton size="sm" label={t("settings.account.changeName")} onClick={edit}><Pencil size="sm" /></IconButton> : null}
+        {onRename ? <IconButton ref={pencil} size="sm" label={t("settings.account.changeName")} onClick={edit}><Pencil size="sm" /></IconButton> : null}
       </span>
     );
   }
@@ -542,8 +551,10 @@ function AccountName({ name, onRename }: { name: string; onRename?: (name: strin
         onFocus={(event) => event.currentTarget.select()}
         onChange={(event) => { setValue(event.target.value); setFailure(undefined); }}
         onKeyDown={(event) => {
-          if (event.key === "Enter") { event.preventDefault(); void save(false); }
-          if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancel(); }
+          // Enter and Escape while an input method composes belong to it.
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === "Enter") { event.preventDefault(); refocus.current = true; void save(false); }
+          if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); refocus.current = true; cancel(); }
         }}
         onBlur={() => void save(true)} />
       {busy ? <Spinner size={14} /> : null}

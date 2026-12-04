@@ -246,7 +246,7 @@ it("puts the signed-in person's name on the card unless they hide it", async () 
   expect(card().textContent).toContain("OhMyGame");
 });
 
-it("edits the account's name in place: Escape puts it back, Enter saves it", async () => {
+it("edits the account's name in place: Escape puts it back, Enter saves it, an input method's Enter doesn't", async () => {
   getUsageStats.mockResolvedValue(usage([]));
   authState = { status: "signed-in", user: { id: "u1", name: "Ada", email: "ada@example.com" } };
   rename = vi.fn(async () => {});
@@ -260,7 +260,7 @@ it("edits the account's name in place: Escape puts it back, Enter saves it", asy
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  const press = (key: string) => act(async () => { field()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+  const press = (key: string, isComposing = false) => act(async () => { field()!.dispatchEvent(new KeyboardEvent("keydown", { key, isComposing, bubbles: true })); });
 
   await act(async () => pencil().click());
   await type("Grace");
@@ -268,9 +268,13 @@ it("edits the account's name in place: Escape puts it back, Enter saves it", asy
   expect(field()).toBeNull();
   expect(container.querySelector(".settings-account-name strong")?.textContent).toBe("Ada");
   expect(rename).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(pencil());
 
   await act(async () => pencil().click());
   await type("  Grace  Hopper ");
+  await press("Enter", true);
+  expect(rename).not.toHaveBeenCalled();
+  expect(field()).not.toBeNull();
   await press("Enter");
   expect(rename).toHaveBeenCalledWith("Grace Hopper");
   expect(field()).toBeNull();
