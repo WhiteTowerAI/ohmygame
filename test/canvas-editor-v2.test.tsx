@@ -9,6 +9,9 @@ import type { AssetCanvasNode, ImageModel, ProjectState, ToolJob } from "../src/
 import type { CanvasOp } from "../src/shared/canvas-core/ops.js";
 import type { CanvasBoardDetail, CanvasNodeVersion, CanvasOpsEvent } from "../src/shared/canvas-workspace.js";
 import type { CanvasAssetCatalogEntry } from "../src/shared/canvas-assets.js";
+import type { ProjectCanvasNode } from "../src/shared/plugins.js";
+import type { CanvasDocuments } from "../src/renderer/canvas-document-node.js";
+import type { CanvasTables } from "../src/renderer/canvas-table-node.js";
 
 type CanvasProps = Parameters<typeof EditorCanvas<Node>>[0];
 const captured = { props: undefined as CanvasProps | undefined };
@@ -23,6 +26,7 @@ vi.doMock(path.resolve("src/renderer/editor-canvas.tsx"), async (original) => ({
     })}</div></ReactFlowProvider>;
   },
 }));
+const plugin: ProjectCanvasNode = { id: "studio/pixel:pixelate", plugin: "studio/pixel", pluginName: "Pixel", title: "Pixelate", inputs: [{ id: "image", title: "Image", accepts: "image" }], params: [], output: "image" };
 const model: ImageModel = { provider: "studio", providerName: "Studio", id: "painter", name: "Painter", protocol: "openai-images", sizes: [], generationOptions: [{ resolution: "1K", aspectRatio: "1:1" }], supportsReferenceImage: false, maxOutputs: 1 };
 vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   ...(await original<typeof import("../src/renderer/api.js")>()),
@@ -31,6 +35,7 @@ vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   listAudioModelCatalog: async () => ({ models: [], providers: [] }),
   listModel3DCatalog: async () => ({ models: [], providers: [] }),
   listModel3DOperations: async () => [],
+  getProjectPluginCanvas: async () => ({ nodes: [plugin] }),
 }));
 vi.doMock(path.resolve("src/renderer/agent-model-catalog.ts"), async (original) => ({
   ...(await original<typeof import("../src/renderer/agent-model-catalog.js")>()),
@@ -59,6 +64,7 @@ vi.doMock(path.resolve("src/renderer/canvas-sync.ts"), () => ({
 }));
 
 const { CanvasBoardEditorV2, formOffset } = await import("../src/renderer/canvas-editor-v2.js");
+const { CanvasTableStorage } = await import("../src/renderer/canvas-table-storage.js");
 
 const nodes: AssetCanvasNode[] = [
   { id: "brief", type: "text", position: { x: 0, y: 0 }, width: 300, height: 190, data: { text: "A knight", instruction: "" } },
@@ -70,6 +76,9 @@ const nodes: AssetCanvasNode[] = [
 const project = { id: "p1", type: "asset-canvas" } as ProjectState;
 const assets: CanvasAssetCatalogEntry[] = ["first", "second"].map((id) => ({ id, name: `${id}.png`, path: `.ohmygame/media/${id}.png`, mediaType: "image", contentType: "image/png", size: 5, createdAt: "2026-12-04T00:00:00Z" }));
 let root: ReturnType<typeof createRoot>, container: HTMLDivElement;
+const doc = (markdown: string) => ({ id: "lore", title: "Lore", markdown, revision: "1", source: "canvas/documents/lore.md", main: false });
+let documents: CanvasDocuments, tables: CanvasTables;
+const editor = () => <CanvasBoardEditorV2 project={project} boardId="main" documents={documents} tables={tables} assets={assets} />;
 const flowNodes = () => captured.props!.nodes;
 const flush = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(1_000); }); };
 
@@ -81,7 +90,11 @@ describe("the new canvas editor", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () => { root.render(<CanvasBoardEditorV2 project={project} boardId="main" assets={assets} />); });
+    documents = { projectId: "p1", documents: [doc("A knight who guards the bridge.")], generations: {}, update: vi.fn(), add: vi.fn(async () => "new-doc"), changeGeneration: vi.fn() } as unknown as CanvasDocuments;
+    const storage = new CanvasTableStorage("p1");
+    await storage.sync({ tables: [{ version: 1, id: "stats", title: "Stats", columns: [{ id: "hp", title: "HP", type: "number" }], rows: [], revision: "1", source: "canvas/tables/stats.json" }] });
+    tables = { storage, open: vi.fn(), add: vi.fn(async () => "new-table") };
+    await act(async () => { root.render(editor()); });
     await flush();
   });
   afterEach(() => { act(() => root.unmount()); container.remove(); vi.useRealTimers(); });
@@ -166,6 +179,43 @@ describe("the new canvas editor", () => {
     expect(header().querySelector(".canvas-node-versions small")?.textContent).toBe("1/2");
     expect(header().querySelector(".canvas-node-status.is-accent")).toBeNull();
     expect(header().querySelector<HTMLButtonElement>('button[aria-label="Previous version"]')!.disabled).toBe(true);
+  });
+
+  it("shows document, table, file and plugin nodes with what they hold", async () => {
+    act(() => event({ boardId: "main", from: "1", revision: "2", ops: [
+      { op: "add-node", node: { id: "story", type: "document", position: { x: 0, y: 1400 }, width: 360, height: 300, data: { documentId: "lore" } } },
+      { op: "add-node", node: { id: "sheet", type: "table", position: { x: 500, y: 1400 }, width: 480, height: 300, data: { tableId: "stats" } } },
+      { op: "add-node", node: { id: "readme", type: "file", position: { x: 1100, y: 1400 }, data: { path: "docs/README.md" } } },
+      { op: "add-node", node: { id: "pixel", type: "plugin", position: { x: 1500, y: 1400 }, data: { node: plugin.id, params: {}, inputs: { image: [{ type: "node", nodeId: "render" }] } } } },
+      // An image reads the document as its prompt.
+      { op: "update-node", id: "render", patch: { data: { promptSource: { type: "node", nodeId: "story" } } } },
+    ] }));
+    await flush();
+    expect(node("story").querySelector(".canvas-node-label")?.textContent).toContain("Lore");
+    expect(node("story").textContent).toContain("A knight who guards the bridge.");
+    expect(node("sheet").querySelector(".canvas-node-label")?.textContent).toContain("Stats");
+    expect(node("readme").textContent).toContain("README.md");
+    expect(node("pixel").textContent).toContain("Pixelate");
+    select("render");
+    const linked = () => node("render").querySelector(".canvas-text-reference")?.getAttribute("title");
+    expect(linked()).toBe("A knight who guards the bridge.");
+    // A new draft of the document shows on its node and on what reads it.
+    documents = { ...documents, documents: [doc("A knight who guards the gate.")] } as CanvasDocuments;
+    await act(async () => { root.render(editor()); });
+    expect(node("story").textContent).toContain("A knight who guards the gate.");
+    expect(linked()).toBe("A knight who guards the gate.");
+  });
+
+  it("adds a document node for a new document, and a plugin's node", async () => {
+    act(() => captured.props!.onOpenMenu?.({ kind: "add", screenPosition: { x: 10, y: 10 }, flowPosition: { x: 40, y: 1200 } }));
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent === "Document")!.click());
+    await flush();
+    expect(documents.add).toHaveBeenCalled();
+    expect(sent[0]).toEqual([{ op: "add-node", node: expect.objectContaining({ type: "document", position: { x: 40, y: 1200 }, data: { documentId: "new-doc" } }) }]);
+    act(() => captured.props!.onOpenMenu?.({ kind: "add", screenPosition: { x: 10, y: 10 }, flowPosition: { x: 40, y: 1600 } }));
+    act(() => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent === "Pixelate")!.click());
+    await flush();
+    expect(sent[1]).toEqual([{ op: "add-node", node: expect.objectContaining({ type: "plugin", data: { node: plugin.id, params: {}, inputs: {} } }) }]);
   });
 
   it("adds a generation node with the default model", async () => {
