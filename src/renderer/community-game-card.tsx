@@ -98,7 +98,6 @@ export function GameTile({
         <button
           className="community-card-open"
           type="button"
-          title={game.description || game.title}
           onClick={onOpen}
         >
           {game.title}
@@ -244,7 +243,8 @@ export function GameStats({
     "aria-label": t(liked ? "community.unlikeGame" : "community.likeGame", {
       title: game.title,
     }),
-    title: likeLabel,
+    // The count, for screen readers: the heart and number say it on screen, so no tip.
+    "aria-description": likeLabel,
   };
   const canLike = onChange && game.listingStatus !== "unlisted";
   return (
@@ -252,7 +252,6 @@ export function GameStats({
       <span
         className="community-count"
         aria-label={viewLabel}
-        title={viewLabel}
       >
         <Eye size="sm" />
         {/* The eye says what the number counts, as on a card; the label carries the words. */}
@@ -280,7 +279,6 @@ export function GameStats({
         <span
           className="community-count"
           aria-label={likeLabel}
-          title={likeLabel}
         >
           <Heart size="sm" />
           {likes}

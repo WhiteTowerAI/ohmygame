@@ -23,7 +23,8 @@ const SOURCES = `[title], [${HELD_TITLE}], [data-tooltip]`;
  * focus too. Mount it once. The `title` is held aside only while its tip shows,
  * then put back, so it still names the control for assistive technology; a
  * control named by its title alone keeps that name as its `aria-label`
- * meanwhile. A frame's `title` names the frame and shows no tip.
+ * meanwhile. A frame's `title` names the frame and shows no tip, and neither
+ * does a title that only repeats the control's text when none of it is cut off.
  */
 export function TooltipLayer() {
   const [tip, setTip] = useState<{ text: string; anchor: Element }>();
@@ -96,6 +97,8 @@ export function TooltipLayer() {
       timer = setTimeout(() => {
         if (current !== element) return;
         if (!element.isConnected) return hide();
+        // The title stays held, so the browser's tip can't show it either.
+        if (repeatsText(element, textOf(element))) return;
         shown = true;
         setTip({ text: textOf(element), anchor: element });
         // A control that goes away, or is no longer pointed at or focused, takes its tip with it.
@@ -155,6 +158,21 @@ export function TooltipLayer() {
     };
   }, []);
   return tip ? createPortal(<Tip text={tip.text} anchor={tip.anchor} />, document.body) : null;
+}
+
+/**
+ * A title that says just what the control shows, as a name in the sidebar, is
+ * there for when the name is cut off. Text overflows its box only where the box
+ * clips it (an ellipsis or a line clamp), so only then is the tip needed.
+ */
+function repeatsText(element: Element, text: string): boolean {
+  const flat = (value: string | null) => (value ?? "").replace(/\s+/g, " ").trim();
+  if (flat(element.textContent) !== flat(text)) return false;
+  return ![element, ...element.querySelectorAll("*")].some((node) => {
+    if (node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1) return false;
+    const style = getComputedStyle(node);
+    return style.overflowX !== "visible" || style.overflowY !== "visible";
+  });
 }
 
 /** Below its control, centred, or above it when there is no room below. */

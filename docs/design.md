@@ -108,6 +108,10 @@ with `ui-`, and `test/ui-components.test.tsx` covers them.
   fact), actions on the right.
 - **Menus** group by space rather than heavy rules and show shortcuts with
   `Kbd`.
+- **Tips**: a `title` shows as the app's own tip (`TooltipLayer`). Give one to
+  icon-only controls and to text that may be cut off; a tip that repeats a
+  label shown in full doesn't show. Leave counts and labels the icon already
+  explains without one.
 - **Dialogs** answer one question. Put the main choice first, fold advanced
   settings away, and keep to two short rows of facts rather than paragraphs.
 
