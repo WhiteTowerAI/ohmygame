@@ -261,7 +261,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 - [x] **2. 对话的条目和事件**：`chat_start`、`chat_send`、`chat_stop`、`chats`；消息、工具调用、等确认作为事件流出；会话存在项目的 `.ohmygame/chats/`；`omg chat` 也能用。先用假的 Agent 测。2026-12-04 完成：`chats`、`chat start/send/stop/answer/show`，事件 `chat.status`、`chat.item`、`chat.delta`；问题是一条 `confirm`；Agent 闲 10 分钟停，下条消息续上它的会话；预览不给读对话记录。
 - [x] **3. 接上 Claude Code**：按 H9 选的方式；`public`、`paid` 的确认回到对话里让人点（`OMG_CHAT` 请求头）；对话里的 Agent 不能自己 `chat answer` 自己的问题。2026-12-04 完成：一个对话一个 `claude -p`（stream-json），`acceptEdits` 加放行 `omg`；它要的权限、从对话里花钱和公开的调用都成了对话里的问题；`omg` 起引擎时把自己的位置传给 Agent。用假 `claude` 测，真 Claude Code 2.1.336 在临时目录里跑通（回复 7 s，花钱确认、拒绝命令都对；修了思考块让文字重复的问题）。
 - [x] **4. 接上 Codex**：同上。2026-12-04 完成：一个对话一个 `codex app-server`，`workspace-write` 沙箱加 `on-request`，命令和改文件的审批成了对话里的问题；`omg mcp` 带着这个对话的 `OMG_HOME`、`OMG_CHAT` 用 `-c` 登记，花钱和公开一样回到对话里问；Codex 没了那个线程就开新的。和 Claude Code 共用一套测试（两个假 Agent）；真 codex-cli 0.172.0 在临时目录（临时 `CODEX_HOME`，只复制登录，跑完删掉）里跑通：查状态、花钱确认、拒绝联网命令都对。
-- [ ] **5. 网页里的对话**：项目页的对话面板：流式消息、工具调用折叠、停止、确认；手机上也能用；亮暗两色截图。
+- [x] **5. 网页里的对话**：项目页的对话面板：流式消息、工具调用折叠、停止、确认；手机上也能用；亮暗两色截图。2026-12-04 完成：右栏第一个标签「Chat」，见 [设计](design.zh-CN.md#对话m6-任务-5)；`web-flows.ts` 用假 Agent 点一遍（回复、确认卡片、展开步骤、停止、`omg chat` 发的实时出现、新对话和切换）；手机视口截图，真机交给维护者（任务 10）。
 - [ ] **6. H9 对比**：H1 的三个任务在网页对话里各做一遍（Claude Code、Codex），和 H1 的命令行数字、旧版应用内对话比；写进 H9 结果。
 - [ ] **7. 画布调研**：旧版画布（主仓库正在重做，见它的 `docs/canvas-plan.zh-CN.md`，只读）的数据和节点种类；Next 的画布在项目文件夹里长什么样、哪些操作做成目录条目（加节点、连线、跑生成），Agent 和界面用同一套。写 `docs/canvas.zh-CN.md` 和决定。
 - [ ] **8. 画布条目**：按第 7 项实现数据和条目（`omg canvas …`）；生成节点走现有的生成（旧版桥接）；改动发事件。

@@ -214,9 +214,10 @@ export class Chats {
             chat.open.set(id, "");
             this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
           }
-          const text = chat.open.get(id)! + delta;
+          const before = chat.open.get(id)!;
+          const text = before + delta;
           chat.open.set(id, text);
-          this.#context.publish("chat.delta", { chat: chat.meta.id, project: chat.project, item: id, text: delta } satisfies ChatDeltaEvent);
+          this.#context.publish("chat.delta", { chat: chat.meta.id, project: chat.project, item: id, offset: before.length, text: delta } satisfies ChatDeltaEvent);
           chat.turn?.progress(oneLine(text.split("\n").filter(Boolean).at(-1) ?? "", 80));
         },
         tool: (item, title, status, detail) => {

@@ -172,6 +172,8 @@ export interface ChatDeltaEvent {
   chat: string;
   project: string;
   item: string;
+  /** Where `text` starts in the item's text: a client that already has more (it read the chat meanwhile) skips what it has. */
+  offset: number;
   text: string;
 }
 

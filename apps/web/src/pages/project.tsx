@@ -1,8 +1,9 @@
-// One project: the game itself, its last playtest, and its assets and files.
+// One project: the game itself, its last playtest, and beside it a chat with a coding agent, its assets and files.
 import { Button, Spinner, Tabs, TabsContent, TabsList, TabsTrigger } from "@pawkit/ui";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { navigate } from "../app.tsx";
 import { ago, fileUrl, isLocal, listProjects, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
+import { Chat } from "./chat.tsx";
 import { Bar } from "./parts.tsx";
 
 // With its popover and QR code, after the first screen, as the account is (H3), or at once when clicked before.
@@ -179,19 +180,25 @@ function Loaded({ project, paid }: { project: ProjectInfo; paid: Set<string> }) 
           </div>
           <Report root={project.root} playtest={playtest} error={playError} playing={playing} />
         </div>
-        <div className="rounded-[10px] bg-surface p-3">
-          <Tabs defaultValue="assets">
+        {/* As tall as the window beside the game, so the chat's field stays in view; below it on a phone. */}
+        <div className="flex h-[calc(100vh-84px)] min-h-[480px] flex-col rounded-[10px] bg-surface p-3 min-[901px]:sticky min-[901px]:top-3 max-[900px]:h-[75vh]">
+          <Tabs defaultValue="chat" className="flex min-h-0 flex-1 flex-col">
             <TabsList variant="pill" className="mb-3 w-full [&>*]:flex-1">
+              <TabsTrigger value="chat">Chat</TabsTrigger>
               <TabsTrigger value="assets">Assets</TabsTrigger>
               <TabsTrigger value="files">Files</TabsTrigger>
             </TabsList>
-            <TabsContent value="assets">
+            {/* Kept while on another tab: the chat keeps following, and what was typed stays. */}
+            <TabsContent value="chat" forceMount className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden">
+              <Chat client={client} root={project.root} />
+            </TabsContent>
+            <TabsContent value="assets" className="min-h-0 flex-1 overflow-y-auto">
               {jobs.map((job) => (
                 <Job key={job.id} subject={job.subject ?? job.progress?.message ?? "Generating"} startedAt={job.startedAt} />
               ))}
               <Assets root={project.root} assets={assets} />
             </TabsContent>
-            <TabsContent value="files">
+            <TabsContent value="files" className="min-h-0 flex-1 overflow-y-auto">
               <Files root={project.root} files={files} />
             </TabsContent>
           </Tabs>

@@ -4,8 +4,10 @@
 //
 //   bun run build:web && node experiments/web-flows.ts <out-folder> [--lan]
 //
-// Always: New game, then Playtest, then a paid job shows as generating, then
-// signing in by emailed code (against a fake sign-in service) and out again.
+// Always: New game, then Playtest, then chatting with the test entries' fake
+// agent (streaming, a question, tool steps, stop, a message from `omg chat`, a
+// second chat), then a paid job shows as generating, then signing in by
+// emailed code (against a fake sign-in service) and out again.
 // --lan: also pairs a phone-sized browser over this computer's real network
 // address (by QR link and by typed code), plays through it, unpairs. The
 // listener is gone when the script ends.
@@ -71,6 +73,49 @@ try {
   if (shots !== 3) throw new Error(`Playtest showed ${shots} screenshots, not 3`);
   await page.screenshot({ path: path.join(out, "after-playtest.png") });
   step("Playtest shows three screenshots and no errors");
+
+  const field = "textarea[aria-label=Message]";
+  await page.waitForSelector("text=Tell Fake agent what to make or change.");
+  await page.fill(field, "hello there");
+  await page.press(field, "Enter");
+  await page.waitForSelector("text=You said: hello there");
+  if ((await page.inputValue(field)) !== "") throw new Error("The field kept the sent message");
+  step("Chat: a message gets the agent's reply");
+
+  await page.fill(field, "use a tool, then ask");
+  await page.press(field, "Enter");
+  await page.waitForSelector("text=Write notes.txt");
+  await page.waitForSelector("text=Waiting for your answer");
+  await page.screenshot({ path: path.join(out, "chat-question.png") });
+  await page.click("button:has-text('Always')");
+  await page.waitForSelector("text=Got always.");
+  await page.waitForSelector("text=Write notes.txt · Always");
+  await page.click("summary:has-text('Ran omg status')");
+  await page.waitForSelector("pre:has-text('engine running')");
+  step("Chat: a question waits as a card and is answered there; tool steps open for their output");
+
+  await page.fill(field, "slow please");
+  await page.press(field, "Enter");
+  await page.click("button[aria-label=Stop]", { timeout: 5000 });
+  await page.waitForSelector("text=Stopped.");
+  await page.waitForSelector("button[aria-label=Send]");
+  step("Chat: Stop ends a turn");
+
+  omg(["chat", "send", "from the terminal"], path.join(work, "second"));
+  await page.waitForSelector("text=You said: from the terminal");
+  step("Chat: a message sent with omg chat shows up live");
+
+  await page.click("button:has-text('New chat')");
+  await page.waitForSelector("text=Tell Fake agent what to make or change.");
+  await page.fill(field, "a second chat");
+  await page.press(field, "Enter");
+  await page.waitForSelector("text=You said: a second chat");
+  await page.click("button:has-text('a second chat')");
+  await page.waitForSelector("[role=menuitem]:has-text('hello there')");
+  await page.screenshot({ path: path.join(out, "chat-list.png") });
+  await page.click("[role=menuitem]:has-text('hello there')");
+  await page.waitForSelector("text=You said: from the terminal");
+  step("Chat: New chat starts another; the list switches between them");
 
   const slow = spawn(omgBinary, ["test", "slow", "8000"], { cwd: work, env, stdio: "ignore" });
   await page.click("text=Projects");

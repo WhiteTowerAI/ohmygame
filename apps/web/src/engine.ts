@@ -1,6 +1,6 @@
 // The page the engine served talks to that engine, signed in by its cookie.
 import { EngineClient } from "@omg/client";
-import type { JobState } from "@omg/protocol";
+import type { EngineEvent, JobState } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
 
 export const engine = new EngineClient({ url: "" });
@@ -44,6 +44,37 @@ const pageLoaded = new Promise<void>((resolve) => {
  */
 export const pageSettled = pageLoaded.then(() => new Promise<void>((resolve) => setTimeout(resolve, 1000)));
 
+const listeners = new Set<(event: EngineEvent) => void>();
+const seen: EngineEvent[] = [];
+let following = false;
+
+/**
+ * Engine events: the ones the page has seen first (from the engine's recent ones on), then each as it comes. The
+ * whole page shares one stream, from a second after load (H3). It ends with the engine; the page finds out on its
+ * next call. Returns a function that stops listening.
+ */
+export function onEvents(listener: (event: EngineEvent) => void): () => void {
+  for (const event of seen) listener(event);
+  listeners.add(listener);
+  if (!following) {
+    following = true;
+    void (async () => {
+      await pageSettled;
+      try {
+        for await (const event of engine.events()) {
+          seen.push(event);
+          if (seen.length > 2_000) seen.shift();
+          // A copy: a listener added by another one gets this event from the replay, not twice.
+          for (const each of Array.from(listeners)) each(event);
+        }
+      } catch {
+        // The engine stopped.
+      }
+    })();
+  }
+  return () => listeners.delete(listener);
+}
+
 /** Generation jobs (paid entries) running now, kept current from the event stream; only those in `root` when given. */
 export function useGenerating(paid: Set<string>, root?: string, onFinished?: (job: JobState) => void): JobState[] {
   const [jobs, setJobs] = useState(new Map<string, JobState>());
@@ -51,7 +82,8 @@ export function useGenerating(paid: Set<string>, root?: string, onFinished?: (jo
   finished.current = onFinished;
 
   useEffect(() => {
-    const controller = new AbortController();
+    let stopped = false;
+    let stop = () => {};
     // Not every job: reading the project is a job too, and refreshing on those would never end.
     const mine = (job: Partial<JobState>) => paid.has(job.entry ?? "") && (!root || job.cwd === root || job.cwd?.startsWith(`${root}/`) === true);
     const update = (change: (next: Map<string, JobState>) => void) =>
@@ -61,34 +93,34 @@ export function useGenerating(paid: Set<string>, root?: string, onFinished?: (jo
         return next;
       });
     // No generators known yet (the catalog is still loading): nothing to show.
-    if (!paid.size) return () => controller.abort();
+    if (!paid.size) return;
     void (async () => {
       await pageSettled;
-      if (controller.signal.aborted) return;
+      if (stopped) return;
       const listed = (await engine.run("jobs_list", { running: true }).catch(() => undefined))?.data as { jobs: JobState[] } | undefined;
+      if (stopped) return;
       const known = new Map((listed?.jobs ?? []).filter(mine).map((job) => [job.id, job]));
       setJobs(new Map(known));
-      try {
-        // The recent events replay first, so a job that finished meanwhile is dropped again.
-        for await (const event of engine.events({ signal: controller.signal })) {
-          const data = event.data as JobState;
-          if (event.type === "job.started" && mine(data)) {
-            known.set(data.id, { ...data, status: "running", startedAt: event.at });
-            update((next) => next.set(data.id, known.get(data.id)!));
-          } else if (event.type === "job.progress" && known.has(data.id)) {
-            update((next) => next.has(data.id) && next.set(data.id, { ...next.get(data.id)!, progress: data.progress! }));
-          } else if (event.type === "job.finished" && known.has(data.id)) {
-            const job = known.get(data.id)!;
-            known.delete(data.id);
-            update((next) => next.delete(data.id));
-            finished.current?.(job);
-          }
+      // The events seen so far come first, so a job that finished meanwhile is dropped again.
+      stop = onEvents((event) => {
+        const data = event.data as JobState;
+        if (event.type === "job.started" && mine(data)) {
+          known.set(data.id, { ...data, status: "running", startedAt: event.at });
+          update((next) => next.set(data.id, known.get(data.id)!));
+        } else if (event.type === "job.progress" && known.has(data.id)) {
+          update((next) => next.has(data.id) && next.set(data.id, { ...next.get(data.id)!, progress: data.progress! }));
+        } else if (event.type === "job.finished" && known.has(data.id)) {
+          const job = known.get(data.id)!;
+          known.delete(data.id);
+          update((next) => next.delete(data.id));
+          finished.current?.(job);
         }
-      } catch {
-        // The engine stopped; the page finds out on its next call.
-      }
+      });
     })();
-    return () => controller.abort();
+    return () => {
+      stopped = true;
+      stop();
+    };
   }, [paid, root]);
 
   return [...jobs.values()];

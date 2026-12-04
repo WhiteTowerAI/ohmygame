@@ -4,10 +4,12 @@
 //   bun run build:web && node experiments/web-shots.ts <out-folder> [path[>text] ...]
 //
 // Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first. Sample projects come from `omg new`, and get a
-// playtest so they have covers; meteor-run also gets a few sprites. With
-// OMG_SHOTS_EMPTY=1 there are no projects, for the empty state.
+// playtest so they have covers; meteor-run also gets a few sprites, and a chat with the test entries' fake agent:
+// an earlier turn written into its record, then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
+// projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
@@ -20,7 +22,7 @@ if (!out) {
 const root = path.resolve(import.meta.dirname, "..");
 const omgBinary = path.join(root, "crates/omg/target/debug/omg");
 const work = mkdtempSync(path.join(os.tmpdir(), "omg-web-shots-"));
-const env = { ...process.env, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1" };
+const env = { ...process.env, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1" };
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();
 
 try {
@@ -38,11 +40,13 @@ try {
       mkdirSync(path.dirname(path.join(game, file)), { recursive: true });
       await writePicture(path.join(game, file), sprite(color));
     }
+    seedChat(game);
   }
   const browser = await launchBrowser();
   mkdirSync(out, { recursive: true });
   for (const scheme of ["light", "dark"] as const) {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: scheme });
+    const phone = process.env.OMG_SHOTS_PHONE === "1";
+    const page = await browser.newPage({ viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, colorScheme: scheme, ...(phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) });
     page.on("pageerror", (error) => console.error(`page error: ${error.message}`));
     page.on("requestfailed", (request) => console.error(`failed: ${request.method()} ${request.url()} ${request.failure()?.errorText}`));
     await page.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
@@ -58,7 +62,7 @@ try {
         await page.waitForTimeout(300);
       }
       const file = path.join(out, `${shot.replace(/\W+/g, "-").replace(/^-|-$/g, "") || "home"}-${scheme}.png`);
-      await page.screenshot({ path: file });
+      await page.screenshot({ path: process.env.OMG_SHOTS_PHONE === "1" ? file.replace(/\.png$/, "-phone.png") : file, fullPage: process.env.OMG_SHOTS_PHONE === "1" });
       console.log(file);
     }
     await page.close();
@@ -71,6 +75,21 @@ try {
     // Not running.
   }
   rmSync(work, { recursive: true, force: true });
+}
+
+/** A chat as the panel shows it mid-work: an earlier turn from its record, then the fake agent asking. */
+function seedChat(game: string): void {
+  const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const lines = [
+    { meta: { version: 1, id: "c0ffee01", agent: "fake", title: "Add a boss at the end of level 1", createdAt: at(9) } },
+    { item: { id: "1", at: at(9), kind: "user", text: "Add a boss at the end of level 1, a big ship that shoots spreads" } },
+    ...["Read game.js", "Searched for spawnEnemy", "Edited game.js", 'Ran omg play --step "hold right 2000"'].map((title, index) => ({ item: { id: String(index + 2), at: at(8), kind: "tool", title, status: "done" } })),
+    { item: { id: "6", at: at(7), kind: "agent", text: "The boss comes in after the last wave: 40 HP, and it fires a five-bullet spread every two seconds. The playtest shows no errors." } },
+  ];
+  mkdirSync(path.join(game, ".ohmygame/chats"), { recursive: true });
+  writeFileSync(path.join(game, ".ohmygame/chats/c0ffee01.jsonl"), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+  // Waits for an answer until the engine stops.
+  spawn(omgBinary, ["chat", "send", "--chat", "c0ffee01", "--wait", "0", "Now give it a sprite; ask me before writing files"], { cwd: game, env, stdio: "ignore" }).unref();
 }
 
 /** A 48×48 diamond on a transparent background. */
