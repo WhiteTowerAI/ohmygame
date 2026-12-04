@@ -5,7 +5,7 @@ import type { MarketPlugin } from "../shared/plugins.js";
 import { PLUGIN_PROJECT_KINDS } from "../shared/project-runtime.js";
 import { readPluginMarketAvatar, readPluginMarketImage } from "./api.js";
 import { language, t } from "./i18n.js";
-import { Check, ExternalLink } from "./icons.js";
+import { ExternalLink } from "./icons.js";
 import { PluginMonogram } from "./plugin-icons.js";
 import { formatBytes } from "./format-bytes.js";
 import { PluginMarks } from "./plugin-marks.js";
@@ -140,14 +140,13 @@ function Publisher({ plugin, className = "" }: { plugin: MarketPlugin; className
 }
 
 /**
- * A plugin on the market, as a row that opens its page: its icon, its name
- * with Installed when it is, two lines of what it does, and who made it when
- * that isn't OhMyGame. Nearly every plugin is OhMyGame's, so saying so on each
- * would say nothing; the few that aren't stand out by their author.
+ * A plugin on the market, as a card that opens its page: its icon, its name
+ * with who made it when that isn't OhMyGame, and two lines of what it does.
+ * Nearly every plugin is OhMyGame's and comes installed, so saying either on
+ * each would say nothing; its page says both.
  */
-export function MarketPluginCard({ plugin, installed = false, onOpen }: {
+export function MarketPluginCard({ plugin, onOpen }: {
   plugin: MarketPlugin;
-  installed?: boolean;
   onOpen: () => void;
 }): ReactNode {
   return <article className="plugin-card">
@@ -156,10 +155,9 @@ export function MarketPluginCard({ plugin, installed = false, onOpen }: {
       <span className="plugin-card-text">
         <strong>
           <span className="plugin-card-name">{plugin.displayName}</span>
-          {installed ? <span className="plugin-card-installed"><Check size="xs" />{t("plugins.installed")}</span> : null}
+          {isOfficialPlugin(plugin.id) ? null : <Publisher plugin={plugin} className="plugin-card-publisher" />}
         </strong>
         <small>{plugin.description}</small>
-        {isOfficialPlugin(plugin.id) ? null : <Publisher plugin={plugin} className="plugin-card-publisher" />}
       </span>
     </button>
   </article>;

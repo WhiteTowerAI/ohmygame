@@ -267,7 +267,7 @@ describe("plugin catalog browsing", () => {
 
     const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 
-    it("opens on Discover, marking only what's installed, and opens a plugin on its own page", async () => {
+    it("opens on Discover, with no marks on cards, and opens a plugin on its own page", async () => {
       store.push(fromMarket("owned"));
       market = { status: "ready", blocked: [], plugins: [
         listed("picked", { featured: true }), listed("popular", { sourceVerified: true, stars: 1200, repository: "https://github.com/acme/popular" }), listed("owned"),
@@ -288,11 +288,12 @@ describe("plugin catalog browsing", () => {
       const card = (name: string) => [...section("Other").querySelectorAll(".plugin-card")].find((item) => item.textContent?.includes(name))!;
       // A card is one button: it is added from its page.
       expect(card("Market popular").querySelectorAll("button")).toHaveLength(1);
-      expect(card("Market owned").querySelector(".plugin-card-installed")?.textContent).toBe("Installed");
-      // A community plugin says who made it; OhMyGame's say nothing of whose they are.
-      expect(card("Market popular").querySelector(".plugin-card-publisher")?.textContent).toBe("@acme");
+      // Nearly everything comes installed, so a card doesn't say it; the plugin's page does.
+      expect(card("Market owned").textContent).not.toContain("Installed");
+      // A community plugin says who made it, on its name's line; OhMyGame's say nothing of whose they are.
+      expect(card("Market popular").querySelector("strong .plugin-card-publisher")?.textContent).toBe("@acme");
       expect(card("Market official").querySelector(".plugin-card-publisher")).toBeNull();
-      // Installed is a card's one mark: Beta and a verified source are on the plugin's page.
+      // Beta and a verified source are on the plugin's page, not the card.
       expect(card("Market official").querySelector(".ui-badge")).toBeNull();
       expect(card("Market popular").querySelector('[aria-label="Source verified"]')).toBeNull();
       // Without an icon, a card shows the plugin's first letter, in the same colour each time.

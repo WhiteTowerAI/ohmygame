@@ -202,9 +202,8 @@ function firstFew(shelves: readonly Shelf[]): Shelf[] {
  * rest; a group shows its sections and a section all of it. A search narrows
  * any of them and greys out what it left empty.
  */
-export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen }: {
+export function DiscoverView({ plugins, query, shelf, onShelf, onOpen }: {
   plugins: readonly MarketPlugin[];
-  installed: ReadonlySet<string>;
   /** The page's search, lowercase. */
   query: string;
   shelf: DiscoverShelf;
@@ -224,7 +223,7 @@ export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen
     main.current?.closest<HTMLElement>(".sidebar-page")?.scrollTo({ top: 0 });
   };
   const cards = (list: readonly MarketPlugin[]) => <div className={`plugins-grid${shelf === "all" && !query ? " is-preview" : ""}`}>
-    {list.map((plugin) => <MarketPluginCard key={plugin.id} plugin={plugin} installed={installed.has(plugin.id)} onOpen={() => onOpen(plugin.id)} />)}
+    {list.map((plugin) => <MarketPluginCard key={plugin.id} plugin={plugin} onOpen={() => onOpen(plugin.id)} />)}
   </div>;
   const everything = groups.flatMap((group) => [group, ...group.sections]);
   const count = (id: DiscoverShelf) => id === "all" ? new Set(groups.flatMap((group) => group.plugins.map((plugin) => plugin.id))).size

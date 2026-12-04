@@ -254,7 +254,6 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
     }
   }
   // Discover: the market in sections. A card opens the plugin's page, the same page an installed one has.
-  const installedIds = new Set(groups.map(group => group.plugin.id));
   const marketPlugins = market?.plugins ?? [];
   // A plugin that isn't installed has the same page, from what the market says about it.
   const linked = pluginId && !detail ? marketPlugins.find(plugin => plugin.id === pluginId) : undefined;
@@ -332,7 +331,7 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
     {/* The main index may be one the person set, so where it's set is right here. */}
     {market?.status === "unavailable" || market?.status === "stale" ? <Alert tone="info" title={t(market.status === "stale" ? "plugins.marketStale" : "plugins.marketUnavailable")}
       action={<Button variant="ghost" size="sm" disabled={installing} onClick={() => setMarketSettings(true)}>{t("pluginMarketSettings.open")}</Button>} /> : null}
-    {marketPlugins.length ? <DiscoverView plugins={marketPlugins} installed={installedIds} query={normalizedQuery}
+    {marketPlugins.length ? <DiscoverView plugins={marketPlugins} query={normalizedQuery}
       shelf={shelf} onShelf={setShelf} onOpen={onPluginChange} />
      : <Empty title={t("plugins.nothingToDiscover")} description={t("plugins.browseEmpty")} action={<div className="plugins-empty-actions">
       <Button disabled={installing} icon={<Package size="sm" />} onClick={() => openAddDialog()}>{t("pluginAdd.menu")}</Button>

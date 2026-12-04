@@ -125,14 +125,14 @@ page says whose it is under **Source** or **Publisher**.
     Search also reads each group's and section's words in both languages, so
     "配音" or "voice" finds every plugin under **AI models · Audio** even when
     it says "speech".
-  - A card is one button, a row on the page with no box behind it until
-    hovered. It shows the plugin's icon, or its first letter, then its name
-    with **Installed** at the end of the line when it is, two lines of its
-    description, and for a community plugin `@publisher`, after its avatar
-    when the main index gives one, on a line of its own. With no box, a row
-    taller than its neighbour shows as space. **Beta** is on the plugin's page:
-    nearly every plugin listed is Beta, and the sections already sort providers
-    by what they make.
+  - A card is one button: a flat filled card, all of them one height. It
+    shows the plugin's icon, or its first letter, then its name, with
+    `@publisher` (after the avatar, when the main index gives one) at the end
+    of that line for a community plugin, and two lines of its description,
+    room for two kept even when it takes one. A card has no marks: nearly
+    every plugin listed is OhMyGame's, Beta and installed already, so the
+    plugin's page says those, and the sections already sort providers by
+    what they make. Hover moves the fill one step toward the text.
   - A card opens the plugin's page in a dialog over the cards
     (`DiscoverDialog`), so they stay where they were. It hangs from a fixed
     top and shows without motion, so stepping keeps its controls where they

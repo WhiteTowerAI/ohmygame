@@ -154,27 +154,30 @@
   border-radius: var(--radius-md);
 }
 
-/* Discover's plugins: rows on the page, no card behind them, two or more
-   across. A row is only filled on hover, so one taller than its neighbour (a
-   community plugin's author) shows as space, not as an empty box. */
+/* Discover's plugins: flat filled cards, two or more across, all one height:
+   a name line and two lines of description, whatever they hold. */
 .plugins-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-1) var(--space-6);
-  /* the icons line up with the headings; the hover fill reaches past them */
-  margin-inline: calc(var(--space-3) * -1);
+  gap: var(--space-3);
 }
 
 .plugin-card {
   display: flex;
   min-width: 0;
   border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
   color: var(--color-text);
-  transition: background var(--duration-fast);
 }
 
+/* Hover moves the fill toward the text by one even step, darker in light and
+   lighter in dark; the hover token alone would be paler than the card in light. */
 .plugin-card:hover {
-  background: var(--color-hover);
+  background: color-mix(in srgb, var(--color-surface-raised), var(--color-text) 5%);
+}
+
+.plugin-card:active {
+  background: color-mix(in srgb, var(--color-surface-raised), var(--color-text) 9%);
 }
 
 /* Top-aligned, so the names in a row line up however long their descriptions are. */
@@ -184,7 +187,7 @@
   align-items: flex-start;
   gap: var(--space-3);
   min-width: 0;
-  padding: var(--space-3);
+  padding: var(--space-4);
   border: 0;
   border-radius: inherit;
   background: none;
@@ -203,10 +206,6 @@
   width: 44px;
   height: 44px;
   border-radius: var(--radius-lg);
-  background: var(--color-surface-raised);
-}
-
-.plugin-card:hover .plugin-tile {
   background: var(--color-surface);
 }
 
@@ -233,20 +232,10 @@
   white-space: nowrap;
 }
 
-/* Installed, quiet at the end of the name's line. */
-.plugin-card-installed {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 3px;
-  margin-left: auto;
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-regular);
-}
-
+/* Room for two lines even when it takes one, so every card is one height. */
 .plugin-card-text small {
   display: -webkit-box;
+  min-height: calc(2em * 1.45);
   overflow: hidden;
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
@@ -256,11 +245,15 @@
   -webkit-line-clamp: 2;
 }
 
-/* A community plugin's author, on a line of their own under its description. */
+/* A community plugin's author, at the end of the name's line; the name keeps
+   what it needs first and the handle gives way. */
 .plugin-card-publisher {
-  padding-top: var(--space-1);
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
 }
 
 .plugin-card-publisher > img {
@@ -342,8 +335,8 @@
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
 }
 
-/* Where auto-fill would make it four: 4 × 260px and three 24px gaps, less the 24px the grid reaches past its edges. */
-@container (width >= 1088px) {
+/* Where auto-fill would make it four: 4 × 260px and three 12px gaps. */
+@container (width >= 1076px) {
   .plugins-browse-main .plugins-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
@@ -351,7 +344,7 @@
 
 /* All's few of each group, in whole rows: eight at four across, six while
    three or fewer fit. */
-@container (width < 1088px) {
+@container (width < 1076px) {
   .plugins-browse-main .plugins-grid.is-preview > :nth-child(n + 7) {
     display: none;
   }
