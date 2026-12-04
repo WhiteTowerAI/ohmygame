@@ -2,9 +2,25 @@
   "version": 2,
   "source": {
     "repository": "WhiteTowerAI/ohmygame-examples",
-    "commit": "02eaf66bab0b083c9bda33274ec759bfe3bda886"
+    "commit": "37c8d5c1b89305f8ec48cc8dc5006cf839290ded"
   },
   "examples": [
+    {
+      "id": "operation-ironhold",
+      "type": "web-game",
+      "name": "Operation Ironhold",
+      "description": "Clear ten hostiles from a container yard in three minutes in a first-person shooter with four weapons, aim down sights and enemies that take cover and flank. One HTML file with three.js; every texture, model and sound is generated in code.",
+      "directory": "operation-ironhold/files",
+      "cover": "operation-ironhold/cover.webp"
+    },
+    {
+      "id": "voxel-vanguard",
+      "type": "web-game",
+      "name": "Voxel Vanguard",
+      "description": "One officer against a thousand: a voxel Three Kingdoms action game with seven officers, combo strings and Ultimate attacks, four story chapters, ranked trials and free battle. Three.js ES modules, with Chinese and English text.",
+      "directory": "voxel-vanguard/files",
+      "cover": "voxel-vanguard/cover.webp"
+    },
     {
       "id": "cloud-step-farm",
       "type": "web-game",
