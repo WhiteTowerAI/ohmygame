@@ -105,6 +105,19 @@ export function canvasChainHasCycle(nodes: readonly AssetCanvasNode[], id: strin
   return [...members].some(loops);
 }
 
+/** Whether the daemon runs this node, or anything after it. */
+export function canRegenerateFrom(nodes: readonly AssetCanvasNode[], id: string): boolean {
+  const node = nodes.find((candidate) => candidate.id === id);
+  return Boolean(node && canvasChainRuns(nodes, id) && !canvasChainTextStep(nodes, id) && !canvasChainHasCycle(nodes, id));
+}
+
+/** An image with something after it that runs can be swapped for several images. */
+export function canRunWithImages(nodes: readonly AssetCanvasNode[], id: string): boolean {
+  const node = nodes.find((candidate) => candidate.id === id);
+  const image = node?.type === "image" || (node?.type === "asset" && node.data.mediaType === "image");
+  return Boolean(image && node?.data && "assetId" in node.data && node.data.assetId && canvasDownstream(nodes, id).some(canvasNodeRuns) && !canvasChainTextStep(nodes, id) && !canvasChainHasCycle(nodes, id));
+}
+
 /**
  * Nodes whose output came from inputs that have since changed, and every
  * node after them that made something. `upstream` is what each node's last

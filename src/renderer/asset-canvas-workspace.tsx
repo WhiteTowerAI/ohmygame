@@ -30,7 +30,8 @@ import { canvasNodeTitle } from "../shared/canvas-assets.js";
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 import { prepareVideoReferenceFile } from "./video-reference-files.js";
 import { findAssetCanvasCoverSource, type AssetCanvasCoverSource } from "../shared/asset-canvas-cover.js";
-import { MediaPicker, type ProjectMedia } from "./media-picker.js";
+import type { ProjectMedia } from "./media-picker.js";
+import { BatchImagePicker, RegenerateDialog } from "./canvas-chain-runs.js";
 import { useProjectPluginsRevision } from "./project-plugin-contributions.js";
 import { MODEL_3D_MAX_REFERENCE_IMAGES } from "../shared/generation-config.js";
 import { mergeCanvasDocument } from "../shared/canvas-workspace.js";
@@ -41,7 +42,7 @@ import type { CanvasBoardStorage } from "./canvas-board-storage.js";
 import { CanvasNotice } from "./canvas-notice.js";
 import { useDesktopClosing } from "./desktop-close-guard.js";
 import { isDesktopClosing } from "./desktop-save.js";
-import { Button, Dialog, Empty, Loading, useToast } from "./ui/index.js";
+import { Button, Empty, Loading, useToast } from "./ui/index.js";
 import { CanvasInteractions, CANVAS_REFERENCE_EDGE_TYPES, CANVAS_CONNECTION_DRAG_THRESHOLD, type CanvasPortType } from "./canvas-node-interactions.js";
 import { CanvasTextarea, textEffort, textEffortData } from "./canvas-text-composer.js";
 import { videoReferenceLimit } from "../shared/video-references.js";
@@ -54,7 +55,7 @@ import { PluginNode } from "./canvas-plugin-node.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { AssetCanvasAddControl, AssetCanvasContextMenu, canvasCreationGroups, canvasNodeTarget, isCanvasNodeCreationLeaf, type CanvasNodeCreationLeaf } from "./canvas-menus.js";
 import type { ProjectCanvasNode, ProjectPluginCanvas } from "../shared/plugins.js";
-import { canvasChainHasCycle, canvasChainRuns, canvasChainTextStep, canvasDownstream, canvasNodeRuns, staleCanvasNodes } from "../shared/canvas-chains.js";
+import { canRegenerateFrom, canRunWithImages, staleCanvasNodes } from "../shared/canvas-chains.js";
 import { CanvasGroupNode, TextNode, ImageNode, VideoNode, AudioNode, Model3DNode, Animate3DNode, AssetNode, FileNode, canvasHistoryKey, mediaAspectRatio, FolderImportDialog } from "./asset-canvas-nodes.js";
 export { canvasHistoryKey } from "./asset-canvas-nodes.js";
 
@@ -2182,20 +2183,12 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
         onSubmit={(options, orderedIds) => void executeMediaTool(mediaToolDialog.operation, orderedIds, options)}
       /> : null}
       {folderPrompt ? createPortal(<FolderImportDialog folders={folderPrompt.folders} onAnswer={folderPrompt.answer} />, window.document.body) : null}
-      {batchSourceId ? <MediaPicker title={t("assetCanvas.batchTitle")} projectId={project.id} accept={isBatchImage}
-        multiple={{ min: 2, max: 10, action: (count) => t("assetCanvas.batchAction", { count, runs: count * canvasDownstream(boardNodes, batchSourceId).filter(canvasNodeRuns).length }), onSubmit: (picked) => {
-          const source = batchSourceId;
-          setBatchSourceId(undefined);
-          void Promise.all(picked.map(placeMedia)).then((images) => runWithImages(source, images), (error) => setActionNotice(errorMessage(error)));
-        } }}
-        onClose={() => setBatchSourceId(undefined)} /> : null}
-      {/* "Out of date" reads as a label, so it asks before it spends anything. */}
-      <Dialog open={Boolean(regenerateConfirm)} onClose={() => setRegenerateConfirm(undefined)} size="sm"
-        title={t("assetCanvas.regenerateTitle")} description={t("assetCanvas.regenerateDescription", { count: regenerateConfirm ? canvasChainRuns(boardNodes, regenerateConfirm) : 0 })}
-        footer={<>
-          <Button onClick={() => setRegenerateConfirm(undefined)}>{t("common.cancel")}</Button>
-          <Button variant="primary" onClick={() => { const nodeId = regenerateConfirm; setRegenerateConfirm(undefined); if (nodeId) void regenerateFrom(nodeId); }}>{t("assetCanvas.regenerateAction")}</Button>
-        </>} />
+      {batchSourceId ? <BatchImagePicker projectId={project.id} nodes={boardNodes} sourceId={batchSourceId} onClose={() => setBatchSourceId(undefined)} onPick={(picked) => {
+        const source = batchSourceId;
+        setBatchSourceId(undefined);
+        void Promise.all(picked.map(placeMedia)).then((images) => runWithImages(source, images), (error) => setActionNotice(errorMessage(error)));
+      }} /> : null}
+      <RegenerateDialog nodes={boardNodes} nodeId={regenerateConfirm} onClose={() => setRegenerateConfirm(undefined)} onConfirm={(nodeId) => { setRegenerateConfirm(undefined); void regenerateFrom(nodeId); }} />
     </section>
     </CanvasInteractions.Provider>
   );
@@ -2380,22 +2373,6 @@ function pluginSourceMedia(node: AssetCanvasFlowNode, canvasAssets: CanvasMedia[
   return undefined;
 }
 
-/** Whether the daemon runs this node, or anything after it. */
-function canRegenerateFrom(nodes: readonly AssetCanvasNode[], id: string): boolean {
-  const node = nodes.find((candidate) => candidate.id === id);
-  return Boolean(node && canvasChainRuns(nodes, id) && !canvasChainTextStep(nodes, id) && !canvasChainHasCycle(nodes, id));
-}
-
-/** Images the batch run takes; the ones every image node and plugin reads. */
-const BATCH_IMAGE_TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
-
-/** An image with something after it that runs can be swapped for several images. */
-function canRunWithImages(nodes: readonly AssetCanvasNode[], id: string): boolean {
-  const node = nodes.find((candidate) => candidate.id === id);
-  const image = node?.type === "image" || (node?.type === "asset" && node.data.mediaType === "image");
-  return Boolean(image && node?.data && "assetId" in node.data && node.data.assetId && canvasDownstream(nodes, id).some(canvasNodeRuns) && !canvasChainTextStep(nodes, id) && !canvasChainHasCycle(nodes, id));
-}
-
 function isMediaNodeType(type: AssetCanvasNodeType): type is "image" | "video" {
   return type === "image" || type === "video";
 }
@@ -2461,7 +2438,4 @@ export function removeNodesAndReferences(nodes: AssetCanvasFlowNode[], removedId
       : node);
 }
 
-function isBatchImage(file: ProjectMedia): boolean {
-  return file.mediaType === "image" && BATCH_IMAGE_TYPES.has(file.contentType ?? "");
-}
 
