@@ -181,6 +181,15 @@ describe("projects", () => {
       expect.objectContaining({ title: "New game", screenshots: (result.data as { screenshots: string[] }).screenshots, state: data.state, at: expect.stringMatching(/Z$/) }),
     ]);
     await expect(client(home).run("project_new", { folder: "game" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    // ~/ is the home folder: the web UI has no folder of its own to start from.
+    const realHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const tilde = await client(home).run("project_new", { folder: "~/tilde" });
+      expect((tilde.data as { root: string }).root).toBe(path.join(realpathSync(home), "tilde"));
+    } finally {
+      process.env.HOME = realHome;
+    }
   }, 60_000);
 
   test("files and assets: the game's, and generated media apart", async () => {

@@ -13,3 +13,11 @@
   --pk-on-accent: #0c0c0e;
   --pk-shadow-card: none;
 }
+
+/* Behind pictures that may be transparent. */
+.checker {
+  background: repeating-conic-gradient(#e4e4e7 0 25%, #fafafa 0 50%) 0 0 / 16px 16px;
+}
+.dark .checker {
+  background: repeating-conic-gradient(#27272b 0 25%, #1c1c1f 0 50%) 0 0 / 16px 16px;
+}

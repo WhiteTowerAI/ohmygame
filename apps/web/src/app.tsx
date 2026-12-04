@@ -2,6 +2,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { engine } from "./engine.ts";
 import { Login } from "./pages/login.tsx";
+import { Project } from "./pages/project.tsx";
 import { Projects } from "./pages/projects.tsx";
 import { SignedOut } from "./pages/signed-out.tsx";
 
@@ -23,13 +24,18 @@ export function navigate(to: string): void {
 export function App() {
   const path = usePath();
   const [signedIn, setSignedIn] = useState<boolean | undefined>(undefined);
+  // Paid entries are the generators: their jobs show as "generating".
+  const [paid, setPaid] = useState(new Set<string>());
 
   useEffect(() => {
     if (path === "/login") return;
     // Any signed-in read tells whether the cookie is still good; the engine forgets it when it restarts.
     // Signed out answers with an error body instead of entries.
     engine.catalog().then(
-      (catalog) => setSignedIn(Array.isArray(catalog.entries)),
+      (catalog) => {
+        setSignedIn(Array.isArray(catalog.entries));
+        if (Array.isArray(catalog.entries)) setPaid(new Set(catalog.entries.filter((entry) => entry.risk === "paid").map((entry) => entry.name)));
+      },
       () => setSignedIn(false),
     );
   }, [path]);
@@ -37,5 +43,7 @@ export function App() {
   if (path === "/login") return <Login onDone={() => navigate("/")} />;
   if (signedIn === undefined) return null;
   if (!signedIn) return <SignedOut />;
-  return <Projects />;
+  const project = /^\/p\/([^/]+)\/?$/.exec(path);
+  if (project) return <Project key={project[1]} name={decodeURIComponent(project[1]!)} paid={paid} />;
+  return <Projects paid={paid} />;
 }

@@ -2,6 +2,7 @@
 // a small playable start. The engine owns both; the old app learns of a
 // project when a bridged command first needs it.
 import { cp, readdir, realpath, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
@@ -72,10 +73,11 @@ export function projectModule(): EngineModule {
         scope: "global",
         positional: ["folder"],
         input: Type.Object({
-          folder: Type.String({ minLength: 1, description: "The folder to make, relative to here" }),
+          folder: Type.String({ minLength: 1, description: "The folder to make, relative to here, or ~/..." }),
         }),
         async run(input, context) {
-          const root = path.resolve(context.cwd ?? process.cwd(), input.folder);
+          const folder = input.folder.replace(/^~(?=\/|$)/, os.homedir());
+          const root = path.resolve(context.cwd ?? process.cwd(), folder);
           const present = await readdir(root).catch((cause: NodeJS.ErrnoException) => {
             if (cause.code === "ENOENT") return [];
             throw new EngineError("invalid_input", `${input.folder} is not a folder.`);
