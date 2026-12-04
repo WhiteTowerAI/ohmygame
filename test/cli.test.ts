@@ -1,6 +1,6 @@
 // The real `omg` binary against a real engine it starts itself, in a temp home.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -328,6 +328,38 @@ describe("with the engine", () => {
     expect(existsSync(path.join(after, "index.html"))).toBe(true);
     expect(omg("project", "forget", "second-name")).toMatchObject({ code: 1, stderr: expect.stringContaining("isn't on the projects list") });
     run({ home, cwd: after }, ["preview", "--stop"]);
+  });
+
+  test("omg project cover names a picture in ohmygame.json, keeping the rest; --auto goes back to the playtest", () => {
+    expect(omg("new", "covered").code).toBe(0);
+    const root = path.join(home, "covered");
+    const inGame = (...args: string[]) => run({ home, cwd: root }, args);
+    const projectFile = path.join(root, "ohmygame.json");
+    writeFileSync(projectFile, `${JSON.stringify({ type: "general", title: "Kept" }, null, 2)}\n`);
+    mkdirSync(path.join(root, "art"));
+    writeFileSync(path.join(root, "art", "title.png"), "png");
+    writeFileSync(path.join(root, "notes.txt"), "text");
+    writeFileSync(path.join(home, "outside.png"), "png");
+    const coverOf = () => (JSON.parse(omg("projects", "--json").stdout) as { result: { data: { projects: { root: string; cover?: string }[] } } }).result.data.projects.find((project) => project.root === root)?.cover;
+
+    expect(inGame("project", "cover")).toMatchObject({ code: 0, stdout: expect.stringContaining("No cover yet") });
+    expect(inGame("project", "cover", "notes.txt")).toMatchObject({ code: 2, stderr: expect.stringContaining("isn't a png, jpg, webp or gif") });
+    expect(inGame("project", "cover", "../outside.png")).toMatchObject({ code: 2, stderr: expect.stringContaining("isn't in the project") });
+    expect(inGame("project", "cover", "art/missing.png")).toMatchObject({ code: 1, stderr: expect.stringContaining("There is no art/missing.png") });
+    expect(run({ home, cwd: path.join(root, "art") }, ["project", "cover", "title.png", "--json"])).toMatchObject({ code: 0 });
+    expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual({ type: "general", title: "Kept", cover: "art/title.png" });
+    expect(coverOf()).toBe(path.join(root, "art", "title.png"));
+    expect(inGame("project", "cover").stdout).toBe("The cover is art/title.png.");
+    // A deleted picture is no cover.
+    renameSync(path.join(root, "art", "title.png"), path.join(root, "art", "moved.png"));
+    expect(coverOf()).toBeUndefined();
+
+    expect(inGame("project", "cover", "--auto")).toMatchObject({ code: 0, stdout: "The cover is the latest playtest's last screenshot again." });
+    expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual({ type: "general", title: "Kept" });
+    // What can't be read isn't written over.
+    writeFileSync(projectFile, "{ not json");
+    expect(inGame("project", "cover", "art/moved.png")).toMatchObject({ code: 1, stderr: expect.stringContaining("isn't JSON") });
+    expect(readFileSync(projectFile, "utf8")).toBe("{ not json");
   });
 
   test("omg config set network.proxy: requests out go through it, its password stays out of output", async () => {

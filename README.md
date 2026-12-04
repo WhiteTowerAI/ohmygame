@@ -33,6 +33,7 @@ bun run omg export game.zip   # in a project: the files that move with it, witho
 bun run omg new copy --from game.zip   # or a game's folder; the new-project dialog takes a drop
 bun run omg project rename space-game   # in a project: renames its folder; chats and canvas go with it
 bun run omg project forget some/old-game   # off the projects list; the folder stays
+bun run omg project cover art/title.png   # the card shows this picture; --auto goes back to the latest playtest
 ```
 
 The engine keeps its state in `~/.ohmygame-next` (or `OMG_HOME`) and stops

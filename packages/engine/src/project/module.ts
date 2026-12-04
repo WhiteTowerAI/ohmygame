@@ -14,7 +14,7 @@ import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
 import { UPLOADS } from "../server.ts";
 import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
-import { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
+import { chosenCover, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
 import { ProjectRegistry } from "./registry.ts";
 import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
 
@@ -305,6 +305,56 @@ export function projectModule(): EngineModule {
           await registry.move(root, moved);
           const inside = context.cwd && (context.cwd === root || context.cwd.startsWith(`${root}${path.sep}`));
           return { text: `Renamed ${path.basename(root)} to ${name}: ${moved}${inside ? `\nThis shell is still in the old folder: cd ${JSON.stringify(moved)}` : ""}`, data: { root: moved, from: root } };
+        },
+      }),
+      defineEntry({
+        name: "project_cover",
+        command: ["project", "cover"],
+        summary: "Choose the picture the project shows on its card",
+        description: `Names a picture in the project (png, jpg, webp or gif) as its cover, written as \`cover\` in ${PROJECT_FILE}; --auto goes back to the last screenshot of the latest playtest, the cover a project has until one is chosen. With neither, says what the cover is now.`,
+        risk: "write",
+        scope: "project",
+        positional: ["image"],
+        input: Type.Object({
+          image: Type.Optional(Type.String({ minLength: 1, description: "A picture inside the project" })),
+          auto: Type.Boolean({ default: false, description: "Use the latest playtest's last screenshot again" }),
+        }),
+        async run(input, context) {
+          const cwd = context.cwd ?? process.cwd();
+          const root = await projectRoot(cwd);
+          const relative = (file: string) => path.relative(root, file).split(path.sep).join("/");
+          if (input.image && input.auto) throw new EngineError("invalid_input", "Give a picture or --auto, not both.");
+          if (!input.image && !input.auto) {
+            const chosen = await chosenCover(root);
+            const shown = (await registry.list()).find((project) => project.root === root)?.cover;
+            const cover = chosen ?? shown;
+            const text = chosen ? `The cover is ${relative(chosen)}.` : cover ? `The cover is the latest playtest's last screenshot: ${cover}` : "No cover yet: play the game (`omg play`) or choose a picture with `omg project cover <image>`.";
+            return { text, data: { root, ...(chosen ? { cover: relative(chosen) } : {}), from: chosen ? "chosen" : cover ? "playtest" : "none" } };
+          }
+          const file = path.join(root, PROJECT_FILE);
+          // Only a file that reads as an object is written back, with everything else in it kept.
+          const text = await readFile(file, "utf8").catch(() => {
+            throw new EngineError("not_found", `${root} has no ${PROJECT_FILE}.`, { next: "omg init" });
+          });
+          let settings: Record<string, unknown>;
+          try {
+            settings = JSON.parse(text) as Record<string, unknown>;
+          } catch {
+            throw new EngineError("conflict", `${file} isn't JSON, so it was left as it is; fix it first.`);
+          }
+          if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new EngineError("conflict", `${file} doesn't hold an object, so it was left as it is.`);
+          let cover: string | undefined;
+          if (input.image) {
+            const picture = await realpath(path.resolve(cwd, input.image)).catch(() => {
+              throw new EngineError("not_found", `There is no ${input.image}.`);
+            });
+            if (!picture.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${input.image} isn't in the project; copy it in first.`);
+            if (!COVER_IMAGE.test(picture) || !(await stat(picture)).isFile()) throw new EngineError("invalid_input", `${input.image} isn't a png, jpg, webp or gif picture.`);
+            cover = relative(picture);
+            settings.cover = cover;
+          } else delete settings.cover;
+          await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`);
+          return { text: cover ? `The cover is now ${cover}.` : "The cover is the latest playtest's last screenshot again.", data: { root, ...(cover ? { cover } : {}), from: cover ? "chosen" : "playtest" } };
         },
       }),
       defineEntry({

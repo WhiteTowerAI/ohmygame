@@ -4,7 +4,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { PROJECT_FILE } from "./paths.ts";
+import { chosenCover, PROJECT_FILE } from "./paths.ts";
 
 export interface ProjectRecord {
   root: string;
@@ -16,7 +16,7 @@ export interface ProjectListing extends ProjectRecord {
   name: string;
   /** The folder or its ohmygame.json is gone. */
   missing: boolean;
-  /** The last screenshot of the latest playtest, if any. */
+  /** The picture ohmygame.json names (`omg project cover`), else the last screenshot of the latest playtest. */
   cover?: string;
 }
 
@@ -113,7 +113,7 @@ export class ProjectRegistry {
     return Promise.all(
       records.map(async (record) => {
         const missing = !existsSync(path.join(record.root, PROJECT_FILE));
-        const cover = missing ? undefined : await latestShot(record.root);
+        const cover = missing ? undefined : ((await chosenCover(record.root)) ?? (await latestShot(record.root)));
         return { ...record, name: path.basename(record.root), missing, ...(cover ? { cover } : {}) };
       }),
     );

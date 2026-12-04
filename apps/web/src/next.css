@@ -100,6 +100,11 @@ a:is(.sidebar-item, .sidebar-brand, .sidebar-app, .project-card-open, .ui-icon-b
   gap: var(--space-3);
 }
 
+/* A tile's right-click menu wraps it; the tile stays the grid's item. */
+.asset-grid > .ui-context-area {
+  display: contents;
+}
+
 .asset-job {
   display: flex;
   align-items: center;

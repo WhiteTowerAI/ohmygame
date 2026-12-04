@@ -3,7 +3,7 @@
 //
 //   bun run build:web && node experiments/web-shots.ts <out-folder> [path[>text] ...]
 //
-// Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first ("a>b>c" clicks b, then c; "@Add panel" clicks what has that aria-label). Sample projects come from `omg new`, and get a
+// Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first ("a>b>c" clicks b, then c; "@Add panel" clicks what has that aria-label, "!meteor.png" right-clicks the text). Sample projects come from `omg new`, and get a
 // playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, the Blender template's robot (a model with two clips) on its canvas, and a chat with the test entries' fake agent:
 // an earlier turn written into its record, then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole; with OMG_SHOTS_GODOT=1 there is
@@ -56,6 +56,8 @@ try {
       mkdirSync(path.dirname(path.join(game, file)), { recursive: true });
       await writePicture(path.join(game, file), sprite(color));
     }
+    // A chosen cover, so the card and the assets show one.
+    omg(["project", "cover", "assets/ship.png"], game);
     seedChat(game);
     seedCanvas(game);
   }
@@ -76,7 +78,8 @@ try {
       await page.waitForSelector("header, .gate-page");
       await page.waitForTimeout(1500);
       for (const click of clicks) {
-        await page.click(click.startsWith("@") ? `[aria-label="${click.slice(1)}"]` : `text="${click}" >> visible=true`);
+        const target = click.replace(/^[@!]/, "");
+        await page.click(click.startsWith("@") ? `[aria-label="${target}"]` : `text="${target}" >> visible=true`, { button: click.startsWith("!") ? "right" : "left" });
         await page.waitForTimeout(300);
       }
       // A model's viewer takes a moment to load three.js and draw.

@@ -4,7 +4,7 @@
 // areas are fixed and the chat's width drags. On a phone the panels share one area, the game first.
 import { type CSSProperties, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { ago, fileUrl, isLocal, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
+import { ago, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import {
   ChatSquare,
@@ -23,9 +23,9 @@ import {
   X,
   type IconComponent,
 } from "../icons.ts";
-import { follow, PageFrame, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
+import { follow, PageFrame, ProjectCover, projectPath, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
-import { Button, DropdownMenu, Empty, IconButton, MediaTile } from "../ui/index.ts";
+import { Button, ContextMenu, DropdownMenu, Empty, IconButton, MediaTile, useToast } from "../ui/index.ts";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
@@ -264,7 +264,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       </Suspense>
     ),
     playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={playtestNow} />,
-    assets: () => <AssetsPanel root={project.root} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} />,
+    assets: () => <AssetsPanel root={project.root} cover={project.cover} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} />,
     files: () => <FilesPanel root={project.root} files={files} />,
   };
   const toolbars: Partial<Record<PanelId, ReactNode>> = {
@@ -643,8 +643,18 @@ function useOpenFile(root: string): [(path: string) => void, ReactNode] {
   return [openFile, dialog];
 }
 
-function AssetsPanel({ root, assets, jobs }: { root: string; assets: Asset[] | undefined; jobs: { id: string; subject: string; startedAt: string }[] }) {
+/** `cover` is the card's picture: a chosen one is an asset here, marked and with a menu to go back to the playtest's. */
+function AssetsPanel({ root, cover, assets, jobs }: { root: string; cover: string | undefined; assets: Asset[] | undefined; jobs: { id: string; subject: string; startedAt: string }[] }) {
   const [openFile, dialog] = useOpenFile(root);
+  const toast = useToast();
+  const setCover = async (input: { image?: string; auto?: boolean }) => {
+    try {
+      await projectClient(root).run("project_cover", input);
+      publishProjects(await listProjects());
+    } catch (cause) {
+      toast({ title: t("assets.coverFailed"), description: (cause as { body?: { message?: string } }).body?.message ?? String(cause), tone: "danger" });
+    }
+  };
   if (!assets) return null;
   if (!assets.length && !jobs.length) return <Empty fill title={t("assets.none")} description={t("assets.noneHint")} />;
   const group = (title: string, inGame: boolean) => {
@@ -654,17 +664,27 @@ function AssetsPanel({ root, assets, jobs }: { root: string; assets: Asset[] | u
       <section className="asset-group">
         <h3>{title}</h3>
         <div className="asset-grid">
-          {items.map((asset) => (
-            <MediaTile
-              key={asset.path}
-              src={asset.kind === "image" ? fileUrl(root, asset.path) : undefined}
-              category={asset.kind}
-              name={inGame ? asset.path : asset.path.slice(asset.path.lastIndexOf("/") + 1)}
-              meta={size(asset.size)}
-              ratio="1 / 1"
-              onClick={() => openFile(asset.path)}
-            />
-          ))}
+          {items.map((asset) => {
+            const isCover = cover === `${root}/${asset.path}`;
+            const canCover = asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
+            return (
+              <ContextMenu
+                key={asset.path}
+                disabled={!canCover}
+                items={[isCover ? { label: t("assets.autoCover"), icon: <Image size="sm" />, onSelect: () => void setCover({ auto: true }) } : { label: t("assets.setCover"), icon: <Image size="sm" />, onSelect: () => void setCover({ image: asset.path }) }]}
+              >
+                <MediaTile
+                  src={asset.kind === "image" ? fileUrl(root, asset.path) : undefined}
+                  category={asset.kind}
+                  name={inGame ? asset.path : asset.path.slice(asset.path.lastIndexOf("/") + 1)}
+                  meta={size(asset.size)}
+                  ratio="1 / 1"
+                  badge={isCover ? t("assets.cover") : undefined}
+                  onClick={() => openFile(asset.path)}
+                />
+              </ContextMenu>
+            );
+          })}
         </div>
       </section>
     );

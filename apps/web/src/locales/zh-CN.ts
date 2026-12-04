@@ -329,6 +329,10 @@ const zhCN: typeof en = {
     inGame: "游戏里的",
     generated: "生成的",
     generating: "正在生成",
+    cover: "封面",
+    setCover: "设为封面",
+    autoCover: "改用最近试玩的画面",
+    coverFailed: "没能换封面",
   },
   files: {
     none: "还没有文件",

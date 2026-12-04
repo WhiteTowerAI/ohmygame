@@ -328,6 +328,10 @@ export default {
     inGame: "In the game",
     generated: "Generated",
     generating: "Generating",
+    cover: "Cover",
+    setCover: "Set as cover",
+    autoCover: "Use the latest playtest as cover",
+    coverFailed: "Couldn't change the cover",
   },
   files: {
     none: "No files yet",
