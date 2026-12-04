@@ -206,9 +206,12 @@ omg open
 | 5 | 「Share」 | 得到能玩的链接 |
 | 6 | 有 ElevenLabs 的 key 的话：`omg plugin add ~/Git/ohmygame-next/plugins/elevenlabs --yes`，`omg plugin config elevenlabs apiKey <key>`，`omg elevenlabs voices`，在项目里 `omg elevenlabs sound "coin pickup"` | 列出声音；音效存进项目（会花 ElevenLabs 的额度） |
 | 7 | 装了 Tiled 的话：`omg plugin add ~/Git/ohmygame-next/plugins/tiled --yes`，`omg new level --template tiled/phaser`，`omg tiled open maps/level.tmj`，改几格存上，`omg play`；再在 Tiled 里另存一份 `maps/cave.tmx`，`omg tiled export maps/cave.tmx` | `omg tiled status` 说出版本；游戏里是改过的地图；导出写出 `maps/cave.json` 并说「ready for Phaser」（Claude 没能跑真 Tiled：下载的程序不让起） |
+| 8 | 手机上打开设置页，找到「这台电脑」 | 每项一行，缺的带修法；手机上看得全（M12） |
+| 9 | 新建一个 Blender 模板的项目（或把 `.glb` 放进项目），在手机上「+」→「Assets」，点那个模型 | 能用手指转、放 Idle 和 Walk；画布上的 3D 节点选中后也能转（M12） |
+| 10 | 项目里 `omg export`，再在新建对话框「ZIP 或文件夹」里拖进这个 ZIP | 新项目和原来的一样，没有 `node_modules`；对话和画布也在（M12） |
 
 ### 记下来
 
-每次卡住就记一行：在做什么、想要什么、Next 做了什么（或者找不到在哪）。出错时跑 `omg doctor --bundle 某个名字.zip`，把这个包和记录一起给 Claude：里面是检查结果、引擎日志的最后一段和设置，令牌和 key 已经去掉（文件路径还在）。比「哪一步不对」更要紧的是「哪里比旧应用慢、绕、少了东西」。记完在 [计划](plan.zh-CN.md) 里勾上 M7 任务 11，把记录交给 Claude 排下一个里程碑。
+每次卡住就记一行：在做什么、想要什么、Next 做了什么（或者找不到在哪）。出错时在设置页「这台电脑」点「诊断」（或跑 `omg doctor --bundle 某个名字.zip`），把这个包和记录一起给 Claude：里面是检查结果、引擎日志的最后一段和设置，令牌和 key 已经去掉（文件路径还在）。比「哪一步不对」更要紧的是「哪里比旧应用慢、绕、少了东西」。记完在 [计划](plan.zh-CN.md) 里勾上 M7 任务 11，把记录交给 Claude 排下一个里程碑。
 
 不想用了：`rm -rf ~/.ohmygame-next`，`~/Games` 里复制出来的项目照你的意思留或删；旧应用的数据从头到尾没动过。
