@@ -19,6 +19,10 @@ export const CONFIG_KEYS = {
     env: "OMG_LEGACY_ROOT",
     path: true,
   },
+  "cloud.url": {
+    description: "OhMyGame's cloud (publish API) address, where `omg share` uploads",
+    env: "OMG_CLOUD_URL",
+  },
   "auth.url": {
     description: "The sign-in service (Supabase Auth) address, e.g. https://<project>.supabase.co",
     env: "OMG_AUTH_URL",

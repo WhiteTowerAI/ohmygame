@@ -144,7 +144,10 @@ describe("projects", () => {
     const plain = path.join(home, "plain");
     mkdirSync(plain);
     await client(plain).run("project_init", {});
+    // Apart in time: within the same millisecond the order is a tie.
+    await delay(10);
     await client(home).run("project_new", { folder: "fresh" });
+    await delay(10);
     // A project command in a project's subfolder makes it known too.
     await client(path.join(game, "src")).run("preview", {});
     await delay(100);
@@ -170,7 +173,7 @@ describe("projects", () => {
     expect(made.text).toBe('Made my game: .gitignore, game.js, index.html, ohmygame.json.\nNext: cd "my game" && omg play');
     const result = await client(path.join(home, "my game")).run("play", { step: ["hold right 400"], settle: 300 });
     const data = result.data as { title: string; errors: string[]; failedRequests: string[]; state: { score: number; player: { x: number } } };
-    expect(data).toMatchObject({ title: "New game", errors: [], failedRequests: [], state: { score: expect.any(Number) } });
+    expect(data).toMatchObject({ title: "my game", errors: [], failedRequests: [], state: { score: expect.any(Number) } });
     expect(data.state.player.x).toBeGreaterThan(480 - 12 + 20);
     // The latest playtest's last screenshot is the project's cover.
     const listed = (await client(home).run("project_list", {})).data as { projects: { name: string; cover?: string }[] };
@@ -179,7 +182,7 @@ describe("projects", () => {
     const kept = await client(path.join(home, "my game")).run("playtest_list", { limit: 1 });
     expect(kept.text).toContain("No errors.");
     expect((kept.data as { playtests: unknown[] }).playtests).toEqual([
-      expect.objectContaining({ title: "New game", screenshots: (result.data as { screenshots: string[] }).screenshots, state: data.state, at: expect.stringMatching(/Z$/) }),
+      expect.objectContaining({ title: "my game", screenshots: (result.data as { screenshots: string[] }).screenshots, state: data.state, at: expect.stringMatching(/Z$/) }),
     ]);
     await expect(client(home).run("project_new", { folder: "game" })).rejects.toMatchObject({ body: { code: "conflict" } });
     // ~/ is the home folder: the web UI has no folder of its own to start from.

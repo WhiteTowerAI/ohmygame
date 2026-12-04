@@ -1,7 +1,7 @@
 // Projects: a folder with ohmygame.json. `omg init` marks one, `omg new` makes
 // a small playable start. The engine owns both; the old app learns of a
 // project when a bridged command first needs it.
-import { cp, readdir, realpath, writeFile } from "node:fs/promises";
+import { cp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -87,6 +87,10 @@ export function projectModule(): EngineModule {
           });
           if (present.some((name) => name !== ".DS_Store")) throw new EngineError("conflict", `${input.folder} already has files in it; use \`omg init\` there to make it a project as it is.`);
           await cp(TEMPLATE, root, { recursive: true });
+          // Named after its folder: the title is what a shared game is called.
+          const page = path.join(root, "index.html");
+          const escaped = path.basename(root).replace(/[&<>]/g, (char) => `&#${char.charCodeAt(0)};`);
+          await writeFile(page, (await readFile(page, "utf8")).replace("<title>New game</title>", `<title>${escaped}</title>`));
           await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
           const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
           await remember(await realpath(root), true);

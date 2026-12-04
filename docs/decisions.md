@@ -4,6 +4,20 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **`omg share` is a `public` entry: without `--yes` it previews, and the
+  preview replaces `--dry-run`.** An unlisted game is still on the internet
+  for anyone with the link, which is what `public` means ("visible to other
+  people; previews unless --yes"). The preview lists files and sizes and the
+  account it shares as, without building or the network. The first share
+  makes the game (`POST /v1/games`, named after the page's `<title>`, which
+  `omg new` now sets to the folder's name) and uploads a version; the game
+  id, account and link go in `.ohmygame/share.json`, so sharing again is a
+  new version behind the same link. A game shared from another account, or
+  deleted in the cloud, is made anew. `omg unshare` deletes it (also
+  `public`). The cloud's address is the `cloud.url` setting
+  (`OMG_CLOUD_URL`), like the sign-in service's. Renaming a shared game is
+  left for when someone asks.
+
 - **Sharing packs games by OhMyGame's rules, in a zip the engine writes
   itself.** A static game shares its folder; a game with package.json runs
   its build script (npm, or bun, pnpm or yarn by lockfile) and shares dist/,
