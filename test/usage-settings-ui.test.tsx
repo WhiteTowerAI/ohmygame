@@ -254,7 +254,7 @@ it("edits the account's name in place: Escape puts it back, Enter saves it", asy
   expect(container.textContent).toContain("ada@example.com");
   expect(container.textContent).not.toContain("Signed in as");
   const pencil = () => container.querySelector<HTMLButtonElement>('button[aria-label="Change name"]')!;
-  const field = () => container.querySelector<HTMLInputElement>(".settings-identity-input input");
+  const field = () => container.querySelector<HTMLInputElement>(".settings-account-input input");
   const type = (value: string) => act(async () => {
     const input = field()!;
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
@@ -266,7 +266,7 @@ it("edits the account's name in place: Escape puts it back, Enter saves it", asy
   await type("Grace");
   await press("Escape");
   expect(field()).toBeNull();
-  expect(container.querySelector(".settings-identity-name strong")?.textContent).toBe("Ada");
+  expect(container.querySelector(".settings-account-name strong")?.textContent).toBe("Ada");
   expect(rename).not.toHaveBeenCalled();
 
   await act(async () => pencil().click());

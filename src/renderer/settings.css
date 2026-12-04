@@ -599,15 +599,42 @@
 
 /* ---------- account and about ---------- */
 
-/* Account's head: who is signed in, on the page itself rather than in a card. */
 .settings-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+.settings-identity-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-identity-text strong {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+}
+
+.settings-identity-text span {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* Account's head: who is signed in, on the page itself rather than in a card. */
+.settings-account-head {
   display: flex;
   align-items: center;
   gap: var(--space-4);
   min-width: 0;
 }
 
-.settings-identity-text {
+.settings-account-text {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -615,14 +642,14 @@
   min-width: 0;
 }
 
-.settings-identity-detail {
+.settings-account-detail {
   color: var(--color-text-tertiary);
   font-size: var(--text-md);
   overflow-wrap: anywhere;
 }
 
-.settings-identity-text > strong,
-.settings-identity-name strong {
+.settings-account-text > strong,
+.settings-account-name strong {
   overflow: hidden;
   font-size: var(--text-xl);
   font-weight: var(--weight-semibold);
@@ -632,7 +659,7 @@
 }
 
 /* The name, its pencil beside it; editing, a field of the same height. */
-.settings-identity-name {
+.settings-account-name {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -640,17 +667,17 @@
   min-width: 0;
 }
 
-.settings-identity-input {
+.settings-account-input {
   width: min(320px, 100%);
 }
 
-.settings-identity-error {
+.settings-account-error {
   flex-basis: 100%;
   color: var(--color-danger);
   font-size: var(--text-sm);
 }
 
-.settings-avatar {
+.settings-account-avatar {
   display: grid;
   width: 56px;
   height: 56px;

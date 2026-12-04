@@ -440,11 +440,11 @@ function AccountSettings() {
     const loading = auth.state.status === "loading";
     return (
       <>
-        <section className="settings-identity" aria-label={t("settings.nav.account")}>
-          <span className="settings-avatar" aria-hidden="true"><User size="lg" /></span>
-          <div className="settings-identity-text">
+        <section className="settings-account-head" aria-label={t("settings.nav.account")}>
+          <span className="settings-account-avatar" aria-hidden="true"><User size="lg" /></span>
+          <div className="settings-account-text">
             <strong>{loading ? t("settings.account.loading") : t("settings.account.signedOut")}</strong>
-            <span className="settings-identity-detail">{t("settings.account.signedOutHint")}</span>
+            <span className="settings-account-detail">{t("settings.account.signedOutHint")}</span>
           </div>
           <Button variant="primary" disabled={loading} onClick={auth.openSignIn}>{t("common.signIn")}</Button>
         </section>
@@ -455,11 +455,11 @@ function AccountSettings() {
   const { user } = auth.state;
   return (
     <>
-      <section className="settings-identity" aria-label={t("settings.nav.account")}>
-        <UserAvatar className="settings-avatar" name={user.name} avatarUrl={user.avatarUrl} />
-        <div className="settings-identity-text">
+      <section className="settings-account-head" aria-label={t("settings.nav.account")}>
+        <UserAvatar className="settings-account-avatar" name={user.name} avatarUrl={user.avatarUrl} />
+        <div className="settings-account-text">
           <AccountName key={user.id} name={user.name} onRename={auth.rename} />
-          {user.email ? <span className="settings-identity-detail">{user.email}</span> : null}
+          {user.email ? <span className="settings-account-detail">{user.email}</span> : null}
         </div>
         <Button variant="ghost" onClick={() => void auth.signOut().catch((cause) => setError(errorMessage(cause)))}>{t("common.signOut")}</Button>
       </section>
@@ -529,15 +529,15 @@ function AccountName({ name, onRename }: { name: string; onRename?: (name: strin
   }
   if (!editing || !onRename) {
     return (
-      <span className="settings-identity-name">
+      <span className="settings-account-name">
         <strong>{name}</strong>
         {onRename ? <IconButton size="sm" label={t("settings.account.changeName")} onClick={edit}><Pencil size="sm" /></IconButton> : null}
       </span>
     );
   }
   return (
-    <span className="settings-identity-name is-editing">
-      <Input className="settings-identity-input" aria-label={t("settings.account.name")} aria-invalid={Boolean(error)}
+    <span className="settings-account-name is-editing">
+      <Input className="settings-account-input" aria-label={t("settings.account.name")} aria-invalid={Boolean(error)}
         autoFocus maxLength={64} autoComplete="nickname" value={value} disabled={busy}
         onFocus={(event) => event.currentTarget.select()}
         onChange={(event) => { setValue(event.target.value); setFailure(undefined); }}
@@ -547,7 +547,7 @@ function AccountName({ name, onRename }: { name: string; onRename?: (name: strin
         }}
         onBlur={() => void save(true)} />
       {busy ? <Spinner size={14} /> : null}
-      {error ? <span className="settings-identity-error" role="alert">{error}</span> : null}
+      {error ? <span className="settings-account-error" role="alert">{error}</span> : null}
     </span>
   );
 }
