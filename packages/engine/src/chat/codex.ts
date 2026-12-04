@@ -6,7 +6,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import type { ChatModel } from "@omg/protocol";
+import type { ChatModel, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound } from "./driver.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
@@ -100,6 +100,21 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
   };
 }
 
+/** Codex's token breakdown (`inputTokens` counts the cached ones too) as a chat's usage. */
+function codexUsage(value: Message | undefined): ChatUsage | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const count = (field: unknown) => (typeof field === "number" && Number.isFinite(field) && field > 0 ? field : 0);
+  const cached = count(value.cachedInputTokens);
+  return { input: Math.max(0, count(value.inputTokens) - cached), output: count(value.outputTokens), cacheRead: cached, cacheWrite: count(value.cacheWriteInputTokens) };
+}
+
+const minus = (after: ChatUsage, before: ChatUsage): ChatUsage => ({
+  input: Math.max(0, after.input - before.input),
+  output: Math.max(0, after.output - before.output),
+  cacheRead: Math.max(0, after.cacheRead - before.cacheRead),
+  cacheWrite: Math.max(0, after.cacheWrite - before.cacheWrite),
+});
+
 class CodexSession {
   readonly #child: ChildProcess;
   readonly #sink: DriverSink;
@@ -110,6 +125,9 @@ class CodexSession {
   readonly #ready: Promise<string>;
   #next = 0;
   #turn: string | undefined;
+  /** The thread's token total as Codex last reported it, and what it was when this turn started. */
+  #total: ChatUsage | undefined;
+  #base: ChatUsage | undefined;
   #stopWanted = false;
   #closing = false;
   #stderr = "";
@@ -168,7 +186,10 @@ class CodexSession {
     let thread: Message | undefined;
     if (start.resume) thread = await this.#request("thread/resume", { threadId: start.resume, ...settings, excludeTurns: true }).catch(() => undefined);
     // A thread Codex no longer has starts over; the chat's record keeps what was said.
-    thread ??= await this.#request("thread/start", settings);
+    if (!thread) {
+      thread = await this.#request("thread/start", settings);
+      this.#total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    }
     const id = String(thread.thread?.id ?? "");
     if (!id) throw new Error("Codex started no thread.");
     this.#sink.session(id);
@@ -188,6 +209,7 @@ class CodexSession {
     void (async () => {
       try {
         const threadId = await this.#ready;
+        this.#base = this.#total;
         // A model given for a turn stays the thread's from then on.
         const started = await this.#request("turn/start", { threadId, input, ...(message.model ? { model: message.model } : {}) });
         this.#turn = started.turn?.id;
@@ -267,13 +289,25 @@ class CodexSession {
       case "item/started":
       case "item/completed":
         return this.#item(params.item ?? {}, message.method === "item/completed");
+      case "thread/tokenUsage/updated": {
+        const total = codexUsage(params.tokenUsage?.total);
+        const last = codexUsage(params.tokenUsage?.last);
+        if (!total) return;
+        // A resumed thread whose total wasn't reported before this turn: the turn started at its first request.
+        if (!this.#base && last) this.#base = minus(total, last);
+        this.#total = total;
+        return;
+      }
       case "turn/completed": {
         const turn: Message = params.turn ?? {};
         if (turn.id && this.#turn && turn.id !== this.#turn) return;
         this.#turn = undefined;
-        if (turn.status === "interrupted") return this.#sink.ended({ stopped: true });
-        if (turn.status === "failed") return this.#sink.ended({ error: String(turn.error?.message ?? "Codex couldn't finish.") });
-        return this.#sink.ended({});
+        const usage = this.#base && this.#total ? minus(this.#total, this.#base) : undefined;
+        this.#base = undefined;
+        const spent = usage && (usage.input || usage.output || usage.cacheRead || usage.cacheWrite) ? { usage } : {};
+        if (turn.status === "interrupted") return this.#sink.ended({ stopped: true, ...spent });
+        if (turn.status === "failed") return this.#sink.ended({ error: String(turn.error?.message ?? "Codex couldn't finish."), ...spent });
+        return this.#sink.ended(spent);
       }
     }
   }

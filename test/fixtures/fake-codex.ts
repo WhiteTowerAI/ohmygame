@@ -25,6 +25,8 @@ if (process.env.FAKE_CODEX_ARGS) writeFileSync(process.env.FAKE_CODEX_ARGS, JSON
 const settings = new Map(args.flatMap((arg, index) => (args[index - 1] === "-c" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] as const] : [])));
 const threads = new Set<string>();
 const drawing = new Set<string>();
+/** Each thread's token total; a resumed one has history from before this process, which it doesn't report until a turn. */
+const totals = new Map<string, { input: number; cached: number; output: number }>();
 /** A 1×1 PNG. */
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const out = (message: Message): void => void process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -71,7 +73,15 @@ function picture(text: string): string {
 
 async function turn(threadId: string, turnId: string, text: string, pictures: string[]): Promise<void> {
   interrupted = false;
-  const done = (status = "completed", error?: string) => notify("turn/completed", { threadId, turn: { id: turnId, status, error: error ? { message: error } : null, items: [] } });
+  // Each turn is one request of 1,000 tokens in (800 of them cached) and 50 out.
+  const done = (status = "completed", error?: string) => {
+    const before = totals.get(threadId) ?? { input: 0, cached: 0, output: 0 };
+    const total = { input: before.input + 1000, cached: before.cached + 800, output: before.output + 50 };
+    totals.set(threadId, total);
+    const breakdown = (usage: typeof total) => ({ totalTokens: usage.input + usage.output, inputTokens: usage.input, cachedInputTokens: usage.cached, cacheWriteInputTokens: 0, outputTokens: usage.output, reasoningOutputTokens: 0 });
+    notify("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: { total: breakdown(total), last: breakdown({ input: 1000, cached: 800, output: 50 }), modelContextWindow: 258_000 } });
+    notify("turn/completed", { threadId, turn: { id: turnId, status, error: error ? { message: error } : null, items: [] } });
+  };
   if (drawing.has(threadId)) {
     if (text.includes("slow")) await pause(Number(/slow(\d+)/.exec(text)?.[1] ?? 60_000));
     if (text.includes("refuse")) {
@@ -159,6 +169,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       model = params.model ?? model;
       const id = randomUUID();
       threads.add(id);
+      totals.set(id, { input: 0, cached: 0, output: 0 });
       if (String(params.developerInstructions).startsWith("Generate exactly one image")) drawing.add(id);
       if (process.env.FAKE_CODEX_THREAD) writeFileSync(process.env.FAKE_CODEX_THREAD, JSON.stringify(params));
       return reply({ thread: { id }, model: "fake", sandbox: params.sandbox, approvalPolicy: params.approvalPolicy, instructions: params.developerInstructions, ...(params.permissions && !process.env.FAKE_CODEX_OLD ? { activePermissionProfile: { id: params.permissions } } : {}) });
@@ -170,6 +181,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (String(params.threadId).startsWith("gone-")) return out({ id: message.id, error: { code: -32600, message: "no rollout found" } });
       cwd = params.cwd ?? cwd;
       threads.add(params.threadId);
+      totals.set(params.threadId, { input: 9000, cached: 7000, output: 400 });
       return reply({ thread: { id: params.threadId } });
     case "turn/start": {
       const turnId = randomUUID();

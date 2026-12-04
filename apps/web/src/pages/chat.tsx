@@ -190,8 +190,14 @@ export function chatTitle(state: ChatState): string {
 
 /** The chat panel's toolbar, as OhMyGame's: the history and a new conversation. */
 export function ChatActions({ state }: { state: ChatState }) {
+  const total = useMemo(() => chatTotal(state.items), [state.items]);
   return (
     <div className="chat-header-actions">
+      {total.turns > 0 && (
+        <span className="chat-usage" title={t("chat.usageDetail", { input: tokenCount(total.read), cached: tokenCount(total.cached), output: tokenCount(total.output), turns: total.turns })}>
+          {t("chat.usageTotal", { total: tokenCount(total.read + total.output) })}
+        </span>
+      )}
       {state.chats && state.chats.length > 0 && (
         <DropdownMenu
           placement="bottom-end"
@@ -276,6 +282,10 @@ export function ChatPane({ state }: { state: ChatState }) {
                 <Event key={entry.id} icon={InfoCircle} text={entry.text} />
               ) : entry.kind === "changes" ? (
                 <TurnChanges key={entry.id} item={entry} busy={busy} onUndo={state.undo} />
+              ) : entry.kind === "usage" ? (
+                <p key={entry.id} className="turn-usage">
+                  {t("chat.usageTurn", { input: tokenCount(entry.usage.input + entry.usage.cacheRead + entry.usage.cacheWrite), output: tokenCount(entry.usage.output) })}
+                </p>
               ) : null,
             )
           )}
@@ -293,7 +303,26 @@ export function ChatPane({ state }: { state: ChatState }) {
 
 function endsTurn(groups: ReturnType<typeof group>, index: number): boolean {
   const next = groups[index + 1];
+  // A turn's usage line, when its agent reported one, comes last and takes the space instead.
   return !next || (!Array.isArray(next) && next.kind === "user");
+}
+
+/** 950, 12.3k, 1.2M. */
+function tokenCount(count: number): string {
+  return count < 1000 ? String(count) : count < 1_000_000 ? `${Number((count / 1000).toFixed(1))}k` : `${Number((count / 1_000_000).toFixed(1))}M`;
+}
+
+/** What the chat's turns spent together, by the usage lines their agents reported. */
+function chatTotal(items: ChatItem[]) {
+  const total = { read: 0, cached: 0, output: 0, turns: 0 };
+  for (const item of items)
+    if (item.kind === "usage") {
+      total.read += item.usage.input + item.usage.cacheRead + item.usage.cacheWrite;
+      total.cached += item.usage.cacheRead;
+      total.output += item.usage.output;
+      total.turns++;
+    }
+  return total;
 }
 
 /** One line in the conversation: an answered question, a note from the engine, an error. */
@@ -794,6 +823,11 @@ function group(items: ChatItem[]): (ChatItem | Tool[])[] {
     const last = out.at(-1);
     if (item.kind === "tool" && Array.isArray(last)) last.push(item);
     else out.push(item.kind === "tool" ? [item] : item);
+  }
+  // The turn's file changes are noted after its usage; the usage line closes the turn under them.
+  for (let index = 0; index < out.length - 1; index++) {
+    const [here, next] = [out[index]!, out[index + 1]!];
+    if (!Array.isArray(here) && here.kind === "usage" && !Array.isArray(next) && next.kind === "changes") [out[index], out[index + 1]] = [next, here];
   }
   return out;
 }

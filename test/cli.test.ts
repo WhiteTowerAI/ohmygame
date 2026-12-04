@@ -358,6 +358,9 @@ describe("with the engine", () => {
     expect(existsSync(path.join(game, "notes.txt"))).toBe(false);
     expect(run({ home, cwd: game }, ["chat", "redo", item]).stdout).toBe("Redid 1 file: notes.txt");
     expect(readFileSync(path.join(game, "notes.txt"), "utf8")).toBe("hi");
+    // What a turn spent, when the agent says: under the turn, and added up under the chat.
+    expect(run({ home, cwd: game }, ["chat", "send", "count this"]).stdout).toBe("Fake agent: You said: count this\n  # 12k tokens in (10k from cache), 340 out");
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout.split("\n").at(-1)).toBe("Used 12k tokens in (10k from cache), 340 out, over 1 turn that reported it.");
   });
 
   test("the Blender plugin's template plays its model without Blender", () => {

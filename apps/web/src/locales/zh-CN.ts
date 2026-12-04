@@ -219,6 +219,9 @@ const zhCN: typeof en = {
     resizeChat: "调整对话宽度",
   },
   chat: {
+    usageTurn: "输入 {{input}} token，输出 {{output}}",
+    usageTotal: "{{total}} token",
+    usageDetail: "这个对话：输入 {{input}}（缓存 {{cached}}），输出 {{output}}，共 {{turns}} 轮",
     newConversation: "新对话",
     history: "对话记录",
     loadFailed: "对话没能加载",

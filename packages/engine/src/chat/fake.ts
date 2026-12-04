@@ -6,6 +6,7 @@
 //   crash  quits mid-turn
 //   which model  says the model it is on
 //   write <file> <text>  writes the file in the project (once per message); delete <file> removes it
+//   count  reports what the turn spent: 12,000 tokens in (10,000 from cache) and 340 out
 // Anything else: it replies "You said: <message>", and how many pictures came with it. A resumed session says so
 // in its first reply. Its models: Fake Small (the default) and Fake Large.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -73,7 +74,7 @@ export const fakeDriver: AgentDriver = {
       sink.text(id, "You said: ");
       sink.text(id, text);
       if (images.length) sink.text(id, ` (with ${images.length === 1 ? "a picture" : `${images.length} pictures`})`);
-      sink.ended({});
+      sink.ended(text.includes("count") ? { usage: { input: 1500, cacheRead: 10_000, cacheWrite: 500, output: 340 } } : {});
     }
 
     return {

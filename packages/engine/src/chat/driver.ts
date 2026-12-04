@@ -4,7 +4,7 @@
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ChatAnswer, ChatModel } from "@omg/protocol";
+import type { ChatAnswer, ChatModel, ChatUsage } from "@omg/protocol";
 
 /** What a driver reports while a chat's agent runs. */
 export interface DriverSink {
@@ -16,8 +16,8 @@ export interface DriverSink {
   tool(item: string, title: string, status: "running" | "done" | "failed", detail?: string): void;
   /** Needs a person's yes; resolves with the answer, or "no" if the turn is stopped first. */
   confirm(request: { title: string; detail?: string; always: boolean }): Promise<ChatAnswer>;
-  /** The turn ended: by itself, stopped, or failed with `error` (what to tell the person). */
-  ended(outcome: { stopped?: boolean; error?: string }): void;
+  /** The turn ended: by itself, stopped, or failed with `error` (what to tell the person); `usage` when the agent said what it spent. */
+  ended(outcome: { stopped?: boolean; error?: string; usage?: ChatUsage }): void;
   /** The process is gone; `error` when it wasn't asked to go. */
   exited(error?: string): void;
 }

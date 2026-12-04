@@ -180,7 +180,22 @@ export type ChatItem = { id: string; at: string } & (
    * last undo or redo left as they were.
    */
   | { kind: "changes"; checkpoint: string; files: { path: string; change: "added" | "modified" | "removed" }[]; count: number; undone?: boolean; kept?: number }
+  /** What a turn spent, as its agent reported it, after the turn; a turn the agent reported nothing for has none. */
+  | { kind: "usage"; usage: ChatUsage }
 );
+
+/**
+ * Tokens a turn used, as the agent counts them: `input` read fresh, `cacheRead` read from its prompt cache,
+ * `cacheWrite` written to it, `output` written (reasoning included). `costUsd`: the agent's own figure at API prices
+ * (Claude Code reports one; a subscription isn't charged it).
+ */
+export interface ChatUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  costUsd?: number;
+}
 
 /** `chat.status`'s data. */
 export interface ChatStatusEvent {

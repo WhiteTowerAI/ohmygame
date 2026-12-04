@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ChatAnswer, ChatItem, ChatItemEvent, ChatModel, ChatStatus, ChatStatusEvent, ChatSummary, ChatDeltaEvent } from "@omg/protocol";
+import type { ChatAnswer, ChatItem, ChatItemEvent, ChatModel, ChatStatus, ChatStatusEvent, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
@@ -339,6 +339,7 @@ export class Chats {
           this.#flush(chat);
           if (outcome.stopped) this.#add(chat, { kind: "note", text: "Stopped." });
           if (outcome.error) this.#add(chat, { kind: "note", text: outcome.error });
+          if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage });
           this.#status(chat, "idle");
           chat.turn?.done(outcome.error);
           this.#idleLater(chat);
@@ -474,7 +475,34 @@ export function describeItem(item: ChatItem, agent: string): string {
       const state = item.undone ? (item.kept ? `; undone, ${item.kept} kept` : "; undone") : item.kept ? `; ${item.kept} kept` : "";
       return `  ~ [${item.id}] ${item.count === 1 ? "1 file" : `${item.count} files`} changed: ${shown.join(", ")}${item.count > 5 ? `, and ${item.count - 5} more` : ""}${state}`;
     }
+    case "usage":
+      return `  # ${describeUsage(item.usage)}`;
   }
+}
+
+/** 950, 12.3k, 1.2M. */
+const tokens = (count: number) => (count < 1000 ? String(count) : count < 1_000_000 ? `${Number((count / 1000).toFixed(1))}k` : `${Number((count / 1_000_000).toFixed(1))}M`);
+
+/** "152.3k tokens in (140k from cache), 1.2k out; $0.04 at API prices". */
+export function describeUsage(usage: ChatUsage): string {
+  const read = usage.input + usage.cacheRead + usage.cacheWrite;
+  return `${tokens(read)} tokens in${usage.cacheRead ? ` (${tokens(usage.cacheRead)} from cache)` : ""}, ${tokens(usage.output)} out${usage.costUsd ? `; $${usage.costUsd < 0.01 ? usage.costUsd.toFixed(4) : usage.costUsd.toFixed(2)} at API prices` : ""}`;
+}
+
+/** What a chat's turns spent together, by what their agents reported; undefined when none reported. */
+export function chatUsage(items: Iterable<ChatItem>): (ChatUsage & { turns: number }) | undefined {
+  let total: (ChatUsage & { turns: number }) | undefined;
+  for (const item of items) {
+    if (item.kind !== "usage") continue;
+    total ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0 };
+    total.input += item.usage.input;
+    total.output += item.usage.output;
+    total.cacheRead += item.usage.cacheRead;
+    total.cacheWrite += item.usage.cacheWrite;
+    if (item.usage.costUsd) total.costUsd = (total.costUsd ?? 0) + item.usage.costUsd;
+    total.turns++;
+  }
+  return total;
 }
 
 /**
@@ -712,7 +740,9 @@ export function chatModule(options: ChatOptions): EngineModule {
           const agent = titleOf(chat.meta.agent);
           const items = [...chat.items.values()].map((item) => (item.kind === "agent" && chat.open.has(item.id) ? { ...item, text: chat.open.get(item.id)! } : item));
           const head = `Chat ${chat.meta.id} with ${agent} (${chat.status})${chat.meta.title ? `: ${chat.meta.title}` : ""}`;
-          return { text: [head, ...items.map((item) => describeItem(item, agent))].join("\n"), data: { chat: chat.summary(), items } };
+          const usage = chatUsage(items);
+          const foot = usage ? [`Used ${describeUsage(usage)}, over ${usage.turns} turn${usage.turns === 1 ? "" : "s"} that reported it.`] : [];
+          return { text: [head, ...items.map((item) => describeItem(item, agent)), ...foot].join("\n"), data: { chat: chat.summary(), items, ...(usage ? { usage } : {}) } };
         },
       }),
     );

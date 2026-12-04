@@ -753,3 +753,26 @@ textarea.prompt-editor {
   display: flex;
   gap: var(--space-2);
 }
+
+/* A turn's token usage under its answer, and the chat's total in its toolbar: small, quiet, there when asked for. */
+.turn-usage {
+  margin: var(--space-1) 0 var(--chat-turn-gap);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-usage {
+  margin-right: var(--space-2);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* A phone's panel bar has no room for the total; each turn's line still says it. */
+@media (max-width: 720px) {
+  .chat-usage {
+    display: none;
+  }
+}

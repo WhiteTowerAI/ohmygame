@@ -30,6 +30,7 @@ const AGENTS = [
     allowedAlways: "  ? [2] Run rm -rf build (Remove the build folder): always\n  · Ran rm -rf build\nClaude Code: Allowed always.",
     denied: /Claude Code: Denied: The person said no\.$/,
     spent: /Claude Code: omg said: Done after 10 ms$/,
+    usage: { input: 120, cacheRead: 4000, cacheWrite: 300, output: 55, costUsd: 0.0123 },
     refusedSpend: "· Ran omg test slow 10 (failed)",
     models: ["default", "sonnet"],
     pictures: (files: string[], sizes: number[]) => `(pictures: image/png ${sizes[0]} B, image/jpeg ${sizes[1]} B)`,
@@ -46,6 +47,8 @@ const AGENTS = [
     argsEnv: "FAKE_CODEX_ARGS",
     setting: "OMG_CODEX",
     edited: "tool:Edited notes.txt",
+    // A turn is what the thread's total grew by, also after a resume whose history Codex didn't report first.
+    usage: { input: 200, cacheRead: 800, cacheWrite: 0, output: 50 },
     allowedAlways: "  · Ran rm -rf build\n  ? [3] Run rm -rf build (Remove the build folder): always\nCodex: Allowed for the session.",
     denied: /Codex: Declined \(decline\)\.$/,
     spent: /Codex: ohmygame said: Done after 10 ms$/,
@@ -79,7 +82,11 @@ afterAll(() => {
 
 type Turn = { chat: ChatSummary; items: ChatItem[] };
 const send = async (text: string) => (await client.run("chat_send", { text })).data as Turn;
-const texts = (items: ChatItem[]) => items.map((item) => `${item.kind}:${"text" in item ? item.text : "title" in item ? item.title : ""}`);
+/** The items as "kind:text", without the usage line that ends each turn (the usage test reads those). */
+const texts = (items: ChatItem[]) => items.filter((item) => item.kind !== "usage").map((item) => `${item.kind}:${"text" in item ? item.text : "title" in item ? item.title : ""}`);
+/** A turn's text without its usage line. */
+const withoutUsage = (text: string) => text.replace(/\n {2}# .+$/, "");
+const usages = (items: ChatItem[]) => items.flatMap((item) => (item.kind === "usage" ? [item.usage] : []));
 const sessionOf = (chat: string) => [...readFileSync(path.join(project, ".ohmygame/chats", `${chat}.jsonl`), "utf8").matchAll(/"session":"([^"]+)"/g)].at(-1)?.[1];
 
 /** Sends without waiting; resolves with the question the turn stops on, and a way to finish the turn. */
@@ -96,7 +103,7 @@ async function sendAndAsk(text: string): Promise<{ question: ChatItem & { kind: 
         job,
         finish: async () => {
           const done = await client.job(job.id, 10_000);
-          if ("result" in done) return done.result.text;
+          if ("result" in done) return withoutUsage(done.result.text);
           if ("error" in done) return `error: ${done.error.message}`;
           throw new Error("The turn didn't end");
         },
@@ -173,10 +180,15 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(texts((await send("edit the notes")).items)).toEqual(["user:edit the notes", agent.edited, "agent:Wrote it.", "changes:"]);
     expect(existsSync(path.join(project, "notes.txt"))).toBe(true);
 
+    expect(usages(first.items)).toEqual([agent.usage]);
+
     // A new engine starts a new process, which picks the conversation up where it was.
     await engine.close();
     await start();
-    await send("are you back?");
+    expect(usages((await send("are you back?")).items)).toEqual([agent.usage]);
+    const shown = (await client.run("chat_show", {})).text;
+    expect(shown).toContain(agent.name === "claude" ? "  # 4.4k tokens in (4k from cache), 55 out; $0.01 at API prices" : "  # 1k tokens in (800 from cache), 50 out");
+    expect(shown.split("\n").at(-1)).toBe(agent.name === "claude" ? "Used 13.3k tokens in (12k from cache), 165 out; $0.04 at API prices, over 3 turns that reported it." : "Used 3k tokens in (2.4k from cache), 150 out, over 3 turns that reported it.");
     expect(sessionOf(first.chat.id)).toBe(session);
     if (agent.name === "claude") expect(JSON.parse(readFileSync(argsFile, "utf8"))).toEqual(expect.arrayContaining(["--resume", session]));
   });
@@ -207,7 +219,7 @@ describe.each(AGENTS)("$title", (agent) => {
     await client.run("chat_stop");
     const job = (response as { job: JobState }).job;
     const done = await client.job(job.id, 10_000);
-    expect("result" in done && done.result.text).toMatch(new RegExp(`^${agent.title}: 1\n.*\n {2}— Stopped\\.$`, "s"));
+    expect("result" in done && withoutUsage(done.result.text)).toMatch(new RegExp(`^${agent.title}: 1\n.*\n {2}— Stopped\\.$`, "s"));
 
     const crashed = await client.run("chat_send", { text: "die now" }).catch((cause: EngineCallError) => cause.body);
     expect(crashed).toMatchObject({ code: "failed", message: `${agent.title} quit (3): boom: the fake ran out of luck` });

@@ -218,6 +218,9 @@ export default {
     resizeChat: "Resize chat",
   },
   chat: {
+    usageTurn: "{{input}} tokens in, {{output}} out",
+    usageTotal: "{{total}} tokens",
+    usageDetail: "This chat: {{input}} in ({{cached}} from cache), {{output}} out, over {{turns}} turns",
     newConversation: "New conversation",
     history: "Conversation history",
     loadFailed: "Couldn't load the chats",

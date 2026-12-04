@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import type { ChatModel } from "@omg/protocol";
+import type { ChatModel, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound } from "./driver.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
@@ -63,6 +63,17 @@ export function describeTool(name: string, input: Message, cwd: string): string 
 }
 
 /** What a tool returned, shortly, for the item's detail. */
+const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
+
+/** A result message's usage, when it has any. */
+function claudeUsage(message: Message): ChatUsage | undefined {
+  const usage: Message = message.usage ?? {};
+  const spent = { input: count(usage.input_tokens), output: count(usage.output_tokens), cacheRead: count(usage.cache_read_input_tokens), cacheWrite: count(usage.cache_creation_input_tokens) };
+  if (!spent.input && !spent.output && !spent.cacheRead && !spent.cacheWrite) return undefined;
+  const cost = count(message.total_cost_usd);
+  return { ...spent, ...(cost ? { costUsd: cost } : {}) };
+}
+
 function resultText(content: unknown): string {
   const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((part: Message) => (part?.type === "text" ? part.text : "")).join("\n") : "";
   const trimmed = text.trim();
@@ -281,10 +292,13 @@ class ClaudeSession {
         this.#busy = false;
         const stopped = this.#stopping;
         this.#stopping = false;
-        if (stopped) return this.#sink.ended({ stopped: true });
-        if (message.subtype === "success" && !message.is_error) return this.#sink.ended({});
+        // The result's usage adds up the turn's requests.
+        const usage = claudeUsage(message);
+        const spent = usage ? { usage } : {};
+        if (stopped) return this.#sink.ended({ stopped: true, ...spent });
+        if (message.subtype === "success" && !message.is_error) return this.#sink.ended(spent);
         const said = typeof message.result === "string" && message.result ? message.result : Array.isArray(message.errors) ? message.errors.join(" ") : "";
-        return this.#sink.ended({ error: said || `Claude Code ended the turn: ${message.subtype}.` });
+        return this.#sink.ended({ error: said || `Claude Code ended the turn: ${message.subtype}.`, ...spent });
       }
     }
   }
