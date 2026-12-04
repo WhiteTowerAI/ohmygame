@@ -533,10 +533,19 @@ textarea.prompt-editor {
   }
 }
 
-/* The new-project dialog: template, then folder. */
+/* The new-project dialog: template or example, then folder. */
 .new-project-form {
   display: grid;
   gap: var(--space-4);
+}
+
+/* An example's cover beside its name, in the list and the chosen value. */
+.new-project-cover {
+  display: block;
+  width: 40px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
 }
 
 /* The chat without an agent: each agent's install command, outlined, then "Check again". */

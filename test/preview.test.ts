@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { request as httpRequest } from "node:http";
 import os from "node:os";
@@ -6,7 +6,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import type { EngineEvent, PreviewChangedEvent } from "../packages/protocol/src/index.ts";
-import { previewModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { fakeExamples } from "./fakes.ts";
 
 let home: string;
 let game: string;
@@ -81,7 +82,7 @@ describe("play", () => {
   setInterval(() => { if (held.has("ArrowLeft")) x--; }, 10);
   console.warn("warming up");
   // Cancelled by the page itself, as Godot's loader does: not a failed load.
-  const cancel = new AbortController(); fetch("game.wasm", { signal: cancel.signal }).catch(() => {}); cancel.abort();
+  const cancel = new AbortController(); fetch("index.html", { signal: cancel.signal }).catch(() => {}); cancel.abort();
   window.__OHMYGAME_PLAYTEST__ = () => ({ score, x });
 </script>`;
 
@@ -133,6 +134,64 @@ describe("play", () => {
 });
 
 describe("projects", () => {
+  /** A zip of these files, as the examples download has them. */
+  async function zipOf(files: Record<string, string>): Promise<Buffer> {
+    const folder = mkdtempSync(path.join(home, "zip-"));
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
+      writeFileSync(path.join(folder, file), text);
+    }
+    const out = path.join(home, `${path.basename(folder)}.zip`);
+    await writeZip(folder, Object.entries(files).map(([file, text]) => ({ path: file, bytes: Buffer.byteLength(text) })), out);
+    return readFileSync(out);
+  }
+
+  test("new --example downloads the example once, checks it and plays it; a built one plays its build and builds again after a change", async () => {
+    const commit = JSON.parse(readFileSync("packages/engine/src/project/examples/catalog.json", "utf8")).source.commit as string;
+    const examples = await fakeExamples(
+      commit,
+      {
+        "toy-lanes/files": await zipOf({ "index.html": "<title>Toy Lanes</title>", "game.js": "roads()" }),
+        "circuit-craftsman/files": await zipOf({
+          "package.json": JSON.stringify({ scripts: { build: "node build.mjs" } }),
+          "build.mjs": 'import { mkdirSync, writeFileSync } from "node:fs";\nmkdirSync("dist", { recursive: true });\nwriteFileSync("dist/index.html", "<h1>rebuilt</h1>");\n',
+          "index.html": '<script type="module" src="/src/main.ts"></script>',
+          "src/main.ts": "wires()",
+        }),
+        "circuit-craftsman/play": await zipOf({ "index.html": "<h1>built</h1>" }),
+        "ember-route/files": await zipOf({ "index.html": "<h1>ember</h1>" }),
+      },
+      "ember-route/files",
+    );
+    process.env.OMG_EXAMPLES_URL = examples.url;
+    try {
+      expect((await client(home).run("project_examples", {})).text).toMatch(/^operation-ironhold +Operation Ironhold +Clear ten hostiles/);
+      const made = await client(home).run("project_new", { folder: "lanes", example: "toy-lanes" });
+      expect(made.text).toBe("Made lanes from the example Toy Lanes: game.js, index.html, ohmygame.json.\nNext: cd lanes && omg play");
+      expect(await (await fetch(new URL("game.js", (await client(path.join(home, "lanes")).run("preview", {})).text))).text()).toBe("roads()");
+      // The second one comes from what the first downloaded.
+      await client(home).run("project_new", { folder: "lanes-2", example: "toy-lanes" });
+      expect(examples.seen.filter((seen) => seen.endsWith(".zip"))).toHaveLength(1);
+
+      // Not what the manifest promised: nothing is kept, and no folder is made.
+      await expect(client(home).run("project_new", { folder: "ember", example: "ember-route" })).rejects.toMatchObject({ body: { message: expect.stringContaining("doesn't match its SHA-256") } });
+      expect(existsSync(path.join(home, "ember"))).toBe(false);
+      expect(existsSync(path.join(home, "examples", commit, "ember-route"))).toBe(false);
+      await expect(client(home).run("project_new", { folder: "x", example: "nope" })).rejects.toMatchObject({ body: { code: "invalid_input", next: "omg examples" } });
+
+      // Built with Vite: plays its build at once, and builds again once a file changed.
+      const circuit = path.join(home, "circuit");
+      await client(home).run("project_new", { folder: circuit, example: "circuit-craftsman" });
+      expect(await (await fetch((await client(circuit).run("preview", {})).text)).text()).toBe("<h1>built</h1>");
+      const later = new Date(Date.now() + 5000);
+      utimesSync(path.join(circuit, "src/main.ts"), later, later);
+      expect(await (await fetch((await client(circuit).run("preview", {})).text)).text()).toBe("<h1>rebuilt</h1>");
+    } finally {
+      delete process.env.OMG_EXAMPLES_URL;
+      await examples.close();
+    }
+  }, 60_000);
+
   test("init marks a folder once; a folder inside a project is already one", async () => {
     const plain = path.join(home, "plain");
     mkdirSync(path.join(plain, "inner"), { recursive: true });

@@ -3,7 +3,7 @@
 //
 //   bun run build:web && node experiments/web-shots.ts <out-folder> [path[>text] ...]
 //
-// Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first. Sample projects come from `omg new`, and get a
+// Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first ("a>b>c" clicks b, then c). Sample projects come from `omg new`, and get a
 // playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, and a chat with the test entries' fake agent:
 // an earlier turn written into its record, then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole; with OMG_SHOTS_GODOT=1 there is
@@ -69,12 +69,12 @@ try {
     await page.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
     await page.waitForURL((url) => url.pathname !== "/login");
     for (const [index, shot] of (paths.length ? paths : ["/"]).entries()) {
-      const [route = "/", click] = shot.split(">");
+      const [route = "/", ...clicks] = shot.split(">");
       if (index > 0 || route !== "/") await page.goto(new URL(route, page.url()).href);
       // Not "networkidle": the page keeps the event stream open.
       await page.waitForSelector("header, .gate-page");
       await page.waitForTimeout(1500);
-      if (click) {
+      for (const click of clicks) {
         await page.click(`text=${click}`);
         await page.waitForTimeout(300);
       }

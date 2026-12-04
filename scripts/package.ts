@@ -7,6 +7,7 @@
 //     lib/omg/engine/main.mjs    the engine, bundled by Bun
 //     lib/omg/engine/defaults.json  settings' defaults, from OMG_DEFAULT_AUTH_URL, _AUTH_KEY, _CLOUD_URL
 //     lib/omg/engine/templates/  what `omg new` copies, with the libraries each template lists already in it
+//     lib/omg/engine/examples/   the example games' catalog and covers (their files are downloaded when used)
 //     lib/omg/engine/web/        the web UI
 //     lib/omg/engine/node_modules/playwright-core/  as files: bundled, it reads its own files from the build machine
 //     lib/omg/engine/node_modules/@ohmygame/game-sdk/  the game SDK's browser client and guide, for `omg sdk setup`
@@ -61,6 +62,7 @@ const node = process.env.OMG_PACKAGE_NODE || process.execPath;
 copyFileSync(node, path.join(root, `lib/omg/node${exe}`));
 chmodSync(path.join(root, `lib/omg/node${exe}`), 0o755);
 cpSync(path.join(repo, "packages/engine/src/project/templates"), path.join(engine, "templates"), { recursive: true });
+cpSync(path.join(repo, "packages/engine/src/project/examples"), path.join(engine, "examples"), { recursive: true });
 for (const template of readdirSync(path.join(engine, "templates"))) {
   const manifest = JSON.parse(readFileSync(path.join(engine, "templates", template, "template.json"), "utf8")) as { vendor?: Record<string, string> };
   for (const [target, spec] of Object.entries(manifest.vendor ?? {})) {

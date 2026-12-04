@@ -6,7 +6,7 @@ import { ago, engine, type Project } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Plus, Spinner } from "../icons.ts";
 import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
-import { Button, Dialog, Empty, Field, Input, SearchInput, Select } from "../ui/index.ts";
+import { Button, Dialog, Empty, Field, Input, SearchInput, SegmentedControl, Select } from "../ui/index.ts";
 import { Generating } from "./parts.tsx";
 
 export function Projects({ paid }: { paid: Set<string> }) {
@@ -115,16 +115,42 @@ interface Template {
   default?: boolean;
 }
 
+interface Example {
+  id: string;
+  name: string;
+  description: string;
+}
+
 /** The engine's templates in this UI's language; others (from plugins) as the engine gives them. */
 const templateText = (template: Template) => {
   const key = `newProject.templates.${template.name}`;
   return t(key) === key ? template.description : t(key);
 };
 
+const exampleText = (example: Example) => {
+  const key = `newProject.examples.${example.id}`;
+  return t(key) === key ? example.description : t(key);
+};
+
 function NewProject({ suggested, onClose }: { suggested: string; onClose: () => void }) {
   const [folder, setFolder] = useState(suggested);
   const [templates, setTemplates] = useState<Template[]>();
   const [template, setTemplate] = useState<string>();
+  const [examples, setExamples] = useState<Example[]>([]);
+  const [example, setExample] = useState<string>();
+  const [from, setFrom] = useState<"template" | "example">("template");
+  // Starting from an example names the folder after it, until the person names it.
+  const [named, setNamed] = useState(false);
+  const pickExample = (id: string) => {
+    setExample(id);
+    if (!named) setFolder(`${suggested.slice(0, suggested.lastIndexOf("/") + 1)}${id}`);
+  };
+  useEffect(() => {
+    void engine
+      .run("project_examples", {})
+      .then((result) => setExamples((result.data as { examples: Example[] }).examples))
+      .catch(() => {});
+  }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -143,7 +169,8 @@ function NewProject({ suggested, onClose }: { suggested: string; onClose: () => 
     setBusy(true);
     setError(undefined);
     try {
-      const made = (await engine.run("project_new", { folder: folder.trim(), ...(template ? { template } : {}) })).data as { root: string };
+      const start = from === "example" && example ? { example } : template ? { template } : {};
+      const made = (await engine.run("project_new", { folder: folder.trim(), ...start })).data as { root: string };
       navigate(projectPath({ name: made.root.slice(made.root.lastIndexOf("/") + 1) }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -170,7 +197,39 @@ function NewProject({ suggested, onClose }: { suggested: string; onClose: () => 
       }
     >
       <form id="new-project" className="new-project-form" onSubmit={submit}>
-        {templates?.length ? (
+        {examples.length ? (
+          <SegmentedControl
+            label={t("newProject.startFrom")}
+            value={from}
+            options={[
+              { value: "template", label: t("newProject.fromTemplate") },
+              { value: "example", label: t("newProject.fromExample") },
+            ]}
+            onChange={(next) => {
+              setFrom(next);
+              if (next === "example" && !example && examples[0]) pickExample(examples[0].id);
+              if (next === "template" && !named) setFolder(suggested);
+            }}
+          />
+        ) : null}
+        {from === "example" ? (
+          <Field label={t("newProject.fromExample")}>
+            {(field) => (
+              <Select
+                id={field.id}
+                label={t("newProject.fromExample")}
+                value={example}
+                options={examples.map((candidate) => ({
+                  value: candidate.id,
+                  label: candidate.name,
+                  description: exampleText(candidate),
+                  icon: <img className="new-project-cover" src={`/v1/example-cover?id=${encodeURIComponent(candidate.id)}`} alt="" />,
+                }))}
+                onChange={pickExample}
+              />
+            )}
+          </Field>
+        ) : templates?.length ? (
           <Field label={t("newProject.template")}>
             {(field) => (
               <Select
@@ -184,7 +243,18 @@ function NewProject({ suggested, onClose }: { suggested: string; onClose: () => 
           </Field>
         ) : null}
         <Field label={t("newProject.folder")} error={error}>
-          {(field) => <Input {...field} autoFocus value={folder} onChange={(event) => setFolder(event.target.value)} spellCheck={false} />}
+          {(field) => (
+            <Input
+              {...field}
+              autoFocus
+              value={folder}
+              onChange={(event) => {
+                setNamed(true);
+                setFolder(event.target.value);
+              }}
+              spellCheck={false}
+            />
+          )}
         </Field>
       </form>
     </Dialog>

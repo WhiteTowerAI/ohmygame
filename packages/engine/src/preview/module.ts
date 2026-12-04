@@ -11,7 +11,7 @@ import { serveFile } from "../files.ts";
 import type { LanAccess } from "../lan.ts";
 import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
-import { ensureWebBuild } from "../project/web.ts";
+import { ensurePlayable } from "../project/web.ts";
 import { listPlaytests, parseSteps, play, type PlayReport, STEP_HELP } from "./play.ts";
 
 export interface Preview {
@@ -27,7 +27,7 @@ interface Listening {
 }
 
 /** Not the game: the engine's and tools' own folders. A plugin's build lands in .ohmygame, so it can't loop. */
-const NOT_THE_GAME = /^(?:\.ohmygame|\.git|\.godot|\.vite|node_modules)(?:[\\/]|$)/;
+const NOT_THE_GAME = /^(?:\.ohmygame|\.git|\.godot|\.vite|node_modules|dist)(?:[\\/]|$)/;
 const SETTLE_MS = 400;
 
 export class Previews {
@@ -173,7 +173,7 @@ export function previewModule(): EngineModule {
             const stopped = await previews.close(root);
             return { text: stopped ? `Stopped the preview of ${root}.` : "No preview was running for this project.", data: { stopped, root } };
           }
-          const build = await ensureWebBuild(home, catalog, root, context);
+          const build = await ensurePlayable(home, catalog, root, context);
           const preview = await previews.open(root, build?.folder);
           return { text: preview.url, data: preview };
         },
@@ -197,7 +197,7 @@ export function previewModule(): EngineModule {
         async run(input, context) {
           const steps = parseSteps(input.step ?? []);
           const root = await projectRoot(context.cwd ?? process.cwd());
-          const build = await ensureWebBuild(home, catalog, root, context);
+          const build = await ensurePlayable(home, catalog, root, context);
           const preview = await previews.open(root, build?.folder);
           const report = await play({
             url: new URL(input.path.replace(/^\/*/, ""), preview.url).href,

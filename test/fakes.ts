@@ -140,3 +140,33 @@ export async function fakeCloud(): Promise<FakeCloud> {
   const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), close: closing(server) };
   return fake;
 }
+
+export interface FakeExamples {
+  /** Set as examples.url (OMG_EXAMPLES_URL). */
+  url: string;
+  /** Paths asked for, in order. */
+  seen: string[];
+  close(): Promise<void>;
+}
+
+/**
+ * Where OhMyGame publishes example games (updates.ohmygame.ai/desktop/examples-v1/): <commit>/manifest.json gives
+ * each archive's SHA-256 and size, and <commit>/<sha256>.zip is the archive. `archives` maps "<id>/files" or
+ * "<id>/play" to the zip's bytes; `tamper` serves other bytes than the manifest promises for that key.
+ */
+export async function fakeExamples(commit: string, archives: Record<string, Buffer>, tamper?: string): Promise<FakeExamples> {
+  const records = Object.fromEntries(Object.entries(archives).map(([key, bytes]) => [key, { sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length }]));
+  const byHash = new Map(Object.entries(archives).map(([key, bytes]) => [records[key]!.sha256, key === tamper ? Buffer.concat([bytes.subarray(0, -1), Buffer.from([bytes.at(-1)! ^ 1])]) : bytes]));
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://examples");
+    fake.seen.push(url.pathname);
+    const [, folder, file] = url.pathname.split("/");
+    if (folder === commit && file === "manifest.json") return reply(response)(200, { version: 1, commit, archives: records });
+    const bytes = folder === commit ? byHash.get(file?.replace(/\.zip$/, "") ?? "") : undefined;
+    if (!bytes) return reply(response)(404, { error: "not found" });
+    response.writeHead(200, { "content-type": "application/zip", "content-length": bytes.length });
+    response.end(bytes);
+  });
+  const fake: FakeExamples = { url: `${await listen(server)}/`, seen: [], close: closing(server) };
+  return fake;
+}

@@ -110,24 +110,50 @@ async function filesIn(folder: string, relative: string, projectRoot: boolean): 
   return files;
 }
 
-/** Runs the game's build script; its last lines of errors when it fails. */
-export async function buildGame(root: string, signal: AbortSignal): Promise<void> {
+/** Runs the game's build script; its last lines of errors when it fails. With `install`, installs its dependencies first when they aren't. */
+export async function buildGame(root: string, signal: AbortSignal, options: { install?: boolean; progress?: (message: string) => void } = {}): Promise<void> {
   const build = await buildScript(root);
   if (!build) return;
   const json = (await readPackageJson(root))!;
   const needsInstall = Object.keys({ ...json.dependencies, ...json.devDependencies }).length > 0 && !existsSync(path.join(root, "node_modules"));
   const [command, ...args] = build.split(" ");
-  if (needsInstall) throw new EngineError("invalid_input", "The game's dependencies aren't installed, so it can't be built.", { next: `${command} install` });
-  const child = spawn(command!, args, { cwd: root, env: { ...process.env, BROWSER: "none", CI: "1" }, stdio: ["ignore", "pipe", "pipe"], signal, shell: process.platform === "win32" });
+  if (needsInstall && !options.install) throw new EngineError("invalid_input", "The game's dependencies aren't installed, so it can't be built.", { next: `${command} install` });
+  if (needsInstall) {
+    options.progress?.(`Installing: ${command} install`);
+    await runIn(root, command!, ["install"], signal);
+  }
+  options.progress?.(`Building: ${build}`);
+  await runIn(root, command!, args, signal);
+}
+
+async function runIn(root: string, command: string, args: string[], signal: AbortSignal): Promise<void> {
+  const shown = [command, ...args].join(" ");
+  const child = spawn(command, args, { cwd: root, env: { ...process.env, BROWSER: "none", CI: "1" }, stdio: ["ignore", "pipe", "pipe"], signal, shell: process.platform === "win32" });
   let output = "";
   const keep = (chunk: Buffer) => (output = `${output}${String(chunk)}`.slice(-4000));
   child.stdout.on("data", keep);
   child.stderr.on("data", keep);
   const code = await new Promise<number | null>((resolve, reject) => {
-    child.once("error", (cause) => reject(signal.aborted ? new EngineError("cancelled", "Cancelled.") : new EngineError("failed", `Couldn't run ${build}: ${cause.message}`)));
+    child.once("error", (cause: NodeJS.ErrnoException) =>
+      reject(
+        signal.aborted
+          ? new EngineError("cancelled", "Cancelled.")
+          : cause.code === "ENOENT"
+            ? new EngineError("unavailable", `This game builds with ${command} (its package.json), which isn't on this computer. Install Node.js from nodejs.org, which comes with npm.`)
+            : new EngineError("failed", `Couldn't run ${shown}: ${cause.message}`),
+      ),
+    );
     child.once("close", resolve);
   });
-  if (code !== 0) throw new EngineError("failed", `${build} failed:\n${output.trim().split("\n").slice(-20).join("\n")}`);
+  if (code !== 0) throw new EngineError("failed", `${shown} failed:\n${output.trim().split("\n").slice(-20).join("\n")}`);
+}
+
+/** Where the game's build script put the game: the first of dist/, build/, out/ with an index.html; undefined without a build script. */
+export async function builtFolder(root: string): Promise<{ folder: string; build: string } | undefined> {
+  const build = await buildScript(root).catch(() => undefined);
+  if (!build) return undefined;
+  const found = BUILD_FOLDERS.map((folder) => path.join(root, folder)).find((folder) => existsSync(path.join(folder, "index.html")));
+  return { folder: found ?? path.join(root, BUILD_FOLDERS[0]!), build };
 }
 
 // Formats that are compressed already: stored, not deflated again.

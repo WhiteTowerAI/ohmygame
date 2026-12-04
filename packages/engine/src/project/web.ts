@@ -8,6 +8,7 @@ import type { EntryCatalog } from "../catalog.ts";
 import type { CallContext } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import { entryPrefix, readManifest } from "../plugins/manifest.ts";
+import { builtFolder, buildGame } from "../share/pack.ts";
 import { projectFiles } from "./contents.ts";
 
 export interface WebBuild {
@@ -34,12 +35,13 @@ export async function webBuildOf(home: string, catalog: EntryCatalog, root: stri
 }
 
 /** True when the build is there and no project file changed after it (dot-folders, like Godot's .godot, don't count). */
-export async function webBuildFresh(root: string, build: WebBuild): Promise<boolean> {
+export async function webBuildFresh(root: string, build: Pick<WebBuild, "folder">): Promise<boolean> {
+  // Whole milliseconds, as modifiedAt has them: a time set with utimes can come back as 556.999 for 557.
   const built = await stat(path.join(build.folder, "index.html")).catch(() => undefined);
   if (!built) return false;
   const inside = path.relative(root, build.folder).split(path.sep).join("/");
   const { files } = await projectFiles(root);
-  return files.every((file) => file.path.split("/").some((part) => part.startsWith(".")) || file.path.startsWith(`${inside}/`) || Date.parse(file.modifiedAt) <= built.mtimeMs);
+  return files.every((file) => file.path.split("/").some((part) => part.startsWith(".")) || file.path.startsWith(`${inside}/`) || Date.parse(file.modifiedAt) <= Math.ceil(built.mtimeMs));
 }
 
 /** Builds the project's web build when it is stale; returns it, or undefined for a game that plays from its folder. */
@@ -52,4 +54,20 @@ export async function ensureWebBuild(home: string, catalog: EntryCatalog, root: 
   await entry.run({}, { ...context, cwd: root });
   if (!existsSync(path.join(build.folder, "index.html"))) throw new EngineError("failed", `${build.command} finished without ${path.relative(root, build.folder)}/index.html.`);
   return build;
+}
+
+/**
+ * What the preview and `omg play` serve: a plugin's build (as above), else, for a game with a package.json build
+ * script (Vite and the like), what that build makes in dist/, build/ or out/, built again (dependencies installed
+ * first when they aren't) when a project file changed since; else undefined, for a game that plays from its folder.
+ */
+export async function ensurePlayable(home: string, catalog: EntryCatalog, root: string, context: CallContext): Promise<{ folder: string } | undefined> {
+  const plugin = await ensureWebBuild(home, catalog, root, context);
+  if (plugin) return plugin;
+  const built = await builtFolder(root);
+  if (!built || (await webBuildFresh(root, built))) return built;
+  await buildGame(root, context.signal, { install: true, progress: context.progress });
+  const after = await builtFolder(root);
+  if (!after || !existsSync(path.join(after.folder, "index.html"))) throw new EngineError("failed", `${built.build} finished without an index.html in dist/, build/ or out/.`);
+  return after;
 }

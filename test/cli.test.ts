@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { writePicture } from "../packages/engine/src/index.ts";
+import { writePicture, writeZip } from "../packages/engine/src/index.ts";
+import { fakeExamples } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const binary = path.join(root, "crates/omg/target/debug/omg");
@@ -22,6 +23,16 @@ function run(options: { home: string; cwd?: string; env?: Record<string, string>
 }
 
 const omg = (...args: string[]) => run({ home }, args);
+
+/** As `run`, without blocking this process: for tests whose fakes answer from here. */
+function runAsync(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const child = spawn(binary, args, { cwd: options.cwd ?? options.home, env: { ...process.env, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env } });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  return new Promise((resolve) => child.on("close", (code) => resolve({ code, stdout: stdout.trim(), stderr: stderr.trim() })));
+}
 
 beforeAll(() => {
   execFileSync("cargo", ["build", "-q", "--manifest-path", path.join(root, "crates/omg/Cargo.toml")], { stdio: "inherit" });
@@ -53,6 +64,28 @@ describe("before the engine runs", () => {
     expect(readFileSync(path.join(user, ".codex/config.toml"), "utf8")).toContain(`command = "${realpathSync(binary)}"\nargs = ["mcp"]`);
     expect(run({ home, env }, ["setup", "cursor"]).code).toBe(2);
   });
+
+  test("examples: listed, and a project started from one plays", async () => {
+    const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-examples-")));
+    const source = path.join(other, "source");
+    mkdirSync(source);
+    const page = '<title>Cloud Step Farm</title><script>window.__OHMYGAME_PLAYTEST__ = { crops: 5 };</script>';
+    writeFileSync(path.join(source, "index.html"), page);
+    await writeZip(source, [{ path: "index.html", bytes: Buffer.byteLength(page) }], path.join(other, "farm.zip"));
+    const commit = JSON.parse(readFileSync(path.join(root, "packages/engine/src/project/examples/catalog.json"), "utf8")).source.commit as string;
+    const examples = await fakeExamples(commit, { "cloud-step-farm/files": readFileSync(path.join(other, "farm.zip")) });
+    try {
+      const env = { OMG_EXAMPLES_URL: examples.url };
+      expect((await runAsync({ home: other, env }, ["examples"])).stdout).toContain("cloud-step-farm");
+      expect(await runAsync({ home: other, env }, ["new", "farm", "--example", "cloud-step-farm"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Made farm from the example Cloud Step Farm: index.html, ohmygame.json.") });
+      const played = JSON.parse((await runAsync({ home: other, cwd: path.join(other, "farm"), env }, ["play", "--json"])).stdout);
+      expect(played.result.data).toMatchObject({ title: "Cloud Step Farm", state: { crops: 5 }, errors: [] });
+    } finally {
+      run({ home: other }, ["stop", "--no-start"]);
+      await examples.close();
+      rmSync(other, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test("without Claude Code it says how to install it, and once it is there it works without a restart", () => {
     const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-agent-")));

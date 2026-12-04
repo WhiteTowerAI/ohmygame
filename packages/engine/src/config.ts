@@ -46,6 +46,10 @@ export const CONFIG_KEYS = {
     env: "OMG_GAMES_URL",
     builtIn: true,
   },
+  "examples.url": {
+    description: "Where `omg new --example` downloads example games: a manifest per catalog commit and archives named by their SHA-256",
+    env: "OMG_EXAMPLES_URL",
+  },
   "update.url": {
     description: "Where `omg update` downloads new versions, as install.sh does: a URL or a folder with omg-<os>-<arch>.tar.gz, its .sha256 and .version",
     env: "OMG_DOWNLOAD_URL",

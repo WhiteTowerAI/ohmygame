@@ -1,7 +1,7 @@
 // Projects: a folder with ohmygame.json. `omg init` marks one, `omg new` makes
 // a small playable start. The engine owns both; the old app learns of a
 // project when a bridged command first needs it.
-import { readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -10,6 +10,7 @@ import { EngineError } from "../errors.ts";
 import { serveFile } from "../files.ts";
 import type { EngineModule } from "../module.ts";
 import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
+import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
 import { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
 import { ProjectRegistry } from "./registry.ts";
 import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
@@ -17,8 +18,20 @@ import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
 export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
 
 export function projectModule(): EngineModule {
-  return ({ home, catalog, log, onCall, route }) => {
+  return ({ home, catalog, config, log, onCall, route }) => {
     const registry = ProjectRegistry.for(home);
+    // GET /v1/example-cover?id=<example>: the covers the new-project dialog shows.
+    route("example-cover", async (url, response) => {
+      const cover = coverOf(url.searchParams.get("id") ?? "");
+      const bytes = cover ? await readFile(cover).catch(() => undefined) : undefined;
+      if (!bytes) {
+        response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+        response.end("No such example");
+        return;
+      }
+      response.writeHead(200, { "content-type": "image/webp", "cache-control": "max-age=86400" });
+      response.end(bytes);
+    });
     // GET /v1/files?root=<project>&path=<file>: files of known projects, for <img> and the like.
     route("files", async (url, response) => {
       const root = url.searchParams.get("root") ?? "";
@@ -77,12 +90,16 @@ export function projectModule(): EngineModule {
         input: Type.Object({
           folder: Type.String({ minLength: 1, description: "The folder to make, relative to here, or ~/..." }),
           template: Type.Optional(Type.String({ minLength: 1, description: `What to start from; \`omg templates\` lists them. Default ${DEFAULT_TEMPLATE}` })),
+          example: Type.Optional(Type.String({ minLength: 1, description: "Start from a finished example game instead (`omg examples` lists them); downloaded the first time" })),
         }),
         async run(input, context) {
+          if (input.example && input.template) throw new EngineError("invalid_input", "Start from a template or an example, not both.");
+          const example = input.example ? exampleCatalog().examples.find((candidate) => candidate.id === input.example) : undefined;
+          if (input.example && !example) throw new EngineError("invalid_input", `There is no example ${input.example}; there are ${exampleCatalog().examples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
           const templates = await allTemplates(home);
           const name = input.template ?? DEFAULT_TEMPLATE;
           const template = templates.find((candidate) => candidate.name === name);
-          if (!template) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
+          if (!template && !example) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
           // HOME first: Bun's os.homedir() keeps the HOME it started with, so a test's HOME would be ignored.
           const folder = input.folder.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir());
           const root = path.resolve(context.cwd ?? process.cwd(), folder);
@@ -91,7 +108,22 @@ export function projectModule(): EngineModule {
             throw new EngineError("invalid_input", `${input.folder} is not a folder.`);
           });
           if (present.some((name) => name !== ".DS_Store")) throw new EngineError("conflict", `${input.folder} already has files in it; use \`omg init\` there to make it a project as it is.`);
-          await copyTemplate(template, root);
+          const next = `Next: cd ${/\s/.test(input.folder) ? JSON.stringify(input.folder) : input.folder} && omg play`;
+          if (example) {
+            try {
+              await copyExample(home, config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL, example, root, context.progress);
+            } catch (cause) {
+              // Only what this made: the folder was empty or not there.
+              for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
+              throw cause;
+            }
+            if (!(await stat(path.join(root, PROJECT_FILE)).catch(() => undefined))) await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
+            await settleExample(example, root);
+            const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
+            await remember(await realpath(root), true);
+            return { text: `Made ${input.folder} from the example ${example.name}: ${files.join(", ")}.\n${next}`, data: { root: await realpath(root), example: example.id, files } };
+          }
+          await copyTemplate(template!, root);
           // Named after its folder: the title is what a shared game is called.
           const page = path.join(root, "index.html");
           const escaped = path.basename(root).replace(/[&<>]/g, (char) => `&#${char.charCodeAt(0)};`);
@@ -101,9 +133,26 @@ export function projectModule(): EngineModule {
           const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
           await remember(await realpath(root), true);
           return {
-            text: `Made ${input.folder} from the ${template.title} template: ${files.join(", ")}.\nNext: cd ${/\s/.test(input.folder) ? JSON.stringify(input.folder) : input.folder} && omg play`,
-            data: { root: await realpath(root), template: template.name, files },
+            text: `Made ${input.folder} from the ${template!.title} template: ${files.join(", ")}.\n${next}`,
+            data: { root: await realpath(root), template: template!.name, files },
           };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_examples",
+        command: ["examples"],
+        summary: "List the example games `omg new --example` can start from",
+        description: `Finished games from ${exampleCatalog().source.repository}: each one's name (for \`omg new <folder> --example <name>\`), title and what it is. Their files are downloaded the first time one is used and checked against their SHA-256.`,
+        risk: "read",
+        scope: "global",
+        input: Type.Object({}),
+        async run() {
+          const examples = exampleCatalog().examples;
+          if (!examples.length) return { text: "This engine came without examples.", data: { examples } };
+          const width = Math.max(...examples.map((example) => example.id.length));
+          return { text: examples.map((example) => `${example.id.padEnd(width)}  ${example.name}  ${example.description}`).join("\n"), data: { examples } };
         },
       }),
     );
