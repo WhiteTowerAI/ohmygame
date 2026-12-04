@@ -2,6 +2,7 @@ import {
   createAgentSession,
   createBashToolDefinition,
   DefaultResourceLoader,
+  estimateTokens,
   loadSkills,
   ModelRuntime,
   parseSkillBlock,
@@ -25,7 +26,7 @@ import type { RuntimeEventBus } from "../shared/events.js";
 import { terminalAgentItemId } from "../shared/turns.js";
 import type { AgentRuntimeId, ApprovalDecision, ApprovalRequestDetails } from "../shared/agent-runtimes.js";
 import { NATIVE_FAST_MODE_ENTRY, NATIVE_REASONING_ENTRY, savedConversationReasoningLevel, type StoredConversation } from "./conversations.js";
-import { isNativeAssistant, replayNativeMessages } from "./agent-runtimes/replay.js";
+import { handoffCharacterBudget, isNativeAssistant, replayNativeMessages } from "./agent-runtimes/replay.js";
 import { codingAgentHandoff, createHistoryTool, HISTORY_GUIDANCE, RECALL_HISTORY } from "./agent-runtimes/history.js";
 import { PROPOSED_PLAN_TOOL } from "./agent-runtimes/driver-context.js";
 import { invokedSkills } from "./agent-runtimes/skills.js";
@@ -414,6 +415,7 @@ export function conversationItems(
         if (result.truncated) tool.truncated = true;
         if (result.artifact) tool.artifact = result.artifact;
         if (result.images?.length) tool.images = result.images;
+        if (tool.type === "dynamicToolCall" && result.exitCode !== undefined) tool.exitCode = result.exitCode;
         if (tool.type === "dynamicToolCall" && result.lineChanges) tool.lineChanges = result.lineChanges;
         if (tool.type === "dynamicToolCall" && result.fileDiff) tool.fileDiff = result.fileDiff;
       }
@@ -2940,7 +2942,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 function toolOutput(result: unknown): Pick<
   Extract<ThreadItem, { type: "dynamicToolCall" }>,
-  "output" | "truncated" | "artifact" | "images" | "webSearch" | "lineChanges" | "fileDiff"
+  "output" | "truncated" | "artifact" | "images" | "webSearch" | "lineChanges" | "fileDiff" | "exitCode"
 > {
   const details = record(record(result)?.details);
   const artifact = toolArtifact(result);
@@ -2950,6 +2952,7 @@ function toolOutput(result: unknown): Pick<
     : [];
   const media = {
     ...fileChangeMetadata(details),
+    ...(typeof details?.exitCode === "number" && Number.isInteger(details.exitCode) ? { exitCode: details.exitCode } : {}),
     ...(artifact ? { artifact } : {}),
     ...(images.length ? { images } : {}),
     ...(webSearch ? { webSearch } : {}),
@@ -3243,9 +3246,10 @@ export async function createPiSession(
     return streamFunction(...args);
   };
   const convertToLlm = session.agent.convertToLlm;
+  let handoffProjection: { key: string; items: ThreadItem[] } | undefined;
   session.agent.convertToLlm = async (messages) => {
     // Quote recent coding agent turns as historical context for Pi's model.
-    const converted = await convertToLlm(replayNativeMessages(messages, () => {
+    const converted = await convertToLlm(replayNativeMessages(messages, (budget, included) => {
       const entries = historyEntries();
       const lastNative = entries.findLastIndex((entry) => entry.type === "message" && isNativeAssistant(entry.message));
       const nextTurn = entries.findIndex((entry, index) => index > lastNative && entry.type === "message" && entry.message.role === "user");
@@ -3255,8 +3259,12 @@ export async function createPiSession(
       // Pi's extension runner clones the messages, so find the original request by its content.
       const inContext = request && messages.some((candidate) => candidate === request || (candidate.role === "user"
         && candidate.timestamp === request.timestamp && JSON.stringify(candidate.content) === JSON.stringify(request.content)));
-      return codingAgentHandoff(conversationItems(earlier, false), !!request && !inContext);
-    }));
+      // Entry IDs identify an immutable path. Later context edits can hide items on that path.
+      const key = JSON.stringify([earlier.at(-1)?.id, ...entries.filter((entry) => entry.type === "context_edit").map((entry) => entry.id)]);
+      if (handoffProjection?.key !== key) handoffProjection = { key, items: conversationItems(earlier, false) };
+      return codingAgentHandoff(handoffProjection.items, !!request && !inContext, budget, included);
+    }, (retained) => handoffCharacterBudget(session.model?.contextWindow, session.model?.maxTokens ?? 0,
+      retained.reduce((total, message) => total + estimateTokens(message), 0))));
     return converted.map((message) => message.role === "assistant" ? normalizeAssistantMessage(message) : message);
   };
   installDeepSeekImageFiles(session, agentDir);

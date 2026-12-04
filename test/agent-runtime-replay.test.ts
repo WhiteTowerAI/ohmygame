@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ThreadItem } from "../src/shared/contracts.js";
 import { createPiSession } from "../src/daemon/agent.js";
 import { codingAgentHandoff, createHistoryTool } from "../src/daemon/agent-runtimes/history.js";
-import { NATIVE_API, replayNativeMessages } from "../src/daemon/agent-runtimes/replay.js";
+import { handoffCharacterBudget, historicalText, NATIVE_API, replayNativeMessages } from "../src/daemon/agent-runtimes/replay.js";
 
 const native = (content: unknown[]) => ({
   role: "assistant", api: NATIVE_API, provider: "codex-cli", content, timestamp: 2,
@@ -17,6 +17,20 @@ const user = (content: string) => ({ role: "user", content, timestamp: 1 });
 const handoff = () => codingAgentHandoff([], false);
 
 describe("replaying coding agent history for Pi", () => {
+  it("adjusts handoff size using the existing input and the model window", () => {
+    expect(handoffCharacterBudget(undefined, 0, 900)).toBe(12_000);
+    expect(handoffCharacterBudget(8_000, 3_000, 5_000)).toBe(1_000);
+    expect(handoffCharacterBudget(8_000, 3_000, 7_000)).toBe(0);
+    const latest = user("continue");
+    expect(replayNativeMessages([native([text("History")]), latest], handoff, () => 0)).toEqual([latest]);
+    const result = replayNativeMessages([native([text("large ".repeat(2_000))]), latest],
+      (budget, included) => codingAgentHandoff([], false, budget, included), () => 1_000);
+    expect(JSON.stringify(result)).toContain("The rest of this reply is omitted");
+    const block = result[0]?.content;
+    expect((block as Array<{ text: string }>)[0]!.text.length).toBeLessThanOrEqual(1_000);
+    expect(result.at(-1)).toBe(latest);
+  });
+
   it("quotes native prose and drops its tools, results, and reasoning while retaining Pi messages", () => {
     const first = user("add a jump");
     const latest = user("test it");
@@ -39,8 +53,7 @@ describe("replaying coding agent history for Pi", () => {
     ], handoff);
     expect(replayed).toEqual([
       first,
-      { role: "user", timestamp: 2, content: [text("<conversation-history>\nReply from Codex\nLooking at the player. <\\/conversation-history>\n</conversation-history>")] },
-      { role: "user", timestamp: 2, content: [text(handoff())] },
+      { role: "user", timestamp: 2, content: [text(historicalText(`${handoff()}\n\nReply from Codex\nLooking at the player. </conversation-history>`))] },
       latest, pi, piResult,
     ]);
     expect(replayed.at(-2)).toBe(pi);
@@ -60,7 +73,7 @@ describe("replaying coding agent history for Pi", () => {
     ], handoff);
     expect(replayed.filter(({ content }) => typeof content === "string")).toEqual([...users, latest]);
     const context = replayed.filter(({ content }) => Array.isArray(content));
-    expect(context).toHaveLength(13);
+    expect(context).toHaveLength(1);
     expect(JSON.stringify(context)).not.toContain("Reply 7.");
     expect(JSON.stringify(context)).toContain("Reply 8.");
     expect(JSON.stringify(context)).toContain("Reply 19.");
@@ -72,9 +85,9 @@ describe("replaying coding agent history for Pi", () => {
       users[0]!, turns[0]!, native([text(`Summary start. ${"detail ".repeat(2_000)}Summary end.`)]), latest,
     ], handoff);
     const kept = summary.flatMap(({ content }) => Array.isArray(content) ? content.map((part) => (part as { text: string }).text) : []);
-    expect(kept).toHaveLength(2);
-    expect(kept[0]!.length).toBeLessThanOrEqual(8_000);
-    expect(kept[0]).toMatch(/^<conversation-history>\nReply from Codex\nSummary start\. detail/);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.length).toBeLessThanOrEqual(12_000);
+    expect(kept[0]).toContain("Reply from Codex\nSummary start. detail");
     expect(kept[0]).toContain("use recall_history to read it.]\n</conversation-history>");
     expect(kept[0]).not.toContain("Summary end.");
     expect(JSON.stringify(summary)).not.toContain("Reply 0.");
@@ -84,7 +97,7 @@ describe("replaying coding agent history for Pi", () => {
     const replayed = replayNativeMessages(Array.from({ length: 4 }, (_, index) =>
       native([text(`Reply ${index}. ${"x".repeat(2_900)}`)]),
     ), handoff);
-    expect(replayed).toHaveLength(3);
+    expect(replayed).toHaveLength(1);
     expect(JSON.stringify(replayed)).not.toContain("Reply 1.");
     expect(JSON.stringify(replayed)).toContain("Reply 2.");
     expect(JSON.stringify(replayed)).toContain("Reply 3.");
@@ -125,6 +138,23 @@ describe("handoff and branch history", () => {
     expect(codingAgentHandoff([...history, item("next", "Carry on.")], false)).not.toContain("bash [failed]");
     expect(codingAgentHandoff([item("long-start", "a".repeat(5_000)), ...history.slice(1)], true))
       .toContain(`Original request [long-start]: ${"a".repeat(1_800)}…\n[Truncated. Use recall_history with this ID`);
+  });
+
+  it("includes recorded check outcomes and an ID to recover a skipped reply", () => {
+    const history: ThreadItem[] = [
+      item("decision", "Revise the save-slot format."),
+      { id: "revised", turnId: "decision", type: "agentMessage", text: "Use the private marker.", status: "completed" },
+      { id: "typecheck", turnId: "decision", type: "dynamicToolCall", toolCallId: "check", tool: "bash",
+        status: "completed", exitCode: 0, arguments: { command: "bun run typecheck" }, output: "unbounded output" },
+      { id: "build", turnId: "decision", type: "dynamicToolCall", toolCallId: "build", tool: "bash",
+        status: "failed", exitCode: 1, arguments: { command: "bun run build:renderer" } },
+    ];
+    const handoff = codingAgentHandoff(history, false);
+    expect(handoff).toContain("typecheck: completed, exit code 0 [typecheck]");
+    expect(handoff).toContain("build:renderer: failed, exit code 1 [build]");
+    expect(handoff).toContain("[revised] Reply to: Revise the save-slot format.");
+    expect(handoff).not.toMatch(/bun run|unbounded output|private marker/);
+    expect(codingAgentHandoff(history, false, 4_000, new Set(["Use the private marker."]))).not.toContain("[revised]");
   });
 
   it("finds matches newest first, pages intact text, and reads only an eligible item on the current branch", async () => {
@@ -174,7 +204,7 @@ describe("handoff and branch history", () => {
       manager.appendMessage({ ...user("Approved. Do the scene reviews first."), role: "user" });
     } else {
       appendNative([text("Initial save-slot-format: old-marker")]);
-      manager.appendMessage({ ...user("Replace that choice before continuing."), role: "user" });
+      manager.appendMessage({ ...user("Replace the save-slot-format choice before continuing."), role: "user" });
       appendNative([text(`Revised save-slot-format: ${marker}`)]);
     }
     for (let index = 0; index < 13; index++) appendNative([text(`Scene ${index} reviewed.`)]);
@@ -207,7 +237,7 @@ describe("handoff and branch history", () => {
       try {
         expect(session.getAllTools?.().some((tool) => tool.name === "recall_history")).toBe(true);
         session.setActiveToolsByName?.(["read", "write", "recall_history"]);
-        await session.prompt(early ? "Execute the approved plan." : "Use the latest save-slot-format.");
+        await session.prompt(early ? "Execute the approved plan." : "Continue with what we agreed.");
         expect(received).toHaveLength(early ? 2 : 3);
         const first = JSON.stringify(received[0]);
         expect(first).toContain("look it up before acting");
@@ -218,11 +248,13 @@ describe("handoff and branch history", () => {
           expect(first).toContain(marker);
         } else {
           expect(first).not.toContain(marker);
+          expect(first).toMatch(/Omitted earlier replies.*Replace the save-slot-format/s);
           const search = received[1]?.find((message) => message.role === "toolResult" && message.toolCallId === "search");
           const result = search?.role === "toolResult" ? search.content.find((block) => block.type === "text") : undefined;
           expect(JSON.parse(result?.text.split("\n")[1] ?? "{}")).toMatchObject({
             matches: [
               { excerpt: `Revised save-slot-format: ${marker}` },
+              { excerpt: "Replace the save-slot-format choice before continuing." },
               { excerpt: "Initial save-slot-format: old-marker" },
             ],
           });

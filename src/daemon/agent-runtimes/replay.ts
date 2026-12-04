@@ -7,7 +7,14 @@ import { record } from "./driver-context.js";
 export const NATIVE_API = "ohmygame-native";
 
 const MAX_RECENT_ITEMS = 12;
-const MAX_RECENT_TEXT = 8_000;
+const DEFAULT_HANDOFF_CHARS = 12_000;
+const MAX_HANDOFF_CHARS = 24_000;
+
+export function handoffCharacterBudget(window: number | undefined, maxOutput: number, input: number): number {
+  if (!window || !Number.isFinite(window)) return DEFAULT_HANDOFF_CHARS;
+  const reserve = Math.max(Math.ceil(window / 8), Math.min(maxOutput, Math.ceil(window / 4)));
+  return Math.min(MAX_HANDOFF_CHARS, Math.max(0, window - reserve - input));
+}
 const TRUNCATED_REPLY = "[The rest of this reply is omitted; use recall_history to read it.]";
 
 export function isNativeAssistant(message: unknown): boolean {
@@ -19,10 +26,12 @@ export function isNativeAssistant(message: unknown): boolean {
  * results never become assistant examples or tool messages in a Pi request. */
 export function replayNativeMessages<Message>(
   messages: readonly Message[],
-  handoff: () => string,
+  handoff: (budget: number, included: ReadonlySet<string>) => string,
+  budgetFor: (retained: readonly Message[]) => number = () => DEFAULT_HANDOFF_CHARS,
 ): Array<Message | UserMessage> {
   const nativeCalls = new Set<string>();
-  const replayed: Array<{ message: Message } | { text: string; timestamp: number }> = [];
+  const retained: Message[] = [];
+  const replies: Array<{ agent: string; text: string }> = [];
   let handoffIndex = -1;
   let handoffTime = 0;
   for (const message of messages) {
@@ -42,54 +51,56 @@ export function replayNativeMessages<Message>(
         if (part?.type === "toolCall" && typeof part.id === "string") nativeCalls.add(part.id);
       }
       if (lines.length > 0) {
-        replayed.push({ text: `Reply from ${agent}\n${lines.join("\n\n")}`, timestamp });
+        replies.push({ agent, text: lines.join("\n\n") });
       }
-      handoffIndex = replayed.length;
+      handoffIndex = retained.length;
       handoffTime = timestamp;
     } else if (data?.role === "toolResult" && typeof data.toolCallId === "string" && nativeCalls.delete(data.toolCallId)) {
-      handoffIndex = replayed.length;
+      handoffIndex = retained.length;
     } else {
-      replayed.push({ message });
+      retained.push(message);
     }
   }
   if (handoffIndex === -1) return messages.slice();
 
-  const selected = new Map<number, string>();
-  let remaining = MAX_RECENT_TEXT;
-  for (let index = replayed.length - 1; index >= 0 && selected.size < MAX_RECENT_ITEMS; index--) {
-    const entry = replayed[index]!;
-    if ("message" in entry) continue;
-    let excerpt = historicalText(entry.text);
-    // The newest reply often holds the summary the next request builds on. Keep its start rather than drop it.
-    if (excerpt.length > remaining && selected.size === 0) excerpt = truncatedText(entry.text, remaining);
-    if (excerpt.length > remaining) continue;
-    selected.set(index, excerpt);
-    remaining -= excerpt.length;
+  const budget = budgetFor(retained);
+  if (budget < 256) return retained;
+  // Leave room for the handoff facts and the index of omitted records.
+  const factsBudget = Math.floor(budget / 2);
+  let remaining = budget - factsBudget;
+  const excerpts: string[] = [];
+  const included = new Set<string>();
+  for (let index = replies.length - 1; index >= 0 && excerpts.length < MAX_RECENT_ITEMS; index--) {
+    const { agent, text } = replies[index]!;
+    const full = `Reply from ${agent}\n${text}`;
+    let excerpt = full;
+    if (historicalText(excerpt).length > remaining && excerpts.length === 0) {
+      excerpt = truncatedText(full, remaining);
+    }
+    const cost = historicalText(excerpt).length + 2;
+    if (!excerpt || cost > remaining) continue;
+    excerpts.push(excerpt);
+    remaining -= cost;
+    if (excerpt === full) included.add(text);
   }
 
-  const toMessage = (text: string, timestamp: number): UserMessage => ({
-    role: "user", content: [{ type: "text", text }], timestamp,
-  });
-  const output: Array<Message | UserMessage> = [];
-  for (let index = 0; index <= replayed.length; index++) {
-    if (index === handoffIndex) output.push(toMessage(handoff(), handoffTime));
-    const entry = replayed[index];
-    if (!entry) break;
-    if ("message" in entry) output.push(entry.message);
-    else if (selected.has(index)) output.push(toMessage(selected.get(index)!, entry.timestamp));
-  }
-  return output;
+  const facts = handoff(factsBudget + remaining, included);
+  const text = historicalText([facts, ...excerpts.reverse()].filter(Boolean).join("\n\n"));
+  const message: UserMessage = { role: "user", content: [{ type: "text", text }], timestamp: handoffTime };
+  return [...retained.slice(0, handoffIndex), message, ...retained.slice(handoffIndex)];
 }
 
 function truncatedText(text: string, limit: number): string {
-  let end = Math.max(0, limit - historicalText(`\n${TRUNCATED_REPLY}`).length);
-  for (;;) {
-    if (end > 0 && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
-    const excerpt = historicalText(`${text.slice(0, end)}\n${TRUNCATED_REPLY}`);
-    // Escaping a closing tag lengthens the text; shorten until it fits.
-    if (excerpt.length <= limit || end === 0) return excerpt;
-    end = Math.max(0, end - (excerpt.length - limit));
+  const suffix = `\n${TRUNCATED_REPLY}`;
+  let end = limit - historicalText(suffix).length - 2;
+  while (end > 0) {
+    if (/[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+    const excerpt = text.slice(0, end) + suffix;
+    const excess = historicalText(excerpt).length + 2 - limit;
+    if (excess <= 0) return excerpt;
+    end -= excess;
   }
+  return "";
 }
 
 export function historicalText(text: string): string {

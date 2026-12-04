@@ -251,16 +251,20 @@ prompt context and do not make another model call.
 An explicitly expired/not-found native resume receives one fresh-context retry,
 without appending the user message twice. Other failures remain visible.
 Moving back to Pi uses the shared messages; native hidden state is not imported.
-Pi receives a bounded handoff and recent CLI replies as attributed historical
-context (`replay.ts`, `history.ts`). The handoff has up to 4,000 characters for
-the original request if needed, the latest proposed plan, explicit answers,
-outstanding tool failures and a few changed files; a request or plan over 1,800
-characters keeps its start and points to `recall_history`. Recent replies use
-up to 8,000 characters and 12 assistant records, preserving the order of the
-selected replies. The newest reply is cut to fit with a `recall_history`
-pointer; older records that do not fit are skipped. CLI tool arguments,
-outputs and reasoning are excluded from automatic replay. Pi uses its own
-tools and verifies their results.
+Pi receives one attributed handoff before continuing (`replay.ts`, `history.ts`).
+It includes the original request if needed, the latest proposed plan, explicit
+answers, recorded check outcomes, and a few changed files. It also includes
+recent CLI replies and an index of older replies with item IDs for recall.
+A recorded command exit code is included when available. Older records can
+still show that the tool completed or failed. The handoff excludes raw
+commands, tool outputs and reasoning. Pi uses its own tools and verifies
+their results.
+
+The handoff budget accounts for the selected model window and estimates the
+input already in context. It falls back to 12,000 characters without a known
+window and is capped at 24,000. A long original request, plan or latest reply
+may be excerpted with instructions to recall the rest. Pi can attach the same
+handoff to full-context requests while the CLI history remains in its context.
 
 When a conversation contains CLI history, Pi can search the active branch
 before the current request with `recall_history` and read saved chat items by
