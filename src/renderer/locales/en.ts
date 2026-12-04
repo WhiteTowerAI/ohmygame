@@ -1082,7 +1082,6 @@ const en = {
     quickAccess: "Quick access",
     newProject: "New project",
     projectConversations: "{{name}} conversations",
-    editedAgo: "Edited {{time}}",
     showQuickAccess: "Show quick access",
     hideQuickAccess: "Hide quick access",
     projectListMenu: "Project list options",

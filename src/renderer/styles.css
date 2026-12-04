@@ -6307,6 +6307,13 @@ button {
   font-size: var(--text-sm);
 }
 
+/* One rule above the links, not one per link. */
+.conversation-archive-link + .conversation-archive-link {
+  margin-top: 0;
+  box-shadow: none;
+  border-radius: var(--radius-sm);
+}
+
 .conversation-archive-back:hover,
 .conversation-archive-link:hover:not(:disabled) {
   background: var(--color-hover);
@@ -8307,7 +8314,6 @@ summary.work-summary:hover {
   border-bottom: 1px solid var(--color-border);
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
-  text-transform: capitalize;
 }
 
 .markdown-code-header button {

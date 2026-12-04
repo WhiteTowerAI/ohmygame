@@ -1067,7 +1067,6 @@ const zhCN: typeof en = {
     quickAccess: "快捷访问",
     newProject: "新建项目",
     projectConversations: "{{name}} 的对话",
-    editedAgo: "编辑于{{time}}",
     showQuickAccess: "展开快捷访问",
     hideQuickAccess: "收起快捷访问",
     projectListMenu: "项目列表选项",
