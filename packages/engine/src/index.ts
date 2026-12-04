@@ -20,3 +20,4 @@ export { buildGame, gameContents, writeZip, MAX_SHARE_BYTES, type GameContents }
 export { chatModule, Chats, describeItem, type AgentDriver, type ChatOptions, type DriverSession, type DriverSink, type StartOptions } from "./chat/module.ts";
 export { fakeDriver } from "./chat/fake.ts";
 export { claudeDriver, claudePath, describeTool, type ClaudeOptions } from "./chat/claude.ts";
+export { codexDriver, codexPath, type CodexOptions } from "./chat/codex.ts";

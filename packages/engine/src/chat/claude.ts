@@ -4,11 +4,10 @@
 // commands by Claude Code and about spending and publishing by the engine. The person's own Claude Code
 // settings, sign-in and Skills apply.
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import type { AgentDriver, DriverSink } from "./driver.ts";
+import { type AgentDriver, type DriverSink, findProgram } from "./driver.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -22,17 +21,8 @@ export interface ClaudeOptions {
   command?: string[];
 }
 
-/** Where Claude Code is: `OMG_CLAUDE`, the PATH, or where its installers put it (apps started from Finder lack the shell's PATH). */
-export function claudePath(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.OMG_CLAUDE) return env.OMG_CLAUDE;
-  const home = os.homedir();
-  const folders = [...(env.PATH ?? "").split(path.delimiter), path.join(home, ".local/bin"), path.join(home, ".claude/local"), "/opt/homebrew/bin", "/usr/local/bin"];
-  for (const folder of folders) {
-    const candidate = folder && path.join(folder, "claude");
-    if (candidate && existsSync(candidate)) return candidate;
-  }
-  return "claude";
-}
+/** Where Claude Code is: `OMG_CLAUDE`, the PATH, or where its installers put it. */
+export const claudePath = (env: NodeJS.ProcessEnv = process.env) => findProgram("claude", env.OMG_CLAUDE, [path.join(os.homedir(), ".claude/local")], env);
 
 /** One line a person reads for a tool call, e.g. "Ran omg play" or "Edited game.js". */
 export function describeTool(name: string, input: Message, cwd: string): string {

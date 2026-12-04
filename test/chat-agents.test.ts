@@ -1,0 +1,211 @@
+// The Claude Code and Codex drivers (M6 tasks 3 and 4) against test/fixtures/fake-claude.ts and fake-codex.ts,
+// which speak what Claude Code 2.1.336 and codex-cli 0.172.0 spoke in experiments/H9; and paid calls an agent
+// makes from a chat waiting for the person there.
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+
+import { type AgentDriver, chatModule, claudeDriver, codexDriver, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
+import type { ChatItem, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
+
+const root = path.resolve(import.meta.dirname, "..");
+const omg = path.join(root, "crates/omg/target/debug/omg");
+
+/** Each agent, its fake, and what differs in what it says. */
+const AGENTS = [
+  {
+    name: "claude",
+    title: "Claude Code",
+    driver: (command: string[]) => claudeDriver({ command }),
+    fake: "fake-claude.ts",
+    argsEnv: "FAKE_CLAUDE_ARGS",
+    setting: "OMG_CLAUDE",
+    edited: "tool:Wrote notes.txt",
+    allowedAlways: "  ? [2] Run rm -rf build (Remove the build folder): always\n  · Ran rm -rf build\nClaude Code: Allowed always.",
+    denied: /Claude Code: Denied: The person said no\.$/,
+    spent: /Claude Code: omg said: Done after 10 ms$/,
+    refusedSpend: "· Ran omg test slow 10 (failed)",
+    checkArgs(args: string[]) {
+      expect(args.slice(0, 5)).toEqual(["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
+      expect(args).toEqual(expect.arrayContaining(["--permission-prompt-tool", "stdio", "--permission-mode", "acceptEdits", "Bash(omg:*)", "--append-system-prompt"]));
+    },
+  },
+  {
+    name: "codex",
+    title: "Codex",
+    driver: (command: string[]) => codexDriver({ command }),
+    fake: "fake-codex.ts",
+    argsEnv: "FAKE_CODEX_ARGS",
+    setting: "OMG_CODEX",
+    edited: "tool:Edited notes.txt",
+    allowedAlways: "  · Ran rm -rf build\n  ? [3] Run rm -rf build (Remove the build folder): always\nCodex: Allowed for the session.",
+    denied: /Codex: Declined \(decline\)\.$/,
+    spent: /Codex: ohmygame said: Done after 10 ms$/,
+    refusedSpend: "· Used OhMyGame: test_slow (failed)",
+    checkArgs(args: string[]) {
+      expect(args[0]).toBe("app-server");
+      expect(args).toEqual(expect.arrayContaining([`mcp_servers.ohmygame.command=${JSON.stringify(omg)}`, 'mcp_servers.ohmygame.args=["mcp"]', 'mcp_servers.ohmygame.default_tools_approval_mode="approve"']));
+      expect(args.find((arg) => arg.startsWith("mcp_servers.ohmygame.env="))).toMatch(/^mcp_servers\.ohmygame\.env=\{OMG_HOME=".+",OMG_CHAT="[a-z0-9]+"\}$/);
+    },
+  },
+] as const;
+
+let temp: string;
+let project: string;
+let argsFile: string;
+let engine: RunningEngine;
+let client: EngineClient;
+
+beforeAll(() => {
+  execFileSync("cargo", ["build", "-q", "--manifest-path", path.join(root, "crates/omg/Cargo.toml")], { stdio: "inherit" });
+  // The fakes run omg as the agents would (Claude's Bash tool; Codex's MCP server, set to OMG_CLI as `omg` sets it
+  // for the engine); omg finds the engine through the OMG_HOME the chat gives it.
+  process.env.OMG_BIN = omg;
+  process.env.OMG_CLI = omg;
+}, 180_000);
+afterAll(() => {
+  for (const name of ["OMG_BIN", "OMG_CLI", "FAKE_CLAUDE_ARGS", "FAKE_CODEX_ARGS"]) delete process.env[name];
+});
+
+type Turn = { chat: ChatSummary; items: ChatItem[] };
+const send = async (text: string) => (await client.run("chat_send", { text })).data as Turn;
+const texts = (items: ChatItem[]) => items.map((item) => `${item.kind}:${"text" in item ? item.text : "title" in item ? item.title : ""}`);
+const sessionOf = (chat: string) => [...readFileSync(path.join(project, ".ohmygame/chats", `${chat}.jsonl`), "utf8").matchAll(/"session":"([^"]+)"/g)].at(-1)?.[1];
+
+/** Sends without waiting; resolves with the question the turn stops on, and a way to finish the turn. */
+async function sendAndAsk(text: string): Promise<{ question: ChatItem & { kind: "confirm" }; job: JobState; finish(): Promise<string> }> {
+  const response = await client.call("chat_send", { text }, { wait: 0 });
+  if (!("job" in response)) throw new Error(`Expected a job, got ${JSON.stringify(response)}`);
+  const job = response.job;
+  for (let tries = 0; tries < 500; tries++) {
+    const { items } = (await client.run("chat_show")).data as { items: ChatItem[] };
+    const question = items.findLast((item) => item.kind === "confirm" && !item.answer);
+    if (question?.kind === "confirm")
+      return {
+        question,
+        job,
+        finish: async () => {
+          const done = await client.job(job.id, 10_000);
+          if ("result" in done) return done.result.text;
+          if ("error" in done) return `error: ${done.error.message}`;
+          throw new Error("The turn didn't end");
+        },
+      };
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("No question came");
+}
+
+describe.each(AGENTS)("$title", (agent) => {
+  async function start(command = [process.execPath, path.join(root, "test/fixtures", agent.fake)]) {
+    const drivers: Record<string, AgentDriver> = { [agent.name]: agent.driver(command) };
+    engine = await startEngine({ home: path.join(temp, "home"), testEntries: true, modules: [chatModule({ drivers })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+  }
+
+  beforeEach(async () => {
+    temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), `omg-chat-${agent.name}-`)));
+    project = path.join(temp, "game");
+    mkdirSync(project);
+    writeFileSync(path.join(project, "ohmygame.json"), "{}\n");
+    argsFile = path.join(temp, "args.json");
+    process.env[agent.argsEnv] = argsFile;
+    await start();
+  });
+
+  afterEach(async () => {
+    await engine.close();
+    rmSync(temp, { recursive: true, force: true });
+  });
+
+  test("replies stream in, it starts as the chat needs, and a new process resumes its session", async () => {
+    const first = await send("hello");
+    expect(texts(first.items)).toEqual(["user:hello", `agent:You said: hello`]);
+    agent.checkArgs(JSON.parse(readFileSync(argsFile, "utf8")) as string[]);
+    const session = sessionOf(first.chat.id);
+    expect(session).toBeTruthy();
+
+    expect(texts((await send("edit the notes")).items)).toEqual(["user:edit the notes", agent.edited, "agent:Wrote it."]);
+    expect(existsSync(path.join(project, "notes.txt"))).toBe(true);
+
+    // A new engine starts a new process, which picks the conversation up where it was.
+    await engine.close();
+    await start();
+    await send("are you back?");
+    expect(sessionOf(first.chat.id)).toBe(session);
+    if (agent.name === "claude") expect(JSON.parse(readFileSync(argsFile, "utf8"))).toEqual(expect.arrayContaining(["--resume", session]));
+  });
+
+  test.runIf(agent.name === "codex")("a thread Codex no longer has starts over", async () => {
+    const first = await send("hello");
+    await engine.close();
+    appendFileSync(path.join(project, ".ohmygame/chats", `${first.chat.id}.jsonl`), `${JSON.stringify({ meta: { session: "gone-1" } })}\n`);
+    await start();
+    expect(texts((await send("still there?")).items)).toEqual(["user:still there?", "agent:You said: still there?"]);
+    expect(sessionOf(first.chat.id)).not.toBe("gone-1");
+  });
+
+  test("its permission requests become questions in the chat", async () => {
+    const asked = await sendAndAsk("run the cleanup");
+    expect(asked.question).toMatchObject({ title: "Run rm -rf build", detail: "Remove the build folder", always: true });
+    await client.run("chat_answer", { question: asked.question.id, answer: "always" });
+    expect(await asked.finish()).toBe(agent.allowedAlways);
+
+    const refused = await sendAndAsk("run it again");
+    await client.run("chat_answer", { question: refused.question.id, answer: "no" });
+    expect(await refused.finish()).toMatch(agent.denied);
+  });
+
+  test("stopping interrupts the turn; a crash is told in the chat and the next message starts it again", async () => {
+    const response = await client.call("chat_send", { text: "slow please" }, { wait: 300 });
+    expect("job" in response).toBe(true);
+    await client.run("chat_stop");
+    const job = (response as { job: JobState }).job;
+    const done = await client.job(job.id, 10_000);
+    expect("result" in done && done.result.text).toMatch(new RegExp(`^${agent.title}: 1\n.*\n {2}— Stopped\\.$`, "s"));
+
+    const crashed = await client.run("chat_send", { text: "die now" }).catch((cause: EngineCallError) => cause.body);
+    expect(crashed).toMatchObject({ code: "failed", message: `${agent.title} quit (3): boom: the fake ran out of luck` });
+    expect(texts((await send("hello again")).items)).toEqual(["user:hello again", "agent:You said: hello again"]);
+  });
+
+  test("without the agent the chat says how to fix it", async () => {
+    await engine.close();
+    await start([path.join(temp, "no-agent")]);
+    const failed = await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body);
+    expect(failed).toMatchObject({ code: "failed", message: expect.stringMatching(new RegExp(`^Could not run ${agent.title} \\(.*no-agent\\): .*set ${agent.setting}`)) });
+  });
+
+  // Calls an agent makes from a chat.
+  test("spending from a chat waits for the person there, whatever the agent passes", async () => {
+    const yes = await sendAndAsk("spend some money");
+    expect(yes.question).toMatchObject({ title: "Spend credits: omg test slow", always: false });
+    await client.run("chat_answer", { question: yes.question.id, answer: "yes" });
+    expect(await yes.finish()).toMatch(agent.spent);
+
+    const no = await sendAndAsk("spend some more");
+    await client.run("chat_answer", { question: no.question.id, answer: "no" });
+    const said = await no.finish();
+    expect(said).toContain(agent.refusedSpend);
+    expect(said).toContain("The person said no in the chat.");
+  });
+
+  test("an agent can't answer a chat's questions, and outside a chat nothing changes", async () => {
+    const asked = await sendAndAsk("run the cleanup");
+    const { id } = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0]!;
+    const response = await fetch(`${engine.url}/v1/call/chat_answer`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(project), "x-omg-chat": id },
+      body: JSON.stringify({ question: asked.question.id, answer: "yes" }),
+    });
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+    await client.run("chat_stop");
+    await asked.finish();
+
+    // Without the header, --yes still works as before.
+    expect((await client.run("test_publish", { title: "x" }, { yes: true })).text).toBe("Published “x”.");
+  });
+});

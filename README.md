@@ -108,8 +108,11 @@ Claude Code (`--agent claude`, found on the PATH, in `~/.local/bin` or at
 `OMG_CLAUDE`) runs with your own settings and sign-in, in `acceptEdits` mode
 with `omg` allowed: it asks in the chat before other commands, and the engine
 asks there before anything an agent does from a chat spends credits or
-publishes, whatever flags it passes. An agent can't answer a chat's
-questions. Codex comes next.
+publishes, whatever flags it passes. Codex (`--agent codex`, or at
+`OMG_CODEX`) runs as `codex app-server` with your own settings, in the
+`workspace-write` sandbox with `on-request` approvals; its sandbox can't reach
+the engine, so it gets `omg mcp` for this chat, and the same questions come
+to the chat. An agent can't answer a chat's questions.
 
 `omg` exits 0 ok, 1 failed, 2 usage, 3 unavailable, 4 sign-in needed,
 5 still running (prints the job), 6 outcome unknown, 7 needs `--yes`.

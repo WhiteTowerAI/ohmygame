@@ -1,0 +1,274 @@
+// Drives Codex for a chat (H9): one `codex app-server` per chat, JSON-RPC a line at a time on stdin and stdout.
+// The chat is a Codex thread in the project with the `workspace-write` sandbox and `on-request` approvals: its
+// command and file approvals become questions in the chat. Codex's sandbox can't reach the engine on 127.0.0.1,
+// so it uses OhMyGame through `omg mcp`, registered for this process with the chat's OMG_HOME and OMG_CHAT, so
+// spending and publishing ask in the chat as they do for Claude Code. The person's own Codex settings apply.
+import { type ChildProcess, spawn } from "node:child_process";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import { type AgentDriver, type DriverSink, findProgram, type StartOptions } from "./driver.ts";
+
+/** Told to Codex on top of its own instructions. Agents read English. */
+const INSTRUCTIONS =
+  "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with `play`); the `omg` command can't reach OhMyGame from your sandbox. Spending credits and publishing ask the person in the chat; when they say no, don't try again unless they ask.";
+const STOP_GRACE_MS = 3_000;
+const REQUEST_TIMEOUT_MS = 60_000;
+
+type Message = Record<string, any>;
+
+export interface CodexOptions {
+  /** The program and its first arguments; by default `codex` found as `codexPath()` does. */
+  command?: string[];
+}
+
+/** Where Codex is: `OMG_CODEX`, the PATH, or where its installers put it. */
+export const codexPath = (env: NodeJS.ProcessEnv = process.env) => findProgram("codex", env.OMG_CODEX, [], env);
+
+/** `-c` settings for this process: the engine as an MCP server that may run its tools without asking Codex's own approval. */
+function mcpSettings(start: StartOptions): string[] {
+  const omg = start.env.OMG_CLI ?? process.env.OMG_CLI ?? "omg";
+  const env = Object.entries({ OMG_HOME: start.env.OMG_HOME, OMG_CHAT: start.env.OMG_CHAT })
+    .filter(([, value]) => value)
+    .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+    .join(",");
+  return [
+    `mcp_servers.ohmygame.command=${JSON.stringify(omg)}`,
+    'mcp_servers.ohmygame.args=["mcp"]',
+    `mcp_servers.ohmygame.env={${env}}`,
+    // The engine asks the person itself about anything that spends or publishes.
+    'mcp_servers.ohmygame.default_tools_approval_mode="approve"',
+  ].flatMap((setting) => ["-c", setting]);
+}
+
+/** A shell command as the person typed it: without the `zsh -lc '…'` Codex wraps it in. */
+function command(text: unknown): string {
+  const raw = String(text ?? "");
+  const wrapped = /^\S*\/?(?:ba|z)?sh -lc (['"])([\s\S]*)\1$/.exec(raw);
+  const line = (wrapped ? wrapped[2]! : raw).split("\n")[0]!.trim();
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
+
+const short = (text: unknown) => {
+  const trimmed = String(text ?? "").trim();
+  return trimmed.length > 300 ? `${trimmed.slice(0, 299)}…` : trimmed;
+};
+
+export function codexDriver(options: CodexOptions = {}): AgentDriver {
+  return {
+    title: "Codex",
+    start(start, sink) {
+      const [program, ...first] = options.command ?? [codexPath()];
+      const child = spawn(program!, [...first, "app-server", ...mcpSettings(start)], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+      return new CodexSession(child, program!, start, sink);
+    },
+  };
+}
+
+class CodexSession {
+  readonly #child: ChildProcess;
+  readonly #sink: DriverSink;
+  readonly #cwd: string;
+  readonly #pending = new Map<number, { resolve(result: Message): void; reject(error: Error): void }>();
+  /** Agent messages whose text came as deltas. */
+  readonly #streamed = new Set<string>();
+  readonly #ready: Promise<string>;
+  #next = 0;
+  #turn: string | undefined;
+  #stopWanted = false;
+  #closing = false;
+  #stderr = "";
+  readonly #exited: Promise<void>;
+
+  constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink) {
+    this.#child = child;
+    this.#sink = sink;
+    this.#cwd = start.cwd;
+    child.stdin!.on("error", () => {});
+    child.stderr!.on("data", (chunk: Buffer) => {
+      this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000);
+    });
+    createInterface({ input: child.stdout! }).on("line", (line) => {
+      if (!line.trim()) return;
+      let message: Message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        return;
+      }
+      this.#handle(message);
+    });
+    let failed = false;
+    this.#exited = new Promise((resolve) => {
+      child.once("error", (cause) => {
+        failed = true;
+        this.#failPending(cause.message);
+        sink.exited(`Could not run Codex (${program}): ${cause.message}. Install it, or set OMG_CODEX to where it is.`);
+        resolve();
+      });
+      child.once("exit", (code, signal) => {
+        if (failed) return;
+        this.#failPending("Codex quit");
+        if (!this.#closing) {
+          const said = this.#stderr.trim().split("\n").slice(-3).join(" ");
+          sink.exited(`Codex quit (${code ?? signal})${said ? `: ${said}` : "."}`);
+        } else sink.exited();
+        resolve();
+      });
+    });
+    this.#ready = this.#open(start);
+    this.#ready.catch(() => {});
+  }
+
+  /** Starts Codex's side: the handshake, then the chat's thread, resumed when it has one. */
+  async #open(start: StartOptions): Promise<string> {
+    await this.#request("initialize", { clientInfo: { name: "ohmygame", title: "OhMyGame", version: "0.1.0" }, capabilities: null });
+    this.#notify("initialized");
+    const settings = { cwd: start.cwd, approvalPolicy: "on-request", sandbox: "workspace-write", developerInstructions: INSTRUCTIONS };
+    let thread: Message | undefined;
+    if (start.resume) thread = await this.#request("thread/resume", { threadId: start.resume, ...settings, excludeTurns: true }).catch(() => undefined);
+    // A thread Codex no longer has starts over; the chat's record keeps what was said.
+    thread ??= await this.#request("thread/start", settings);
+    const id = String(thread.thread?.id ?? "");
+    if (!id) throw new Error("Codex started no thread.");
+    this.#sink.session(id);
+    return id;
+  }
+
+  send(text: string): void {
+    this.#stopWanted = false;
+    void (async () => {
+      try {
+        const threadId = await this.#ready;
+        const started = await this.#request("turn/start", { threadId, input: [{ type: "text", text, text_elements: [] }] });
+        this.#turn = started.turn?.id;
+        if (this.#stopWanted) this.stop();
+      } catch (cause) {
+        this.#sink.ended({ error: `Codex couldn't take the message: ${cause instanceof Error ? cause.message : String(cause)}` });
+      }
+    })();
+  }
+
+  stop(): void {
+    this.#stopWanted = true;
+    if (!this.#turn) return;
+    void this.#ready.then((threadId) => this.#request("turn/interrupt", { threadId, turnId: this.#turn })).catch(() => {});
+  }
+
+  async close(): Promise<void> {
+    this.#closing = true;
+    this.#child.stdin!.end();
+    const timer = setTimeout(() => this.#child.kill("SIGKILL"), STOP_GRACE_MS);
+    this.#child.kill("SIGTERM");
+    await this.#exited;
+    clearTimeout(timer);
+  }
+
+  #write(message: Message): void {
+    if (this.#child.stdin!.writable) this.#child.stdin!.write(`${JSON.stringify(message)}\n`);
+  }
+
+  #notify(method: string, params?: Message): void {
+    this.#write({ method, ...(params ? { params } : {}) });
+  }
+
+  #request(method: string, params: Message): Promise<Message> {
+    const id = ++this.#next;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        reject(new Error(`Codex didn't answer ${method}`));
+      }, REQUEST_TIMEOUT_MS);
+      this.#pending.set(id, {
+        resolve: (result) => {
+          clearTimeout(timer);
+          resolve(result);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+      this.#write({ id, method, params });
+    });
+  }
+
+  #failPending(reason: string): void {
+    for (const { reject } of this.#pending.values()) reject(new Error(reason));
+    this.#pending.clear();
+  }
+
+  #handle(message: Message): void {
+    // A response to one of ours.
+    if (message.id !== undefined && message.method === undefined) {
+      const pending = this.#pending.get(message.id);
+      this.#pending.delete(message.id);
+      if (message.error) pending?.reject(new Error(String(message.error.message ?? "Codex refused")));
+      else pending?.resolve(message.result ?? {});
+      return;
+    }
+    // A request from Codex: it waits for our answer.
+    if (message.id !== undefined) return void this.#answer(message);
+    const params: Message = message.params ?? {};
+    switch (message.method) {
+      case "item/agentMessage/delta":
+        this.#streamed.add(params.itemId);
+        this.#sink.text(params.itemId, String(params.delta ?? ""));
+        return;
+      case "item/started":
+      case "item/completed":
+        return this.#item(params.item ?? {}, message.method === "item/completed");
+      case "turn/completed": {
+        const turn: Message = params.turn ?? {};
+        if (turn.id && this.#turn && turn.id !== this.#turn) return;
+        this.#turn = undefined;
+        if (turn.status === "interrupted") return this.#sink.ended({ stopped: true });
+        if (turn.status === "failed") return this.#sink.ended({ error: String(turn.error?.message ?? "Codex couldn't finish.") });
+        return this.#sink.ended({});
+      }
+    }
+  }
+
+  #item(item: Message, completed: boolean): void {
+    const status = (value: unknown): "running" | "done" | "failed" =>
+      !completed || value === "inProgress" ? "running" : value === "completed" ? "done" : "failed";
+    switch (item.type) {
+      case "agentMessage":
+        if (completed && item.text && !this.#streamed.has(item.id)) this.#sink.text(item.id, String(item.text));
+        return;
+      case "commandExecution": {
+        const done = status(item.status);
+        const failedExit = done === "done" && typeof item.exitCode === "number" && item.exitCode !== 0;
+        const output = completed ? short(item.aggregatedOutput) : "";
+        return this.#sink.tool(item.id, `Ran ${command(item.command)}`, failedExit ? "failed" : done, output || undefined);
+      }
+      case "fileChange": {
+        const files = (Array.isArray(item.changes) ? item.changes : []).map((change: Message) => (path.isAbsolute(change.path) ? path.relative(this.#cwd, change.path) : String(change.path)));
+        return this.#sink.tool(item.id, `Edited ${files.length ? files.join(", ") : "files"}`, status(item.status));
+      }
+      case "mcpToolCall":
+        return this.#sink.tool(item.id, item.server === "ohmygame" ? `Used OhMyGame: ${item.tool}` : `Used ${item.server} ${item.tool}`, status(item.status), item.error?.message ? short(item.error.message) : undefined);
+      case "webSearch":
+        return this.#sink.tool(item.id, `Searched the web${item.query ? ` for ${command(item.query)}` : ""}`, completed ? "done" : "running");
+    }
+  }
+
+  async #answer(message: Message): Promise<void> {
+    const params: Message = message.params ?? {};
+    const reply = (result: Message) => this.#write({ id: message.id, result });
+    const decisions: unknown[] = Array.isArray(params.availableDecisions) ? params.availableDecisions : ["accept", "acceptForSession", "decline"];
+    const always = decisions.includes("acceptForSession");
+    const ask = async (title: string) => {
+      const answer = await this.#sink.confirm({ title, ...(params.reason ? { detail: String(params.reason) } : {}), always });
+      return answer === "no" ? "decline" : answer === "always" ? "acceptForSession" : "accept";
+    };
+    switch (message.method) {
+      case "item/commandExecution/requestApproval":
+        return reply({ decision: await ask(`Run ${command(params.command)}`) });
+      case "item/fileChange/requestApproval":
+        return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files") });
+      default:
+        // Questions, sign-in forms and broader permissions need their own cards; until then Codex hears no.
+        this.#write({ id: message.id, error: { code: -32601, message: `OhMyGame doesn't handle ${message.method} yet.` } });
+    }
+  }
+}

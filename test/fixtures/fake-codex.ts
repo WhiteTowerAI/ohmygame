@@ -1,0 +1,138 @@
+// A stand-in for `codex app-server`, written from what codex-cli 0.172.0 sent in experiments/H9 and from its
+// generated types (`codex app-server generate-ts`). What a turn does depends on words in the message:
+//   edit   changes notes.txt (a fileChange item)
+//   run    asks to run a command (item/commandExecution/requestApproval) and says what it was told
+//   spend  runs `<ohmygame MCP command> test slow 10` with that server's env, as its MCP tool call would reach
+//          the engine, and says what came back
+//   slow   streams a line every 20 ms until turn/interrupt
+//   die    quits with an error
+// Anything else: "You said: <message>". FAKE_CODEX_ARGS names a file to write its arguments to.
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { createInterface } from "node:readline";
+
+type Message = Record<string, any>;
+const args = process.argv.slice(2);
+if (process.env.FAKE_CODEX_ARGS) writeFileSync(process.env.FAKE_CODEX_ARGS, JSON.stringify(args));
+const settings = new Map(args.flatMap((arg, index) => (args[index - 1] === "-c" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] as const] : [])));
+const threads = new Set<string>();
+const out = (message: Message): void => void process.stdout.write(`${JSON.stringify(message)}\n`);
+const notify = (method: string, params: Message) => out({ method, params });
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const waiting = new Map<number, (result: Message) => void>();
+let requests = 1000;
+let items = 0;
+let interrupted = false;
+let cwd = process.cwd();
+
+function ask(method: string, params: Message): Promise<Message> {
+  const id = ++requests;
+  out({ id, method, params });
+  return new Promise((resolve) => waiting.set(id, resolve));
+}
+
+function say(threadId: string, turnId: string, text: string): void {
+  const itemId = `msg_${++items}`;
+  notify("item/started", { threadId, turnId, item: { type: "agentMessage", id: itemId, text: "" } });
+  for (const part of text.match(/.{1,6}/gs) ?? []) notify("item/agentMessage/delta", { threadId, turnId, itemId, delta: part });
+  notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: itemId, text } });
+}
+
+async function turn(threadId: string, turnId: string, text: string): Promise<void> {
+  interrupted = false;
+  const done = (status = "completed", error?: string) => notify("turn/completed", { threadId, turn: { id: turnId, status, error: error ? { message: error } : null, items: [] } });
+  if (text.includes("die")) {
+    process.stderr.write("boom: the fake ran out of luck\n");
+    process.exit(3);
+  }
+  if (text.includes("edit")) {
+    const item = { type: "fileChange", id: `patch_${++items}`, changes: [{ path: path.join(cwd, "notes.txt"), kind: { type: "add" }, diff: "+notes" }] };
+    notify("item/started", { threadId, turnId, item: { ...item, status: "inProgress" } });
+    writeFileSync(path.join(cwd, "notes.txt"), "notes\n");
+    notify("item/completed", { threadId, turnId, item: { ...item, status: "completed" } });
+    say(threadId, turnId, "Wrote it.");
+    return done();
+  }
+  if (text.includes("run")) {
+    const item = { type: "commandExecution", id: `exec_${++items}`, command: "/bin/zsh -lc 'rm -rf build'", cwd, commandActions: [] };
+    notify("item/started", { threadId, turnId, item: { ...item, status: "inProgress" } });
+    const answer = await ask("item/commandExecution/requestApproval", { kind: "command", threadId, turnId, itemId: item.id, reason: "Remove the build folder", command: item.command, cwd, availableDecisions: ["accept", "acceptForSession", "decline", "cancel"] });
+    const allowed = answer.decision === "accept" || answer.decision === "acceptForSession";
+    notify("item/completed", { threadId, turnId, item: { ...item, status: allowed ? "completed" : "declined", exitCode: allowed ? 0 : null, aggregatedOutput: "" } });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, allowed ? `Allowed${answer.decision === "acceptForSession" ? " for the session" : ""}.` : `Declined (${answer.decision}).`);
+    return done();
+  }
+  if (text.includes("spend")) {
+    const env = Object.fromEntries([...(settings.get("mcp_servers.ohmygame.env") ?? "").matchAll(/(\w+)=("(?:[^"\\]|\\.)*")/g)].map((match) => [match[1]!, JSON.parse(match[2]!) as string]));
+    const item = { type: "mcpToolCall", id: `mcp_${++items}`, server: "ohmygame", tool: "test_slow", arguments: { ms: 10 } };
+    notify("item/started", { threadId, turnId, item: { ...item, status: "inProgress" } });
+    const ran = spawnSync(JSON.parse(settings.get("mcp_servers.ohmygame.command")!), ["test", "slow", "10"], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
+    const said = `${ran.stdout}${ran.stderr}`.trim();
+    notify("item/completed", { threadId, turnId, item: { ...item, status: ran.status === 0 ? "completed" : "failed", ...(ran.status === 0 ? {} : { error: { message: said } }) } });
+    say(threadId, turnId, `ohmygame said: ${said}`);
+    return done();
+  }
+  if (text.includes("slow")) {
+    const itemId = `msg_${++items}`;
+    notify("item/started", { threadId, turnId, item: { type: "agentMessage", id: itemId, text: "" } });
+    for (let line = 1; line <= 500 && !interrupted; line++) {
+      notify("item/agentMessage/delta", { threadId, turnId, itemId, delta: `${line}\n` });
+      await pause(20);
+    }
+    return done(interrupted ? "interrupted" : "completed");
+  }
+  say(threadId, turnId, `You said: ${text}`);
+  done();
+}
+
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line) as Message;
+  if (message.method === undefined) {
+    // Our answer to its question.
+    const resolve = waiting.get(message.id);
+    waiting.delete(message.id);
+    resolve?.(message.result ?? { decision: "decline" });
+    return;
+  }
+  const reply = (result: Message) => out({ id: message.id, result });
+  const params: Message = message.params ?? {};
+  switch (message.method) {
+    case "initialize":
+      return reply({ userAgent: "fake-codex/0.172.0" });
+    case "initialized":
+      return;
+    case "thread/start": {
+      cwd = params.cwd ?? cwd;
+      const id = randomUUID();
+      threads.add(id);
+      return reply({ thread: { id }, model: "fake", sandbox: params.sandbox, approvalPolicy: params.approvalPolicy, instructions: params.developerInstructions });
+    }
+    case "thread/resume":
+      // A new process knows threads by id, as Codex reads them from disk; "gone-" ones aren't there.
+      if (String(params.threadId).startsWith("gone-")) return out({ id: message.id, error: { code: -32600, message: "no rollout found" } });
+      cwd = params.cwd ?? cwd;
+      threads.add(params.threadId);
+      return reply({ thread: { id: params.threadId } });
+    case "turn/start": {
+      const turnId = randomUUID();
+      reply({ turn: { id: turnId, status: "inProgress", items: [] } });
+      notify("turn/started", { threadId: params.threadId, turn: { id: turnId } });
+      const text = params.input?.[0]?.text ?? "";
+      void turn(params.threadId, turnId, text);
+      return;
+    }
+    case "turn/interrupt":
+      interrupted = true;
+      // An interrupt also cancels a question still open.
+      for (const [id, resolve] of waiting) {
+        waiting.delete(id);
+        resolve({ decision: "cancel" });
+      }
+      return reply({});
+    default:
+      return out({ id: message.id, error: { code: -32601, message: `fake doesn't know ${message.method}` } });
+  }
+});
