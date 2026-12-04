@@ -29,6 +29,16 @@ export function snapCanvasPosition(position: { x: number; y: number }): { x: num
     y: Math.round(position.y / CANVAS_GRID_SIZE) * CANVAS_GRID_SIZE,
   };
 }
+
+/** Move a new node down past occupied rectangles, keeping a 20px gap, until it sits in open space. */
+export function placeInOpenSpace(position: { x: number; y: number }, size: { width: number; height: number }, occupied: { x: number; y: number; width: number; height: number }[]): { x: number; y: number } {
+  const next = { ...position };
+  for (;;) {
+    const overlaps = occupied.filter((rect) => next.x < rect.x + rect.width + 20 && next.x + size.width + 20 > rect.x && next.y < rect.y + rect.height + 20 && next.y + size.height + 20 > rect.y);
+    if (!overlaps.length) return next;
+    next.y = snapCanvasPosition({ x: next.x, y: Math.max(...overlaps.map((rect) => rect.y + rect.height)) + 40 }).y;
+  }
+}
 const ALIGNMENT_THRESHOLD = CANVAS_GRID_SIZE / 2;
 const VERTICAL_ANCHORS = ["left", "centerX", "right"] as const;
 const HORIZONTAL_ANCHORS = ["top", "centerY", "bottom"] as const;

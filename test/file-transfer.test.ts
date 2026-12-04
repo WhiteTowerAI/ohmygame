@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeyboardEvent } from "react";
 import { clipboardFiles, pasteNativeFiles, transferredFiles } from "../src/renderer/file-transfer.js";
-import { canvasImportKind, droppedFolders, isIgnoredImportPath } from "../src/renderer/canvas-file-import.js";
+import { canvasImportKind, droppedFolders, importCanvasFiles, isIgnoredImportPath, type CanvasImportTarget } from "../src/renderer/canvas-file-import.js";
 import { appendAttachments, attachmentFiles, uploadAttachments } from "../src/renderer/composer-attachments.js";
 import * as api from "../src/renderer/api.js";
 import { MAX_ATTACHMENT_BYTES } from "../src/shared/file-transfer.js";
@@ -41,6 +41,47 @@ describe("renderer file transfers", () => {
       folders: [{ name: "pack", bytes: 7, files: [{ file: hero, directory: "" }, { file: texture, directory: "textures" }] }],
       files: [{ file: loose }, { file: loose, relativePath: "loose.txt" }],
     });
+  });
+
+  it("imports each file into the project as its own node, in open space, naming the ones that fail", async () => {
+    const folder = vi.spyOn(api, "createCanvasImportFolder").mockResolvedValue({ path: "imports/pack" });
+    const copy = vi.spyOn(api, "importCanvasFile").mockImplementation(async (_project, file, directory) => {
+      if (file.name === "broken.psd") throw new Error("disk full");
+      return { path: `${directory ?? "imports"}/${file.name}` };
+    });
+    vi.spyOn(api, "addCanvasMedia").mockResolvedValue({ id: "hero-png", mediaType: "image" } as Awaited<ReturnType<typeof api.addCanvasMedia>>);
+    const update = vi.fn(), added = vi.fn(), askFolders = vi.fn(async () => "folder" as const);
+    const target: CanvasImportTarget = {
+      projectId: "p1", askFolders, onAssetsAdded: added,
+      documents: { add: async () => "doc-1", update },
+      tables: { add: async () => "table-1", storage: { sessions: new Map([["table-1", {}]]), update } as unknown as CanvasImportTarget["tables"]["storage"] },
+      // A node already sits where the first import would go.
+      nodes: () => [{ type: "image", position: { x: 0, y: 0 }, measured: { width: 400, height: 400 } }],
+    };
+    const { nodes, failures } = await importCanvasFiles([
+      { file: new File(["x"], "skin.png"), relativePath: "pack/skin.png" },
+      { file: new File(["# Lore"], "Lore.md") },
+      { file: new File(["Name,HP\nKnight,10"], "stats.csv") },
+      { file: new File(["png"], "hero.png") },
+      { file: new File(["psd"], "broken.psd") },
+    ], { x: 0, y: 0 }, target);
+    expect(askFolders).toHaveBeenCalledWith([expect.objectContaining({ name: "pack" })]);
+    expect(folder).toHaveBeenCalledWith("p1", "pack");
+    expect(copy).toHaveBeenCalledWith("p1", expect.objectContaining({ name: "skin.png" }), "imports/pack");
+    expect(nodes.map(({ type, data }) => [type, data])).toEqual([
+      ["file", { path: "imports/pack", directory: true }],
+      ["document", { documentId: "doc-1" }],
+      ["table", { tableId: "table-1" }],
+      ["asset", { assetId: "hero-png", mediaType: "image" }],
+    ]);
+    expect(update).toHaveBeenCalledWith("doc-1", { title: "Lore", markdown: "# Lore" });
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ id: "table-1", title: "stats" }), false);
+    expect(added).toHaveBeenCalledWith([expect.objectContaining({ id: "hero-png" })]);
+    expect(nodes[0]!.position.y).toBeGreaterThan(400);
+    expect(failures).toEqual(["broken.psd: disk full"]);
+    // Choosing nothing for a dropped folder imports nothing.
+    askFolders.mockResolvedValueOnce(undefined as never);
+    expect(await importCanvasFiles([{ file: new File(["x"], "skin.png"), relativePath: "pack/skin.png" }], { x: 0, y: 0 }, target)).toEqual({ nodes: [], failures: [] });
   });
 
   it("preserves nested attachment paths and numbers repeated names", () => {
