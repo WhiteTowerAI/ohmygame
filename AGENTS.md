@@ -42,7 +42,9 @@ before changing anything.
   engine and delete the folder afterwards (it may hold copied credentials).
 - A web UI change: `bun run build:web && node experiments/web-shots.ts <out>
   [path ...]` renders it signed in, light and dark, against sample projects;
-  look at both before calling it done.
+  look at both before calling it done. `node experiments/web-flows.ts <out>
+  [--lan]` clicks through it (new game, playtest, generating, phone pairing)
+  and fails on the first step that breaks.
 - Tests never listen on the real local network: engines in tests get
   `lanAddress: () => "127.0.0.1"` or `OMG_LAN_ADDRESS=127.0.0.1`. Checking
   pairing on the real address belongs in a temp home, unpaired and deleted

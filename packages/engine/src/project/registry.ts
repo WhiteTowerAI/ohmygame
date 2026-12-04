@@ -61,12 +61,19 @@ export class ProjectRegistry {
     if (this.#unreadable) return Promise.resolve();
     const text = `${JSON.stringify({ version: 1, projects: [...records.values()] }, null, 2)}\n`;
     // One write at a time, each complete: written beside, then moved over.
-    this.#writing = this.#writing.then(async () => {
+    const write = this.#writing.then(async () => {
       await mkdir(path.dirname(this.#file), { recursive: true });
       const temporary = `${this.#file}.${process.pid}.tmp`;
       await writeFile(temporary, text, { mode: 0o600 });
       await rename(temporary, this.#file);
     });
+    // A failed write fails its caller, not every write after it.
+    this.#writing = write.catch(() => {});
+    return write;
+  }
+
+  /** Resolves when what was recorded is on disk. */
+  flush(): Promise<void> {
     return this.#writing;
   }
 

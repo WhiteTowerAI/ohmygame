@@ -164,7 +164,8 @@ export function projectModule(): EngineModule {
         },
       }),
     );
-    return { stop: async () => {} };
+    // A project made just before the engine stops is still written down.
+    return { stop: () => registry.flush() };
   };
 }
 
