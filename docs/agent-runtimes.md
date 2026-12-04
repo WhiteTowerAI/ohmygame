@@ -431,7 +431,9 @@ tools are listed with that hint for Claude Code alone. They are not read-only;
 the hint is the only switch. Claude's plan mode then lets them through too, so
 a planning turn's tool bridge refuses them itself. Discover
 models from `initialize` or `list_models` as supported; expose failed/empty
-catalogs as diagnostics. A sole callback path is not a sufficient assumption.
+catalogs as diagnostics. The model probe reads the person's user settings
+(`--setting-sources user`) as a conversation does, so a key or gateway set
+only in the `env` of `~/.claude/settings.json` still lists models. A sole callback path is not a sufficient assumption.
 
 Codex uses the built-in permission profile the person chose: `:workspace` with
 its `on-request` approval policy, or `:danger-full-access` with `never`; planning

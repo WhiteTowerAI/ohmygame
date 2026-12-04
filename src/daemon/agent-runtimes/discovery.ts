@@ -599,8 +599,12 @@ async function claudeModels(
         "--output-format",
         "stream-json",
         "--verbose",
+        // A conversation reads the person's settings, and so must the list
+        // of its models: an API key or gateway set in the env of
+        // ~/.claude/settings.json is the only sign-in some people have.
+        // Project settings don't apply; the probe runs in a private folder.
         "--setting-sources",
-        "",
+        "user",
         "--strict-mcp-config",
         "--permission-prompt-tool",
         "stdio",
