@@ -13,6 +13,8 @@ const flow = vi.hoisted(() => ({
   fitView: vi.fn<() => Promise<boolean>>(),
   getViewport: vi.fn(() => ({ x: 80, y: 40, zoom: 0.4 })),
   zoom: 1,
+  /** Each node's measured size, as React Flow keeps it. */
+  sizes: new Map<string, { width?: number; height?: number }>(),
 }));
 
 vi.mock("@xyflow/react", async () => {
@@ -36,7 +38,10 @@ vi.mock("@xyflow/react", async () => {
   useNodesInitialized: () => flow.initialized,
   useStore: (selector: (state: object) => unknown) =>
     // React Flow learns its element after the first render, as here.
-    selector({ width: 1000, height: 700, transform: [0, 0, flow.zoom], domNode: document.querySelector('[data-testid="canvas"]') }),
+    selector({
+      width: 1000, height: 700, transform: [0, 0, flow.zoom], domNode: document.querySelector('[data-testid="canvas"]'),
+      nodeLookup: new Map([...flow.sizes].map(([id, measured]) => [id, { id, measured }])),
+    }),
   useViewport: () => ({ x: 0, y: 0, zoom: 1 }),
   useReactFlow: () => {
     const id = useContext(CanvasId);
@@ -59,6 +64,8 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   flow.initialized = false;
   flow.fitView.mockReset();
+  flow.getViewport.mockReset().mockReturnValue({ x: 80, y: 40, zoom: 0.4 });
+  flow.sizes = new Map([["document", { width: 200, height: 100 }]]);
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -145,9 +152,85 @@ it("waits for node measurements and the fitted viewport before revealing a remix
   await render(true, nodes, onInitialFit);
   expect(flow.fitView).toHaveBeenCalledOnce();
   expect(canvas().style.opacity).toBe("0");
-  await act(async () => finishFit(true));
-  expect(canvas().style.opacity).toBe("");
-  expect(onInitialFit).toHaveBeenCalledWith({ x: 80, y: 40, zoom: 0.4 });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => finishFit(true));
+    expect(canvas().style.opacity).toBe("");
+    // The view is kept once node sizes have held still for a moment.
+    expect(onInitialFit).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(600); });
+    expect(onInitialFit).toHaveBeenCalledWith({ x: 80, y: 40, zoom: 0.4 });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("fits a first view again while nodes are still sizing, as images load", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    flow.fitView.mockResolvedValue(true);
+    flow.initialized = true;
+    const onInitialFit = vi.fn();
+    await render(true, nodes, onInitialFit);
+    await initialize();
+    expect(flow.fitView).toHaveBeenCalledOnce();
+    await act(async () => { vi.advanceTimersByTime(300); });
+    // An image arrives and its node grows: the view follows it.
+    flow.fitView.mockImplementation(async () => {
+      flow.getViewport.mockReturnValue({ x: 20, y: 10, zoom: 0.8 });
+      return true;
+    });
+    flow.sizes.set("document", { width: 640, height: 480 });
+    await render(true, nodes, onInitialFit);
+    expect(flow.fitView).toHaveBeenCalledTimes(2);
+    await act(async () => { vi.advanceTimersByTime(300); });
+    expect(onInitialFit).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(300); });
+    expect(onInitialFit).toHaveBeenCalledOnce();
+    expect(onInitialFit).toHaveBeenCalledWith({ x: 20, y: 10, zoom: 0.8 });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("still fits a board first shown long after it mounted, as in a background tab", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    flow.fitView.mockResolvedValue(true);
+    const onInitialFit = vi.fn();
+    await render(true, nodes, onInitialFit);
+    await initialize();
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    expect(flow.fitView).not.toHaveBeenCalled();
+    flow.initialized = true;
+    await render(true, nodes, onInitialFit);
+    expect(flow.fitView).toHaveBeenCalledOnce();
+    expect(canvas().style.opacity).toBe("");
+    await act(async () => { vi.advanceTimersByTime(600); });
+    expect(onInitialFit).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the view the person moved to instead of fitting over it", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    flow.fitView.mockResolvedValue(true);
+    flow.initialized = true;
+    const onInitialFit = vi.fn();
+    await render(true, nodes, onInitialFit);
+    await initialize();
+    expect(flow.fitView).toHaveBeenCalledOnce();
+    // They pan before a late image loads.
+    flow.getViewport.mockReturnValue({ x: -300, y: 120, zoom: 0.4 });
+    flow.sizes.set("document", { width: 640, height: 480 });
+    await render(true, nodes, onInitialFit);
+    expect(flow.fitView).toHaveBeenCalledOnce();
+    expect(onInitialFit).toHaveBeenCalledWith({ x: -300, y: 120, zoom: 0.4 });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("reveals empty boards and boards with only hidden nodes without waiting for a fit", async () => {

@@ -38,6 +38,8 @@ const { CanvasTableStorage } =
 const { createCanvasTable } = await import("../src/shared/canvas-table.js");
 const { Onboarding } = await import("../src/renderer/onboarding.js");
 const { ModelSelector } = await import("../src/renderer/model-selector.js");
+const { conversationTitle } = await import("../src/renderer/conversation-menu.js");
+const { canvasBoardLabel } = await import("../src/renderer/canvas-workspace.js");
 
 let root: ReturnType<typeof createRoot> | undefined;
 afterEach(async () => {
@@ -167,4 +169,28 @@ it("localizes the model picker's thinking and recent models", async () => {
   expect(all.textContent).toBe("全部模型");
   await act(async () => all.click());
   expect(document.querySelector(".model-picker-back")?.getAttribute("aria-label")).toBe("返回");
+});
+
+it("shows the names the app gives new conversations and boards in Chinese, and leaves names people chose", () => {
+  expect(conversationTitle("New conversation")).toBe("新对话");
+  expect(conversationTitle("Boss rush")).toBe("Boss rush");
+  expect(canvasBoardLabel("Main")).toBe("主画板");
+  expect(canvasBoardLabel("Untitled")).toBe("未命名画板");
+  expect(canvasBoardLabel("Level art")).toBe("Level art");
+});
+
+it("offers to connect a model when the composer has none to choose from", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<ModelSelector models={[]} onChange={() => {}} onReasoningChange={() => {}} />));
+  const connect = host.querySelector<HTMLButtonElement>(".model-selector-connect")!;
+  expect(connect.textContent).toBe("连接模型");
+  expect(connect.disabled).toBe(false);
+  await act(async () => connect.click());
+  expect(window.location.hash).toBe("#/settings/providers");
+  // While models load, or on the canvas, it stays the picker.
+  await act(async () => root!.render(<ModelSelector models={[]} status="loading" onChange={() => {}} onReasoningChange={() => {}} />));
+  expect(host.querySelector(".model-selector-connect")).toBeNull();
 });

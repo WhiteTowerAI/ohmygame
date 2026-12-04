@@ -5,7 +5,7 @@ import { tableValidator, layoutValidator } from "../shared/canvas-validators.js"
 import { CANVAS_TABLE_SCHEMA, createCanvasTable, isCanvasTable, canvasTablePath, type CanvasTable, type CanvasTableDetail } from "../shared/canvas-table.js";
 import { createHash, randomUUID } from "node:crypto";
 import { applyCanvasNodeLayout, canvasNodeLayout, contentNodeSizeIssue, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
-import { lstat, readFile, rm, rmdir, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, rm, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AssetCanvasNode, AssetCanvasNodeLayout, AssetCanvasReference, ModelRef, ProjectState, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
 import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
@@ -216,6 +216,26 @@ type InspectedBoard = {
 };
 // compat: since beta.5.13, remove from beta.7 and 2027-01-05. Version 1 kept positions, sizes and the view in editor/<id>.json.
 const legacyLayoutName = (id: string) => `editor/${validId(id)}.json`;
+/**
+ * Asks each version 1 board copied in from elsewhere, such as an example, to fit its nodes when it first
+ * opens here: its layout file holds the view of the screen it was made on, which may hide the board on this one.
+ * A layout file that can't be read is left as it is.
+ */
+export async function fitCopiedCanvasViews(workspace: string): Promise<void> {
+  let names: string[];
+  try { names = await readdir(path.dirname(await canvasPath(workspace, "editor/x.json"))); }
+  catch (cause) { if ((cause as NodeJS.ErrnoException).code === "ENOENT") return; throw cause; }
+  for (const name of names) {
+    if (!/^[a-zA-Z0-9_-]+\.json$/.test(name)) continue;
+    let layout: unknown;
+    try {
+      const text = await readCanvasFile(workspace, `editor/${name}`);
+      layout = text === undefined ? undefined : JSON.parse(text);
+    } catch { continue; }
+    if (!layout || typeof layout !== "object" || Array.isArray(layout) || (layout as { fitView?: unknown }).fitView === true) continue;
+    await writeJson(workspace, `editor/${name}`, { ...layout, fitView: true });
+  }
+}
 /** Removes a file Design no longer writes, and its folder once that is empty. */
 async function removeCanvasFile(workspace: string, name: string): Promise<void> {
   let file: string;

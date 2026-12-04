@@ -10964,8 +10964,9 @@ summary.work-summary:hover {
   color: var(--color-text-secondary);
 }
 
-:root[data-appearance="light"] .prompt-box-home .send-button:disabled,
-:root[data-appearance="light"] .prompt-box-project .send-button:disabled {
+/* With nothing to send it sits back in the box, in either appearance. */
+.prompt-box-home .send-button:disabled,
+.prompt-box-project .send-button:disabled {
   background: var(--color-hover);
   color: var(--color-text-tertiary);
   opacity: 1;

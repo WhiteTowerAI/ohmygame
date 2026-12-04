@@ -136,7 +136,7 @@ import type { SkillRequestKind } from "../shared/skill-request.js";
 import { skillDisplayName } from "./composer-mentions.js";
 import { AgentAccountMenu } from "./agent-account-menu.js";
 import { PluginLogDialog } from "./plugin-log.js";
-import { ConversationMenu } from "./conversation-menu.js";
+import { ConversationMenu, conversationTitle } from "./conversation-menu.js";
 import { ConversationInstructionsDialog } from "./conversation-instructions-dialog.js";
 import { ProjectPluginsSheet } from "./project-plugins-sheet.js";
 import { ProjectSettings, type ProjectSettingsSlot, type ProjectSettingsTab } from "./project-settings.js";
@@ -176,7 +176,7 @@ import { refreshSidebarProject } from "./sidebar-projects.js";
 import { ProjectRemovalDialog } from "./project-card.js";
 import { desktopSave } from "./desktop-save.js";
 import { ProjectFrame, ProjectTop, publishAction } from "./project-frame.js";
-import { Button, Dialog, DropdownMenu, Empty, IconButton, Loading, useToast, type Command, type MenuEntry } from "./ui/index.js";
+import { Button, Dialog, DropdownMenu, Empty, IconButton, Loading, useConfirm, useToast, type Command, type MenuEntry } from "./ui/index.js";
 import { openPluginWorkspace } from "./plugin-builder-navigation.js";
 import { leave, useLeaveGuard } from "./app-navigation.js";
 import { useCommands } from "./command-menu.js";
@@ -459,6 +459,7 @@ export function ProjectShell({
     if (pluginConfirm && !pluginPanels.has(pluginConfirm.panel)) answerPluginConfirm(false);
   }, [pluginConfirm, plugins.panels]);
   const toast = useToast();
+  const [confirm, confirmDialog] = useConfirm();
   const accountRuntime = isAccountRuntimeId(state.settings.model?.provider) ? state.settings.model.provider : undefined;
   const storedProfileId = accountRuntime ? state.settings.accountProfiles?.[accountRuntime] ?? "system" : "system";
   const selectedProfileId = accountProfiles.length && !accountProfiles.some((profile) => profile.id === storedProfileId) ? "system" : storedProfileId;
@@ -1169,7 +1170,8 @@ export function ProjectShell({
   }
 
   const branchChat = useCallback(async (entryId: string) => {
-    if (!project || !conversation || creatingConversation || !window.confirm(t("timeline.branchConfirm"))) return;
+    if (!project || !conversation || creatingConversation) return;
+    if (!(await confirm({ title: t("timeline.branchChat"), description: t("timeline.branchConfirm"), confirmLabel: t("timeline.branchAction") }))) return;
     setCreatingConversation(true);
     dispatch({ type: "notice", message: undefined });
     try {
@@ -1178,7 +1180,7 @@ export function ProjectShell({
     } catch (error) {
       dispatch({ type: "notice", message: errorMessage(error) });
     } finally { setCreatingConversation(false); }
-  }, [project?.id, conversation?.id, creatingConversation, onOpenConversation]);
+  }, [project?.id, conversation?.id, creatingConversation, onOpenConversation, confirm]);
 
   async function changeReasoning(level: AgentReasoningLevel) {
     if (!project || !conversation || agentBusy || modelChanging) return;
@@ -2003,7 +2005,7 @@ export function ProjectShell({
         // A draft's panel names no plugin, but its page is a plugin page all the same.
         const target = pluginPanels.has(id) ? pluginNodes.get(id) : nodes[id as WorkspacePanel];
         // The chat's card is headed by the conversation it shows.
-        const heading = id === "chat" ? conversation?.title || undefined : undefined;
+        const heading = id === "chat" && conversation?.title ? conversationTitle(conversation.title) : undefined;
         return { id, title, ...(heading ? { heading } : {}), icon: <Icon size={14} />, home: homeOf(id, homes), ...(source ? { source } : {}),
           content: target ? <PanelMount nodes={target} /> : null };
       })}
@@ -2065,6 +2067,7 @@ export function ProjectShell({
               {creatingConversation ? <Spinner size="sm" /> : <MessageSquarePlus size="sm" />}
             </IconButton>
     </div>, nodes.chat.toolbar)}
+    {confirmDialog}
     {instructionsOpen && projectId && conversation ? <ConversationInstructionsDialog projectId={projectId} conversationId={conversation.id} onClose={() => setInstructionsOpen(false)} /> : null}
     {createPortal(<section className="agent-pane" aria-label={t("workspace.agent")}>
       <div className="agent-body" ref={timeline} onScroll={(event) => {
