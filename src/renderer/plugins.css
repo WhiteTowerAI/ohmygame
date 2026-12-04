@@ -181,10 +181,11 @@
   background: var(--color-hover);
 }
 
+/* Top-aligned, so the names in a row of cards line up however long their descriptions are. */
 .plugin-card-link {
   display: flex;
   flex: 1;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-3);
   min-width: 0;
   align-self: stretch;
@@ -232,6 +233,7 @@
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
   line-height: 1.45;
+  text-wrap: pretty;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
@@ -305,9 +307,25 @@
   container-type: inline-size;
 }
 
-/* as many cards a row as have room for their text, each row as tall as its tallest */
+/* as many cards a row as have room for their text, each row as tall as its tallest;
+   four at most, so a wide page gives each more room rather than a fifth */
 .plugins-browse-main .plugins-grid {
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+}
+
+/* Where auto-fill would make it four: 4 × 260px and three 8px gaps. */
+@container (width >= 1064px) {
+  .plugins-browse-main .plugins-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* All's few of each group, in whole rows: eight at four across, six while
+   three or fewer fit. */
+@container (width < 1064px) {
+  .plugins-browse-main .plugins-grid.is-preview > :nth-child(n + 7) {
+    display: none;
+  }
 }
 
 .plugins-rail {
@@ -517,16 +535,38 @@
 
 /* Installed plugin list and detail. Each pane can scroll without moving the other. */
 .installed-plugin-workspace {
-  display: grid;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   gap: var(--space-4);
+  min-height: 0;
 }
 
 .installed-plugins {
   display: grid;
-  grid-template-columns: minmax(220px, 26%) minmax(0, 1fr);
-  align-items: start;
+  flex: 1;
+  /* the list keeps to what its names need; a wide page gives the room to the plugin */
+  grid-template-columns: clamp(220px, 26%, 340px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: var(--space-6);
-  --installed-pane-height: max(280px, calc(100dvh - 218px));
+  min-height: 0;
+}
+
+/* A list beside a plugin (plugins.tsx marks the page) takes the page's height
+   down to the sheet's edge; the panel and workspace pass it on to the panes. */
+.sidebar-page:has(> .sidebar-page-inner > .plugins-page.is-split) {
+  padding-bottom: 0;
+}
+
+.sidebar-page-inner:has(> .plugins-page.is-split),
+.plugins-page.is-split {
+  height: 100%;
+  padding-bottom: 0;
+}
+
+.plugins-page.is-split > .plugins-panel {
+  flex: 1;
+  min-height: 0;
 }
 
 .installed-plugins[hidden] {
@@ -542,7 +582,7 @@
   flex-direction: column;
   gap: var(--space-4);
   min-width: 0;
-  max-height: var(--installed-pane-height);
+  padding-bottom: var(--space-6);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -684,21 +724,20 @@
 }
 
 .installed-plugin-editor {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   container-type: inline-size;
 }
 
 .installed-plugin-document {
-  max-height: var(--installed-pane-height);
-  padding: 2px var(--space-2) var(--space-2) 2px;
+  flex: 1;
+  min-height: 0;
+  padding: 2px var(--space-2) var(--space-6) 2px;
   /* The scrollbar's room hangs past the page edge, so the details end where the header does. */
   margin-right: calc(var(--space-2) * -1);
   overflow: auto;
   overscroll-behavior: contain;
-}
-
-.installed-plugins[data-compact] .installed-plugin-document {
-  max-height: calc(var(--installed-pane-height) - 36px);
 }
 
 /* Discover with a plugin open: its page beside the list, closed from the corner */
@@ -725,6 +764,7 @@
 }
 
 .installed-plugin-editor > .ui-button {
+  align-self: flex-start;
   margin-bottom: var(--space-3);
 }
 
@@ -734,13 +774,10 @@
   }
 }
 
+/* Too narrow for buttons beside the name: they go under it, not under the icon. ⋯ alone stays. */
 @container (max-width: 540px) {
-  .installed-plugin-document .plugin-head {
-    flex-wrap: wrap;
-  }
-
-  .installed-plugin-document .plugin-head-actions {
-    flex-basis: 100%;
+  .installed-plugin-document .plugin-head-actions:has(> .ui-button) {
+    grid-column: 2 / -1;
   }
 }
 
@@ -756,14 +793,10 @@
 }
 
 .plugin-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--space-4);
-}
-
-.plugin-head-copy {
-  flex: 1;
-  min-width: 0;
+  gap: var(--space-3) var(--space-4);
 }
 
 .plugin-head h1 {
@@ -786,9 +819,8 @@
 .plugin-head-actions {
   position: relative;
   display: flex;
-  flex: none;
   flex-wrap: wrap;
-  align-self: flex-start;
+  align-self: start;
   gap: var(--space-2);
 }
 
@@ -819,6 +851,8 @@
   font-size: var(--text-md);
   line-height: 1.7;
   white-space: pre-line;
+  /* a readable line, however wide the page */
+  max-width: 72ch;
 }
 
 .plugin-prompt-list {
@@ -1170,13 +1204,20 @@
   gap: var(--space-2);
 }
 
+/* Each kind once, what it adds under one another. */
+.plugin-store-adds li > div {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
 .plugin-instructions {
   min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.plugin-store-adds span {
+.plugin-store-adds li > span {
   color: var(--color-text-tertiary);
 }
 
@@ -1230,10 +1271,6 @@
 }
 
 @media (max-width: 760px) {
-  .plugins-page .sidebar-page-title-row {
-    flex-wrap: wrap;
-  }
-
   .plugins-toolbar {
     width: 100%;
   }

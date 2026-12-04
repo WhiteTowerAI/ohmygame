@@ -402,9 +402,9 @@ export function StorePluginDetail({ group, openOn, market, updates, onUpdate, on
 
   return <div className="plugin-page">
     <PluginHead tile={<StoreTile plugin={plugin} large />} title={plugin.displayName} description={plugin.description} badges={
+      // Included with OhMyGame shows under Source, not as a mark.
       <PluginMarks official={isOfficialStorePlugin(plugin)} marks={[
         plugin.beta && "beta",
-        (plugin.bundled || plugin.preinstalled) && "included",
         plugin.origin?.type === "development" && "development",
       ]} />
     }>
