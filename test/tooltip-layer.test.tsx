@@ -96,3 +96,34 @@ it("follows a title the page changes or removes while its tip shows, and hides w
   expect(tip()).toBeNull();
   expect(run.getAttribute("title")).toBe("Options");
 });
+
+it("keeps a title-named control's name while its tip shows, and leaves frames' titles alone", async () => {
+  vi.useFakeTimers();
+  await act(async () => root.render(<>
+    <button type="button" title="Close"><svg /></button>
+    <button type="button" title="Run the game" aria-label="Run">▶</button>
+    <iframe title="Example game" />
+    <TooltipLayer />
+  </>));
+  const [close, run] = [...container.querySelectorAll("button")];
+  const frame = container.querySelector("iframe")!;
+  const tip = () => document.querySelector('[role="tooltip"]');
+  const point = (type: string, target: Element) => act(async () => {
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse", relatedTarget: document.body }));
+  });
+  await point("pointerover", close!);
+  expect(close!.getAttribute("aria-label")).toBe("Close");
+  await point("pointerout", close!);
+  expect(close!.hasAttribute("aria-label")).toBe(false);
+  expect(close!.getAttribute("title")).toBe("Close");
+  // A control named some other way keeps its own name.
+  await point("pointerover", run!);
+  expect(run!.getAttribute("aria-label")).toBe("Run");
+  await point("pointerout", run!);
+  expect(run!.getAttribute("aria-label")).toBe("Run");
+  await act(async () => { vi.advanceTimersByTime(1000); });
+  await point("pointerover", frame);
+  await act(async () => { vi.advanceTimersByTime(450); });
+  expect(tip()).toBeNull();
+  expect(frame.getAttribute("title")).toBe("Example game");
+});

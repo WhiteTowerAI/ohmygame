@@ -13,13 +13,17 @@ const EDGE = 8;
  * lets a page that removes the title meanwhile be seen doing so.
  */
 const HELD_TITLE = "data-ui-title";
+/** Marks an `aria-label` lent from the title to a control the title alone names. */
+const LENT_LABEL = "data-ui-title-label";
 const SOURCES = `[title], [${HELD_TITLE}], [data-tooltip]`;
 
 /**
  * Shows every control's `title` (and `data-tooltip`) as the app's own tip, in
  * place of the browser's: the same look as `Tooltip`, sooner, and on keyboard
  * focus too. Mount it once. The `title` is held aside only while its tip shows,
- * then put back, so it still names the control for assistive technology.
+ * then put back, so it still names the control for assistive technology; a
+ * control named by its title alone keeps that name as its `aria-label`
+ * meanwhile. A frame's `title` names the frame and shows no tip.
  */
 export function TooltipLayer() {
   const [tip, setTip] = useState<{ text: string; anchor: Element }>();
@@ -44,11 +48,21 @@ export function TooltipLayer() {
       if (!title) return;
       element.setAttribute(HELD_TITLE, title);
       element.setAttribute("title", "");
+      // A control the title alone names keeps that name while it is held.
+      const named = element.hasAttribute("aria-label") || element.hasAttribute("aria-labelledby") || element.textContent?.trim();
+      if (element.hasAttribute(LENT_LABEL) || !named) {
+        element.setAttribute("aria-label", title);
+        element.setAttribute(LENT_LABEL, "");
+      }
     }
     function release(element: Element) {
       const title = element.getAttribute(HELD_TITLE);
       if (title === null) return;
       element.removeAttribute(HELD_TITLE);
+      if (element.hasAttribute(LENT_LABEL)) {
+        element.removeAttribute(LENT_LABEL);
+        element.removeAttribute("aria-label");
+      }
       // Put back only into the title left empty; one the page removed stays removed.
       if (element.getAttribute("title") === "") element.setAttribute("title", title);
     }
@@ -56,7 +70,8 @@ export function TooltipLayer() {
       return (element.getAttribute("title") || element.getAttribute(HELD_TITLE) || element.getAttribute("data-tooltip") || "").trim();
     }
     function sourceOf(node: EventTarget | null): Element | undefined {
-      if (!(node instanceof Element)) return undefined;
+      // A frame's title names the frame; it is not a tip.
+      if (!(node instanceof Element) || node instanceof HTMLIFrameElement) return undefined;
       // An open menu covers what its button's tip would say.
       const element = node.closest(SOURCES);
       return element && element.getAttribute("aria-expanded") !== "true" ? element : undefined;
