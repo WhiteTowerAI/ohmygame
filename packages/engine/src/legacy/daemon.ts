@@ -75,6 +75,8 @@ export class LegacyDaemon {
         DAEMON_PORT: String(port),
         OHMYGAME_DAEMON_TOKEN: appToken,
         OHMYGAME_DATA_DIR: dataDirectory,
+        // Its text-model settings too, never the app's.
+        PI_CODING_AGENT_DIR: path.join(dataDirectory, "pi-agent"),
         // With an IPC channel the daemon stops when the engine goes away.
         OHMYGAME_PROJECT_PROCESS_IPC: "1",
       },

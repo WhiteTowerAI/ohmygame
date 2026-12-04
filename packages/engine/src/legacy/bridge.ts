@@ -9,6 +9,7 @@ import { defineEntry, type CallContext, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { LegacyDaemon, sourceCommand, type LegacyRunning } from "./daemon.ts";
+import { defaultAppFolder, importSettings } from "./import-settings.ts";
 import { LegacyMcpClient, type McpTool, type McpToolResult } from "./mcp.ts";
 
 interface Mapping {
@@ -264,6 +265,29 @@ function coreEntries(options: CoreOptions): Entry[] {
         return {
           text: existed ? `${body.name} is already a project.` : `Made ${body.name} a ${body.type} project.`,
           data: { project: { id: body.id, name: body.name, type: body.type, workspacePath: body.workspacePath }, created: !existed },
+        };
+      },
+    }),
+    defineEntry({
+      name: "dev_import_settings",
+      command: ["dev", "import-settings"],
+      summary: "Copy model, provider and plugin settings from the OhMyGame app",
+      description:
+        "Copies the app's settings, sign-ins to providers and installed plugins into the bridge's own data folder, so Next generates with the same models. Projects, the library, caches and history stay behind. The app's folder is only read. Run it again to take newer settings; it replaces what an earlier import copied.",
+      risk: "write",
+      scope: "global",
+      input: Type.Object({
+        from: Type.Optional(Type.String({ minLength: 1, description: "The app's user data folder; found automatically when left out" })),
+      }),
+      async run(input, context) {
+        const from = input.from ? path.resolve(context.cwd ?? process.cwd(), input.from) : defaultAppFolder();
+        // The daemon must not hold these files while they change.
+        await options.stop();
+        options.client.reset();
+        const summary = await importSettings(from, options.dataDirectory);
+        return {
+          text: `Copied ${summary.copied.length} items from ${from}.\nLeft out: ${summary.skipped.join(", ") || "nothing"}.\nThe OhMyGame daemon uses them from its next start.`,
+          data: summary,
         };
       },
     }),

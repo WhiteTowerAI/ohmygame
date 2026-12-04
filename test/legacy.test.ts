@@ -1,5 +1,5 @@
 // The legacy bridge against a fake old daemon (test/fixtures/fake-legacy.ts).
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -115,3 +115,50 @@ describe("legacy bridge", () => {
     );
   });
 });
+
+describe("importing the app's settings", () => {
+  test("copies settings, leaves the work and the app's lock, and never writes the source", async () => {
+    const app = path.join(home, "app");
+    const files: Record<string, string> = {
+      "data/plugin-configuration.json": "{}",
+      "data/plugin-credentials.key": "k",
+      "data/plugin-store/grants.json": "[]",
+      "data/.doubao-settings-committed-v1.json": "{}",
+      "data/projects/p1/game.js": "x",
+      "data/library/a.png": "x",
+      "data/.ohmygame-owner-v1.sqlite": "lock",
+      "data/external-mcp/endpoint.json": "{}",
+      "pi-agent/auth.json": "{}",
+      "pi-agent/npm/big": "x",
+    };
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(app, file)), { recursive: true });
+      writeFileSync(path.join(app, file), text);
+    }
+    const before = snapshot(app);
+    const result = await client().run("dev_import_settings", { from: app });
+    expect(snapshot(app)).toEqual(before);
+    const legacy = path.join(home, "legacy");
+    for (const file of ["plugin-configuration.json", "plugin-credentials.key", "plugin-store/grants.json", ".doubao-settings-committed-v1.json", "pi-agent/auth.json"])
+      expect(existsSync(path.join(legacy, file)), file).toBe(true);
+    for (const file of ["projects", "library", ".ohmygame-owner-v1.sqlite", "pi-agent/npm"]) expect(existsSync(path.join(legacy, file)), file).toBe(false);
+    // The bridge's own MCP endpoint is not overwritten by the app's.
+    const endpoint = path.join(legacy, "external-mcp/endpoint.json");
+    expect(existsSync(endpoint) ? readFileSync(endpoint, "utf8") : "absent").not.toBe("{}");
+    expect(result.text).toContain("Left out: .ohmygame-owner-v1.sqlite, external-mcp, library, projects");
+  });
+
+  test("a missing app folder says how to point at it", async () => {
+    await expect(client().run("dev_import_settings", { from: path.join(home, "nowhere") })).rejects.toMatchObject({ body: { code: "not_found" } });
+  });
+});
+
+function snapshot(folder: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true }))
+    if (entry.isFile()) {
+      const file = path.join(entry.parentPath, entry.name);
+      out[path.relative(folder, file)] = `${statSync(file).mtimeMs}:${readFileSync(file, "utf8")}`;
+    }
+  return out;
+}
