@@ -27,6 +27,7 @@ const note = (line: string) => appendFileSync(calls, `${line}\n`);
 
 const TOOLS = [
   { name: "list_projects", description: "List OhMyGame projects.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+  { name: "list_background_removal_models", description: "List available background removal models.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "get_job", description: "Report a job.", inputSchema: { type: "object", properties: { jobId: { type: "string" } }, required: ["jobId"] } },
   { name: "wait_job", description: "Wait for a job.", inputSchema: { type: "object", properties: { jobId: { type: "string" }, timeoutSeconds: { type: "integer" } }, required: ["jobId"] } },
   { name: "cancel_job", description: "Cancel a job.", inputSchema: { type: "object", properties: { jobId: { type: "string" } }, required: ["jobId"] } },
@@ -83,6 +84,7 @@ async function settle(id: string, waitMs: number) {
 async function call(session: { projectId?: string }, name: string, args: Record<string, unknown>) {
   note(`${name} ${JSON.stringify(args)}`);
   if (name === "list_projects") return text(JSON.stringify({ projects }));
+  if (name === "list_background_removal_models") return text("[]");
   if (name === "wait_job") return settle(String(args.jobId), Math.min(Number(args.timeoutSeconds ?? 45), 45) * 1000);
   if (name === "get_job") return settle(String(args.jobId), 0);
   if (name === "cancel_job") {

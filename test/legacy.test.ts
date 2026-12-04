@@ -47,6 +47,9 @@ describe("legacy bridge", () => {
     expect(image).toMatchObject({ risk: "paid", scope: "project", positional: ["prompt"] });
     // Old tool names in descriptions become the commands Next users know.
     expect(engine.catalog.get("legacy_mystery_tool")!.descriptor.description).toBe("Something new in the old app. Works like `omg gen image`.");
+    // An empty list says why and what to do, instead of `[]`.
+    expect((await client().run("legacy_list_projects", {})).text).toBe("No projects yet. `omg new <folder>` makes one; `omg init` makes this folder one.");
+    expect((await client().run("legacy_list_background_removal_models", {})).text).toContain("`omg image cutout <file>`");
   });
 
   test("--save-as copies a generation into the project, keeping its extension", async () => {

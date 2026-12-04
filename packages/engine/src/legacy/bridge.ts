@@ -25,11 +25,13 @@ interface Mapping {
   saves?: boolean;
   /** Makes a picture from a prompt: gets `--transparent`. */
   transparent?: boolean;
+  /** What to say instead of an empty JSON list. */
+  empty?: string;
 }
 
 /** How each old tool appears in Next. Tools not listed here appear under `omg legacy`. */
 const MAPPINGS: Record<string, Mapping | "hidden"> = {
-  list_projects: { command: ["projects"], risk: "read", scope: "global" },
+  list_projects: { command: ["projects"], risk: "read", scope: "global", empty: "No projects yet. `omg new <folder>` makes one; `omg init` makes this folder one." },
   get_project: { command: ["project", "show"], risk: "read" },
   project_guide: { command: ["project", "guide"], risk: "read", positional: ["topic"] },
   inspect_media_models: { command: ["models"], risk: "read", positional: ["media"] },
@@ -39,7 +41,12 @@ const MAPPINGS: Record<string, Mapping | "hidden"> = {
   animate_3d_asset: { command: ["gen", "animate"], risk: "paid", positional: ["modelPath"], saves: true },
   generate_audio: { command: ["gen", "audio"], risk: "paid", positional: ["prompt"], saves: true },
   remove_image_background: { command: ["image", "remove-bg"], risk: "paid", positional: ["sourcePath"], saves: true },
-  list_background_removal_models: { command: ["image", "bg-models"], risk: "read" },
+  list_background_removal_models: {
+    command: ["image", "bg-models"],
+    risk: "read",
+    empty:
+      "No background removal model is set up. For a picture on a flat color, `omg image cutout <file>` removes the background on this computer for free. To use the models set up in the OhMyGame app, run `omg dev import-settings`.",
+  },
   canvas_check: { command: ["canvas", "check"], risk: "read" },
   canvas_initialize: { command: ["canvas", "init"], risk: "write" },
   generate_canvas_media: { command: ["canvas", "gen"], risk: "paid" },
@@ -196,7 +203,7 @@ function toolEntry(tool: McpTool, client: LegacyMcpClient, register: Register): 
     run: async (input, context) => {
       const { [SAVE_AS]: saveAs, [TRANSPARENT]: transparent, ...rest } = input as Record<string, unknown>;
       if (transparent === true && typeof rest.prompt === "string") rest.prompt = `${rest.prompt.trim().replace(/[.\s]*$/, ".")} ${ON_MAGENTA}`;
-      const result = await callTool(client, register, tool.name, rest, context, known.risk === "paid");
+      const result = await callTool(client, register, tool.name, rest, context, known.risk === "paid", known.empty);
       if (transparent === true) return cutoutResult(result, typeof saveAs === "string" ? saveAs : undefined, context.cwd);
       return typeof saveAs === "string" ? saveCopy(result, saveAs, context.cwd) : result;
     },
@@ -209,7 +216,7 @@ function toolEntry(tool: McpTool, client: LegacyMcpClient, register: Register): 
  * aborted mid-request: the daemon would keep the generation running without
  * telling us its job, so a cancel waits for the answer and cancels the job.
  */
-async function callTool(client: LegacyMcpClient, register: Register, name: string, input: unknown, context: CallContext, paid: boolean): Promise<CallResult> {
+async function callTool(client: LegacyMcpClient, register: Register, name: string, input: unknown, context: CallContext, paid: boolean, empty?: string): Promise<CallResult> {
   const { cwd, signal } = context;
   let result = await client.callTool(cwd, name, input, paid ? undefined : signal);
   // Nothing ran yet, so trying again once the app knows the project is safe.
@@ -228,7 +235,22 @@ async function callTool(client: LegacyMcpClient, register: Register, name: strin
       throw new EngineError("cancelled", `Cancelled ${name}`);
     }
   }
-  return toResult(result);
+  const done = toResult(result);
+  return emptyList(done.text) ? { ...done, text: empty ?? "Nothing to list." } : done;
+}
+
+/** An old tool's answer that is only an empty list: `[]`, or an object holding nothing but empty lists (and nulls). */
+function emptyList(text: string): boolean {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (Array.isArray(value)) return value.length === 0;
+  if (!value || typeof value !== "object") return false;
+  const values = Object.values(value);
+  return values.some(Array.isArray) && values.every((item) => item === null || (Array.isArray(item) && item.length === 0));
 }
 
 /** Copies what a generation saved (named in its text) to where the caller wants it, inside the project. */
