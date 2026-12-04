@@ -17,7 +17,7 @@ import { readProjectAssets } from "../src/daemon/project-assets.js";
 import { CANCEL_GENERATION, createAgentTools } from "../src/daemon/agent-tools.js";
 import { ImageGenerationError, type ImageGenerator } from "../src/daemon/openai-image.js";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { createCanvasDocument, canvasDocumentPath, mergeCanvasDocumentContent } from "../src/shared/canvas-document.js";
+import { createCanvasDocument, canvasDocumentPath, mergeCanvasDocumentContent, mergeCanvasLines } from "../src/shared/canvas-document.js";
 import { createAssetGenerationNode } from "../src/shared/asset-canvas.js";
 import { fitCanvasLayout, mergeCanvasDocument } from "../src/shared/canvas-workspace.js";
 import { isCanvasDocument } from "../src/shared/canvas-document-schema.js";
@@ -1477,6 +1477,15 @@ describe("design merge and validation", () => {
     const base = createCanvasDocument("Rules");
     expect(mergeCanvasDocumentContent(base, { ...base, title: "Garden" }, { ...base, markdown: "Plant seeds" })).toMatchObject({ title: "Garden", markdown: "Plant seeds" });
     expect(mergeCanvasDocumentContent(base, { ...base, markdown: "Left" }, { ...base, markdown: "Right" })).toBeUndefined();
+    // Edits to different lines both stay; the same edit on both sides comes in once.
+    const rules = { ...base, markdown: "# Rules\n\nPlant seeds.\n\nWater daily.\n\nHarvest in autumn." };
+    const ours = rules.markdown.replace("Plant seeds.", "Plant seeds in spring."), theirs = rules.markdown.replace("Harvest in autumn.", "Harvest in autumn.\nSell at the market.");
+    expect(mergeCanvasDocumentContent(rules, { ...rules, markdown: ours }, { ...rules, markdown: theirs })?.markdown).toBe("# Rules\n\nPlant seeds in spring.\n\nWater daily.\n\nHarvest in autumn.\nSell at the market.");
+    expect(mergeCanvasLines("a\nb\nc", "a\nB\nc", "a\nB\nc")).toBe("a\nB\nc");
+    expect(mergeCanvasLines("a\nb\nc", "b\nc", "a\nb\nc\nd")).toBe("b\nc\nd");
+    // Different edits to one line, or to lines next to each other, conflict.
+    expect(mergeCanvasLines("a\nb\nc", "a\nB\nc", "a\nbee\nc")).toBeUndefined();
+    expect(mergeCanvasLines("a\nb\nc\nd", "a\nB\nc\nd", "a\nb\nC\nd")).toBeUndefined();
     expect(isCanvasDocument({ ...base, content: {} })).toBe(false);
   });
   it("merges prompt/layout edits with generated output and preserves node deletions", async () => {
