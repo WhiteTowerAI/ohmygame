@@ -43,7 +43,7 @@ import {
   type NodeTypes,
   type ReactFlowInstance,
 } from "@xyflow/react";
-import { CANVAS_GRID_SIZE, snapCanvasPosition } from "./canvas-alignment.js";
+import { CANVAS_GRID_SIZE, placeInOpenSpace, snapCanvasPosition } from "./canvas-alignment.js";
 import { clampCanvasGroupResize, canvasAbsolutePosition, canvasDescendantIds, canvasDropGroup, canvasGroupExecutionPlan, canvasSelectionRoots, expandCanvasGroups, findCanvasFreeArea, orderedCanvasNodes, reparentCanvasNode } from "./canvas-groups.js";
 import { RESIZABLE_CANVAS_NODE_SIZES, canvasNodeLayout, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
 import { MAX_ASSET_CANVAS_NODES, MAX_TEXT_NODE_REFERENCES } from "../shared/asset-canvas-schema.js";
@@ -70,7 +70,7 @@ import {
 } from "../shared/contracts.js";
 import { isTextGenerationReferenceNode, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
 import { AUDIO_KINDS, type AudioKind, type AudioModel, type AudioProviderCatalogStatus } from "../shared/audio.js";
-import { getProjectPluginCanvas, addCanvasMedia, addCanvasMediaFromProject, getWorkspaceAsset, getProjectCover, getProjectCoverState, listAudioModelCatalog, listImageModelCatalog, listModel3DOperations, listModel3DCatalog, listVideoModelCatalog, MODELS_CHANGED_EVENT, setProjectCover, importCanvasFile, createCanvasImportFolder } from "./api.js";
+import { getProjectPluginCanvas, addCanvasMedia, addCanvasMediaFromProject, getWorkspaceAsset, getProjectCover, getProjectCoverState, listAudioModelCatalog, listImageModelCatalog, listModel3DOperations, listModel3DCatalog, listVideoModelCatalog, MODELS_CHANGED_EVENT, setProjectCover } from "./api.js";
 import { canvasAssetDownloadName, downloadAssetBlob, canvasMedia, type CanvasMedia } from "./media-assets.js";
 import { SendToProjectDialog } from "./send-to-project-dialog.js";
 import { useTextModels } from "./model-selector.js";
@@ -98,8 +98,7 @@ import { CanvasTextarea, textEffort, textEffortData } from "./canvas-text-compos
 import { videoReferenceLimit } from "../shared/video-references.js";
 import type { CanvasNodeReferencesRuntime } from "./canvas-node-references.js";
 import { t } from "./i18n.js";
-import { canvasImportKind, droppedFolders, isIgnoredImportPath, type DroppedFolder } from "./canvas-file-import.js";
-import { importCanvasCsv } from "../shared/canvas-table.js";
+import { importCanvasFiles, type DroppedFolder } from "./canvas-file-import.js";
 import { applyRememberedSettings, checkReferenceImage, createFlowNode, imageReferenceLimit, nodeGenerationSettings, type RememberedSettings, imageReferenceViews, model3DViewLabels, modelReferenceViews, resolveLinkedPrompt, selectedVideoModel, toAssetCanvasNode, toFlowNode, videoReferenceType, videoReferenceViews } from "./canvas-node-flow.js";
 import { MEDIA_NODE_MAX_WIDTH, type AssetCanvasFlowNode, errorMessage, type AssetCanvasFlowData, OUTPUT_HANDLE, titleCase, nodeModel3D, type Animate3DNodeRuntime, type AudioNodeRuntime, type PluginNodeRuntime, type MediaNodeRuntime, type ReferenceMediaNodeRuntime, type ImageNodeRuntime, type VideoNodeRuntime, sameModel, modelRef } from "./asset-canvas-flow.js";
 import { PluginNode } from "./canvas-plugin-node.js";
@@ -113,8 +112,6 @@ export { canvasHistoryKey } from "./asset-canvas-nodes.js";
 const ASSET_EDGE_PREFIX = "asset:";
 const GROUP_GENERATION_CONCURRENCY = 3;
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
-const MAX_FOLDER_IMPORT_FILES = 5_000;
-const MAX_FOLDER_IMPORT_BYTES = 2 * 1024 * 1024 * 1024;
 
 const CANVAS_NODE_TYPES: NodeTypes = {
   group: CanvasGroupNode,
@@ -1022,29 +1019,11 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
     return showAddedAssets([await addCanvasMediaFromProject(projectId, { projectId: file.projectId, path: file.path })])[0]!;
   }
 
-  /** Copies a file that is not a document, table or media asset into the project; returns its project path. */
-  async function importProjectFile(file: File, directory?: string): Promise<string> {
-    if (file.size > MAX_UPLOAD_BYTES) throw new Error(t("assetCanvas.uploadSize"));
-    return (await importCanvasFile(projectId, file, directory)).path;
-  }
-
   async function importAssetFiles(files: File[], position: { x: number; y: number }): Promise<void> {
-    await importCanvasFiles(files.map((file) => ({ file })), position);
+    await importFiles(files.map((file) => ({ file })), position);
   }
 
-  async function importTableFile(file: File, delimiter: "," | "\t"): Promise<string> {
-    if (file.size > 4 * 1024 * 1024) throw new Error(t("tableNode.tooLarge"));
-    const text = await file.text();
-    const title = file.name.replace(/\.[^.]+$/, "").slice(0, 200);
-    // Parse before creating, so a malformed file leaves no empty table behind.
-    const draft = importCanvasCsv({ version: 1, id: "import", title, columns: [], rows: [] }, text, delimiter);
-    const id = await tables.add();
-    if (!id || !tables.storage.sessions.has(id)) throw new Error(t("assetCanvas.tableCreateFailed"));
-    tables.storage.update({ ...draft, id }, false);
-    return id;
-  }
-
-  function importCanvasFiles(source: TransferredFile[] | Promise<TransferredFile[]>, position: { x: number; y: number }): Promise<void> {
+  function importFiles(source: TransferredFile[] | Promise<TransferredFile[]>, position: { x: number; y: number }): Promise<void> {
     if (pendingImport.current) {
       void Promise.resolve(source).catch(() => {});
       setTransferError(t("assetCanvas.importRunning")); return Promise.resolve();
@@ -1057,73 +1036,21 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
   async function performFileImport(source: TransferredFile[] | Promise<TransferredFile[]>, position: { x: number; y: number }): Promise<void> {
     setImportingAssets(true);
     setTransferError(undefined);
-    const failures: string[] = [];
-    const imported: AssetCanvasFlowNode[] = [];
-    try {
-      const accepted = (await source).filter(({ file, relativePath }) => !isIgnoredImportPath(relativePath ?? file.name));
-      let { folders, files: chosen } = droppedFolders(accepted);
-      if (folders.length) {
-        // A folder is easy to drop by mistake and can hold many files, so ask first.
+    const { nodes: imported, failures } = await importCanvasFiles(source, position, {
+      projectId, documents, tables, nodes: () => nodesRef.current, onAssetsAdded: (entries) => { showAddedAssets(entries); },
+      askFolders: async (folders) => {
         setImportingAssets(false);
         const choice = await new Promise<"folder" | "files" | undefined>((answer) => setFolderPrompt({ folders, answer }));
         setFolderPrompt(undefined);
-        if (!choice || !mounted.current) return;
+        if (!choice || !mounted.current) return undefined;
         setImportingAssets(true);
-        if (choice === "files") { chosen = accepted; folders = []; }
-      }
-      if (folders.reduce((count, folder) => count + folder.files.length, 0) > MAX_FOLDER_IMPORT_FILES) throw new Error(t("assetCanvas.folderFileLimit"));
-      if (folders.reduce((bytes, folder) => bytes + folder.bytes, 0) > MAX_FOLDER_IMPORT_BYTES) throw new Error(t("assetCanvas.folderSizeLimit"));
-      const files = chosen.map(({ file }) => ({ file, kind: canvasImportKind(file.name) }));
-      if (files.length > 1_000) throw new Error(t("assetCanvas.importLimit"));
-      if (nodesRef.current.length + files.length + folders.length > MAX_ASSET_CANVAS_NODES) throw new Error(t("assetCanvas.nodeLimit"));
-      let placed = 0;
-      const nextPosition = () => { const index = placed++; return snapCanvasPosition({ x: position.x + (index % 3) * 480, y: position.y + Math.floor(index / 3) * 560 }); };
-      for (const folder of folders) {
-        try {
-          const root = (await createCanvasImportFolder(projectId, folder.name)).path;
-          const queue = [...folder.files];
-          await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
-            for (let item = queue.shift(); item; item = queue.shift()) {
-              const { file, directory } = item;
-              try { await importProjectFile(file, directory ? `${root}/${directory}` : root); } catch (cause) { failures.push(`${[folder.name, directory, file.name].filter(Boolean).join("/")}: ${errorMessage(cause)}`); }
-            }
-          }));
-          imported.push({ id: crypto.randomUUID(), type: "file", position: nextPosition(), selected: true, data: { path: root, directory: true } });
-        } catch (cause) { failures.push(`${folder.name}: ${errorMessage(cause)}`); }
-      }
-      for (const { file, kind } of files) {
-        const at = nextPosition();
-        try {
-          if (kind.kind === "table") {
-            imported.push({ id: crypto.randomUUID(), type: "table", position: at, selected: true, data: { tableId: await importTableFile(file, kind.delimiter) } });
-          } else if (kind.kind === "document") {
-            if (file.size > 1_000_000) throw new Error(t("assetCanvas.textTooLarge"));
-            const text = await file.text();
-            const id = await documents.add();
-            if (!id) throw new Error(t("assetCanvas.documentCreateFailed"));
-            documents.update(id, { title: file.name.replace(/\.[^.]+$/, "").slice(0, 200), markdown: text });
-            imported.push({ id: crypto.randomUUID(), type: "document", position: at, selected: true, data: { documentId: id } });
-          } else if (kind.kind === "media") imported.push(assetFlowNode(await uploadAssetFile(file, kind.mediaType), at));
-          else imported.push({ id: crypto.randomUUID(), type: "file", position: at, selected: true, data: { path: await importProjectFile(file) } });
-        } catch (cause) { failures.push(`${file.name}: ${errorMessage(cause)}`); }
-      }
-      if (nodesRef.current.length + imported.length > MAX_ASSET_CANVAS_NODES) throw new Error(t("assetCanvas.canvasFull"));
-      // Tables and documents start at their default size; other nodes leave room for their selected controls.
-      const footprint = (node: AssetCanvasFlowNode) => isResizableCanvasNodeType(node.type) ? { width: node.width ?? RESIZABLE_CANVAS_NODE_SIZES[node.type].width, height: node.height ?? RESIZABLE_CANVAS_NODE_SIZES[node.type].height } : { width: 440, height: 520 };
-      const occupied = nodesRef.current.map((node) => ({ ...node.position, width: node.measured?.width ?? footprint(node).width, height: node.measured?.height ?? footprint(node).height }));
-      for (const node of imported) {
-        // Keep imported files near the drop point while leaving space for selected node controls.
-        const { width, height } = footprint(node);
-        node.position = placeInOpenSpace(node.position, { width, height }, occupied);
-        occupied.push({ ...node.position, width, height });
-      }
-      // Publish before a waiting board switch flushes the canvas.
-      if (imported.length) flushSync(() => setNodes((current) => [...current.map((node) => ({ ...node, selected: false })), ...imported]));
-    } catch (cause) { failures.push(errorMessage(cause)); }
-    finally {
-      setImportingAssets(false);
-      if (failures.length) setTransferError(failures.join("\n"));
-    }
+        return choice;
+      },
+    });
+    // Publish before a waiting board switch flushes the canvas.
+    if (imported.length) flushSync(() => setNodes((current) => [...current.map((node) => ({ ...node, selected: false })), ...imported.map((node) => ({ ...toFlowNode(node, imageModels, videoModels), selected: true }))]));
+    setImportingAssets(false);
+    if (failures.length) setTransferError(failures.join("\n"));
   }
 
   function transferPosition(): { x: number; y: number } {
@@ -1351,7 +1278,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
       // Copied nodes come first: a text node's words could be legacy JSON.
       const value = copied ?? legacy;
       if (!mounted.current) return;
-      if (!value) { if (files.length) void importCanvasFiles(files.map((file) => ({ file })), at); return; }
+      if (!value) { if (files.length) void importFiles(files.map((file) => ({ file })), at); return; }
       const text = JSON.stringify(value);
       const count = pasteSequence.current.text === text ? pasteSequence.current.count + 1 : 0;
       pasteSequence.current = { text, count };
@@ -2108,7 +2035,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
                 else activateNode(nodeId);
               }
             }
-            pasteNativeFiles(event, (files) => { void importCanvasFiles(files, transferPosition()); }, (cause) => setTransferError(errorMessage(cause)));
+            pasteNativeFiles(event, (files) => { void importFiles(files, transferPosition()); }, (cause) => setTransferError(errorMessage(cause)));
           }}
           onDragEnter={(event) => { if (!hasTransferredFiles(event.dataTransfer)) return; event.preventDefault(); dragDepth.current++; setFileDropActive(true); }}
           onDragOver={(event) => { if (!hasTransferredFiles(event.dataTransfer)) return; event.preventDefault(); event.dataTransfer.dropEffect = "copy"; }}
@@ -2118,7 +2045,7 @@ export function CanvasBoardEditor({ project, hidden = false, storage, documents,
             event.preventDefault(); dragDepth.current = 0; setFileDropActive(false);
             if (phase !== "ready") return;
             const at = flowInstance.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }) ?? { x: 96, y: 96 };
-            void importCanvasFiles(transferredFiles(event.dataTransfer), at);
+            void importFiles(transferredFiles(event.dataTransfer), at);
           }}>
           {overlay}
           {referenceTargetId ? <div className="canvas-reference-mode nodrag nowheel" role="region" aria-label={t("canvasInteraction.referenceMode")}>
@@ -2739,16 +2666,6 @@ function assetCanvasDocument(
     nodes: orderedCanvasNodes(nodes).map((node) => toAssetCanvasNode(node, model3DModels)),
     edges: edges.map(({ id, source, target, sourceHandle }) => ({ id, source, target, ...(sourceHandle ? { sourceHandle } : {}) })),
   };
-}
-
-/** Move a new node down past occupied rectangles, keeping a 20px gap, until it sits in open space. */
-function placeInOpenSpace(position: { x: number; y: number }, size: { width: number; height: number }, occupied: { x: number; y: number; width: number; height: number }[]): { x: number; y: number } {
-  const next = { ...position };
-  for (;;) {
-    const overlaps = occupied.filter((rect) => next.x < rect.x + rect.width + 20 && next.x + size.width + 20 > rect.x && next.y < rect.y + rect.height + 20 && next.y + size.height + 20 > rect.y);
-    if (!overlaps.length) return next;
-    next.y = snapCanvasPosition({ x: next.x, y: Math.max(...overlaps.map((rect) => rect.y + rect.height)) + 40 }).y;
-  }
 }
 
 /** The inputs a plugin node's plugin declares now, when it is on. */

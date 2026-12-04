@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { applyNodeChanges, type Connection, type Edge, type NodeChange, type ReactFlowInstance } from "@xyflow/react";
 import type { AssetCanvasEdge, AssetCanvasNode, ProjectState } from "../shared/contracts.js";
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
@@ -19,15 +20,20 @@ import { EditorCanvas, isTextEntry, undoShortcut, type CanvasContextMenuState } 
 import { CanvasInteractions, CANVAS_CONNECTION_DRAG_THRESHOLD, CANVAS_REFERENCE_EDGE_TYPES } from "./canvas-node-interactions.js";
 import { canvasAbsolutePosition, canvasDescendantIds, canvasDropGroup, canvasSelectionRoots, expandCanvasGroups, orderedCanvasNodes, reparentCanvasNode } from "./canvas-groups.js";
 import { getCanvasBoard, saveCanvasBoardView, sendCanvasOps } from "./canvas-api.js";
-import { getWorkspaceAsset } from "./api.js";
-import { AssetCanvasContextMenu, canvasNodeTarget, type CanvasNodeCreationLeaf } from "./canvas-menus.js";
+import { addCanvasMediaFromProject, getWorkspaceAsset } from "./api.js";
+import { AssetCanvasAddControl, AssetCanvasContextMenu, canvasNodeTarget, type CanvasNodeCreationLeaf } from "./canvas-menus.js";
+import { importCanvasFiles, type DroppedFolder } from "./canvas-file-import.js";
+import { clipboardFiles, hasTransferredFiles, pasteNativeFiles, transferredFiles, type TransferredFile } from "./file-transfer.js";
+import { FolderImportDialog } from "./asset-canvas-nodes.js";
+import { errorMessage } from "./asset-canvas-flow.js";
+import type { ProjectMedia } from "./media-picker.js";
 import { canvasClipboardOutside, createCanvasClipboard, duplicateCanvasSelection, lastCanvasClipboard, parseCanvasClipboard, readCanvasClipboard, rememberCanvasClipboard, writeCanvasClipboard, type CanvasClipboard } from "./asset-canvas-clipboard.js";
 import { pngBlob } from "./image-viewer.js";
 import { followCanvasChanges, followCanvasOps } from "./canvas-sync.js";
 import { workspaceVersion } from "./workspace-version.js";
 import { NodeToolbar, Position } from "@xyflow/react";
 import { Empty, Loading, Button, useToast } from "./ui/index.js";
-import { Layers3, Plus, TriangleAlert, X } from "./icons.js";
+import { Layers3, Spinner, TriangleAlert, Upload, X } from "./icons.js";
 import { t } from "./i18n.js";
 
 const EDGE_PREFIX = "reads:";
@@ -84,16 +90,15 @@ export function CanvasBoardEditorV2({ project, boardId, documents, tables, asset
     if (!store) return;
     const stopOps = followCanvasOps(project.id, (event) => store.receive(event));
     const stopFile = followCanvasChanges(project.id, "board", () => store.refresh());
-    onSaveReady?.(() => store.flush());
-    return () => { stopOps(); stopFile(); onSaveReady?.(undefined); };
-  }, [project.id, store, onSaveReady]);
+    return () => { stopOps(); stopFile(); };
+  }, [project.id, store]);
   if (!opened) return <section className="viewer-pane canvas-pane"><div className="canvas-state"><Loading label={t("assetCanvas.loading")} /></div></section>;
   if ("error" in opened) return <section className="viewer-pane canvas-pane"><div className="canvas-state"><Empty fill tone="error" icon={<TriangleAlert size="md" />} title={t("assetCanvas.loadFailed", { error: opened.error })}
     action={<Button variant="primary" onClick={() => setAttempt((value) => value + 1)}>{t("assetCanvas.reload")}</Button>} /></div></section>;
-  return <BoardCanvas key={opened.store.boardId} project={project} store={opened.store} view={opened.view} documents={documents} tables={tables} assets={assets} expandedDocument={expandedDocument} overlay={overlay} report={report} onAssetsAdded={onAssetsAdded} onSelectionChange={onSelectionChange} />;
+  return <BoardCanvas key={opened.store.boardId} project={project} store={opened.store} view={opened.view} documents={documents} tables={tables} assets={assets} expandedDocument={expandedDocument} overlay={overlay} report={report} onSaveReady={onSaveReady} onAssetsAdded={onAssetsAdded} onSelectionChange={onSelectionChange} />;
 }
 
-function BoardCanvas({ project, store, view, documents, tables, assets, expandedDocument, overlay, report, onAssetsAdded, onSelectionChange }: {
+function BoardCanvas({ project, store, view, documents, tables, assets, expandedDocument, overlay, report, onSaveReady, onAssetsAdded, onSelectionChange }: {
   project: ProjectState;
   store: CanvasBoardStore;
   view?: { x: number; y: number; zoom: number };
@@ -103,6 +108,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   expandedDocument?: { id: string; nodeId?: string; busy: boolean; onClose(): void };
   overlay?: ReactNode;
   report: (message: string) => void;
+  onSaveReady?: (save: (() => Promise<void>) | undefined) => void;
   onAssetsAdded?: (entries: CanvasAssetCatalogEntry[]) => void;
   onSelectionChange?: (nodes: AssetCanvasNode[]) => void;
 }) {
@@ -197,6 +203,41 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
     selectNext.current = new Set(nodes.filter((node) => !node.parentId).map((node) => node.id));
     apply([...nodes.map((node) => ({ op: "add-node" as const, node })), ...edges.map((edge) => ({ op: "add-edge" as const, edge }))]);
   }
+  const [importing, setImporting] = useState(false);
+  const [folderPrompt, setFolderPrompt] = useState<{ folders: DroppedFolder[]; answer: (choice: "folder" | "files" | undefined) => void }>();
+  const importRun = useRef<Promise<void>>(undefined);
+  // Saving waits for an import, so its nodes reach the board before a switch closes it.
+  useEffect(() => {
+    onSaveReady?.(async () => { await importRun.current; await store.flush(); });
+    return () => onSaveReady?.(undefined);
+  }, [store, onSaveReady]);
+  /** Copies files into the project and adds a node for each near `position`; one import runs at a time. */
+  function importFiles(source: TransferredFile[] | Promise<TransferredFile[]>, position: { x: number; y: number }): void {
+    if (importRun.current) { void Promise.resolve(source).catch(() => {}); report(t("assetCanvas.importRunning")); return; }
+    setImporting(true);
+    importRun.current = importCanvasFiles(source, position, {
+      projectId, documents: content.documents, tables: content.tables, nodes: () => flowRef.current,
+      onAssetsAdded: (entries) => onAssetsAdded?.(entries),
+      askFolders: (folders) => {
+        // The dialog asks instead of the spinner.
+        setImporting(false);
+        return new Promise<"folder" | "files" | undefined>((answer) => setFolderPrompt({ folders, answer }))
+          .finally(() => { setFolderPrompt(undefined); setImporting(true); });
+      },
+    }).then(({ nodes, failures }) => {
+      if (nodes.length) addNodes(nodes);
+      if (failures.length) toast({ title: t("assetCanvas.transferFailed"), description: failures.join("\n"), tone: "danger" });
+    }).finally(() => { importRun.current = undefined; setImporting(false); });
+  }
+  /** Puts a project's media file on the board, copied in when it is another project's. */
+  function addMedia(file: ProjectMedia, position: { x: number; y: number }): void {
+    void addCanvasMediaFromProject(projectId, { projectId: file.projectId, path: file.path }).then((entry) => {
+      onAssetsAdded?.([entry]);
+      addNodes([{ id: crypto.randomUUID(), type: "asset", position, data: { assetId: entry.id, mediaType: entry.mediaType } }]);
+    }, (cause: unknown) => report(errorMessage(cause)));
+  }
+  const [dropActive, setDropActive] = useState(false);
+  const dragDepth = useRef(0);
   /** Copies left where Option-dragged nodes started, shown during the drag and added if they moved. */
   const dragCopies = useRef<AssetCanvasNode[]>(undefined);
   function startDrag(event: { altKey: boolean }, dragged: readonly CanvasEditorFlowNode[]): void {
@@ -375,6 +416,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
               if (isTextEntry(event.target) || within(event.target, ".nokey")) return;
               const undo = undoShortcut(event.nativeEvent);
               if (undo) { event.preventDefault(); if (undo === "undo") store.undo(); else store.redo(); return; }
+              pasteNativeFiles(event, (files) => importFiles(files, pastePosition()), (cause) => report(errorMessage(cause)));
               if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
               const key = event.key.toLowerCase();
               if (key === "g") { event.preventDefault(); if (event.shiftKey) ungroup(); else group(); }
@@ -392,16 +434,28 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
               if (isTextEntry(event.target) || within(event.target, ".nokey")) return;
               // compat: since beta.5.8, remove from beta.7 and 2026-12-13. Nodes copied as text before they had their own clipboard format.
               const legacy = parseCanvasClipboard(event.clipboardData.getData("text/plain")), at = pastePosition();
+              // The event's data is gone once it returns.
+              const files = clipboardFiles(event.clipboardData);
               event.preventDefault();
-              // Copied nodes come first: a text node's words could be legacy JSON. Files paste with import, in 8d-2.
+              // Copied nodes come first: a text node's words could be legacy JSON.
               void readCanvasClipboard().then((value = legacy) => {
-                if (!value) return;
+                if (!value) { if (files.length) importFiles(files.map((file) => ({ file })), at); return; }
                 const text = JSON.stringify(value), count = pasteRun.current.text === text ? pasteRun.current.count + 1 : 0;
                 pasteRun.current = { text, count };
                 paste(value, { x: at.x + count * 40, y: at.y + count * 40 });
               });
+            }}
+            onDragEnter={(event) => { if (!hasTransferredFiles(event.dataTransfer)) return; event.preventDefault(); dragDepth.current++; setDropActive(true); }}
+            onDragOver={(event) => { if (!hasTransferredFiles(event.dataTransfer)) return; event.preventDefault(); event.dataTransfer.dropEffect = "copy"; }}
+            onDragLeave={(event) => { event.preventDefault(); dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDropActive(false); }}
+            onDrop={(event) => {
+              if (!hasTransferredFiles(event.dataTransfer)) return;
+              event.preventDefault(); dragDepth.current = 0; setDropActive(false);
+              importFiles(transferredFiles(event.dataTransfer), instance.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }) ?? center());
             }}>
             {overlay}
+            {dropActive ? <div className="canvas-file-drop-overlay"><Upload size="md" /><span>{t("assetCanvas.dropFiles")}</span></div>
+              : importing ? <div className="canvas-file-import-status" role="status"><Spinner size="sm" /><span>{t("assetCanvas.importing")}</span></div> : null}
             <EditorCanvas<CanvasEditorFlowNode>
               nodes={flow}
               edges={edges}
@@ -411,10 +465,8 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
               connectionRadius={28}
               connectionDragThreshold={CANVAS_CONNECTION_DRAG_THRESHOLD}
               onInit={(flowInstance) => { instance.current = flowInstance; }}
-              addControl={<Button size="sm" variant="ghost" aria-label={t("common.add")} title={t("common.add")} onClick={(event) => {
-                const bounds = event.currentTarget.getBoundingClientRect();
-                setMenu({ kind: "add", screenPosition: { x: bounds.left, y: bounds.bottom + 6 }, flowPosition: center() });
-              }}><Plus size="md" /></Button>}
+              addControl={<AssetCanvasAddControl project={project} pluginCanvas={pluginCanvas} boardId={store.boardId} importing={importing}
+                onAdd={add} onAddAsset={addMedia} onUpload={(files, position) => importFiles(files.map((file) => ({ file })), position)} />}
               onOpenMenu={setMenu}
               addOnDoubleClick
               emptyHint={{ title: t("assetCanvas.emptyTitle"), description: t("assetCanvas.emptyHint") }}
@@ -455,7 +507,8 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
           canDuplicate={Boolean(menuNode)} canUngroup={canUngroup}
           // Viewing, downloading and adding a node's file elsewhere come in 8d-3.
           canView={false} canDownload={false} canSendToProject={false} onView={() => {}} onDownload={() => {}} onSendToProject={() => {}}
-          nodeActionsDisabled={false} importing={false}
+          nodeActionsDisabled={false} importing={importing}
+          onUpload={(files) => importFiles(files.map((file) => ({ file })), menu.flowPosition)}
           onClose={() => setMenu(undefined)}
           onUseInDocument={menuNode?.type === "text" && menuNode.data.text ? () => content.documents.appendText(menuNode.data.text)
             : menuNode && "assetId" in menuNode.data && menuNode.data.assetId && actions.assets.get(menuNode.data.assetId)?.mediaType === "image" ? () => content.documents.appendImage((menuNode.data as { assetId: string }).assetId) : undefined}
@@ -469,6 +522,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
           onDelete={() => { if (menuNode) remove(new Set([menuNode.id])); }}
           pluginTarget={menuNode ? canvasNodeTarget(store.boardId, menuNode) : undefined}
         /> : null}
+        {folderPrompt ? createPortal(<FolderImportDialog folders={folderPrompt.folders} onAnswer={folderPrompt.answer} />, window.document.body) : null}
         {expanded && expandedDocument ? <div className="design-expanded-document" role="dialog" aria-modal="true" aria-label={expanded.title}>
           <ExpandedCanvasDocument design={documents} document={expanded}
             references={expandedNode ? nodeReferences(expandedNode, { sources: expandedSources(board.nodes, expandedNode), documents: documents.documents }, actions) : undefined}

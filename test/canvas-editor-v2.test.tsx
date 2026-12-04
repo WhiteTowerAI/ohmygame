@@ -245,6 +245,25 @@ describe("the new canvas editor", () => {
     expect(sent[1]).toEqual([{ op: "add-node", node: expect.objectContaining({ type: "text", position: { x: 440, y: 1640 } }) }]);
   });
 
+  it("imports uploaded and dropped files as nodes, each import one change", async () => {
+    act(() => captured.props!.onOpenMenu?.({ kind: "pane", screenPosition: { x: 10, y: 10 }, flowPosition: { x: 400, y: 1600 } }));
+    const input = document.querySelector<HTMLInputElement>('.canvas-context-menu input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [new File(["# Lore"], "Lore.md")], configurable: true });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    await flush();
+    expect(documents.update).toHaveBeenCalledWith("new-doc", { title: "Lore", markdown: "# Lore" });
+    expect(sent[0]).toEqual([{ op: "add-node", node: expect.objectContaining({ type: "document", position: { x: 400, y: 1600 }, data: { documentId: "new-doc" } }) }]);
+    const id = sent[0]![0]!.op === "add-node" ? sent[0]![0]!.node.id : "";
+    expect(flowNodes().filter((node) => node.selected).map((node) => node.id)).toEqual([id]);
+    // A file dropped on the board comes in the same way.
+    const drop = Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { types: ["Files"], items: [], files: [new File(["more"], "Notes.txt")] } });
+    await act(async () => { container.querySelector(".canvas-surface")!.dispatchEvent(drop); });
+    await flush();
+    expect(drop.defaultPrevented).toBe(true);
+    expect(documents.update).toHaveBeenCalledWith("new-doc", { title: "Notes", markdown: "more" });
+    expect(sent[1]).toEqual([{ op: "add-node", node: expect.objectContaining({ type: "document" }) }]);
+  });
+
   it("leaves a copy where Option-dragged nodes started, only when they moved", async () => {
     const drag = (to: { x: number; y: number }) => {
       const brief = flowNodes().find((candidate) => candidate.id === "brief")!;
