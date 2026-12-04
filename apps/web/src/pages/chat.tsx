@@ -6,6 +6,7 @@ import type { ChatAnswer, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatStatus, C
 import { Button, Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger, Spinner } from "@pawkit/ui";
 import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ago, onEvents, useNow } from "../engine.ts";
+import { Markdown } from "../markdown.tsx";
 
 interface Agent {
   name: string;
@@ -199,9 +200,7 @@ function Log({ items, agentTitle, onAnswer }: { items: ChatItem[]; agentTitle: s
             {entry.text}
           </div>
         ) : entry.kind === "agent" ? (
-          <div key={entry.id} className="break-words whitespace-pre-wrap">
-            {entry.text}
-          </div>
+          <Markdown key={entry.id} text={entry.text} />
         ) : entry.kind === "confirm" ? (
           <Question key={entry.id} item={entry} onAnswer={onAnswer} />
         ) : entry.kind === "note" ? (
@@ -249,8 +248,11 @@ function Steps({ steps }: { steps: Tool[] }) {
 function Question({ item, onAnswer }: { item: ChatItem & { kind: "confirm" }; onAnswer: (question: string, answer: ChatAnswer) => void }) {
   if (item.answer)
     return (
-      <p className="text-[12.5px] text-fg-2">
-        <span className="truncate">{item.title}</span> · <span className={item.answer === "no" ? "text-danger" : undefined}>{item.answer === "no" ? "No" : item.answer === "always" ? "Always" : "Yes"}</span>
+      <p className="flex min-w-0 gap-1 text-[12.5px] text-fg-2">
+        <span className="min-w-0 truncate" title={item.title}>
+          {item.title}
+        </span>{" "}
+        <span className={`shrink-0 ${item.answer === "no" ? "text-danger" : ""}`}>· {item.answer === "no" ? "No" : item.answer === "always" ? "Always" : "Yes"}</span>
       </p>
     );
   return (

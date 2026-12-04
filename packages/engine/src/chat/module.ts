@@ -45,6 +45,10 @@ class Chat {
   /** Agent replies still being written: our item id → text so far. */
   readonly open = new Map<string, string>();
   idle?: NodeJS.Timeout;
+  /** Paid entries the person answered "always" for: they don't ask again while the engine runs. */
+  readonly allowed = new Set<string>();
+  /** Open questions that "always" covers together: question id → the entry it is for. */
+  readonly groups = new Map<string, string>();
 
   constructor(project: string, meta: ChatMeta, items: ChatItem[], updatedAt: string) {
     this.project = project;
@@ -141,12 +145,14 @@ export class Chats {
   }
 
   /** Asks the person during a turn; "no" when there is no turn, or when `signal` aborts first. */
-  ask(chat: Chat, request: { title: string; detail?: string; always: boolean }, signal?: AbortSignal): Promise<ChatAnswer> {
+  ask(chat: Chat, request: { title: string; detail?: string; always: boolean; group?: string }, signal?: AbortSignal): Promise<ChatAnswer> {
+    if (request.group && chat.allowed.has(request.group)) return Promise.resolve("always");
     if (!chat.turn || signal?.aborted) return Promise.resolve("no");
     this.#flush(chat);
     const item = this.#add(chat, { kind: "confirm", title: request.title, always: request.always, ...(request.detail ? { detail: request.detail } : {}) });
     this.#status(chat, "waiting");
     chat.turn.progress(`Waiting for a yes: ${request.title} (omg chat answer ${item.id} yes --chat ${chat.meta.id})`);
+    if (request.group) chat.groups.set(item.id, request.group);
     return new Promise<ChatAnswer>((resolve) => {
       chat.confirms.set(item.id, resolve);
       signal?.addEventListener("abort", () => chat.confirms.has(item.id) && this.#answer(chat, item.id, "no", resolve), { once: true });
@@ -176,9 +182,16 @@ export class Chats {
 
   #answer(chat: Chat, id: string, answer: ChatAnswer, resolve: (answer: ChatAnswer) => void): ChatItem {
     chat.confirms.delete(id);
+    const group = chat.groups.get(id);
+    chat.groups.delete(id);
     const item = this.#change(chat, id, (item) => ({ ...item, answer }) as ChatItem);
     if (chat.turn && chat.confirms.size === 0) this.#status(chat, "working");
     resolve(answer);
+    // "Always" also answers the same entry's other open questions: an agent often starts several at once.
+    if (answer === "always" && group) {
+      chat.allowed.add(group);
+      for (const [other, entry] of chat.groups) if (entry === group && chat.confirms.has(other)) this.#answer(chat, other, "always", chat.confirms.get(other)!);
+    }
     return item;
   }
 
@@ -373,10 +386,13 @@ export function chatModule(options: ChatOptions): EngineModule {
   return (context) => {
     const chats = new Chats(options, context);
     const project = (cwd: string | undefined) => projectRoot(cwd ?? process.cwd());
-    // Paid and public calls an agent makes from a chat wait for the person there.
+    // Paid and public calls an agent makes from a chat wait for the person there. A paid one can be allowed for
+    // the rest of the chat (H9: three images were three questions); publishing asks every time.
     context.askInChat(async (request) => {
       const known = chats.find(await project(request.cwd), request.chat);
-      const answer = known ? await chats.ask(known, { title: request.title, ...(request.detail ? { detail: request.detail } : {}), always: false }, request.signal) : "no";
+      if (!known) return false;
+      const paid = request.entry.risk === "paid";
+      const answer = await chats.ask(known, { title: request.title, ...(request.detail ? { detail: request.detail } : {}), always: paid, ...(paid ? { group: request.entry.name } : {}) }, request.signal);
       return answer !== "no";
     });
     const named = async (cwd: string | undefined, id: string | undefined) => {

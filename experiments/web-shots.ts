@@ -84,7 +84,8 @@ function seedChat(game: string): void {
     { meta: { version: 1, id: "c0ffee01", agent: "fake", title: "Add a boss at the end of level 1", createdAt: at(9) } },
     { item: { id: "1", at: at(9), kind: "user", text: "Add a boss at the end of level 1, a big ship that shoots spreads" } },
     ...["Read game.js", "Searched for spawnEnemy", "Edited game.js", 'Ran omg play --step "hold right 2000"'].map((title, index) => ({ item: { id: String(index + 2), at: at(8), kind: "tool", title, status: "done" } })),
-    { item: { id: "6", at: at(7), kind: "agent", text: "The boss comes in after the last wave: 40 HP, and it fires a five-bullet spread every two seconds. The playtest shows no errors." } },
+    { item: { id: "6", at: at(8), kind: "confirm", title: 'Spend credits: omg gen image "Top-down boss battleship sprite, heavy armor plates, glowing red core, pointing down…"', always: true, answer: "always" } },
+    { item: { id: "7", at: at(7), kind: "agent", text: "**The boss is in.** It comes after the last wave:\n\n- 40 HP, with a health bar at the top\n- a five-bullet spread every two seconds\n- its sprite is `assets/boss.png`\n\nThe playtest shows no errors." } },
   ];
   mkdirSync(path.join(game, ".ohmygame/chats"), { recursive: true });
   writeFileSync(path.join(game, ".ohmygame/chats/c0ffee01.jsonl"), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);

@@ -112,7 +112,9 @@ publishes, whatever flags it passes. Codex (`--agent codex`, or at
 `OMG_CODEX`) runs as `codex app-server` with your own settings, in the
 `workspace-write` sandbox with `on-request` approvals; its sandbox can't reach
 the engine, so it gets `omg mcp` for this chat, and the same questions come
-to the chat. An agent can't answer a chat's questions.
+to the chat. An agent can't answer a chat's questions. Answering `always` to
+a spending question lets that command spend for the rest of the chat (until
+the engine restarts); publishing asks every time.
 
 `omg` exits 0 ok, 1 failed, 2 usage, 3 unavailable, 4 sign-in needed,
 5 still running (prints the job), 6 outcome unknown, 7 needs `--yes`.

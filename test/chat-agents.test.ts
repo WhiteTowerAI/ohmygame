@@ -182,7 +182,7 @@ describe.each(AGENTS)("$title", (agent) => {
   // Calls an agent makes from a chat.
   test("spending from a chat waits for the person there, whatever the agent passes", async () => {
     const yes = await sendAndAsk("spend some money");
-    expect(yes.question).toMatchObject({ title: "Spend credits: omg test slow", always: false });
+    expect(yes.question).toMatchObject({ title: "Spend credits: omg test slow", always: true });
     await client.run("chat_answer", { question: yes.question.id, answer: "yes" });
     expect(await yes.finish()).toMatch(agent.spent);
 
@@ -191,6 +191,39 @@ describe.each(AGENTS)("$title", (agent) => {
     const said = await no.finish();
     expect(said).toContain(agent.refusedSpend);
     expect(said).toContain("The person said no in the chat.");
+
+    // "Always" lets the same entry spend for the rest of the chat without asking.
+    const always = await sendAndAsk("spend it all");
+    await client.run("chat_answer", { question: always.question.id, answer: "always" });
+    expect(await always.finish()).toMatch(agent.spent);
+    const quiet = await send("spend once more");
+    expect(quiet.items.filter((item) => item.kind === "confirm")).toEqual([]);
+    expect(texts(quiet.items).at(-1)).toMatch(/said: Done after 10 ms$/);
+  });
+
+  test("always answers the same entry's other open questions too", async () => {
+    // An agent starts several generations at once (H9): each asks, and one "always" covers them all.
+    const turn = await client.call("chat_send", { text: "slow" }, { wait: 0 });
+    const { id } = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0]!;
+    const spend = () =>
+      fetch(`${engine.url}/v1/call/test_slow`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(project), "x-omg-chat": id },
+        body: JSON.stringify({ ms: 10 }),
+      }).then((response) => response.json());
+    const both = Promise.all([spend(), spend()]);
+    let open: ChatItem[] = [];
+    for (let tries = 0; tries < 500 && open.length < 2; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      open = ((await client.run("chat_show")).data as { items: ChatItem[] }).items.filter((item) => item.kind === "confirm" && !item.answer);
+    }
+    expect(open).toHaveLength(2);
+    await client.run("chat_answer", { question: open[0]!.id, answer: "always" });
+    expect(await both).toMatchObject([{ ok: true }, { ok: true }]);
+    const { items } = (await client.run("chat_show")).data as { items: ChatItem[] };
+    expect(items.filter((item) => item.kind === "confirm").map((item) => item.kind === "confirm" && item.answer)).toEqual(["always", "always"]);
+    await client.run("chat_stop");
+    if ("job" in turn) await client.job(turn.job.id, 10_000);
   });
 
   test("an agent can't answer a chat's questions, and outside a chat nothing changes", async () => {
