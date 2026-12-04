@@ -158,7 +158,7 @@ export async function generateCanvasMedia(root: string, args: Json): Promise<{ t
       const current = (content.nodes as Json[]).find((each) => each.id === node!.id);
       if (current) current.data.assetId = assetId;
       save(file, content);
-      save(jobFile, { ...job, status: "succeeded" });
+      save(jobFile, { ...job, status: "succeeded", run: { files: [{ assetId, path: `.ohmygame/media/generated/${name}` }] } });
       said.push(`${node!.id}: .ohmygame/media/generated/${name}`);
     }),
   );

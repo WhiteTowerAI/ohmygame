@@ -48,7 +48,7 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
-  { name: "inspect_media_models", description: "Inspect the effective generation model.", inputSchema: { type: "object", properties: { media: { type: "string" }, kind: { type: "string" }, model: { type: "object" } }, required: ["media"] } },
+  { name: "inspect_media_models", description: "Inspect the effective generation model.", inputSchema: { type: "object", properties: { media: { type: "string" }, kind: { type: "string" }, model: { type: "object" }, alternatives: { type: "boolean" } }, required: ["media"] } },
   { name: "asset_search", description: "Search asset sources.", inputSchema: { type: "object", properties: { query: { type: "string" } } } },
   { name: "game_use", description: "Play the game in the desktop app.", inputSchema: { type: "object", properties: {} } },
   { name: "mystery_tool", description: "Something new in the old app. Works like generate_image.", inputSchema: { type: "object", properties: {} } },
@@ -113,7 +113,17 @@ async function call(session: { projectId?: string }, name: string, args: Record<
     ];
     const effective = models[args.media === "audio" ? 1 : 0];
     const asked = args.model as { provider: string; id: string } | undefined;
-    return text(JSON.stringify({ effective, ...(asked ? { model: models.find((model) => model.provider === asked.provider && model.id === asked.id) ?? null } : {}) }));
+    // With alternatives, the image models the canvas can pick, with their sizes as the real tool gives them.
+    const alternatives =
+      args.alternatives && args.media === "image"
+        ? {
+            models: [
+              { provider: "fake", id: "fake-image", name: "Fake Image", acceptsResolution: true, acceptsAspectRatio: true, aspectRatiosByResolution: { "1K": ["1:1", "16:9", "9:16"], "2K": ["1:1"] } },
+              { provider: "fake", id: "fake-image-pro", name: "Fake Image Pro", acceptsResolution: false, acceptsAspectRatio: true, aspectRatios: ["1:1", "3:2", "2:3"] },
+            ],
+          }
+        : {};
+    return text(JSON.stringify({ effective, ...(asked ? { model: models.find((model) => model.provider === asked.provider && model.id === asked.id) ?? null } : {}), ...alternatives }));
   }
   if (name === "asset_search") return text(`Tool asset_search is not available for project ${project.name} (web-game).`, true);
   if (name === "generate_image") {

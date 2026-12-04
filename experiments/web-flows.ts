@@ -160,6 +160,29 @@ try {
   if (boardOf().board?.nodes[0]?.data.prompt !== "a red slime, slow1500") throw new Error("The prompt wasn't saved to the node");
   step("Canvas: a selected node's prompt is saved and runs; it shows generating, then its picture");
 
+  await image.locator("button[aria-label^='Model:']").click();
+  await page.click("[role=menuitemradio]:has-text('Fake Image Pro')");
+  for (let tries = 0; tries < 50 && (boardOf().board!.nodes[0]!.data.model as { id: string }).id !== "fake-image-pro"; tries++) await page.waitForTimeout(100);
+  await image.locator("button[aria-label^='Shape:']").click();
+  await page.click("[role=menuitemradio]:has-text('3:2')");
+  for (let tries = 0; tries < 50 && (boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio !== "3:2"; tries++) await page.waitForTimeout(100);
+  if ((boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio !== "3:2") throw new Error("The shape wasn't saved");
+  step("Canvas: a node's model and shape are picked from the models the old app has");
+
+  const firstVersion = boardOf().board!.nodes[0]!.data.assetId;
+  await page.fill("textarea[aria-label='Describe what to make']", "a blue slime");
+  await page.click("button[aria-label=Run]");
+  await image.locator(".canvas-node-versions small:has-text('2/2')").waitFor({ timeout: 10_000 });
+  const secondVersion = boardOf().board!.nodes[0]!.data.assetId;
+  await image.locator("button[aria-label='Previous version']").click();
+  await image.locator(".canvas-node-versions small:has-text('1/2')").waitFor();
+  if (boardOf().board!.nodes[0]!.data.assetId !== firstVersion) throw new Error("The node didn't go back to its first version");
+  await page.locator(".react-flow__pane").click({ position: { x: 20, y: 20 } });
+  await page.keyboard.press("ControlOrMeta+z");
+  await image.locator(".canvas-node-versions small:has-text('2/2')").waitFor();
+  if (boardOf().board!.nodes[0]!.data.assetId !== secondVersion) throw new Error("Undo didn't bring the second version back");
+  step("Canvas: a second run is a second version; the arrows switch them and undo switches back");
+
   const before = boardOf().board!.nodes[0]!.position;
   const box = (await image.boundingBox())!;
   await page.mouse.move(box.x + 60, box.y + 12);
@@ -194,8 +217,12 @@ try {
   for (let tries = 0; tries < 50 && boardOf().board!.nodes.length !== 1; tries++) await page.waitForTimeout(100);
   const left = boardOf().board!;
   if (left.nodes.length !== 1 || left.edges.length !== 0) throw new Error(`After removing, the board has ${left.nodes.length} nodes and ${left.edges.length} lines`);
+  await page.locator(".canvas-toolbar button[aria-label=Undo]").click();
+  await note.waitFor();
+  for (let tries = 0; tries < 50 && boardOf().board!.edges.length !== 1; tries++) await page.waitForTimeout(100);
+  if (boardOf().board!.nodes.length !== 2 || boardOf().board!.edges.length !== 1) throw new Error("Undo didn't bring the note and its line back");
   await page.click("[role=tab]:has-text('Game')");
-  step("Canvas: removing a node removes it and its line from the file");
+  step("Canvas: removing a node removes it and its line from the file; Undo puts both back");
 
   const slow = spawn(omgBinary, ["test", "slow", "8000"], { cwd: work, env, stdio: "ignore" });
   await page.click(".project-rail .sidebar-brand");

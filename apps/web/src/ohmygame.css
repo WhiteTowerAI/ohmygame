@@ -1550,6 +1550,18 @@ button {
   object-fit: contain;
 }
 
+.canvas-media-audio {
+  position: relative;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--color-text-secondary);
+}
+
+.canvas-media-audio > audio {
+  display: none;
+}
+
 .canvas-media-stage.is-generating
   > :is(img, video, .model-preview, .canvas-inline-video-controls, .canvas-media-audio) {
   opacity: 0.4;
@@ -1627,6 +1639,60 @@ button {
   color: var(--color-danger);
   font-size: var(--text-xs);
   line-height: 1.4;
+}
+
+.canvas-chip {
+  display: inline-flex;
+  min-width: 0;
+  height: 28px;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px 0 10px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    transform var(--duration-fast) var(--ease-pk);
+}
+
+.canvas-chip:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 60ms;
+}
+
+.canvas-chip:has(> select:focus-visible) {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.canvas-chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.canvas-chip > svg {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+}
+
+.canvas-chip:hover:not(:disabled),
+.canvas-chip[aria-expanded="true"] {
+  background: var(--settings-row-surface-emphasis);
+  color: var(--color-text);
+}
+
+.canvas-chip:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 
 .canvas-media-controls {
@@ -2987,6 +3053,39 @@ summary.work-summary:hover {
 .canvas-node-label .canvas-node-status.is-danger {
   background: color-mix(in srgb, var(--color-danger) 16%, transparent);
   color: var(--color-danger);
+}
+
+.canvas-node-versions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  color: var(--color-text-secondary);
+}
+
+.canvas-node-versions button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.canvas-node-versions button:hover:not(:disabled) { background: var(--color-hover); }
+
+.canvas-node-versions button:disabled { opacity: 0.35; cursor: default; }
+
+.canvas-node-label .canvas-node-versions small {
+  margin: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .canvas-text-node { width: 100%; height: 100%; }

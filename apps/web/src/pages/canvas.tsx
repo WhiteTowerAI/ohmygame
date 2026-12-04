@@ -25,14 +25,33 @@ import {
 import { createContext, type CSSProperties, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, onEvents, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, Box, ChevronDown, FileText, Film, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Plus, Type } from "../icons.ts";
-import { DropdownMenu, Spinner } from "../ui/index.ts";
+import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, FileText, Film, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Plus, Type, Undo2 } from "../icons.ts";
+import { DropdownMenu, type MenuEntry, Spinner } from "../ui/index.ts";
 
 /** What a drawn node needs; the canvas's own node stays as the file has it. */
-type Shown = Node<{ node: CanvasNode; file?: string; run?: CanvasBoardData["runs"][string] }>;
+type Shown = Node<{ node: CanvasNode; file?: string; run?: CanvasBoardData["runs"][string]; versions?: CanvasBoardData["versions"][string] }>;
 
 /** The board's actions, for nodes to reach without passing them through React Flow's data. */
-const Actions = createContext<{ boardId: string; root: string; readOnly: boolean; edit(edits: unknown[]): Promise<string | undefined>; run(node: string): Promise<void> }>(null!);
+const Actions = createContext<{
+  boardId: string;
+  root: string;
+  readOnly: boolean;
+  /** Changes the board and remembers how to change it back; resolves to the ids it added, or undefined when it failed. */
+  change(edits: unknown[], undo: unknown[]): Promise<string[] | undefined>;
+  run(node: string): Promise<void>;
+  /** The models a kind of node can run on, once `loadModels` has asked the old daemon. */
+  models(media: string): MediaModel[] | "loading" | "failed";
+  loadModels(media: string): void;
+}>(null!);
+
+/** A model as the old daemon's `inspect_media_models` describes it; the canvas needs its name and sizes. */
+interface MediaModel {
+  provider: string;
+  id: string;
+  name: string;
+  aspectRatios?: string[];
+  aspectRatiosByResolution?: Record<string, string[]>;
+}
 
 const MEDIA = new Set(["image", "video", "audio", "model-3d", "animate-3d"]);
 const WIDTH = 240;
@@ -53,7 +72,7 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
       ...(node.type === "text" || node.type === "group" ? { style: { width: node.width ?? (node.type === "group" ? 480 : WIDTH), height: node.height ?? (node.type === "group" ? 320 : 120) } } : {}),
       selected: old?.selected ?? false,
       dragging: old?.dragging ?? false,
-      data: { node, ...(asset ? { file: fileUrl(root, asset.path) } : {}), ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}) },
+      data: { node, ...(asset ? { file: fileUrl(root, asset.path) } : {}), ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}), ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}) },
     };
   });
 }
@@ -118,7 +137,7 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
       setFailed(undefined);
       try {
         const result = await client.run("legacy_canvas_edit", { ...(current ? { boardId: current } : {}), edits });
-        return /^Added (\S+)/m.exec(result.text)?.[1];
+        return [...result.text.matchAll(/^Added (\S+)/gm)].map((match) => match[1]!);
       } catch (cause) {
         say(cause);
         void load();
@@ -127,6 +146,64 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
     },
     [client, current, say, load],
   );
+  // What this page changed, newest last, as the edits that change it back. The old daemon's `canvas_edit` doesn't
+  // return its reverse, so the page works it out from the board before the change. An agent's changes aren't here.
+  const history = useRef<unknown[][]>([]);
+  const [undoable, setUndoable] = useState(0);
+  const change = useCallback(
+    async (edits: unknown[], undo: unknown[]) => {
+      const added = await edit(edits);
+      if (added) {
+        history.current.push(added.length ? [...added.map((id) => ({ op: "remove", id })), ...undo] : undo);
+        if (history.current.length > 100) history.current.shift();
+        setUndoable(history.current.length);
+      }
+      return added;
+    },
+    [edit],
+  );
+  const undo = useCallback(async () => {
+    const edits = history.current.pop();
+    setUndoable(history.current.length);
+    if (edits?.length) await edit(edits);
+  }, [edit]);
+  // A new board starts a new history.
+  useEffect(() => {
+    history.current = [];
+    setUndoable(0);
+  }, [current]);
+  useEffect(() => {
+    if (phone) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.key.toLowerCase() !== "z") return;
+      const target = event.target as HTMLElement;
+      // Text fields undo their own typing; a canvas out of sight isn't the one meant.
+      if (target.closest("input, textarea, [contenteditable]") || !surface.current?.offsetParent) return;
+      event.preventDefault();
+      void undo();
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [undo, phone]);
+
+  const [mediaModels, setMediaModels] = useState<Record<string, MediaModel[] | "loading" | "failed">>({});
+  const models = useCallback((media: string) => mediaModels[media] ?? "loading", [mediaModels]);
+  const asked = useRef(new Set<string>());
+  const loadModels = useCallback(
+    (media: string) => {
+      if (asked.current.has(media)) return;
+      asked.current.add(media);
+      client.run("legacy_inspect_media_models", { media, alternatives: true }).then(
+        (result) => setMediaModels((list) => ({ ...list, [media]: (JSON.parse(result.text) as { models?: MediaModel[] }).models ?? [] })),
+        () => {
+          asked.current.delete(media);
+          setMediaModels((list) => ({ ...list, [media]: "failed" }));
+        },
+      );
+    },
+    [client],
+  );
+
   const run = useCallback(
     async (node: string) => {
       if (!current) return;
@@ -144,11 +221,13 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
   const add = async (type: "image" | "text") => {
     const box = surface.current?.getBoundingClientRect();
     const center = flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 2, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 });
-    const id = await edit([{ op: "add", type, title: type === "image" ? t("canvas.newImage") : undefined, position: { x: Math.round(center.x - WIDTH / 2), y: Math.round(center.y) } }]);
+    const [id] = (await change([{ op: "add", type, title: type === "image" ? t("canvas.newImage") : undefined, position: { x: Math.round(center.x - WIDTH / 2), y: Math.round(center.y) } }], [])) ?? [];
     if (id) setNodes((list) => list.map((node) => ({ ...node, selected: node.id === id })));
   };
 
-  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, edit, run }), [current, root, phone, edit, run]);
+  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels }), [current, root, phone, change, run, models, loadModels]);
+  // The board as its file has it, for working out how to undo a change.
+  const saved = (id: string) => data?.board?.nodes.find((node) => node.id === id);
   const empty = data && !data.board?.nodes.length;
   const board = data?.boards.find((option) => option.id === current);
 
@@ -162,13 +241,38 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
           nodeTypes={NODE_TYPES}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
-          onNodeDragStop={(_event, _node, moved) => void edit(moved.map((node) => ({ op: "update", id: node.id, position: { x: Math.round(node.position.x), y: Math.round(node.position.y) } })))}
-          onConnect={(connection: Connection) => void edit([{ op: "connect", from: connection.source, to: connection.target }])}
-          onNodesDelete={(gone) => void edit(gone.map((node) => ({ op: "remove", id: node.id })))}
+          onNodeDragStop={(_event, _node, moved) =>
+            void change(
+              moved.map((node) => ({ op: "update", id: node.id, position: { x: Math.round(node.position.x), y: Math.round(node.position.y) } })),
+              moved.flatMap((node) => {
+                const before = saved(node.id);
+                return before ? [{ op: "update", id: node.id, position: before.position }] : [];
+              }),
+            )
+          }
+          onConnect={(connection: Connection) => void change([{ op: "connect", from: connection.source, to: connection.target }], [{ op: "disconnect", from: connection.source, to: connection.target }])}
+          onNodesDelete={(gone) => {
+            const ids = new Set(gone.map((node) => node.id));
+            // Back under their own ids, then their lines.
+            const restore = [
+              ...gone.flatMap((node) => {
+                const before = saved(node.id);
+                if (!before) return [];
+                const { id, type, title, description, position, width, height, parentId, data: fields } = before;
+                return [{ op: "add", id, type, position, data: fields, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(parentId ? { parentId } : {}) }];
+              }),
+              ...(data?.board?.edges ?? []).filter((line) => ids.has(line.source) || ids.has(line.target)).map((line) => ({ op: "connect", from: line.source, to: line.target })),
+            ];
+            void change(gone.map((node) => ({ op: "remove", id: node.id })), restore);
+          }}
           onEdgesDelete={(gone) => {
             // Removing a node takes its lines too; only lines removed alone are disconnects.
             const left = gone.filter((line) => nodes.some((node) => node.id === line.source) && nodes.some((node) => node.id === line.target) && !nodes.some((node) => node.selected && (node.id === line.source || node.id === line.target)));
-            if (left.length) void edit(left.map((line) => ({ op: "disconnect", from: line.source, to: line.target })));
+            if (left.length)
+              void change(
+                left.map((line) => ({ op: "disconnect", from: line.source, to: line.target })),
+                left.map((line) => ({ op: "connect", from: line.source, to: line.target })),
+              );
           }}
           nodesDraggable={!phone}
           nodesConnectable={!phone}
@@ -202,6 +306,9 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
                     </button>
                   )}
                 />
+                <button type="button" aria-label={t("canvas.undo")} data-tooltip={t("canvas.undo")} disabled={!undoable} onClick={() => void undo()}>
+                  <Undo2 size="md" />
+                </button>
                 <span className="canvas-toolbar-separator" aria-hidden="true" />
               </>
             )}
@@ -294,8 +401,13 @@ const handles = (
 const MEDIA_ICON: Record<string, IconComponent> = { image: Image, video: Film, audio: Music2 };
 
 /** Image, video, audio and 3D nodes, as OhMyGame's: a label above the picture, and under a selected one its form. */
-const MediaNode = memo(function MediaNode({ data: { node, file, run }, selected }: NodeProps<Shown>) {
-  const { readOnly } = useContext(Actions);
+const MediaNode = memo(function MediaNode({ data: { node, file, run, versions }, selected }: NodeProps<Shown>) {
+  const { readOnly, change } = useContext(Actions);
+  const shown = versions?.findIndex((version) => version.assetId === node.data.assetId) ?? -1;
+  const show = (index: number) => {
+    const to = versions?.[index];
+    if (to) void change([{ op: "update", id: node.id, data: { assetId: to.assetId } }], [{ op: "update", id: node.id, data: { assetId: node.data.assetId ?? null } }]);
+  };
   const Icon = MEDIA_ICON[node.type] ?? Box;
   const tone = node.type === "image" || node.type === "video" || node.type === "audio" ? node.type : "model";
   const label = node.title || t(`canvas.kind.${tone}`);
@@ -310,11 +422,25 @@ const MediaNode = memo(function MediaNode({ data: { node, file, run }, selected 
             {t("canvas.failed")}
           </small>
         )}
+        {versions && versions.length > 1 && shown >= 0 && (
+          <div className="canvas-node-versions nodrag" role="group" aria-label={t("canvas.versions")}>
+            <button type="button" aria-label={t("canvas.previousVersion")} title={t("canvas.previousVersion")} disabled={readOnly || shown === 0} onClick={() => show(shown - 1)}>
+              <ChevronLeft size="xs" />
+            </button>
+            <small title={t("canvas.versionOf", { index: shown + 1, count: versions.length })}>
+              {shown + 1}/{versions.length}
+            </small>
+            <button type="button" aria-label={t("canvas.nextVersion")} title={t("canvas.nextVersion")} disabled={readOnly || shown === versions.length - 1} onClick={() => show(shown + 1)}>
+              <ChevronRight size="xs" />
+            </button>
+          </div>
+        )}
       </header>
       <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
         {file && node.type === "image" && <img src={file} alt="" draggable={false} />}
-        {file && node.type === "video" && <video src={file} muted />}
-        {file && node.type !== "image" && node.type !== "video" && <span className="canvas-media-file">{decodeURIComponent(file.split("%2F").pop() ?? "")}</span>}
+        {file && node.type === "video" && <video className="nodrag" src={file} controls preload="metadata" />}
+        {file && node.type === "audio" && <audio className="canvas-media-audio nodrag" src={file} controls preload="metadata" />}
+        {file && node.type !== "image" && node.type !== "video" && node.type !== "audio" && <span className="canvas-media-file">{decodeURIComponent(file.split("%2F").pop() ?? "")}</span>}
         {!file && !running && (
           <div className="canvas-media-empty">
             <Icon size={34} aria-hidden="true" />
@@ -343,24 +469,71 @@ function Generating({ at }: { at: string }) {
   );
 }
 
-/** Under a selected media node, as OhMyGame's: what to make, the model, and Run. */
+/** Under a selected media node, as OhMyGame's: what to make, its model and shape, and Run. */
 function Form({ node, running, error }: { node: CanvasNode; running: boolean; error?: string }) {
-  const { edit, run } = useContext(Actions);
+  const { change, run, models, loadModels } = useContext(Actions);
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
   const [prompt, setPrompt] = useState(saved);
   useEffect(() => setPrompt(saved), [saved]);
-  const model = node.data.model as { id?: string } | undefined;
-  const params = node.data.params as { aspectRatio?: string } | undefined;
+  const model = node.data.model as { provider?: string; id?: string } | undefined;
+  const params = (node.data.params ?? {}) as { aspectRatio?: string; resolution?: string };
   const save = async () => {
-    if (prompt !== saved) await edit([{ op: "update", id: node.id, data: { prompt } }]);
+    if (prompt !== saved) await change([{ op: "update", id: node.id, data: { prompt } }], [{ op: "update", id: node.id, data: { prompt: saved } }]);
   };
+  const media = node.type === "model-3d" || node.type === "animate-3d" ? undefined : node.type;
+  useEffect(() => {
+    if (media) loadModels(media);
+  }, [media, loadModels]);
+  const list = media ? models(media) : [];
+  const options = Array.isArray(list) ? list : [];
+  const chosen = options.find((option) => option.provider === model?.provider && option.id === model?.id);
+  const ratios = chosen ? (chosen.aspectRatiosByResolution ? (chosen.aspectRatiosByResolution[params.resolution ?? ""] ?? Object.values(chosen.aspectRatiosByResolution)[0] ?? []) : (chosen.aspectRatios ?? [])) : [];
+  const modelItems: MenuEntry[] =
+    list === "loading"
+      ? [{ label: t("canvas.loadingModels"), disabled: true }]
+      : list === "failed"
+        ? [{ label: t("canvas.modelsFailed"), disabled: true }]
+        : options.length
+          ? options.map((option) => ({
+              label: option.name,
+              checked: option === chosen,
+              radio: true,
+              onSelect: () => void change([{ op: "update", id: node.id, data: { model: { provider: option.provider, id: option.id } } }], [{ op: "update", id: node.id, data: { model: model ?? null } }]),
+            }))
+          : [{ label: t("canvas.noModels"), disabled: true }];
   return (
     <div className="canvas-node-auxiliary">
       <div className="canvas-media-composer nodrag nowheel">
         <textarea placeholder={t("canvas.prompt")} value={prompt} onChange={(event) => setPrompt(event.target.value)} onBlur={() => void save()} aria-label={t("canvas.prompt")} rows={3} />
         {error && <p>{error}</p>}
         <div className="canvas-media-controls">
-          <span className="canvas-media-model">{[model?.id, params?.aspectRatio].filter(Boolean).join(" · ")}</span>
+          {media && (
+            <DropdownMenu
+              items={modelItems}
+              trigger={(props) => (
+                <button {...props} type="button" className="canvas-chip" aria-label={`${t("canvas.model")}: ${chosen?.name ?? model?.id ?? t("canvas.defaultModel")}`}>
+                  <span>{chosen?.name ?? model?.id ?? t("canvas.defaultModel")}</span>
+                  <ChevronDown size="xs" />
+                </button>
+              )}
+            />
+          )}
+          {ratios.length > 1 && (
+            <DropdownMenu
+              items={ratios.map((ratio) => ({
+                label: ratio,
+                checked: ratio === params.aspectRatio,
+                radio: true,
+                onSelect: () => void change([{ op: "update", id: node.id, data: { params: { aspectRatio: ratio } } }], [{ op: "update", id: node.id, data: { params: { aspectRatio: params.aspectRatio ?? null } } }]),
+              }))}
+              trigger={(props) => (
+                <button {...props} type="button" className="canvas-chip" aria-label={`${t("canvas.aspectRatio")}: ${params.aspectRatio ?? ""}`}>
+                  <span>{params.aspectRatio}</span>
+                  <ChevronDown size="xs" />
+                </button>
+              )}
+            />
+          )}
           <button
             type="button"
             aria-label={t("canvas.run")}

@@ -42,7 +42,7 @@ async function readJson(file: string): Promise<unknown> {
 /** Reads a project's canvas as OhMyGame wrote it; what can't be read goes into `issues`. */
 export async function readCanvas(root: string, boardId?: string): Promise<CanvasBoardData> {
   const issues: string[] = [];
-  const data: CanvasBoardData = { boards: [], assets: {}, runs: {}, issues };
+  const data: CanvasBoardData = { boards: [], assets: {}, runs: {}, versions: {}, issues };
   const index = await readJson(path.join(root, "canvas/index.json"));
   if (index === undefined) {
     if (boardId) throw new EngineError("not_found", "This project has no canvas yet.", { next: "omg canvas edit" });
@@ -103,19 +103,24 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
     }
   }
 
-  // Each node's latest generation on this board.
+  // Each node's latest generation on this board, and its versions: what the successful ones made (the old app's
+  // `versions`, from the same records: the first file of a run).
   const folder = path.join(root, ".ohmygame/jobs");
   const names = await readdir(folder).catch(() => [] as string[]);
   const jobs = await Promise.all(names.filter((name) => name.endsWith(".json")).map((name) => readJson(path.join(folder, name))));
   for (const job of jobs) {
     if (!isObject(job) || !isObject(job.context) || job.context.boardId !== chosen.id || typeof job.context.nodeId !== "string") continue;
+    const node = job.context.nodeId;
     const at = typeof job.createdAt === "string" ? job.createdAt : "";
     const status = job.status === "running" || job.status === "queued" ? "running" : job.status === "succeeded" || job.status === "failed" || job.status === "cancelled" ? job.status : undefined;
     if (!status) continue;
-    const known = data.runs[job.context.nodeId];
+    const made = status === "succeeded" && isObject(job.run) && Array.isArray(job.run.files) && isObject(job.run.files[0]) ? job.run.files[0].assetId : undefined;
+    if (typeof made === "string") (data.versions[node] ??= []).push({ assetId: made, at });
+    const known = data.runs[node];
     if (known && known.at >= at) continue;
-    data.runs[job.context.nodeId] = { status, at, ...(status === "failed" && typeof job.error === "string" ? { error: job.error } : {}) };
+    data.runs[node] = { status, at, ...(status === "failed" && typeof job.error === "string" ? { error: job.error } : {}) };
   }
+  for (const list of Object.values(data.versions)) list.sort((one, other) => one.at.localeCompare(other.at));
   return data;
 }
 

@@ -366,16 +366,6 @@ textarea.prompt-editor {
   overflow-wrap: anywhere;
 }
 
-.canvas-media-model {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .canvas-group {
   position: relative;
   width: 100%;

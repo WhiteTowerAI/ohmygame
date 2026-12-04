@@ -40,7 +40,8 @@ function seed() {
   });
   write(".ohmygame/assets.json", { version: 2, assets: { "asset-ship": { name: "ship.png", path: ".ohmygame/media/generated/ship.png", origin: "generated" }, unrelated: { name: "x.png", path: "x.png" } } });
   job("j1", "ship", "failed", "2026-12-04T14:44:00.000Z", { error: "first try failed" });
-  job("j2", "ship", "succeeded", "2026-12-04T14:45:00.000Z");
+  job("j0", "ship", "succeeded", "2026-12-04T14:40:00.000Z", { run: { files: [{ assetId: "asset-ship-1" }] } });
+  job("j2", "ship", "succeeded", "2026-12-04T14:45:00.000Z", { run: { files: [{ assetId: "asset-ship" }] } });
   job("j3", "enemy", "failed", "2026-12-04T14:46:00.000Z", { error: "The model refused" });
   write(".ohmygame/jobs/other-board.json", { id: "x", status: "running", createdAt: "2026-12-04T15:00:00.000Z", context: { boardId: "second", nodeId: "ship" } });
 }
@@ -64,7 +65,7 @@ const board = async (input: Record<string, unknown> = {}) => {
   return { text: result.text, data: result.data as CanvasBoardData };
 };
 
-test("reads a board whole: nodes, lines, the files they made and their latest runs", async () => {
+test("reads a board whole: nodes, lines, the files they made, their latest runs and versions", async () => {
   seed();
   const { text, data } = await board();
   expect(data.boards).toEqual([
@@ -80,6 +81,13 @@ test("reads a board whole: nodes, lines, the files they made and their latest ru
     ship: { status: "succeeded", at: "2026-12-04T14:45:00.000Z" },
     enemy: { status: "failed", at: "2026-12-04T14:46:00.000Z", error: "The model refused" },
   });
+  // What the successful runs made, oldest first; the failed ones made nothing.
+  expect(data.versions).toEqual({
+    ship: [
+      { assetId: "asset-ship-1", at: "2026-12-04T14:40:00.000Z" },
+      { assetId: "asset-ship", at: "2026-12-04T14:45:00.000Z" },
+    ],
+  });
   expect(data.issues).toEqual([]);
   expect(text).toBe(`Board ${BOARD} "Untitled": 3 nodes, 1 line.\nOther boards: second "Levels".\n\`omg canvas read\` summarizes it for working on it; \`--json\` gives every node.`);
 
@@ -89,7 +97,7 @@ test("reads a board whole: nodes, lines, the files they made and their latest ru
 
 test("no canvas yet, an unknown board, and files it can't read", async () => {
   const empty = await board();
-  expect(empty.data).toEqual({ boards: [], assets: {}, runs: {}, issues: [] });
+  expect(empty.data).toEqual({ boards: [], assets: {}, runs: {}, versions: {}, issues: [] });
   expect(empty.text).toContain("This project has no canvas yet.");
 
   seed();

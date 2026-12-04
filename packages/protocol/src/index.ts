@@ -203,6 +203,8 @@ export interface CanvasBoardData {
   assets: Record<string, { path: string; name: string }>;
   /** Each node's latest generation. */
   runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; at: string }>;
+  /** Each node's versions: what its successful runs made, oldest first. Showing another sets the node's `data.assetId`. */
+  versions: Record<string, { assetId: string; at: string }[]>;
   /** Files that couldn't be read, said for a person. What could be read is still there. */
   issues: string[];
 }

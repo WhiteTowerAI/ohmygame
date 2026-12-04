@@ -64,7 +64,7 @@
 
 **`canvas_board`**（`omg canvas board [--board <id>]`）直接读文件，不需要旧 daemon：
 
-- 返回：`{boards: [{id, name}], board: {id, nodes, edges}, assets: {id → {path, name}}, runs: {nodeId → {status, error?}}}`。`runs` 是每个节点最新的一条生成记录。
+- 返回：`{boards: [{id, name}], board: {id, nodes, edges}, assets: {id → {path, name}}, runs: {nodeId → {status, error?}}, versions: {nodeId → [{assetId, at}]}}`。`runs` 是每个节点最新的一条生成记录；`versions` 是成功的生成记录各自做出的文件（记录里 `run.files[0].assetId`，和旧版的 `versions` 接口一样），从旧到新。
 - 没有画布时，返回空列表，再给一句下一步：`omg canvas edit` 加第一个节点，或者 `omg gen image`。
 - 读不懂的文件（版本更高、坏了）不报错，在 `issues` 里列出来。界面照常显示能读的部分。
 
@@ -97,8 +97,14 @@
 
 ### 不做（这次）
 
-- 文档和表格的编辑、插件节点、3D 节点预览、媒体工具（裁剪、拆宫格、抠图）、组运行、版本切换。旧版都有，Next 的画布先把「看、改、跑」做通，用户要了再加。
-- 撤销：旧版靠操作的反向，`canvas_edit` 不返回反向操作。要做，就要旧版的 `canvas_edit` 先返回它。
+- 文档和表格的编辑、插件节点、3D 节点预览、媒体工具（裁剪、拆宫格、抠图）、组运行。旧版都有，Next 的画布先把「看、改、跑」做通，用户要了再加。
+
+### 后来加的（M7 任务 5）
+
+- **版本**：节点标题右边是旧版的「‹ 2/3 ›」，切版本就是 `canvas edit` 改 `data.assetId`。
+- **撤销**：旧版的 `canvas_edit` 不返回反向操作，所以网页自己在改之前从画板文件算出反向（移动 → 原位置，改提示词、模型、比例、版本 → 原值，连线 ↔ 断开，加 → 删，删 → 用原来的 id 加回去再连上线），存在这一页里，⌘Z 或工具栏的撤销按钮用。只撤这一页做的，Agent 做的不在里面；换画板就清空。
+- **模型和比例**：表单里两个旧版的小按钮。模型列表来自旧 daemon 的 `inspect_media_models`（`alternatives: true`），第一次打开表单时问一次；比例是所选模型支持的。
+- **视频、音频**：节点里能直接播放。
 - 两个 daemon 改同一个项目：一个人同时用旧版应用和 Next 打开同一个项目时，会有两个旧 daemon。现在只记下来，不处理。
 
 ## 以后
