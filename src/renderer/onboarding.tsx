@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   AgentModelCatalog,
   AgentModelRef,
+  CustomProviderDetails,
   ModelAuthMethod,
   ProviderSummary,
 } from "../shared/contracts.js";
@@ -26,56 +27,92 @@ import {
   updateAgentDefaults,
 } from "./api.js";
 import {
+  ArrowLeft,
   Check,
   ChevronDown,
-  FilePlus,
-  Import,
-  Sparkles,
+  Globe2,
+  Key,
+  LogIn,
+  Palette as PaletteIcon,
   Plug,
-  Spinner,
   Plus,
   Search,
   Server,
   Settings,
-  Key,
-  LogIn,
-  type IconComponent,
+  Spinner,
+  X,
 } from "./icons.js";
 import { ActiveProviderAuth } from "./models-settings.js";
 import { CustomProviderForm } from "./custom-provider-dialog.js";
 import { CanvasChipSelect } from "./canvas-chip-select.js";
 import { PROVIDER_ICONS } from "./provider-icons.js";
 import { groupProviders } from "./provider-groups.js";
+import {
+  isLocalModelProvider,
+  LOCAL_MODEL_PROVIDERS,
+  withLocalModelProviders,
+  type LocalModelProviderId,
+} from "./local-model-providers.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { WindowDragRegion } from "./window-drag-region.js";
 import { OnboardingAgents } from "./onboarding-agents.js";
+import { OnboardingPup } from "./onboarding-pup.js";
+import { FluidList } from "./onboarding-list.js";
 import { BrandLogo } from "./brand-logo.js";
-import { t } from "./i18n.js";
-import { Button, IconButton } from "./ui/index.js";
+import { SystemThemePreview, ThemePreview } from "./theme-preview.js";
+import {
+  readAppearance,
+  readPalette,
+  setAppearance as persistAppearance,
+  setPalette,
+  type Appearance,
+  type Palette,
+} from "./appearance.js";
+import {
+  applyLanguagePreference,
+  language,
+  t,
+  type UiLanguage,
+} from "./i18n.js";
+import { Button, IconButton, SegmentedControl } from "./ui/index.js";
 import "./onboarding.css";
 
 type Connection = { provider: ProviderSummary; method: ModelAuthMethod };
 
-/** Where the last step sends people: Home's prompt, a blank project, or a folder they already have. */
-export type OnboardingStart = "prompt" | "blank" | "import";
+type AddingState =
+  | { kind: "custom" }
+  | { kind: "preset"; preset: LocalModelProviderId }
+  | { kind: "edit"; settings: CustomProviderDetails };
 
-const STEPS: readonly OnboardingStep[] = ["welcome", "connect", "start"];
+const STEPS: readonly OnboardingStep[] = ["welcome", "connect"];
+const THEMES: readonly Appearance[] = ["system", "light", "dark"];
 
 export function Onboarding({
   step,
+  replaying = false,
+  onClose,
   onStepChange,
   onFinish,
 }: {
   step: OnboardingStep;
+  replaying?: boolean;
+  onClose?: () => void;
   onStepChange: (step: OnboardingStep) => Promise<void>;
-  onFinish: (status: Exclude<OnboardingStatus, "pending">, start?: OnboardingStart) => Promise<void>;
+  onFinish: (status: Exclude<OnboardingStatus, "pending">) => Promise<void>;
 }) {
   const generation = useReadyRuntimeGeneration();
+  const [uiLang, setUiLang] = useState<UiLanguage>(() => language);
+  const [appearance, setAppearanceState] = useState<Appearance>(readAppearance);
+  const [palette, setPaletteState] = useState<Palette>(readPalette);
+
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
   const [catalog, setCatalog] = useState<AgentModelCatalog>({
     models: [],
     defaultReasoningLevel: "medium",
   });
+  const catalogRef = useRef(catalog);
+  catalogRef.current = catalog;
+
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string>();
   const [loadError, setLoadError] = useState<string>();
@@ -87,9 +124,7 @@ export function Onboarding({
   const busy = running || savingProvider || savingAgent;
   const failedAction = useRef<(() => Promise<void>) | undefined>(undefined);
   const [connection, setConnection] = useState<Connection>();
-  const [adding, setAdding] = useState(false);
-  const [customSettings, setCustomSettings] =
-    useState<Awaited<ReturnType<typeof getCustomProvider>>>();
+  const [adding, setAdding] = useState<AddingState>();
   const [refresh, setRefresh] = useState(0);
   const [selectedAgent, setSelectedAgent] = useState<"pi" | AgentRuntimeId>();
   const [selectedModels, setSelectedModels] = useState<
@@ -97,12 +132,12 @@ export function Onboarding({
   >({});
   const [connectedProvider, setConnectedProvider] = useState<string>();
   const heading = useRef<HTMLHeadingElement>(null);
+
   const preferredModel = preferredAgentModel(
     catalog.models,
     undefined,
     catalog.defaultModel,
   );
-  const model = phase === "ready" ? preferredModel : undefined;
   const activeAgent =
     selectedAgent ??
     (isAgentRuntimeId(preferredModel?.provider)
@@ -125,6 +160,7 @@ export function Onboarding({
             : catalog.defaultModel,
         )
       : undefined;
+
   const languageProviders = providers.filter(
     (provider) =>
       provider.capabilities.includes("language") &&
@@ -133,6 +169,7 @@ export function Onboarding({
       // Signing in to OpenAI covers ChatGPT subscriptions; keep the legacy entry only once saved.
       (provider.id !== "openai-codex" || chatConnected(provider)),
   );
+
   useEffect(() => {
     if (step !== "connect") return;
     let active = true,
@@ -162,9 +199,11 @@ export function Onboarding({
       window.removeEventListener("focus", load);
     };
   }, [step, generation, refresh]);
+
   useEffect(() => {
     if (!adding) heading.current?.focus({ preventScroll: true });
   }, [step, adding, connection]);
+
   useEffect(() => {
     if (step === "welcome") return;
     setPhase("loading");
@@ -181,7 +220,11 @@ export function Onboarding({
           setCatalog(loadedCatalog);
           setPhase("ready");
           setLoadError(undefined);
-          if ((loadedCatalog.loadingRuntimes?.length || loadedCatalog.loadingProviders?.length) && attempts++ < 6)
+          if (
+            (loadedCatalog.loadingRuntimes?.length ||
+              loadedCatalog.loadingProviders?.length) &&
+            attempts++ < 6
+          )
             retry = setTimeout(load, 3_000);
         })
         .catch((cause) => {
@@ -195,10 +238,8 @@ export function Onboarding({
       load();
     };
     reload();
-    if (step === "connect") {
-      window.addEventListener(MODELS_CHANGED_EVENT, reload);
-      window.addEventListener("focus", reload);
-    }
+    window.addEventListener(MODELS_CHANGED_EVENT, reload);
+    window.addEventListener("focus", reload);
     return () => {
       active = false;
       clearTimeout(retry);
@@ -223,6 +264,7 @@ export function Onboarding({
   }
 
   async function connect(provider: ProviderSummary, method: ModelAuthMethod) {
+    selectAgent("pi");
     const latest = await listProviders();
     setProviders(latest);
     const current = latest.find((item) => item.id === provider.id);
@@ -233,8 +275,8 @@ export function Onboarding({
       }
       completed(current.id);
     } else if (current.custom) {
-      setCustomSettings(await getCustomProvider(current.id));
-      setAdding(true);
+      const settings = await getCustomProvider(current.id);
+      setAdding({ kind: "edit", settings });
     } else {
       setConnection({ provider: current, method });
     }
@@ -267,6 +309,7 @@ export function Onboarding({
 
   function completed(providerId: string) {
     setConnection(undefined);
+    setSelectedAgent("pi");
     setConnectedProvider(providerId);
     setSelectedModels((value) => ({ ...value, pi: undefined }));
   }
@@ -282,7 +325,7 @@ export function Onboarding({
   function navigate(next: OnboardingStep) {
     if (busy) return;
     const reset = () => {
-      setAdding(false);
+      setAdding(undefined);
       setConnection(undefined);
       setError(undefined);
       failedAction.current = undefined;
@@ -292,63 +335,239 @@ export function Onboarding({
       return;
     }
     void run(async () => {
-      if (step === "connect" && next === "start" && agentModel)
-        await chooseModel(catalog, agentModel);
       await onStepChange(next);
       reset();
       setLoadError(undefined);
     });
   }
 
+  function finishSetup() {
+    if (busy || !agentModel) return;
+    const chosen = agentModel;
+    void run(async () => {
+      await chooseModel(catalogRef.current, chosen);
+      await onFinish("completed");
+    });
+  }
+
+  const inSubview = Boolean(adding || connection);
+  const systemAppearance =
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  const resolvedAppearance =
+    appearance === "system" ? systemAppearance : appearance;
+
+  const welcomeContent = (
+    <div className="onboarding-stage onboarding-stage-welcome">
+      <div className="onboarding-hero">
+        <div className="onboarding-brand" aria-hidden="true">
+          <BrandLogo size={52} />
+        </div>
+        <h1 ref={heading} tabIndex={-1}>
+          {t("onboarding.welcome")}
+        </h1>
+      </div>
+
+      <div className="onboarding-card onboarding-welcome-card">
+        <div className="onboarding-pref-row">
+          <span className="onboarding-pref-label">
+            <span className="onboarding-pref-icon" aria-hidden="true">
+              <Globe2 size="md" />
+            </span>
+            <span>{t("settings.appearance.language")}</span>
+          </span>
+          <SegmentedControl
+            size="sm"
+            label={t("settings.appearance.languageLabel")}
+            value={uiLang}
+            onChange={(next) => setUiLang(applyLanguagePreference(next))}
+            options={[
+              { value: "zh-CN", label: "简体中文" },
+              { value: "en", label: "English" },
+            ]}
+          />
+        </div>
+
+        <div className="onboarding-divider" aria-hidden="true" />
+
+        <div className="onboarding-pref-block">
+          <span className="onboarding-pref-block-title">
+            {t("settings.appearance.theme")}
+          </span>
+          <div
+            className="onboarding-theme-grid"
+            role="radiogroup"
+            aria-label={t("settings.appearance.theme")}
+          >
+            {THEMES.map((value) => {
+              const selected = appearance === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={`onboarding-theme-tile${selected ? " is-selected" : ""}`}
+                  onClick={() => {
+                    setAppearanceState(value);
+                    persistAppearance(value);
+                  }}
+                >
+                  {value === "system" ? (
+                    <SystemThemePreview palette={palette} />
+                  ) : (
+                    <ThemePreview appearance={value} palette={palette} />
+                  )}
+                  <span className="onboarding-theme-name">
+                    {t(`settings.appearance.${value}`)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="onboarding-divider" aria-hidden="true" />
+
+        <div className="onboarding-pref-row">
+          <span className="onboarding-pref-label">
+            <span className="onboarding-pref-icon" aria-hidden="true">
+              <PaletteIcon size="md" />
+            </span>
+            <span>{t("settings.appearance.palette")}</span>
+          </span>
+          <SegmentedControl
+            size="sm"
+            label={t("settings.appearance.palette")}
+            value={palette}
+            onChange={(next) => {
+              setPaletteState(next);
+              setPalette(next);
+            }}
+            options={[
+              {
+                value: "neutral",
+                label: t("settings.appearance.palettes.neutral"),
+              },
+              { value: "warm", label: t("settings.appearance.palettes.warm") },
+              {
+                value: "contrast",
+                label: t("settings.appearance.palettes.contrast"),
+              },
+            ]}
+          />
+        </div>
+
+        <OnboardingPup />
+      </div>
+    </div>
+  );
+
   const connectionContent = adding ? (
-    <>
-      <h1 ref={heading} tabIndex={-1}>
-        {customSettings
-          ? t("onboarding.editProvider")
-          : t("onboarding.addProvider")}
-      </h1>
-      <CustomProviderForm
-        settings={customSettings}
-        onClose={() => setAdding(false)}
-        onSavingChange={setSavingProvider}
-        onSaved={(saved) => {
-          setAdding(false);
-          completed(saved.id);
-        }}
-      />
-    </>
-  ) : connection ? (
-    <>
-      <h1 ref={heading} tabIndex={-1}>
-        {t("onboarding.connectProvider", { name: connection.provider.name })}
-      </h1>
-      <p className="onboarding-lede">
-        {connection.method === "oauth"
-          ? t("providers.finishInBrowser")
-          : t("onboarding.keyLocal")}
-      </p>
-      <div className="onboarding-auth">
-        <ActiveProviderAuth
-          key={`${connection.provider.id}:${connection.method}`}
-          provider={connection.provider}
-          method={connection.method}
-          inline
-          onBack={() => setConnection(undefined)}
-          onCompleted={() => completed(connection.provider.id)}
-          onFailed={(message) => {
-            failedAction.current = () =>
-              connect(connection.provider, connection.method);
-            setConnection(undefined);
-            setError(message);
+    <div className="onboarding-stage onboarding-stage-subview">
+      <div className="onboarding-card onboarding-subview-card">
+        <header className="onboarding-subview-head">
+          <IconButton
+            size="sm"
+            label={t("common.back")}
+            disabled={savingProvider}
+            onClick={() => setAdding(undefined)}
+          >
+            <ArrowLeft size="md" />
+          </IconButton>
+          <div className="onboarding-subview-copy">
+            <h1 ref={heading} tabIndex={-1}>
+              {adding.kind === "edit"
+                ? t("onboarding.editProvider")
+                : adding.kind === "preset"
+                  ? LOCAL_MODEL_PROVIDERS[adding.preset].name
+                  : t("onboarding.addProvider")}
+            </h1>
+          </div>
+        </header>
+        <CustomProviderForm
+          settings={adding.kind === "edit" ? adding.settings : undefined}
+          initialProvider={
+            adding.kind === "preset"
+              ? LOCAL_MODEL_PROVIDERS[adding.preset]
+              : undefined
+          }
+          initialFocus={adding.kind === "preset" ? "baseUrl" : "name"}
+          onClose={() => setAdding(undefined)}
+          onSavingChange={setSavingProvider}
+          onSaved={(saved) => {
+            setAdding(undefined);
+            completed(saved.id);
           }}
         />
       </div>
-    </>
+    </div>
+  ) : connection ? (
+    <div className="onboarding-stage onboarding-stage-subview">
+      <div className="onboarding-card onboarding-subview-card">
+        <header className="onboarding-subview-head">
+          <IconButton
+            size="sm"
+            label={t("common.back")}
+            disabled={busy}
+            onClick={() => setConnection(undefined)}
+          >
+            <ArrowLeft size="md" />
+          </IconButton>
+          <ProviderMark
+            id={connection.provider.id}
+            preset={connection.provider.preset}
+          />
+          <div className="onboarding-subview-copy">
+            <h1 ref={heading} tabIndex={-1}>
+              {t("onboarding.connectProvider", {
+                name: connection.provider.name,
+              })}
+            </h1>
+            <p className="onboarding-subview-meta">
+              {connection.method === "oauth"
+                ? t("providers.finishInBrowser")
+                : t("onboarding.keyLocal")}
+            </p>
+          </div>
+        </header>
+        <div className="onboarding-auth">
+          <ActiveProviderAuth
+            key={`${connection.provider.id}:${connection.method}`}
+            provider={connection.provider}
+            method={connection.method}
+            inline
+            onBack={() => setConnection(undefined)}
+            onCompleted={() => completed(connection.provider.id)}
+            onFailed={(message) => {
+              failedAction.current = () =>
+                connect(connection.provider, connection.method);
+              setConnection(undefined);
+              setError(message);
+            }}
+          />
+        </div>
+      </div>
+    </div>
   ) : (
-    <>
-      <h1 ref={heading} tabIndex={-1}>
-        {t("onboarding.chooseProvider")}
-      </h1>
+    <div className="onboarding-stage onboarding-stage-connect">
+      <header className="onboarding-connect-head">
+        <IconButton
+          size="sm"
+          label={t("common.back")}
+          disabled={busy}
+          onClick={() => navigate("welcome")}
+        >
+          <ArrowLeft size="md" />
+        </IconButton>
+        <h1 ref={heading} tabIndex={-1}>
+          {t("onboarding.chooseProvider")}
+        </h1>
+        <span className="onboarding-head-spacer" aria-hidden="true" />
+      </header>
+
       <OnboardingAgents
         busy={busy}
         models={catalog.models}
@@ -357,102 +576,79 @@ export function Onboarding({
         loadingRuntimes={catalog.loadingRuntimes}
         onBusyChange={setSavingAgent}
       >
-        {activeAgent === "pi" ? (
-          <>
-            <div className="onboarding-provider-heading">
-              {t("onboarding.providers")}
-            </div>
-            {loadingProviders ? (
-              <p className="onboarding-status" role="status">
-                <Spinner size="md" />
-                {t("onboarding.loadingProviders")}
-              </p>
-            ) : (
-              <ProviderPicker
-                providers={languageProviders}
-                busy={busy}
-                onChoose={(provider, method) =>
-                  void run(() => connect(provider, method))
-                }
-                onAdd={() => {
-                  setCustomSettings(undefined);
-                  setError(undefined);
-                  failedAction.current = undefined;
-                  setAdding(true);
-                }}
-              />
-            )}
-          </>
-        ) : null}
-        {agentModel ? (
-          <ReadyModel
-            models={agentModels}
-            model={agentModel}
-            busy={busy}
-            onChange={(next) => {
-              setSelectedModels((value) => ({ ...value, [activeAgent]: next }));
-              setError(undefined);
-              failedAction.current = undefined;
-            }}
-          />
-        ) : null}
-        {catalog.loadingRuntimes?.length ? (
-          <p className="onboarding-status" role="status">
-            {t("onboarding.loadingAgentModels")}
-          </p>
-        ) : null}
+        <ProviderPicker
+          providers={languageProviders}
+          loading={loadingProviders}
+          busy={busy}
+          activeProviderId={
+            activeAgent === "pi" ? agentModel?.provider : undefined
+          }
+          onChoose={(provider, method) =>
+            void run(() => connect(provider, method))
+          }
+          onSelectConnected={(provider) => {
+            if (provider.enabled === false) {
+              void run(() => connect(provider, "api_key"));
+              return;
+            }
+            selectAgent("pi");
+            setConnectedProvider(provider.id);
+            setSelectedModels((value) => ({ ...value, pi: undefined }));
+          }}
+          onChooseLocal={(preset) => {
+            selectAgent("pi");
+            setAdding({ kind: "preset", preset });
+          }}
+          onAdd={() => {
+            selectAgent("pi");
+            setAdding({ kind: "custom" });
+          }}
+        />
       </OnboardingAgents>
-    </>
+
+      {catalog.loadingRuntimes?.length ? (
+        <p className="onboarding-subtle-status" role="status">
+          <Spinner size="xs" aria-hidden="true" />
+          {t("onboarding.loadingAgentModels")}
+        </p>
+      ) : null}
+    </div>
   );
 
   return (
     <main
       className={`onboarding onboarding-${step}${adding ? " onboarding-custom" : ""}`}
+      data-resolved-appearance={resolvedAppearance}
       aria-label={t("onboarding.welcome")}
       aria-busy={busy}
     >
       <WindowDragRegion />
+      {replaying && onClose ? (
+        <div className="onboarding-close">
+          <IconButton
+            size="sm"
+            label={t("common.close")}
+            disabled={busy}
+            onClick={onClose}
+          >
+            <X size="md" />
+          </IconButton>
+        </div>
+      ) : null}
+
       <div key={`content-${step}`} className="onboarding-content">
-        {step === "welcome" ? (
-          <>
-            <div className="onboarding-launch-mark" aria-hidden="true">
-              <BrandLogo size={88} />
-            </div>
-            <h1 ref={heading} tabIndex={-1}>
-              {t("onboarding.welcome")}
-            </h1>
-            <p className="onboarding-lede">{t("onboarding.welcomeHint")}</p>
-          </>
-        ) : step === "start" ? (
-          <>
-            <h1 ref={heading} tabIndex={-1}>
-              {t("onboarding.startTitle")}
-            </h1>
-            <p className="onboarding-lede">{t("onboarding.startHint")}</p>
-            <StartChoices
-              busy={busy}
-              onChoose={(start) =>
-                void run(() =>
-                  onFinish(catalog.models.length ? "completed" : "skipped", start),
-                )
-              }
-            />
-          </>
-        ) : (
-          connectionContent
-        )}
+        {step === "welcome" ? welcomeContent : connectionContent}
+
         {error ||
         loadError ||
-        (step === "connect" &&
-          activeAgent === "pi" &&
-          providerError) ? (
+        (step === "connect" && !inSubview && providerError) ? (
           <div className="onboarding-feedback">
             <p className="onboarding-error" role="alert">
               {error ?? loadError ?? providerError}
             </p>
             <Button
-              variant="ghost"
-              className="onboarding-text-button"
+              size="sm"
+              variant="secondary"
               disabled={busy}
               onClick={() => {
                 setError(undefined);
@@ -468,54 +664,55 @@ export function Onboarding({
           </div>
         ) : null}
       </div>
-      {!adding && (step === "welcome" || !connection) ? (
+
+      {!inSubview ? (
         <footer key={`footer-${step}`} className="onboarding-footer">
           {step === "welcome" ? (
-            <Button
-              variant="primary"
-              className="onboarding-primary-button"
+            <PrimaryAction
               disabled={busy}
+              loading={running}
               onClick={() => navigate("connect")}
             >
-              {t("onboarding.getStarted")}
-            </Button>
-          ) : step === "connect" ? (
+              {t("onboarding.continue")}
+            </PrimaryAction>
+          ) : // The way in appears once there is a model to work with; until
+          // then the one thing to press is in the lists above.
+          agentModel ? (
             <>
-              <Button
-                variant="primary"
-                className="onboarding-primary-button"
-                disabled={busy || !agentModel}
-                onClick={() => navigate("start")}
+              <ReadyModel
+                models={agentModels}
+                model={agentModel}
+                busy={busy}
+                onChange={(next) => {
+                  setSelectedModels((value) => ({
+                    ...value,
+                    [activeAgent]: next,
+                  }));
+                  setError(undefined);
+                  failedAction.current = undefined;
+                }}
+              />
+              <PrimaryAction
+                disabled={busy}
+                loading={running}
+                onClick={finishSetup}
               >
-                {t("onboarding.next")}
-              </Button>
-              {!model ? (
-                <Button
-                  variant="ghost"
-                  className="onboarding-text-button onboarding-skip-button"
-                  disabled={busy}
-                  onClick={() => void run(() => onStepChange("start"))}
-                >
-                  {t("onboarding.skipStep")}
-                </Button>
-              ) : null}
+                {t("onboarding.enterStudio")}
+              </PrimaryAction>
             </>
           ) : (
             <Button
               variant="ghost"
-              className="onboarding-text-button onboarding-skip-button"
+              className="onboarding-skip-button"
               disabled={busy}
-              onClick={() =>
-                void run(() =>
-                  onFinish(catalog.models.length ? "completed" : "skipped"),
-                )
-              }
+              onClick={() => void run(() => onFinish("skipped"))}
             >
-              {t("onboarding.later")}
+              {t("onboarding.skipStep")}
             </Button>
           )}
         </footer>
       ) : null}
+
       <nav
         className="onboarding-progress"
         aria-label={t("onboarding.gettingStarted")}
@@ -530,9 +727,7 @@ export function Onboarding({
               title: t(
                 target === "welcome"
                   ? "onboarding.welcomeStep"
-                  : target === "connect"
-                    ? "onboarding.providerStep"
-                    : "onboarding.startStep",
+                  : "onboarding.providerStep",
               ),
             })}
             aria-current={step === target ? "step" : undefined}
@@ -545,32 +740,48 @@ export function Onboarding({
   );
 }
 
-/** The last step: each choice finishes setup and lands where it says. */
-function StartChoices({ busy, onChoose }: {
-  busy: boolean;
-  onChoose: (start: OnboardingStart) => void;
+/**
+ * PawKit primary button: single accent, tactile 0.97 squish on press,
+ * and width-locked spinner while loading.
+ */
+function PrimaryAction({
+  disabled,
+  loading,
+  onClick,
+  children,
+}: {
+  disabled: boolean;
+  loading: boolean;
+  onClick: () => void;
+  children: string;
 }) {
-  const canImport = Boolean(window.ohMyGameDesktop?.selectProjectDirectory);
-  const choices: { id: OnboardingStart; icon: IconComponent; title: string; hint: string }[] = [
-    { id: "prompt", icon: Sparkles, title: t("onboarding.startPrompt"), hint: t("onboarding.startPromptHint") },
-    { id: "blank", icon: FilePlus, title: t("home.startBlank"), hint: t("onboarding.startBlankHint") },
-    ...(canImport ? [{ id: "import" as const, icon: Import, title: t("home.importFolder"), hint: t("onboarding.startImportHint") }] : []),
-  ];
   return (
-    <div className="onboarding-start-choices">
-      {choices.map(({ id, icon: Icon, title, hint }) => (
-        <button key={id} type="button" className="onboarding-start-choice" disabled={busy} onClick={() => onChoose(id)}>
-          <span className="onboarding-start-icon"><Icon size={20} /></span>
-          <strong>{title}</strong>
-          <small>{hint}</small>
-        </button>
-      ))}
-    </div>
+    <button
+      type="button"
+      className="onboarding-cta"
+      disabled={disabled}
+      aria-busy={loading || undefined}
+      onClick={onClick}
+    >
+      <span
+        className={
+          loading ? "onboarding-cta-label is-loading" : "onboarding-cta-label"
+        }
+      >
+        {children}
+      </span>
+      {loading ? (
+        <span className="onboarding-cta-spinner" aria-hidden="true">
+          <Spinner size="sm" />
+        </span>
+      ) : null}
+    </button>
   );
 }
 
-function ProviderMark({ id }: { id: string }) {
-  const icon = PROVIDER_ICONS[id];
+function ProviderMark({ id, preset }: { id: string; preset?: string }) {
+  const icon =
+    (preset ? PROVIDER_ICONS[preset] : undefined) ?? PROVIDER_ICONS[id];
   return icon ? (
     <span
       className={`settings-provider-mark is-${icon.tone}`}
@@ -579,7 +790,9 @@ function ProviderMark({ id }: { id: string }) {
       <img src={icon.src} alt="" />
     </span>
   ) : (
-    <Server size="md" aria-hidden="true" />
+    <span className="settings-provider-mark is-fallback" aria-hidden="true">
+      <Server size="md" />
+    </span>
   );
 }
 
@@ -596,32 +809,33 @@ function ReadyModel({
 }) {
   return (
     <div className="onboarding-ready">
-      {t("onboarding.defaultModel")}{" "}
-      {models.length > 1 ? (
-        <span className="onboarding-model-select">
-          <CanvasChipSelect
-            label={t("onboarding.defaultModel")}
-            value={`${model.provider}/${model.id}`}
-            disabled={busy}
-            options={models.map((item) => ({
-              value: `${item.provider}/${item.id}`,
-              label: item.name,
-              group: item.providerName,
-            }))}
-            onChange={(value) => {
-              const next = models.find(
-                (item) => `${item.provider}/${item.id}` === value,
-              );
-              if (next) onChange(next);
-            }}
-          />
-        </span>
-      ) : (
-        <strong>{model.name}</strong>
-      )}{" "}
-      <span className="onboarding-ready-provider">
+      <span className="onboarding-ready-label">
         <ProviderMark id={model.provider} />
-        {model.providerName}
+        <span>{t("onboarding.defaultModel")}</span>
+      </span>
+      <span className="onboarding-ready-control">
+        {models.length > 1 ? (
+          <span className="onboarding-model-select">
+            <CanvasChipSelect
+              label={t("onboarding.defaultModel")}
+              value={`${model.provider}/${model.id}`}
+              disabled={busy}
+              options={models.map((item) => ({
+                value: `${item.provider}/${item.id}`,
+                label: item.name,
+                group: item.providerName,
+              }))}
+              onChange={(value) => {
+                const next = models.find(
+                  (item) => `${item.provider}/${item.id}` === value,
+                );
+                if (next) onChange(next);
+              }}
+            />
+          </span>
+        ) : (
+          <strong>{model.name}</strong>
+        )}
       </span>
     </div>
   );
@@ -629,101 +843,184 @@ function ReadyModel({
 
 function ProviderPicker({
   providers,
+  loading,
   busy,
+  activeProviderId,
   onChoose,
+  onSelectConnected,
+  onChooseLocal,
   onAdd,
 }: {
   providers: ProviderSummary[];
+  loading: boolean;
   busy: boolean;
+  activeProviderId?: string;
   onChoose: (provider: ProviderSummary, method: ModelAuthMethod) => void;
+  onSelectConnected: (provider: ProviderSummary) => void;
+  onChooseLocal: (preset: LocalModelProviderId) => void;
   onAdd: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [moreOpen, setMoreOpen] = useState(false);
-  const filtering = Boolean(query.trim());
-  const visible = providers.filter((provider) =>
-    `${provider.name} ${provider.id}`
+  const catalog = withLocalModelProviders(providers);
+  const normalizedQuery = query.trim().toLowerCase();
+  const filtering = Boolean(normalizedQuery);
+  const visible = catalog.filter((provider) =>
+    `${provider.name} ${provider.id} ${provider.preset ?? ""}`
       .toLowerCase()
-      .includes(query.trim().toLowerCase()),
+      .includes(normalizedQuery),
   );
-  // Setup has no free or local groups; those providers stay under More.
-  const { connected, popular, more } = groupProviders(visible, {
+  const { connected, popular, local, more } = groupProviders(visible, {
     isConnected: chatConnected,
     isFree: () => false,
-    isLocal: () => false,
+    isLocal: isLocalModelProvider,
   });
-  const featured = [...connected, ...popular];
+  const featured = [...connected, ...popular, ...local];
+  const ordered = [...featured, ...more];
   const hasMore = !filtering && featured.length > 0 && more.length > 0;
-  const row = (provider: ProviderSummary) => {
-    const connected = chatConnected(provider);
+  const shown = hasMore && !moreOpen ? featured : ordered;
+
+  const renderRow = (provider: ProviderSummary) => {
+    const isConnected = chatConnected(provider);
+    const localPreset =
+      !provider.custom && !isConnected && isLocalModelProvider(provider)
+        ? provider.preset
+        : undefined;
+    const isSelected = Boolean(isConnected && activeProviderId === provider.id);
+
     return (
-      <div
-        className="onboarding-provider-row"
-        key={provider.id}
-        role="group"
-        aria-label={provider.name}
-      >
-        <span>
-          <ProviderMark id={provider.id} />
-          {provider.name}
-        </span>
-        <div>
-          {connected ? (
-            <IconButton
-              className="onboarding-icon-button"
-              label={
-                provider.enabled === false
-                  ? t("common.enable")
-                  : t("providers.status.connected")
-              }
-              disabled={busy || provider.enabled !== false}
-              onClick={() => onChoose(provider, "api_key")}
-            >
-              {provider.enabled === false ? (
-                <Plug size="md" aria-hidden="true" />
-              ) : (
-                <Check
-                  size="md"
-                  className="onboarding-connected"
-                  aria-hidden="true"
-                />
-              )}
-            </IconButton>
-          ) : provider.custom ? (
-            <IconButton
-              className="onboarding-icon-button"
-              label={t("onboarding.configure")}
+      <div className="onboarding-list-item" data-fluid-row key={provider.id}>
+        <div
+          className={`onboarding-row${isSelected ? " is-selected" : ""}`}
+          role="group"
+          aria-label={provider.name}
+        >
+          {isConnected && provider.enabled !== false ? (
+            <button
+              type="button"
+              className="onboarding-row-main"
+              aria-label={provider.name}
+              aria-pressed={isSelected}
               disabled={busy}
-              onClick={() => onChoose(provider, "api_key")}
+              onClick={() => onSelectConnected(provider)}
             >
-              <Settings size="md" aria-hidden="true" />
-            </IconButton>
+              <ProviderMark id={provider.id} preset={provider.preset} />
+              <span className="onboarding-row-copy">
+                <strong className="onboarding-row-title">
+                  {provider.name}
+                </strong>
+              </span>
+            </button>
           ) : (
-            // Named, not bare icons: someone new can't tell a sign-in arrow from a key.
-            provider.methods.map((method) => (
-              <Button
-                key={method.type}
-                size="sm"
-                variant="ghost"
-                icon={method.type === "oauth" ? <LogIn size="sm" /> : <Key size="sm" />}
-                disabled={busy}
-                onClick={() => onChoose(provider, method.type)}
-              >
-                {method.type === "oauth"
-                  ? t("common.signIn")
-                  : t("providers.apiKey")}
-              </Button>
-            ))
+            <div className="onboarding-row-info">
+              <ProviderMark id={provider.id} preset={provider.preset} />
+              <span className="onboarding-row-copy">
+                <strong className="onboarding-row-title">
+                  {provider.name}
+                </strong>
+                {localPreset ? (
+                  <small className="onboarding-row-meta is-muted">
+                    {t("onboarding.localModel")}
+                  </small>
+                ) : null}
+              </span>
+            </div>
           )}
+
+          <div className="onboarding-row-actions">
+            {isConnected ? (
+              <IconButton
+                size="sm"
+                className="onboarding-icon-button"
+                label={
+                  provider.enabled === false
+                    ? t("common.enable")
+                    : t("providers.status.connected")
+                }
+                disabled={busy || provider.enabled !== false}
+                onClick={() => onSelectConnected(provider)}
+              >
+                {provider.enabled === false ? (
+                  <Plug size="md" aria-hidden="true" />
+                ) : (
+                  <Check
+                    size="md"
+                    className="onboarding-connected"
+                    aria-hidden="true"
+                  />
+                )}
+              </IconButton>
+            ) : localPreset ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => onChooseLocal(localPreset)}
+              >
+                {t("onboarding.configure")}
+              </Button>
+            ) : provider.custom ? (
+              <IconButton
+                size="sm"
+                className="onboarding-icon-button"
+                label={t("onboarding.configure")}
+                disabled={busy}
+                onClick={() => onChoose(provider, "api_key")}
+              >
+                <Settings size="md" aria-hidden="true" />
+              </IconButton>
+            ) : (
+              provider.methods.map((method) => (
+                <Button
+                  key={method.type}
+                  size="sm"
+                  variant="secondary"
+                  icon={
+                    method.type === "oauth" ? (
+                      <LogIn size="sm" />
+                    ) : (
+                      <Key size="sm" />
+                    )
+                  }
+                  disabled={busy}
+                  onClick={() => onChoose(provider, method.type)}
+                >
+                  {method.type === "oauth"
+                    ? t("common.signIn")
+                    : t("providers.apiKey")}
+                </Button>
+              ))
+            )}
+          </div>
         </div>
       </div>
     );
   };
+
   return (
-    <div className="onboarding-picker">
-      <div className="onboarding-search-row">
+    <section
+      className="onboarding-section onboarding-picker"
+      aria-label={t("onboarding.providers")}
+    >
+      <div className="onboarding-section-head">
+        <span className="onboarding-section-title">
+          {t("onboarding.providers")}
+        </span>
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<Plus size="sm" />}
+          aria-label={t("onboarding.addCustomProvider")}
+          disabled={busy}
+          onClick={onAdd}
+        >
+          {t("providers.custom")}
+        </Button>
+      </div>
+
+      <div className="onboarding-card onboarding-provider-card">
         <label className="onboarding-search">
-          <Search size="md" aria-hidden="true" />
+          <Search size="sm" aria-hidden="true" />
           <input
             type="search"
             aria-label={t("providers.search")}
@@ -732,33 +1029,32 @@ function ProviderPicker({
             onChange={(event) => setQuery(event.target.value)}
           />
         </label>
-        <IconButton
-          className="onboarding-add-provider"
-          label={t("onboarding.addCustomProvider")}
-          disabled={busy}
-          onClick={onAdd}
-        >
-          <Plus size="md" aria-hidden="true" />
-        </IconButton>
+        {loading ? (
+          <p className="onboarding-card-status" role="status">
+            <Spinner size="sm" />
+            {t("onboarding.loadingProviders")}
+          </p>
+        ) : shown.length > 0 ? (
+          <FluidList className="onboarding-provider-list">
+            {shown.map(renderRow)}
+            {hasMore && !moreOpen ? (
+              <button
+                type="button"
+                className="onboarding-more-providers"
+                onClick={() => setMoreOpen(true)}
+              >
+                <span>
+                  {t("providers.group.more")} <small>({more.length})</small>
+                </span>
+                <ChevronDown size="sm" aria-hidden="true" />
+              </button>
+            ) : null}
+          </FluidList>
+        ) : (
+          <p className="onboarding-card-empty">{t("onboarding.noProviders")}</p>
+        )}
       </div>
-      <div className="onboarding-provider-list">
-        {(hasMore ? featured : visible).map(row)}
-        {hasMore && !moreOpen ? (
-          <Button
-            variant="ghost"
-            className="onboarding-text-button onboarding-more-providers"
-            onClick={() => setMoreOpen(true)}
-          >
-            {t("providers.group.more")} <small>({more.length})</small>
-            <ChevronDown size="sm" aria-hidden="true" />
-          </Button>
-        ) : null}
-        {hasMore && moreOpen ? more.map(row) : null}
-        {!visible.length ? (
-          <p className="onboarding-lede">{t("onboarding.noProviders")}</p>
-        ) : null}
-      </div>
-    </div>
+    </section>
   );
 }
 
@@ -788,48 +1084,10 @@ export function OnboardingLoadError({
       <p className="onboarding-error" role="alert">
         {error}
       </p>
-      <Button
-        variant="ghost"
-        className="onboarding-text-button"
-        onClick={onRetry}
-      >
+      <Button size="sm" variant="secondary" onClick={onRetry}>
         {t("common.retry")}
       </Button>
     </main>
-  );
-}
-
-/** The studio mounts behind this brief, one-time greeting after setup saves. */
-export function OnboardingArrival({ onComplete }: { onComplete: () => void }) {
-  const complete = useRef(onComplete);
-  complete.current = onComplete;
-  const heading = useRef<HTMLHeadingElement>(null);
-  const duration = 1_900;
-  useEffect(() => {
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    if (motion.matches) {
-      complete.current();
-      return;
-    }
-    heading.current?.focus({ preventScroll: true });
-    const finish = () => complete.current();
-    const timer = setTimeout(finish, duration);
-    motion.addEventListener("change", finish);
-    return () => {
-      clearTimeout(timer);
-      motion.removeEventListener("change", finish);
-    };
-  }, []);
-  return (
-    <div
-      className="onboarding-arrival"
-      style={{ "--arrival-duration": `${duration}ms` } as CSSProperties}
-    >
-      <WindowDragRegion />
-      <h1 ref={heading} tabIndex={-1}>
-        {t("onboarding.arrival")}
-      </h1>
-    </div>
   );
 }
 

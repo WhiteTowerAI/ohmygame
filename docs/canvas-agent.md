@@ -6,6 +6,18 @@ A workspace or board GET accepts an optional `knownRevision` from its previous
 response. When disk contents match, the daemon returns HTTP 204. A changed
 resource returns its current contents and revision, including external edits.
 
+A board also takes edits as operations: `POST .../canvas/boards/:boardId/ops`
+with `ops` and an optional `batch` name. The operations (`add-node`,
+`update-node` with a JSON Merge Patch of the node, `remove-node`, `add-edge`,
+`remove-edge`; `src/shared/canvas-core/ops.ts`) apply in order to the board as
+its file is now, so they build on an edit of the file too, and the result is
+checked once. A list that leaves the board invalid is refused with 400, one
+naming a node or edge the board doesn't have, or already has, with 409; neither
+writes. The reply gives the revision before and after, and `/canvas/events`
+sends the operations with both revisions and the `batch` to every window. Its
+other messages remain lists of what to read again. The editor still saves
+whole boards with PUT.
+
 The agent can initialize a canvas when design or asset work needs it, without
 requiring the user to open Design first.
 The agent's media tools (`generate_image`, `remove_image_background`,
@@ -312,7 +324,28 @@ results also require review. Responses with no document text preserve the docume
 and instruction and allow retrying or choosing another model. Thinking and tool
 output are never used as document Markdown.
 
-Three tools supplement ordinary file editing:
+Two tools read and change boards without writing their files:
+
+- `canvas_read` gives the canvas in brief: boards, documents and tables, and per
+  node its ID, type, title, gist, the file it made, whether it is generating, its
+  last run failed or it is out of date, and what it reads, followed by the
+  problems `canvas_check` reports. It lists 120 nodes a board; `boardId` gives all
+  of one board's, and `nodeIds` those nodes' full data. A project without a canvas
+  is said to have none, and none is made. It is read-only and available in
+  planning mode.
+- `canvas_edit(boardId?, edits)` applies a list of edits as one list of board
+  operations (`src/daemon/canvas-edit.ts`): all of them or none, with the
+  problem named. `add` fills in a new node's defaults, an ID unless one is given,
+  and a place beside the others; `asset` and `file` nodes take a project path.
+  `update` takes a JSON Merge Patch of `data`, and moving a node into or out of
+  a group keeps it where it is on screen. `remove` also drops what other nodes
+  read from the node and its lines, and keeps what a removed group held.
+  `group` puts nodes in a new group sized around them. `connect` and
+  `disconnect` set what a node reads by the two nodes' types: prompt text,
+  reference images, a source model or a plugin node's named input. It makes the
+  canvas when there is none and returns the IDs it added.
+
+Three more tools supplement ordinary file editing:
 
 - `canvas_initialize` creates the file contract and an empty board on demand,
   preserving existing content. It is unavailable in planning mode.

@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ArrowLeft, Cloud, ExternalLink, Globe2, MessageCircle } from "./icons.js";
 import githubMark from "@lobehub/icons-static-svg/icons/github.svg";
 import { useAuth } from "./auth.js";
@@ -12,7 +12,7 @@ import { WindowDragRegion } from "./window-drag-region.js";
 import { installingText, useDesktopUpdate } from "./use-desktop-update.js";
 import { SETTINGS_NAV as NAV } from "./settings-sections.js";
 import {
-  pluginThemeValues, readAppearance, readChatFont, readPalette, readPluginTheme, readZoom,
+  readAppearance, readChatFont, readPalette, readPluginTheme, readZoom,
   setAppearance as persistAppearance, setChatFont, setPalette, setPluginTheme, setZoom,
   ZOOM_LEVELS, type Appearance, type ChatFont, type Palette,
 } from "./appearance.js";
@@ -33,6 +33,7 @@ import { FileHistoryAutoClear } from "./project-file-history.js";
 import { ExternalLinkFallback, useExternalLink } from "./external-link.js";
 import { TokenUsage } from "./usage-stats.js";
 import "./settings.css";
+import { SystemThemePreview, ThemePreview } from "./theme-preview.js";
 import { readUsageDataEnabled, setUsageDataEnabled } from "./analytics.js";
 
 const BILLING_DASHBOARD_URL = "https://account.ohmygame.ai/account/billing";
@@ -66,8 +67,8 @@ export function SettingsPage({ section, agent, providersLink, onSectionChange, o
   // Billing is hidden from the list but still answers its link.
   const current = NAV.flatMap((group) => group.items).find((item) => item.section === section)
     ?? (section === "billing" ? { label: t("settings.nav.billing") } : undefined);
-  // An agent's own page draws its own head.
-  const inDetail = section === "agents" && Boolean(agent);
+  // A detail page carries its own back header, so the section title steps aside.
+  const inDetail = (section === "agents" && Boolean(agent)) || (section === "providers" && modelsView.page === "provider");
   return (
     // Settings takes the window, as a place of its own: its sections where the
     // sidebar was, and the way back above them.
@@ -87,7 +88,6 @@ export function SettingsPage({ section, agent, providersLink, onSectionChange, o
                 <button className={`settings-nav-item${active ? " is-current" : ""}`} type="button" aria-current={active ? "page" : undefined} onClick={() => chooseSection(item.section)} key={item.section}>
                   <Icon size={16} />
                   <span>{item.label}</span>
-                  {item.section === "mcp-server" ? <Badge>{t("settings.nav.mcpServerLegacy")}</Badge> : null}
                 </button>
               );
             })}
@@ -101,7 +101,6 @@ export function SettingsPage({ section, agent, providersLink, onSectionChange, o
           {!inDetail && current ? (
             <header className="settings-head">
               <h1>{current.label}</h1>
-              {section === "mcp-server" ? <Badge>{t("settings.nav.mcpServerLegacy")}</Badge> : null}
             </header>
           ) : null}
           {section === "general" ? <GeneralSettings /> : null}
@@ -282,7 +281,7 @@ function ProjectLocationRow() {
   }
   return (
     <>
-      <SettingsRow title={t("settings.general.projectLocation")} description={t("settings.general.projectLocationHint")}>
+      <SettingsRow title={t("settings.general.projectLocation")}>
         {loaded ? <span className="settings-mono settings-muted settings-location" title={location ?? storage}><bdi>{location ?? storage ?? t("settings.general.projectLocationDefault")}</bdi></span> : null}
         {location ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save(undefined)}>{t("settings.general.projectLocationReset")}</Button> : null}
         {choose ? <Button size="sm" disabled={busy || !loaded} onClick={() => void pick()}>{t("settings.general.projectLocationChange")}</Button> : null}
@@ -326,17 +325,6 @@ function DesktopNotificationRow() {
 }
 
 // ---------- appearance ----------
-
-/** A small drawing of the app in one theme: sidebar, sheet, a line of text. A plugin's theme brings its own values. */
-function ThemePreview({ appearance, palette, theme }: { appearance: "light" | "dark"; palette: Palette; theme?: PluginTheme }) {
-  const style = theme ? Object.fromEntries(pluginThemeValues(theme, appearance)) as CSSProperties : undefined;
-  return (
-    <span className="theme-preview" data-appearance={appearance} data-palette={palette} style={style} aria-hidden="true">
-      <span className="theme-preview-rail"><i /><i /><i /></span>
-      <span className="theme-preview-sheet"><i /><i /><b /></span>
-    </span>
-  );
-}
 
 function ThemeTile({ selected, label, description, onSelect, children }: {
   selected: boolean;
@@ -390,7 +378,7 @@ function AppearanceSettings() {
               persistAppearance(value);
             }}>
               {value === "system" ? (
-                <span className="theme-preview-split"><ThemePreview appearance="light" palette={palette} theme={pluginTheme} /><ThemePreview appearance="dark" palette={palette} theme={pluginTheme} /></span>
+                <SystemThemePreview palette={palette} theme={pluginTheme} />
               ) : <ThemePreview appearance={value} palette={palette} theme={pluginTheme} />}
             </ThemeTile>
           ))}

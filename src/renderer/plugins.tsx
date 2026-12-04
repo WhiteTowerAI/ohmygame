@@ -488,7 +488,12 @@ export function PluginsSettings({ pluginId, section, tab: routeTab, onPluginChan
         // A keyword searches the whole market, not just the section it was opened from.
         onSearch={(keyword) => { setShelf("all"); setQuery(keyword); listScroll.current = 0; showDiscover(); }} />
       : phase === "loading" || !market ? <PluginState>{t("plugins.loadingPlugin")}</PluginState>
-        : <PluginError message={error ?? t("pluginStore.notInstalled")} onRetry={() => { readMarket(); void load(); }} />;
+        : error ? <PluginError message={error} onRetry={() => { readMarket(); void load(); }} />
+        // Neither installed nor listed: retrying won't find it, browsing might find what was meant.
+        : <div className="plugins-error-state">
+          <Empty fill icon={<Package size="md" />} title={t("pluginStore.notFound")} description={t("pluginStore.notFoundHint")}
+            action={<Button onClick={showDiscover}>{t("pluginStore.browse")}</Button>} />
+        </div>;
   }
 
   function openPlugin(id: string): void {

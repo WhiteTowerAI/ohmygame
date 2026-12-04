@@ -3854,9 +3854,10 @@ export function createApp(options: AppOptions = {}) {
     const project = projects.get(request.params.projectId);
     if (!project) return reply.code(404).send({ error: "Project not found" });
     const keepOpen = openEventStream(request, reply);
-    keepOpen(watchCanvas(project.workspacePath, (scopes) => {
-      reply.raw.write(`data: ${JSON.stringify(scopes)}\n\n`);
-    }));
+    // What changed, as a list of scopes to read again; operations on a board come as they were applied.
+    const send = (event: unknown) => reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
+    const unwatch = watchCanvas(project.workspacePath, send), stopOps = canvasStore.onOps(project.id, send);
+    keepOpen(() => { unwatch(); stopOps(); });
   });
 
 
@@ -4641,7 +4642,7 @@ export function createApp(options: AppOptions = {}) {
   app.put<{ Body: UpdateOnboardingRequest }>("/settings/onboarding", {
     schema: { body: {
       type: "object", additionalProperties: false, required: ["status", "step"],
-      properties: { status: { enum: ["pending", "completed", "skipped"] }, step: { enum: ["welcome", "connect", "start"] } },
+      properties: { status: { enum: ["pending", "completed", "skipped"] }, step: { enum: ["welcome", "connect"] } },
     } },
   }, async (request, reply) => {
     if (request.body.status === "completed") {

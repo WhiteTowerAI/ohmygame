@@ -12,12 +12,12 @@ import { WindowDragRegion } from "./window-drag-region.js";
 import type { PluginMention, ProjectState, PromptAttachment, PromptImage, PromptMode } from "../shared/contracts.js";
 import type { PluginTryTarget } from "./plugin-try.js";
 import { pluginMentionToken } from "../shared/plugins.js";
-import { t } from "./i18n.js";
+import { reloadIfLanguageChanged, t } from "./i18n.js";
 import { createConversation, createProject, getProject, listPluginThemes, MODELS_CHANGED_EVENT, turnOnProjectPlugin } from "./api.js";
 import { syncPluginTheme } from "./appearance.js";
 import type { ComposerDraft } from "./composer.js";
 import { runtimeConnection, useReadyRuntimeGeneration } from "./runtime-connection.js";
-import { Onboarding, OnboardingArrival, OnboardingLoadError, OnboardingLoading, type OnboardingStart } from "./onboarding.js";
+import { Onboarding, OnboardingLoadError, OnboardingLoading } from "./onboarding.js";
 import { useOnboarding } from "./use-onboarding.js";
 import { projectCreationType } from "./project-type-choices.js";
 import { CommandMenuHost } from "./command-menu.js";
@@ -52,8 +52,6 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
   const serviceGeneration = useReadyRuntimeGeneration();
   const { route, navigate, projectReturnTo, projectBackLabel } = navigation;
   const onboarding = useOnboarding(route.page === "home");
-  const [welcoming, setWelcoming] = useState(false);
-  const [start, setStart] = useState<OnboardingStart>();
   const [initialPrompt, setInitialPrompt] = useState<{ generation: number; conversationId: string; prompt: string; mentions: PluginMention[]; images: PromptImage[]; mode: PromptMode; attachments?: PromptAttachment[] }>();
   const [initialDraft, setInitialDraft] = useState<{ conversationId: string; draft: ComposerDraft }>();
 
@@ -77,8 +75,10 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
   function routeElement() {
   if ((route.page === "home" || onboarding.replaying) && onboarding.state?.status === "pending") {
     return <Onboarding step={onboarding.state.step}
-      onStepChange={(step) => onboarding.save({ status: "pending", step })}
-      onFinish={async (status, next) => { await onboarding.save({ status, step: onboarding.state?.step ?? "welcome" }); setStart(next); setWelcoming(true); navigate("#/"); }} />;
+      replaying={onboarding.replaying}
+      onClose={onboarding.replaying ? () => { onboarding.close(); reloadIfLanguageChanged(); } : undefined}
+      onStepChange={onboarding.changeStep}
+      onFinish={async (status) => { await onboarding.save({ status, step: onboarding.state?.step ?? "connect" }); navigate("#/"); reloadIfLanguageChanged(); }} />;
   }
   if (route.page === "home" && !onboarding.state) {
     return onboarding.error
@@ -100,13 +100,16 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
       onTabChange={tab => navigate(pluginsTabHash(tab), { replace: true, state: historyState() })} onTryPlugin={tryPlugin} /></Suspense>
   </SidebarPageLayout>;
   if (route.page === "home") {
-    return <><Home inert={welcoming} start={start} onStartHandled={() => setStart(undefined)} onNavigate={navigateToSidebarPage} onOpen={openProject} />{welcoming ? <OnboardingArrival onComplete={() => setWelcoming(false)} /> : null}</>;
+    return <Home onNavigate={navigateToSidebarPage} onOpen={openProject} onOpenGame={openGameFromHome} />;
   }
   if (route.page === "community") {
     return <Suspense fallback={sidebarFallback("community")}><GamesPage onNavigate={navigateToSidebarPage} onOhMyGame={ohMyGame} /></Suspense>;
   }
   if (route.page === "community-profile") return <Suspense fallback={sidebarFallback("community")}><CommunityProfilePage authorId={route.authorId} onNavigate={navigateToSidebarPage} onBack={goToGames} onOpenGame={ohMyGame} /></Suspense>;
-  if (route.page === "game") return <Suspense fallback={sidebarFallback("community")}><GamePlayer gameId={route.gameId} onBack={goToGames} onNavigate={navigateToSidebarPage} onOhMyGame={ohMyGame} /></Suspense>;
+  if (route.page === "game") {
+    const fromHome = historyState().gameReturnTo === "home";
+    return <Suspense fallback={sidebarFallback(fromHome ? "home" : "community")}><GamePlayer gameId={route.gameId} onBack={fromHome ? goHome : goToGames} backTo={fromHome ? "home" : undefined} onNavigate={navigateToSidebarPage} onOhMyGame={ohMyGame} /></Suspense>;
+  }
   if (route.page === "projects") return <Suspense fallback={sidebarFallback("projects")}><ProjectsPage projectType={route.projectType} query={route.query} sort={route.sort} onFiltersChange={(filters, replace) => navigate(projectsHash(filters), { replace })} onNavigate={navigateToSidebarPage} onOpenProject={openProject} /></Suspense>;
   if (route.page !== "project") return null;
   return (
@@ -178,6 +181,15 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
 
   function ohMyGame(gameId: string): void {
     navigate(gameHash(gameId));
+  }
+
+  // A game opened from Home's Community shelf returns to Home.
+  function openGameFromHome(gameId: string): void {
+    navigate(gameHash(gameId), { state: { gameReturnTo: "home" } });
+  }
+
+  function goHome(): void {
+    navigate(sidebarHash("home"), { replace: true });
   }
 
   function goToGames(): void {

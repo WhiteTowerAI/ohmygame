@@ -1,4 +1,4 @@
-import type { CanvasSyncScope } from "../shared/canvas-workspace.js";
+import type { CanvasOpsEvent, CanvasSyncScope } from "../shared/canvas-workspace.js";
 import { streamSnapshots } from "./api.js";
 import { isDesktopClosing } from "./desktop-save.js";
 
@@ -30,8 +30,9 @@ export function followCanvasChanges(projectId: string, scope: CanvasSyncScope, r
     const controller = new AbortController();
     project = { controller, listeners };
     projects.set(projectId, project);
-    void streamSnapshots<CanvasSyncScope[]>(`/projects/${encodeURIComponent(projectId)}/canvas/events`, controller.signal,
-      (scopes) => { for (const notify of listeners) notify(scopes); });
+    // Operations on a board also change its file, which arrives as the board scope.
+    void streamSnapshots<CanvasSyncScope[] | CanvasOpsEvent>(`/projects/${encodeURIComponent(projectId)}/canvas/events`, controller.signal,
+      (event) => { if (Array.isArray(event)) for (const notify of listeners) notify(event); });
   }
   project.listeners.add(listener);
   void reconcile();

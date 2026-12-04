@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   OnboardingState,
+  OnboardingStep,
   UpdateOnboardingRequest,
 } from "../shared/onboarding.js";
 import { INITIAL_ONBOARDING_STATE } from "../shared/onboarding.js";
@@ -45,6 +46,13 @@ export function useOnboarding(eligible: boolean) {
     if (value.status !== "pending") setReplaying(false);
   }
 
+  // A replay from Settings stays on screen only: closing it leaves the saved
+  // state as it was, so Home doesn't show setup again.
+  async function changeStep(step: OnboardingStep) {
+    if (replaying) setState((value) => (value ? { ...value, step } : value));
+    else await save({ status: "pending", step });
+  }
+
   function open() {
     ++revision.current;
     setError(undefined);
@@ -52,12 +60,19 @@ export function useOnboarding(eligible: boolean) {
     setReplaying(true);
   }
 
+  function close() {
+    setReplaying(false);
+    setRetry((value) => value + 1);
+  }
+
   return {
     state,
     error,
     replaying,
     save,
+    changeStep,
     open,
+    close,
     retry: () => setRetry((value) => value + 1),
   };
 }

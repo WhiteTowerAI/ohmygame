@@ -7,6 +7,8 @@ import type { CanvasMarkdownDocument } from "../shared/canvas-document.js";
 import { isCanvasDocument } from "../shared/canvas-document-schema.js";
 import { isCanvasBoard, type CanvasBoard } from "../shared/canvas-workspace.js";
 import { MAX_ASSET_CANVAS_NODES } from "../shared/asset-canvas-schema.js";
+import { CANVAS_OPS_SCHEMA, type CanvasOp } from "../shared/canvas-core/ops.js";
+import { Check } from "typebox/value";
 import { CanvasError, CanvasStore, type CanvasPluginRunner } from "./canvas-workspace.js";
 import { ProjectAssetError, type ProjectManager } from "./projects.js";
 import { readMediaFile } from "./media-routes.js";
@@ -124,6 +126,14 @@ export function registerCanvasRoutes(app: FastifyInstance, options: {
   app.put<{ Params: { projectId: string; boardId: string }; Body: { board: CanvasBoard; revision: string } }>(boardRoute, { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     if (!isCanvasBoard(request.body?.board) || request.body.board.id !== request.params.boardId || typeof request.body.revision !== "string") return reply.code(400).send({ error: "Invalid canvas board update" });
     try { return await store.saveBoard(request.params.projectId, request.body.board, request.body.revision); } catch (cause) { return failure(cause, reply); }
+  });
+  // Fastify's validator strips properties a oneOf branch doesn't list, so the operations are checked here.
+  app.post<{ Params: { projectId: string; boardId: string }; Body: { ops: CanvasOp[]; batch?: string } }>(`${boardRoute}/ops`, {
+    bodyLimit: 4 * 1024 * 1024,
+    schema: { body: { type: "object", additionalProperties: false, required: ["ops"], properties: { ops: { type: "array" }, batch: { type: "string", minLength: 1, maxLength: 120 } } } },
+  }, async (request, reply) => {
+    if (!Check(CANVAS_OPS_SCHEMA, request.body.ops)) return reply.code(400).send({ error: "Invalid canvas operations" });
+    try { const { from, revision } = await store.applyOps(request.params.projectId, request.params.boardId, request.body.ops, request.body.batch); return { from, revision }; } catch (cause) { return failure(cause, reply); }
   });
   app.patch<{ Params: { projectId: string; boardId: string }; Body: { name?: string; direction?: number } }>(boardRoute, {
     schema: { body: { type: "object", additionalProperties: false, properties: { name: { type: "string", minLength: 1, maxLength: 120 }, direction: { enum: [-1, 1] } }, oneOf: [{ required: ["name"] }, { required: ["direction"] }] } },

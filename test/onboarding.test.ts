@@ -64,14 +64,32 @@ async function fixture() {
 }
 
 describe("onboarding persistence", () => {
-  it.each(["pending", "completed", "skipped"])("moves the former media step to start and preserves %s status", async (status) => {
-    const { directory } = await fixture();
-    await writeFile(path.join(directory, "onboarding.json"), JSON.stringify({ version: 1, status, step: "media" }));
-    const store = new OnboardingStore(directory);
-    await store.load();
-    expect(store.initialized).toBe(true);
-    expect(store.get()).toEqual({ version: 1, status, step: "start" });
-  });
+  it.each([
+    ["media", "pending"],
+    ["media", "completed"],
+    ["media", "skipped"],
+    ["start", "pending"],
+    ["start", "completed"],
+    ["start", "skipped"],
+  ] as const)(
+    "migrates legacy %s step to connect, persists it, and preserves %s status",
+    async (legacyStep, status) => {
+      const { directory } = await fixture();
+      await writeFile(
+        path.join(directory, "onboarding.json"),
+        JSON.stringify({ version: 1, status, step: legacyStep }),
+      );
+      const store = new OnboardingStore(directory);
+      await store.load();
+      expect(store.initialized).toBe(true);
+      expect(store.get()).toEqual({ version: 1, status, step: "connect" });
+      expect(
+        JSON.parse(
+          await readFile(path.join(directory, "onboarding.json"), "utf8"),
+        ),
+      ).toEqual({ version: 1, status, step: "connect" });
+    },
+  );
 
   it("resumes the current step and serializes writes without migration overwriting user choices", async () => {
     const { directory } = await fixture();
@@ -105,12 +123,19 @@ describe("onboarding persistence", () => {
     expect(store.get().status).toBe("pending");
   });
 
-  it("resumes a saved media step, setup's old last step, at the start step", async () => {
+  it("resumes a saved legacy last step at connect", async () => {
     const { directory } = await fixture();
-    await writeFile(path.join(directory, "onboarding.json"), JSON.stringify({ version: 1, status: "pending", step: "media" }));
+    await writeFile(
+      path.join(directory, "onboarding.json"),
+      JSON.stringify({ version: 1, status: "pending", step: "start" }),
+    );
     const restored = new OnboardingStore(directory);
     await restored.load();
-    expect(restored.get()).toEqual({ version: 1, status: "pending", step: "start" });
+    expect(restored.get()).toEqual({
+      version: 1,
+      status: "pending",
+      step: "connect",
+    });
   });
 
   it("keeps state unchanged after a failed write and permits a later retry", async () => {
@@ -238,6 +263,7 @@ describe("onboarding API", () => {
     for (const payload of [
       { status: "unknown", step: "welcome" },
       { status: "pending", step: "unknown" },
+      { status: "pending", step: "start" },
       { status: "skipped" },
     ]) {
       expect(

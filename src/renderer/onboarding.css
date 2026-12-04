@@ -1,3 +1,12 @@
+/*
+ * First-run setup, built on PawKit's design rules:
+ * - Quiet, soft, tactile: layered grays + soft elevation, zero bordered containers.
+ * - Inset hairlines start after icons; filled borderless inputs.
+ * - One accent (--color-accent) for primary action and selection; green only for ready.
+ * - Spring motion (--ease-spring) & 0.97 press squish; nothing animates past 360ms.
+ * - One quiet delight: the perched Pixel Pup on Step 1's card rim.
+ */
+
 .onboarding {
   position: relative;
   display: flex;
@@ -5,532 +14,435 @@
   align-items: center;
   height: 100dvh;
   min-height: 0;
-  padding: 28px 32px;
+  padding: 24px 28px;
   overflow-y: auto;
-  background: var(--onboarding-backdrop);
+  background: var(--color-app);
   color: var(--color-text);
-}
-
-:root {
-  --onboarding-backdrop: var(--color-app);
-}
-
-:root[data-appearance="light"] {
-  --onboarding-backdrop: var(--color-surface);
+  font-family: var(--font-sans);
 }
 
 .desktop-window-content > .onboarding {
   height: 100%;
 }
+
 .onboarding button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
   font-family: inherit;
   cursor: pointer;
 }
+
 .onboarding button:disabled {
   cursor: default;
 }
-body:has(.onboarding) :is(input, select, textarea):is(:focus, :focus-visible) {
-  outline: none;
-  box-shadow: none;
+
+.onboarding-close {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: var(--z-floating);
 }
+
 .onboarding-content {
   display: flex;
   flex: 1 0 auto;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: min(100%, 520px);
-  padding: 68px 0;
-  text-align: center;
+  width: min(100%, 460px);
+  padding: 28px 0 16px;
 }
-.onboarding > :is(.onboarding-content, .onboarding-footer) {
-  animation: onboarding-step-enter 240ms cubic-bezier(0.2, 0.7, 0.3, 1)
-    backwards;
-}
-@keyframes onboarding-step-enter {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.onboarding h1 {
-  margin: 0;
-  font-family: "Jersey 20", Inter, sans-serif;
-  font-size: 40px;
-  font-weight: var(--weight-regular);
-  line-height: 1;
-  letter-spacing: 0;
-  outline: none;
-}
-.onboarding-lede {
-  max-width: 400px;
-  margin: 14px 0 0;
-  color: var(--color-text-secondary);
-  font-size: 14px;
-  line-height: 1.5;
-  text-wrap: balance;
-}
-.onboarding .settings-provider-mark {
-  width: 20px;
-  height: 20px;
+
+/* Step 1 holds its card and button together in the middle of the window. */
+.onboarding-welcome > .onboarding-content {
   flex: none;
-  border-radius: 4px;
+  margin-top: auto;
+  padding-bottom: 0;
 }
-.onboarding .settings-provider-mark img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
+
+.onboarding-welcome > .onboarding-footer {
+  margin-top: 28px;
+  margin-bottom: auto;
 }
-.onboarding-ready,
-.onboarding-status {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  margin: 16px 0 0;
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
+
+/* Step 2 scrolls as one area across the window, so its bar sits at the
+   window's edge rather than beside the column, and nothing nests a second
+   scroll inside it. */
+.onboarding-connect {
+  overflow: hidden;
 }
-.onboarding-ready strong {
-  color: var(--color-text);
-  font-weight: inherit;
-}
-.onboarding-ready-provider {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-}
-.onboarding-ready-provider .settings-provider-mark {
-  width: 14px;
-  height: 14px;
-}
-.onboarding-model-select {
-  display: inline-flex;
-  min-width: 0;
-}
-.onboarding-model-select .canvas-chip {
-  max-width: min(260px, 55vw);
-  height: 28px;
-  padding: 4px 6px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text);
-  font: inherit;
-}
-.onboarding-model-select .canvas-chip:hover:not(:disabled) {
-  background: var(--color-hover);
-}
-.onboarding-feedback {
-  max-width: 440px;
-  margin-top: 20px;
-}
-.onboarding-error {
-  margin: 0;
-  color: var(--color-danger);
-  font-size: var(--text-md);
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-.onboarding-footer {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 32px;
-}
-.onboarding-connect .onboarding-footer {
-  flex-direction: row;
-  gap: 16px;
-}
-/* The choices scroll on their own so Next stays in view. */
+
 .onboarding-connect > .onboarding-content {
   flex: 1 1 auto;
+  width: calc(100% + 56px);
   min-height: 0;
-  width: 100%;
   justify-content: flex-start;
-  padding: clamp(24px, 7dvh, 64px) max(0px, (100% - 520px) / 2) 8px;
+  margin: 0 -28px;
+  padding: clamp(16px, 4dvh, 44px) max(28px, calc((100% - 460px) / 2 + 28px))
+    24px;
   overflow-y: auto;
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to bottom, black calc(100% - 24px), transparent);
 }
-.onboarding-connect .onboarding-footer {
-  margin-top: 12px;
+
+.onboarding > :is(.onboarding-content, .onboarding-footer) {
+  animation: onboarding-enter 220ms var(--ease-pk) both;
 }
-/* Step 1: the launch. The mark pops in and the words follow, over a dot grid
-   like the canvas. */
-.onboarding-welcome::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background-image: radial-gradient(
-    var(--color-grid-dot) 1px,
-    transparent 1.2px
-  );
-  background-size: 20px 20px;
-  mask-image: radial-gradient(
-    ellipse 60% 55% at 50% 45%,
-    #000 0%,
-    transparent 75%
-  );
-  pointer-events: none;
-  animation: onboarding-launch-grid 1200ms var(--ease-out) both;
-}
-.onboarding-welcome
-  > :is(.onboarding-content, .onboarding-footer, .onboarding-progress) {
-  position: relative;
-}
-.onboarding-welcome > .onboarding-content,
-.onboarding-welcome > .onboarding-footer {
-  flex: none;
-  padding: 0;
-  animation: none;
-}
-/* The words and the button sit together in the middle; the steps stay at the bottom. */
-.onboarding-welcome > .onboarding-content {
-  margin-top: auto;
-}
-.onboarding-welcome > .onboarding-footer {
-  margin: 36px 0 0;
-}
-.onboarding-welcome > .onboarding-progress {
-  margin-top: auto;
-}
-.onboarding-launch-mark {
-  display: flex;
-  justify-content: center;
-  margin-bottom: 28px;
-}
-.onboarding-launch-mark .brand-logo {
-  border-radius: 22px;
-  /* a hairline keeps the dark tile apart from a dark window */
-  box-shadow:
-    0 10px 30px rgb(0 0 0 / 18%),
-    0 0 0 1px rgb(255 255 255 / 8%);
-  animation: onboarding-launch-mark 640ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
-}
-.onboarding-welcome h1 {
-  animation: onboarding-launch-rise 480ms var(--ease-out) 640ms both;
-}
-.onboarding-welcome .onboarding-lede {
-  animation: onboarding-launch-rise 480ms var(--ease-out) 760ms both;
-}
-.onboarding-welcome .onboarding-footer {
-  animation: onboarding-launch-rise 480ms var(--ease-out) 900ms both;
-}
-.onboarding-welcome .onboarding-primary-button {
-  min-width: 140px;
-}
-/* The grid grows into place from a little smaller; growing from larger would
-   overflow the window and flash a scroll bar. */
-@keyframes onboarding-launch-grid {
+
+@keyframes onboarding-enter {
   from {
     opacity: 0;
-    transform: scale(0.96);
+    transform: translateY(6px) scale(0.985);
   }
 }
-@keyframes onboarding-launch-mark {
-  from {
-    opacity: 0;
-    transform: scale(0.6) rotate(-6deg);
-  }
-}
-@keyframes onboarding-launch-rise {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-}
-/* Step 3: where to start, as cards that finish setup. */
-.onboarding-start-choices {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: var(--space-3);
-  width: min(100%, 560px);
-  margin-top: 32px;
-}
-.onboarding .onboarding-start-choice {
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: flex-start;
-  gap: var(--space-1);
-  min-height: 132px;
-  padding: var(--space-4);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
+
+.onboarding h1 {
+  margin: 0;
   color: var(--color-text);
-  text-align: left;
+  font-family: var(--font-sans);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-semibold);
+  line-height: 1.25;
+  letter-spacing: normal;
+  outline: none;
 }
-.onboarding .onboarding-start-choice:hover:not(:disabled) {
-  border-color: var(--color-border-strong);
-  background: var(--color-hover);
+
+/* ---------- Step 1: Welcome, Language & Appearance ---------- */
+
+.onboarding-stage {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
 }
-.onboarding-start-icon {
+
+.onboarding-stage-welcome {
+  align-items: center;
+  gap: 28px;
+}
+
+.onboarding-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+}
+
+.onboarding-brand {
   display: grid;
-  width: 36px;
-  height: 36px;
-  margin-bottom: var(--space-2);
+  place-items: center;
+}
+
+.onboarding-brand .brand-logo {
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-surface);
+  animation: onboarding-brand-pop 340ms var(--ease-spring) both;
+}
+
+@keyframes onboarding-brand-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+}
+
+.onboarding-card {
+  position: relative;
+  width: 100%;
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-surface);
+}
+
+.onboarding-welcome-card {
+  padding: 6px 16px;
+}
+
+.onboarding-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+}
+
+.onboarding-pref-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--color-text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+}
+
+.onboarding-pref-icon {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
   border-radius: var(--radius-md);
-  background: var(--color-hover);
+  background: var(--color-fill);
   color: var(--color-text-secondary);
   place-items: center;
 }
-.onboarding-start-choice strong {
-  font-size: var(--text-md);
+
+.onboarding-divider {
+  height: 1px;
+  margin-left: 38px;
+  background: var(--color-hairline);
+}
+
+.onboarding-pref-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 0 14px;
+}
+
+.onboarding-pref-block-title {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
   font-weight: var(--weight-medium);
 }
-.onboarding-start-choice small {
-  color: var(--color-text-tertiary);
-  font-size: var(--text-sm);
-  line-height: 1.5;
+
+.onboarding-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
-/* Step 2: every agent in one row, all in sight, then the chosen one's setup. */
-.onboarding-agents {
+
+.onboarding-theme-tile {
   display: flex;
-  flex-direction: column;
-  width: min(100%, 480px);
-  margin-top: 28px;
-  text-align: left;
-}
-.onboarding-agent-options {
-  display: flex;
-  align-items: stretch;
-  gap: var(--space-2);
-}
-.onboarding .onboarding-agent-option {
-  display: flex;
-  flex: 1 1 0;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-width: 0;
-  min-height: 92px;
-  padding: 12px 6px 10px;
+  gap: 8px;
+  padding: 8px 8px 10px;
   border: 0;
   border-radius: var(--radius-lg);
-  background: var(--color-surface);
-  box-shadow: inset 0 0 0 1px transparent;
-  color: var(--color-text);
-  font-size: var(--text-md);
-  text-align: center;
+  background: var(--color-fill);
+  color: var(--color-text-secondary);
   transition:
-    background var(--duration-fast) ease,
-    box-shadow var(--duration-fast) ease;
+    transform var(--duration-fast) var(--ease-pk),
+    background var(--duration-fast) var(--ease-pk),
+    color var(--duration-fast) var(--ease-pk),
+    box-shadow var(--duration-fast) var(--ease-pk);
 }
-:root[data-appearance="light"] .onboarding .onboarding-agent-option {
-  background: var(--color-app);
-}
-.onboarding .onboarding-agent-option:hover:not(:disabled, .is-selected) {
+
+.onboarding-theme-tile:hover:not(.is-selected) {
   background: var(--color-hover);
+  color: var(--color-text);
 }
-.onboarding .onboarding-agent-option.is-selected {
-  box-shadow: inset 0 0 0 1.5px var(--color-ink);
+
+.onboarding-theme-tile:active {
+  transform: scale(0.97);
 }
-.onboarding-agent-option.is-placeholder {
-  color: var(--color-text-tertiary);
+
+.onboarding-theme-tile.is-selected {
+  background: var(--color-accent-soft);
+  color: var(--color-text);
+  box-shadow: var(--shadow-hairline);
 }
-.onboarding-agent-option:focus-visible {
+
+.onboarding-theme-tile:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
-.onboarding-agent-option .settings-provider-mark {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-}
-.onboarding-agent-name {
-  max-width: 100%;
-  overflow: hidden;
+
+.onboarding-theme-name {
+  font-size: var(--text-sm);
   font-weight: var(--weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.onboarding-agent-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  max-width: 100%;
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-  white-space: nowrap;
+
+.onboarding-theme-tile :is(.theme-preview, .theme-preview-split) {
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-edge);
 }
-.onboarding-agent-status.is-ready {
-  color: var(--color-success);
-}
-.onboarding-agent-status.is-muted {
-  color: var(--color-text-tertiary);
-}
-.onboarding-agent-config {
-  display: flex;
-  flex-direction: column;
-  margin-top: var(--space-3);
-  padding: 14px 16px;
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
-  animation: onboarding-step-enter 200ms var(--ease-out) both;
-}
-:root[data-appearance="light"] .onboarding-agent-config {
-  background: var(--color-app);
-}
-.onboarding-agent-config:empty {
-  display: none;
-}
-.onboarding-agents .onboarding-status {
-  justify-content: flex-start;
-  margin: 4px 0 0 4px;
-}
-.onboarding-provider-heading {
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-}
-.onboarding-agent-config .onboarding-picker {
-  width: 100%;
-  margin-top: 4px;
-}
-.onboarding-agent-config .onboarding-provider-list {
-  margin-top: 6px;
-}
-.onboarding-agent-config .onboarding-provider-row {
-  min-height: 36px;
-}
-.onboarding-agent-hint {
-  margin: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-  line-height: 1.6;
-}
-.onboarding-agent-install-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 16px;
-  margin-top: 12px;
-}
-.onboarding-agent-install-actions .onboarding-text-button {
-  padding-inline: 0;
-  background: transparent;
-}
-.onboarding-connected {
-  align-self: center;
-  color: var(--color-success);
-}
-.onboarding-agent-login {
-  margin-top: 8px;
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-}
-.onboarding-agent-login p {
-  margin: 0 0 8px;
-}
-.onboarding-agents .onboarding-error {
-  margin-top: 8px;
-}
-.onboarding-connect .onboarding-ready {
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  max-width: 100%;
-  margin-top: 8px;
-}
-.onboarding-icon-button {
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  flex: none;
-}
-.onboarding .onboarding-skip-button,
-.onboarding .onboarding-skip-button:hover:not(:disabled) {
-  padding-inline: 0;
-  background: transparent;
-}
-.onboarding-progress {
-  display: flex;
-  flex: none;
-  gap: 6px;
-  margin-top: 16px;
-}
-.onboarding-progress > button {
-  width: 28px;
-  height: 24px;
+
+/* ---------- Perched Pixel Pup ---------- */
+
+.onboarding-pup {
+  position: absolute;
+  top: -31px;
+  right: 20px;
+  z-index: var(--z-above);
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
+  user-select: none;
+  outline-offset: 4px;
 }
-.onboarding-progress > button::after {
-  content: "";
-  width: 100%;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--color-border);
+
+.onboarding-pup:focus-visible {
+  outline: 2px solid var(--color-focus);
 }
-.onboarding-progress > .is-current::after,
-.onboarding-progress > button:hover:not(:disabled)::after {
-  background: var(--color-text-secondary);
+
+.onboarding-pup-shadow {
+  position: absolute;
+  right: 16%;
+  bottom: -2px;
+  left: 16%;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--color-pup-shadow);
+  pointer-events: none;
 }
-/* The shared primary Button, a step larger as the page's one action. */
-.onboarding .onboarding-primary-button {
-  height: 32px;
-  padding: 0 var(--space-4);
+
+.onboarding-pup-hop {
+  display: block;
+  transform-origin: bottom center;
 }
-.onboarding-auth {
-  width: min(100%, 360px);
-  margin-top: 28px;
-  text-align: left;
+
+.onboarding-pup-hop.is-hopping {
+  animation: onboarding-pup-hop 360ms var(--ease-spring);
 }
-.onboarding-auth .settings-form-actions,
-.onboarding-auth .settings-detail-status {
-  justify-content: center;
+
+.onboarding-pup-sprite {
+  display: block;
 }
-.onboarding-auth .settings-detail-hint {
-  overflow-wrap: anywhere;
+
+.onboarding-pup-sprite.is-flipped {
+  transform: scaleX(-1);
 }
-.onboarding-auth .settings-search-input {
-  padding-inline: 4px;
-  border: 0;
-  border-bottom: 1px solid var(--color-border);
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+
+.onboarding-pup-sprite svg {
+  display: block;
 }
-.onboarding-picker {
-  width: min(100%, 400px);
-  margin-top: 24px;
+
+.onboarding-pup-sleep {
+  position: absolute;
+  top: -10px;
+  right: 2px;
+  color: var(--color-text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  pointer-events: none;
+  animation: onboarding-pup-zz 2.4s ease-in-out infinite;
 }
-.onboarding-search-row {
+
+.onboarding-pup-bubble {
+  position: absolute;
+  top: -24px;
+  left: 50%;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-float);
+  color: var(--color-text);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+  animation: onboarding-pup-bark 340ms var(--ease-pk) both;
+}
+
+@keyframes onboarding-pup-hop {
+  40% {
+    transform: translateY(-7px) scale(1.04, 0.98);
+  }
+  75% {
+    transform: translateY(0) scale(1.06, 0.92);
+  }
+}
+
+@keyframes onboarding-pup-zz {
+  0% {
+    opacity: 0;
+    transform: translate(0, 4px);
+  }
+  40% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(5px, -7px);
+  }
+}
+
+@keyframes onboarding-pup-bark {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(4px) scale(0.85);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+/* ---------- Step 2: Connect AI & Grouped Lists ---------- */
+
+.onboarding-stage-connect {
+  gap: 16px;
+}
+
+.onboarding-connect-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  border-bottom: 1px solid var(--color-border);
 }
-.onboarding-add-provider {
-  width: 32px;
-  height: 32px;
+
+.onboarding-connect-head h1 {
+  font-size: var(--text-xl);
+  text-align: center;
+}
+
+.onboarding-head-spacer {
+  width: 26px;
+  height: 26px;
   flex: none;
-  padding: 0;
 }
+
+.onboarding-connect-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+}
+
+.onboarding-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.onboarding-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.onboarding-section-title {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+/* Search: filled and borderless, at the top of the providers' card. */
 .onboarding-search {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1;
-  min-width: 0;
-  padding: 8px 4px;
+  height: 36px;
+  margin: 8px 8px 4px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-fill);
+  color: var(--color-text-tertiary);
+  transition:
+    background var(--duration-fast) var(--ease-pk),
+    box-shadow var(--duration-fast) var(--ease-pk);
+}
+
+.onboarding-search:focus-within {
+  background: var(--color-surface);
+  box-shadow: var(--shadow-hairline);
   color: var(--color-text-secondary);
 }
+
 .onboarding-search input {
   width: 100%;
   min-width: 0;
@@ -540,107 +452,624 @@ body:has(.onboarding) :is(input, select, textarea):is(:focus, :focus-visible) {
   color: var(--color-text);
   font: inherit;
   font-size: var(--text-md);
+  outline: none;
 }
-.onboarding-provider-list {
-  max-height: 240px;
-  margin-top: 10px;
-  overflow-y: auto;
+
+.onboarding-search input::placeholder {
+  color: var(--color-text-tertiary);
 }
-.onboarding-provider-row {
+
+/* Fluid Hover iOS-style grouped list */
+.onboarding-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+}
+
+.onboarding-fluid-highlight {
+  position: absolute;
+  top: 0;
+  right: 4px;
+  left: 4px;
+  z-index: 0;
+  border-radius: var(--radius-lg);
+  background: var(--color-hover);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 180ms var(--ease-pk),
+    height 180ms var(--ease-pk),
+    opacity var(--duration-fast) ease;
+}
+
+.onboarding-fluid-highlight.is-visible {
+  opacity: 1;
+}
+
+.onboarding-list-item {
+  position: relative;
+  z-index: var(--z-above);
+}
+
+/* Inset list hairline starting after the 28px icon */
+.onboarding-list-item + .onboarding-list-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 12px;
+  left: 50px;
+  height: 1px;
+  background: var(--color-hairline);
+  pointer-events: none;
+}
+
+.onboarding-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
+  min-height: 46px;
+  padding: 6px 10px;
+  border-radius: var(--radius-lg);
+}
+
+.onboarding-row.is-selected {
+  background: var(--color-accent-soft);
+}
+
+.onboarding-row-main,
+.onboarding-row-info {
+  display: flex;
+  flex: 1;
+  align-items: center;
   gap: 12px;
-  min-height: 40px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
   text-align: left;
 }
-.onboarding-provider-row > span {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding-left: 4px;
-  font-size: var(--text-md);
+
+.onboarding-row-main:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-md);
 }
-.onboarding-provider-row > div {
+
+.onboarding .settings-provider-mark {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--radius-md);
+  place-items: center;
+}
+
+.onboarding .settings-provider-mark.is-fallback {
+  background: var(--color-fill);
+  color: var(--color-text-secondary);
+}
+
+.onboarding .settings-provider-mark img {
+  display: block;
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+
+.onboarding-row-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.onboarding-row-title {
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.onboarding-row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.onboarding-row-meta.is-ready {
+  color: var(--color-success);
+}
+
+.onboarding-row-meta.is-muted {
+  color: var(--color-text-tertiary);
+}
+
+.onboarding-row-actions {
   display: flex;
   flex: none;
   align-items: center;
-  min-height: 32px;
+  gap: 6px;
 }
-.onboarding .onboarding-more-providers {
+
+.onboarding-icon-button {
+  width: 28px;
+  height: 28px;
+}
+
+.onboarding-icon-button:disabled:has(.onboarding-connected) {
+  opacity: 1;
+  cursor: default;
+}
+
+.onboarding-connected {
+  color: var(--color-success);
+}
+
+.onboarding-selected-check {
+  display: inline-grid;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  place-items: center;
+}
+
+.onboarding-more-providers {
+  position: relative;
+  z-index: var(--z-above);
   display: flex;
   align-items: center;
-  justify-content: flex-start;
-  gap: 4px;
+  justify-content: space-between;
   width: 100%;
-  min-height: 36px;
-  padding-left: 4px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  transition:
+    background var(--duration-fast) var(--ease-pk),
+    color var(--duration-fast) var(--ease-pk);
 }
+
+.onboarding-more-providers:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
 .onboarding-more-providers small {
-  color: var(--color-text-secondary);
+  color: var(--color-text-tertiary);
   font-size: inherit;
 }
-.onboarding-custom .onboarding-content {
-  flex: 1;
-  min-height: 0;
-  justify-content: flex-start;
-  padding: 64px 0 24px;
+
+.onboarding-card-status,
+.onboarding-card-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  padding: 24px 16px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-md);
 }
+
+/* Inline CLI login / command tray */
+.onboarding-agent-tray {
+  margin: 0 10px 8px 50px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-fill);
+}
+
+.onboarding-agent-login {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.onboarding-agent-command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.onboarding-agent-login code {
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+/* Uninstalled coding agents disclosure */
+.onboarding-uninstalled-section {
+  gap: 6px;
+}
+
+.onboarding-disclosure {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  text-align: left;
+  transition:
+    background var(--duration-fast) var(--ease-pk),
+    color var(--duration-fast) var(--ease-pk);
+}
+
+.onboarding-disclosure:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.onboarding-disclosure span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.onboarding-disclosure-caret {
+  transition: transform var(--duration-base) var(--ease-pk);
+}
+
+.onboarding-disclosure-caret.is-open {
+  transform: rotate(90deg);
+}
+
+.onboarding-uninstalled-card {
+  animation: onboarding-enter 180ms var(--ease-pk) both;
+}
+
+/* Ready default model bar */
+/* The model the studio opens with, a quiet line above the way in. */
+.onboarding-ready {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 28px;
+  font-size: var(--text-sm);
+  animation: onboarding-enter 220ms var(--ease-pk) both;
+}
+
+.onboarding-ready-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text-secondary);
+}
+
+.onboarding-ready-label .settings-provider-mark {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-sm);
+}
+
+.onboarding-ready-label .settings-provider-mark img {
+  width: 16px;
+  height: 16px;
+}
+
+.onboarding-ready-control {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.onboarding-ready-control strong {
+  overflow: hidden;
+  color: var(--color-text);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.onboarding-model-select {
+  display: inline-flex;
+  min-width: 0;
+}
+
+/* It sits on the window, where light's fill matches the page, so it takes
+   the card surface instead. */
+.onboarding-model-select .canvas-chip {
+  max-width: min(240px, 50vw);
+  height: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-weight: var(--weight-medium);
+}
+
+.onboarding-model-select .canvas-chip:hover:not(:disabled) {
+  background: linear-gradient(var(--color-hover), var(--color-hover))
+    var(--color-surface);
+}
+
+.onboarding-subtle-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.onboarding-agent-error-row,
+.onboarding-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-surface);
+}
+
+.onboarding-error {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Inline Provider Auth & Custom Provider Subviews ---------- */
+
+.onboarding-stage-subview {
+  width: 100%;
+}
+
+/* A connection's form sits in the middle of the window, like Step 1. */
+.onboarding-connect > .onboarding-content:has(> .onboarding-stage-subview) {
+  justify-content: center;
+}
+
+.onboarding-subview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 20px;
+  animation: onboarding-enter 200ms var(--ease-pk) both;
+}
+
+.onboarding-subview-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.onboarding-subview-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.onboarding-subview-copy h1 {
+  font-size: var(--text-lg);
+}
+
+.onboarding-subview-meta {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.onboarding-auth {
+  width: 100%;
+  text-align: left;
+}
+
+.onboarding-auth .settings-search-input,
+.onboarding
+  .custom-provider-form
+  :is(input:not([type="checkbox"]), select, textarea) {
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-fill);
+  box-shadow: none;
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: var(--text-md);
+  outline: none;
+}
+
+.onboarding-auth .settings-search-input:focus,
+.onboarding
+  .custom-provider-form
+  :is(input:not([type="checkbox"]), select, textarea):focus {
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-hairline);
+}
+
 .onboarding.onboarding-custom .project-settings-dialog.custom-provider-form {
-  width: min(100%, 440px);
+  width: 100%;
   max-height: none;
   min-height: 0;
   flex: 1;
-  margin-top: 24px;
+  margin: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
   text-align: left;
 }
-.onboarding .custom-provider-form > form {
-  flex: 1;
-}
+
 .onboarding .custom-provider-form .custom-provider-dialog-body {
   align-content: start;
-  padding: 0 4px 16px;
+  padding: 0 0 12px;
 }
-.onboarding
-  .custom-provider-form
-  :is(input:not([type="checkbox"]), select, textarea) {
-  padding-inline: 4px;
-  border: 0;
-  border-bottom: 1px solid var(--color-border);
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  font-family: inherit;
-}
+
 .onboarding .custom-provider-form .custom-provider-pick-list {
   border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-fill);
 }
+
 .onboarding .custom-provider-form footer {
   padding: 12px 0 0;
   border: 0;
 }
-.onboarding .custom-provider-form footer button {
-  background: transparent;
+
+/* ---------- Footer & Tactile Primary CTA ---------- */
+
+.onboarding-footer {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: min(100%, 460px);
+  margin-top: 8px;
+}
+
+.onboarding-cta {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 260px;
+  height: 40px;
+  padding: 0 24px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  user-select: none;
+  transition:
+    transform var(--duration-fast) var(--ease-pk),
+    opacity var(--duration-fast) var(--ease-pk),
+    filter var(--duration-fast) var(--ease-pk);
+}
+
+.onboarding-cta:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.onboarding-cta:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 75ms;
+}
+
+.onboarding-cta:disabled {
+  opacity: 0.4;
+}
+
+.onboarding-cta:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.onboarding-cta-label.is-loading {
+  visibility: hidden;
+}
+
+.onboarding-cta-spinner {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.onboarding .onboarding-skip-button {
   color: var(--color-text-secondary);
 }
-.onboarding .custom-provider-form footer .project-settings-submit {
-  background: var(--color-surface-raised);
-  color: var(--color-text);
+
+/* ---------- 2-Step Progress Pills ---------- */
+
+.onboarding-progress {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-top: 16px;
 }
-.onboarding .custom-provider-form footer button:hover:not(:disabled) {
+
+.onboarding-progress > button {
+  display: grid;
+  width: 28px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  place-items: center;
+}
+
+.onboarding-progress > button::after {
+  content: "";
+  width: 100%;
+  height: 4px;
+  border-radius: var(--radius-pill);
   background: var(--color-hover);
-  color: var(--color-text);
+  transition:
+    background var(--duration-base) var(--ease-pk),
+    transform var(--duration-base) var(--ease-spring);
 }
+
+.onboarding-progress > .is-current::after {
+  background: var(--color-accent);
+}
+
+.onboarding-progress > button:hover:not(:disabled, .is-current)::after {
+  background: var(--color-border-strong);
+}
+
+.onboarding-progress > button:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+/* ---------- Loading & Error States ---------- */
+
 .onboarding-load-error {
   justify-content: center;
+  gap: 12px;
 }
-/* Appears only if the wait outlasts the delay, so a quick launch shows no motion. */
+
 .onboarding-pending {
   background: linear-gradient(
       90deg,
@@ -650,108 +1079,52 @@ body:has(.onboarding) :is(input, select, textarea):is(:focus, :focus-visible) {
     )
     0 0 / 200% 100%;
   animation:
-    onboarding-pending-in 400ms ease-out 400ms backwards,
+    onboarding-pending-in 360ms ease-out 400ms backwards,
     ui-shimmer 2.4s ease-in-out 400ms infinite;
 }
+
 @keyframes onboarding-pending-in {
   from {
     opacity: 0;
   }
 }
 
-@media (max-width: 560px) {
+@media (max-width: 520px) {
   .onboarding {
-    padding: 20px;
+    padding: 16px;
   }
-  .onboarding h1 {
-    font-size: 36px;
+
+  .onboarding-pref-row {
+    flex-wrap: wrap;
+    padding: 8px 0;
   }
-  .onboarding-provider-row {
+
+  .onboarding-row {
     flex-wrap: wrap;
   }
 }
-.onboarding-arrival {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: grid;
-  place-items: center;
-  background: var(--onboarding-backdrop);
-  color: var(--color-text);
-  animation: onboarding-arrival-exit var(--arrival-duration) ease both;
-}
-.onboarding-arrival > .window-drag-region {
-  position: absolute;
-}
-.onboarding-arrival h1 {
-  margin: 0;
-  outline: none;
-  font-family: inherit;
-  font-size: clamp(24px, 6vw, 80px);
-  font-weight: var(--weight-regular);
-  letter-spacing: normal;
-  line-height: 1.12;
-  text-align: center;
-  white-space: nowrap;
-  animation: onboarding-arrival-title var(--arrival-duration)
-    cubic-bezier(0.2, 0.7, 0.3, 1) both;
-}
-@keyframes onboarding-arrival-title {
-  0% {
-    opacity: 0;
-    transform: translateY(8px);
-    filter: blur(6px);
-  }
-  25%,
-  65% {
-    opacity: 1;
-    transform: none;
-    filter: blur(0);
-  }
-  100% {
-    opacity: 0;
-    transform: translateY(-4px);
-    filter: blur(4px);
-  }
-}
-@keyframes onboarding-arrival-exit {
-  0%,
-  75% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-  }
-}
-@media (max-height: 650px) {
-  .onboarding-content {
-    padding: 24px 0;
-  }
-  .onboarding-connect > .onboarding-content {
-    padding: 16px 0 12px;
-  }
-  .onboarding-connect .onboarding-footer {
-    margin-bottom: 8px;
-  }
-  .onboarding-agents {
-    margin-top: 16px;
-  }
-  .onboarding .onboarding-agent-option {
-    min-height: 76px;
-    padding-block: 8px;
-  }
-}
+
 @media (prefers-reduced-motion: reduce) {
   .onboarding-pending {
     background: none;
   }
-  .onboarding-arrival,
-  .onboarding-arrival h1,
+
   .onboarding > :is(.onboarding-content, .onboarding-footer),
-  .onboarding-welcome::before,
-  .onboarding-welcome
-    :is(h1, .onboarding-lede, .onboarding-footer, .brand-logo),
-  .onboarding-agent-config {
+  .onboarding-brand .brand-logo,
+  .onboarding-uninstalled-card,
+  .onboarding-subview-card,
+  .onboarding-ready,
+  .onboarding-pup-hop.is-hopping,
+  .onboarding-pup-sleep,
+  .onboarding-pup-bubble {
     animation: none;
+  }
+
+  .onboarding-fluid-highlight,
+  .onboarding-cta,
+  .onboarding-theme-tile,
+  .onboarding-disclosure-caret,
+  .onboarding-progress > button::after {
+    transition: none;
   }
 }

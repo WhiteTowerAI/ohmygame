@@ -108,45 +108,55 @@ The home route reads the daemon's `/settings/onboarding` preference before
 opening the studio. Meanwhile the window shows the sidebar and an empty main
 area, which shimmers without text if the wait passes 400 ms. The daemon stores
 version 1 state in `onboarding.json` under its data directory: `status` is
-`pending`, `completed`, or `skipped`,
-and `step` is `welcome`, `connect`, or `media`. Existing version 1 records
-remain valid. Atomic, serialized writes retain the current step across restarts.
-The connection step offers model providers and local coding agent CLIs; discovery
-never enables a CLI automatically. Selecting an installed CLI enables it and
-starts sign-in when needed. Rechecking installation enables the explicitly
-selected CLI once available; finishing sign-in refreshes its models without
-requiring another selection. Failed sign-in can be retried in place.
-**Next** saves the selected model. CLI sign-in
-can return a browser URL or a terminal command,
-with a recheck after sign-in. Advanced CLI configuration stays in Settings → Agents.
+`pending`, `completed`, or `skipped`, and `step` is `welcome` or `connect`.
+Existing version 1 records remain valid, and saved `media` or `start` steps from
+earlier three-step versions migrate to `connect` on load. Atomic, serialized
+writes retain the current step across restarts.
 
-The agents sit in one row: OhMyGame (Pi) first, then the CLIs. Each tile
-shows its status (ready, built in, installed, signed out, or not detected),
-which screen readers hear with the name. The chosen agent's configuration
-fills the panel below the row; choosing it again keeps its model selection.
-When discovery fails, a **Rescan** tile takes the CLIs' place, or follows them
-when a later check fails. OhMyGame cannot be
-disabled, and selecting it does not disable any CLI. Sign-in, API key, and
-configuration actions use icons with accessible labels and tooltips. Connected
-providers show a check; disabled connections offer an enable icon without
-changing their credentials.
-The connection screen also selects the default conversation model. It uses
-`/models?runtimes=1`, including enabled coding agents, and retries catalogs with
-`loadingRuntimes` without hiding models already available. Native defaults use
-`nativeReasoningLevel`; provider defaults use `reasoningLevel`. **Next** saves
-the default and opens the last step. Completing setup requires an
-enabled, visible provider model or an enabled CLI model, without sending inference.
-**Skip this step** on the connection screen, shown when no model is ready, moves
-to the last step without saving a model.
+Setup has two focused screens before opening Home directly:
 
-The final `start` step asks where to begin: **Describe a game** (the new game
-dialog opens), **Blank project** (Home opens the new-project dialog), or
-**Import folder** (Home opens the folder picker; desktop only). Choosing one, or
-**Not now**, finishes setup and records `completed` when a conversation model is
-available, otherwise `skipped`. Home acts on the choice once, after the
-greeting. Image, video, 3D, and audio providers are connected in **Settings →
-Providers**; setup does not ask for them. A saved `media` step from an earlier
-version resumes at `start`.
+1. **Preferences (`welcome`)**: Offers live interface language (`简体中文` /
+   `English`), theme previews (**System**, **Light**, **Dark**) and palette
+   (**Neutral**, **Warm**, **High contrast**), with a quiet pixel pup on the
+   card rim. The previews are the ones Settings → Appearance shows
+   (`src/renderer/theme-preview.tsx`). **Continue** saves `connect` and opens
+   AI setup.
+2. **Connect AI (`connect`)**: Organizes AI connections as grouped lists.
+   Coding agent CLIs detected on the machine sit in **Detected on this device**
+   at the top, with a status line only when one is signed out, needs a check
+   or is ready; **Model providers** follows, searchable at the top of its card, with connected services, popular
+   cloud providers, local **Ollama** and **LM Studio** presets, expandable
+   **More**, and **Custom**; uninstalled CLIs stay tucked inside a collapsed
+   **Use a local coding agent** disclosure below so they remain reachable
+   (**Installation guide** and **Check again**) without cluttering first run.
+
+CLI discovery stays independent of provider loading and never enables a CLI
+automatically. Selecting an installed CLI enables it and starts sign-in when
+needed (via browser URL or terminal command, with in-place retry and recheck).
+Rechecking installation enables the explicitly selected CLI once available;
+finishing sign-in refreshes its models without requiring another selection.
+When discovery fails, an alert row offers **Rescan** while keeping model
+providers interactive. Advanced CLI configuration stays in **Settings → Agents**.
+
+Connected providers show a green check; disabled connections offer **Enable**
+without reopening or replacing their credentials, and clicking a connected
+provider row switches back from a CLI to built-in model providers. Local
+**Ollama** and **LM Studio** rows pre-fill the inline custom-provider form, and
+**Custom** opens a blank inline form without stacking a modal dialog.
+
+The step scrolls as one area. Once a model is ready, the footer shows the
+**Default model** choice above **Enter studio**; it previews or switches the
+conversation model for the active source (`/models?runtimes=1`, polling catalogs
+that report `loadingRuntimes` while keeping ready models usable). Native CLI
+defaults save `nativeReasoningLevel`; provider defaults save `reasoningLevel`.
+**Enter studio** saves the chosen default, records `completed` (requiring an
+enabled, visible provider language model or an enabled coding agent model,
+without sending inference), and opens Home directly. Until a model is ready,
+the footer holds only **Skip for now**, which records `skipped` and enters
+Home so users can explore first.
+Image, video, 3D, and audio providers are connected later in **Settings →
+Providers**. Reopening setup from **Settings → About** shows a **Close** button
+that dismisses the replay without overwriting saved state.
 
 Settings → Providers and the setup list share one grouping. Settings doesn't
 say whether a provider is built in or comes from a plugin, and lists each
@@ -921,8 +931,7 @@ page at `#/settings/agents/<id>`, and Back returns to the list. Appearance
 also sets the grey palette (Neutral, Warm, High contrast) and a serif chat
 font; both are stored in the renderer and applied as `data-palette` and
 `data-chat-font` on the root before the first render. The palette reaches every
-screen: the older colour variables at the top of `styles.css` point at the
-design tokens in `ui/tokens.css`. In the desktop app, Appearance also sets the
+screen: every stylesheet reads the design tokens in `ui/tokens.css`. In the desktop app, Appearance also sets the
 window's zoom. It is the same zoom as View › Zoom In and Zoom Out,
 so a zoom set either way is kept and set again at launch.
 
@@ -951,6 +960,13 @@ example revision under its data directory, so downloaded examples can be played
 or remixed offline. When the bundled catalog switches revisions, the daemon
 removes older revision caches in the background at startup. Remixed projects
 keep their own workspace copies.
+**Popular in Community** ends Home, as a feed ends: two rows of Community's
+cards, the week's most played first and then the most played ever, with **Go
+to Community** beside the heading. It reads Community's list (and its cache),
+and shows nothing while offline or when there are no games. A list read in the
+last minute, on Home or Community, shows without being read again. A game
+opened here returns to Home: its back button says **Home**, and the sidebar
+keeps Home selected.
 
 ![New project dialog showing Web Game and the available project types](assets/new-project-dialog.webp)
 
@@ -1364,7 +1380,7 @@ background. The project ID selects a stable combination, so sorting, filtering,
 refreshing or renaming never changes the placeholder. The same renderer is used
 on Home and Projects. These placeholders are not
 saved as images or used for publishing. Both themes share the palette centralized
-in the `--project-cover-*` variables in `src/renderer/styles.css`.
+in the `--project-cover-*` variables in `src/renderer/styles/shell.css`.
 
 ![Stable default project covers](assets/project-placeholders.webp)
 

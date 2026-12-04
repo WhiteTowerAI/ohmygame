@@ -12,6 +12,7 @@ import { DEFAULT_COMMUNITY_FILTERS, type CommunityFilters } from "./community-fi
 let viewer: string | undefined;
 const games = new Map<string, CommunityGame>();
 let listIds: string[] | undefined;
+let listLoadedAt: number | undefined;
 // A profile's total is its listed games' likes as they are now, plus any it
 // counts beyond them, so likes and removed games change it without bookkeeping.
 const profiles = new Map<string, { author: CommunityProfile["author"]; otherLikes: number; ids: string[] }>();
@@ -27,6 +28,7 @@ function forViewer(current: string): void {
   viewer = current;
   games.clear();
   listIds = undefined;
+  listLoadedAt = undefined;
   profiles.clear();
 }
 
@@ -50,6 +52,16 @@ export function cachedGames(current: string): CommunityGame[] | undefined {
 export function keepGames(current: string, list: CommunityGame[]): void {
   forViewer(current);
   listIds = keep(list);
+  listLoadedAt = Date.now();
+}
+
+/** How long a read list stays fresh before a page reads it again. */
+export const COMMUNITY_REFRESH_AFTER_MS = 60_000;
+
+/** Whether the list was read within COMMUNITY_REFRESH_AFTER_MS, so a page can show it without asking again. */
+export function gamesFresh(current: string, now = Date.now()): boolean {
+  forViewer(current);
+  return listLoadedAt !== undefined && now - listLoadedAt < COMMUNITY_REFRESH_AFTER_MS;
 }
 
 /** A game from its detail, a list or a profile, whichever was read last. */
@@ -125,6 +137,7 @@ export function resetCommunityCache(): void {
   viewer = undefined;
   games.clear();
   listIds = undefined;
+  listLoadedAt = undefined;
   profiles.clear();
   listFilters = { ...DEFAULT_COMMUNITY_FILTERS };
   scrollPositions.clear();
