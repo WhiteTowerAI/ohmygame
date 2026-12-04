@@ -4,6 +4,20 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **The canvas uses OhMyGame's own canvas files unchanged, and the legacy
+  daemon is their only writer while Next generates through it.** Boards,
+  documents, tables, the asset registry and generation records stay as the
+  main repo's canvas rebuild defines them, so a project opens in both. The
+  legacy daemon already puts what it generates on a board (seen in every H9
+  game), so Next writing the same files would race its canvas lock. Agents and
+  the web edit through the bridged `canvas_edit` and run nodes with
+  `generate_canvas_media`; Next adds only `canvas_board` (a structured read of
+  the files for the UI) and a `canvas.changed` event from watching the
+  folder, which catches every writer. Next takes over writing, with the
+  ported `canvas-core`, when it has its own generation (`docs/canvas.zh-CN.md`).
+- **The web canvas uses React Flow (`@xyflow/react`).** The old editor does;
+  panning, zooming, edges and selection aren't worth writing again.
+
 - **Chat drives the installed CLIs: Claude Code through `claude -p`
   stream-json, Codex through `codex app-server`; not the Claude Agent SDK.**
   The SDK (0.3.336) is tied to one CLI release and carries its own copy of

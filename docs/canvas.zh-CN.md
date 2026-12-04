@@ -1,0 +1,115 @@
+# 画布（M6 任务 7 调研）
+
+日期：2026-12-04。依据：主仓库 `origin/dev`（3e86c12）的 `docs/canvas-plan.zh-CN.md`、`src/shared/canvas-core/`、`src/shared/asset-canvas-schema.ts`、`src/daemon/canvas-agent-tools.ts`、`canvas-routes.ts`，都只读；还有 H9 对比里旧 daemon 写进 Next 项目的 `canvas/` 文件夹。
+
+## 结论
+
+- **文件和旧版一模一样，不另起格式。** 画板、文档、表格、素材登记、生成记录都用旧版现在的文件。同一个项目在两边都能打开；旧 daemon 生成时自己把产物放上画板，这在 H9 的每个游戏里已经发生了。
+- **一个写的人：Next 的生成还走旧版桥接时，画布文件只由旧 daemon 写。** 改画布走它的 `canvas_edit`，生成走它的 `generate_canvas_media`。两个条目都已经桥接成 `omg canvas edit`、`omg canvas gen`。Next 自己不写画布文件，免得和旧 daemon 的画布锁抢。
+- **Next 只加两样：给界面的结构化读法 `canvas_board`，和文件变了就发的 `canvas.changed` 事件。** 读文件是安全的，事件来自监听 `canvas/` 文件夹，所以谁改的都会发：旧 daemon、Agent 的 `omg canvas edit`、直接改文件的人、旧版应用。
+- **Agent 和界面用同一套。** 网页拖动、连线、加节点、改提示词都调 `omg canvas edit` 背后的同一个条目，跑节点调 `canvas gen`。在对话里调用时，`canvas gen` 是 `paid`，会和别的生成一样在对话里问人。
+- **Next 有了自己的生成以后，再接过写的那一方。** 到时候把旧版的 `canvas-core`（五种操作，约 10 KB）和 schema 搬进引擎，文件格式不变。那是另一个里程碑的事，写在[以后](#以后)。
+
+## 旧版的画布
+
+主仓库正在按 `docs/canvas-plan.zh-CN.md` 重做（#1281）。PR 2–8 已合并，PR 9（新编辑器设为默认、删掉旧的）还没做。Next 跟的是重做之后的样子。
+
+**文件**（项目文件夹里）：
+
+| 文件 | 内容 |
+| --- | --- |
+| `canvas/index.json` | 画板列表 `{id, name}`、文档、表格、主文档 |
+| `canvas/boards/<id>.json` | 画板 v2：`{version: 2, viewport, nodes, edges}`；节点带位置和尺寸。视口留在本机 |
+| `canvas/documents/<id>.md`、`canvas/tables/<id>.json` | 文档是 Markdown，表格是行列 JSON；它们不走操作，各自存文件，按行合并 |
+| `canvas/AGENTS.md`、`canvas/schemas/` | 给 Agent 的说明和 JSON Schema，旧 daemon 写的 |
+| `.ohmygame/assets.json` | 素材登记 v2：`assets: {id → {name, path, origin, prompt, …}}`，一个文件一条；节点的 `data.assetId` 指向这里 |
+| `.ohmygame/jobs/<id>.json` | 生成记录，一个任务一个文件；带画板和节点，成功的都留着，节点的版本就从这里来 |
+
+**节点**一共 11 种：
+
+- 生成：`image`、`video`、`audio`、`model-3d`、`animate-3d`。都是 `data.prompt` 加 `data.model {provider, id}` 加 `data.params`，产物是 `data.assetId`。
+- `text`：文字，或者让模型写的 `instruction`。
+- 内容：`document`、`table`、`file`。
+- `group`：分组。
+- `plugin`：插件节点。
+
+所有节点都有 `id`、`type`、`position`、可选的 `title`、`description`、`parentId`，文字类节点还有 `width`、`height`。连线 `edges` 表示一个节点读另一个节点：提示词、参考图、源模型或插件输入。
+
+**改法**：
+
+- 核心是五种操作：加节点、改节点（JSON Merge Patch）、删节点、加连线、删连线。移动、调整尺寸、分组、换当前版本都算改节点。
+- 一次提交一组，要么全成，要么全不成，也都有反向操作。daemon 在画布锁里应用、写盘、推事件。
+- 给 Agent 的是 `canvas_read`（精简摘要）和 `canvas_edit`。`canvas_edit` 有 add、update、remove、group、connect、disconnect，会补默认值和位置，检查引用。
+- `canvas_edit` 不生成，生成用 `generate_canvas_media`。
+
+**版本**：一次生成就是一个新文件、一条新登记。节点的 `assetId` 是当前版本，切版本只改它。版本列表来自生成记录，由 daemon 的 HTTP 接口给，不在 MCP 里。
+
+## Next 的画布
+
+### 数据
+
+就是上面那些文件。Next 不加字段，不迁移，也不在这些文件旁边放自己的东西。
+
+### 条目
+
+| 命令 | 条目 | 风险 | 谁实现 | 用途 |
+| --- | --- | --- | --- | --- |
+| `omg canvas read` | `canvas_read` | read | 旧版（桥接，已有） | Agent 读摘要 |
+| `omg canvas edit` | `canvas_edit` | write | 旧版（桥接，已有） | Agent 和界面改画布 |
+| `omg canvas gen` | `generate_canvas_media` | paid | 旧版（桥接，已有） | 跑节点 |
+| `omg canvas board` | `canvas_board` | read | **Next（任务 8）** | 界面读整块画板 |
+| 事件 `canvas.changed` | | | **Next（任务 8）** | 画布文件变了 |
+
+`canvas check`、`canvas init` 在旧版的 PR 7b 里会并进 `read`、`edit`。旧 daemon 删掉它们时，桥接会自己跟着少两个条目，Next 不用改。
+
+**`canvas_board`**（`omg canvas board [--board <id>]`）直接读文件，不需要旧 daemon：
+
+- 返回：`{boards: [{id, name}], board: {id, nodes, edges}, assets: {id → {path, name}}, runs: {nodeId → {status, error?}}}`。`runs` 是每个节点最新的一条生成记录。
+- 没有画布时，返回空列表，再给一句下一步：`omg canvas edit` 加第一个节点，或者 `omg gen image`。
+- 读不懂的文件（版本更高、坏了）不报错，在 `issues` 里列出来。界面照常显示能读的部分。
+
+**`canvas.changed`**（`{project, board?}`）：
+
+- 引擎第一次给某个项目回答 `canvas_board` 时，开始监听它的 `canvas/` 和 `.ohmygame/jobs/`。文件改了，等 100 ms 不再变，就发一次事件；能看出是哪块画板时带上 `board`。
+- 一直监听到引擎停。一次最多监听 20 个项目，超了就停掉最久没读的那个。
+- 网页收到事件，重新调一次 `canvas_board`。不推送增量：画板最多 2,000 个节点，本机读一次也就几毫秒，这样就不需要一份和旧 daemon 对得上的操作日志。
+
+### 生成和确认
+
+跑节点就是 `canvas gen --input '{"boardId": "…", "nodeIds": [...]}'`（一次最多 8 个，互相依赖的按顺序跑；`regenerate` 要另一版时用）：
+
+- 产物由旧 daemon 放到节点上（新版本、新登记），生成记录也是它写的，Next 只看见文件在变。
+- 从对话里调，它和 `gen image` 一样是 `paid`，会在对话里问人，H9 加的「Always」也适用。
+- 在网页上点「Run」，是人自己点的，所以带 `--yes`，和网页上别的生成一样。
+
+### 网页画布（任务 9 的范围）
+
+- **画布本身用 React Flow（`@xyflow/react`，MIT）。** 旧版也用它，平移、缩放、连线、选择都有，不自己写。上线前看一下包大小，记进设计。
+- **能做的：**
+  - 看：图片、视频封面、文字、分组。别的节点先显示成标题加类型的卡片。
+  - 拖动：放下时发一次 `update`，拖的过程中不发。
+  - 连线和断开、删节点、加图片节点和文字节点、改提示词和模型。
+  - 跑节点：生成中、失败显示在节点上，数据来自 `runs`。
+- **放在哪：** 项目页右栏加一个「Canvas」标签，在「Chat」后面。也可以在左边和游戏切换，这个在草图里定。
+- **Agent 改了画布：** `canvas.changed` 来了就重读，正在拖的节点不跳回去。
+- **手机：** 只看、跑节点，不拖不连。
+
+### 不做（这次）
+
+- 文档和表格的编辑、插件节点、3D 节点预览、媒体工具（裁剪、拆宫格、抠图）、组运行、版本切换。旧版都有，Next 的画布先把「看、改、跑」做通，用户要了再加。
+- 撤销：旧版靠操作的反向，`canvas_edit` 不返回反向操作。要做，就要旧版的 `canvas_edit` 先返回它。
+- 两个 daemon 改同一个项目：一个人同时用旧版应用和 Next 打开同一个项目时，会有两个旧 daemon。现在只记下来，不处理。
+
+## 以后
+
+- **Next 有了自己的生成**（不再需要旧版桥接的那个里程碑）：
+  - 把 `canvas-core` 的操作、schema 和 `canvas_edit` 的规则搬进引擎。
+  - 画布的写由 Next 来做，事件改成推操作，文件格式不变。
+  - 版本列表、撤销一起做。
+- **旧版重做的 PR 9 合并以后**，对照一次文件格式，有变化就记在这里。
+
+## 依据
+
+- 旧版用的就是这些文件，Agent 也已经在用这些工具（主仓库 PR 7 的评测）。Next 再造一套，只会多一种格式，项目在两边打不开。
+- H9 对比时，Next 项目里已经出现了 `canvas/`。现在旧 daemon 生成的时候就在写它，所以写的那一方只能是旧 daemon，除非 Next 有自己的生成。
+- 界面读文件加监听，比转发旧 daemon 的 `/canvas/events` 简单，Agent 直接改文件也看得见。代价是收到事件后要整板重读，本机上可以接受。
