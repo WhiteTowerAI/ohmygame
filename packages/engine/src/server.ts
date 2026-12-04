@@ -119,7 +119,12 @@ export function createEngineServer(options: ServerOptions): Server {
   }
 
   async function call(request: IncomingMessage, response: ServerResponse, name: string, url: URL): Promise<void> {
-    const entry = options.catalog.get(name);
+    let entry = options.catalog.get(name);
+    // Entries still loading (the old app's, plugins') are worth a wait before saying there is no such entry.
+    if (!entry && options.settled) {
+      await options.settled(LOADING_WAIT_MS);
+      entry = options.catalog.get(name);
+    }
     if (!entry) return fail(response, new EngineError("not_found", `No entry ${name}`, { next: "omg help" }));
     const raw = await readBody(request);
     let input: unknown;
@@ -135,8 +140,9 @@ export function createEngineServer(options: ServerOptions): Server {
     const chatHeader = request.headers[CHAT_HEADER];
     const chat = typeof chatHeader === "string" && /^[a-z0-9]+$/.test(chatHeader) ? chatHeader : undefined;
     const base = { ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}), home: options.home };
-    // An agent in a chat can't say yes for the person: spending and publishing wait for them in the chat.
-    const askFirst = chat && options.askInChat && (entry.descriptor.risk === "paid" || entry.descriptor.risk === "public") ? options.askInChat : undefined;
+    // An agent in a chat can't say yes for the person: spending, publishing and anything else that previews
+    // (installing a plugin) wait for them in the chat.
+    const askFirst = chat && options.askInChat && (entry.descriptor.risk === "paid" || entry.descriptor.risk === "public" || entry.preview) ? options.askInChat : undefined;
 
     if (!askFirst && entry.preview && url.searchParams.get("yes") !== "1") {
       const confirm = await entry.preview(input, { ...base, signal: new AbortController().signal, progress: () => {} });
@@ -155,7 +161,7 @@ export function createEngineServer(options: ServerOptions): Server {
           const preview = entry.preview ? await entry.preview(input, context) : undefined;
           // What it runs on, when the entry can tell; a card without it still asks, as for spending.
           const cost = entry.cost ? await entry.cost(input, context).catch(() => undefined) : undefined;
-          const verb = entry.descriptor.risk === "public" ? "Make public" : cost?.free ? "Generate" : "Spend credits";
+          const verb = entry.descriptor.risk === "public" ? "Make public" : entry.descriptor.risk !== "paid" ? "Allow" : cost?.free ? "Generate" : "Spend credits";
           const title = `${verb}: omg ${entry.descriptor.command.join(" ")}${subject ? ` "${subject.length > 80 ? `${subject.slice(0, 79)}…` : subject}"` : ""}`;
           const detail = preview?.text ?? (cost ? `${cost.model}. ${cost.note}` : undefined);
           progress("Waiting for the person to answer in the chat");
@@ -181,6 +187,8 @@ export function createEngineServer(options: ServerOptions): Server {
     });
   }
 }
+
+const LOADING_WAIT_MS = 30_000;
 
 function waitParameter(url: URL, fallback: number): number {
   const value = url.searchParams.get("wait");

@@ -16,6 +16,7 @@ export { canvasModule, readCanvas } from "./canvas/module.ts";
 export { cutout, readPicture, writePicture, type Picture } from "./image/cutout.ts";
 export { findProject, projectModule, projectRoot } from "./project/module.ts";
 export { Account, type AccountAccess, type AccountUser } from "./account.ts";
+export { pluginsModule } from "./plugins/module.ts";
 export { shareModule } from "./share/module.ts";
 export { buildGame, gameContents, writeZip, MAX_SHARE_BYTES, type GameContents } from "./share/pack.ts";
 export { chatModule, Chats, describeItem, type AgentDriver, type ChatOptions, type DriverSession, type DriverSink, type StartOptions } from "./chat/module.ts";

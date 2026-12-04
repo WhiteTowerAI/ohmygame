@@ -1,0 +1,452 @@
+// Plugins: folders with an omg-plugin.json whose entries join the catalog under the plugin's name
+// (`omg elevenlabs speak`). `omg plugin add` installs from a folder or a GitHub release into <home>/plugins/;
+// <home>/plugins.json lists what is installed. Keys live with the sign-in (keychain or a private file) and only
+// the engine uses them. See docs/plugins.zh-CN.md.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { Type } from "typebox";
+import { defineEntry, type Entry } from "../entry.ts";
+import { EngineError } from "../errors.ts";
+import type { EngineModule } from "../module.ts";
+import { findProject, projectRoot } from "../project/paths.ts";
+import { Secret } from "../secrets.ts";
+import { allowedHost, checkEntry, entryPrefix, type Manifest, MANIFEST, readManifest } from "./manifest.ts";
+import { type FetchAnswer, type FetchRequest, PluginProcess, toResult } from "./runner.ts";
+
+const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
+const MAX_DOWNLOAD = 50 * 1024 * 1024;
+const MAX_RESPONSE = 100 * 1024 * 1024;
+const PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/g;
+
+interface Installed {
+  source: string;
+  version: string;
+  sha256: string;
+  installedAt: string;
+}
+
+interface State {
+  version: 1;
+  plugins: Record<string, Installed>;
+}
+
+interface Loaded {
+  manifest: Manifest;
+  process?: PluginProcess;
+  entries: string[];
+  problems: string[];
+}
+
+export function pluginsModule(): EngineModule {
+  return ({ home, catalog, log, loading }) => {
+    const folder = path.join(home, "plugins");
+    const stateFile = path.join(home, "plugins.json");
+    const keys = new Secret(home, "plugin-keys.json", "plugin keys");
+    const loaded = new Map<string, Loaded>();
+
+    const readState = async (): Promise<State> => {
+      try {
+        const state = JSON.parse(await readFile(stateFile, "utf8")) as State;
+        return state.version === 1 && state.plugins ? state : { version: 1, plugins: {} };
+      } catch {
+        return { version: 1, plugins: {} };
+      }
+    };
+    const writeState = async (state: State) => {
+      await mkdir(home, { recursive: true });
+      await writeFile(`${stateFile}.tmp`, `${JSON.stringify(state, null, 2)}\n`);
+      await rename(`${stateFile}.tmp`, stateFile);
+    };
+    const readKeys = (): Record<string, Record<string, string>> => {
+      try {
+        return JSON.parse(keys.read() ?? "{}") as Record<string, Record<string, string>>;
+      } catch {
+        return {};
+      }
+    };
+
+    /** Puts a plugin's secrets into a request for one of its hosts; the plugin only ever wrote placeholders. */
+    const pluginFetch = async (name: string, manifest: Manifest, request: FetchRequest, signal: AbortSignal): Promise<FetchAnswer> => {
+      let url: URL;
+      try {
+        url = new URL(request.url);
+      } catch {
+        throw new Error(`host.fetch: ${request.url} is not a URL`);
+      }
+      const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+      if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) throw new Error(`host.fetch only uses https (${url.origin})`);
+      if (!allowedHost(manifest.network, url.hostname))
+        throw new Error(`host.fetch: ${url.hostname} isn't in the plugin's "network" list (${manifest.network.join(", ") || "empty"})`);
+      const secrets = readKeys()[name] ?? {};
+      const fill = (text: string) =>
+        text.replace(PLACEHOLDER, (_, key: string) => {
+          if (!(key in manifest.secrets)) throw new Error(`host.fetch: ${key} isn't one of the plugin's "secrets"`);
+          const value = secrets[key];
+          if (!value) throw new EngineError("auth_required", `Plugin ${name} needs its ${key}: ${manifest.secrets[key]}`, { next: `omg plugin config ${name} ${key} <value>` });
+          return value;
+        });
+      const withSecrets = Object.fromEntries(Object.entries(request.headers).map(([key, value]) => [key, fill(String(value))]));
+      const plain = Object.fromEntries(Object.entries(request.headers).filter(([, value]) => !String(value).match(PLACEHOLDER)));
+      // Redirects are followed here, so every hop is checked and secrets stay with the host they were meant for.
+      let target = new URL(fill(url.href));
+      let method = request.method.toUpperCase();
+      let body: Uint8Array | undefined = request.body;
+      for (let hop = 0; ; hop++) {
+        const response = await fetch(target, {
+          method,
+          headers: target.host === url.host ? withSecrets : plain,
+          ...(body && method !== "GET" && method !== "HEAD" ? { body: Buffer.from(body) } : {}),
+          redirect: "manual",
+          signal,
+        });
+        const location = response.headers.get("location");
+        if (response.status >= 300 && response.status < 400 && location && hop < 5) {
+          const next = new URL(location, target);
+          if (!allowedHost(manifest.network, next.hostname)) throw new Error(`host.fetch: redirected to ${next.hostname}, which isn't in the plugin's "network" list`);
+          if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
+            method = "GET";
+            body = undefined;
+          }
+          target = next;
+          continue;
+        }
+        const length = Number(response.headers.get("content-length") ?? 0);
+        if (length > MAX_RESPONSE) throw new Error("host.fetch: the response is larger than 100 MB");
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.length > MAX_RESPONSE) throw new Error("host.fetch: the response is larger than 100 MB");
+        // The public part of the address only: a key in the query stays here.
+        const shown = new URL(target);
+        shown.search = "";
+        return { url: shown.href, status: response.status, headers: Object.fromEntries(response.headers), body: bytes };
+      }
+    };
+
+    const toEntries = (name: string, manifest: Manifest, runner: PluginProcess, specs: unknown[]): { entries: Entry[]; problems: string[] } => {
+      const entries: Entry[] = [];
+      const problems: string[] = [];
+      for (const value of specs) {
+        const spec = checkEntry(value);
+        if (typeof spec === "string") {
+          problems.push(spec);
+          continue;
+        }
+        if ((value as { run?: unknown }).run === "missing") {
+          problems.push(`Entry ${spec.name} has no run function`);
+          continue;
+        }
+        entries.push(
+          defineEntry({
+            name: `${entryPrefix(name)}_${spec.name}`,
+            command: [name, ...spec.command],
+            summary: spec.summary,
+            ...(spec.description ? { description: spec.description } : {}),
+            risk: spec.risk as "read",
+            scope: spec.scope,
+            input: spec.input as never,
+            ...(spec.positional ? { positional: spec.positional as never[] } : {}),
+            run: async (input, context) => {
+              const project = context.cwd ? (spec.scope === "project" ? await projectRoot(context.cwd) : await findProject(context.cwd)) : undefined;
+              const saved: string[] = [];
+              const value = await runner.run(spec.name, input, {
+                signal: context.signal,
+                ...(project ? { project } : {}),
+                progress: context.progress,
+                fetch: (request, signal) => pluginFetch(name, manifest, request, signal),
+                save: async (file, body) => {
+                  const target = path.join(inProject(project, "host.save", file), ".ohmygame", "media", "plugins", name, path.normalize(file));
+                  await mkdir(path.dirname(target), { recursive: true });
+                  await writeFile(target, body);
+                  saved.push(target);
+                  return target;
+                },
+                read: async (file) => {
+                  const root = inProject(project, "host.read", file);
+                  const target = path.join(root, path.normalize(file));
+                  // The real path too: a link in the project mustn't lead out of it.
+                  const real = await realpath(target).catch(() => {
+                    throw new Error(`host.read: no file ${file} in the project`);
+                  });
+                  if (!real.startsWith(`${await realpath(root)}${path.sep}`)) throw new Error(`host.read: ${file} is outside the project`);
+                  return new Uint8Array(await readFile(real));
+                },
+              });
+              return toResult(value, saved);
+            },
+          }),
+        );
+      }
+      return { entries, problems };
+    };
+
+    const load = async (name: string): Promise<Loaded> => {
+      loaded.get(name)?.process?.stop();
+      const pluginFolder = await realpath(path.join(folder, name));
+      const manifest = await readManifest(pluginFolder);
+      let state: Loaded = { manifest, entries: [], problems: [] };
+      if (manifest.entries) {
+        const runner = new PluginProcess(name, pluginFolder, path.join(pluginFolder, manifest.entries));
+        state = { ...state, process: runner };
+        try {
+          const { entries, problems } = toEntries(name, manifest, runner, await runner.entries());
+          problems.push(...catalog.replaceGroup(`plugin:${name}`, entries));
+          state = { ...state, entries: entries.map((entry) => entry.descriptor.name).filter((entry) => catalog.get(entry)), problems };
+        } catch (cause) {
+          catalog.replaceGroup(`plugin:${name}`, []);
+          state = { ...state, problems: [cause instanceof Error ? cause.message : String(cause)] };
+        }
+      }
+      for (const problem of state.problems) log(`plugin ${name}: ${problem}`);
+      loaded.set(name, state);
+      return state;
+    };
+
+    const unload = (name: string) => {
+      loaded.get(name)?.process?.stop();
+      loaded.delete(name);
+      catalog.replaceGroup(`plugin:${name}`, []);
+    };
+
+    /** Fetches or copies a source into a new folder and reads its manifest; nothing in it runs. */
+    const stage = async (source: string, cwd: string | undefined): Promise<{ dir: string; root: string; manifest: Manifest; source: string; cleanup(): Promise<void> }> => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), "omg-plugin-"));
+      const cleanup = () => rm(dir, { recursive: true, force: true });
+      try {
+        const local = path.resolve(cwd ?? process.cwd(), source.replace(/^~(?=$|\/)/, os.homedir()));
+        let root: string;
+        let recorded: string;
+        if (existsSync(local) || source.startsWith(".") || source.startsWith("/")) {
+          if (!existsSync(local)) throw new EngineError("not_found", `No folder ${local}`);
+          root = path.join(dir, "plugin");
+          await cp(local, root, { recursive: true, filter: (from) => !from.split(path.sep).includes(".git") });
+          recorded = local;
+        } else {
+          const match = GITHUB.exec(source);
+          if (!match) throw new EngineError("invalid_input", `${source} is neither a folder nor a GitHub owner/repo[@tag]`);
+          root = await download(match[1]!, match[2]!, match[3], dir);
+          recorded = source;
+        }
+        return { dir, root, manifest: await readManifest(root), source: recorded, cleanup };
+      } catch (cause) {
+        await cleanup();
+        throw cause;
+      }
+    };
+
+    const describe = (manifest: Manifest, source: string, earlier: Installed | undefined) =>
+      [
+        `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version} from ${source}: ${manifest.description}`,
+        `Reaches: ${manifest.network.join(", ") || "no hosts"} (through the engine, which adds its keys there)`,
+        `Keys: ${Object.entries(manifest.secrets).map(([key, about]) => `${key} (${about})`).join("; ") || "none"}`,
+        manifest.entries ? "Its code runs on this computer and can read only its own folder; it isn't kept off the network. Install plugins you trust." : "It has no code.",
+      ].join("\n");
+
+    catalog.register(
+      defineEntry({
+        name: "plugin_add",
+        command: ["plugin", "add"],
+        summary: "Install a plugin from a folder or a GitHub release (owner/repo[@tag])",
+        description: "Shows what the plugin would reach and keep, and installs it with --yes. Installing one with the same name replaces it.",
+        risk: "write",
+        scope: "global",
+        positional: ["source"],
+        input: Type.Object({ source: Type.String({ minLength: 1, description: "A folder, or a GitHub owner/repo with an optional @tag" }) }),
+        preview: async (input, context) => {
+          const staged = await stage(input.source, context.cwd);
+          try {
+            return { text: describe(staged.manifest, staged.source, (await readState()).plugins[staged.manifest.name]), data: { name: staged.manifest.name, version: staged.manifest.version, network: staged.manifest.network, secrets: Object.keys(staged.manifest.secrets) } };
+          } finally {
+            await staged.cleanup();
+          }
+        },
+        run: async (input, context) => {
+          const staged = await stage(input.source, context.cwd);
+          try {
+            const { manifest } = staged;
+            const taken = catalog.document().entries.find((entry) => entry.command[0] === manifest.name && !entry.name.startsWith(`${entryPrefix(manifest.name)}_`));
+            if (taken || manifest.name === "plugin") throw new EngineError("conflict", `"${manifest.name}" is already a command of the engine; the plugin needs another name`);
+            await mkdir(folder, { recursive: true });
+            const target = path.join(folder, manifest.name);
+            const sha256 = await hashFolder(staged.root);
+            unload(manifest.name);
+            await rm(target, { recursive: true, force: true });
+            await cp(staged.root, target, { recursive: true });
+            const state = await readState();
+            state.plugins[manifest.name] = { source: staged.source, version: manifest.version, sha256, installedAt: new Date().toISOString() };
+            await writeState(state);
+            const result = await load(manifest.name);
+            const missing = Object.keys(manifest.secrets).filter((key) => !readKeys()[manifest.name]?.[key]);
+            const lines = [`Installed ${manifest.name} ${manifest.version}: ${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"} (omg ${manifest.name} --help)`];
+            for (const problem of result.problems) lines.push(`Problem: ${problem}`);
+            for (const key of missing) lines.push(`Needs ${key}: omg plugin config ${manifest.name} ${key} <value>`);
+            return { text: lines.join("\n"), data: { name: manifest.name, version: manifest.version, entries: result.entries, problems: result.problems, missingKeys: missing } };
+          } finally {
+            await staged.cleanup();
+          }
+        },
+      }),
+      defineEntry({
+        name: "plugin_list",
+        command: ["plugin", "list"],
+        summary: "List installed plugins, their entries and which keys are set",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({}),
+        run: async () => {
+          const state = await readState();
+          const setKeys = readKeys();
+          const plugins = Object.entries(state.plugins).map(([name, installed]) => {
+            const current = loaded.get(name);
+            const secrets = current ? Object.keys(current.manifest.secrets) : [];
+            return {
+              name,
+              version: installed.version,
+              source: installed.source,
+              ...(current ? { description: current.manifest.description, network: current.manifest.network } : {}),
+              entries: current?.entries ?? [],
+              keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
+              problems: current?.problems ?? ["Not loaded"],
+            };
+          });
+          if (!plugins.length) return { text: "No plugins installed. Install one with omg plugin add <folder | owner/repo>.", data: { plugins } };
+          const lines = plugins.map((plugin) => {
+            const unset = Object.entries(plugin.keys).filter(([, set]) => !set).map(([key]) => key);
+            return [
+              `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
+              ...plugin.problems.map((problem) => `  problem: ${problem}`),
+            ].join("\n");
+          });
+          return { text: lines.join("\n"), data: { plugins } };
+        },
+      }),
+      defineEntry({
+        name: "plugin_remove",
+        command: ["plugin", "remove"],
+        summary: "Uninstall a plugin and forget its keys",
+        risk: "write",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({ name: Type.String({ minLength: 1 }) }),
+        run: async (input) => {
+          const state = await readState();
+          if (!state.plugins[input.name]) throw new EngineError("not_found", `No plugin ${input.name}`, { next: "omg plugin list" });
+          unload(input.name);
+          delete state.plugins[input.name];
+          await writeState(state);
+          await rm(path.join(folder, input.name), { recursive: true, force: true });
+          const all = readKeys();
+          if (all[input.name]) {
+            delete all[input.name];
+            if (Object.keys(all).length) keys.write(JSON.stringify(all));
+            else keys.delete();
+          }
+          return { text: `Removed ${input.name}` };
+        },
+      }),
+      defineEntry({
+        name: "plugin_config",
+        command: ["plugin", "config"],
+        summary: "Set or clear a plugin's key, or list which are set",
+        description: "Keys are kept like the sign-in (the system keychain, else a file only you can read) and never printed. Only the engine uses them, in requests to the plugin's own hosts.",
+        risk: "secret",
+        scope: "global",
+        positional: ["plugin", "key", "value"],
+        input: Type.Object({
+          plugin: Type.String({ minLength: 1 }),
+          key: Type.Optional(Type.String({ minLength: 1 })),
+          value: Type.Optional(Type.String({ description: "The key's value; an empty one clears it" })),
+        }),
+        run: async (input) => {
+          const current = loaded.get(input.plugin);
+          if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
+          const all = readKeys();
+          const mine = all[input.plugin] ?? {};
+          const listed = () => Object.entries(current.manifest.secrets).map(([key, about]) => `${key}  ${mine[key] ? "set" : "not set"}  ${about}`);
+          if (input.key === undefined)
+            return { text: listed().join("\n") || `${input.plugin} keeps no keys`, data: { keys: Object.fromEntries(Object.keys(current.manifest.secrets).map((key) => [key, Boolean(mine[key])])) } };
+          if (!(input.key in current.manifest.secrets))
+            throw new EngineError("invalid_input", `${input.plugin} has no key ${input.key}; it has ${Object.keys(current.manifest.secrets).join(", ") || "none"}`);
+          if (input.value === undefined) return { text: `${input.key} is ${mine[input.key] ? "set" : "not set"}`, data: { set: Boolean(mine[input.key]) } };
+          if (input.value) mine[input.key] = input.value;
+          else delete mine[input.key];
+          all[input.plugin] = mine;
+          keys.write(JSON.stringify(all));
+          return { text: `${input.value ? "Set" : "Cleared"} ${input.plugin} ${input.key} (kept in ${keys.keptIn})`, data: { set: Boolean(input.value), keptIn: keys.keptIn } };
+        },
+      }),
+    );
+
+    loading(
+      (async () => {
+        const state = await readState();
+        await Promise.all(Object.keys(state.plugins).map((name) => load(name).catch((cause: unknown) => log(`plugin ${name}: ${cause instanceof Error ? cause.message : String(cause)}`))));
+      })(),
+    );
+
+    return {
+      async stop() {
+        for (const current of loaded.values()) current.process?.stop();
+      },
+    };
+  };
+}
+
+/** The project, when `file` is a relative path that stays inside it. */
+function inProject(project: string | undefined, what: string, file: string): string {
+  if (!project) throw new Error(`${what} needs a project: run this inside one`);
+  const relative = path.normalize(file);
+  if (!file || path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`)) throw new Error(`${what}: ${file} must be a path inside the project`);
+  return project;
+}
+
+/** Downloads a GitHub release: its first .tar.gz asset if it has one, else the source tarball. */
+async function download(owner: string, repo: string, tag: string | undefined, dir: string): Promise<string> {
+  const api = process.env.OMG_GITHUB_API || "https://api.github.com";
+  const release = await fetch(`${api}/repos/${owner}/${repo}/releases/${tag ? `tags/${encodeURIComponent(tag)}` : "latest"}`, { headers: { accept: "application/vnd.github+json" } });
+  if (release.status === 404) throw new EngineError("not_found", `${owner}/${repo} has no release${tag ? ` ${tag}` : ""} on GitHub`);
+  if (!release.ok) throw new EngineError("unavailable", `GitHub answered ${release.status} for ${owner}/${repo}`, { retryable: true });
+  const body = (await release.json()) as { tarball_url?: string; assets?: { name: string; browser_download_url: string }[] };
+  const asset = body.assets?.find((item) => /\.(tar\.gz|tgz)$/.test(item.name));
+  const url = asset?.browser_download_url ?? body.tarball_url;
+  if (!url) throw new EngineError("not_found", `${owner}/${repo}'s release has nothing to download`);
+  const response = await fetch(url);
+  if (!response.ok) throw new EngineError("unavailable", `Downloading ${url} failed: ${response.status}`, { retryable: true });
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length > MAX_DOWNLOAD) throw new EngineError("invalid_input", "The plugin's archive is larger than 50 MB");
+  const archive = path.join(dir, "plugin.tar.gz");
+  await writeFile(archive, bytes);
+  const out = path.join(dir, "extracted");
+  await mkdir(out);
+  const result = spawnSync("tar", ["-xzf", archive, "-C", out], { encoding: "utf8" });
+  if (result.status !== 0) throw new EngineError("invalid_input", `The plugin's archive didn't unpack: ${result.stderr.trim()}`);
+  if (existsSync(path.join(out, MANIFEST))) return out;
+  const top = await readdir(out, { withFileTypes: true });
+  const only = top.length === 1 && top[0]!.isDirectory() ? path.join(out, top[0]!.name) : undefined;
+  if (only && existsSync(path.join(only, MANIFEST))) return only;
+  throw new EngineError("invalid_input", `${owner}/${repo}'s release has no ${MANIFEST} at its top`);
+}
+
+/** One hash for a folder's files and their names, so an install can be checked later. */
+async function hashFolder(root: string): Promise<string> {
+  const hash = createHash("sha256");
+  const walk = async (dir: string): Promise<string[]> => {
+    const items = await readdir(dir, { withFileTypes: true });
+    const files: string[] = [];
+    for (const item of items) {
+      const full = path.join(dir, item.name);
+      if (item.isDirectory()) files.push(...(await walk(full)));
+      else if (item.isFile()) files.push(full);
+    }
+    return files;
+  };
+  for (const file of (await walk(root)).sort()) {
+    hash.update(path.relative(root, file).split(path.sep).join("/"));
+    hash.update("\0");
+    hash.update(await readFile(file));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}

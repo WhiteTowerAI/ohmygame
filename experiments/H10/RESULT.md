@@ -100,3 +100,18 @@
 - 任务 8：再重写一个素材来源（pixel-sprites）和一个界面插件；让 Claude Code 只看文档从零写一个能用的插件。
 
 H10 成立的标准不变：每个插件的代码和概念都比旧版少一半以上；Agent 能从零写出能用的插件。
+
+## 任务 7：骨架和 ElevenLabs（2026-12-05）
+
+照草案实现了装、卸、配置、子进程和 `host`（见 [插件](../../docs/plugins.zh-CN.md)），然后把 ElevenLabs 重写成 [`plugins/elevenlabs/`](../../plugins/elevenlabs/)：五个条目（`speak`、`sound`、`music`、`transcribe`、`voices`），功能和旧版一样。
+
+| | 旧版 | 新版 |
+| --- | ---: | ---: |
+| 代码 | 162 行 | 134 行 |
+| manifest | 125 行 | 8 行 |
+| 合计 | 287 行 | 142 行（49%） |
+| 要懂的概念 | 20 多个（贡献点、`providers.media`、`auth.header`、模型能力字段、`host.submit`、`responseType`、`%key%`……） | 7 个：manifest 的 `secrets`、`network`、`entries`；条目（名字、风险、输入的 JSON Schema、`run`）；`host` 的 `fetch`、`save`、`read` |
+
+合计少了一半多；代码本身只少 17%，因为模型的限制（字数、时长、比例）从 manifest 挪进了条目的输入 Schema。新版多得到的：每个模型能力直接是命令行参数和 MCP 工具参数，Agent 能用 `--help` 看；旧版只有应用的生成界面认得这些字段。
+
+没做到的：真 ElevenLabs 没调（要付费的密钥），只测了装、条目、要密钥；`provides` 还没接进 `gen` 和画布。

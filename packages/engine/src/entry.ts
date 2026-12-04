@@ -39,10 +39,13 @@ export interface Cost {
   note: string;
 }
 
-/** A public entry must say what it would do before it does it; a paid one may say what it would cost. */
+/**
+ * A public entry must say what it would do before it does it; a paid one may say what it would cost. Any other may
+ * preview too (installing a plugin): it then runs only with --yes.
+ */
 export type EntrySpec<S extends TObject> =
   | (EntrySpecBase<S> & { risk: "paid"; preview?: undefined; cost?(input: Static<S>, context: CallContext): Promise<Cost | undefined> })
-  | (EntrySpecBase<S> & { risk: Exclude<Risk, "public" | "paid">; preview?: undefined })
+  | (EntrySpecBase<S> & { risk: Exclude<Risk, "public" | "paid">; preview?(input: Static<S>, context: CallContext): Promise<ConfirmBody> })
   | (EntrySpecBase<S> & { risk: "public"; preview(input: Static<S>, context: CallContext): Promise<ConfirmBody> });
 
 export interface Entry {
@@ -69,9 +72,7 @@ export function defineEntry<S extends TObject>(spec: EntrySpec<S>): Entry {
     descriptor,
     schema: spec.input,
     run: (input, context) => spec.run(input as Static<S>, context),
-    ...(spec.risk === "public"
-      ? { preview: (input: unknown, context: CallContext) => spec.preview(input as Static<S>, context) }
-      : {}),
+    ...(spec.preview ? { preview: (input: unknown, context: CallContext) => spec.preview!(input as Static<S>, context) } : {}),
     ...(spec.risk === "paid" && spec.cost ? { cost: (input: unknown, context: CallContext) => spec.cost!(input as Static<S>, context) } : {}),
   };
 }

@@ -1,0 +1,112 @@
+// A plugin's omg-plugin.json and the entry definitions its module exports. See docs/plugins.zh-CN.md.
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { EngineError } from "../errors.ts";
+
+export const MANIFEST = "omg-plugin.json";
+/** Becomes the first word of its commands (`omg pixel-sprites search`) and, with `_`, its entries' prefix. */
+const PLUGIN_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const SECRET_NAME = /^[a-zA-Z][a-zA-Z0-9]*$/;
+/** A host name, or `*.` and a domain for all its subdomains. */
+const HOST = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
+const ENTRY_NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
+const WORD = /^(?![0-9]+$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const RISKS = ["read", "write", "paid"] as const;
+export const MEDIA = ["image", "video", "audio", "3d", "assets"] as const;
+
+export interface Manifest {
+  name: string;
+  version: string;
+  description: string;
+  /** Name → one sentence on what it is and where to get it. */
+  secrets: Record<string, string>;
+  /** The hosts `host.fetch` may reach. */
+  network: string[];
+  /** The entries module, relative to the plugin's folder. */
+  entries?: string;
+}
+
+/** One entry as the plugin's module exports it, without its `run`. */
+export interface EntrySpec {
+  name: string;
+  command: string[];
+  summary: string;
+  description?: string;
+  risk: (typeof RISKS)[number];
+  scope: "global" | "project";
+  input: Record<string, unknown>;
+  positional?: string[];
+  provides?: (typeof MEDIA)[number];
+}
+
+const bad = (message: string) => new EngineError("invalid_input", message);
+
+/** Reads and checks the manifest in `folder`. Unknown fields are ignored, so newer plugins still load. */
+export async function readManifest(folder: string): Promise<Manifest> {
+  const file = path.join(folder, MANIFEST);
+  if (!existsSync(file)) throw bad(`No ${MANIFEST} in ${folder}. A plugin is a folder with one at its top.`);
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+  } catch (cause) {
+    throw bad(`${file} is not valid JSON: ${(cause as Error).message}`);
+  }
+  const text = (key: string) => {
+    const value = raw[key];
+    if (typeof value !== "string" || !value.trim()) throw bad(`${MANIFEST} needs "${key}" as text`);
+    return value.trim();
+  };
+  const name = text("name");
+  if (!PLUGIN_NAME.test(name) || name.length > 40) throw bad(`Plugin name "${name}" must be lowercase letters and digits, words joined by "-"`);
+  const secrets = (raw.secrets ?? {}) as Record<string, unknown>;
+  if (typeof secrets !== "object" || Array.isArray(secrets)) throw bad(`${MANIFEST} "secrets" must map names to descriptions`);
+  for (const [key, value] of Object.entries(secrets))
+    if (!SECRET_NAME.test(key) || typeof value !== "string") throw bad(`Secret "${key}" needs a camelCase name and a description`);
+  const network = raw.network ?? [];
+  if (!Array.isArray(network) || !network.every((host) => typeof host === "string" && HOST.test(host)))
+    throw bad(`${MANIFEST} "network" must list host names, such as "api.example.com" or "*.example.com"`);
+  let entries: string | undefined;
+  if (raw.entries !== undefined) {
+    if (typeof raw.entries !== "string" || !/\.m?js$/.test(raw.entries)) throw bad(`${MANIFEST} "entries" must be the path of a .mjs or .js module`);
+    const resolved = path.resolve(folder, raw.entries);
+    if (!resolved.startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "entries" must be inside the plugin's folder`);
+    entries = raw.entries;
+  }
+  return { name, version: text("version"), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}) };
+}
+
+/** The snake_case prefix of a plugin's entries. */
+export const entryPrefix = (plugin: string) => plugin.replaceAll("-", "_");
+
+/** Checks what the plugin's module exported, entry by entry; a bad one is a problem, not a crash. */
+export function checkEntry(value: unknown): EntrySpec | string {
+  const spec = value as Partial<EntrySpec> & Record<string, unknown>;
+  if (!spec || typeof spec !== "object") return "An entry must be an object";
+  if (typeof spec.name !== "string" || !ENTRY_NAME.test(spec.name)) return `Entry name ${String(spec.name)} must be snake_case`;
+  const command = spec.command ?? spec.name.split("_");
+  if (!Array.isArray(command) || !command.length || !command.every((word) => typeof word === "string" && WORD.test(word)))
+    return `Entry ${spec.name} needs a command of kebab-case words`;
+  if (typeof spec.summary !== "string" || !spec.summary.trim()) return `Entry ${spec.name} needs a one-sentence summary`;
+  if (!RISKS.includes(spec.risk as never)) return `Entry ${spec.name} risk must be one of ${RISKS.join(", ")}`;
+  const input = spec.input ?? { type: "object", properties: {} };
+  if (typeof input !== "object" || (input as { type?: unknown }).type !== "object") return `Entry ${spec.name} input must be a JSON Schema object`;
+  if (spec.provides !== undefined && !MEDIA.includes(spec.provides)) return `Entry ${spec.name} provides must be one of ${MEDIA.join(", ")}`;
+  return {
+    name: spec.name,
+    command: command as string[],
+    summary: spec.summary.trim(),
+    ...(typeof spec.description === "string" ? { description: spec.description } : {}),
+    risk: spec.risk!,
+    scope: spec.scope === "project" ? "project" : "global",
+    input: input as Record<string, unknown>,
+    ...(Array.isArray(spec.positional) ? { positional: spec.positional.filter((item): item is string => typeof item === "string") } : {}),
+    ...(spec.provides ? { provides: spec.provides } : {}),
+  };
+}
+
+/** True when `host` is one the manifest lists. */
+export function allowedHost(network: string[], host: string): boolean {
+  const name = host.toLowerCase();
+  return network.some((allowed) => (allowed.startsWith("*.") ? name.endsWith(allowed.slice(1)) : name === allowed));
+}

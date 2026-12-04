@@ -10,6 +10,7 @@ import { chatModule } from "./chat/module.ts";
 import { fakeDriver } from "./chat/fake.ts";
 import { legacyModule } from "./legacy/bridge.ts";
 import { imageModule } from "./image/module.ts";
+import { pluginsModule } from "./plugins/module.ts";
 import { previewModule } from "./preview/module.ts";
 import { projectModule } from "./project/module.ts";
 import { shareModule } from "./share/module.ts";
@@ -40,7 +41,7 @@ async function main(): Promise<void> {
       port: Number(values.port ?? 0),
       idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
       testEntries,
-      modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule(), canvasModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), claude: claudeDriver(), codex: codexDriver() } })],
+      modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), claude: claudeDriver(), codex: codexDriver() } })],
     });
     process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void engine.close());

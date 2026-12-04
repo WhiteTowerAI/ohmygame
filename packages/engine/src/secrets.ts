@@ -51,6 +51,9 @@ class FileStore implements Store {
   }
 }
 
+/** What the keychain shows for an item: the sign-in, or the second secret named after `#`. */
+const itemLabel = (account: string) => `${SERVICE} ${account.includes("#") ? account.slice(account.lastIndexOf("#") + 1) : "sign-in"}`;
+
 const run = (command: string, args: string[], input?: string) => {
   const result = spawnSync(command, args, { input, encoding: "utf8", timeout: TIMEOUT_MS });
   if (result.error) throw new Unusable(`${command}: ${result.error.message}`);
@@ -87,7 +90,7 @@ class KeychainStore implements Store {
     const quote = (text: string) => `"${text.replace(/["\\]/g, "\\$&")}"`;
     const encoded = Buffer.from(value, "utf8").toString("base64");
     const keychain = this.#keychain.map(quote).join(" ");
-    run("security", ["-i"], `add-generic-password -U -s ${quote(SERVICE)} -a ${quote(this.#account)} -l ${quote(`${SERVICE} sign-in`)} -w ${encoded} ${keychain}\n`);
+    run("security", ["-i"], `add-generic-password -U -s ${quote(SERVICE)} -a ${quote(this.#account)} -l ${quote(itemLabel(this.#account))} -w ${encoded} ${keychain}\n`);
     // `security -i` exits 0 whatever happened: read it back.
     if (this.read() !== value) throw new Unusable("The keychain didn't keep the value.");
   }
@@ -116,7 +119,7 @@ class SecretToolStore implements Store {
   }
 
   write(value: string) {
-    const result = run("secret-tool", ["store", `--label=${SERVICE} sign-in`, ...this.#attributes], value);
+    const result = run("secret-tool", ["store", `--label=${itemLabel(this.#attributes[3]!)}`, ...this.#attributes], value);
     if (result.status !== 0) throw new Unusable(result.stderr.trim() || `secret-tool exited ${result.status}`);
   }
 
@@ -136,7 +139,7 @@ function systemStore(account: string): Store | undefined {
 }
 
 /**
- * One secret of an engine home: in the system's keychain if it works, else in `<home>/<file>`. Never in both: a
+ * A secret of an engine home: in the system's keychain if it works, else in `<home>/<file>`. Never in both: a
  * value that made it into the keychain is removed from the file.
  */
 export class Secret {
@@ -144,8 +147,9 @@ export class Secret {
   readonly #file: FileStore;
   #where: string;
 
-  constructor(home: string, file: string) {
-    this.#system = systemStore(path.resolve(home));
+  /** `item` names a second secret of the same home (the plugins' keys), kept apart from the sign-in. */
+  constructor(home: string, file: string, item?: string) {
+    this.#system = systemStore(`${path.resolve(home)}${item ? `#${item}` : ""}`);
     this.#file = new FileStore(path.join(home, file));
     this.#where = this.#system?.label ?? this.#file.label;
   }
