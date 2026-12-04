@@ -56,6 +56,15 @@ describe("cutout", () => {
     expect(() => cutout(cutout(scene()).picture)).toThrow("already transparent");
   });
 
+  test("--max-size scales down to the longer side, never up, without a magenta fringe", () => {
+    const small = cutout(scene(), { all: true, trim: true, maxSize: 14 }).picture;
+    expect([small.width, small.height]).toEqual([14, 6]);
+    // Transparent pixels don't tint what they are averaged with: the visible ones stay blue.
+    for (let pixel = 0; pixel < small.width * small.height; pixel++)
+      if (small.data[pixel * 4 + 3]! > 100) expect(small.data[pixel * 4]!).toBeLessThan(90);
+    expect(cutout(scene(), { trim: true, maxSize: 400 }).picture).toMatchObject({ width: 35, height: 15 });
+  });
+
   test("a picture without a flat background is refused", () => {
     const noisy = scene();
     for (let pixel = 0; pixel < noisy.width * noisy.height; pixel++) noisy.data.set([(pixel * 37) % 256, (pixel * 91) % 256, (pixel * 13) % 256], pixel * 4);

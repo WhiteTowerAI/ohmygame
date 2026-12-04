@@ -27,6 +27,8 @@ export interface CutoutOptions {
   all?: boolean;
   /** Crop to what is left. */
   trim?: boolean;
+  /** Scale down (never up) so the longer side is at most this many pixels. */
+  maxSize?: number;
 }
 
 export interface CutoutResult {
@@ -46,7 +48,7 @@ export function cutout(source: Picture, options: CutoutOptions = {}): CutoutResu
   const data = Uint8Array.from(source.data);
   const tolerance = options.tolerance ?? DEFAULT_TOLERANCE;
   // A sprite already cut out, as `gen --transparent` makes them: cropping is all that is left to do.
-  if (options.trim && transparentEdges(source)) return { picture: trim(source), background: "", removed: 0, trimmedOnly: true };
+  if (options.trim && transparentEdges(source)) return { picture: shrink(trim(source), options.maxSize), background: "", removed: 0, trimmedOnly: true };
   const background = borderColor(source);
   const distance = (index: number) =>
     Math.max(Math.abs(data[index]! - background[0]), Math.abs(data[index + 1]! - background[1]), Math.abs(data[index + 2]! - background[2]));
@@ -108,6 +110,7 @@ export function cutout(source: Picture, options: CutoutOptions = {}): CutoutResu
     }
   let picture: Picture = { width, height, data };
   if (options.trim) picture = trim(picture);
+  picture = shrink(picture, options.maxSize);
   return { picture, background: `#${background.map((value) => value.toString(16).padStart(2, "0")).join("")}`, removed: removed / (width * height) };
 }
 
@@ -184,6 +187,35 @@ function solidNear(state: Uint8Array, pixel: number, width: number, height: numb
       if (nx >= 0 && nx < width && ny >= 0 && ny < height && !state[ny * width + nx]) best = Math.max(best, distance((ny * width + nx) * 4));
     }
   return best;
+}
+
+/** Scales down so the longer side is at most `size`: each new pixel averages the ones it covers, weighted by alpha. */
+export function shrink(picture: Picture, size: number | undefined): Picture {
+  const { width, height, data } = picture;
+  if (!size || Math.max(width, height) <= size) return picture;
+  const scale = size / Math.max(width, height);
+  const [w, h] = [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
+  const out = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const [x0, x1] = [Math.floor((x * width) / w), Math.max(Math.floor((x * width) / w) + 1, Math.floor(((x + 1) * width) / w))];
+      const [y0, y1] = [Math.floor((y * height) / h), Math.max(Math.floor((y * height) / h) + 1, Math.floor(((y + 1) * height) / h))];
+      let [r, g, b, a, count] = [0, 0, 0, 0, 0];
+      for (let sy = y0; sy < y1; sy++)
+        for (let sx = x0; sx < x1; sx++) {
+          const at = (sy * width + sx) * 4;
+          const alpha = data[at + 3]!;
+          r += data[at]! * alpha;
+          g += data[at + 1]! * alpha;
+          b += data[at + 2]! * alpha;
+          a += alpha;
+          count++;
+        }
+      const at = (y * w + x) * 4;
+      if (a) [out[at], out[at + 1], out[at + 2]] = [Math.round(r / a), Math.round(g / a), Math.round(b / a)];
+      out[at + 3] = Math.round(a / count);
+    }
+  return { width: w, height: h, data: out };
 }
 
 function trim({ width, height, data }: Picture): Picture {

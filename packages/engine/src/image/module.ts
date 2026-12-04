@@ -61,6 +61,7 @@ export function imageModule(): EngineModule {
           tolerance: Type.Integer({ minimum: 1, maximum: 200, default: 40, description: "How far a color may be from the background, per channel, and still go" }),
           all: Type.Boolean({ default: false, description: "Also remove enclosed areas of the background color, such as holes" }),
           trim: Type.Boolean({ default: false, description: "Crop to what is left" }),
+          maxSize: Type.Optional(Type.Integer({ minimum: 8, maximum: 8192, description: "Scale down so the longer side is at most this many pixels (game sprites rarely need more than 256)" })),
         }),
         async run(input, context) {
           const cwd = context.cwd ?? process.cwd();
@@ -68,7 +69,7 @@ export function imageModule(): EngineModule {
           const source = path.resolve(cwd, input.file);
           const target = input.out ? path.resolve(cwd, input.out) : path.join(path.dirname(source), `${path.basename(source, path.extname(source))}-cutout.png`);
           if (!target.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `--out must be inside the project (${root}).`);
-          const done = await cutoutFile(source, target, { tolerance: input.tolerance, all: input.all, trim: input.trim });
+          const done = await cutoutFile(source, target, { tolerance: input.tolerance, all: input.all, trim: input.trim, ...(input.maxSize ? { maxSize: input.maxSize } : {}) });
           return { text: describeCutout(done, cwd), data: done, files: [done.file] };
         },
       }),
