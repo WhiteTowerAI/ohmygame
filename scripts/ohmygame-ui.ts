@@ -32,6 +32,7 @@ const SOURCES = [
   "project-frame.css",
   "panel-layout.css",
   "model-selector.css",
+  "plugins.css",
   "styles/shell.css",
   "styles/settings.css",
   "styles/pages.css",

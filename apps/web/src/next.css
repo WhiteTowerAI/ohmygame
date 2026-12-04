@@ -455,3 +455,25 @@ textarea.prompt-editor {
   height: 100%;
   color: var(--color-text-tertiary);
 }
+
+/* Plugins: Next's plugins have no icon, so a plugin's head is its name and its actions. */
+.plugins-page .plugin-head {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.plugin-key-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.plugin-key-row > .ui-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.plugin-add-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}

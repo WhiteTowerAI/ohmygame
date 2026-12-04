@@ -1,4 +1,4 @@
-/* OhMyGame's page styles from 06b1fa5c0, only the rules the web UI uses.
+/* OhMyGame's page styles from 05f3f11c1, only the rules the web UI uses.
    Made by scripts/ohmygame-ui.ts: don't edit; Next's own rules go in next.css. */
 /*  app-sidebar.css  */.page-frame {
   --sidebar-width: 232px;
@@ -1006,6 +1006,406 @@
   color: var(--color-text-tertiary);
 }
 
+/*  plugins.css  */
+
+.plugins-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding-bottom: var(--space-6);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+}
+
+.plugins-page .sidebar-page-header {
+  padding-bottom: 0;
+}
+
+.plugins-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.plugins-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.plugins-section h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+}
+
+.plugins-mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.plugins-note {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.plugin-add-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  font-size: var(--text-md);
+  line-height: 1.5;
+}
+
+.plugin-add-review :is(p, h3, ul, dl, dd) {
+  margin: 0;
+}
+
+.plugin-add-review h3 {
+  margin-bottom: var(--space-1);
+  font-size: inherit;
+  font-weight: var(--weight-semibold);
+}
+
+.plugin-add-review dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+}
+
+.plugin-add-review dt {
+  color: var(--color-text-tertiary);
+}
+
+.plugin-add-review dd {
+  overflow-wrap: anywhere;
+}
+
+.installed-plugins {
+  display: grid;
+  flex: 1;
+  /* the list keeps to what its names need; a wide page gives the room to the plugin */
+  grid-template-columns: clamp(220px, 26%, 340px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--space-6);
+  min-height: 0;
+}
+
+.sidebar-page:has(> .sidebar-page-inner > .plugins-page.is-split) {
+  padding-bottom: 0;
+}
+
+.sidebar-page-inner:has(> .plugins-page.is-split),
+.plugins-page.is-split {
+  height: 100%;
+  padding-bottom: 0;
+}
+
+.plugins-page.is-split > .plugins-panel {
+  flex: 1;
+  min-height: 0;
+}
+
+.installed-plugins[hidden] {
+  display: none;
+}
+
+.installed-plugins[data-compact] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.installed-plugin-inventory {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  padding-bottom: var(--space-6);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.installed-plugin-inventory[hidden],
+.installed-plugin-editor[hidden] {
+  display: none;
+}
+
+.installed-plugin-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.installed-plugin-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+}
+
+.installed-plugin-row:hover {
+  background: var(--color-hover);
+}
+
+.installed-plugin-row:has([aria-current]) {
+  background: var(--color-selected);
+  color: var(--color-text);
+}
+
+.installed-plugin-row > .ui-button {
+  margin-inline-end: var(--space-1);
+}
+
+.installed-plugin-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  align-self: stretch;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 48px;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.installed-plugin-open:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+.installed-plugin-label {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.installed-plugin-title,
+.installed-plugin-meta {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.installed-plugin-title {
+  font-size: var(--text-md);
+}
+
+.installed-plugin-title > :not(.installed-plugin-identity) {
+  flex-shrink: 0;
+}
+
+.plugin-mark-quiet {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+}
+
+.installed-plugin-title > .plugin-mark-quiet {
+  margin-left: auto;
+}
+
+.installed-plugin-identity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.installed-plugin-name {
+  font-weight: var(--weight-medium);
+}
+
+.installed-plugin-meta {
+  align-items: center;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  /* Keep the title in place when the project scope uses a fallback font. */
+  line-height: 1.5;
+}
+
+.installed-plugin-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.installed-plugin-editor {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.installed-plugin-document {
+  flex: 1;
+  min-height: 0;
+  padding: 2px var(--space-2) var(--space-6) 2px;
+  /* The scrollbar's room hangs past the page edge, so the details end where the header does. */
+  margin-right: calc(var(--space-2) * -1);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.discover-row-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.installed-plugin-editor > .ui-button {
+  align-self: flex-start;
+  margin-bottom: var(--space-3);
+}
+
+@container (max-width: 720px) {
+  .installed-plugin-document .plugin-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 540px) {
+  .installed-plugin-document .plugin-head-actions:has(> .ui-button) {
+    grid-column: 2 / -1;
+  }
+}
+
+.plugin-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.plugin-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+}
+
+.plugin-head h1 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+}
+
+.plugin-head p {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-md);
+  line-height: 1.55;
+}
+
+.plugin-head-actions {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-self: start;
+  gap: var(--space-2);
+}
+
+.plugin-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  align-items: start;
+  gap: var(--space-6);
+}
+
+.plugin-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.plugin-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+}
+
+.plugin-side h2 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+}
+
+.plugin-props {
+  display: grid;
+  grid-template-columns: minmax(64px, max-content) 1fr;
+  gap: 6px var(--space-2);
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.plugin-props dt {
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+
+.plugin-props dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.plugin-props a + .plugins-note {
+  margin-left: var(--space-2);
+}
+
+.plugin-side .plugin-props a + .plugins-note {
+  display: block;
+  margin-left: 0;
+}
+
+.plugin-props a,
+.plugin-add-review a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+.plugin-props a:hover,
+.plugin-add-review a:hover {
+  text-decoration: underline;
+}
+
+.plugin-side .plugin-props a {
+  display: inline;
+}
+
+.plugin-side .plugin-props a > svg {
+  margin-inline-start: var(--space-1);
+  vertical-align: middle;
+}
+
+@media (max-width: 960px) {
+  .plugin-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /*  styles/shell.css  */
 
 :root {
@@ -1458,20 +1858,15 @@ button {
   box-shadow: 0 0 0 var(--canvas-px, 1px) var(--color-accent);
 }
 
-.canvas-text-output .canvas-media-node-label {
-  padding: 0 11px;
-}
-
 .canvas-text-output > textarea {
   display: block;
-  width: calc(100% - 20px);
-  margin: 0 10px 10px;
-  padding: 9px 10px;
+  width: 100%;
+  padding: var(--space-3) var(--space-4);
   resize: none;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  border: 0;
+  border-radius: 0;
   outline: 0;
-  background: var(--canvas-editor-surface);
+  background: transparent;
   color: var(--color-text);
   font: inherit;
   font-size: var(--text-lg);
@@ -1493,7 +1888,7 @@ button {
   font-weight: var(--weight-regular);
 }
 
-:is(.canvas-media-node, .design-document-node) > .canvas-node-label {
+:is(.canvas-media-node, .design-document-node, .canvas-plugin-node) > .canvas-node-label {
   width: calc(100% * var(--canvas-zoom, 1));
   transform-origin: left bottom;
   scale: var(--canvas-chrome-scale, 1);

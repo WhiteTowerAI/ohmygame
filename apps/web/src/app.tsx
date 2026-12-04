@@ -1,10 +1,11 @@
-// The routes: /login (from `omg open`), /pair (from `omg pair`), / (projects) and /p/<project>.
+// The routes: /login (from `omg open`), /pair (from `omg pair`), / (projects), /p/<project> and /plugins[/<name>].
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { engine } from "./engine.ts";
 import { SignInHost } from "./pages/account.tsx";
 import { Login } from "./pages/login.tsx";
 import { Pair } from "./pages/pair.tsx";
 import { Project } from "./pages/project.tsx";
+import { Plugins } from "./pages/plugins.tsx";
 import { Projects } from "./pages/projects.tsx";
 import { SignedOut } from "./pages/signed-out.tsx";
 
@@ -47,9 +48,16 @@ export function App() {
   // Pages load their data while the check runs: waiting for it first costs a round trip, which a phone feels.
   if (signedIn === false) return <SignedOut />;
   const project = /^\/p\/([^/]+)\/?$/.exec(path);
+  const plugins = /^\/plugins(?:\/([^/]+))?\/?$/.exec(path);
   return (
     <>
-      {project ? <Project key={project[1]} name={decodeURIComponent(project[1]!)} paid={paid} /> : <Projects paid={paid} />}
+      {project ? (
+        <Project key={project[1]} name={decodeURIComponent(project[1]!)} paid={paid} />
+      ) : plugins ? (
+        <Plugins selected={plugins[1] ? decodeURIComponent(plugins[1]) : undefined} />
+      ) : (
+        <Projects paid={paid} />
+      )}
       <SignInHost />
     </>
   );

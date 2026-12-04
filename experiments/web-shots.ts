@@ -4,7 +4,7 @@
 //   bun run build:web && node experiments/web-shots.ts <out-folder> [path[>text] ...]
 //
 // Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first. Sample projects come from `omg new`, and get a
-// playtest so they have covers; meteor-run also gets a few sprites, and a chat with the test entries' fake agent:
+// playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, and a chat with the test entries' fake agent:
 // an earlier turn written into its record, then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole.
 import { execFileSync } from "node:child_process";
@@ -33,6 +33,9 @@ try {
     omg(["play", "--step", "hold right 400", "--settle", "300"], path.join(work, name));
   }
   if (process.env.OMG_SHOTS_EMPTY !== "1") {
+    // The example plugins, for /plugins; fal with its key set, the others without.
+    for (const plugin of ["fal", "openai", "pixel-sprites"]) omg(["plugin", "add", path.join(root, "plugins", plugin), "--yes"]);
+    omg(["plugin", "config", "fal", "apiKey", "not-a-real-key"]);
     const game = path.join(work, "meteor-run");
     for (const [file, color] of [
       ["assets/ship.png", [79, 91, 213]],

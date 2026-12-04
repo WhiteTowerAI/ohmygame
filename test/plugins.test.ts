@@ -106,6 +106,8 @@ describe("installing", () => {
     expect((preview as ConfirmRequired).confirm.text).toContain("Install demo 0.1.0");
     expect((preview as ConfirmRequired).confirm.text).toContain("Reaches: 127.0.0.1");
     expect((preview as ConfirmRequired).confirm.text).toContain("apiKey (The demo key)");
+    // What the web page's install dialog shows.
+    expect((preview as ConfirmRequired).confirm.data).toMatchObject({ name: "demo", version: "0.1.0", source, network: ["127.0.0.1"], keyNotes: { apiKey: "The demo key" }, code: true });
     expect(existsSync(path.join(home, "plugins.json"))).toBe(false);
 
     const added = await client().run("plugin_add", { source }, { yes: true });
@@ -116,6 +118,8 @@ describe("installing", () => {
     const state = JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8"));
     expect(state.plugins.demo).toMatchObject({ source, version: "0.1.0", sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
     expect((await client().run("plugin_list", {})).text).toContain("demo 0.1.0  5 entries  needs apiKey");
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", keys: { apiKey: false }, keyNotes: { apiKey: "The demo key" } }] });
+    await expect(client().run("plugin_add", { source })).rejects.toMatchObject({ confirm: { data: { replaces: "0.1.0" } } });
   });
 
   test("a plugin can't take an engine command's name, and a broken one reports instead of crashing", async () => {

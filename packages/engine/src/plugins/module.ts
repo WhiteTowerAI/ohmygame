@@ -292,7 +292,23 @@ export function pluginsModule(): EngineModule {
         preview: async (input, context) => {
           const staged = await stage(input.source, context.cwd);
           try {
-            return { text: describe(staged.manifest, staged.source, (await readState()).plugins[staged.manifest.name]), data: { name: staged.manifest.name, version: staged.manifest.version, network: staged.manifest.network, secrets: Object.keys(staged.manifest.secrets) } };
+            const { manifest } = staged;
+            const earlier = (await readState()).plugins[manifest.name];
+            return {
+              text: describe(manifest, staged.source, earlier),
+              data: {
+                name: manifest.name,
+                version: manifest.version,
+                description: manifest.description,
+                source: staged.source,
+                ...(earlier ? { replaces: earlier.version } : {}),
+                network: manifest.network,
+                secrets: Object.keys(manifest.secrets),
+                keyNotes: manifest.secrets,
+                code: Boolean(manifest.entries),
+                ...(manifest.ui ? { ui: true } : {}),
+              },
+            };
           } finally {
             await staged.cleanup();
           }
@@ -326,6 +342,7 @@ export function pluginsModule(): EngineModule {
               ...(current ? { description: current.manifest.description, network: current.manifest.network, ...(current.manifest.ui ? { ui: true } : {}) } : {}),
               entries: current?.entries ?? [],
               keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
+              keyNotes: current?.manifest.secrets ?? {},
               problems: current?.problems ?? ["Not loaded"],
             };
           });

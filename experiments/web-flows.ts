@@ -236,7 +236,7 @@ try {
   // A plugin with a panel: it calls its own entry through the page, and nothing else.
   const notes = path.join(work, "notes-plugin");
   mkdirSync(path.join(notes, "ui"), { recursive: true });
-  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", ui: "./ui/panel.html" }));
+  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", ui: "./ui/panel.html", network: ["example.com"], secrets: { token: "A test token" } }));
   writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }];`);
   writeFileSync(
     path.join(notes, "ui", "panel.html"),
@@ -249,8 +249,28 @@ try {
       document.body.style.color = getComputedStyle(document.documentElement).getPropertyValue("--color-text");
     </script></body></html>`,
   );
-  omg(["plugin", "add", notes, "--yes"]);
-  await page.reload();
+  // Added on the plugins page: what it reaches and keeps first, then its key, which only the engine sees.
+  const back = page.url();
+  await page.click(".project-rail .sidebar-brand");
+  await page.click(".sidebar a[href='/plugins']");
+  await page.waitForSelector("text=No plugins yet");
+  await page.click("button:has-text('Add plugin')");
+  await page.fill(".ui-dialog input", notes);
+  await page.click(".ui-dialog button:has-text('Continue')");
+  await page.waitForSelector(".ui-dialog :text('example.com')");
+  await page.waitForSelector(".ui-dialog :text('Its code runs on this computer')");
+  await page.screenshot({ path: path.join(out, "plugin-add.png") });
+  await page.click(".ui-dialog button:has-text('Install')");
+  await page.waitForURL(/\/plugins\/notes$/);
+  await page.waitForSelector(".installed-plugin-row:has-text('Needs a key')");
+  await page.fill("input[type=password]", "secret-123");
+  await page.click("form.plugin-key button:has-text('Save')");
+  await page.waitForSelector("text=token · set");
+  if (!omg(["plugin", "config", "notes", "token"]).includes("token is set")) throw new Error("The key wasn't kept");
+  if ((await page.content()).includes("secret-123")) throw new Error("The page shows the key");
+  await page.screenshot({ path: path.join(out, "plugins.png") });
+  step("Plugins: Add plugin shows what it reaches first, installs, and takes its key, which the page doesn't show again");
+  await page.goto(back);
   await page.click("button[aria-label='Add panel']");
   await page.click("[role=menuitem]:has-text('Notes')");
   const panel = page.frameLocator("iframe.plugin-panel");

@@ -18,6 +18,8 @@ import {
   type IconComponent,
   Leaf,
   PanelToggle,
+  Plug,
+  PlugBold,
   Planet,
   Rocket,
 } from "./icons.ts";
@@ -82,7 +84,7 @@ export function follow(event: React.MouseEvent, to: string): void {
   navigate(to);
 }
 
-export function PageFrame({ active, children }: { active: "projects"; children: ReactNode }) {
+export function PageFrame({ active, children }: { active: "projects" | "plugins"; children: ReactNode }) {
   const { collapsed, narrow } = useSidebarLayout();
   const list = useProjects();
   return (
@@ -112,6 +114,7 @@ export function PageFrame({ active, children }: { active: "projects"; children: 
             active={active === "projects"}
             href="/"
           />
+          <SidebarItem icon={active === "plugins" ? <PlugBold size="md" /> : <Plug size="md" />} label={t("sidebar.plugins")} active={active === "plugins"} href="/plugins" />
         </div>
         {list?.length ? (
           <div className="sidebar-group sidebar-recent">
