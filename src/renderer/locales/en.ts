@@ -2958,7 +2958,7 @@ const en = {
     unavailableHint: "Add Skills from GitHub or this computer for now.",
     stale: "This is the market as it was last read.",
     collections: "Collections",
-    allSkills: "All Skills",
+    skills: "Skills",
     categories: "Categories",
     all: "All",
     installed: "Installed",

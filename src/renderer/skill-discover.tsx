@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import type { ProjectState } from "../shared/contracts.js";
 import { mediaFileInfo } from "../shared/media-files.js";
 import type { MarketSkill, SkillMarketListing } from "../shared/skills.js";
@@ -7,15 +7,16 @@ import { formatBytes } from "./format-bytes.js";
 import { skillDisplayName } from "./composer-mentions.js";
 import { appliesToLabels } from "./plugin-catalog.js";
 import { t } from "./i18n.js";
-import { Skill } from "./icons.js";
+import { ChevronRight, Skill } from "./icons.js";
+import { SkillIcon } from "./skill-media.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { Alert, Button, Dialog, Empty, Field, Select, Spinner } from "./ui/index.js";
 
 const EVERY_PROJECT = "*";
 
 /**
- * Discover: the Skills market's collections, then its Skills as covers, by
- * category. A Skill opens to install it for every project or one project.
+ * Discover: the Skills market's collections, then all its Skills as tiles, by
+ * category; a collection opens to its own. A Skill opens to install it for every project or one project.
  * See docs/skills.md.
  */
 export function SkillDiscover({ listing, error, installed, projects, query, onRetry, onInstalled }: {
@@ -32,6 +33,7 @@ export function SkillDiscover({ listing, error, installed, projects, query, onRe
   const [category, setCategory] = useState<string>();
   const [collection, setCollection] = useState<string>();
   const [open, setOpen] = useState<MarketSkill>();
+  const id = useId();
 
   if (!listing) return error
     ? <Alert tone="danger" title={error} action={<Button size="sm" onClick={onRetry}>{t("common.retry")}</Button>} />
@@ -41,73 +43,107 @@ export function SkillDiscover({ listing, error, installed, projects, query, onRe
     action={<Button onClick={onRetry}>{t("common.retry")}</Button>} />;
 
   const normalized = query.trim().toLowerCase();
-  const browsing = !normalized && !category && !collection;
-  // While browsing, a collection's Skills are behind its card above.
-  const shown = listing.skills.filter((skill) => (!browsing || !skill.collection) && (!category || skill.categories.includes(category))
-    && (!collection || skill.collection === collection)
-    && (!normalized || `${skill.name} ${skillDisplayName(skill.name)} ${skill.description}`.toLowerCase().includes(normalized)));
+  const matches = (skill: MarketSkill) => !normalized
+    || `${skill.name} ${skillDisplayName(skill.name)} ${skill.description}`.toLowerCase().includes(normalized);
+  const chosenCollection = collection ? listing.collections.find(({ id }) => id === collection) : undefined;
   const used = new Set(listing.skills.flatMap((skill) => skill.categories));
   const categories = listing.categories.filter(({ id }) => used.has(id));
-  const chosenCollection = collection ? listing.collections.find(({ id }) => id === collection) : undefined;
+  const titles = new Map(listing.collections.map((each) => [each.id, each.title]));
+  const dialog = open ? <MarketSkillDialog skill={open} listing={listing} projects={projects} installed={installed.has(open.name)}
+    onClose={() => setOpen(undefined)} onInstalled={(target) => {
+      setOpen(undefined);
+      onInstalled(open.name, target);
+    }} /> : null;
+  const tiles = (skills: MarketSkill[], showCollection: boolean) => <ul className="skills-tiles">
+    {skills.map((skill) => <MarketTile key={skill.name} skill={skill} cover={ownCover(skill, listing)} installed={installed.has(skill.name)}
+      collection={showCollection && skill.collection ? titles.get(skill.collection) : undefined} onOpen={() => setOpen(skill)} />)}
+  </ul>;
 
+  // A collection opens in place of the page, its Skills as tiles under it.
+  if (chosenCollection) {
+    const shown = listing.skills.filter((skill) => skill.collection === chosenCollection.id && matches(skill));
+    return <div className="skills-discover">
+      <nav className="skill-detail-breadcrumb" aria-label={t("ui.breadcrumb")}>
+        <button type="button" onClick={() => setCollection(undefined)}>{t("skills.discoverTab")}</button>
+        <ChevronRight size="sm" aria-hidden="true" />
+        <span>{chosenCollection.title}</span>
+      </nav>
+      <header className="skills-collection-chosen">
+        <MarketCover cover={chosenCollection.cover} name={chosenCollection.title} />
+        <div>
+          <h2>{chosenCollection.title}</h2>
+          <span className="skills-collection-count">{t("skills.count", { count: chosenCollection.skills.length })}</span>
+          <p>{chosenCollection.description}</p>
+        </div>
+      </header>
+      {shown.length ? tiles(shown, false) : <Empty title={t("skills.noMatch")} />}
+      {dialog}
+    </div>;
+  }
+
+  // Collections stay put above the Skills whatever the category, so choosing one doesn't move the page.
+  const collections = listing.collections.filter((each) => !normalized
+    || `${each.title} ${each.description}`.toLowerCase().includes(normalized)
+    || listing.skills.some((skill) => skill.collection === each.id && matches(skill)));
+  const shown = listing.skills.filter((skill) => (!category || skill.categories.includes(category)) && matches(skill));
   return <div className="skills-discover">
     {listing.stale ? <Alert tone="info" title={t("skillDiscover.stale")} /> : null}
-    {browsing && listing.collections.length ? <section className="skills-collections" aria-label={t("skillDiscover.collections")}>
-      {listing.collections.map((each) => <button key={each.id} type="button" className="skills-collection" onClick={() => setCollection(each.id)}>
-        <MarketCover cover={each.cover} name={each.title} />
-        <span className="skills-collection-text">
-          <strong>{each.title}</strong>
-          <span className="skills-collection-count">{t("skills.count", { count: each.skills.length })}</span>
-          <span className="skills-collection-description">{each.description}</span>
-        </span>
-      </button>)}
-    </section> : null}
-    {chosenCollection ? <div className="skills-collection-chosen">
-      <MarketCover cover={chosenCollection.cover} name={chosenCollection.title} />
-      <div><strong>{chosenCollection.title}</strong><span>{chosenCollection.description}</span></div>
-      <Button size="sm" variant="ghost" onClick={() => setCollection(undefined)}>{t("skillDiscover.allSkills")}</Button>
-    </div> : null}
-    {categories.length ? <div className="skills-chips" role="group" aria-label={t("skillDiscover.categories")}>
-      <button type="button" className="skills-chip" aria-pressed={!category} onClick={() => setCategory(undefined)}>{t("skillDiscover.all")}</button>
-      {categories.map((each) => <button key={each.id} type="button" className="skills-chip" aria-pressed={category === each.id}
-        onClick={() => setCategory(category === each.id ? undefined : each.id)}>{each.name}</button>)}
-    </div> : null}
-    {/* A collection's Skills share its cover, shown once above, so they're rows. */}
-    {shown.length ? chosenCollection ? <ul className="skills-list">
-      {shown.map((skill) => <li key={skill.name} className="skills-row">
-        <button type="button" className="skills-row-open" onClick={() => setOpen(skill)}>
-          <span className="skills-row-text">
-            <span className="skills-row-title">
-              <strong>{skillDisplayName(skill.name)}</strong>
-              {installed.has(skill.name) ? <span className="skills-row-mark">{t("skillDiscover.installed")}</span> : null}
-            </span>
-            <span className="skills-row-description">{skill.description}</span>
+    {collections.length ? <section className="skills-section" aria-labelledby={`${id}-collections`}>
+      <h2 id={`${id}-collections`} className="skills-section-title">{t("skillDiscover.collections")}</h2>
+      <div className="skills-collections">
+        {collections.map((each) => <button key={each.id} type="button" className="skills-collection" onClick={() => setCollection(each.id)}>
+          <MarketCover cover={each.cover} name={each.title} />
+          <span className="skills-collection-text">
+            <strong>{each.title}</strong>
+            <span className="skills-collection-count">{t("skills.count", { count: each.skills.length })}</span>
+            <span className="skills-collection-description">{each.description}</span>
           </span>
-        </button>
-      </li>)}
-    </ul> : <ul className="skills-cards">
-      {shown.map((skill) => <MarketCard key={skill.name} skill={skill} installed={installed.has(skill.name)} onOpen={() => setOpen(skill)} />)}
-    </ul> : browsing && listing.collections.length ? null : <Empty fill title={t("skills.noMatch")} />}
-    {open ? <MarketSkillDialog skill={open} listing={listing} projects={projects} installed={installed.has(open.name)}
-      onClose={() => setOpen(undefined)} onInstalled={(target) => {
-        setOpen(undefined);
-        onInstalled(open.name, target);
-      }} /> : null}
+        </button>)}
+      </div>
+    </section> : null}
+    <section className="skills-section" aria-labelledby={`${id}-skills`}>
+      <h2 id={`${id}-skills`} className="skills-section-title">{t("skillDiscover.skills")}</h2>
+      {categories.length ? <div className="skills-chips" role="group" aria-label={t("skillDiscover.categories")}>
+        <button type="button" className="skills-chip" aria-pressed={!category} onClick={() => setCategory(undefined)}>{t("skillDiscover.all")}</button>
+        {categories.map((each) => <button key={each.id} type="button" className="skills-chip" aria-pressed={category === each.id}
+          onClick={() => setCategory(category === each.id ? undefined : each.id)}>{each.name}</button>)}
+      </div> : null}
+      {shown.length ? tiles(shown, true) : <Empty title={t("skills.noMatch")} />}
+    </section>
+    {dialog}
   </div>;
 }
 
-function MarketCard({ skill, installed, onOpen }: { skill: MarketSkill; installed: boolean; onOpen: () => void }): ReactNode {
+/**
+ * A Skill's own cover: one a collection's Skill only borrows from its
+ * collection would be the same picture on every tile.
+ */
+function ownCover(skill: MarketSkill, listing: SkillMarketListing): string | undefined {
+  const borrowed = skill.collection ? listing.collections.find(({ id }) => id === skill.collection)?.cover : undefined;
+  return skill.cover && skill.cover !== borrowed ? skill.cover : undefined;
+}
+
+function MarketTile({ skill, cover, installed, collection, onOpen }: {
+  skill: MarketSkill;
+  cover?: string;
+  installed: boolean;
+  /** Its collection's title, where the tile isn't already under it. */
+  collection?: string;
+  onOpen: () => void;
+}): ReactNode {
   const [playing, setPlaying] = useState(false);
-  return <li className="skills-card">
-    <button type="button" className="skills-card-open" onClick={onOpen}
+  const media = cover || skill.motion;
+  return <li className="skills-tile">
+    <button type="button" className="skills-tile-open" onClick={onOpen}
       onPointerEnter={() => setPlaying(true)} onPointerLeave={() => setPlaying(false)} onFocus={() => setPlaying(true)} onBlur={() => setPlaying(false)}>
-      <MarketCover cover={skill.cover} motion={playing ? skill.motion : undefined} name={skill.name} />
-      <span className="skills-card-text">
-        <span className="skills-card-title">
+      {media ? <MarketCover cover={cover} motion={playing ? skill.motion : undefined} name={skill.name} /> : <SkillIcon />}
+      <span className="skills-tile-text">
+        <span className="skills-tile-title">
           <strong>{skillDisplayName(skill.name)}</strong>
           {installed ? <span className="skills-row-mark">{t("skillDiscover.installed")}</span> : null}
         </span>
-        <span className="skills-card-description">{skill.description}</span>
+        <span className="skills-tile-description">{skill.description}</span>
+        {collection ? <span className="skills-tile-collection">{collection}</span> : null}
       </span>
     </button>
   </li>;
@@ -144,14 +180,14 @@ function MarketSkillDialog({ skill, listing, projects, installed, onClose, onIns
     }
   }
 
+  const cover = ownCover(skill, listing);
+  // Short facts side by side; the Skills it brings along take a line of their own.
   const facts: [string, ReactNode][] = [
     ...(collection ? [[t("skillDiscover.collection"), collection.title] as [string, ReactNode]] : []),
     ...(categories.length ? [[t("skillDiscover.categories"), categories.join(" · ")] as [string, ReactNode]] : []),
-    ...(skill.links?.length ? [[t("skillDiscover.installsWith"), skill.links.map(skillDisplayName).join(" · ")] as [string, ReactNode]] : []),
     ...(skill.projectTypes ? [[t("skills.worksWith"), appliesToLabels(skill.projectTypes).join(" · ")] as [string, ReactNode]] : []),
-    [t("skills.call"), <code>${skill.name}</code>],
     [t("skills.size"), formatBytes(skill.size)],
-    ...(skill.scripts ? [[t("skills.scripts"), t("skills.scriptsHint")] as [string, ReactNode]] : []),
+    [t("skills.call"), <code>${skill.name}</code>],
   ];
   return <Dialog open size="md" onClose={() => { if (!busy) onClose(); }} title={skillDisplayName(skill.name)} description={skill.description}
     footer={<>
@@ -160,9 +196,12 @@ function MarketSkillDialog({ skill, listing, projects, installed, onClose, onIns
         onClick={() => void install(taken)}>{taken ? t("skillAdd.replace") : t("skillDiscover.install")}</Button>
     </>}>
     <div className="skills-market-dialog">
-      <MarketCover cover={skill.cover} motion={skill.motion} name={skill.name} large />
-      <dl className="skill-detail-facts">
+      {cover || skill.motion ? <MarketCover cover={cover} motion={skill.motion} name={skill.name} large /> : null}
+      <dl className="skills-market-facts">
         {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+        {skill.links?.length ? <div className="skills-market-facts-wide"><dt>{t("skillDiscover.installsWith")}</dt>
+          <dd>{skill.links.map(skillDisplayName).join(" · ")}</dd></div> : null}
+        {skill.scripts ? <div className="skills-market-facts-wide"><dt>{t("skills.scripts")}</dt><dd>{t("skills.scriptsHint")}</dd></div> : null}
       </dl>
       {installed ? <p className="skills-market-installed">{t("skillDiscover.installedHint")}</p> : null}
       <Field label={t("skillAdd.where")}>{({ id }) => <Select id={id} label={t("skillAdd.where")} value={where} disabled={busy}

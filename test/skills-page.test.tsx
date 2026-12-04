@@ -202,7 +202,7 @@ describe("SkillsPage", () => {
     expect(onTryPlugin).toHaveBeenCalledWith({ skillRequest: "conversation" }, "", "p2");
   });
 
-  it("opens on Discover once the market has Skills: collections, then single Skills by category, and installs one where it's chosen", async () => {
+  it("opens on Discover once the market has Skills: collections, then every Skill by category, and installs one where it's chosen", async () => {
     market = {
       status: "ok",
       categories: [{ id: "assets", name: "Assets" }, { id: "testing", name: "Testing" }, { id: "story", name: "Story" }],
@@ -210,27 +210,36 @@ describe("SkillsPage", () => {
       skills: [
         marketSkill("palette-pick", { cover: "assets/palette.png" }),
         marketSkill("hit-feel", { categories: ["testing"] }),
-        marketSkill("lead", { collection: "kit", links: ["helper"], categories: ["testing"] }),
+        marketSkill("lead", { collection: "kit", links: ["helper"], categories: ["testing"], cover: "assets/kit.png" }),
         marketSkill("helper", { collection: "kit" }),
       ],
     };
     await render();
-    const cards = () => [...host.querySelectorAll(".skills-card strong")].map((title) => title.textContent);
+    const tiles = () => [...host.querySelectorAll(".skills-tile strong")].map((title) => title.textContent);
+    const collections = () => [...host.querySelectorAll(".skills-collection strong")].map((title) => title.textContent);
     expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Discover");
-    expect([...host.querySelectorAll(".skills-collection strong")].map((title) => title.textContent)).toEqual(["Kit"]);
-    // A collection's Skills are behind its card; Hit Feel is installed already.
-    expect(cards()).toEqual(["Palette Pick", "Hit Feel"]);
-    expect(host.querySelector(".skills-card")?.textContent).not.toContain("Installed");
-    expect([...host.querySelectorAll(".skills-card")][1]!.textContent).toContain("Installed");
-    // Only categories with Skills are offered.
+    expect(collections()).toEqual(["Kit"]);
+    // Every Skill, a collection's too, under its collection's name; Hit Feel is installed already.
+    expect(tiles()).toEqual(["Palette Pick", "Hit Feel", "Lead", "Helper"]);
+    const tile = (name: string) => [...host.querySelectorAll(".skills-tile")].find((each) => each.querySelector("strong")?.textContent === name)!;
+    expect(tile("Palette Pick").textContent).not.toContain("Installed");
+    expect(tile("Hit Feel").textContent).toContain("Installed");
+    expect(tile("Lead").querySelector(".skills-tile-collection")?.textContent).toBe("Kit");
+    // A Skill's own cover shows; one borrowed from its collection doesn't.
+    expect(tile("Palette Pick").querySelector(".skills-market-cover")).not.toBeNull();
+    expect(tile("Lead").querySelector(".skills-market-cover")).toBeNull();
+    // Only categories with Skills are offered, and one filters the Skills, not the collections.
     expect([...host.querySelectorAll(".skills-chip")].map((chip) => chip.textContent)).toEqual(["All", "Assets", "Testing"]);
     await act(async () => button("Testing", host)!.click());
-    expect(cards()).toEqual(["Hit Feel", "Lead"]);
+    expect(tiles()).toEqual(["Hit Feel", "Lead"]);
+    expect(collections()).toEqual(["Kit"]);
     await act(async () => button("All", host)!.click());
 
     await act(async () => host.querySelector<HTMLButtonElement>(".skills-collection")!.click());
-    expect([...host.querySelectorAll(".skills-row-title strong")].map((title) => title.textContent)).toEqual(["Lead", "Helper"]);
-    await act(async () => host.querySelector<HTMLButtonElement>(".skills-row-open")!.click());
+    expect(host.querySelector(".skills-collection-chosen h2")?.textContent).toBe("Kit");
+    expect(tiles()).toEqual(["Lead", "Helper"]);
+    expect(host.querySelector(".skills-tile-collection")).toBeNull();
+    await act(async () => tile("Lead").querySelector<HTMLButtonElement>(".skills-tile-open")!.click());
     const dialog = () => document.querySelector('[role="dialog"]')!;
     expect(dialog().textContent).toContain("Installs withHelper");
     const where = dialog().querySelector<HTMLButtonElement>('button[aria-label="Use in"]')!;

@@ -187,10 +187,13 @@ archive holding a Skill its release doesn't name is refused. Pictures come
 only by a name the index lists for a Skill that is listed, checked against the
 digest in it. Each market address keeps its own saved index.
 
-**Discover** shows the collections first, then the Skills that aren't in one,
-as covers whose moving preview plays on hover, with a filter for each category
-that has Skills. A collection opens to its Skills. A Skill opens to its cover,
-facts and where to install it: for every project or one project. Installing
+**Discover** shows the collections first, then every Skill, theirs too, as
+tiles with a filter for each category that has Skills. A category filters only
+the Skills, so the collections stay where they are. A tile shows the Skill's
+own cover, whose moving preview plays on hover, else the Skill mark: a cover a
+Skill borrows from its collection isn't repeated on each tile. A collection
+opens to its Skills. A Skill opens to its own cover, facts and where to install
+it: for every project or one project. Installing
 brings the Skills it links to (`links` in the index), and those they link to,
 except ones installed there already; it fails when the market lacks one.
 **Replace** replaces only the Skill that was opened. It records `{ type: "market", version }` as their source with

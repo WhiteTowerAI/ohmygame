@@ -2912,7 +2912,7 @@ const zhCN: typeof en = {
     unavailableHint: "可以先从 GitHub 或这台电脑添加技能。",
     stale: "这是上次读到的市场。",
     collections: "合集",
-    allSkills: "全部技能",
+    skills: "技能",
     categories: "分类",
     all: "全部",
     installed: "已安装",

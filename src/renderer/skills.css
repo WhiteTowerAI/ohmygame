@@ -273,12 +273,26 @@
   min-width: 0;
 }
 
-/* Discover: the market's collections, its categories and its Skills as covers. See skill-discover.tsx. */
+/* Discover: the market's collections, then its Skills as tiles by category. See skill-discover.tsx. */
 .skills-discover {
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
   min-width: 0;
+}
+
+.skills-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.skills-section-title {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
 }
 
 .skills-collections {
@@ -307,7 +321,7 @@
 }
 
 .skills-collection:focus-visible,
-.skills-card-open:focus-visible,
+.skills-tile-open:focus-visible,
 .skills-chip:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
@@ -336,7 +350,7 @@
 }
 
 .skills-collection-description,
-.skills-card-description {
+.skills-tile-description {
   display: -webkit-box;
   overflow: hidden;
   color: var(--color-text-secondary);
@@ -348,8 +362,7 @@
 .skills-collection-chosen {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-4);
 }
 
 .skills-collection-chosen > div {
@@ -357,19 +370,23 @@
   flex: 1;
   gap: var(--space-1);
   min-width: 0;
+  max-width: 640px;
 }
 
 .skills-collection-chosen .skills-market-cover {
   flex: none;
-  width: 160px;
+  width: 180px;
 }
 
-.skills-collection-chosen strong {
-  font-size: var(--text-md);
+.skills-collection-chosen h2 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
 }
 
-.skills-collection-chosen span {
+.skills-collection-chosen p {
+  margin: var(--space-1) 0 0;
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
 }
@@ -401,22 +418,29 @@
   color: var(--color-text);
 }
 
-.skills-cards {
+/* A market Skill: its own cover, else the Skill mark, beside its name and what it does. */
+.skills-tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: var(--space-6) var(--space-4);
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: var(--space-3);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.skills-card-open {
+.skills-tile {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+  min-width: 0;
+}
+
+.skills-tile-open {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
   width: 100%;
-  padding: 0;
-  border: 0;
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: transparent;
   color: inherit;
@@ -425,30 +449,41 @@
   cursor: pointer;
 }
 
-.skills-card-open:hover .skills-market-cover {
-  box-shadow: var(--shadow-raised);
+.skills-tile-open:hover {
+  background: var(--color-hover);
 }
 
-.skills-card-text {
+.skills-tile-open .skills-market-cover {
+  flex: none;
+  width: 72px;
+  border-radius: var(--radius-sm);
+}
+
+.skills-tile-text {
   display: grid;
   gap: var(--space-1);
   min-width: 0;
 }
 
-.skills-card-title {
+.skills-tile-title {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
   min-width: 0;
 }
 
-.skills-card-title strong {
+.skills-tile-title strong {
   overflow: hidden;
   color: var(--color-text);
   font-size: var(--text-md);
   font-weight: var(--weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.skills-tile-collection {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
 }
 
 /* A market cover at 3:2, as the market's covers are made. */
@@ -479,6 +514,41 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+}
+
+/* The install dialog's facts, side by side. */
+.skills-market-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--space-3) var(--space-4);
+  margin: 0;
+}
+
+.skills-market-facts > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.skills-market-facts-wide {
+  grid-column: 1 / -1;
+}
+
+.skills-market-facts dt {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.skills-market-facts dd {
+  margin: 0;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  text-overflow: ellipsis;
+}
+
+.skills-market-facts code {
+  font-family: var(--font-mono);
 }
 
 .skills-market-installed {
