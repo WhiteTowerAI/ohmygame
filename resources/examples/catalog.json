@@ -2,7 +2,7 @@
   "version": 2,
   "source": {
     "repository": "WhiteTowerAI/ohmygame-examples",
-    "commit": "37c8d5c1b89305f8ec48cc8dc5006cf839290ded"
+    "commit": "8d5cb482c1a9b5e952f212704ff3489a2f114917"
   },
   "examples": [
     {
@@ -41,7 +41,7 @@
       "id": "circuit-craftsman",
       "type": "web-game",
       "name": "Circuit Craftsman",
-      "description": "Rotate circuit tiles to light every bulb across 40 handcrafted puzzles. Phaser, TypeScript and Vite, with English and Chinese interfaces.",
+      "description": "Turn the wires on a circuit board until every bulb lights, across 40 boards from 4×4 to 7×7. Phaser, TypeScript and Vite, in English and Chinese.",
       "directory": "circuit-craftsman/files",
       "cover": "circuit-craftsman/cover.webp",
       "play": "circuit-craftsman/play"
@@ -50,7 +50,7 @@
       "id": "tidal-workshop",
       "type": "web-game",
       "name": "Tidal Workshop",
-      "description": "Build a cozy floating harbor: salvage scrap, craft parts, ship cargo and automate production. Explore islands and earn permanent voyage rewards. Phaser, TypeScript and Vite.",
+      "description": "Steer a salvage tug around the harbor, tow a growing line of salvage home before low tide, and upgrade the tug between tides. Phaser, TypeScript and Vite.",
       "directory": "tidal-workshop/files",
       "cover": "tidal-workshop/cover.webp",
       "play": "tidal-workshop/play"
@@ -59,7 +59,7 @@
       "id": "ember-route",
       "type": "web-game",
       "name": "Ember Route",
-      "description": "Forge a deck and manage Heat and Vent through a twelve-floor roguelike journey with branching routes, events, shops and a boss. Phaser, TypeScript and Vite.",
+      "description": "A furnace deckbuilder: every card adds heat, hit hard while Blazing and vent the rest into Steam on a ten-stop rail line to the Cold Engine. Phaser, TypeScript and Vite.",
       "directory": "ember-route/files",
       "cover": "ember-route/cover.webp",
       "play": "ember-route/play"
@@ -68,7 +68,7 @@
       "id": "wetland-birdwatching",
       "type": "web-game",
       "name": "Wetland Birdwatching",
-      "description": "Photograph birds in a procedurally generated wetland to fill your field journal. Three.js, Vite and TypeScript.",
+      "description": "Walk a procedurally generated wetland, raise your binoculars and photograph blackbirds and a gray magpie in action to fill your field journal. Three.js, TypeScript and Vite, in Chinese and English.",
       "directory": "wetland-birdwatching/files",
       "cover": "wetland-birdwatching/cover.webp",
       "play": "wetland-birdwatching/play"
