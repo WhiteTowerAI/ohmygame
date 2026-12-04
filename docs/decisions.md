@@ -4,6 +4,19 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **The engine owns projects; the old app learns of one when a bridged
+  command first needs it.** `omg init` writes `ohmygame.json` as
+  `{"type": "general"}`, the old app's own format for a web game, so the old
+  app accepts the folder; Next will define its own fields when it needs them.
+  `omg new <folder>` copies a small playable template with the playtest hook.
+  A bridged call that answers "no project" while the folder has the file
+  registers it (`POST /projects`) and runs again; nothing ran the first time,
+  so the retry is safe even for paid calls. Replaces the bridge's own `init`.
+- **`--save-as` on media commands copies the result into the project.** The
+  old tools name the saved file in their text ("… saved to <path>",
+  "Saved <path>"); the bridge copies it, keeps the real extension and says
+  when it differs, and refuses targets outside the project. In H1 every agent
+  copied files by hand.
 - **`omg play` drives the system's Chromium through playwright-core; no
   browser ships yet.** Order: `OMG_BROWSER`, a Playwright headless shell
   already downloaded, then installed Chrome, Chromium, Edge or Brave. Without

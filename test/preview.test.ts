@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { previewModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { previewModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
 let game: string;
@@ -32,7 +32,7 @@ beforeEach(async () => {
   writeFileSync(path.join(game, "src", "main.js"), "console.log(1)");
   writeFileSync(path.join(home, "secret.txt"), "secret");
   symlinkSync(path.join(home, "secret.txt"), path.join(game, "leak.txt"));
-  engine = await startEngine({ home, modules: [previewModule()] });
+  engine = await startEngine({ home, modules: [projectModule(), previewModule()] });
 });
 
 afterEach(async () => {
@@ -110,5 +110,26 @@ describe("play", () => {
     if (!("job" in started)) throw new Error("expected a job");
     const cancelled = await client().cancel(started.job.id);
     expect(cancelled).toMatchObject({ ok: false, error: { code: "cancelled" } });
+  }, 60_000);
+});
+
+describe("projects", () => {
+  test("init marks a folder once; a folder inside a project is already one", async () => {
+    const plain = path.join(home, "plain");
+    mkdirSync(path.join(plain, "inner"), { recursive: true });
+    expect((await client(plain).run("project_init", {})).text).toBe("Made plain a project.");
+    expect(JSON.parse(readFileSync(path.join(plain, "ohmygame.json"), "utf8"))).toEqual({ type: "general" });
+    expect((await client(path.join(plain, "inner")).run("project_init", {})).text).toBe(`${plain} is already a project.`);
+    expect(readdirSync(path.join(plain, "inner"))).toEqual([]);
+  });
+
+  test("new makes a game that plays, and won't write over files", async () => {
+    const made = await client(home).run("project_new", { folder: "my game" });
+    expect(made.text).toBe('Made my game: .gitignore, game.js, index.html, ohmygame.json.\nNext: cd "my game" && omg play');
+    const result = await client(path.join(home, "my game")).run("play", { step: ["hold right 400"], settle: 300 });
+    const data = result.data as { title: string; errors: string[]; failedRequests: string[]; state: { score: number; player: { x: number } } };
+    expect(data).toMatchObject({ title: "New game", errors: [], failedRequests: [], state: { score: expect.any(Number) } });
+    expect(data.state.player.x).toBeGreaterThan(480 - 12 + 20);
+    await expect(client(home).run("project_new", { folder: "game" })).rejects.toMatchObject({ body: { code: "conflict" } });
   }, 60_000);
 });

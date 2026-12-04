@@ -1,7 +1,7 @@
 // Stands in for the old OhMyGame daemon in tests: the same start-up contract,
 // `/external-mcp` with sessions, roots and jobs, and `POST /projects`.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import path from "node:path";
 
@@ -155,8 +155,9 @@ const server = createServer(async (request, response) => {
     if (existing) return send(200, existing);
     const project = { id: randomUUID(), name: input.name, type: input.type, workspacePath };
     projects.push(project);
-    // The real app writes the project file too.
-    writeFileSync(path.join(workspacePath, "ohmygame.json"), `${JSON.stringify({ type: input.type })}\n`);
+    note(`POST /projects ${workspacePath}`);
+    // The real app names the type in a folder that has no project file yet.
+    if (!existsSync(path.join(workspacePath, "ohmygame.json"))) writeFileSync(path.join(workspacePath, "ohmygame.json"), `${JSON.stringify({ type: "general" })}\n`);
     return send(201, project);
   }
   send(404, { error: "Not found" });

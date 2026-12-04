@@ -10,7 +10,7 @@ import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { LegacyDaemon, sourceCommand, type LegacyRunning } from "./daemon.ts";
 import { copyFile, mkdir } from "node:fs/promises";
-import { projectRoot } from "../preview/module.ts";
+import { findProject, projectRoot } from "../project/module.ts";
 import { defaultAppFolder, importSettings } from "./import-settings.ts";
 import { LegacyMcpClient, type McpTool, type McpToolResult } from "./mcp.ts";
 
@@ -100,12 +100,27 @@ export function legacyModule(options: LegacyOptions = {}): EngineModule {
       }
     };
     const client = new LegacyMcpClient(async () => (await start()).mcp);
+    /** Tells the old app about the project `cwd` is in, the first time a bridged command needs it. */
+    const register = async (cwd: string | undefined): Promise<boolean> => {
+      const root = cwd && (await findProject(cwd));
+      if (!root) return false;
+      const legacy = await start();
+      const response = await fetch(`${legacy.url}/projects`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${legacy.appToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ name: path.basename(root), type: "web-game", workspacePath: root }),
+      });
+      const body = (await response.json().catch(() => ({}))) as { id?: string; error?: string };
+      if (!response.ok || !body.id) throw new EngineError("failed", `The OhMyGame app could not open this project: ${body.error ?? `HTTP ${response.status}`}`);
+      client.reset();
+      return true;
+    };
 
     const registerTools = () => {
       if (!existsSync(toolsFile)) return;
       try {
         const { tools } = JSON.parse(readFileSync(toolsFile, "utf8")) as { tools: McpTool[] };
-        const entries = tools.flatMap((tool) => toolEntry(tool, client) ?? []);
+        const entries = tools.flatMap((tool) => toolEntry(tool, client, register) ?? []);
         const signature = entries.map((entry) => JSON.stringify(entry.descriptor)).join("\n");
         if (signature === registered) return;
         registered = signature;
@@ -121,7 +136,7 @@ export function legacyModule(options: LegacyOptions = {}): EngineModule {
       log(`legacy bridge: ${lastError}`);
     };
 
-    catalog.register(...coreEntries({ start, client, stop: () => daemon?.stop() ?? Promise.resolve(), running: () => !!daemon?.running, lastError: () => lastError, dataDirectory, home, config, launch }));
+    catalog.register(...coreEntries({ client, stop: () => daemon?.stop() ?? Promise.resolve(), running: () => !!daemon?.running, lastError: () => lastError, dataDirectory, home, config, launch }));
     registerTools();
     // First run: start the daemon in the background so its commands appear.
     if (!existsSync(toolsFile) && launch())
@@ -143,7 +158,9 @@ export function legacyModule(options: LegacyOptions = {}): EngineModule {
   };
 }
 
-function toolEntry(tool: McpTool, client: LegacyMcpClient): Entry | undefined {
+type Register = (cwd: string | undefined) => Promise<boolean>;
+
+function toolEntry(tool: McpTool, client: LegacyMcpClient, register: Register): Entry | undefined {
   const mapping = MAPPINGS[tool.name];
   if (mapping === "hidden") return undefined;
   const known = mapping ?? {
@@ -171,7 +188,7 @@ function toolEntry(tool: McpTool, client: LegacyMcpClient): Entry | undefined {
     ...(known.experimental ? { experimental: true } : {}),
     run: async (input, context) => {
       const { [SAVE_AS]: saveAs, ...rest } = input as Record<string, unknown>;
-      const result = await callTool(client, tool.name, rest, context, known.risk === "paid");
+      const result = await callTool(client, register, tool.name, rest, context, known.risk === "paid");
       return typeof saveAs === "string" ? saveCopy(result, saveAs, context.cwd) : result;
     },
   });
@@ -183,9 +200,11 @@ function toolEntry(tool: McpTool, client: LegacyMcpClient): Entry | undefined {
  * aborted mid-request: the daemon would keep the generation running without
  * telling us its job, so a cancel waits for the answer and cancels the job.
  */
-async function callTool(client: LegacyMcpClient, name: string, input: unknown, context: CallContext, paid: boolean): Promise<CallResult> {
+async function callTool(client: LegacyMcpClient, register: Register, name: string, input: unknown, context: CallContext, paid: boolean): Promise<CallResult> {
   const { cwd, signal } = context;
   let result = await client.callTool(cwd, name, input, paid ? undefined : signal);
+  // Nothing ran yet, so trying again once the app knows the project is safe.
+  if (result.isError && textOf(result).includes(NO_PROJECT) && (await register(cwd))) result = await client.callTool(cwd, name, input, paid ? undefined : signal);
   for (;;) {
     const job = runningJob(result);
     if (!job) break;
@@ -230,11 +249,15 @@ function runningJob(result: McpToolResult): string | undefined {
   return STILL_RUNNING.exec(text)?.[1];
 }
 
-function toResult(result: McpToolResult): CallResult {
-  const text = (result.content ?? [])
+function textOf(result: McpToolResult): string {
+  return (result.content ?? [])
     .filter((part) => part.type === "text" && part.text)
     .map((part) => part.text)
     .join("\n");
+}
+
+function toResult(result: McpToolResult): CallResult {
+  const text = textOf(result);
   if (result.isError) {
     if (text.includes(NO_PROJECT))
       throw new EngineError("conflict", "This folder is not an OhMyGame project.", { next: "omg init" });
@@ -271,7 +294,6 @@ function firstSentence(text: string): string {
 }
 
 interface CoreOptions {
-  start: () => Promise<LegacyRunning>;
   client: LegacyMcpClient;
   stop: () => Promise<void>;
   running: () => boolean;
@@ -285,35 +307,6 @@ interface CoreOptions {
 /** Entries the bridge adds besides the old tools. */
 function coreEntries(options: CoreOptions): Entry[] {
   return [
-    defineEntry({
-      name: "project_init",
-      command: ["init"],
-      summary: "Make this folder an OhMyGame project",
-      description: "Registers the working folder as a project, so project commands such as `omg gen image` work in it. A folder that is already a project stays as it is.",
-      risk: "write",
-      scope: "global",
-      input: Type.Object({
-        name: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "Project name; the folder's name if left out" })),
-        type: Type.Union([Type.Literal("web-game"), Type.Literal("general"), Type.Literal("asset-canvas")], { default: "web-game", description: "What kind of project" }),
-      }),
-      async run(input, context) {
-        if (!context.cwd) throw new EngineError("invalid_input", "No working folder was sent with the call.");
-        const legacy = await options.start();
-        const response = await fetch(`${legacy.url}/projects`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${legacy.appToken}`, "content-type": "application/json" },
-          body: JSON.stringify({ name: input.name ?? path.basename(context.cwd), type: input.type, workspacePath: context.cwd }),
-        });
-        const body = (await response.json()) as { id?: string; name?: string; type?: string; workspacePath?: string; error?: string };
-        if (!response.ok || !body.id) throw new EngineError(response.status === 400 ? "invalid_input" : "failed", body.error ?? `Could not create the project (HTTP ${response.status})`);
-        const existed = response.status === 200;
-        options.client.reset();
-        return {
-          text: existed ? `${body.name} is already a project.` : `Made ${body.name} a ${body.type} project.`,
-          data: { project: { id: body.id, name: body.name, type: body.type, workspacePath: body.workspacePath }, created: !existed },
-        };
-      },
-    }),
     defineEntry({
       name: "dev_import_settings",
       command: ["dev", "import-settings"],

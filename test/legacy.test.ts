@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
-import { legacyModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { EngineClient } from "../packages/client/src/index.ts";
+import { legacyModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import type { Catalog } from "../packages/protocol/src/index.ts";
 
 const fake = path.resolve(import.meta.dirname, "fixtures/fake-legacy.ts");
@@ -30,7 +30,7 @@ beforeEach(async () => {
   home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-legacy-")));
   game = path.join(home, "我的游戏");
   mkdirSync(game);
-  engine = await startEngine({ home, modules: [legacyModule({ command: { command: [process.execPath, fake], cwd: home } })] });
+  engine = await startEngine({ home, modules: [projectModule(), legacyModule({ command: { command: [process.execPath, fake], cwd: home } })] });
 });
 
 afterEach(async () => {
@@ -40,7 +40,7 @@ afterEach(async () => {
 describe("legacy bridge", () => {
   test("the first run starts the daemon and its tools become commands", async () => {
     const list = await commands();
-    expect(list).toEqual(expect.arrayContaining(["gen image", "projects", "legacy mystery-tool", "init", "legacy status"]));
+    expect(list).toEqual(expect.arrayContaining(["gen image", "projects", "legacy mystery-tool", "legacy status"]));
     // Job tools are Next's own, and the folder picks the project.
     expect(list).not.toContain("legacy wait-job");
     const image = engine.catalog.get("legacy_generate_image")!.descriptor;
@@ -63,13 +63,15 @@ describe("legacy bridge", () => {
     await expect(client().run("legacy_generate_image", { prompt: "a cat", saveAs: "../elsewhere.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
   });
 
-  test("project commands need a project, which init makes", async () => {
+  test("project commands need a project, which init makes and the app learns of when first needed", async () => {
     await commands();
     await expect(client().run("legacy_generate_image", { prompt: "a cat" })).rejects.toMatchObject({ body: { code: "conflict", next: "omg init" } });
-    expect((await client().run("project_init", {})).text).toBe("Made 我的游戏 a web-game project.");
-    expect((await client().run("project_init", {})).text).toBe("我的游戏 is already a project.");
+    expect((await client().run("project_init", {})).text).toBe("Made 我的游戏 a project.");
+    expect((await client().run("project_init", {})).text).toBe(`${game} is already a project.`);
+    expect(calls().some((line) => line.startsWith("POST /projects"))).toBe(false);
     const result = await client().run("legacy_generate_image", { prompt: "a cat", aspectRatio: "16:9" });
     expect(result).toMatchObject({ text: "Generated image saved to assets/image.png in 我的游戏", data: { files: ["assets/image.png"] } });
+    expect(calls().filter((line) => line.startsWith("POST /projects"))).toEqual([`POST /projects ${game}`]);
     // A folder inside the project counts too.
     mkdirSync(path.join(game, "src"));
     expect((await client(path.join(game, "src")).run("legacy_generate_image", { prompt: "a dog" })).text).toContain("我的游戏");
@@ -132,9 +134,7 @@ describe("legacy bridge", () => {
     await engine.close();
     const bare = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-legacy-bare-")));
     engine = await startEngine({ home: bare, modules: [legacyModule()] });
-    await expect(client(bare).run("project_init", {})).rejects.toSatisfy(
-      (error: unknown) => error instanceof EngineCallError && error.body.code === "unavailable" && !!error.body.next?.startsWith("omg config set legacy.root"),
-    );
+    expect((await client(bare).run("legacy_status", {})).text).toContain("not set up; run `omg config set legacy.root");
   });
 });
 

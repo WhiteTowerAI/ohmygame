@@ -16,8 +16,9 @@ words joined with `_` (`omg gen image` is `gen_image`, `omg job wait` is
 ## Start
 
 1. `omg status` shows the engine and the folder you are in.
-2. In the game's folder, run `omg init` once. It is harmless when the folder
-   is already a project.
+2. A new game: `omg new <folder>` makes a small playable start (index.html,
+   game.js) to replace. An existing folder: run `omg init` in it once; it is
+   harmless when the folder is already a project.
 3. `omg --help` lists every command; `omg <command> --help` gives a
    command's arguments, defaults and risk. Read it before the first use of a
    command instead of guessing flags.

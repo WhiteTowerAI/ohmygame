@@ -1,14 +1,14 @@
 // Previews: the engine serves a project's folder on 127.0.0.1 so a browser,
 // `omg play` or a phone (later) can open the game. One server per project.
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
-import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
+import { projectRoot } from "../project/module.ts";
 import { parseSteps, play, STEP_HELP } from "./play.ts";
 
 const TYPES: Record<string, string> = {
@@ -38,17 +38,6 @@ const TYPES: Record<string, string> = {
 export interface Preview {
   url: string;
   root: string;
-}
-
-/** The project folder for `cwd`: the nearest folder with ohmygame.json, else `cwd` itself. */
-export async function projectRoot(cwd: string): Promise<string> {
-  const start = await realpath(cwd).catch(() => {
-    throw new EngineError("invalid_input", `No such folder: ${cwd}`);
-  });
-  for (let folder = start; ; folder = path.dirname(folder)) {
-    if (existsSync(path.join(folder, "ohmygame.json"))) return folder;
-    if (path.dirname(folder) === folder) return start;
-  }
 }
 
 export class Previews {

@@ -9,4 +9,5 @@ export { Type, type Static, type TObject } from "typebox";
 export { Config, CONFIG_KEYS, type ConfigKey } from "./config.ts";
 export type { EngineModule, ModuleContext } from "./module.ts";
 export { legacyModule, type LegacyOptions } from "./legacy/bridge.ts";
-export { previewModule, projectRoot, Previews } from "./preview/module.ts";
+export { previewModule, Previews } from "./preview/module.ts";
+export { findProject, projectModule, projectRoot } from "./project/module.ts";
