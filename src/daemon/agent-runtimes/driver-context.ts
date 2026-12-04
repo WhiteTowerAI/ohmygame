@@ -1,6 +1,7 @@
 import type { AgentPermissionMode } from "../../shared/agent-runtimes.js";
 import type { NativeToolResult } from "./native-session.js";
 import type { NativeActivity } from "../../shared/contracts.js";
+import type { NativeTaskResult } from "./native-task-history.js";
 import type { ToolBridge } from "./tool-bridge.js";
 
 /** Why a planning turn refused a request, so the agent can adjust instead of stopping. */
@@ -25,6 +26,7 @@ export interface DriverContext {
   binaryPath: string;
   /** Hears what the agent runs apart from its turns, such as subagents and background commands. */
   onNativeActivity?: (activity?: NativeActivity) => void;
+  onNativeTaskResult?: (result: NativeTaskResult) => void;
   workspacePath: string;
   env: Record<string, string>;
   /** A folder of the daemon's for this session's generated files, outside the workspace and removed with the session. */

@@ -5,37 +5,20 @@ import { ChevronRight, CircleCheck, CircleStop, CircleX, FileText, Spinner, Stop
 
 interface NativeTasksProps {
   tasks: NativeTask[];
-  /** A turn is running; one starting puts away what finished before it. */
-  running: boolean;
   disabled: boolean;
   onCancel: (id: string) => Promise<void>;
 }
-
-const NONE: ReadonlySet<string> = new Set();
 
 type TaskState = NativeTask["status"] | "stopping";
 
 /**
  * The agent's own subagents and background terminals, above the queue. Running
- * work always shows; finished work shows until the next turn starts, since its
- * results are already in the conversation.
+ * work always shows. Recent finished work stays available under the toggle.
  */
-export function NativeTasks({ tasks, running: turnRunning, disabled, onCancel }: NativeTasksProps) {
+export function NativeTasks({ tasks, disabled, onCancel }: NativeTasksProps) {
   const [showFinished, setShowFinished] = useState(false);
-  const [wasRunning, setWasRunning] = useState(turnRunning);
-  const [earlier, setEarlier] = useState(NONE);
-  if (turnRunning !== wasRunning) {
-    setWasRunning(turnRunning);
-    if (turnRunning) {
-      setEarlier(new Set(tasks.filter((task) => task.status !== "running").map((task) => task.id)));
-      setShowFinished(false);
-    }
-  }
   const running = tasks.filter((task) => task.status === "running");
-  // A subagent that starts again belongs to this turn once more.
-  if (running.some((task) => earlier.has(task.id)))
-    setEarlier(new Set([...earlier].filter((id) => !running.some((task) => task.id === id))));
-  const finished = tasks.filter((task) => task.status !== "running" && !earlier.has(task.id));
+  const finished = tasks.filter((task) => task.status !== "running");
   if (running.length === 0 && finished.length === 0) return null;
   return (
     <div className="message-queue native-tasks" aria-label={t("nativeActivity.title")}>

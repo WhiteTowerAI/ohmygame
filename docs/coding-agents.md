@@ -393,9 +393,8 @@ conversation manager or event database is needed.
 commands that outlive their turn, with their status and recent output. The
 driver follows them from the app server's notifications for the
 conversation's thread and its subagents' threads, so they stay visible after
-the turn that started them ends. Finished tasks fold into one row and are put
-away when the next message starts a turn; their results stay in the
-conversation.
+the turn that started them ends. The finished-tasks row keeps the most recent
+20 results, with their status and recent output, across turns and app restarts.
 
 - **Subagents.** A subagent appears when Codex reports starting it
   (`subAgentActivity`, or a `spawnAgent` call). Its tool calls show in the
@@ -419,8 +418,8 @@ conversation.
 
 Tasks keep the process from being reclaimed by the idle timer. Letting go of
 the thread, such as when the conversation closes or its native context is
-reset, stops what still runs. The task list is live session state: after the
-daemon restarts, running work is not restored.
+reset, stops what still runs. Running work and pending approvals are live
+session state and are not restored after a daemon restart.
 
 Codex can also start a turn by itself. That turn shows in the conversation as
 a turn with no message of the person's. It runs, can be stopped, and messages

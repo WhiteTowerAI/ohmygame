@@ -6,6 +6,7 @@ import { SettingsWrites } from "./settings-writes.js";
 import { PluginSessions } from "./plugin-sessions.js";
 import type { BrowserDriver } from "../shared/browser-use.js";
 import { CodexImageProvider } from "./agent-runtimes/codex-image-provider.js";
+import { activityWithTaskHistory, MAX_FINISHED_TASKS, NATIVE_TASK_RESULT_ENTRY, readNativeTaskHistory } from "./agent-runtimes/native-task-history.js";
 import { inspectPreviewConfiguration } from "./preview-configuration.js";
 import { CheckpointConflictError, CheckpointStore } from "./checkpoints.js";
 import { GameTuning, GameTuningError } from "./game-tuning.js";
@@ -1389,6 +1390,8 @@ export function createApp(options: AppOptions = {}) {
     const profileId = isAccountRuntimeId(runtime) ? await conversations.accountProfileId(project, conversation, runtime) : undefined;
     const model = await agentRuntimes.model(runtime, modelId, profileId);
     const effort = nativeEffort(model, reasoningLevel);
+    const sessionManager = conversations.open(project, conversation);
+    const taskHistory = readNativeTaskHistory(sessionManager.getBranch());
     return agentRuntimes.createSession({
       runtime,
       ...(profileId ? { profileId } : {}),
@@ -1397,7 +1400,7 @@ export function createApp(options: AppOptions = {}) {
       ...(fastMode && model?.fastMode ? { fastMode: true } : {}),
       ...(model?.contextWindow ? { contextWindow: model.contextWindow } : {}),
       workspacePath: project.workspacePath,
-      sessionManager: conversations.open(project, conversation),
+      sessionManager,
       toolHooks: conversationToolHooks(project, conversation),
       tools: [...await projectAgentTools(project, conversation), ...await pluginServices.agentTools(project.workspacePath)],
       saveGeneratedImage: (fileName, bytes, prompt) => projects.addGeneratedAsset(project.id, fileName, bytes, { prompt }),
@@ -1408,7 +1411,20 @@ export function createApp(options: AppOptions = {}) {
       turnNotice: () => readWorkspaceNotice(project),
       requestUserInput: (input, { callId, signal, ...options }) => agents.askQuestionnaire(project.id, conversation.summary.id, callId, input, signal, { persist: true, ...options }),
       requestApproval: (details, toolCallId, signal) => agents.askApproval(project.id, conversation.summary.id, toolCallId, details, signal),
-      onNativeActivity: (activity) => events.publish(project.id, "agent.nativeActivity.changed", { activity }, { conversationId: conversation.summary.id }),
+      onNativeTaskResult: (result) => {
+        let id: string;
+        try {
+          id = sessionManager.appendCustomEntry(NATIVE_TASK_RESULT_ENTRY, { version: 1, ...result });
+        } catch (cause) {
+          app.log.warn({ err: cause, conversationId: conversation.summary.id }, "Could not save a Codex task result");
+          id = randomUUID();
+        }
+        taskHistory.unshift({ id, ...result, canCancel: false, stopping: false });
+        taskHistory.splice(MAX_FINISHED_TASKS);
+      },
+      onNativeActivity: (activity) => events.publish(project.id, "agent.nativeActivity.changed", {
+        activity: activityWithTaskHistory(activity, taskHistory),
+      }, { conversationId: conversation.summary.id }),
       skills: () => skills.catalog,
       projectSkills: skills.projectSkills,
     });
@@ -4933,11 +4949,15 @@ export function createApp(options: AppOptions = {}) {
       let branch: SessionEntry[];
       let run = agents.activeStart(project.id, conversation.summary.id);
       let ends = agents.turnEndsRecorded(project.id, conversation.summary.id);
+      const clearedBefore = await checkpoints.cleared(project);
       for (;;) {
+        const cursor = events.cursor();
         branch = (await conversations.view(project, conversation)).getBranch();
         const now = agents.activeStart(project.id, conversation.summary.id);
         const endsNow = agents.turnEndsRecorded(project.id, conversation.summary.id);
-        if ((!run || run.id === now?.id) && ends === endsNow) break;
+        const activityChanged = events.since(project.id, cursor).some((event) =>
+          event.type === "agent.nativeActivity.changed" && event.conversationId === conversation.summary.id);
+        if ((!run || run.id === now?.id) && ends === endsNow && !activityChanged) break;
         run = now;
         ends = endsNow;
       }
@@ -4948,7 +4968,7 @@ export function createApp(options: AppOptions = {}) {
       // millisecond in which a message that waited for that starts the next run.
       const before = (entry: SessionEntry) => !currentRun || entry.timestamp < currentRun.timestamp || (entry.type === "custom" && (entry.customType === TURN_END_ENTRY || entry.customType === CHECKPOINT_UNDONE_ENTRY));
       const loadedItems = [
-        ...conversationItems(branch.filter(before), !currentRun, await checkpoints.cleared(project)),
+        ...conversationItems(branch.filter(before), !currentRun, clearedBefore),
         // A reset must be a complete snapshot. Replaying from the active turn's
         // start is unsafe once a chat produces more events than the replay buffer.
         ...(currentRun ? activeItems : []),
@@ -4968,7 +4988,7 @@ export function createApp(options: AppOptions = {}) {
           ...prompt, images: prompt.images.map((image) => conversationImages.project(project.id, image)),
         })),
         scheduledMessages: scheduledMessages.list(project.id, conversation.summary.id),
-        nativeActivity: agents.nativeActivity(project.id, conversation.summary.id),
+        nativeActivity: activityWithTaskHistory(agents.nativeActivity(project.id, conversation.summary.id), readNativeTaskHistory(branch)),
       } satisfies ConversationDetail;
     },
   );

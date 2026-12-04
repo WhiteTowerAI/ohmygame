@@ -41,7 +41,6 @@ describe("NativeTasks", () => {
           { id: "a", kind: "subagent", title: "Explore assets", status: "running", output: "reading", canCancel: true, stopping: false },
           { id: "b", kind: "terminal", title: "npm test", status: "completed", output: "ok", canCancel: false, stopping: false },
         ],
-        running: false,
         disabled: false,
         onCancel: async () => undefined,
       }),
@@ -54,23 +53,23 @@ describe("NativeTasks", () => {
     expect(html).not.toContain("<pre");
   });
 
-  it("puts finished tasks away when the next turn starts", async () => {
+  it("keeps finished results available when new tasks run and finish", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const container = document.createElement("div");
     const root = createRoot(container);
     const task = (id: string, status: NativeTask["status"]): NativeTask =>
-      ({ id, kind: "terminal", title: id, status, output: "", canCancel: false, stopping: false });
-    const render = (running: boolean, tasks: NativeTask[]) =>
-      act(async () => root.render(createElement(NativeTasks, { tasks, running, disabled: false, onCancel: async () => undefined })));
+      ({ id, kind: "terminal", title: id, status, output: `Output for ${id}`, canCancel: false, stopping: false });
+    const render = (tasks: NativeTask[]) =>
+      act(async () => root.render(createElement(NativeTasks, { tasks, disabled: false, onCancel: async () => undefined })));
 
-    await render(false, [task("old", "completed")]);
+    await render([task("old", "completed")]);
+    await render([task("old", "completed"), task("new", "running")]);
     expect(container.textContent).toContain("1 finished");
-    await render(true, [task("old", "completed"), task("new", "running")]);
-    expect(container.textContent).not.toContain("finished");
-    await render(true, [task("old", "completed"), task("new", "failed")]);
-    expect(container.textContent).toContain("1 finished");
-    await render(false, [task("old", "completed"), task("new", "failed")]);
-    expect(container.textContent).toContain("1 finished");
+    await render([task("old", "completed"), task("new", "failed")]);
+    expect(container.textContent).toContain("2 finished");
+    await act(async () => container.querySelector<HTMLButtonElement>(".native-tasks-toggle")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".native-task.is-completed button")!.click());
+    expect(container.querySelector("pre")?.textContent).toBe("Output for old");
 
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

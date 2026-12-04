@@ -4,6 +4,7 @@ import type {
   ApprovalRequestDetails,
 } from "../../shared/agent-runtimes.js";
 import type { NativeActivity, NativeTask } from "../../shared/contracts.js";
+import { MAX_FINISHED_TASKS, type NativeTaskResult } from "./native-task-history.js";
 
 interface Task extends Omit<NativeTask, "canCancel"> {
   cancelOffered: boolean;
@@ -16,7 +17,6 @@ const OUTPUT_PUBLISH_MS = 1_000;
 /** The output a task keeps: its latest part. */
 const MAX_OUTPUT = 4_000;
 const MAX_TASKS = 80;
-const MAX_FINISHED_SHOWN = 20;
 
 /**
  * A coding agent's work that runs apart from the conversation's turns, such as
@@ -38,7 +38,10 @@ export class NativeActivityStore {
   #publishAt = 0;
   #closed = false;
 
-  constructor(private readonly publish?: (activity?: NativeActivity) => void) {}
+  constructor(
+    private readonly publish?: (activity?: NativeActivity) => void,
+    private readonly recordResult?: (result: NativeTaskResult) => void,
+  ) {}
 
   get hasRunningTasks(): boolean {
     return [...this.#tasks.values()].some(({ status }) => status === "running");
@@ -49,7 +52,7 @@ export class NativeActivityStore {
     return {
       tasks: [
         ...tasks.filter(({ status }) => status === "running"),
-        ...tasks.filter(({ status }) => status !== "running").slice(0, MAX_FINISHED_SHOWN),
+        ...tasks.filter(({ status }) => status !== "running").slice(0, MAX_FINISHED_TASKS),
       ].map(({ cancelOffered, ...task }) => ({
         ...task,
         canCancel: cancelOffered && task.status === "running" && !task.stopping,
@@ -114,6 +117,8 @@ export class NativeActivityStore {
     for (const [requestId, pending] of this.#approvals) {
       if (pending.item.taskId === id) this.#settle(requestId);
     }
+    const { kind, title, description, output } = task;
+    this.recordResult?.({ kind, title, description, status: task.status, output });
     this.#changed();
   }
 
@@ -171,12 +176,7 @@ export class NativeActivityStore {
   /** The agent went away: nothing still running can report its end. */
   disconnect(): void {
     for (const [id] of this.#approvals) this.#settle(id);
-    for (const task of this.#tasks.values()) {
-      if (task.status === "running") {
-        task.status = "interrupted";
-        task.stopping = false;
-      }
-    }
+    for (const id of this.#tasks.keys()) this.finish(id, "interrupted");
     this.#changed();
   }
 
