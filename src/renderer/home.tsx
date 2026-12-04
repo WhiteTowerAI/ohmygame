@@ -104,7 +104,7 @@ export function Home({ onNavigate, onOpen }: HomeProps) {
 
   return (
     <PageFrame active="home" onNavigate={onNavigate}>
-      <main className="home-page">
+      <main className="home-page scroll-on-hover">
         <WindowDragRegion />
         <div className="home-body">
           {firstRun ? <header className="home-first">

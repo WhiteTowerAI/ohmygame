@@ -98,6 +98,15 @@
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
+/* A page, or a long pane of one, shows its scrollbar only while the pointer is over it. */
+.scroll-on-hover {
+  scrollbar-color: transparent transparent;
+}
+
+.scroll-on-hover:hover {
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
 *::-webkit-scrollbar {
   width: 8px;
   height: 8px;

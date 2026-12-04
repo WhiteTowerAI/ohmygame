@@ -5,14 +5,7 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  scrollbar-color: transparent transparent;
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
-}
-
-/* Long pages show their scrollbar only while the pointer is over them. */
-.home-page:hover {
-  scrollbar-color: var(--color-border-strong) transparent;
 }
 
 .home-body {

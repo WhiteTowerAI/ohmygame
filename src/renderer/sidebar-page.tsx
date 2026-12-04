@@ -11,7 +11,7 @@ export function SidebarPageLayout({ active, children, onNavigate }: {
 }) {
   return (
     <PageFrame active={active} onNavigate={onNavigate}>
-      <main className="sidebar-page">
+      <main className="sidebar-page scroll-on-hover">
         <WindowDragRegion />
         <div className="sidebar-page-inner">{children}</div>
       </main>

@@ -271,7 +271,7 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
         <Button icon={<Monitor size="sm" />} onClick={() => setAdding("local")}>{t("skills.addFromComputer")}</Button>
       </div>} /> : null}
     {phase === "ready" && (!nothing || fromPlugins.length) ? <div className="installed-plugins">
-      <aside className="installed-plugin-inventory" aria-label={t("skills.installedTab")}>
+      <aside className="installed-plugin-inventory scroll-on-hover" aria-label={t("skills.installedTab")}>
         {global.length ? <SkillGroup title={t("skills.everyProject")}>{rows(global)}</SkillGroup> : null}
         {projectGroups.map(({ project, skills }) => <SkillGroup key={project.id} title={project.name}>
           {rows(skills, project.id)}
@@ -293,7 +293,7 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
         </section> : null}
       </aside>
       <section className="installed-plugin-editor" aria-label={t("skills.detailPane")}>
-        <div className="installed-plugin-document" key={chosen ? `${chosen.scope}/${chosen.project ?? ""}/${chosen.name}` : "none"}>
+        <div className="installed-plugin-document scroll-on-hover" key={chosen ? `${chosen.scope}/${chosen.project ?? ""}/${chosen.name}` : "none"}>
           {found && chosen ? <SkillDetail skill={found} project={chosen.project ? projectsById.get(chosen.project) : undefined} logo={logoFor(found, true)} error={error}
             actions={actions(found, chosen.project)} update={updateButton(found, chosen.project, true)} onTryPlugin={onTryPlugin} />
             : skill ? <Empty fill title={t("skills.notFound")} action={<Button onClick={() => onOpenSkill()}>{t("skills.installedTab")}</Button>} />

@@ -95,7 +95,7 @@ export function SettingsPage({ section, agent, providersLink, onSectionChange, o
         ))}
       </nav>
     }>
-      <main className="settings-scroll">
+      <main className="settings-scroll scroll-on-hover">
         <WindowDragRegion />
         <div className="settings-body">
           {!inDetail && current ? (
