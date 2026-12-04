@@ -505,7 +505,9 @@ it("says a preinstalled plugin came with the app, where from, and that it can be
     origin: { type: "github", repository: "example/tools", commit: "abc123" },
   })]);
   await act(async () => root.render(<StorePluginDetail group={group!} onChanged={async () => {}} onRemoved={() => {}} />));
-  expect(document.querySelector("h1")!.textContent).toContain("Included");
+  // Its information says so; the name carries no second mark for it.
+  expect(document.querySelector("h1")!.textContent).not.toContain("Included");
+  expect(document.querySelector(".plugin-props")!.textContent).toContain("Included with OhMyGame");
   expect(document.querySelector<HTMLAnchorElement>('a[href="https://github.com/example/tools"]')).not.toBeNull();
   await chooseFromMenu("Uninstall");
   expect(document.body.textContent).toContain("Version 1.0.0 and its files");

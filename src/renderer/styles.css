@@ -1301,85 +1301,25 @@ select.settings-search-input {
   margin: 0 auto;
 }
 
+/* A page of cards takes the width a big screen gives it, in more columns;
+   a page to read keeps --page-width. The page marks its root while it lists. */
+.sidebar-page-inner.page-wide,
+.sidebar-page-inner:has(> .page-wide) {
+  width: min(var(--page-width-wide), 100%);
+}
+
 .sidebar-page-header {
-  display: grid;
-  gap: 20px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-6);
+  min-height: 34px;
   padding: 40px 0 20px;
 }
 
-.sidebar-page-header-breadcrumb {
-  --breadcrumb-bleed: max(
-    0px,
-    calc((100vw - var(--sidebar-width, 232px) - 72px - 1100px) / 2)
-  );
-  margin: 0 calc(-1 * var(--breadcrumb-bleed) - 12px);
-  padding: 18px 0 10px;
-}
-
-.sidebar-page-title-row {
-  display: flex;
-  min-width: 0;
-  min-height: 34px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-}
-
-.sidebar-page-header h1 {
-  margin: 0;
-  color: var(--color-text);
-  font-size: 22px;
-  font-weight: var(--weight-semibold);
-  line-height: 1.2;
-}
-
-/* A page's title keeps its line; its controls wrap beside or under it instead. */
-.sidebar-page-title-row > h1 {
-  flex: none;
-  white-space: nowrap;
-}
-
-.sidebar-page-breadcrumb {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-}
-
-.sidebar-page-breadcrumb button {
-  padding: 2px 0;
-  border: 0;
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  line-height: 16px;
-}
-
-.sidebar-page-breadcrumb button:hover {
-  color: var(--color-text);
-}
-
-.sidebar-page-breadcrumb > svg {
-  width: 12px;
-  height: 12px;
-  flex: 0 0 auto;
-  color: var(--color-text-tertiary);
-}
-
-.sidebar-page-breadcrumb h1 {
-  overflow: hidden;
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sidebar-page-toolbar {
-  min-width: 0;
+/* The page's actions, last after the heading or a way back, keep to the right. */
+.sidebar-page-header > :nth-child(n + 2):last-child {
+  margin-inline-start: auto;
 }
 
 /* A type's icon where it is chosen, plain like the menus' other icons. */
@@ -10812,19 +10752,7 @@ summary.work-summary:hover {
     padding: 0 18px 30px;
   }
   .sidebar-page-header {
-    gap: 16px;
     padding: 30px 0 16px;
-  }
-  .sidebar-page-header-breadcrumb {
-    margin: 0;
-  }
-  .sidebar-page-title-row {
-    flex-wrap: wrap;
-    gap: 14px;
-  }
-
-  .home-whats-new-item {
-    max-width: 320px;
   }
 
   .library-dialog-backdrop {
@@ -10998,8 +10926,9 @@ summary.work-summary:hover {
   color: var(--color-text-secondary);
 }
 
-:root[data-appearance="light"] .prompt-box-home .send-button:disabled,
-:root[data-appearance="light"] .prompt-box-project .send-button:disabled {
+/* With nothing to send it sits back in the box, in either appearance. */
+.prompt-box-home .send-button:disabled,
+.prompt-box-project .send-button:disabled {
   background: var(--color-hover);
   color: var(--color-text-tertiary);
   opacity: 1;
@@ -11579,14 +11508,14 @@ button.project-skill:hover strong,
   white-space: normal;
 }
 
-/* What a plugin asks for, one line per kind of access (plugin-consent-dialog.tsx). */
+/* What a plugin asks for, one line per kind of access (plugin-consent-dialog.tsx):
+   a gray group like the information beside it, hairlines starting after the icons. */
 .plugin-capability-list {
   display: grid;
   margin: var(--space-2) 0 0;
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
   list-style: none;
 }
 
@@ -11594,11 +11523,10 @@ button.project-skill:hover strong,
   display: flex;
   align-items: flex-start;
   gap: var(--space-3);
-  padding: 10px var(--space-3);
   font-size: var(--text-md);
 }
 
-.plugin-capability-list > li + li {
+.plugin-capability-list > li + li .plugin-capability-text {
   border-top: 1px solid var(--color-border);
 }
 
@@ -11608,6 +11536,7 @@ button.project-skill:hover strong,
   place-items: center;
   width: 20px;
   height: 20px;
+  margin-top: 10px;
   color: var(--color-text-secondary);
 }
 
@@ -11622,36 +11551,40 @@ button.project-skill:hover strong,
   gap: 6px;
 }
 
-.plugin-capability-items code.is-new {
-  box-shadow: inset 0 0 0 1px var(--color-accent);
-  color: var(--color-accent);
-}
-
 .plugin-capability-text {
   display: grid;
-  gap: 6px;
+  flex: 1;
+  gap: 2px;
   min-width: 0;
+  padding: 10px 0;
   line-height: 20px;
 }
 
+/* The hosts and programs, as plain text; one an update newly asks for is blue
+   and marked with a plus, like an added line. */
 .plugin-capability-items {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 0 var(--space-3);
 }
 
 .plugin-capability-items code {
   max-width: 100%;
   overflow: hidden;
-  padding: 0 6px;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-raised);
   color: var(--color-text-secondary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.plugin-capability-items code.is-new {
+  color: var(--color-accent);
+}
+
+.plugin-capability-items code.is-new::before {
+  content: "+" / "";
 }
 
 /* Beside the game, not over it: see GameTuningPanel. */

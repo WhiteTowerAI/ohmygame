@@ -117,7 +117,7 @@ function mockExampleDownloads(archives: Record<string, Awaited<ReturnType<typeof
 }
 
 describe("examples", () => {
-  it("preserves remixed node positions and the original viewport until explicitly edited", async () => {
+  it("preserves remixed node positions and fits the example's view to this screen until explicitly edited", async () => {
     const directory = await writeExamples();
     const canvas = path.join(directory, "pond/files/canvas");
     for (const folder of ["boards", "editor"]) await mkdir(path.join(canvas, folder), { recursive: true });
@@ -134,11 +134,15 @@ describe("examples", () => {
       const url = `/projects/${project.id}/canvas/boards/${id}`;
       const detail = (await app.inject({ method: "GET", url })).json();
       expect(detail.board.nodes[0].position).toEqual({ x: 96, y: 576 });
-      expect(detail.board.editorLayout).toEqual(layout);
+      // The example's view was made on another screen, where it may hide the board; it opens fitted to its nodes.
+      expect(detail.board.editorLayout.fitView).toBe(true);
+      expect(detail.board.editorLayout.nodes).toEqual(layout.nodes);
       // The remix moved the layout into the board file; the example keeps its own.
       expect(JSON.parse(await readFile(path.join(project.workspacePath, `canvas/boards/${id}.json`), "utf8")).nodes[0].position).toEqual({ x: 96, y: 576 });
       await expect(readFile(path.join(project.workspacePath, `canvas/editor/${id}.json`))).rejects.toMatchObject({ code: "ENOENT" });
       expect(JSON.parse(await readFile(path.join(canvas, `editor/${id}.json`), "utf8"))).toEqual(layout);
+      // As the editor does once the fitted view is shown, or the person moves it.
+      delete detail.board.editorLayout.fitView;
       detail.board.editorLayout.viewport = { x: 64, y: 32, zoom: 0.3 };
       const saved = await app.inject({ method: "PUT", url, payload: detail });
       expect(saved.statusCode).toBe(200);

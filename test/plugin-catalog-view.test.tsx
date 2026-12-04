@@ -495,7 +495,9 @@ describe("plugin catalog browsing", () => {
     it("shows a few of each section in All, and all of one when it's picked", async () => {
       market = { status: "ready", blocked: [], plugins: Array.from({ length: 15 }, (_, index) => listed(`p${String(index).padStart(2, "0")}`, { categories: ["art"] })) };
       await act(async () => root.render(<Routed tab="discover" />));
-      expect(cards(section("Creation"))).toHaveLength(6);
+      // Up to eight, two rows of four on a wide page; a narrower grid shows the first six (plugins.css).
+      expect(cards(section("Creation"))).toHaveLength(8);
+      expect(section("Creation").querySelector(".plugins-grid.is-preview")).not.toBeNull();
       await click("All 15");
       expect(cards(section("Creation"))).toHaveLength(15);
       expect(container.textContent).not.toContain("All 15");
@@ -506,6 +508,14 @@ describe("plugin catalog browsing", () => {
       // A search shows all it finds.
       await search("market p1");
       expect(cards()).toHaveLength(5);
+      expect(container.querySelector(".plugins-grid.is-preview")).toBeNull();
+    });
+
+    it("keeps the way into a section that fits All but not a narrow grid's six", async () => {
+      market = { status: "ready", blocked: [], plugins: Array.from({ length: 7 }, (_, index) => listed(`p${index}`, { categories: ["art"] })) };
+      await act(async () => root.render(<Routed tab="discover" />));
+      expect(cards(section("Creation"))).toHaveLength(7);
+      expect(container.textContent).toContain("All 7");
     });
 
     it("says so when the market can't be reached, or may be out of date, and still shows the page", async () => {
