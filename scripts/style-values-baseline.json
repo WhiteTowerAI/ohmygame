@@ -35,10 +35,6 @@
     "zIndex": 1
   },
   "src/renderer/onboarding.css": {
-    "color": 4,
-    "fontSize": 4,
-    "radius": 4,
-    "shadow": 3,
     "zIndex": 1
   },
   "src/renderer/panel-layout.css": {
@@ -75,7 +71,7 @@
   },
   "src/renderer/settings.css": {
     "fontSize": 1,
-    "radius": 7,
+    "radius": 4,
     "shadow": 11
   },
   "src/renderer/styles.css": {

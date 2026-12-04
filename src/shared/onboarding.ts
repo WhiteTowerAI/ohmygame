@@ -1,5 +1,5 @@
-/** A welcome, choosing the AI that builds the games, then where to start. */
-export type OnboardingStep = "welcome" | "connect" | "start";
+/** Two-step first-run setup: language and look first, then connecting AI. */
+export type OnboardingStep = "welcome" | "connect";
 export type OnboardingStatus = "pending" | "completed" | "skipped";
 
 export interface OnboardingState {

@@ -24,17 +24,22 @@ export class OnboardingStore {
   async load(): Promise<void> {
     try {
       const value = JSON.parse(await readFile(this.#filePath, "utf8"));
-      // compat: since beta.5.1, remove from beta.7 and 2026-12-03. The "media" step.
-      // Setup's last step was "media" before it became "start".
-      const step = value?.step === "media" ? "start" : value?.step;
+      // compat: since beta.5.1, remove from beta.7 and 2027-01-05. Earlier three-step setup ended at "media" or "start".
+      const step =
+        value?.step === "media" || value?.step === "start"
+          ? "connect"
+          : value?.step;
       if (
         value?.version !== 1 ||
         !["pending", "completed", "skipped"].includes(value.status) ||
-        !["welcome", "connect", "start"].includes(step)
+        !["welcome", "connect"].includes(step)
       )
         throw new Error("Invalid onboarding state");
       this.#state = { version: 1, status: value.status, step };
       this.#initialized = true;
+      if (step !== value.step) {
+        await this.#save({ status: value.status, step }, false).catch(() => {});
+      }
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
     }

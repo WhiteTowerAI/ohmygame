@@ -106,7 +106,7 @@ it("shows table adoption and CSV replacement warnings in Chinese", () => {
   expect(editor).not.toContain("Paste cells from a spreadsheet");
 });
 
-it("translates all three onboarding steps and preserves provider names", async () => {
+it("translates both onboarding steps and preserves provider names", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -114,22 +114,37 @@ it("translates all three onboarding steps and preserves provider names", async (
   const props = { onStepChange: vi.fn(), onFinish: vi.fn() };
   await act(async () => root!.render(<Onboarding step="welcome" {...props} />));
   expect(host.querySelector("h1")?.textContent).toBe("欢迎使用 OhMyGame");
-  expect(host.querySelector(".onboarding-lede")?.textContent).toBe("描述一个游戏，看它一步步成形。");
-  expect(host.querySelector("footer")?.textContent).toBe("开始使用");
-  await act(async () => root!.render(<Onboarding step="connect" {...props} />));
-  expect(host.querySelector("h1")?.textContent).toBe("选择你的 AI。");
-  expect(host.querySelector('[aria-label="OhMyGame"]')?.textContent).toBe("OhMyGame内置");
-  expect(host.querySelector(".onboarding-provider-heading")?.textContent).toBe("连接一个模型服务商");
-  expect(host.querySelector('[aria-label="DeepSeek"]')?.textContent).toBe(
-    "DeepSeek",
+  expect(
+    host.querySelector('[role="radiogroup"][aria-label="主题"]')?.textContent,
+  ).toBe("跟随系统浅色深色");
+  expect(
+    host.querySelector('[role="radiogroup"][aria-label="配色"]')?.textContent,
+  ).toBe("中性暖调高对比");
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[aria-label="摸摸像素小狗"]')!.click(),
   );
-  expect(host.querySelector("footer")?.textContent).toBe("下一步跳过这一步");
+  expect(host.querySelector(".onboarding-pup-bubble")?.textContent).toBe("汪!");
+  expect(host.querySelector("footer")?.textContent).toBe("继续");
+  await act(async () => root!.render(<Onboarding step="connect" {...props} />));
+  expect(host.querySelector("h1")?.textContent).toBe("连接 AI");
+  expect(
+    host.querySelector(".onboarding-picker .onboarding-section-title")
+      ?.textContent,
+  ).toBe("模型服务商");
+  expect(
+    host.querySelector('[role="group"][aria-label="DeepSeek"] .onboarding-row-title')
+      ?.textContent,
+  ).toBe("DeepSeek");
+  expect(
+    host.querySelector('[role="group"][aria-label="Ollama"]')?.textContent,
+  ).toContain("本地");
+  expect(host.querySelector("footer")?.textContent).toBe("先逛逛，稍后配置");
   await act(async () =>
     host
       .querySelector<HTMLButtonElement>('[aria-label="添加自定义服务商"]')!
       .click(),
   );
-  expect(host.querySelector("h1")?.textContent).toBe("添加你的服务商。");
+  expect(host.querySelector("h1")?.textContent).toBe("添加自定义服务商");
   expect(host.querySelector('[role="dialog"]')).toBeNull();
   expect(
     host.querySelector('[aria-label="自定义服务商"]')?.textContent,
@@ -143,15 +158,11 @@ it("translates all three onboarding steps and preserves provider names", async (
   );
   expect(
     host
-      .querySelector('[aria-label="DeepSeek"] button')
+      .querySelector('[role="group"][aria-label="DeepSeek"] .onboarding-icon-button')
       ?.getAttribute("aria-label"),
   ).toBe("已连接");
-  await act(async () => root!.render(<Onboarding step="start" {...props} />));
-  expect(host.querySelector("h1")?.textContent).toBe("从哪里开始？");
-  expect(host.querySelector(".onboarding-start-choice strong")?.textContent).toBe("描述一个游戏");
-  expect(host.querySelector("footer")?.textContent).toBe("稍后再说");
   expect(host.querySelectorAll(".onboarding-progress > button")).toHaveLength(
-    3,
+    2,
   );
 });
 

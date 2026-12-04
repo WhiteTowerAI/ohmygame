@@ -44,8 +44,8 @@ vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   ...(await original<typeof import("../src/renderer/api.js")>()),
   ...api,
 }));
-const { Onboarding, OnboardingArrival } =
-  await import("../src/renderer/onboarding.js");
+const { applyLanguagePreference } = await import("../src/renderer/i18n.js");
+const { Onboarding } = await import("../src/renderer/onboarding.js");
 const { useModelProviderAuth } =
   await import("../src/renderer/use-model-provider-auth.js");
 const { useOnboarding } = await import("../src/renderer/use-onboarding.js");
@@ -91,6 +91,8 @@ const customProvider: CustomProviderDetails = {
 beforeEach(() => {
   Object.values(api).forEach((mock) => mock.mockReset());
   streams.length = 0;
+  localStorage.clear();
+  applyLanguagePreference("en");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   Object.defineProperty(window, "ohMyGameDesktop", {
     configurable: true,
@@ -138,6 +140,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  localStorage.clear();
+  applyLanguagePreference("en");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -161,7 +165,7 @@ function button(label: string) {
 }
 function stepButton(step: OnboardingStep) {
   return container.querySelector<HTMLButtonElement>(
-    `.onboarding-progress > button:nth-child(${step === "welcome" ? 1 : step === "connect" ? 2 : 3})`,
+    `.onboarding-progress > button:nth-child(${step === "welcome" ? 1 : 2})`,
   )!;
 }
 function providerButton(name: string, label: string) {
@@ -175,22 +179,28 @@ function providerButton(name: string, label: string) {
   if (!result) throw new Error(`Missing ${name} button: ${label}`);
   return result;
 }
-async function chooseAgent(name: string) {
-  await act(async () => agentButton(name).click());
-}
-async function showConnection(
-  element: ReactNode,
-  agent: string | false = "OhMyGame",
-) {
-  await act(async () => root.render(element));
-  if (agent) await chooseAgent(agent);
-}
-function agentButton(name: string) {
+function rowMainButton(name: string) {
   const result = container.querySelector<HTMLButtonElement>(
-    `.onboarding-agent-option[aria-label="${name}"]`,
+    `.onboarding-row-main[aria-label="${name}"]`,
   );
-  if (!result) throw new Error(`Missing agent: ${name}`);
+  if (!result) throw new Error(`Missing selectable row: ${name}`);
   return result;
+}
+async function chooseInstalledAgent(name: string) {
+  await act(async () => rowMainButton(name).click());
+}
+async function showConnection(element: ReactNode, installedAgent?: string) {
+  await act(async () => root.render(element));
+  if (installedAgent) await chooseInstalledAgent(installedAgent);
+}
+async function openUninstalledDisclosure() {
+  const disclosure = container.querySelector<HTMLButtonElement>(
+    ".onboarding-disclosure",
+  );
+  if (!disclosure) throw new Error("Missing uninstalled agents disclosure");
+  if (disclosure.getAttribute("aria-expanded") !== "true") {
+    await act(async () => disclosure.click());
+  }
 }
 async function openCustomProvider() {
   await act(async () =>
@@ -348,7 +358,7 @@ describe("first-run screens", () => {
     expect(api.startModelProviderLogin).not.toHaveBeenCalled();
     expect(api.getCustomProvider).not.toHaveBeenCalled();
     expect(api.saveCustomProvider).not.toHaveBeenCalled();
-    expect(button("Next").disabled).toBe(true);
+    expect(container.textContent).not.toContain("Enter studio");
   });
 
   it("refreshes a stale provider before starting authorization and preserves its saved connection", async () => {
@@ -423,38 +433,98 @@ describe("first-run screens", () => {
       );
     }
     await act(async () => root.render(<Harness />));
+    expect(
+      container.querySelectorAll(".onboarding-progress > button"),
+    ).toHaveLength(2);
     expect(stepButton("welcome").getAttribute("aria-current")).toBe("step");
-    expect(container.querySelector("h1")?.textContent).toBe("Welcome to OhMyGame");
+    expect(container.querySelector("h1")?.textContent).toBe(
+      "Welcome to OhMyGame",
+    );
     await act(async () => stepButton("connect").click());
     expect(change).toHaveBeenLastCalledWith("connect");
-    expect(container.querySelector("h1")?.textContent).toBe("Choose your AI.");
-    expect(container.textContent).not.toContain("Back");
-    await chooseAgent("OhMyGame");
+    expect(container.querySelector("h1")?.textContent).toBe("Connect AI");
     await act(async () => providerButton("OpenRouter", "API key").click());
     await act(async () => stepButton("welcome").click());
     expect(change).toHaveBeenLastCalledWith("welcome");
-    expect(container.querySelector("h1")?.textContent).toBe("Welcome to OhMyGame");
+    expect(container.querySelector("h1")?.textContent).toBe(
+      "Welcome to OhMyGame",
+    );
     expect(api.cancelModelAuth).toHaveBeenCalledWith("operation");
     await act(async () => stepButton("connect").click());
-    expect(container.querySelector("h1")?.textContent).toBe("Choose your AI.");
+    expect(container.querySelector("h1")?.textContent).toBe("Connect AI");
     expect(stepButton("connect").getAttribute("aria-current")).toBe("step");
     expect(stepButton("welcome").hasAttribute("aria-current")).toBe(false);
   });
 
-  it("opens on the launch screen without asking for language or appearance", async () => {
+  it("applies language, theme, and palette live on the welcome screen and pets the pixel pup", async () => {
     await act(async () =>
       root.render(
         <Onboarding step="welcome" onStepChange={vi.fn()} onFinish={vi.fn()} />,
       ),
     );
-    expect(container.querySelector(".onboarding-launch-mark .brand-logo")).not.toBeNull();
-    expect(container.querySelector('[aria-label="Interface language"]')).toBeNull();
-    expect(container.querySelector('[role="radio"]')).toBeNull();
-    // Only the welcome and the way on: nothing about settings it leaves alone.
-    expect(container.querySelector(".onboarding-content")?.textContent).toBe(
-      "Welcome to OhMyGameDescribe a game, and watch it come together.",
+    expect(
+      container.querySelector(".onboarding-brand .brand-logo"),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[role="radiogroup"][aria-label="Interface language"]',
+      ),
+    ).not.toBeNull();
+    const themeGroup = container.querySelector(
+      '[role="radiogroup"][aria-label="Theme"]',
+    )!;
+    const darkRadio = [
+      ...themeGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ].find((item) => item.textContent === "Dark")!;
+    await act(async () => darkRadio.click());
+    expect(darkRadio.getAttribute("aria-checked")).toBe("true");
+    expect(document.documentElement.dataset.appearance).toBe("dark");
+
+    const paletteGroup = container.querySelector(
+      '[role="radiogroup"][aria-label="Palette"]',
+    )!;
+    const warmRadio = [
+      ...paletteGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ].find((item) => item.textContent === "Warm")!;
+    await act(async () => warmRadio.click());
+    expect(warmRadio.getAttribute("aria-checked")).toBe("true");
+    expect(document.documentElement.dataset.palette).toBe("warm");
+
+    await act(async () => button("Pet pixel pup").click());
+    expect(container.querySelector(".onboarding-pup-bubble")?.textContent).toBe(
+      "Woof!",
     );
-    expect(button("Get started").disabled).toBe(false);
+
+    const langGroup = container.querySelector(
+      '[role="radiogroup"][aria-label="Interface language"]',
+    )!;
+    const zhButton = [
+      ...langGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ].find((item) => item.textContent === "简体中文")!;
+    await act(async () => zhButton.click());
+    expect(container.querySelector("h1")?.textContent).toBe(
+      "欢迎使用 OhMyGame",
+    );
+    expect(button("继续").disabled).toBe(false);
+  });
+
+  it("dismisses a replayed onboarding session when Close is clicked without overwriting saved state", async () => {
+    const close = vi.fn();
+    const finish = vi.fn();
+    await act(async () =>
+      root.render(
+        <Onboarding
+          step="welcome"
+          replaying
+          onClose={close}
+          onStepChange={vi.fn()}
+          onFinish={finish}
+        />,
+      ),
+    );
+    await act(async () => button("Close").click());
+    expect(close).toHaveBeenCalledOnce();
+    expect(finish).not.toHaveBeenCalled();
   });
 
   it("hides the legacy Codex entry and starts the chosen provider's authorization", async () => {
@@ -469,7 +539,7 @@ describe("first-run screens", () => {
     await showConnection(
       <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
     );
-    expect(container.querySelector("h1")?.textContent).toBe("Choose your AI.");
+    expect(container.querySelector("h1")?.textContent).toBe("Connect AI");
     expect(providerButton("openai", "Sign in")).toBeDefined();
     expect(container.querySelector('[aria-label="openai-codex"]')).toBeNull();
     expect(container.textContent).not.toContain("More providers");
@@ -509,10 +579,7 @@ describe("first-run screens", () => {
       ),
     );
     expect(container.textContent).not.toContain("Skip for now");
-    expect(container.textContent).not.toContain(
-      "Your projects stay on this machine.",
-    );
-    await act(async () => button("Get started").click());
+    await act(async () => button("Continue").click());
     expect(container.textContent).toContain("Could not save setup");
     await act(async () => button("Retry").click());
     expect(step).toHaveBeenCalledTimes(2);
@@ -520,35 +587,33 @@ describe("first-run screens", () => {
     expect(finish).not.toHaveBeenCalled();
   });
 
-  it("skips connecting a model and retries a failed step save", async () => {
+  it("skips connecting a model to enter the studio directly and retries a failed skip save", async () => {
     const save = deferred<void>();
-    const change = vi
+    const change = vi.fn();
+    const finish = vi
       .fn()
       .mockReturnValueOnce(save.promise)
       .mockResolvedValue(undefined);
-    const finish = vi.fn();
     await showConnection(
       <Onboarding step="connect" onStepChange={change} onFinish={finish} />,
     );
-    expect(container.textContent).not.toContain("Skip for now");
-    expect(button("Next").disabled).toBe(true);
-    await act(async () => button("Next").click());
-    expect(change).not.toHaveBeenCalled();
-    // Skipping the connection moves on to the last step instead of leaving setup.
-    await act(async () => button("Skip this step").click());
-    expect(change).toHaveBeenCalledWith("start");
+    // With no model yet there is no way in to press, only skipping.
+    expect(container.textContent).not.toContain("Enter studio");
     expect(finish).not.toHaveBeenCalled();
-    expect(button("Skip this step").disabled).toBe(true);
-    expect(button("Next").disabled).toBe(true);
+    await act(async () => button("Skip for now").click());
+    expect(finish).toHaveBeenCalledWith("skipped");
+    expect(change).not.toHaveBeenCalled();
+    expect(button("Skip for now").disabled).toBe(true);
+    expect(container.textContent).not.toContain("Enter studio");
     expect(stepButton("welcome").disabled).toBe(true);
     expect(stepButton("connect").disabled).toBe(true);
     await act(async () => save.reject(new Error("Could not save setup")));
     expect(container.textContent).toContain("Could not save setup");
-    expect(button("Skip this step").disabled).toBe(false);
-    expect(button("Next").disabled).toBe(true);
+    expect(button("Skip for now").disabled).toBe(false);
+    expect(container.textContent).not.toContain("Enter studio");
     await act(async () => button("Retry").click());
-    expect(change).toHaveBeenCalledTimes(2);
-    expect(change).toHaveBeenLastCalledWith("start");
+    expect(finish).toHaveBeenCalledTimes(2);
+    expect(finish).toHaveBeenLastCalledWith("skipped");
     expect(container.textContent).not.toContain("Could not save setup");
   });
 
@@ -557,38 +622,39 @@ describe("first-run screens", () => {
     await showConnection(
       <Onboarding step="connect" onStepChange={vi.fn()} onFinish={finish} />,
     );
-    expect(button("Next").disabled).toBe(true);
+    expect(container.textContent).not.toContain("Enter studio");
     await act(async () => providerButton("OpenRouter", "API key").click());
-    expect(container.textContent).not.toContain("Next");
+    expect(container.textContent).not.toContain("Enter studio");
     expect(api.startModelProviderLogin).toHaveBeenCalledWith(
       "openrouter",
       "api_key",
     );
     await act(async () => streams[0]!.onEvent(secretPrompt("key")));
     expect(container.querySelector('input[type="password"]')).not.toBeNull();
+    const readyModel = {
+      provider: "openrouter",
+      id: "test",
+      name: "Test model",
+      reasoningLevels: ["off"] as const,
+    };
     api.listModels.mockResolvedValue({
       ...catalog,
-      models: [
-        {
-          provider: "openrouter",
-          id: "test",
-          name: "Test model",
-          reasoningLevels: ["off"],
-        },
-      ],
+      models: [readyModel],
     });
     api.listProviders.mockResolvedValue([{ ...provider, configured: true }]);
     await event({ type: "completed" });
     expect(container.querySelector('[aria-label="Default model"]')).toBeNull();
-    expect(button("Next").disabled).toBe(false);
-    expect(finish).not.toHaveBeenCalled();
-    await act(async () =>
-      root.render(
-        <Onboarding step="start" onStepChange={vi.fn()} onFinish={finish} />,
-      ),
+    expect(container.querySelector(".onboarding-ready")?.textContent).toContain(
+      "Test model",
     );
-    await act(async () => button("Describe a gamePick a type and tell the AI what to make.").click());
-    expect(finish).toHaveBeenCalledWith("completed", "prompt");
+    expect(button("Enter studio").disabled).toBe(false);
+    expect(finish).not.toHaveBeenCalled();
+    await act(async () => button("Enter studio").click());
+    expect(api.updateAgentDefaults).toHaveBeenCalledWith({
+      model: readyModel,
+      reasoningLevel: "off",
+    });
+    expect(finish).toHaveBeenCalledWith("completed");
   });
 
   it("makes the provider connected during setup supply its recommended default model", async () => {
@@ -622,8 +688,9 @@ describe("first-run screens", () => {
     ];
     let defaultModel = { provider: "openai", id: "gpt-5.5" };
     api.listProviders.mockResolvedValue([anthropic]);
+    const finish = vi.fn().mockResolvedValue(undefined);
     await showConnection(
-      <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
+      <Onboarding step="connect" onStepChange={vi.fn()} onFinish={finish} />,
     );
     await act(async () => providerButton("Anthropic", "API key").click());
     api.listProviders.mockResolvedValue([
@@ -639,27 +706,27 @@ describe("first-run screens", () => {
     });
     await event({ type: "completed" });
     expect(api.updateAgentDefaults).not.toHaveBeenCalled();
-    await act(async () => button("Next").click());
+    await act(async () => button("Enter studio").click());
     expect(api.updateAgentDefaults).toHaveBeenCalledWith({
       model: models[2],
       reasoningLevel: "high",
     });
+    expect(finish).toHaveBeenCalledWith("completed");
     await showConnection(
       <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
     );
     const ready = container.querySelector(".onboarding-ready")!;
-    expect(ready.textContent).toContain("Anthropic");
     expect(
       ready
         .querySelector('button[aria-haspopup="listbox"]')
         ?.getAttribute("aria-label"),
     ).toBe("Default model: Claude Opus 4.8");
-    expect(container.textContent).not.toContain("Skip this step");
+    expect(container.textContent).not.toContain("Skip for now");
   });
 
   it("keeps setup busy while saving the connected provider's default across catalog refreshes", async () => {
     const save = deferred<void>();
-    const finish = vi.fn();
+    const finish = vi.fn().mockResolvedValue(undefined);
     const models: AgentModelCatalog["models"] = [
       {
         provider: provider.id,
@@ -681,15 +748,16 @@ describe("first-run screens", () => {
 
     await event({ type: "completed" });
     expect(api.updateAgentDefaults).not.toHaveBeenCalled();
-    await act(async () => button("Next").click());
+    await act(async () => button("Enter studio").click());
     expect(api.updateAgentDefaults).toHaveBeenCalledOnce();
-    expect(button("Next").disabled).toBe(true);
+    expect(button("Enter studio").disabled).toBe(true);
     expect(stepButton("welcome").disabled).toBe(true);
-    await act(async () => button("Next").click());
+    await act(async () => button("Enter studio").click());
     expect(finish).not.toHaveBeenCalled();
 
     await act(async () => save.resolve());
-    expect(button("Next").disabled).toBe(false);
+    expect(finish).toHaveBeenCalledWith("completed");
+    expect(button("Enter studio").disabled).toBe(false);
   });
 
   it("retries saving the connected provider's default without repeating authorization", async () => {
@@ -702,8 +770,9 @@ describe("first-run screens", () => {
         reasoningLevels: ["medium"],
       },
     ];
+    const finish = vi.fn().mockResolvedValue(undefined);
     await showConnection(
-      <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
+      <Onboarding step="connect" onStepChange={vi.fn()} onFinish={finish} />,
     );
     await act(async () => providerButton(provider.name, "API key").click());
     api.listProviders.mockResolvedValue([
@@ -715,11 +784,12 @@ describe("first-run screens", () => {
     );
 
     await event({ type: "completed" });
-    await act(async () => button("Next").click());
+    await act(async () => button("Enter studio").click());
     expect(container.textContent).toContain("Saving default failed");
     await act(async () => button("Retry").click());
     expect(api.updateAgentDefaults).toHaveBeenCalledTimes(2);
     expect(api.startModelProviderLogin).toHaveBeenCalledOnce();
+    expect(finish).toHaveBeenCalledWith("completed");
     expect(container.textContent).not.toContain("Saving default failed");
   });
 
@@ -754,7 +824,7 @@ describe("first-run screens", () => {
     );
 
     await act(async () => providerButton(provider.name, "Enable").click());
-    await act(async () => button("Next").click());
+    await act(async () => button("Enter studio").click());
     expect(container.textContent).toContain("Saving default failed");
     await act(async () => button("Retry").click());
     expect(api.updateAgentDefaults).toHaveBeenCalledTimes(2);
@@ -787,13 +857,31 @@ describe("first-run screens", () => {
     await act(async () => window.dispatchEvent(new Event("focus")));
     expect(api.saveCustomProvider).toHaveBeenCalledOnce();
     expect(api.updateAgentDefaults).not.toHaveBeenCalled();
-    await act(async () => button("Next").click());
+    await act(async () => button("Enter studio").click());
     expect(api.updateAgentDefaults).toHaveBeenCalledOnce();
-    expect(button("Next").disabled).toBe(true);
+    expect(button("Enter studio").disabled).toBe(true);
     expect(stepButton("welcome").disabled).toBe(true);
 
     await act(async () => saveDefault.resolve());
-    expect(button("Next").disabled).toBe(false);
+    expect(button("Enter studio").disabled).toBe(false);
+  });
+
+  it("pre-fills the inline custom provider form when configuring a local preset", async () => {
+    await showConnection(
+      <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
+    );
+    await act(async () => providerButton("Ollama", "Configure").click());
+    expect(container.querySelector("h1")?.textContent).toBe("Ollama");
+    expect(
+      container.querySelector<HTMLInputElement>(
+        'input[placeholder="My provider"]',
+      )?.value,
+    ).toBe("Ollama");
+    expect(
+      container.querySelector<HTMLInputElement>(
+        'input[placeholder="https://api.example.com/v1"]',
+      )?.value,
+    ).toBe("http://localhost:11434/v1");
   });
 
   it("changes the default model from the ready line", async () => {
@@ -840,7 +928,7 @@ describe("first-run screens", () => {
     expect(document.querySelector(".canvas-chip-menu")).toBeNull();
     expect(api.updateAgentDefaults).not.toHaveBeenCalled();
     expect(select.getAttribute("aria-label")).toBe("Default model: Second");
-    await act(async () => button("Next").click());
+    await act(async () => button("Enter studio").click());
     expect(api.updateAgentDefaults).toHaveBeenCalledWith({
       model: models[1],
       reasoningLevel: "off",
@@ -848,7 +936,7 @@ describe("first-run screens", () => {
     expect(api.listModels).toHaveBeenCalledOnce();
   });
 
-  it("lists connected and popular providers first and removes More after revealing the rest", async () => {
+  it("lists connected, popular, and local providers first and removes More after revealing the rest", async () => {
     api.listProviders.mockResolvedValue(
       [
         { id: "anthropic", name: "Anthropic" },
@@ -864,15 +952,35 @@ describe("first-run screens", () => {
       [...container.querySelectorAll('.onboarding-picker [role="group"]')].map(
         (row) => row.getAttribute("aria-label"),
       );
-    expect(rows()).toEqual(["Baseten", "Anthropic", "OpenRouter"]);
+    expect(rows()).toEqual([
+      "Baseten",
+      "Anthropic",
+      "OpenRouter",
+      "Ollama",
+      "LM Studio",
+    ]);
     await act(async () => button("More providers (1)").click());
-    expect(rows()).toEqual(["Baseten", "Anthropic", "OpenRouter", "Cerebras"]);
+    expect(rows()).toEqual([
+      "Baseten",
+      "Anthropic",
+      "OpenRouter",
+      "Ollama",
+      "LM Studio",
+      "Cerebras",
+    ]);
     expect(container.querySelector(".onboarding-more-providers")).toBeNull();
     await fillInput("Search providers…", "cere");
     expect(rows()).toEqual(["Cerebras"]);
     expect(container.textContent).not.toContain("More providers");
     await fillInput("Search providers…", "");
-    expect(rows()).toEqual(["Baseten", "Anthropic", "OpenRouter", "Cerebras"]);
+    expect(rows()).toEqual([
+      "Baseten",
+      "Anthropic",
+      "OpenRouter",
+      "Ollama",
+      "LM Studio",
+      "Cerebras",
+    ]);
     expect(container.querySelector(".onboarding-more-providers")).toBeNull();
   });
 
@@ -891,13 +999,7 @@ describe("first-run screens", () => {
     expect(api.startModelProviderLogin).toHaveBeenCalledTimes(2);
     await act(async () => stepButton("connect").click());
     expect(api.cancelModelAuth).toHaveBeenCalledWith("operation");
-    await act(async () => button("Skip this step").click());
-    await act(async () =>
-      root.render(
-        <Onboarding step="start" onStepChange={vi.fn()} onFinish={finish} />,
-      ),
-    );
-    await act(async () => button("Not now").click());
+    await act(async () => button("Skip for now").click());
     expect(finish).toHaveBeenCalledWith("skipped");
   });
 
@@ -919,13 +1021,7 @@ describe("first-run screens", () => {
       <Onboarding step="connect" onStepChange={vi.fn()} onFinish={finish} />,
     );
     expect(container.textContent).toContain("Catalog unavailable");
-    await act(async () => button("Skip this step").click());
-    await act(async () =>
-      root.render(
-        <Onboarding step="start" onStepChange={vi.fn()} onFinish={finish} />,
-      ),
-    );
-    await act(async () => button("Not now").click());
+    await act(async () => button("Skip for now").click());
     expect(finish).toHaveBeenCalledWith("skipped");
   });
 
@@ -935,15 +1031,8 @@ describe("first-run screens", () => {
     await showConnection(
       <Onboarding step="connect" onStepChange={step} onFinish={finish} />,
     );
-    expect(container.textContent).not.toContain(
-      "One language model is all you need to start.",
-    );
-    expect(container.textContent).not.toContain("Local or custom");
-    expect(container.textContent).not.toContain(
-      "Optional image, video & 3D models",
-    );
     await openCustomProvider();
-    expect(container.textContent).not.toContain("Next");
+    expect(container.textContent).not.toContain("Enter studio");
     expect(
       container.querySelector('section[aria-label="Custom provider"]'),
     ).not.toBeNull();
@@ -953,20 +1042,22 @@ describe("first-run screens", () => {
       container.querySelector('input[placeholder="My provider"]'),
     );
     await act(async () => stepButton("connect").click());
-    expect(container.querySelector("h1")?.textContent).toBe("Choose your AI.");
+    expect(container.querySelector("h1")?.textContent).toBe("Connect AI");
     expect(step).not.toHaveBeenCalled();
     expect(finish).not.toHaveBeenCalled();
   });
 
   it("refreshes language models after adding a custom provider without finishing automatically", async () => {
-    const finish = vi.fn();
+    const finish = vi.fn().mockResolvedValue(undefined);
     await showConnection(
       <Onboarding step="connect" onStepChange={vi.fn()} onFinish={finish} />,
     );
     await openCustomProvider();
     await fillCustomProvider();
     await act(async () => button("Connect").click());
-    expect(container.textContent).toContain("The service lists 1 model. Choose the ones to use.");
+    expect(container.textContent).toContain(
+      "The service lists 1 model. Choose the ones to use.",
+    );
     await act(async () =>
       container
         .querySelector<HTMLInputElement>(".custom-provider-pick-row input")!
@@ -990,7 +1081,13 @@ describe("first-run screens", () => {
         baseUrl: customProvider.baseUrl,
         authentication: "none",
         models: customProvider.models.map((model) => ({
-          ...model, automaticFields: ["contextWindow", "maxTokens", "reasoning", "supportsImages"],
+          ...model,
+          automaticFields: [
+            "contextWindow",
+            "maxTokens",
+            "reasoning",
+            "supportsImages",
+          ],
         })),
         hiddenModelIds: [],
       }),
@@ -998,13 +1095,8 @@ describe("first-run screens", () => {
     );
     expect(container.querySelector('[aria-label="Default model"]')).toBeNull();
     expect(finish).not.toHaveBeenCalled();
-    await act(async () =>
-      root.render(
-        <Onboarding step="start" onStepChange={vi.fn()} onFinish={finish} />,
-      ),
-    );
-    await act(async () => button("Describe a gamePick a type and tell the AI what to make.").click());
-    expect(finish).toHaveBeenCalledWith("completed", "prompt");
+    await act(async () => button("Enter studio").click());
+    expect(finish).toHaveBeenCalledWith("completed");
   });
 
   it("keeps save failures recoverable and prevents leaving while saving", async () => {
@@ -1031,7 +1123,7 @@ describe("first-run screens", () => {
       ),
     );
     expect(container.querySelector("h1")?.textContent).toBe(
-      "Add your provider.",
+      "Add custom provider",
     );
     await act(async () => save.reject(new Error("Could not save provider")));
     expect(container.textContent).toContain("Could not save provider");
@@ -1041,7 +1133,7 @@ describe("first-run screens", () => {
     api.saveCustomProvider.mockResolvedValueOnce(customProvider);
     await act(async () => button("Add provider").click());
     expect(api.saveCustomProvider).toHaveBeenCalledTimes(2);
-    expect(container.querySelector("h1")?.textContent).toBe("Choose your AI.");
+    expect(container.querySelector("h1")?.textContent).toBe("Connect AI");
   });
 
   it("aborts pending model discovery when returning from the inline form", async () => {
@@ -1059,7 +1151,7 @@ describe("first-run screens", () => {
     await act(async () => button("Cancel").click());
     expect(signal.aborted).toBe(true);
     await act(async () => discovery.resolve({ models: customProvider.models }));
-    expect(container.querySelector("h1")?.textContent).toBe("Choose your AI.");
+    expect(container.querySelector("h1")?.textContent).toBe("Connect AI");
     expect(api.saveCustomProvider).not.toHaveBeenCalled();
   });
 
@@ -1080,7 +1172,11 @@ describe("first-run screens", () => {
     expect(api.saveCustomProvider).toHaveBeenCalledWith(
       expect.objectContaining({
         models: [
-          expect.objectContaining({ id: "typed-model", name: "typed-model", usages: { language: true } }),
+          expect.objectContaining({
+            id: "typed-model",
+            name: "typed-model",
+            usages: { language: true },
+          }),
           expect.objectContaining({ id: "test-model" }),
         ],
         hiddenModelIds: [],
@@ -1090,26 +1186,45 @@ describe("first-run screens", () => {
   });
 
   it("lets models be typed when the service's list can't be read", async () => {
-    api.discoverCustomProviderModels.mockRejectedValueOnce(new Error("The service refused the key."));
+    api.discoverCustomProviderModels.mockRejectedValueOnce(
+      new Error("The service refused the key."),
+    );
     await showConnection(
       <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
     );
     await openCustomProvider();
     await fillCustomProvider();
     await act(async () => button("Connect").click());
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("The service refused the key.");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "The service refused the key.",
+    );
     expect(api.saveCustomProvider).not.toHaveBeenCalled();
     await act(async () => button("Enter models yourself").click());
-    expect(container.textContent).toContain("The service didn't list any models.");
+    expect(container.textContent).toContain(
+      "The service didn't list any models.",
+    );
     await fillInput("Model ID from your provider", "my-model");
     await act(async () => {
-      container.querySelector<HTMLInputElement>('input[aria-label="Model ID"]')!
-        .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      container
+        .querySelector<HTMLInputElement>('input[aria-label="Model ID"]')!
+        .dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+        );
     });
-    expect(container.querySelector(".custom-provider-pick-row")?.textContent).toContain("my-model");
+    expect(
+      container.querySelector(".custom-provider-pick-row")?.textContent,
+    ).toContain("my-model");
     await act(async () => button("Add 1 model").click());
     expect(api.saveCustomProvider).toHaveBeenCalledWith(
-      expect.objectContaining({ models: [expect.objectContaining({ id: "my-model", usages: { language: true } })], hiddenModelIds: [] }),
+      expect.objectContaining({
+        models: [
+          expect.objectContaining({
+            id: "my-model",
+            usages: { language: true },
+          }),
+        ],
+        hiddenModelIds: [],
+      }),
       undefined,
     );
   });
@@ -1146,7 +1261,7 @@ describe("first-run screens", () => {
   });
 });
 
-describe("three-step setup with coding agents", () => {
+describe("two-step setup with coding agents", () => {
   const nativeModel = {
     provider: "codex-cli",
     providerName: "Codex",
@@ -1166,8 +1281,8 @@ describe("three-step setup with coding agents", () => {
     diagnostics: [],
   } satisfies import("../src/shared/agent-runtimes.js").AgentRuntimeStatus;
 
-  it("finishes with a CLI alone and a chosen start", async () => {
-    const finish = vi.fn();
+  it("finishes with an installed CLI alone and enters the studio directly", async () => {
+    const finish = vi.fn().mockResolvedValue(undefined);
     function Flow() {
       const [step, setStep] = useState<OnboardingStep>("welcome");
       return (
@@ -1197,30 +1312,26 @@ describe("three-step setup with coding agents", () => {
     await act(async () => root.render(<Flow />));
     expect(
       container.querySelectorAll(".onboarding-progress > button"),
-    ).toHaveLength(3);
-    await act(async () => button("Get started").click());
+    ).toHaveLength(2);
+    await act(async () => button("Continue").click());
     expect(api.updateAgentRuntime).not.toHaveBeenCalled();
-    expect(button("Next").disabled).toBe(true);
+    expect(container.textContent).not.toContain("Enter studio");
     expect(container.querySelector('[aria-label="Default model"]')).toBeNull();
-    await chooseAgent("Codex");
+    expect(
+      container.querySelector('section[aria-label="Detected on this device"]'),
+    ).not.toBeNull();
+    await chooseInstalledAgent("Codex");
     expect(api.updateAgentRuntime).toHaveBeenCalledWith("codex-cli", {
       enabled: true,
     });
     expect(api.updateAgentDefaults).not.toHaveBeenCalled();
     expect(api.listModels).toHaveBeenCalledWith({ agentRuntimes: true });
-    await act(async () => button("Next").click());
+    await act(async () => button("Enter studio").click());
     expect(api.updateAgentDefaults).toHaveBeenCalledWith({
       model: nativeModel,
       nativeReasoningLevel: "low",
     });
-    expect(container.querySelector("h1")?.textContent).toBe(
-      "Where do you want to start?",
-    );
-    expect(container.textContent).not.toContain("Native model");
-    expect(container.querySelector(".onboarding-agents")).toBeNull();
-    expect(finish).not.toHaveBeenCalled();
-    await act(async () => button("Blank projectCreate an empty project and build it up.").click());
-    expect(finish).toHaveBeenCalledWith("completed", "blank");
+    expect(finish).toHaveBeenCalledWith("completed");
   });
 
   it("saves native effort without sending the built-in reasoning enum", async () => {
@@ -1230,19 +1341,20 @@ describe("three-step setup with coding agents", () => {
       defaultNativeReasoningLevel: "balanced-custom",
     });
     api.listAgentRuntimes.mockResolvedValue([{ ...codex, enabled: true }]);
-    const finish = vi.fn();
+    const finish = vi.fn().mockResolvedValue(undefined);
     await showConnection(
       <Onboarding step="connect" onStepChange={vi.fn()} onFinish={finish} />,
       "Codex",
     );
-    await act(async () => button("Next").click());
+    await act(async () => button("Enter studio").click());
     expect(api.updateAgentDefaults).toHaveBeenCalledWith({
       model: nativeModel,
       nativeReasoningLevel: "balanced-custom",
     });
-    expect(api.updateAgentDefaults.mock.calls[0][0]).not.toHaveProperty(
+    expect(api.updateAgentDefaults.mock.calls[0]![0]).not.toHaveProperty(
       "reasoningLevel",
     );
+    expect(finish).toHaveBeenCalledWith("completed");
   });
 
   it("keeps provider setup available while CLI discovery is slow or fails", async () => {
@@ -1261,13 +1373,15 @@ describe("three-step setup with coding agents", () => {
         .querySelector<HTMLButtonElement>('[aria-label="Rescan"]')!
         .click(),
     );
-    expect(agentButton("Codex")).toBeDefined();
+    expect(rowMainButton("Codex")).toBeDefined();
     expect(container.textContent).not.toContain("Discovery unavailable");
     expect(api.updateAgentRuntime).not.toHaveBeenCalled();
     // A later refresh that fails keeps the agents and offers the scan again.
-    api.listAgentRuntimes.mockRejectedValueOnce(new Error("Discovery unavailable"));
+    api.listAgentRuntimes.mockRejectedValueOnce(
+      new Error("Discovery unavailable"),
+    );
     await act(async () => window.dispatchEvent(new Event("focus")));
-    expect(agentButton("Codex")).toBeDefined();
+    expect(rowMainButton("Codex")).toBeDefined();
     expect(container.querySelector('[aria-label="Rescan"]')).not.toBeNull();
   });
 
@@ -1281,14 +1395,14 @@ describe("three-step setup with coding agents", () => {
       );
       api.listModels.mockResolvedValue({ ...catalog, models: [nativeModel] });
       api.listAgentRuntimes.mockResolvedValue([{ ...codex, enabled: true }]);
-      const change = vi.fn();
+      const finish = vi.fn().mockResolvedValue(undefined);
       await showConnection(
-        <Onboarding step="connect" onStepChange={change} onFinish={vi.fn()} />,
+        <Onboarding step="connect" onStepChange={vi.fn()} onFinish={finish} />,
         "Codex",
       );
-      expect(button("Next").disabled).toBe(false);
-      await act(async () => button("Next").click());
-      expect(change).toHaveBeenCalledWith("start");
+      expect(button("Enter studio").disabled).toBe(false);
+      await act(async () => button("Enter studio").click());
+      expect(finish).toHaveBeenCalledWith("completed");
       expect(api.updateAgentDefaults).toHaveBeenCalledWith({
         model: nativeModel,
         nativeReasoningLevel: "low",
@@ -1317,7 +1431,7 @@ describe("three-step setup with coding agents", () => {
       await showConnection(
         <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
       );
-      await chooseAgent("Codex");
+      await chooseInstalledAgent("Codex");
       expect(container.textContent).toContain("codex login");
       expect(api.updateAgentRuntime).toHaveBeenCalledExactlyOnceWith(
         "codex-cli",
@@ -1328,9 +1442,9 @@ describe("three-step setup with coding agents", () => {
         else button("Check again").click();
       });
       expect(api.recheckAgentRuntime).toHaveBeenCalledWith("codex-cli");
-      expect(agentButton("Codex").getAttribute("aria-pressed")).toBe("true");
+      expect(rowMainButton("Codex").getAttribute("aria-pressed")).toBe("true");
       expect(container.textContent).not.toContain("codex login");
-      expect(button("Next").disabled).toBe(false);
+      expect(button("Enter studio").disabled).toBe(false);
       expect(api.updateAgentRuntime).toHaveBeenCalledOnce();
       expect(api.updateAgentDefaults).not.toHaveBeenCalled();
     },
@@ -1354,10 +1468,10 @@ describe("three-step setup with coding agents", () => {
       await showConnection(
         <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
       );
-      await chooseAgent("Codex");
+      await chooseInstalledAgent("Codex");
       expect(container.textContent).toContain("Could not connect");
-      expect(agentButton("Codex").getAttribute("aria-pressed")).toBe("true");
-      await act(async () => button("Sign in").click());
+      expect(rowMainButton("Codex").getAttribute("aria-pressed")).toBe("true");
+      await act(async () => providerButton("Codex", "Sign in").click());
       expect(container.textContent).toContain("codex login");
       expect(container.textContent).not.toContain("Could not connect");
       expect(api.loginAgentRuntime).toHaveBeenCalledTimes(
@@ -1385,17 +1499,19 @@ describe("three-step setup with coding agents", () => {
     await showConnection(
       <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
     );
-    await chooseAgent("Codex");
+    await chooseInstalledAgent("Codex");
 
     expect(openExternal).toHaveBeenCalledWith(url);
-    const alert = container.querySelector(".onboarding-agent-login[role=alert]");
+    const alert = container.querySelector(
+      ".onboarding-agent-login[role=alert]",
+    );
     expect(alert?.textContent).toContain("Couldn’t open your browser.");
     expect(alert?.querySelector("code")?.textContent).toBe(url);
     expect(container.textContent).not.toContain("0x483");
     expect(button("Copy link")).toBeTruthy();
   });
 
-  it("keeps providers under OhMyGame and limits the model picker to the selected agent", async () => {
+  it("switches cleanly between an installed CLI and a connected model provider while keeping each source's models", async () => {
     const builtIn = {
       ...nativeModel,
       provider: "openrouter",
@@ -1409,6 +1525,9 @@ describe("three-step setup with coding agents", () => {
       { ...nativeModel, id: "second", name: "Second native model" },
       builtIn,
     ];
+    api.listProviders.mockResolvedValue([
+      { ...provider, configured: true, status: "connected" },
+    ]);
     api.listAgentRuntimes.mockResolvedValue([{ ...codex, enabled: true }]);
     api.listModels.mockResolvedValue({
       ...catalog,
@@ -1424,23 +1543,17 @@ describe("three-step setup with coding agents", () => {
     });
     await showConnection(
       <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
-      false,
     );
-    expect(agentButton("Codex").getAttribute("aria-pressed")).toBe("true");
-    expect(
-      agentButton("Codex").querySelector(".onboarding-agent-status")?.textContent,
-    ).toBe("Ready");
+    expect(rowMainButton("Codex").getAttribute("aria-pressed")).toBe("true");
     // Screen readers hear the status along with the name.
     expect(
-      agentButton("Codex")
+      rowMainButton("Codex")
         .getAttribute("aria-describedby")!
         .split(" ")
         .map((id) => document.getElementById(id)?.textContent)
         .join(" "),
     ).toContain("Ready");
-    expect(container.querySelector(".onboarding-picker")).toBeNull();
-    await chooseAgent("Codex");
-    expect(api.updateAgentDefaults).not.toHaveBeenCalled();
+    expect(container.querySelector(".onboarding-picker")).not.toBeNull();
     expect(container.querySelector(".onboarding-ready")?.textContent).toContain(
       "Second native model",
     );
@@ -1457,22 +1570,21 @@ describe("three-step setup with coding agents", () => {
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
       ),
     );
-    await chooseAgent("OhMyGame");
-    expect(container.querySelector(".onboarding-picker")).not.toBeNull();
+    await act(async () => rowMainButton("OpenRouter").click());
     expect(container.querySelector(".onboarding-ready")?.textContent).toContain(
       "Chat",
     );
     expect(
       container.querySelector(".onboarding-ready")?.textContent,
     ).not.toContain("Native");
-    await chooseAgent("Codex");
+    await chooseInstalledAgent("Codex");
     await act(async () => api.notifyAgentModelsChanged());
     expect(container.querySelector(".onboarding-ready")?.textContent).toContain(
       "Second native model",
     );
-    await chooseAgent("OhMyGame");
+    await act(async () => rowMainButton("OpenRouter").click());
     expect(api.updateAgentDefaults).not.toHaveBeenCalled();
-    await act(async () => button("Next").click());
+    await act(async () => button("Enter studio").click());
     expect(api.updateAgentDefaults).toHaveBeenCalledWith({
       model: builtIn,
       reasoningLevel: "off",
@@ -1492,8 +1604,8 @@ describe("three-step setup with coding agents", () => {
     await showConnection(
       <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
     );
-    await chooseAgent("Codex");
-    await act(async () => button("Next").click());
+    await chooseInstalledAgent("Codex");
+    await act(async () => button("Enter studio").click());
     expect(container.textContent).toContain("Native default failed");
     await act(async () => button("Retry").click());
     expect(api.updateAgentDefaults).toHaveBeenCalledTimes(2);
@@ -1501,12 +1613,15 @@ describe("three-step setup with coding agents", () => {
     expect(container.textContent).not.toContain("Native default failed");
   });
 
-  it("requires a model from the selected agent before continuing", async () => {
+  it("tucks uninstalled CLIs into a disclosure and requires a model from the selected agent before continuing", async () => {
     const builtIn = {
       ...nativeModel,
       provider: "openrouter",
       providerName: "OpenRouter",
     };
+    api.listProviders.mockResolvedValue([
+      { ...provider, configured: true, status: "connected" },
+    ]);
     api.listModels.mockResolvedValue({
       ...catalog,
       models: [builtIn],
@@ -1516,18 +1631,22 @@ describe("three-step setup with coding agents", () => {
     await showConnection(
       <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
     );
-    expect(button("Next").disabled).toBe(false);
-    await chooseAgent("Codex");
-    expect(button("Next").disabled).toBe(true);
+    expect(
+      container.querySelector('section[aria-label="Detected on this device"]'),
+    ).toBeNull();
+    expect(button("Enter studio").disabled).toBe(false);
+    await openUninstalledDisclosure();
+    api.recheckAgentRuntime.mockResolvedValue({ ...codex, installed: false });
+    await act(async () => providerButton("Codex", "Check again").click());
+    expect(container.textContent).not.toContain("Enter studio");
     expect(container.querySelector(".onboarding-ready")).toBeNull();
-    expect(container.querySelector(".onboarding-picker")).toBeNull();
     expect(api.updateAgentRuntime).not.toHaveBeenCalled();
     expect(api.updateAgentDefaults).not.toHaveBeenCalled();
-    await chooseAgent("OhMyGame");
-    expect(button("Next").disabled).toBe(false);
+    await act(async () => rowMainButton("OpenRouter").click());
+    expect(button("Enter studio").disabled).toBe(false);
   });
 
-  it("opens the installation guide only from its explicit action and can recheck installation", async () => {
+  it("opens the installation guide only from its explicit action and promotes the CLI on recheck", async () => {
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     const installUrl = "https://developers.openai.com/codex/cli";
     api.listAgentRuntimes.mockResolvedValue([
@@ -1556,29 +1675,28 @@ describe("three-step setup with coding agents", () => {
     await showConnection(
       <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
     );
-    await chooseAgent("Codex");
+    await openUninstalledDisclosure();
     expect(open).not.toHaveBeenCalled();
     expect(api.loginAgentRuntime).not.toHaveBeenCalled();
     expect(api.updateAgentRuntime).not.toHaveBeenCalled();
-    expect(
-      container.querySelector(".onboarding-agent-config")?.textContent,
-    ).toContain("Install Codex, then check again.");
-    await act(async () => button("Installation guide").click());
+    await act(async () =>
+      providerButton("Codex", "Installation guide").click(),
+    );
     expect(open).toHaveBeenCalledExactlyOnceWith(
       installUrl,
       "_blank",
       "noopener,noreferrer",
     );
-    await act(async () => button("Check again").click());
+    await act(async () => providerButton("Codex", "Check again").click());
     expect(api.recheckAgentRuntime).toHaveBeenCalledWith("codex-cli");
     expect(
-      container.querySelector(".onboarding-agent-install-actions"),
-    ).toBeNull();
+      container.querySelector('section[aria-label="Detected on this device"]'),
+    ).not.toBeNull();
     expect(api.updateAgentRuntime).toHaveBeenCalledExactlyOnceWith(
       "codex-cli",
       { enabled: true },
     );
-    expect(button("Next").disabled).toBe(false);
+    expect(button("Enter studio").disabled).toBe(false);
   });
 
   it("polls a slow CLI catalog while retaining a usable provider model", async () => {
@@ -1604,188 +1722,17 @@ describe("three-step setup with coding agents", () => {
       await showConnection(
         <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
       );
-      expect(button("Next").disabled).toBe(false);
+      expect(button("Enter studio").disabled).toBe(false);
       expect(container.textContent).toContain("Checking coding agent models");
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3_000);
       });
       expect(
         container.querySelector(".onboarding-ready")?.textContent,
-      ).toContain("OpenRouter");
+      ).toContain("Native model");
       expect(container.textContent).not.toContain(
         "Checking coding agent models",
       );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("offers where to start without a conversation model", async () => {
-    const step = vi.fn(),
-      finish = vi.fn();
-    await act(async () =>
-      root.render(
-        <Onboarding step="start" onStepChange={step} onFinish={finish} />,
-      ),
-    );
-    // Import folder needs the desktop app's folder picker.
-    expect([...container.querySelectorAll(".onboarding-start-choice strong")].map((item) => item.textContent)).toEqual(["Describe a game", "Blank project"]);
-    expect(container.querySelector("footer")?.textContent).toBe("Not now");
-    expect(step).not.toHaveBeenCalled();
-    await act(async () => button("Not now").click());
-    expect(finish).toHaveBeenCalledWith("skipped");
-  });
-});
-
-describe("built-in agent", () => {
-  it("labels OhMyGame as default without pretending a model is connected", async () => {
-    await showConnection(
-      <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
-      false,
-    );
-    const row = container.querySelector('[aria-label="OhMyGame"]')!;
-    expect(row.textContent).toBe("OhMyGameBuilt in");
-    expect(row.querySelector('[role="switch"]')).toBeNull();
-    expect(row.getAttribute("aria-pressed")).toBe("true");
-    expect(button("Next").disabled).toBe(true);
-    // The built-in agent's providers show at once, without choosing it first.
-    expect(
-      container.querySelector(".onboarding-agent-config")?.textContent,
-    ).toContain("Connect a model provider");
-    expect(api.updateAgentRuntime).not.toHaveBeenCalled();
-  });
-
-  it("can return from a CLI to OhMyGame using a connected provider model", async () => {
-    const builtIn = {
-      provider: "openrouter",
-      providerName: "OpenRouter",
-      id: "chat",
-      name: "Chat",
-      reasoningLevels: ["off"],
-    };
-    api.listModels.mockResolvedValue({
-      ...catalog,
-      defaultModel: { provider: "codex-cli", id: "native" },
-      models: [
-        builtIn,
-        {
-          provider: "codex-cli",
-          id: "native",
-          providerName: "Codex",
-          name: "Native",
-          reasoningLevels: [],
-        },
-      ],
-    });
-    await showConnection(
-      <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
-    );
-    await chooseAgent("OhMyGame");
-    expect(api.updateAgentDefaults).not.toHaveBeenCalled();
-    await act(async () => button("Next").click());
-    expect(api.updateAgentDefaults).toHaveBeenCalledWith({
-      model: builtIn,
-      reasoningLevel: "off",
-    });
-    expect(api.updateAgentRuntime).not.toHaveBeenCalled();
-    expect(agentButton("OhMyGame").getAttribute("aria-pressed")).toBe("true");
-    expect(container.querySelector(".onboarding-picker")).not.toBeNull();
-    const modelLine = container.querySelector(".onboarding-ready")!;
-    expect(modelLine.textContent).toContain("Chat");
-    expect(modelLine.textContent).not.toContain("Native");
-  });
-
-});
-
-describe("onboarding interactions", () => {
-  it("opens the chosen agent's setup at once and keeps its model when chosen again", async () => {
-    const model = {
-      provider: provider.id,
-      id: "chat",
-      name: "My model",
-      providerName: provider.name,
-      reasoningLevels: ["off"],
-    };
-    api.listModels.mockResolvedValue({
-      ...catalog,
-      models: [model],
-      defaultModel: model,
-    });
-    api.listAgentRuntimes.mockResolvedValue([
-      {
-        id: "codex-cli",
-        name: "Codex",
-        enabled: false,
-        installed: false,
-        auth: { status: "unknown" },
-        permissionMode: ":workspace",
-        diagnostics: [],
-      },
-    ]);
-    await showConnection(
-      <Onboarding step="connect" onStepChange={vi.fn()} onFinish={vi.fn()} />,
-      false,
-    );
-    expect(agentButton("OhMyGame").getAttribute("aria-pressed")).toBe("true");
-    expect(container.querySelector(".onboarding-picker")).not.toBeNull();
-    expect(container.querySelector(".onboarding-ready")?.textContent).toContain(
-      "My model",
-    );
-    expect(button("Next").disabled).toBe(false);
-    await chooseAgent("Codex");
-    expect(container.querySelector(".onboarding-picker")).toBeNull();
-    // Every agent stays in sight; only the chosen one is marked.
-    expect(
-      [...container.querySelectorAll(".onboarding-agent-option.is-selected")].map(
-        (item) => item.getAttribute("aria-label"),
-      ),
-    ).toEqual(["Codex"]);
-    expect(button("Next").disabled).toBe(true);
-    await chooseAgent("OhMyGame");
-    expect(container.querySelector(".onboarding-ready")?.textContent).toContain(
-      "My model",
-    );
-    expect(api.updateAgentDefaults).not.toHaveBeenCalled();
-  });
-
-  it.each([false, true])(
-    "finishes the arrival greeting with reduced motion %s",
-    async (reducedMotion) => {
-      vi.useFakeTimers();
-      const complete = vi.fn();
-      const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
-      vi.spyOn(window, "matchMedia").mockReturnValue({
-        ...preference,
-        matches: reducedMotion,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      });
-      try {
-        await act(async () =>
-          root.render(<OnboardingArrival onComplete={complete} />),
-        );
-        expect(container.querySelector("h1")?.textContent).toBe(
-          "Welcome, Gamer!",
-        );
-        expect(complete).toHaveBeenCalledTimes(reducedMotion ? 1 : 0);
-        await act(async () => vi.advanceTimersByTime(1_900));
-        expect(complete).toHaveBeenCalledOnce();
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
-
-  it("cancels arrival completion when its screen is removed", async () => {
-    vi.useFakeTimers();
-    const complete = vi.fn();
-    try {
-      await act(async () =>
-        root.render(<OnboardingArrival onComplete={complete} />),
-      );
-      await act(async () => root.render(null));
-      await act(async () => vi.advanceTimersByTime(2_000));
-      expect(complete).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -1825,6 +1772,13 @@ describe("onboarding navigation state", () => {
     expect(state.replaying).toBe(true);
     expect(state.state).toEqual(INITIAL_ONBOARDING_STATE);
     expect(api.updateOnboardingState).not.toHaveBeenCalled();
+    // Moving on during a replay isn't saved, so closing it leaves Home as it was.
+    await act(async () => state.changeStep("connect"));
+    expect(state.state?.step).toBe("connect");
+    expect(api.updateOnboardingState).not.toHaveBeenCalled();
+    await act(async () => state.close());
+    expect(state.replaying).toBe(false);
+    await act(async () => state.open());
     await act(async () => state.save({ status: "skipped", step: "welcome" }));
     expect(state.replaying).toBe(false);
   });
@@ -1832,7 +1786,7 @@ describe("onboarding navigation state", () => {
 
 async function loadHomeApp() {
   vi.doMock(path.resolve("src/renderer/home.tsx"), () => ({
-    Home: ({ inert }: { inert?: boolean }) => <main inert={inert}>Studio</main>,
+    Home: () => <main>Studio</main>,
   }));
   vi.doMock(path.resolve("src/renderer/page-frame.tsx"), () => ({
     PageFrame: ({ children }: { children: ReactNode }) => (
@@ -1858,7 +1812,9 @@ it("waits for setup state without text and retries a failed read", async () => {
     }),
   );
   await act(async () => root.render(<App />));
-  expect(container.querySelector(".page-frame .onboarding-pending")).not.toBeNull();
+  expect(
+    container.querySelector(".page-frame .onboarding-pending"),
+  ).not.toBeNull();
   expect(container.textContent).toBe("");
 
   await act(async () => failRead(new Error("Setup read failed")));
@@ -1868,38 +1824,26 @@ it("waits for setup state without text and retries a failed read", async () => {
   api.getOnboardingState.mockResolvedValue({
     version: 1,
     status: "completed",
-    step: "start",
+    step: "connect",
   });
   await act(async () => button("Retry").click());
   expect(container.textContent).toBe("Studio");
 });
 
-it("shows the arrival only after saving setup and reveals the interactive studio afterwards", async () => {
+it("opens the interactive studio directly once setup state finishes saving", async () => {
   const App = await loadHomeApp();
   api.getOnboardingState.mockResolvedValue({
     version: 1,
     status: "pending",
-    step: "start",
+    step: "connect",
   });
   api.updateOnboardingState.mockRejectedValueOnce(
     new Error("Setup save failed"),
   );
   await act(async () => root.render(<App />));
-  await act(async () => button("Not now").click());
+  await act(async () => button("Skip for now").click());
   expect(container.textContent).toContain("Setup save failed");
-  expect(container.querySelector(".onboarding-arrival")).toBeNull();
-  vi.useFakeTimers();
-  try {
-    await act(async () => button("Retry").click());
-    expect(container.querySelector(".onboarding-arrival h1")?.textContent).toBe(
-      "Welcome, Gamer!",
-    );
-    expect(container.querySelector("main")?.hasAttribute("inert")).toBe(true);
-    await act(async () => vi.advanceTimersByTime(1_900));
-    expect(container.querySelector(".onboarding-arrival")).toBeNull();
-    expect(container.querySelector("main")?.hasAttribute("inert")).toBe(false);
-    expect(container.textContent).toBe("Studio");
-  } finally {
-    vi.useRealTimers();
-  }
+  expect(container.textContent).not.toBe("Studio");
+  await act(async () => button("Retry").click());
+  expect(container.textContent).toBe("Studio");
 });

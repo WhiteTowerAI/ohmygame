@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ArrowLeft, Cloud, ExternalLink, Globe2, MessageCircle } from "./icons.js";
 import githubMark from "@lobehub/icons-static-svg/icons/github.svg";
 import { useAuth } from "./auth.js";
@@ -12,7 +12,7 @@ import { WindowDragRegion } from "./window-drag-region.js";
 import { installingText, useDesktopUpdate } from "./use-desktop-update.js";
 import { SETTINGS_NAV as NAV } from "./settings-sections.js";
 import {
-  pluginThemeValues, readAppearance, readChatFont, readPalette, readPluginTheme, readZoom,
+  readAppearance, readChatFont, readPalette, readPluginTheme, readZoom,
   setAppearance as persistAppearance, setChatFont, setPalette, setPluginTheme, setZoom,
   ZOOM_LEVELS, type Appearance, type ChatFont, type Palette,
 } from "./appearance.js";
@@ -33,6 +33,7 @@ import { FileHistoryAutoClear } from "./project-file-history.js";
 import { ExternalLinkFallback, useExternalLink } from "./external-link.js";
 import { TokenUsage } from "./usage-stats.js";
 import "./settings.css";
+import { SystemThemePreview, ThemePreview } from "./theme-preview.js";
 import { readUsageDataEnabled, setUsageDataEnabled } from "./analytics.js";
 
 const BILLING_DASHBOARD_URL = "https://account.ohmygame.ai/account/billing";
@@ -325,17 +326,6 @@ function DesktopNotificationRow() {
 
 // ---------- appearance ----------
 
-/** A small drawing of the app in one theme: sidebar, sheet, a line of text. A plugin's theme brings its own values. */
-function ThemePreview({ appearance, palette, theme }: { appearance: "light" | "dark"; palette: Palette; theme?: PluginTheme }) {
-  const style = theme ? Object.fromEntries(pluginThemeValues(theme, appearance)) as CSSProperties : undefined;
-  return (
-    <span className="theme-preview" data-appearance={appearance} data-palette={palette} style={style} aria-hidden="true">
-      <span className="theme-preview-rail"><i /><i /><i /></span>
-      <span className="theme-preview-sheet"><i /><i /><b /></span>
-    </span>
-  );
-}
-
 function ThemeTile({ selected, label, description, onSelect, children }: {
   selected: boolean;
   label: string;
@@ -388,7 +378,7 @@ function AppearanceSettings() {
               persistAppearance(value);
             }}>
               {value === "system" ? (
-                <span className="theme-preview-split"><ThemePreview appearance="light" palette={palette} theme={pluginTheme} /><ThemePreview appearance="dark" palette={palette} theme={pluginTheme} /></span>
+                <SystemThemePreview palette={palette} theme={pluginTheme} />
               ) : <ThemePreview appearance={value} palette={palette} theme={pluginTheme} />}
             </ThemeTile>
           ))}
