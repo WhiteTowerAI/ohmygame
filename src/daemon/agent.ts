@@ -588,6 +588,11 @@ export class AgentManager {
   readonly #conversationDisposals = new Map<string, Promise<void>>();
   /** The projects whose files a restore, an undo or a put-back is changing. No turn starts in them meanwhile. */
   readonly #puttingBack = new Set<string>();
+  /**
+   * Turns a coding agent began by itself while its project could not start one,
+   * by conversation. They start once it can, as a message would have to wait.
+   */
+  readonly #deferredAgentTurns = new Map<string, { projectId: string; conversationId: string; start: () => boolean }>();
   readonly #turnEndsRecorded = new Map<string, number>();
   readonly #questionnaires = new Map<string, Map<string, PendingQuestionnaire>>();
   /** Approvals a coding agent is waiting for, by conversation and then request. */
@@ -2003,13 +2008,56 @@ export class AgentManager {
     this.#sessions.set(key, managed);
     session.onAgentTurnReady?.((start) => {
       if (this.#closing || this.#sessions.get(key) !== managed) return;
+      const take = () => this.#takeAgentTurn(project.id, conversation.summary.id, () => this.#sessions.get(key) === managed && start());
       const active = this.#activeTurns.get(key);
-      if (active) active.nextAgentTurn = start;
-      else start();
+      if (active) active.nextAgentTurn = take;
+      else take();
     });
     this.#idleSessionSweep ??= setInterval(() => this.#releaseIdleSessions(), IDLE_SESSION_SWEEP_MS);
     this.#idleSessionSweep.unref();
     return managed;
+  }
+
+  /**
+   * Starts a turn the coding agent began by itself, unless a message could not
+   * start one now either: a restore, an undo or a put-back is changing the
+   * project's files, this conversation is being revised, or with checkpoints
+   * another conversation of the project runs. Then it waits for that to end.
+   * Says whether the turn started or waits, so queued messages follow it.
+   */
+  #takeAgentTurn(projectId: string, conversationId: string, start: () => boolean): boolean {
+    if (this.#closing) return false;
+    const key = conversationKey(projectId, conversationId);
+    if (this.#agentTurnBlocked(projectId, key)) {
+      this.#deferredAgentTurns.set(key, { projectId, conversationId, start });
+      return true;
+    }
+    this.#deferredAgentTurns.delete(key);
+    return start();
+  }
+
+  #agentTurnBlocked(projectId: string, key: string): boolean {
+    return this.#puttingBack.has(projectId) || this.#revisions.has(key)
+      || Boolean(this.options.checkpoints && this.isProjectBusy(projectId));
+  }
+
+  /** Starts the deferred turns the project can start now. */
+  #startDeferredAgentTurns(projectId: string): void {
+    for (const [key, deferred] of [...this.#deferredAgentTurns]) {
+      if (deferred.projectId !== projectId) continue;
+      if (this.#closing || !this.#sessions.has(key)) {
+        this.#deferredAgentTurns.delete(key);
+        continue;
+      }
+      if (this.#activeTurns.has(key) || this.#agentTurnBlocked(projectId, key)) continue;
+      this.#deferredAgentTurns.delete(key);
+      // A message's turn took it over meanwhile, or the session let it go: messages queued for it go too.
+      if (!deferred.start() && !this.#activeTurns.has(key)) {
+        if ((this.#pendingPrompts.get(key)?.length ?? 0) > 0 || (this.#steeringPrompts.get(key)?.length ?? 0) > 0)
+          this.#sessions.get(key)?.session.clearQueue?.();
+        this.#clearPending(projectId, deferred.conversationId);
+      }
+    }
   }
 
   #forwardEvent(projectId: string, conversationId: string, event: CodingSessionEvent): void {
@@ -2515,6 +2563,8 @@ export class AgentManager {
   }
 
   #flushInvalidatedProject(projectId: string): void {
+    // Every change that held the project's turns back ends here.
+    this.#startDeferredAgentTurns(projectId);
     const prefix = `${projectId}:`;
     for (const [key, managed] of this.#sessions) {
       if (key.startsWith(prefix) && this.#runtimeChanged(managed) && !this.#activeTurns.has(key) && !this.#revisions.has(key) && !this.#sessionLoads.has(key)) this.#forgetConversation(key);

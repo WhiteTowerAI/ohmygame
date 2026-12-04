@@ -3073,6 +3073,48 @@ describe("AgentManager", () => {
     await manager.close();
   });
 
+  it("holds a turn the agent began by itself while the project could not start one", async () => {
+    const session = new AgentTurnSession();
+    const others = new FakeSession();
+    const otherPrompt = deferred<void>();
+    others.prompt.mockImplementation(() => otherPrompt.promise);
+    const manager = new AgentManager(new RuntimeEventBus(), {
+      createSession: async (_project, conversation) => conversation.summary.id === "conversation-1" ? session : others,
+      checkpoints: { snapshot: async () => "b".repeat(40), changed: async () => ({ files: 0 }) },
+    });
+    const project = createProject();
+    const conversation = createConversation(project);
+    const second = createConversation(project, "conversation-2");
+    await manager.prompt(project, conversation, "Build").result;
+
+    // While the project's files are put back, it waits; then it starts.
+    const files = deferred<void>();
+    const puttingBack = manager.restoreUnfinished(project, () => files.promise);
+    await vi.waitFor(() => expect(manager.isProjectBusy(project.id)).toBe(true));
+    const first = session.offer();
+    expect(session.started).toBe(0);
+    expect(manager.activeTurnId(project.id, conversation.summary.id)).toBeUndefined();
+    files.resolve();
+    await puttingBack;
+    expect(session.started).toBe(1);
+    expect(manager.activeTurnId(project.id, conversation.summary.id)).toBeDefined();
+    first.resolve();
+    await vi.waitFor(() => expect(manager.activeTurnId(project.id, conversation.summary.id)).toBeUndefined());
+
+    // With checkpoints, it waits for another conversation's turn too.
+    const elsewhere = manager.prompt(project, second, "Elsewhere").result;
+    await vi.waitFor(() => expect(others.prompt).toHaveBeenCalledOnce());
+    const next = session.offer();
+    expect(session.started).toBe(1);
+    otherPrompt.resolve();
+    await elsewhere;
+    expect(session.started).toBe(2);
+    expect(manager.activeTurnId(project.id, conversation.summary.id)).toBeDefined();
+    next.resolve();
+    await vi.waitFor(() => expect(manager.isProjectBusy(project.id)).toBe(false));
+    await manager.close();
+  });
+
   it("puts nothing back in a project a conversation is working in", async () => {
     const { session, userMessage } = checkpointSession();
     session.prompt.mockImplementation(async () => userMessage("1", "a".repeat(40)));
@@ -3146,6 +3188,27 @@ class FakeSession implements CodingSession {
 
   emit(event: AgentSessionEvent): void {
     this.#listener?.(event);
+  }
+}
+
+/** A session whose agent begins turns by itself, as Codex does when its background work ends. */
+class AgentTurnSession extends FakeSession {
+  started = 0;
+  #schedule?: (start: () => boolean) => void;
+
+  onAgentTurnReady(schedule: (start: () => boolean) => void): void {
+    this.#schedule = schedule;
+  }
+
+  /** Offers a turn the agent began; resolving the result ends it. */
+  offer(): ReturnType<typeof deferred<void>> {
+    const turn = deferred<void>();
+    this.#schedule?.(() => {
+      this.started++;
+      this.emit({ type: "agent_turn_start", done: turn.promise } as never);
+      return true;
+    });
+    return turn;
   }
 }
 

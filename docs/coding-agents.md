@@ -427,7 +427,10 @@ daemon restarts, running work is not restored.
 Codex can also start a turn by itself. That turn shows in the conversation as
 a turn with no message of the person's. It runs, can be stopped, and messages
 sent meanwhile wait for it, as for any turn. Its changes have no checkpoint of
-their own, so Undo of the turn before it does not cover them. A turn that
+their own, so Undo of the turn before it does not cover them. It starts only
+when a message could: while a restore, an undo or a put-back changes the
+project's files, or with checkpoints while another conversation of the project
+runs, it waits and then starts. A turn that
 Codex starts while OhMyGame is closing the previous turn appears separately,
 before queued messages. One that Codex starts while a message is being
 prepared becomes part of that message's turn and shows first in it: if it is
