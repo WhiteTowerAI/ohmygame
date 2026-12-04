@@ -9,6 +9,7 @@ import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
+import { parseSteps, play, STEP_HELP } from "./play.ts";
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -151,6 +152,49 @@ export function previewModule(): EngineModule {
           }
           const preview = await previews.open(root);
           return { text: preview.url, data: preview };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "play",
+        command: ["play"],
+        summary: "Playtest the game in a headless browser: act like a player, get screenshots and errors",
+        description: `Opens the project's preview in headless Chromium, runs the steps in order, and reports screenshots (the last one is taken at the end), page errors, console errors and warnings, failed loads, and what the game exposes as window.__OHMYGAME_PLAYTEST__. Look at the screenshots. ${STEP_HELP}`,
+        risk: "write",
+        scope: "project",
+        input: Type.Object({
+          step: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: 100, description: 'One step, e.g. "press Enter" or "hold Space+ArrowLeft 1500"; repeat in order' })),
+          path: Type.String({ default: "/", description: "The page to open, relative to the project" }),
+          width: Type.Integer({ minimum: 200, maximum: 3840, default: 960, description: "Viewport width in pixels" }),
+          height: Type.Integer({ minimum: 200, maximum: 2160, default: 640, description: "Viewport height in pixels" }),
+          settle: Type.Integer({ minimum: 0, maximum: 30_000, default: 1000, description: "Milliseconds to let the game start before the first step" }),
+        }),
+        async run(input, context) {
+          const steps = parseSteps(input.step ?? []);
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const preview = await previews.open(root);
+          const report = await play({
+            url: new URL(input.path.replace(/^\/*/, ""), preview.url).href,
+            root,
+            steps,
+            width: input.width,
+            height: input.height,
+            settleMs: input.settle,
+            signal: context.signal,
+            progress: (message) => context.progress(message),
+          });
+          const section = (title: string, lines: string[]) => (lines.length ? [`${title} (${lines.length}):`, ...lines.map((line) => `  ${line}`)] : []);
+          const clean = !report.errors.length && !report.failedRequests.length && !report.console.some((line) => line.startsWith("error"));
+          const text = [
+            `Played ${report.title ? `"${report.title}"` : preview.url} with ${steps.length} step${steps.length === 1 ? "" : "s"}; ${report.screenshots.length} screenshot${report.screenshots.length === 1 ? "" : "s"}.`,
+            ...(clean ? ["No errors."] : []),
+            ...section("Page errors", report.errors),
+            ...section("Failed loads", report.failedRequests),
+            ...section("Console", report.console),
+            ...(report.state === undefined ? [] : [`Game state: ${JSON.stringify(report.state)}`]),
+          ].join("\n");
+          return { text, data: { url: preview.url, ...report }, files: report.screenshots };
         },
       }),
     );

@@ -28,6 +28,9 @@ jobs:
         with:
           workspaces: crates/omg
       - run: bun install --frozen-lockfile
+      - name: Browser for omg play
+        working-directory: packages/engine
+        run: bunx playwright-core install --with-deps chromium-headless-shell
       - run: bun run check
       - name: H3 speed targets
         run: bun run bench

@@ -1,0 +1,192 @@
+// `omg play`: open a project's preview in headless Chromium, act like a player,
+// and report what happened: screenshots, errors, failed loads, the game's state.
+import { mkdir, readdir, rm } from "node:fs/promises";
+import path from "node:path";
+import { chromium, type Page } from "playwright-core";
+import { EngineError } from "../errors.ts";
+import { BROWSER_HELP, findBrowser } from "./browser.ts";
+
+export const STEP_HELP =
+  "Steps: `wait <ms>`, `press <key>`, `hold <key>[+<key>] <ms>`, `click <x> <y>` or `click <css selector>`, `type <text>`, `shot`. Keys are browser key names (Enter, Space, ArrowLeft, KeyA) or left, right, up, down, space, enter, esc.";
+const MAX_STEP_WAIT_MS = 60_000;
+const KEEP_RUNS = 10;
+const ALIASES: Record<string, string> = { left: "ArrowLeft", right: "ArrowRight", up: "ArrowUp", down: "ArrowDown", space: "Space", enter: "Enter", esc: "Escape", escape: "Escape", tab: "Tab" };
+
+type Step =
+  | { kind: "wait"; ms: number }
+  | { kind: "press"; keys: string[] }
+  | { kind: "hold"; keys: string[]; ms: number }
+  | { kind: "click"; x: number; y: number }
+  | { kind: "clickSelector"; selector: string }
+  | { kind: "type"; text: string }
+  | { kind: "shot" };
+
+const keyName = (key: string) => ALIASES[key.toLowerCase()] ?? key;
+
+/** Reads the steps before anything starts, so a typo costs nothing. */
+export function parseSteps(steps: string[]): Step[] {
+  const parsed: Step[] = [];
+  let waited = 0;
+  const fail = (step: string, why: string): never => {
+    throw new EngineError("invalid_input", `Step "${step}": ${why}. ${STEP_HELP}`, { next: "omg play --help" });
+  };
+  const ms = (step: string, value: string | undefined) => {
+    const number = Number(value);
+    if (!value || !Number.isFinite(number) || number < 0) return fail(step, "needs a time in milliseconds");
+    waited += number;
+    if (waited > MAX_STEP_WAIT_MS) fail(step, `steps may wait ${MAX_STEP_WAIT_MS / 1000} seconds in all`);
+    return number;
+  };
+  for (const step of steps) {
+    const [verb = "", ...rest] = step.trim().split(/\s+/);
+    switch (verb.toLowerCase()) {
+      case "wait":
+        parsed.push({ kind: "wait", ms: ms(step, rest[0]) });
+        break;
+      case "press":
+        if (!rest[0]) fail(step, "needs a key");
+        parsed.push({ kind: "press", keys: rest[0]!.split("+").map(keyName) });
+        break;
+      case "hold":
+        if (!rest[0]) fail(step, "needs a key and a time");
+        parsed.push({ kind: "hold", keys: rest[0]!.split("+").map(keyName), ms: ms(step, rest[1]) });
+        break;
+      case "click": {
+        const [x, y] = rest.map(Number);
+        if (rest.length === 2 && Number.isFinite(x) && Number.isFinite(y)) parsed.push({ kind: "click", x: x!, y: y! });
+        else if (rest.length) parsed.push({ kind: "clickSelector", selector: rest.join(" ") });
+        else fail(step, "needs x y or a selector");
+        break;
+      }
+      case "type":
+        parsed.push({ kind: "type", text: step.trim().slice(4).trimStart() });
+        break;
+      case "shot":
+        parsed.push({ kind: "shot" });
+        break;
+      default:
+        fail(step, `unknown step ${verb}`);
+    }
+  }
+  return parsed;
+}
+
+export interface PlayOptions {
+  url: string;
+  root: string;
+  steps: Step[];
+  width: number;
+  height: number;
+  settleMs: number;
+  signal: AbortSignal;
+  progress(message: string): void;
+}
+
+export interface PlayReport {
+  title: string;
+  screenshots: string[];
+  errors: string[];
+  console: string[];
+  failedRequests: string[];
+  /** What the game put in `window.__OHMYGAME_PLAYTEST__`, if anything. */
+  state?: unknown;
+}
+
+export async function play(options: PlayOptions): Promise<PlayReport> {
+  const browserPath = findBrowser();
+  if (!browserPath) throw new EngineError("unavailable", "No Chromium-based browser was found for playtesting.", { next: BROWSER_HELP });
+  const runs = path.join(options.root, ".ohmygame", "playtest");
+  const folder = path.join(runs, new Date().toISOString().replace(/[:.]/g, "-"));
+  await mkdir(folder, { recursive: true });
+  await prune(runs);
+
+  const report: PlayReport = { title: "", screenshots: [], errors: [], console: [], failedRequests: [] };
+  const browser = await chromium.launch({
+    executablePath: browserPath.path,
+    headless: true,
+    args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio"],
+  }).catch((cause: unknown) => {
+    throw new EngineError("unavailable", `Could not start the browser at ${browserPath.path}: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`, { next: BROWSER_HELP });
+  });
+  const abort = () => void browser.close();
+  options.signal.addEventListener("abort", abort, { once: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: options.width, height: options.height } });
+    const origin = new URL(options.url).origin;
+    const local = (url: string) => (url.startsWith(origin) ? url.slice(origin.length) : url);
+    page.on("pageerror", (error) => report.errors.length < 50 && report.errors.push(error.message));
+    page.on("console", (message) => {
+      // Already reported, with the path, under failed loads.
+      if (message.text().startsWith("Failed to load resource")) return;
+      if ((message.type() === "error" || message.type() === "warning") && report.console.length < 50) report.console.push(`${message.type()}: ${message.text()}`);
+    });
+    page.on("requestfailed", (request) => report.failedRequests.push(`${request.method()} ${local(request.url())}: ${request.failure()?.errorText ?? "failed"}`));
+    page.on("response", (response) => {
+      // Browsers ask for a favicon on their own; a game needn't have one.
+      if (response.status() >= 400 && new URL(response.url()).pathname !== "/favicon.ico") report.failedRequests.push(`${response.request().method()} ${local(response.url())}: HTTP ${response.status()}`);
+    });
+    options.progress("Opening the game");
+    await page.goto(options.url, { waitUntil: "load", timeout: 30_000 });
+    await page.waitForTimeout(options.settleMs);
+    const shot = async () => {
+      const file = path.join(folder, `${report.screenshots.length + 1}.png`);
+      await page.screenshot({ path: file });
+      report.screenshots.push(file);
+    };
+    for (const [index, step] of options.steps.entries()) {
+      if (options.signal.aborted) throw new EngineError("cancelled", "Playtest cancelled");
+      options.progress(`Step ${index + 1} of ${options.steps.length}`);
+      await runStep(page, step, shot);
+    }
+    await shot();
+    report.title = await page.title();
+    report.state = await page
+      .evaluate(() => {
+        const hook = (globalThis as unknown as { __OHMYGAME_PLAYTEST__?: unknown }).__OHMYGAME_PLAYTEST__;
+        const value = typeof hook === "function" ? (hook as () => unknown)() : hook;
+        return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+      })
+      .catch((cause: unknown) => {
+        report.errors.push(`__OHMYGAME_PLAYTEST__ could not be read: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`);
+        return undefined;
+      });
+    return report;
+  } catch (cause) {
+    if (options.signal.aborted) throw new EngineError("cancelled", "Playtest cancelled");
+    if (cause instanceof EngineError) throw cause;
+    throw new EngineError("failed", `Playtest failed: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`);
+  } finally {
+    options.signal.removeEventListener("abort", abort);
+    await browser.close().catch(() => {});
+  }
+}
+
+async function runStep(page: Page, step: Step, shot: () => Promise<void>): Promise<void> {
+  switch (step.kind) {
+    case "wait":
+      return page.waitForTimeout(step.ms);
+    case "press":
+      return page.keyboard.press(step.keys.join("+"));
+    case "hold":
+      for (const key of step.keys) await page.keyboard.down(key);
+      await page.waitForTimeout(step.ms);
+      for (const key of [...step.keys].reverse()) await page.keyboard.up(key);
+      return;
+    case "click":
+      return page.mouse.click(step.x, step.y);
+    case "clickSelector":
+      return page.click(step.selector, { timeout: 5_000 }).catch(() => {
+        throw new EngineError("failed", `Nothing to click at ${step.selector}`);
+      });
+    case "type":
+      return page.keyboard.type(step.text);
+    case "shot":
+      return shot();
+  }
+}
+
+/** Keeps the latest runs' screenshots only. */
+async function prune(runs: string): Promise<void> {
+  const names = (await readdir(runs).catch(() => [] as string[])).sort();
+  for (const name of names.slice(0, Math.max(0, names.length - KEEP_RUNS))) await rm(path.join(runs, name), { recursive: true, force: true });
+}

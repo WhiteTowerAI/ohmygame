@@ -41,6 +41,20 @@ Generation spends the person's credits or quota and takes from seconds to
 minutes. Write one good prompt, generate once, look at the result, and only
 then decide on another. Never run the same generation twice to "make sure".
 
+## Playtest
+
+`omg play` opens the game in a headless browser, acts like a player and
+reports screenshots, page errors, console errors and failed loads. Use it
+after every real change instead of assuming the game works, and look at the
+screenshots it lists (read them as images).
+
+    omg play --step "press Enter" --step "hold Space+ArrowLeft 1500" --step shot --step "hold right 800"
+
+Steps run in order: `wait <ms>`, `press <key>`, `hold <keys> <ms>`,
+`click <x> <y>` or `click <selector>`, `type <text>`, `shot`. A screenshot is
+always taken at the end. `omg preview` prints an address to open the game
+in a normal browser.
+
 ## Long work, results and errors
 
 - Commands wait up to 45 seconds. If work takes longer, `omg` exits 5 and

@@ -4,6 +4,16 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **`omg play` drives the system's Chromium through playwright-core; no
+  browser ships yet.** Order: `OMG_BROWSER`, a Playwright headless shell
+  already downloaded, then installed Chrome, Chromium, Edge or Brave. Without
+  one, the error's next step is `npx playwright install
+  chromium-headless-shell`; CI installs it. Bundling a browser is an H6
+  question. Each call launches its own browser (about 5 s for a short run)
+  and closes it; screenshots go to `.ohmygame/playtest/` (last 10 runs).
+  Steps are one ordered list (`--step "hold Space+ArrowLeft 1500"`), parsed
+  before the browser starts.
+
 - **H1 round one holds; M2 starts with headless playtest.** All three arms
   made a playable game in 3.5–4.5 minutes with exactly the three generations
   needed. Every arm wanted to playtest and couldn't, so the bridge hides the
