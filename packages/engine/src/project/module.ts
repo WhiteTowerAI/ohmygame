@@ -1,7 +1,8 @@
 // Projects: a folder with ohmygame.json. `omg init` marks one, `omg new` makes
 // a small playable start. The engine owns both; the old app learns of a
 // project when a bridged command first needs it.
-import { readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -47,6 +48,35 @@ export function projectModule(): EngineModule {
         return;
       }
       await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response, { chatPictures: true });
+    });
+    // GET /v1/project-export?root=<project>: the project as `omg export` packs it, for the page to download. Packed in
+    // a temp folder first, so a half-written ZIP never reaches the browser; the folder goes once it's sent.
+    route("project-export", async (url, response) => {
+      const root = url.searchParams.get("root") ?? "";
+      const known = (await registry.list()).some((project) => project.root === root && !project.missing);
+      if (!known) {
+        response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+        response.end("Not a known project");
+        return;
+      }
+      const folder = await mkdtemp(path.join(os.tmpdir(), "omg-export-"));
+      const forget = () => void rm(folder, { recursive: true, force: true });
+      try {
+        const file = path.join(folder, "project.zip");
+        await exportProject(root, file);
+        const name = `${path.basename(root)}.zip`;
+        const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
+        response.writeHead(200, {
+          "content-type": "application/zip",
+          "content-length": (await stat(file)).size,
+          "content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/'/g, "%27")}`,
+          "cache-control": "no-store",
+        });
+        createReadStream(file).on("close", forget).pipe(response);
+      } catch (cause) {
+        forget();
+        throw cause;
+      }
     });
     const remember = (root: string, force = false) => registry.record(root, { force }).catch((cause: unknown) => log(`projects: ${cause instanceof Error ? cause.message : String(cause)}`));
     // Working in a project with any project command makes it known. Stopping waits for these, so none writes after.

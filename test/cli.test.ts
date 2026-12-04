@@ -1,6 +1,6 @@
 // The real `omg` binary against a real engine it starts itself, in a temp home.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -271,6 +271,22 @@ describe("with the engine", () => {
     expect(omg("new", "from-page", "--from", upload)).toMatchObject({ code: 0, stdout: expect.stringContaining("1 file, and ohmygame.json.") });
     expect(existsSync(upload)).toBe(false);
     expect((await fetch(`${endpoint.url}/v1/uploads`, { method: "PUT", body: "x" })).status).toBe(401);
+
+    // The page's Export ZIP: the same files as omg export, for a known project only, and nothing left in the temp folder.
+    const root = JSON.parse(exported.stdout).result.data.root as string;
+    const before = readdirSync(os.tmpdir()).filter((name) => name.startsWith("omg-export-")).length;
+    const download = await fetch(`${endpoint.url}/v1/project-export?${new URLSearchParams({ root })}`, { headers: { authorization: `Bearer ${endpoint.token}` } });
+    expect([download.status, download.headers.get("content-disposition")]).toEqual([200, `attachment; filename="packed.zip"; filename*=UTF-8''packed.zip`]);
+    const fromPage = path.join(home, "page-unzipped");
+    expect((await unzip(Buffer.from(await download.arrayBuffer()), fromPage, { maxFiles: 100, maxBytes: 10_000_000 })).sort()).toEqual(
+      // The zip omg export wrote beside the project isn't in it either: it's outside the project.
+      (await unzip(readFileSync(path.join(home, "packed.zip")), path.join(home, "again"), { maxFiles: 100, maxBytes: 10_000_000 })).sort(),
+    );
+    const exports = () => readdirSync(os.tmpdir()).filter((name) => name.startsWith("omg-export-")).length;
+    for (let tries = 0; exports() > before && tries < 50; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(exports()).toBe(before);
+    expect((await fetch(`${endpoint.url}/v1/project-export?root=${encodeURIComponent(theirs)}`, { headers: { authorization: `Bearer ${endpoint.token}` } })).status).toBe(404);
+    expect((await fetch(`${endpoint.url}/v1/project-export?${new URLSearchParams({ root })}`)).status).toBe(401);
   });
 
   test("a plugin's template starts a project: omg plugin add, omg templates, omg new --template", () => {

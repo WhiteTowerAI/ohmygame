@@ -163,6 +163,11 @@ const zhCN: typeof en = {
     appFolder: "所在文件夹",
     appNone: "未设置",
   },
+  projectMenu: {
+    actions: "{{name}} 的操作",
+    export: "导出 ZIP",
+    copyPath: "复制文件夹路径",
+  },
   plugins: {
     panelFailed: "这个插件的面板没能打开",
     title: "插件",

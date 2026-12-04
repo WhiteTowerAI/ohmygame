@@ -162,6 +162,11 @@ export default {
     appFolder: "Its folder",
     appNone: "Not set",
   },
+  projectMenu: {
+    actions: "{{name}} actions",
+    export: "Export ZIP",
+    copyPath: "Copy folder path",
+  },
   plugins: {
     panelFailed: "This plugin's panel didn't open",
     title: "Plugins",

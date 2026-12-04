@@ -4,9 +4,9 @@ import { type DragEvent, type FormEvent, useEffect, useRef, useState } from "rea
 import { navigate } from "../app.tsx";
 import { ago, engine, type Project, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { Archive, FolderOpen, Plus, Spinner } from "../icons.ts";
-import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
-import { Alert, Button, Dialog, Empty, Field, Input, SearchInput, SegmentedControl, Select } from "../ui/index.ts";
+import { Archive, FolderOpen, MoreHorizontal, Plus, Spinner } from "../icons.ts";
+import { follow, PageFrame, PageHeader, ProjectCover, projectMenu, projectPath, useProjects } from "../shell.tsx";
+import { Alert, Button, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, SegmentedControl, Select } from "../ui/index.ts";
 import { filesInEntry, filesInPicked } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
 import { Generating } from "./parts.tsx";
@@ -87,18 +87,37 @@ function ProjectCard({ project }: { project: Project }) {
       </span>
     </>
   );
-  return (
-    <article className={`project-card${project.missing ? " is-missing" : ""}`}>
-      <div className="project-card-body">
-        {project.missing ? (
+  if (project.missing)
+    return (
+      <article className="project-card is-missing">
+        <div className="project-card-body">
           <div className="project-card-open">{body}</div>
-        ) : (
+        </div>
+      </article>
+    );
+  // One menu, from the "…" that shows on hover and from a right-click, as OhMyGame's cards.
+  const menu = projectMenu(project);
+  return (
+    <ContextMenu items={menu}>
+      <article className="project-card">
+        <div className="project-card-body">
           <a className="project-card-open" href={projectPath(project)} aria-label={t("projects.open", { name: project.name })} onClick={(event) => follow(event, projectPath(project))}>
             {body}
           </a>
-        )}
-      </div>
-    </article>
+          <span className="project-card-actions">
+            <DropdownMenu
+              placement="bottom-end"
+              items={menu}
+              trigger={(props) => (
+                <IconButton {...props} size="sm" label={t("projectMenu.actions", { name: project.name })}>
+                  <MoreHorizontal size="md" />
+                </IconButton>
+              )}
+            />
+          </span>
+        </div>
+      </article>
+    </ContextMenu>
   );
 }
 

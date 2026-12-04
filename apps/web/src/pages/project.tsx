@@ -8,6 +8,7 @@ import { ago, fileUrl, isLocal, onEvents, pageSettled, type Project as ProjectIn
 import { t } from "../i18n.ts";
 import {
   ChatSquare,
+  ChevronDown,
   Folder,
   GalleryWide,
   Gamepad2,
@@ -22,7 +23,7 @@ import {
   X,
   type IconComponent,
 } from "../icons.ts";
-import { follow, PageFrame, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
+import { follow, PageFrame, ProjectCover, projectMenu, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
 import { Button, DropdownMenu, Empty, IconButton, MediaTile } from "../ui/index.ts";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
@@ -333,9 +334,15 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
               </IconButton>
             </div>
             <div className="project-title-name">
-              <span className="project-name" title={project.root}>
-                <span>{project.name}</span>
-              </span>
+              <DropdownMenu
+                items={projectMenu(project)}
+                trigger={(props) => (
+                  <button {...props} type="button" className="project-name" title={project.root}>
+                    <span>{project.name}</span>
+                    <ChevronDown size="sm" aria-hidden="true" />
+                  </button>
+                )}
+              />
             </div>
           </div>
         </div>

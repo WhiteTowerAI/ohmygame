@@ -795,3 +795,53 @@ textarea.prompt-editor {
   max-height: min(360px, 50vh);
   overflow-y: auto;
 }
+
+/* A project's "…" on its card, over the meta's right end: shown on hover, always where there's no hover. */
+.project-card-actions {
+  position: absolute;
+  right: -2px;
+  bottom: 4px;
+  opacity: 0;
+}
+
+.project-card:hover .project-card-actions,
+.project-card:focus-within .project-card-actions,
+.project-card-actions:has([aria-expanded="true"]) {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .project-card-actions {
+    opacity: 1;
+  }
+}
+
+/* The project's name in its page's top bar opens the project's menu. */
+button.project-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-2);
+  margin-left: calc(-1 * var(--space-2));
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button.project-name:hover,
+button.project-name[aria-expanded="true"] {
+  background: var(--color-hover);
+}
+
+button.project-name:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+button.project-name > svg {
+  flex: none;
+  color: var(--color-text-tertiary);
+}

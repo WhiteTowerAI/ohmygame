@@ -104,6 +104,7 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `GET /v1/events?since=<id>` | Server-sent events |
 | `GET /v1/files?root=&path=` | A file of a known project, for `<img>` |
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
+| `GET /v1/project-export?root=` | A known project as `omg export` packs it, for the page to download |
 | `POST /v1/login` | Trades `omg open`'s one-time code for the web UI's cookie |
 | `POST /v1/pair` | Trades `omg pair`'s code for a paired device's cookie (network listener only) |
 | `GET /auth/callback/<id>` | Where the browser comes back after `omg login github` (this computer only) |
