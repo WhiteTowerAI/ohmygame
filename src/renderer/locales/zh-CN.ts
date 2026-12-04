@@ -248,8 +248,8 @@ const zhCN: typeof en = {
       billing: "账单",
     },
     billing: {
-      title: "账单",
-      description: "在网页上管理 OhMyGame Cloud 的套餐、用量和付款信息。",
+      title: "OhMyGame Cloud",
+      description: "套餐、用量和付款在网页上管理。",
       open: "打开账单页面",
     },
     appearance: {
@@ -534,7 +534,7 @@ const zhCN: typeof en = {
       title: "连接",
       description: "选择 OhMyGame 连接这个服务商的方式。",
       oauthHint: "在浏览器中用你的账户登录",
-      oauthHintOpenAI: "使用你的 ChatGPT 订阅 · 仅支持语言模型，生成图片需要 API key",
+      oauthHintOpenAI: "使用你的 ChatGPT 订阅 · 仅支持语言模型，生成图片需要 API 密钥",
       oauthHintAnthropic: "使用你的 Claude 付费订阅 · 需在 Claude 中开启用量额度（usage credits），Anthropic 可能从中扣费",
       apiKeyHint: "粘贴服务商控制台里的密钥",
     },
@@ -876,6 +876,7 @@ const zhCN: typeof en = {
     reachable: "api.openai.com 可访问 · {{ms}} 毫秒",
     testing: "正在测试…",
     test: "测试连接",
+    testTarget: "能否连上 api.openai.com",
   },
   projects: {
     recent: "最近的项目",

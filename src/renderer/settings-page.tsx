@@ -66,8 +66,8 @@ export function SettingsPage({ section, agent, providersLink, onSectionChange, o
   // Billing is hidden from the list but still answers its link.
   const current = NAV.flatMap((group) => group.items).find((item) => item.section === section)
     ?? (section === "billing" ? { label: t("settings.nav.billing") } : undefined);
-  // An agent's own page draws its own head.
-  const inDetail = section === "agents" && Boolean(agent);
+  // A detail page carries its own back header, so the section title steps aside.
+  const inDetail = (section === "agents" && Boolean(agent)) || (section === "providers" && modelsView.page === "provider");
   return (
     // Settings takes the window, as a place of its own: its sections where the
     // sidebar was, and the way back above them.

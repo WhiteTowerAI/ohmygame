@@ -247,9 +247,8 @@ const en = {
       billing: "Billing",
     },
     billing: {
-      title: "Billing",
-      description:
-        "Manage your OhMyGame Cloud plan, usage, and payment details on the web.",
+      title: "OhMyGame Cloud",
+      description: "Your plan, usage and payment, managed on the web.",
       open: "Open billing dashboard",
     },
     appearance: {
@@ -891,6 +890,7 @@ const en = {
     reachable: "api.openai.com reachable · {{ms}} ms",
     testing: "Testing…",
     test: "Test connection",
+    testTarget: "Whether api.openai.com can be reached",
   },
   projects: {
     recent: "Recent projects",
