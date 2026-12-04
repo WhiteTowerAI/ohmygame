@@ -20,11 +20,11 @@ export function useAssetSort(storageKey: string): readonly [AssetSort, (sort: As
 }
 
 export function AssetSortSelect({ value, onChange }: { value: AssetSort; onChange: (sort: AssetSort) => void }) {
-  return <span className="library-filter-sort"><Select size="sm" label={t("libraryFilters.sort")} value={value} onChange={onChange} options={ASSET_SORTS.map((sort) => ({ value: sort, label: t(`libraryFilters.sortBy.${sort}`) }))} /></span>;
+  return <span className="library-filter-sort"><Select label={t("libraryFilters.sort")} value={value} onChange={onChange} options={ASSET_SORTS.map((sort) => ({ value: sort, label: t(`libraryFilters.sortBy.${sort}`) }))} /></span>;
 }
 
 export function AssetPeriodSelect({ label, value = "all", onChange }: { label: string; value?: AssetPeriod; onChange: (period: AssetPeriod) => void }) {
-  return <Select size="sm" label={label} value={value} onChange={onChange} options={[
+  return <Select label={label} value={value} onChange={onChange} options={[
     { value: "all", label: t("libraryFilters.anyTime") },
     { value: "today", label: t("libraryFilters.today") },
     { value: "week", label: t("libraryFilters.pastWeek") },
@@ -45,14 +45,14 @@ export function ProjectAssetFilterRow({ assets, filters, onChange }: {
   const sources = new Set(assets.map((asset) => asset.origin ?? "workspace")).size > 1 || (filters.origin ?? "all") !== "all";
   const uses = new Set(assets.map((asset) => asset.purpose ?? "asset")).size > 1 || (filters.purpose ?? "all") !== "all";
   return <>
-    {sources ? <Select size="sm" label={t("libraryFilters.source")} value={filters.origin ?? "all"} onChange={(origin) => onChange({ ...filters, origin })} options={[
+    {sources ? <Select label={t("libraryFilters.source")} value={filters.origin ?? "all"} onChange={(origin) => onChange({ ...filters, origin })} options={[
       { value: "all", label: t("libraryFilters.allSources") },
       { value: "generated", label: t("libraryFilters.generated") },
       { value: "uploaded", label: t("libraryFilters.uploaded") },
       { value: "workspace", label: t("libraryFilters.projectFiles") },
       ...(assets.some((asset) => asset.origin === "builtin") ? [{ value: "builtin" as const, label: t("libraryFilters.builtIn") }] : []),
     ]} /> : null}
-    {uses ? <Select size="sm" label={t("libraryFilters.use")} value={filters.purpose ?? "all"} onChange={(purpose) => onChange({ ...filters, purpose })} options={[
+    {uses ? <Select label={t("libraryFilters.use")} value={filters.purpose ?? "all"} onChange={(purpose) => onChange({ ...filters, purpose })} options={[
       { value: "all", label: t("libraryFilters.allUses") },
       { value: "asset", label: t("libraryFilters.assets") },
       { value: "reference", label: t("libraryFilters.references") },

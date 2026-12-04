@@ -8,6 +8,12 @@
   margin-bottom: var(--space-4);
 }
 
+/* Sources over a project's Assets: the underlined tabs' rule runs the row's
+   width, as under any tab bar, rather than stopping at the last tab. */
+.library-filter-row > .ui-tabs-underline {
+  flex: 1;
+}
+
 .library-filter-spacer {
   flex: 1;
 }

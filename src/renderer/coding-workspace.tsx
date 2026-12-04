@@ -1792,7 +1792,7 @@ export function AssetsView(props: {
     <div className="assets-view">
       <div className="library-filter-row assets-filter-row">{tabs}</div>
       <AssetSourceBrowser key={source.id} source={source} query={query} projectId={props.projectId!}
-        search={<div className="assets-search"><SearchInput size="sm" value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} /></div>}
+        search={<div className="assets-search"><SearchInput value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} /></div>}
         added={added.get(source.id) ?? new Map()}
         onAdded={(item, path) => {
           setAdded((current) => new Map(current).set(source.id, new Map(current.get(source.id)).set(item, path)));
@@ -1874,9 +1874,9 @@ function ProjectAssets({
           ...kinds.map((kind) => ({ value: kind, label: t(`assets.filter.${kind}`), icon: <CategoryMark category={kind} />, count: narrowed.filter((asset) => asset.mediaType === kind).length })),
         ]} /> : null}
         <span className="library-filter-spacer" />
-        <div className="assets-search"><SearchInput size="sm" value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} /></div>
+        <div className="assets-search"><SearchInput value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} /></div>
         <ProjectAssetFilterRow assets={assets} filters={filters} onChange={setFilters} />
-        {filtered ? <Button size="sm" variant="ghost" onClick={resetFilters}>{t("libraryFilters.reset")}</Button> : null}
+        {filtered ? <Button variant="ghost" onClick={resetFilters}>{t("libraryFilters.reset")}</Button> : null}
         <AssetSortSelect value={sort} onChange={setSort} />
       </div>
       {visibleAssets.length ? <AssetThumbnailProvider key={projectId}><div className="library-tiles">{visibleAssets.map((asset) => (
