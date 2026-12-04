@@ -1,5 +1,5 @@
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
-import type { InspectSkillsResult, InstalledSkill, InstallSkillsRequest, InstallSkillsResult, SkillFileEntry, SkillMarketListing, SkillScope, SkillsView, SkillUpdate } from "../shared/skills.js";
+import type { InspectSkillsResult, InstalledSkill, InstallSkillsRequest, InstallSkillsResult, PublishSkillsRequest, PublishSkillsResult, SkillFileEntry, SkillMarketListing, SkillScope, SkillsView, SkillUpdate } from "../shared/skills.js";
 import { mediaMigrationError } from "./media-migration-errors.js";
 import { modelFailureText } from "./agent-error-presentation.js";
 import { NO_TEXT_MODEL } from "../shared/contracts.js";
@@ -1242,6 +1242,11 @@ export function installMarketSkill(item: { id: string; collection?: boolean }, t
 /** Updates a market Skill by id; one whose files were changed here only once `confirmed` (`skill-changed` otherwise). */
 export function updateMarketSkill(id: string, target: SkillTarget, confirmed = false): Promise<InstallSkillsResult> {
   return request("/skills/market/update", { method: "POST", body: JSON.stringify({ id, ...target, ...(confirmed ? { confirmed } : {}) }) });
+}
+
+/** Publishes the person's own Skills to Discover from their GitHub account: one, or several as a collection. */
+export function publishSkillsToGitHub(target: SkillTarget, skills: Omit<PublishSkillsRequest, "scope" | "project">): Promise<PublishSkillsResult> {
+  return request("/skills/publish-github", { method: "POST", body: JSON.stringify({ ...target, ...skills }) });
 }
 
 /** Installed market Skills the market has a newer version of. */

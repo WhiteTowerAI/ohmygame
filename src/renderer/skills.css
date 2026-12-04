@@ -917,3 +917,32 @@
   background: var(--color-hover);
   color: var(--color-text);
 }
+
+/* Publish to Discover: the Skills to publish, then the collection's fields when there are several */
+.skill-publish-skills {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.skill-publish-skills > legend {
+  margin-bottom: var(--space-2);
+  padding: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.skill-publish-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* As large as the Plugin Builder's: icons take named sizes, so it grows here. */
+.skill-publish-done-icon {
+  width: 28px;
+  height: 28px;
+}

@@ -103,6 +103,34 @@ export interface SkillsView {
   projects?: { project: string; skills: InstalledSkill[] }[];
 }
 
+/** A Skill the person made or added from their own files, which they may publish: not one from the market or someone's repository. */
+export function isOwnSkill(skill: Pick<InstalledSkill, "source">): boolean {
+  return skill.source?.type !== "market" && skill.source?.type !== "github";
+}
+
+/** `POST /skills/publish-github`: the person's own Skills, published from their GitHub account to Discover. */
+export interface PublishSkillsRequest {
+  scope: SkillScope;
+  project?: string;
+  /** One Skill, published as `<login>/<name>`, or several, as a collection in `repository`. */
+  names: string[];
+  /** For several: the repository's name, its README's title and paragraph, and a cover. */
+  repository?: string;
+  title?: string;
+  description?: string;
+  /** A PNG, JPEG or WebP picture, in base64. */
+  cover?: string;
+}
+
+export interface PublishSkillsResult {
+  /** The Skill's or collection's id on Discover. */
+  id: string;
+  /** The repository's page, and the release's, unless nothing had changed since the last one. */
+  repository: string;
+  release?: string;
+  unchanged?: true;
+}
+
 export interface InstallSkillsResult {
   installed: InstalledSkill[];
   /** What changed on the way, such as a renamed Skill, for the person. */

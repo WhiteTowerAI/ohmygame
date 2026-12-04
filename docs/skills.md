@@ -255,6 +255,25 @@ changed since they were installed. The daemon checks again as it updates, and
 refuses changed files (`skill-changed`) unless the request is `confirmed`.
 Updating replaces one Skill alone, and only one that came from the market.
 
+**Publishing:** a Skill's menu has **Publish to Discover** for the person's
+own Skills: made in the app, or added from a folder or a ZIP, not from the
+market or someone's repository (`isOwnSkill`). It signs in with GitHub as the
+Plugin Builder does, and offers the person's other own Skills in the same
+place to go with it. One Skill goes to the public repository `<login>/<name>`,
+its files at the top; several go to a repository the person names, as a
+collection, each in `skills/<name>/`, under a README with the collection's
+title and paragraph, its Skills listed, and an optional cover (`cover.png`,
+`.jpg` or `.webp`). Hidden files and `node_modules` stay behind, as an install
+leaves them out. The repository gets the topic `ohmygame-skill` and a release
+tagged with a hash of what was published (`-2` and on when those files were
+published before others), so publishing again unchanged does nothing. Files
+there that aren't the Skills' (a license, `.github/`), and a collection's
+cover when no new one is given, stay. A repository of that name that isn't
+the Skill (its top `SKILL.md` names another) or the collection (no topic, or a
+Skill at the top) is refused, as is a Skill that links into one not published
+with it. Discover lists it within half an hour. The local Skills stay as they
+are; publishing again after changing them releases a new version.
+
 ## Preinstalled Skills
 
 The app brings the Web Game Studio and Game Studio collections, which used to
@@ -302,6 +321,7 @@ true }`, which outlasts that switch.
 | `GET /skills/market/avatars/:id` | A publisher's GitHub avatar, by GitHub's id for them, for a publisher the index lists |
 | `POST /skills/market/install` | Installs `{ id, scope, project?, replace?, rename? }` from the market, with the Skills it links to; with `collection: true`, `id` is a collection's. A name taken there is refused as `skill-taken`, with `conflicts`: the names a different Skill has, which `rename` installs beside as `<name>-<publisher>` |
 | `POST /skills/market/update` | Replaces `{ id, scope, project?, confirmed? }`, installed from the market, with its newest version |
+| `POST /skills/publish-github` | Publishes `{ scope, project?, names, repository?, title?, description?, cover? }`, the person's own Skills, from their GitHub account: one as `<login>/<name>`, several as a collection in `repository` (`cover` in base64). Answers `{ id, repository, release }`, or `{ id, repository, unchanged: true }` |
 | `GET /skills/market/updates` | The market Skills installed anywhere that have a newer version: `{ id, name, scope, project?, version, latest, modified }` |
 | `PUT /projects/:id/skills/:name` | `{ on }` for a Skill for every project, in that project |
 | `GET /skills/:scope/:name/folder?project=` | The Skill's folder, for the desktop app to show it |
@@ -314,13 +334,14 @@ for every project, the project's for its own.
 ## Code
 
 `src/daemon/skill-library.ts` (the library), `src/daemon/skill-routes.ts`,
-`src/daemon/skill-market.ts` (the market), `src/daemon/preinstalled-skills.ts`
+`src/daemon/skill-market.ts` (the market), `src/daemon/skill-github.ts`
+(publishing), `src/daemon/preinstalled-skills.ts`
 (preinstalled Skills, with `scripts/pin-preinstalled-skills.ts` and
 `scripts/prepare-preinstalled-plugins.ts`), `src/shared/skills.ts` (the
 shapes), and in `src/daemon/app.ts`,
 `projectPluginSkills`, which gives agent sessions plugins' Skills and these.
 The page: `src/renderer/skills.tsx`, `skill-discover.tsx`, `skill-detail.tsx`,
-`skill-add-dialog.tsx` and `skill-media.tsx`; saving as a Skill:
+`skill-add-dialog.tsx`, `skill-media.tsx` and `skill-publish.tsx`; saving as a Skill:
 `src/shared/skill-request.ts` and `src/renderer/composer.tsx`. Tests:
 `test/skill-library.test.ts`, `test/skill-market.test.ts`,
 `test/skills-page.test.tsx`.

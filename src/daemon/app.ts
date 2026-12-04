@@ -1679,6 +1679,7 @@ export function createApp(options: AppOptions = {}) {
   registerConnectionRoutes(app, { connections, invalidate: invalidatePluginSessions });
   registerSkillRoutes(app, {
     library: skillLibrary,
+    github,
     leavingEveryProject: (name) => preinstalledSkills.markRemoved(name),
     market: new SkillMarket({
       url: options.skillIndexUrl,
