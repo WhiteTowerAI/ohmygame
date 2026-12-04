@@ -464,7 +464,6 @@ export function Composer({
       />
       {nativeTasks && onCancelNativeTask ? <NativeTasks
         tasks={nativeTasks}
-        running={running}
         disabled={!conversationReady}
         onCancel={onCancelNativeTask}
       /> : null}

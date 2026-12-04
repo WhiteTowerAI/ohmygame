@@ -69,6 +69,7 @@ if (args[0] === "--version") { console.log("codex-cli 0.163.0"); process.exit(0)
 if (args[0] === "login") { console.log("Logged in using ChatGPT"); process.exit(0); }
 if (args[0] === "logout") { console.log("Successfully logged out"); process.exit(0); }
 let next = 0;
+const terminals = new Set();
 const send = (value) => console.log(JSON.stringify(value));
 require("node:readline").createInterface({input:process.stdin}).on("line", line => {
   const m = JSON.parse(line);
@@ -82,11 +83,28 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line 
   if (m.method === "account/rateLimits/read") result = {rateLimits:{primary:{usedPercent:account === "personal" ? 13 : 47,windowDurationMins:300,resetsAt:2000000000}}};
   if (m.method === "account/login/start") result = {authUrl:"https://auth.openai.com/fixture/"+account,loginId:"test-login"};
   if (m.method === "turn/start") result = {turn:{id:"turn-"+(++next)}};
+  if (m.method === "thread/backgroundTerminals/list") result = {data:terminals.has(m.params.threadId) ? [{itemId:"task-shell",processId:"123"}] : []};
   send({id:m.id,result});
   if (m.method === "account/login/start") setTimeout(() => send({method:"account/login/completed",params:{loginId:"test-login",success:true}}),10);
   if (m.method === "turn/interrupt") send({method:"turn/completed",params:{threadId:m.params.threadId,turn:{id:m.params.turnId,status:"interrupted"}}});
   if (m.method === "turn/start" && !m.params.input.some(item => item.type === "text" && item.text.trim() === "hold busy")) {
     const threadId = m.params.threadId;
+    if (m.params.input.some(item => item.type === "text" && item.text.trim() === "finish native tasks")) {
+      const turnId = result.turn.id;
+      const child = threadId + "-child";
+      terminals.add(threadId);
+      send({method:"item/completed",params:{threadId,turnId,item:{type:"subAgentActivity",id:"spawn",kind:"started",agentThreadId:child,agentPath:"/root/tester"}}});
+      send({method:"turn/started",params:{threadId:child,turn:{id:"child-turn",rootTurnId:turnId}}});
+      send({method:"item/started",params:{threadId,turnId,item:{type:"commandExecution",id:"task-shell",status:"inProgress",command:"npm test"}}});
+      send({method:"turn/completed",params:{threadId,turn:{id:turnId,status:"completed"}}});
+      setTimeout(() => {
+        send({method:"item/completed",params:{threadId:child,turnId:"child-turn",item:{type:"agentMessage",id:"result",text:"Late child result"}}});
+        send({method:"turn/completed",params:{threadId:child,turn:{id:"child-turn",status:"completed"}}});
+        send({method:"item/completed",params:{threadId,turnId,item:{type:"commandExecution",id:"task-shell",status:"failed",exitCode:7,aggregatedOutput:"Late terminal output"}}});
+        terminals.delete(threadId);
+      }, 25);
+      return;
+    }
     send({method:"item/completed",params:{threadId,item:{id:"answer-"+next,type:"agentMessage",text:"Account reply",phase:"final_answer"}}});
     send({method:"turn/completed",params:{threadId,turn:{id:result.turn.id,status:"completed"}}});
   }
@@ -297,6 +315,29 @@ describe("coding agent routes", () => {
     expect(await cancel(project.id, chat.id)).toEqual({ status: 409, body: { error: "The agent has no active native tasks" } });
     expect((await cancel(project.id, "missing")).status).toBe(404);
     expect((await cancel("missing", chat.id)).status).toBe(404);
+  });
+
+  it.skipIf(process.platform === "win32")("keeps late Codex task results in the conversation after the live runtime is released", async () => {
+    const { call, dataDirectory } = await start();
+    const codex = path.join(dataDirectory, "codex-fixture");
+    await writeFile(codex, FAKE_CODEX, { mode: 0o700 });
+    await call("PATCH", "/agent-runtimes/codex-cli", { binaryPath: codex, enabled: true });
+    const project = (await call<ProjectState>("POST", "/projects", {})).body;
+    const chats = `/projects/${project.id}/conversations`;
+    const chat = (await call<ConversationSummary>("POST", chats, { model: { provider: "codex-cli", id: "gpt-test" } })).body;
+    const base = `${chats}/${chat.id}`;
+    const details = async () => (await call<ConversationDetail>("GET", base)).body;
+
+    expect((await call("POST", `${base}/turns`, { prompt: "finish native tasks" })).status).toBe(202);
+    const finished = [
+      expect.objectContaining({ kind: "terminal", status: "failed", output: "Late terminal output", canCancel: false }),
+      expect.objectContaining({ kind: "subagent", status: "completed", output: "Late child result\n", canCancel: false }),
+    ];
+    await vi.waitFor(async () => expect((await details()).nativeActivity).toEqual({ tasks: finished, approvals: [] }), { timeout: 10_000 });
+    expect((await call("PATCH", "/agent-runtimes/codex-cli", { permissionMode: ":workspace" })).status).toBe(200);
+    expect((await details()).nativeActivity).toEqual({ tasks: finished, approvals: [] });
+    const other = (await call<ConversationSummary>("POST", chats, {})).body;
+    expect((await call<ConversationDetail>("GET", `${chats}/${other.id}`)).body.nativeActivity).toBeUndefined();
   });
 
   it.skipIf(process.platform === "win32")("isolates Codex account homes, login, catalogs, usage and shared servers", async () => {

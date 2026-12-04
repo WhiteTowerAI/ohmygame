@@ -192,7 +192,7 @@ export class CodexDriver implements NativeDriver {
   constructor(private readonly context: DriverContext) {
     this.#threadId = context.resume;
     if (!context.sealed)
-      this.#tasks = new CodexTasks(new NativeActivityStore(context.onNativeActivity), {
+      this.#tasks = new CodexTasks(new NativeActivityStore(context.onNativeActivity, context.onNativeTaskResult), {
         bind: (threadId) => this.#lease?.bind(threadId),
         terminals: async (threadId) => {
           const listed = await this.#server().request<{ data?: unknown[] }>("thread/backgroundTerminals/list", { threadId }, 5_000);

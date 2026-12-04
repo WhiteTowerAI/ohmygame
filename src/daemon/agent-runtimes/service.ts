@@ -58,6 +58,7 @@ import type { HostedToolHooks } from "../tool-hooks.js";
 import { ToolBridge } from "./tool-bridge.js";
 import type { DriverContext, HttpBridgeHandlers, SaveGeneratedImage } from "./driver-context.js";
 import { AgentRuntimeSettingsStore } from "./settings.js";
+import type { NativeTaskResult } from "./native-task-history.js";
 import { ClaudeCodeDriver } from "./claude-code.js";
 import { CodexAppServer } from "./codex-app-server.js";
 import { CodexDriver } from "./codex.js";
@@ -152,6 +153,7 @@ export interface NativeSessionRequest {
   requestUserInput: NativeTurnSink["requestUserInput"];
   /** Hears what the agent runs apart from its turns: subagents, background commands and their approvals. */
   onNativeActivity?: (activity?: NativeActivity) => void;
+  onNativeTaskResult?: (result: NativeTaskResult) => void;
   requestApproval(
     details: ApprovalRequestDetails,
     toolCallId: string,
@@ -743,6 +745,7 @@ export class AgentRuntimeService {
       workspacePath: request.workspacePath,
       env,
       ...(request.onNativeActivity ? { onNativeActivity: request.onNativeActivity } : {}),
+      ...(request.onNativeTaskResult ? { onNativeTaskResult: request.onNativeTaskResult } : {}),
       privateDirectory: folder.path,
       processDirectory: path.join(this.#root, "processes"),
       instructions: nativeAgentInstructions(request.instructions),
