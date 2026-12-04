@@ -1,0 +1,179 @@
+// What a chat turn changed in the project, so it can be taken back (`omg chat undo`) and put again (`omg chat redo`).
+// Before each turn the engine notes every project file's content (as `omg project files` lists them: not .git,
+// node_modules, dist, .vite or .ohmygame), and again after it; contents are kept once each, by their SHA-256, in
+// .ohmygame/checkpoints/objects/, and a turn's two lists in .ohmygame/checkpoints/<id>.json. Undoing puts back what
+// the turn changed, but only files still as the turn left them: one edited since is a conflict, and the person
+// chooses to keep it or overwrite it. OhMyGame keeps a git-like store of about 4,000 lines for this; this
+// is the part people use.
+import { createHash, randomBytes } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { EngineError } from "../errors.ts";
+import { projectFiles } from "../project/contents.ts";
+
+export const CHECKPOINTS_FOLDER = path.join(".ohmygame", "checkpoints");
+/** Larger files aren't kept, so a turn's change to one can't be undone. */
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
+/** Turns whose changes stay undoable, per project. */
+const KEEP = 30;
+const VERSION = 1;
+
+/** Project path → SHA-256 of its content. */
+export type Snapshot = Record<string, string>;
+export type ChangeKind = "added" | "modified" | "removed";
+export interface FileChange {
+  path: string;
+  change: ChangeKind;
+}
+
+interface Stored {
+  version: number;
+  createdAt: string;
+  before: Snapshot;
+  after: Snapshot;
+}
+
+/** Hashes already worked out, by file: a file whose size and time haven't changed isn't read again. */
+const known = new Map<string, { size: number; mtimeMs: number; sha: string }>();
+
+const folder = (root: string) => path.join(root, CHECKPOINTS_FOLDER);
+const objectFile = (root: string, sha: string) => path.join(folder(root), "objects", sha.slice(0, 2), sha.slice(2));
+
+function hashFile(file: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    createReadStream(file)
+      .on("data", (chunk) => hash.update(chunk))
+      .on("end", () => resolve(hash.digest("hex")))
+      .on("error", reject);
+  });
+}
+
+/** The file's hash, or undefined when it isn't a file (gone, a folder, a link). */
+async function currentHash(root: string, relative: string): Promise<string | undefined> {
+  const file = path.join(root, relative);
+  const info = await lstat(file).catch(() => undefined);
+  if (!info?.isFile()) return undefined;
+  const cached = known.get(file);
+  if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) return cached.sha;
+  const sha = await hashFile(file);
+  known.set(file, { size: info.size, mtimeMs: info.mtimeMs, sha });
+  return sha;
+}
+
+async function writeAtomic(file: string, body: Uint8Array): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    await writeFile(temporary, body);
+    await rename(temporary, file);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+/** Notes the project's files and keeps any content not kept yet. */
+export async function snapshot(root: string): Promise<Snapshot> {
+  const { files } = await projectFiles(root);
+  const result: Snapshot = {};
+  for (const file of files) {
+    if (file.size > MAX_FILE_BYTES) continue;
+    const sha = await currentHash(root, file.path).catch(() => undefined);
+    if (!sha) continue;
+    const kept = objectFile(root, sha);
+    if (!(await lstat(kept).catch(() => undefined))) await writeAtomic(kept, await readFile(path.join(root, file.path)));
+    result[file.path] = sha;
+  }
+  return result;
+}
+
+export function diff(before: Snapshot, after: Snapshot): FileChange[] {
+  const paths = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+  return paths.flatMap((file): FileChange[] => {
+    if (before[file] === after[file]) return [];
+    return [{ path: file, change: !before[file] ? "added" : !after[file] ? "removed" : "modified" }];
+  });
+}
+
+/** Keeps a turn's before and after and returns its id; older turns beyond the last KEEP stop being undoable. */
+export async function saveCheckpoint(root: string, before: Snapshot, after: Snapshot): Promise<string> {
+  const id = `${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
+  const stored: Stored = { version: VERSION, createdAt: new Date().toISOString(), before, after };
+  await writeAtomic(path.join(folder(root), `${id}.json`), Buffer.from(`${JSON.stringify(stored)}\n`));
+  await prune(root);
+  return id;
+}
+
+async function readCheckpoint(root: string, id: string): Promise<Stored> {
+  if (!/^[a-z0-9]+$/.test(id)) throw new EngineError("invalid_input", `${id} isn't a checkpoint`);
+  let stored: Stored;
+  try {
+    stored = JSON.parse(await readFile(path.join(folder(root), `${id}.json`), "utf8")) as Stored;
+  } catch {
+    throw new EngineError("not_found", "This turn's files are no longer kept, so it can't be undone or redone.");
+  }
+  if (stored.version !== VERSION) throw new EngineError("conflict", "This turn's files were kept by another version and are left as they are.");
+  return stored;
+}
+
+/** Removes checkpoints beyond the last KEEP, then contents no checkpoint refers to. */
+async function prune(root: string): Promise<void> {
+  const names = (await readdir(folder(root)).catch(() => [] as string[])).filter((name) => name.endsWith(".json")).sort();
+  for (const name of names.slice(0, Math.max(0, names.length - KEEP))) await rm(path.join(folder(root), name), { force: true });
+  if (names.length <= KEEP) return;
+  const used = new Set<string>();
+  for (const name of names.slice(-KEEP)) {
+    const stored = await readCheckpoint(root, name.slice(0, -5)).catch(() => undefined);
+    for (const sha of [...Object.values(stored?.before ?? {}), ...Object.values(stored?.after ?? {})]) used.add(sha);
+  }
+  const objects = path.join(folder(root), "objects");
+  for (const prefix of await readdir(objects).catch(() => [] as string[]))
+    for (const rest of await readdir(path.join(objects, prefix)).catch(() => [] as string[]))
+      if (!used.has(prefix + rest)) await rm(path.join(objects, prefix, rest), { force: true });
+}
+
+export interface ApplyResult {
+  /** Files written or removed. */
+  changed: string[];
+  /** Files edited since, left as they are. */
+  kept: string[];
+}
+
+/**
+ * Undo puts the turn's files back as they were before it; redo puts them as the turn left them. A file that is
+ * neither as expected nor already there is a conflict: without `conflicts`, nothing is changed and the error
+ * lists them; "keep" leaves them, "overwrite" replaces them.
+ */
+export async function applyCheckpoint(root: string, id: string, direction: "undo" | "redo", conflicts?: "keep" | "overwrite"): Promise<ApplyResult> {
+  const stored = await readCheckpoint(root, id);
+  const [from, to] = direction === "undo" ? [stored.after, stored.before] : [stored.before, stored.after];
+  const plan: { path: string; target?: string; conflict: boolean }[] = [];
+  for (const { path: file } of diff(stored.before, stored.after)) {
+    const now = await currentHash(root, file);
+    if (now === to[file]) continue;
+    const info = await lstat(path.join(root, file)).catch(() => undefined);
+    plan.push({ path: file, target: to[file], conflict: now !== from[file] || Boolean(info && !info.isFile()) });
+  }
+  const conflicting = plan.filter((step) => step.conflict).map((step) => step.path);
+  if (conflicting.length && !conflicts)
+    throw new EngineError("conflict", `${conflicting.length === 1 ? "This file was" : "These files were"} changed after the turn: ${conflicting.join(", ")}. Keep ${conflicting.length === 1 ? "it" : "them"} (--conflicts keep) or overwrite (--conflicts overwrite).`);
+  const changed: string[] = [];
+  const kept: string[] = [];
+  for (const step of plan) {
+    const file = path.join(root, step.path);
+    if (step.conflict && conflicts === "keep") {
+      kept.push(step.path);
+      continue;
+    }
+    // A folder in the file's place is never removed.
+    if ((await lstat(file).catch(() => undefined))?.isDirectory()) {
+      kept.push(step.path);
+      continue;
+    }
+    if (step.target === undefined) await rm(file, { force: true });
+    else await writeAtomic(file, await readFile(objectFile(root, step.target)));
+    changed.push(step.path);
+  }
+  return { changed, kept };
+}

@@ -170,7 +170,7 @@ describe.each(AGENTS)("$title", (agent) => {
     const session = sessionOf(first.chat.id);
     expect(session).toBeTruthy();
 
-    expect(texts((await send("edit the notes")).items)).toEqual(["user:edit the notes", agent.edited, "agent:Wrote it."]);
+    expect(texts((await send("edit the notes")).items)).toEqual(["user:edit the notes", agent.edited, "agent:Wrote it.", "changes:"]);
     expect(existsSync(path.join(project, "notes.txt"))).toBe(true);
 
     // A new engine starts a new process, which picks the conversation up where it was.

@@ -1,4 +1,4 @@
-/* OhMyGame's page styles from 05f3f11c1, only the rules the web UI uses.
+/* OhMyGame's page styles from 375a53f61, only the rules the web UI uses.
    Made by scripts/ohmygame-ui.ts: don't edit; Next's own rules go in next.css. */
 /*  app-sidebar.css  */.page-frame {
   --sidebar-width: 232px;
@@ -2549,6 +2549,222 @@ button {
 
 .assistant-response .assistant-message {
   margin-bottom: 0;
+}
+
+.turn-change-chevron { flex: 0 0 auto; color: var(--color-text-tertiary); }
+
+.turn-change-chevron.is-open { transform: rotate(90deg); }
+
+.turn-changes {
+  margin: 12px 0 6px;
+  padding: var(--space-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.turn-changes p {
+  margin: 0;
+}
+
+.turn-changes button {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.turn-changes button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.turn-changes-summary {
+  display: flex;
+  width: 100%;
+  min-height: 32px;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.turn-changes-toggle {
+  min-width: 0;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  font: inherit;
+  text-align: left;
+}
+
+.turn-changes-toggle > span:first-child {
+  color: var(--color-text);
+  font-weight: var(--weight-medium);
+}
+
+.turn-changes-toggle > .turn-change-chevron {
+  margin-left: auto;
+}
+
+.turn-changes .turn-changes-toggle:hover {
+  background: var(--color-hover);
+}
+
+.turn-changes button:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+.turn-changes-controls {
+  display: flex;
+  min-height: 28px;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.turn-changes-undo {
+  height: 28px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.turn-changes-undo:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+
+.turn-changes-result,
+.turn-changes-note,
+.turn-changes-error {
+  padding: 4px var(--space-2);
+}
+
+.turn-changes-note {
+  color: var(--color-text-secondary);
+}
+
+.turn-changes-error {
+  color: color-mix(in srgb, var(--color-danger) 85%, var(--color-text));
+  overflow-wrap: anywhere;
+}
+
+.turn-changes-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-1) 0 var(--space-1);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+}
+
+.turn-changes-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.turn-changes-actions button {
+  height: 28px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.turn-changes-actions button:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+
+.turn-changes .turn-changes-actions button.primary {
+  background: var(--color-ink);
+  color: var(--color-on-ink);
+}
+
+.turn-changes .turn-changes-actions button.primary:hover:not(:disabled) {
+  background: var(--color-ink);
+  opacity: 0.88;
+}
+
+.turn-changes .turn-changes-actions button.primary:focus-visible {
+  outline-offset: 2px;
+}
+
+.turn-changes-list {
+  max-height: 280px;
+  margin: 4px 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.turn-changes-list .turn-changes-note,
+.turn-changes-list .turn-changes-error,
+.turn-changes-panel .turn-changes-note,
+.turn-changes-panel .turn-changes-error {
+  padding-left: 0;
+}
+
+.turn-change-row {
+  display: flex;
+  width: 100%;
+  min-height: 28px;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  font: inherit;
+  text-align: left;
+}
+
+.turn-changes .turn-change-row:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.turn-change-kind {
+  flex: 0 0 auto;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.turn-change-path {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 3px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-change-path > svg {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+}
+
+.turn-change-path > span {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.turn-change-path > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-change-row[aria-expanded="true"] .turn-change-path {
+  color: var(--color-text);
 }
 
 .work-activity {

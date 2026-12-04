@@ -173,6 +173,12 @@ export type ChatItem = { id: string; at: string } & (
   | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer }
   /** Said by the engine: stopped, the agent quit, an error. */
   | { kind: "note"; text: string }
+  /**
+   * The project files a turn changed, after it (at most 200 listed; `count` is all). `chat_undo` with this item's id
+   * puts them back and sets `undone`; `chat_redo` puts the turn's versions again. `kept`: files edited since that the
+   * last undo or redo left as they were.
+   */
+  | { kind: "changes"; checkpoint: string; files: { path: string; change: "added" | "modified" | "removed" }[]; count: number; undone?: boolean; kept?: number }
 );
 
 /** `chat.status`'s data. */

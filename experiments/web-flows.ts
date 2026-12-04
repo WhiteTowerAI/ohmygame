@@ -12,7 +12,7 @@
 // address (by QR link and by typed code), plays through it, unpairs. The
 // listener is gone when the script ends.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
@@ -137,6 +137,29 @@ try {
   await page.waitForSelector("text=Stopped.");
   await page.waitForSelector("button[aria-label=Send]");
   step("Chat: Stop ends a turn");
+
+  const todo = path.join(work, "second", "notes", "todo.txt");
+  await page.fill(field, "write notes/todo.txt buy milk");
+  await page.press(field, "Enter");
+  await page.click(".turn-changes-toggle:has-text('1 file changed')");
+  await page.waitForSelector(".turn-change-row:has-text('notes/todo.txt'):has-text('Added')");
+  writeFileSync(todo, "buy bread");
+  await page.click(".turn-changes-undo:has-text('Undo')");
+  await page.waitForSelector(".turn-changes-panel:has-text('This file was changed after the turn: notes/todo.txt')");
+  await page.screenshot({ path: path.join(out, "chat-undo-conflict.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(out, "chat-undo-conflict-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.click(".turn-changes-panel button:has-text('Overwrite them')");
+  await page.waitForSelector(".turn-changes-result:has-text('1 file was put back.')");
+  await page.waitForSelector(".turn-changes-toggle:has-text('Undone')");
+  if (existsSync(todo)) throw new Error("Undo left the file the turn added");
+  await page.click(".turn-changes-undo:has-text('Reapply')");
+  await page.waitForSelector(".turn-changes-result:has-text('1 file reapplied.')");
+  if (readFileSync(todo, "utf8") !== "buy milk") throw new Error("Reapply didn't put the turn's file back");
+  await page.screenshot({ path: path.join(out, "chat-undo.png") });
+  step("Chat: a turn's file changes are listed under it; Undo asks before overwriting a later edit, Reapply puts them back");
 
   omg(["chat", "send", "from the terminal"], path.join(work, "second"));
   await page.waitForSelector("text=You said: from the terminal");

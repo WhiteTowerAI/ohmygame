@@ -188,6 +188,15 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "send", "use a tool"])).toMatchObject({ code: 0, stdout: "· Ran omg status\nFake agent: You said: use a tool" });
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/^Chat [a-z0-9]+ with Fake agent \(idle\): use a tool\nYou: use a tool\n/);
     expect(run({ home, cwd: game }, ["chat", "answer", "7", "yes"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no question 7") });
+    const wrote = run({ home, cwd: game }, ["chat", "send", "write notes.txt hi"]);
+    expect(wrote.stdout).toMatch(/~ \[(\d+)\] 1 file changed: \+notes\.txt$/);
+    const item = /~ \[(\d+)\]/.exec(wrote.stdout)![1]!;
+    writeFileSync(path.join(game, "notes.txt"), "mine");
+    expect(run({ home, cwd: game }, ["chat", "undo", item])).toMatchObject({ code: 1, stderr: expect.stringContaining("--conflicts keep") });
+    expect(run({ home, cwd: game }, ["chat", "undo", item, "--conflicts", "overwrite"])).toMatchObject({ code: 0, stdout: "Put back 1 file: notes.txt" });
+    expect(existsSync(path.join(game, "notes.txt"))).toBe(false);
+    expect(run({ home, cwd: game }, ["chat", "redo", item]).stdout).toBe("Redid 1 file: notes.txt");
+    expect(readFileSync(path.join(game, "notes.txt"), "utf8")).toBe("hi");
   });
 
   test("omg pair shows a QR code and a code; omg devices lists none until one pairs", () => {

@@ -11,6 +11,7 @@ import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule, ModuleContext } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
+import { applyCheckpoint, diff, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
 import { type AgentDriver, type DriverSession, IMAGE_TYPES } from "./driver.ts";
 import { appendItem, appendMeta, CHATS_FOLDER, chatExists, createChat, listChats, readChat, type ChatMeta } from "./store.ts";
 
@@ -47,6 +48,8 @@ class Chat {
   status: ChatStatus = "off";
   agent?: { session: DriverSession; ids: Map<string, string> };
   turn?: Turn;
+  /** Noting what the last turn changed; the next turn waits for it. */
+  settling?: Promise<unknown>;
   readonly confirms = new Map<string, (answer: ChatAnswer) => void>();
   /** Agent replies still being written: our item id → text so far. */
   readonly open = new Map<string, string>();
@@ -139,6 +142,7 @@ export class Chats {
   async send(chat: Chat, message: { text: string; images?: string[]; model?: string }, progress: (message: string) => void, signal: AbortSignal): Promise<{ items: ChatItem[]; error?: string }> {
     const { text } = message;
     const images = message.images ?? [];
+    await chat.settling;
     if (chat.turn) throw new EngineError("conflict", "The agent is still on the last message. Wait for it, or stop it first.", { next: `omg chat stop --chat ${chat.meta.id}` });
     if (message.model && message.model !== chat.meta.model) {
       chat.meta.model = message.model;
@@ -165,12 +169,47 @@ export class Chats {
     this.#status(chat, "working");
     const stop = () => this.stop(chat);
     signal.addEventListener("abort", stop, { once: true });
+    // What the project was before, so the turn's changes can be undone; a failure here doesn't hold up the chat.
+    const before = await snapshot(chat.project).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
+    if (signal.aborted) this.stop(chat);
     agent.session.send({ text, images, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
+    let result: { items: ChatItem[]; error?: string };
     try {
-      return await finished;
+      result = await finished;
     } finally {
       signal.removeEventListener("abort", stop);
     }
+    if (!before) return result;
+    const settling = this.#noteChanges(chat, before);
+    chat.settling = settling;
+    const changes = await settling;
+    if (chat.settling === settling) chat.settling = undefined;
+    return changes ? { ...result, items: [...result.items, changes] } : result;
+  }
+
+  /** Adds what the turn changed in the project's files, if anything, as an item that can be undone. */
+  async #noteChanges(chat: Chat, before: Snapshot): Promise<ChatItem | undefined> {
+    try {
+      const after = await snapshot(chat.project);
+      const files = diff(before, after);
+      if (!files.length) return undefined;
+      const checkpoint = await saveCheckpoint(chat.project, before, after);
+      return this.#add(chat, { kind: "changes", checkpoint, files: files.slice(0, 200), count: files.length });
+    } catch (cause) {
+      this.#context.log(`chat ${chat.meta.id}: changes not noted: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return undefined;
+    }
+  }
+
+  /** Puts back what a turn changed (undo) or puts the turn's versions again (redo); see checkpoints.ts. */
+  async undo(chat: Chat, id: string, direction: "undo" | "redo", conflicts?: "keep" | "overwrite"): Promise<{ item: ChatItem; changed: string[]; kept: string[] }> {
+    const item = chat.items.get(id);
+    if (item?.kind !== "changes") throw new EngineError("not_found", `Chat ${chat.meta.id} has no file changes ${id}; \`omg chat show\` lists them.`);
+    const working = [...this.#chats.values()].find((other) => other.project === chat.project && (other.turn || other.settling));
+    if (working) throw new EngineError("conflict", "An agent is working in this project; wait for it, or stop it first.", { next: `omg chat stop --chat ${working.meta.id}` });
+    const { changed, kept } = await applyCheckpoint(chat.project, item.checkpoint, direction, conflicts);
+    const updated = this.#change(chat, id, (current) => ({ ...current, undone: direction === "undo", kept: kept.length }) as ChatItem);
+    return { item: updated, changed, kept };
   }
 
   /** Asks the person during a turn; "no" when there is no turn, or when `signal` aborts first. */
@@ -407,6 +446,11 @@ export function describeItem(item: ChatItem, agent: string): string {
       return `  ? [${item.id}] ${item.title}${item.detail ? ` (${item.detail})` : ""}: ${item.answer ?? "waiting"}`;
     case "note":
       return `  — ${item.text}`;
+    case "changes": {
+      const shown = item.files.slice(0, 5).map((file) => `${file.change === "added" ? "+" : file.change === "removed" ? "-" : "~"}${file.path}`);
+      const state = item.undone ? (item.kept ? `; undone, ${item.kept} kept` : "; undone") : item.kept ? `; ${item.kept} kept` : "";
+      return `  ~ [${item.id}] ${item.count === 1 ? "1 file" : `${item.count} files`} changed: ${shown.join(", ")}${item.count > 5 ? `, and ${item.count - 5} more` : ""}${state}`;
+    }
   }
 }
 
@@ -585,6 +629,36 @@ export function chatModule(options: ChatOptions): EngineModule {
           return { text: `Answered ${input.answer}: ${item.kind === "confirm" ? item.title : ""}`, data: { item } };
         },
       }),
+      ...(["undo", "redo"] as const).map((direction) =>
+        defineEntry({
+          name: `chat_${direction}`,
+          command: ["chat", direction],
+          summary: direction === "undo" ? "Put back the project files a chat turn changed" : "Put a turn's file changes back after undoing them",
+          description:
+            direction === "undo"
+              ? "Each turn that changed files ends with a changes item (`omg chat show` lists it as ~ [<id>]). Undo puts those files back as they were before the turn. A file changed again since is a conflict: nothing changes until you choose --conflicts keep (leave those files) or overwrite."
+              : "Puts the files of a turn undone with `omg chat undo` back as the turn left them. Files changed since the undo are conflicts, as for undo.",
+          risk: "write",
+          scope: "project",
+          experimental: true,
+          positional: ["item"],
+          input: Type.Object({
+            item: Type.String({ pattern: "^[0-9]+$", description: "The changes item's number, as `omg chat show` lists it" }),
+            conflicts: Type.Optional(Type.Union([Type.Literal("keep"), Type.Literal("overwrite")], { description: "For files changed since: keep them as they are, or overwrite them" })),
+            chat: chatInput,
+          }),
+          async run(input, call) {
+            const chat = await named(call.cwd, input.chat);
+            const { item, changed, kept } = await chats.undo(chat, input.item, direction, input.conflicts);
+            const done = direction === "undo" ? "Put back" : "Redid";
+            const text = [
+              changed.length ? `${done} ${changed.length === 1 ? "1 file" : `${changed.length} files`}: ${changed.join(", ")}` : "Nothing to change: the files are already that way.",
+              ...(kept.length ? [`Kept as they are: ${kept.join(", ")}`] : []),
+            ].join("\n");
+            return { text, data: { item, changed, kept } };
+          },
+        }),
+      ),
       defineEntry({
         name: "chat_show",
         command: ["chat", "show"],

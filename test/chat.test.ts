@@ -1,5 +1,5 @@
 // Chats (M6): entries, events and the record in .ohmygame/chats/, driven by the scripted fake agent.
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -178,6 +178,36 @@ describe("chats", () => {
     await send("hi");
     await eventsUntil(status("off"));
     expect(texts((await send("still there?")).items)[1]).toMatch(/^agent:Resumed fake-\d+\.$/);
+  });
+
+  test("a turn that changes files ends with its changes, which undo and redo put back unless edited since", async () => {
+    const file = path.join(project, "src/game.js");
+    expect((await send("hello")).items.some((item) => item.kind === "changes")).toBe(false);
+    const first = (await send("write src/game.js one")).items.at(-1)!;
+    expect(first).toMatchObject({ kind: "changes", count: 1, files: [{ path: "src/game.js", change: "added" }] });
+    const second = (await send("write src/game.js two")).items.at(-1)!;
+    expect(second).toMatchObject({ kind: "changes", files: [{ path: "src/game.js", change: "modified" }] });
+
+    expect((await client.run("chat_undo", { item: second.id })).text).toBe("Put back 1 file: src/game.js");
+    expect(readFileSync(file, "utf8")).toBe("one");
+    expect((await client.run("chat_show", {})).text).toContain(`~ [${second.id}] 1 file changed: ~src/game.js; undone`);
+    expect((await client.run("chat_redo", { item: second.id })).text).toBe("Redid 1 file: src/game.js");
+    expect(readFileSync(file, "utf8")).toBe("two");
+
+    // Edited since: nothing changes until the person chooses.
+    writeFileSync(file, "mine");
+    expect(await failure(client.run("chat_undo", { item: second.id }))).toMatchObject({ code: "conflict", message: expect.stringContaining("This file was changed after the turn: src/game.js") });
+    expect(readFileSync(file, "utf8")).toBe("mine");
+    expect((await client.run("chat_undo", { item: second.id, conflicts: "keep" })).data).toMatchObject({ changed: [], kept: ["src/game.js"], item: { undone: true, kept: 1 } });
+    expect(readFileSync(file, "utf8")).toBe("mine");
+    await client.run("chat_undo", { item: second.id, conflicts: "overwrite" });
+    expect(readFileSync(file, "utf8")).toBe("one");
+    // The first turn added it, so undoing that removes it.
+    await client.run("chat_undo", { item: first.id });
+    expect(existsSync(file)).toBe(false);
+    expect(await failure(client.run("chat_undo", { item: "1" }))).toMatchObject({ code: "not_found" });
+    const removed = (await send("write src/game.js again delete ohmygame.json")).items.at(-1)!;
+    expect(removed).toMatchObject({ files: [{ path: "ohmygame.json", change: "removed" }, { path: "src/game.js", change: "added" }] });
   });
 
   test("chats outlive the engine; the record skips a line cut short", async () => {

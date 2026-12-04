@@ -162,6 +162,9 @@ export function useChat(client: EngineClient, root: string) {
     send,
     stop: () => void client.run("chat_stop", { chat: current }).catch(fail),
     answer: (question: string, reply: ChatAnswer) => void client.run("chat_answer", { question, answer: reply, chat: current }).catch(fail),
+    /** Undoes or redoes a turn's file changes; the item changes through the event stream. */
+    undo: (item: string, direction: "undo" | "redo", conflicts?: "keep" | "overwrite") =>
+      client.run(`chat_${direction}`, { item, chat: current, ...(conflicts ? { conflicts } : {}) }).then((result) => result.data as { changed: string[]; kept: string[] }),
   };
 }
 
@@ -256,6 +259,8 @@ export function ChatPane({ state }: { state: ChatState }) {
                 <Event key={entry.id} icon={Terminal} muted={entry.answer === "no"} text={t(entry.answer === "no" ? "chat.denied" : entry.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: entry.title })} />
               ) : entry.kind === "note" ? (
                 <Event key={entry.id} icon={InfoCircle} text={entry.text} />
+              ) : entry.kind === "changes" ? (
+                <TurnChanges key={entry.id} item={entry} busy={busy} onUndo={state.undo} />
               ) : null,
             )
           )}
@@ -282,6 +287,110 @@ function Event({ icon: Icon, text, muted = false, error = false }: { icon: IconC
     <div className={`timeline-event${muted ? " timeline-event-muted" : ""}${error ? " timeline-event-error" : ""}`} title={text}>
       <Icon size="sm" aria-hidden="true" />
       <span className="approval-outcome">{text}</span>
+    </div>
+  );
+}
+
+type Changes = ChatItem & { kind: "changes" };
+const callFailure = (cause: unknown) => (cause as { body?: { code?: string; message?: string } }).body ?? { message: cause instanceof Error ? cause.message : String(cause) };
+
+/** What a turn changed in the project's files, under its answer, with Undo and Reapply (OhMyGame's turn changes). */
+function TurnChanges({ item, busy, onUndo }: { item: Changes; busy: boolean; onUndo: ChatState["undo"] }) {
+  const [open, setOpen] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [result, setResult] = useState<string>();
+  const [error, setError] = useState<string>();
+  /** Files changed since, waiting for the person to keep or overwrite them. */
+  const [conflict, setConflict] = useState<{ direction: "undo" | "redo"; message: string }>();
+  // The choice opens below the list; it is scrolled up from under the composer, as it waits for an answer.
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = panel.current;
+    const body = element?.closest(".agent-body");
+    const composer = body?.querySelector(".chat-input");
+    if (!element || !body || !composer) return;
+    const hidden = element.getBoundingClientRect().bottom - composer.getBoundingClientRect().top + 8;
+    if (hidden > 0) body.scrollTop += hidden;
+  }, [conflict]);
+  const one = (key: string, count: number) => t(`chat.changes.${key}${count === 1 ? "One" : ""}`, { count });
+
+  const run = async (direction: "undo" | "redo", conflicts?: "keep" | "overwrite") => {
+    setWorking(true);
+    setError(undefined);
+    setResult(undefined);
+    try {
+      const { changed, kept } = await onUndo(item.id, direction, conflicts);
+      setConflict(undefined);
+      setResult([changed.length ? one(direction === "undo" ? "putBack" : "reapplied", changed.length) : t("chat.changes.nonePutBack"), ...(kept.length ? [one("kept", kept.length)] : [])].join(" "));
+    } catch (cause) {
+      const body = callFailure(cause);
+      if (body.code === "conflict" && !conflicts && /--conflicts/.test(body.message ?? "")) setConflict({ direction, message: (body.message ?? "").replace(/ Keep (it|them) \(--conflicts keep\).*$/, "") });
+      else setError(body.message);
+    }
+    setWorking(false);
+  };
+  const disabled = busy || working;
+
+  return (
+    <div className="turn-changes">
+      <button className="turn-changes-summary turn-changes-toggle" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span>{one("files", item.count)}</span>
+        {item.undone ? <span>{item.kept ? t("chat.changes.partlyUndone") : t("chat.changes.undone")}</span> : null}
+        <ChevronRight className={`turn-change-chevron${open ? " is-open" : ""}`} size="sm" aria-hidden="true" />
+      </button>
+      {open ? (
+        <div>
+          <ul className="turn-changes-list">
+            {item.files.map((file) => (
+              <li key={file.path} className="turn-change-row" title={file.path}>
+                <span className="turn-change-path">
+                  <Pencil size="xs" aria-hidden="true" />
+                  <span>{file.path}</span>
+                </span>
+                <span className="turn-change-kind">{t(`chat.changes.kind.${file.change}`)}</span>
+              </li>
+            ))}
+            {item.count > item.files.length ? <li className="turn-changes-note">{t("chat.changes.andMore", { count: item.count - item.files.length })}</li> : null}
+          </ul>
+          <div className="turn-changes-controls">
+            {item.undone && item.kept ? (
+              <button className="turn-changes-undo" type="button" disabled={disabled} onClick={() => void run("undo")}>
+                {t("chat.changes.undoRest")}
+              </button>
+            ) : null}
+            <button className="turn-changes-undo" type="button" disabled={disabled} onClick={() => void run(item.undone ? "redo" : "undo")}>
+              {item.undone ? t("chat.changes.reapply") : t("chat.changes.undo")}
+            </button>
+          </div>
+          {result ? (
+            <p className="turn-changes-result" role="status">
+              {result}
+            </p>
+          ) : null}
+          {conflict ? (
+            <div ref={panel} className="turn-changes-panel" role="group" aria-label={t("chat.changes.undo")}>
+              <p>{conflict.message}</p>
+              <p>{t("chat.changes.conflictsHint")}</p>
+              <div className="turn-changes-actions">
+                <button className="primary" type="button" disabled={disabled} onClick={() => void run(conflict.direction, "keep")}>
+                  {t("chat.changes.keep")}
+                </button>
+                <button type="button" disabled={disabled} onClick={() => void run(conflict.direction, "overwrite")}>
+                  {t("chat.changes.overwrite")}
+                </button>
+                <button type="button" disabled={working} onClick={() => setConflict(undefined)}>
+                  {t("common.cancel")}
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {error ? (
+            <p className="turn-changes-error" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
