@@ -1,6 +1,6 @@
-// The canvas (M6 task 8): `canvas_board` reads OhMyGame's canvas files as the legacy daemon writes them, and
-// `canvas.changed` follows them, whoever writes.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+// The canvas (M6 task 8, M8 task 5): `canvas_board` reads OhMyGame's canvas files as the app writes them,
+// `canvas.changed` follows them, whoever writes, and `canvas edit` and `canvas read` work on them as the app does.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -157,4 +157,62 @@ test("canvas.changed follows the files after a read, whoever writes them", async
   expect(events).toHaveLength(2);
   controller.abort();
   await listening;
+});
+
+const file = (name: string) => JSON.parse(readFileSync(path.join(project, name), "utf8"));
+const edit = (edits: unknown[], extra: Record<string, unknown> = {}) => client.run("canvas_edit", { edits, ...extra });
+
+test("canvas edit makes the canvas as the app does and changes a board, all or none", async () => {
+  writeFileSync(path.join(project, "hero.png"), "not really");
+  const made = await edit([
+    { op: "add", type: "text", id: "note", data: { text: "A knight in silver armour" } },
+    { op: "add", type: "image", id: "hero", title: "Hero", data: { prompt: "pixel art", model: { provider: "pics", id: "paint" } } },
+    { op: "connect", from: "note", to: "hero" },
+    { op: "add", type: "asset", id: "ref", path: "hero.png" },
+    { op: "connect", from: "ref", to: "hero" },
+  ]);
+  const index = file("canvas/index.json");
+  expect(index).toMatchObject({ version: 1, boards: [{ name: "Untitled" }], documents: [] });
+  const id = index.boards[0].id;
+  expect(made.text).toBe(`Board ${id}: 5 edits applied.\nAdded note (text)\nAdded hero (image "Hero")\nAdded ref (asset)`);
+  const board = file(`canvas/boards/${id}.json`);
+  expect(board).toMatchObject({ id, version: 2, viewport: { width: 1280, height: 720 }, edges: [] });
+  const hero = board.nodes.find((node: { id: string }) => node.id === "hero");
+  // The app's defaults, what the edit gave, and what it reads.
+  expect(hero.data).toEqual({ prompt: "pixel art", model: { provider: "pics", id: "paint" }, params: { resolution: "1K", aspectRatio: "1:1" }, images: [{ type: "node", nodeId: "ref" }], promptSource: { type: "node", nodeId: "note" } });
+  // Laid out beside each other, as the app places nodes.
+  expect(board.nodes.map((node: { position: { x: number } }) => node.position.x)).toEqual([96, 656, 1216]);
+  const asset = board.nodes.find((node: { id: string }) => node.id === "ref").data;
+  expect(asset.mediaType).toBe("image");
+  expect(file(".ohmygame/assets.json").assets[asset.assetId]).toEqual({ name: "hero.png", path: "hero.png", origin: "workspace" });
+
+  // One bad edit and none apply.
+  const before = readFileSync(path.join(project, `canvas/boards/${id}.json`), "utf8");
+  await expect(edit([{ op: "update", id: "hero", title: "Knight" }, { op: "update", id: "nope", title: "x" }])).rejects.toMatchObject({ body: { code: "invalid_input", message: "No edit was applied: The board has no node nope. Fix that edit and send the whole list again." } });
+  await expect(edit([{ op: "add", type: "image", width: 300 }])).rejects.toMatchObject({ body: { message: expect.stringContaining("image nodes size to their content") } });
+  await expect(edit([{ op: "connect", from: "note", to: "ref" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("asset node can't read a text node") } });
+  expect(readFileSync(path.join(project, `canvas/boards/${id}.json`), "utf8")).toBe(before);
+
+  // Grouping, then removing the note: the image stops reading it and the group keeps what it held.
+  await edit([{ op: "group", ids: ["hero", "ref"], name: "Characters", id: "chars" }, { op: "remove", id: "note" }]);
+  const after = file(`canvas/boards/${id}.json`);
+  expect(after.nodes.map((node: { id: string; parentId?: string }) => `${node.id}${node.parentId ? `<${node.parentId}` : ""}`)).toEqual(["chars", "hero<chars", "ref<chars"]);
+  expect(after.nodes[1].data.promptSource).toBeUndefined();
+  expect(after.nodes[0]).toMatchObject({ type: "group", data: { name: "Characters" }, width: expect.any(Number), height: expect.any(Number) });
+  // Nothing but the canvas's own files was written, and no temporary file was left.
+  expect(readdirSync(path.join(project, "canvas/boards"))).toEqual([`${id}.json`]);
+  expect(existsSync(path.join(project, "canvas/documents"))).toBe(false);
+});
+
+test("canvas read says what is on the canvas, for an agent to work on it", async () => {
+  expect((await client.run("canvas_read", {})).text).toContain("This project has no canvas yet.");
+  seed();
+  const text = (await client.run("canvas_read", {})).text;
+  expect(text).toContain(`Board ${BOARD} "Untitled": 3 nodes`);
+  expect(text).toContain('- ship image "Player ship": codex-cli/codex-image: Player ship → .ohmygame/media/generated/ship.png');
+  expect(text).toContain('- enemy image "Enemy ship": codex-cli/codex-image: Enemy ship [last run failed: The model refused]');
+  expect(text).toContain("- note text: Enemies come down");
+  const full = (await client.run("canvas_read", { nodes: ["enemy"] })).text;
+  expect(full).toContain('"prompt":"Enemy ship"');
+  await expect(client.run("canvas_read", { board: "nope" })).rejects.toMatchObject({ body: { code: "not_found" } });
 });

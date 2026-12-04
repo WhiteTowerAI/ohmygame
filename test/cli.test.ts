@@ -250,9 +250,21 @@ describe("with the legacy bridge", () => {
     const withCodex = (...args: string[]) => run({ home: legacyHome, cwd: game, env: { OMG_LEGACY_COMMAND: JSON.stringify([process.execPath, fake]), OMG_CODEX: codex } }, args);
     withCodex("stop");
     const models = withCodex("models", "image");
-    expect(models.stdout).toContain("codex/codex-image\n");
-    expect(models.stdout).toContain("codex-cli/codex-image  Codex Image  (OhMyGame app)  (default)");
+    expect(models.stdout).toContain("codex/codex-image  Codex Image  (default)\n");
+    expect(models.stdout).not.toContain("codex-cli/");
     expect(withCodex("gen", "image", "a ship", "--model", "codex/codex-image").stdout).toMatch(/^Drew it with Codex Image:\n\.ohmygame\/media\/codex\/codex-.+\.png$/);
+
+    // The canvas: Next writes it and runs its nodes.
+    const edits = [
+      { op: "add", type: "text", id: "brief", data: { text: "A red ship." } },
+      { op: "add", type: "image", id: "ship", data: { prompt: "pixel art", model: { provider: "codex-cli", id: "codex-image" } } },
+      { op: "connect", from: "brief", to: "ship" },
+    ];
+    expect(withCodex("canvas", "edit", "--input", JSON.stringify({ edits })).code).toBe(0);
+    expect(withCodex("canvas", "gen", "ship", "--yes").stdout).toMatch(/^ship: \.ohmygame\/media\/codex\/codex-.+\.png$/);
+    const read = withCodex("canvas", "read").stdout;
+    expect(read).toContain("ship");
+    expect(read).toContain("brief");
     withCodex("stop");
   });
 

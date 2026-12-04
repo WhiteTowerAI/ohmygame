@@ -1,0 +1,210 @@
+// Writing the canvas's files as the OhMyGame app writes them, so both apps keep working on the same project:
+// canvas/index.json, canvas/boards/<id>.json, canvas/documents/<id>.md, the asset registry .ohmygame/assets.json
+// and a record per generation in .ohmygame/jobs/. Each file is written beside and renamed into place; one change at
+// a time per project, in this engine. Formats: docs/canvas.zh-CN.md.
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { EngineError } from "../errors.ts";
+import { defaults, mergePatch, nextPlace, type Board, type Json } from "./edit.ts";
+
+const ID = /^[a-zA-Z0-9_-]{1,120}$/;
+
+export interface CanvasIndex {
+  version: 1;
+  boards: { id: string; name: string }[];
+  documents: { id: string; title: string }[];
+  [key: string]: unknown;
+}
+
+export interface Asset {
+  name: string;
+  /** Project-relative, with `/`. */
+  path: string;
+  prompt?: string;
+  origin?: "generated" | "uploaded" | "workspace" | "builtin" | "unknown";
+  [key: string]: unknown;
+}
+
+/** A generation as the app records it: what the canvas shows as running, failed or a node's versions. */
+export interface JobRecord {
+  id: string;
+  toolId: string;
+  createdAt: string;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  title: string;
+  context: { boardId: string; nodeId: string; projectId?: string };
+  model?: { provider: string; id: string };
+  upstream?: Record<string, string>;
+  run?: { files: { assetId: string; path: string }[] };
+  error?: string;
+  by?: "agent";
+}
+
+const locks = new Map<string, Promise<unknown>>();
+
+/** Runs `work` once the project's earlier canvas changes are done. */
+export function withCanvasLock<T>(root: string, work: () => Promise<T>): Promise<T> {
+  const before = locks.get(root) ?? Promise.resolve();
+  const run = before.then(work, work);
+  const settled = run.catch(() => {});
+  locks.set(root, settled);
+  void settled.then(() => locks.get(root) === settled && locks.delete(root));
+  return run;
+}
+
+async function readJson(file: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(file, "utf8")) as unknown;
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new EngineError("conflict", `${file} can't be read (${cause instanceof SyntaxError ? "not valid JSON" : (cause as Error).message}); fix or remove it first.`);
+  }
+}
+
+/** Writes beside and renames into place; refuses to write through a link. */
+async function writeAtomic(file: string, text: string): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  if ((await lstat(file).catch(() => undefined))?.isSymbolicLink()) throw new EngineError("conflict", `${file} is a link; the canvas doesn't write through links.`);
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, text, { flag: "wx" });
+    await rename(temporary, file);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+const writeJson = (file: string, value: unknown) => writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
+
+const indexFile = (root: string) => path.join(root, "canvas", "index.json");
+const boardFile = (root: string, id: string) => path.join(root, "canvas", "boards", `${id}.json`);
+const assetsFile = (root: string) => path.join(root, ".ohmygame", "assets.json");
+const jobsFolder = (root: string) => path.join(root, ".ohmygame", "jobs");
+
+export async function readIndex(root: string): Promise<CanvasIndex | undefined> {
+  const value = (await readJson(indexFile(root))) as CanvasIndex | undefined;
+  if (value === undefined) return undefined;
+  if (value.version !== 1 || !Array.isArray(value.boards) || !Array.isArray(value.documents)) throw new EngineError("conflict", "canvas/index.json isn't a canvas index this version knows.");
+  return value;
+}
+
+/** The canvas's index, making the canvas with one empty board when there is none. */
+export async function ensureIndex(root: string): Promise<CanvasIndex> {
+  const current = await readIndex(root);
+  if (current) return current;
+  if (await lstat(path.join(root, "canvas")).catch(() => undefined)) throw new EngineError("conflict", "The canvas folder has no index.json. Restore it before changing the canvas.");
+  const id = randomUUID();
+  await writeJson(boardFile(root, id), { id, version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] });
+  const index: CanvasIndex = { version: 1, boards: [{ id, name: "Untitled" }], documents: [] };
+  await writeJson(indexFile(root), index);
+  return index;
+}
+
+/** The board `id`, or the first; the error names the boards there are. */
+export function chooseBoard(index: CanvasIndex, id?: string): string {
+  const chosen = id ?? index.boards[0]?.id;
+  if (!chosen || !index.boards.some((board) => board.id === chosen)) throw new EngineError("not_found", `The canvas has no board ${id}; its boards: ${index.boards.map((board) => board.id).join(", ") || "none"}.`, { next: "omg canvas read" });
+  return chosen;
+}
+
+export async function readBoard(root: string, id: string): Promise<Board> {
+  if (!ID.test(id)) throw new EngineError("invalid_input", `Board id ${id} isn't a file name`);
+  const value = (await readJson(boardFile(root, id))) as Board | undefined;
+  if (value === undefined) return { id, version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] };
+  if (typeof value !== "object" || !Array.isArray(value.nodes)) throw new EngineError("conflict", `canvas/boards/${id}.json isn't a board.`);
+  // Version 1 boards kept their layout elsewhere; the app updates them when it opens them.
+  if (value.version !== 2) throw new EngineError("conflict", `canvas/boards/${id}.json is version ${String(value.version)}; open the project in the OhMyGame app once to update it.`);
+  return { ...value, edges: Array.isArray(value.edges) ? value.edges : [] };
+}
+
+export const writeBoard = (root: string, id: string, board: Board) => writeJson(boardFile(root, id), { ...board, id });
+
+export async function writeDocuments(root: string, index: CanvasIndex, documents: { id: string; title: string; markdown: string }[]): Promise<void> {
+  if (!documents.length) return;
+  for (const document of documents) await writeAtomic(path.join(root, "canvas", "documents", `${document.id}.md`), document.markdown);
+  await writeJson(indexFile(root), { ...index, documents: [...index.documents, ...documents.map(({ id, title }) => ({ id, title }))] });
+}
+
+export async function readAssets(root: string): Promise<Record<string, Asset>> {
+  const value = (await readJson(assetsFile(root))) as { version?: number; assets?: Record<string, Asset> } | undefined;
+  if (value === undefined) return {};
+  if (value.version !== 2 || typeof value.assets !== "object" || !value.assets) throw new EngineError("conflict", ".ohmygame/assets.json is in a format this version doesn't write; open the project in the OhMyGame app once to update it.");
+  return value.assets;
+}
+
+/** Records a project file (project-relative) and returns its id; a file already recorded keeps its id and name. */
+export async function registerAsset(root: string, asset: Asset): Promise<string> {
+  const assets = await readAssets(root);
+  const known = Object.entries(assets).find(([, recorded]) => recorded.path === asset.path);
+  const id = known?.[0] ?? randomUUID();
+  assets[id] = known ? { ...known[1], ...asset, name: known[1].name } : { ...asset, name: [...asset.name].slice(0, 200).join("") };
+  await writeJson(assetsFile(root), { version: 2, assets });
+  return id;
+}
+
+export async function readJobs(root: string): Promise<JobRecord[]> {
+  const names = await readdir(jobsFolder(root)).catch(() => [] as string[]);
+  const jobs = await Promise.all(names.filter((name) => name.endsWith(".json")).map((name) => readJson(path.join(jobsFolder(root), name)).catch(() => undefined)));
+  return (jobs.filter((job) => typeof job === "object" && job !== null && typeof (job as Json).id === "string") as JobRecord[]).sort((one, other) => other.createdAt.localeCompare(one.createdAt));
+}
+
+export const writeJob = (root: string, job: JobRecord) => writeJson(path.join(jobsFolder(root), `${job.id}.json`), job);
+
+/** What a run on the canvas is: the node it makes a new version of, and its record. */
+export interface NodeRun {
+  root: string;
+  boardId: string;
+  nodeId: string;
+  job: JobRecord;
+}
+
+/** The node types `gen` makes, by the kind of media. */
+export const NODE_TYPE = { image: "image", video: "video", audio: "audio", "3d": "model-3d" } as const;
+const TOOL_ID: Record<string, string> = { image: "generate-image", video: "generate-video", audio: "generate-audio", "model-3d": "image-to-3d" };
+
+/**
+ * Starts a run on the canvas, as the app's media tools do: on node `nodeId` (a new version of it), or on a new node
+ * beside the others, making the canvas when there is none. `data` is the node's settings for a new node, merged
+ * into an existing one. The node shows as generating until `finishRun`.
+ */
+export async function startRun(root: string, target: { board?: string; node?: string; title?: string }, type: string, data: Json, prompt: string, by?: "agent"): Promise<NodeRun> {
+  return withCanvasLock(root, async () => {
+    const index = await ensureIndex(root);
+    const boardId = chooseBoard(index, target.board);
+    const board = await readBoard(root, boardId);
+    let node = target.node === undefined ? undefined : board.nodes.find((candidate) => candidate.id === target.node);
+    if (target.node !== undefined && !node) throw new EngineError("not_found", `Board ${boardId} has no node ${target.node}.`, { next: "omg canvas read" });
+    if (node && node.type !== type) throw new EngineError("invalid_input", `Node ${node.id} is a ${node.type} node; this makes ${type} nodes.`);
+    if (node && (await readJobs(root)).some((job) => job.status === "running" && job.context.boardId === boardId && job.context.nodeId === node!.id))
+      throw new EngineError("conflict", `Node ${node.id} is already generating.`);
+    if (node) {
+      node.data = mergePatch(node.data, data);
+      if (target.title?.trim()) node.title = target.title.trim();
+    } else {
+      node = { id: randomUUID(), type, position: nextPlace(board.nodes), ...(target.title?.trim() ? { title: target.title.trim() } : {}), data: mergePatch(defaults(type), data) };
+      board.nodes.push(node);
+    }
+    await writeBoard(root, boardId, board);
+    const model = (node.data as Json).model as JobRecord["model"] | undefined;
+    const job: JobRecord = { id: randomUUID(), toolId: TOOL_ID[type] ?? "generate-image", createdAt: new Date().toISOString(), status: "running", title: prompt.slice(0, 200) || type, context: { boardId, nodeId: node.id }, ...(model ? { model } : {}), ...(by ? { by } : {}) };
+    await writeJob(root, job);
+    return { root, boardId, nodeId: node.id, job };
+  });
+}
+
+/** Ends a run: the file becomes the node's current version, or the record says why there is none. */
+export async function finishRun(run: NodeRun, outcome: { file: string; prompt: string } | { error: string; cancelled?: boolean }): Promise<void> {
+  await withCanvasLock(run.root, async () => {
+    if ("error" in outcome) return writeJob(run.root, { ...run.job, status: outcome.cancelled ? "cancelled" : "failed", error: outcome.error });
+    const relative = path.relative(run.root, outcome.file).split(path.sep).join("/");
+    const assetId = await registerAsset(run.root, { name: path.basename(outcome.file), path: relative, origin: "generated", ...(outcome.prompt ? { prompt: outcome.prompt } : {}) });
+    const board = await readBoard(run.root, run.boardId).catch(() => undefined);
+    const node = board?.nodes.find((candidate) => candidate.id === run.nodeId);
+    // A node removed while it generated keeps nothing; the file stays in the project.
+    if (board && node) {
+      node.data = { ...node.data, assetId };
+      await writeBoard(run.root, run.boardId, board);
+    }
+    await writeJob(run.root, { ...run.job, status: "succeeded", run: { files: [{ assetId, path: relative }] } });
+  });
+}

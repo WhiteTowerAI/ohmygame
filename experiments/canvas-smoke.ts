@@ -1,8 +1,8 @@
-// The canvas against the real old daemon (M6 task 8): a node added with `canvas edit`, run with `canvas gen`,
-// followed by `canvas.changed`, and read back with `canvas board`. Run it when the canvas module or the bridge's
-// canvas commands change.
+// The canvas with the real Codex: a node added with `canvas edit`, run with `canvas gen`, followed by
+// `canvas.changed`, and read back with `canvas board`. Next writes the canvas itself (M8 task 5); this was first the
+// old daemon's scenario (M6 task 8). Run it when the canvas module or Codex Image change.
 //
-//   OMG_LEGACY_ROOT=<OhMyGame checkout> node experiments/canvas-smoke.ts
+//   node experiments/canvas-smoke.ts
 //
 // Works in a temporary folder with a fresh data folder; the image comes from Codex Image (the local Codex CLI, at
 // no extra cost) with a temporary CODEX_HOME holding only a copy of auth.json. Everything goes afterwards.
@@ -10,20 +10,15 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync 
 import os from "node:os";
 import path from "node:path";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
-import { canvasModule, legacyModule, projectModule, startEngine } from "../packages/engine/src/index.ts";
+import { canvasModule, generateModule, projectModule, startEngine } from "../packages/engine/src/index.ts";
 import type { CanvasBoardData, CanvasChangedEvent, EngineEvent } from "../packages/protocol/src/index.ts";
-
-if (!process.env.OMG_LEGACY_ROOT) {
-  console.error("Set OMG_LEGACY_ROOT to an OhMyGame checkout.");
-  process.exit(2);
-}
 
 const work = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-canvas-smoke-")));
 const game = path.join(work, "game");
 mkdirSync(path.join(work, "codex-home"));
 copyFileSync(path.join(os.homedir(), ".codex/auth.json"), path.join(work, "codex-home/auth.json"));
 process.env.CODEX_HOME = path.join(work, "codex-home");
-const engine = await startEngine({ home: path.join(work, "home"), modules: [projectModule(), legacyModule(), canvasModule()] });
+const engine = await startEngine({ home: path.join(work, "home"), modules: [projectModule(), canvasModule(), generateModule()] });
 const client = new EngineClient({ url: engine.url, token: engine.token, cwd: game });
 const events: (CanvasChangedEvent & { at: number })[] = [];
 const listening = new AbortController();
@@ -64,10 +59,8 @@ try {
   let node = "";
   let boardId = "";
   await step("canvas edit adds an image node; canvas.changed comes and canvas board shows it", async () => {
-    const response = await fetch(`${engine.url}/v1/catalog?settle=120000`, { headers: { authorization: `Bearer ${engine.token}` } });
-    expect(response.ok, "no catalog");
     const before = events.length;
-    const edit = await client.run("legacy_canvas_edit", {
+    const edit = await client.run("canvas_edit", {
       edits: [{ op: "add", type: "image", title: "Slime", data: { prompt: "a small round green slime monster, pixel art, front view, plain white background", model: { provider: "codex-cli", id: "codex-image" }, params: { resolution: "1K", aspectRatio: "1:1" } } }],
     });
     for (let tries = 0; tries < 100 && events.length === before; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
@@ -81,7 +74,7 @@ try {
   });
 
   await step("canvas gen runs it: generating shows, then the file it made", async () => {
-    const started = await client.call("legacy_generate_canvas_media", { boardId, nodeIds: [node] }, { wait: 1000, yes: true });
+    const started = await client.call("canvas_gen", { board: boardId, nodes: [node] }, { wait: 1000, yes: true });
     let sawRunning = false;
     let data = await board();
     for (let tries = 0; tries < 400 && data.runs[node]?.status !== "succeeded" && data.runs[node]?.status !== "failed"; tries++) {
@@ -99,7 +92,7 @@ try {
   await step("moving the node with canvas edit is one event naming the board", async () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
     const before = events.length;
-    await client.run("legacy_canvas_edit", { edits: [{ op: "update", id: node, position: { x: 400, y: 200 } }] });
+    await client.run("canvas_edit", { edits: [{ op: "update", id: node, position: { x: 400, y: 200 } }] });
     for (let tries = 0; tries < 60 && events.length === before; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
     await new Promise((resolve) => setTimeout(resolve, 300));
     const after = events.slice(before).map(({ project: _project, at: _at, ...rest }) => rest);

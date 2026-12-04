@@ -6,7 +6,7 @@
 //
 // Always: New game, then Playtest, then chatting with the test entries' fake
 // agent (streaming, a question, tool steps, stop, a message from `omg chat`, a
-// second chat), then the canvas (against the fake old daemon), then a paid job shows as generating, then signing in by
+// second chat), then the canvas (Next's own, with a fake Codex and the fake old daemon's models), then a paid job shows as generating, then signing in by
 // emailed code (against a fake sign-in service) and out again.
 // --lan: also pairs a phone-sized browser over this computer's real network
 // address (by QR link and by typed code), plays through it, unpairs. The
@@ -43,14 +43,17 @@ const env: Record<string, string | undefined> = {
   OMG_CLOUD_URL: cloud.url,
   // Fake sessions stay out of this person's keychain.
   OMG_KEYCHAIN: "file",
-  // The fake old daemon, for the canvas's `canvas edit` and `canvas gen`.
+  // The fake old daemon, whose models the canvas also runs, and a fake Codex for Codex Image.
   OMG_LEGACY_COMMAND: JSON.stringify([process.execPath, path.join(root, "test/fixtures/fake-legacy.ts")]),
+  OMG_CODEX: path.join(work, "codex"),
 };
 if (!flags.includes("--lan")) env.OMG_LAN_ADDRESS = "127.0.0.1";
 else delete env.OMG_LAN_ADDRESS;
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();
 const step = (message: string) => console.log(`ok   ${message}`);
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+writeFileSync(env.OMG_CODEX!, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-codex.ts"))} "$@"\n`, { mode: 0o755 });
 
 try {
   omg(["new", "first"]);
@@ -141,7 +144,7 @@ try {
   await page.waitForSelector("text=You said: from the terminal");
   step("Chat: New conversation starts another; the history switches between them");
 
-  // The canvas, against the fake old daemon's canvas tools (test/fixtures/fake-legacy-canvas.ts).
+  // The canvas: Next writes it; a node with the old app's model runs there (test/fixtures/fake-legacy-canvas.ts).
   const second = path.join(work, "second");
   const boardOf = () => JSON.parse(omg(["canvas", "board", "--json"], second)).result.data as { board?: { nodes: { id: string; title?: string; position: { x: number; y: number }; data: Record<string, unknown> }[]; edges: unknown[] } };
   await page.click("[role=tab]:has-text('Canvas')");
@@ -169,10 +172,14 @@ try {
   if ((boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio !== "3:2") throw new Error("The shape wasn't saved");
   step("Canvas: a node's model and shape are picked from the models the old app has");
 
+  await image.locator("button[aria-label^='Model:']").click();
+  await page.click("[role=menuitemradio]:has-text('Codex Image')");
+  for (let tries = 0; tries < 50 && (boardOf().board!.nodes[0]!.data.model as { id: string }).id !== "codex-image"; tries++) await page.waitForTimeout(100);
   const firstVersion = boardOf().board!.nodes[0]!.data.assetId;
-  await page.fill("textarea[aria-label='Describe what to make']", "a blue slime");
+  await page.fill("textarea[aria-label='Describe what to make']", "a blue slime, slow1500");
   await page.click("button[aria-label=Run]");
-  await image.locator(".canvas-node-versions small:has-text('2/2')").waitFor({ timeout: 10_000 });
+  await image.locator("text=Generating").waitFor();
+  await image.locator(".canvas-node-versions small:has-text('2/2')").waitFor({ timeout: 20_000 });
   const secondVersion = boardOf().board!.nodes[0]!.data.assetId;
   await image.locator("button[aria-label='Previous version']").click();
   await image.locator(".canvas-node-versions small:has-text('1/2')").waitFor();
@@ -181,7 +188,7 @@ try {
   await page.keyboard.press("ControlOrMeta+z");
   await image.locator(".canvas-node-versions small:has-text('2/2')").waitFor();
   if (boardOf().board!.nodes[0]!.data.assetId !== secondVersion) throw new Error("Undo didn't bring the second version back");
-  step("Canvas: a second run is a second version; the arrows switch them and undo switches back");
+  step("Canvas: a second run, with Codex Image in Next, is a second version; the arrows switch them and undo switches back");
 
   const before = boardOf().board!.nodes[0]!.position;
   const box = (await image.boundingBox())!;
@@ -206,8 +213,10 @@ try {
   await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
   await page.mouse.up();
   await page.locator(".react-flow__edge").first().waitFor();
-  for (let tries = 0; tries < 50 && !boardOf().board?.edges.length; tries++) await page.waitForTimeout(100);
-  if (boardOf().board?.edges.length !== 1) throw new Error("The line wasn't saved");
+  // A line is what a node reads: the image's prompt now comes from the note.
+  const reads = () => boardOf().board!.nodes.find((node) => node.data.assetId)!.data.promptSource as { nodeId: string } | undefined;
+  for (let tries = 0; tries < 50 && !reads(); tries++) await page.waitForTimeout(100);
+  if (!reads()) throw new Error("The line wasn't saved");
   await page.screenshot({ path: path.join(out, "canvas.png") });
   step("Canvas: connecting the note to the image saves the line");
 
@@ -216,11 +225,11 @@ try {
   await note.waitFor({ state: "detached" });
   for (let tries = 0; tries < 50 && boardOf().board!.nodes.length !== 1; tries++) await page.waitForTimeout(100);
   const left = boardOf().board!;
-  if (left.nodes.length !== 1 || left.edges.length !== 0) throw new Error(`After removing, the board has ${left.nodes.length} nodes and ${left.edges.length} lines`);
+  if (left.nodes.length !== 1 || reads()) throw new Error(`After removing, the board has ${left.nodes.length} nodes and the image still reads the note`);
   await page.locator(".canvas-toolbar button[aria-label=Undo]").click();
   await note.waitFor();
-  for (let tries = 0; tries < 50 && boardOf().board!.edges.length !== 1; tries++) await page.waitForTimeout(100);
-  if (boardOf().board!.nodes.length !== 2 || boardOf().board!.edges.length !== 1) throw new Error("Undo didn't bring the note and its line back");
+  for (let tries = 0; tries < 50 && !reads(); tries++) await page.waitForTimeout(100);
+  if (boardOf().board!.nodes.length !== 2 || !reads()) throw new Error("Undo didn't bring the note and its line back");
   await page.click("[role=tab]:has-text('Game')");
   step("Canvas: removing a node removes it and its line from the file; Undo puts both back");
 

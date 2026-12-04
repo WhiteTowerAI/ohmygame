@@ -112,6 +112,5 @@ const call = (entry, input = {}) =>
 
 ## 还没做
 
-- 画布的模型菜单还只列旧版的模型（M8 任务 5）。
 - `skills`、`templates` 和 MCP 形式的 `entries`（H10 草案里的）还没实现。
 - 网页里还没有插件页（装、卸、填密钥）；密钥现在只能用命令行填（会进 shell 历史）。

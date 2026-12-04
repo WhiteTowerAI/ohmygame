@@ -52,11 +52,12 @@ const MAPPINGS: Record<string, Mapping | "hidden"> = {
     empty:
       "No background removal model is set up. For a picture on a flat color, `omg image cutout <file>` removes the background on this computer for free. To use the models set up in the OhMyGame app, run `omg dev import-settings`.",
   },
-  canvas_check: { command: ["canvas", "check"], risk: "read" },
-  canvas_read: { command: ["canvas", "read"], risk: "read" },
-  canvas_edit: { command: ["canvas", "edit"], risk: "write" },
-  canvas_initialize: { command: ["canvas", "init"], risk: "write" },
-  generate_canvas_media: { command: ["canvas", "gen"], risk: "paid" },
+  // Next reads and writes the canvas itself (canvas edit, read, gen); nodes set to the app's models still run there.
+  generate_canvas_media: { command: ["legacy", "canvas-gen"], risk: "paid" },
+  canvas_check: "hidden",
+  canvas_read: "hidden",
+  canvas_edit: "hidden",
+  canvas_initialize: "hidden",
   asset_search: { command: ["assets", "search"], risk: "read", positional: ["query"] },
   web_fetch: { command: ["web", "fetch"], risk: "read", scope: "global", positional: ["url"] },
   fork_plugin: { command: ["plugin", "fork"], risk: "write", experimental: true },
@@ -358,11 +359,12 @@ function toResult(result: McpToolResult): CallResult {
   };
 }
 
-const TOOL_NAME = new RegExp(`\\b(${Object.keys(MAPPINGS).filter((name) => MAPPINGS[name] !== "hidden").join("|")})\\b`, "g");
+/** Old tools whose work the engine's own commands now front: descriptions point there. */
+const SHOWN: Record<string, string> = { generate_image: "gen image", generate_video: "gen video", generate_3d_asset: "gen 3d", generate_audio: "gen audio", inspect_media_models: "models", generate_canvas_media: "canvas gen", canvas_edit: "canvas edit", canvas_read: "canvas read", canvas_check: "canvas read", canvas_initialize: "canvas edit" };
+
+const TOOL_NAME = new RegExp(`\\b(${Object.keys(MAPPINGS).filter((name) => MAPPINGS[name] !== "hidden" || SHOWN[name]).join("|")})\\b`, "g");
 
 /** Old descriptions name old tools; Next users know them as commands. */
-/** Old tools whose work the engine's own commands now front: descriptions point there. */
-const SHOWN: Record<string, string> = { generate_image: "gen image", generate_video: "gen video", generate_3d_asset: "gen 3d", generate_audio: "gen audio", inspect_media_models: "models" };
 
 function rename(value: unknown): unknown {
   if (typeof value === "string") return value.replace(TOOL_NAME, (name) => `\`omg ${SHOWN[name] ?? (MAPPINGS[name] as Mapping).command.join(" ")}\``);

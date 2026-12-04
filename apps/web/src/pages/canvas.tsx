@@ -39,12 +39,12 @@ const Actions = createContext<{
   /** Changes the board and remembers how to change it back; resolves to the ids it added, or undefined when it failed. */
   change(edits: unknown[], undo: unknown[]): Promise<string[] | undefined>;
   run(node: string): Promise<void>;
-  /** The models a kind of node can run on, once `loadModels` has asked the old daemon. */
+  /** The models a kind of node can run on, once `loadModels` has asked the engine. */
   models(media: string): MediaModel[] | "loading" | "failed";
   loadModels(media: string): void;
 }>(null!);
 
-/** A model as the old daemon's `inspect_media_models` describes it; the canvas needs its name and sizes. */
+/** A model as `models` lists it, with how a node names it; the canvas needs its name and sizes. */
 interface MediaModel {
   provider: string;
   id: string;
@@ -52,6 +52,34 @@ interface MediaModel {
   aspectRatios?: string[];
   aspectRatiosByResolution?: Record<string, string[]>;
 }
+
+/** What `models` says about one kind. */
+interface Listed {
+  name: string;
+  label?: string;
+  node: { provider: string; id: string };
+  aspectRatios?: string[];
+}
+
+/** The nodes a node reads (its prompt text, pictures, source model, plugin inputs), each once. */
+function reads(node: CanvasNode): string[] {
+  const data = node.data as Record<string, unknown>;
+  const list = (value: unknown) => (Array.isArray(value) ? value : []);
+  const inputs = node.type === "plugin" && data.inputs && typeof data.inputs === "object" ? Object.values(data.inputs).flatMap(list) : [];
+  const references = [...list(data.images), ...list(data.references), data.promptSource, data.source, ...inputs] as { type?: string; nodeId?: unknown }[];
+  return [...new Set(references.flatMap((reference) => (reference?.type === "node" && typeof reference.nodeId === "string" ? [reference.nodeId] : [])))];
+}
+
+/** The lines a board shows, as OhMyGame draws them: what each node reads, and the board's own lines. */
+function lines(board: CanvasBoardData["board"]): { id: string; source: string; target: string }[] {
+  if (!board) return [];
+  const ids = new Set(board.nodes.map((node) => node.id));
+  const read = board.nodes.flatMap((node) => reads(node).filter((source) => ids.has(source)).map((source) => ({ id: `reads:${node.id}:${source}`, source, target: node.id })));
+  return [...read, ...board.edges.map((edge) => ({ id: edge.id, source: edge.source, target: edge.target }))];
+}
+
+/** Node types by the kind `models` and `gen` know them as. */
+const GEN_MEDIA: Record<string, string> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
 
 const MEDIA = new Set(["image", "video", "audio", "model-3d", "animate-3d"]);
 const WIDTH = 240;
@@ -101,7 +129,7 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
       const result = (await client.run("canvas_board", boardId ? { board: boardId } : {})).data as CanvasBoardData;
       setData(result);
       setNodes((before) => toFlow(result, root, before));
-      setEdges((result.board?.edges ?? []).map((edge) => ({ id: edge.id, source: edge.source, target: edge.target })));
+      setEdges(lines(result.board));
     } catch (cause) {
       say(cause);
     }
@@ -136,8 +164,8 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
     async (edits: unknown[]) => {
       setFailed(undefined);
       try {
-        const result = await client.run("legacy_canvas_edit", { ...(current ? { boardId: current } : {}), edits });
-        return [...result.text.matchAll(/^Added (\S+)/gm)].map((match) => match[1]!);
+        const result = await client.run("canvas_edit", { ...(current ? { board: current } : {}), edits });
+        return (result.data as { added: string[] }).added;
       } catch (cause) {
         say(cause);
         void load();
@@ -146,8 +174,8 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
     },
     [client, current, say, load],
   );
-  // What this page changed, newest last, as the edits that change it back. The old daemon's `canvas_edit` doesn't
-  // return its reverse, so the page works it out from the board before the change. An agent's changes aren't here.
+  // What this page changed, newest last, as the edits that change it back. `canvas edit` doesn't return its
+  // reverse, so the page works it out from the board before the change. An agent's changes aren't here.
   const history = useRef<unknown[][]>([]);
   const [undoable, setUndoable] = useState(0);
   const change = useCallback(
@@ -193,8 +221,12 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
     (media: string) => {
       if (asked.current.has(media)) return;
       asked.current.add(media);
-      client.run("legacy_inspect_media_models", { media, alternatives: true }).then(
-        (result) => setMediaModels((list) => ({ ...list, [media]: (JSON.parse(result.text) as { models?: MediaModel[] }).models ?? [] })),
+      client.run("models", { media }).then(
+        (result) => {
+          const listed = (result.data as { media: { models: Listed[] }[] }).media[0]?.models ?? [];
+          const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, ...(model.aspectRatios ? { aspectRatios: model.aspectRatios } : {}) }));
+          setMediaModels((list) => ({ ...list, [media]: shown }));
+        },
         () => {
           asked.current.delete(media);
           setMediaModels((list) => ({ ...list, [media]: "failed" }));
@@ -210,7 +242,7 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
       setFailed(undefined);
       try {
         // A person's click is their yes; the node shows how it goes.
-        await client.call("legacy_generate_canvas_media", { boardId: current, nodeIds: [node] }, { wait: 0, yes: true });
+        await client.call("canvas_gen", { board: current, nodes: [node] }, { wait: 0, yes: true });
       } catch (cause) {
         say(cause);
       }
@@ -261,7 +293,7 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
                 const { id, type, title, description, position, width, height, parentId, data: fields } = before;
                 return [{ op: "add", id, type, position, data: fields, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(parentId ? { parentId } : {}) }];
               }),
-              ...(data?.board?.edges ?? []).filter((line) => ids.has(line.source) || ids.has(line.target)).map((line) => ({ op: "connect", from: line.source, to: line.target })),
+              ...lines(data?.board).filter((line) => ids.has(line.source) || ids.has(line.target)).map((line) => ({ op: "connect", from: line.source, to: line.target })),
             ];
             void change(gone.map((node) => ({ op: "remove", id: node.id })), restore);
           }}
@@ -480,7 +512,7 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
   const save = async () => {
     if (prompt !== saved) await change([{ op: "update", id: node.id, data: { prompt } }], [{ op: "update", id: node.id, data: { prompt: saved } }]);
   };
-  const media = node.type === "model-3d" || node.type === "animate-3d" ? undefined : node.type;
+  const media = GEN_MEDIA[node.type];
   useEffect(() => {
     if (media) loadModels(media);
   }, [media, loadModels]);

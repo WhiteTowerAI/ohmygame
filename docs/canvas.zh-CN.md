@@ -5,10 +5,9 @@
 ## 结论
 
 - **文件和旧版一模一样，不另起格式。** 画板、文档、表格、素材登记、生成记录都用旧版现在的文件。同一个项目在两边都能打开；旧 daemon 生成时自己把产物放上画板，这在 H9 的每个游戏里已经发生了。
-- **一个写的人：Next 的生成还走旧版桥接时，画布文件只由旧 daemon 写。** 改画布走它的 `canvas_edit`，生成走它的 `generate_canvas_media`。两个条目都已经桥接成 `omg canvas edit`、`omg canvas gen`。Next 自己不写画布文件，免得和旧 daemon 的画布锁抢。
+- **画布由 Next 写（M8 任务 5）。** `omg canvas edit`、`omg canvas gen`、`omg canvas read` 是 Next 自己的条目（`canvas/edit.ts` 是从旧版 `canvas-core` 搬来的操作和规则，`canvas/store.ts` 写文件）；`omg gen` 做出的东西也放上画布。只有设成旧版模型的节点交给旧 daemon 的 `generate_canvas_media` 跑（`omg legacy canvas-gen`），产物由它放上节点。旧版的 `canvas_edit`、`canvas_read` 在桥接里藏起来了。
 - **Next 只加两样：给界面的结构化读法 `canvas_board`，和文件变了就发的 `canvas.changed` 事件。** 读文件是安全的，事件来自监听 `canvas/` 文件夹，所以谁改的都会发：旧 daemon、Agent 的 `omg canvas edit`、直接改文件的人、旧版应用。
 - **Agent 和界面用同一套。** 网页拖动、连线、加节点、改提示词都调 `omg canvas edit` 背后的同一个条目，跑节点调 `canvas gen`。在对话里调用时，`canvas gen` 是 `paid`，会和别的生成一样在对话里问人。
-- **Next 有了自己的生成以后，再接过写的那一方。** 到时候把旧版的 `canvas-core`（五种操作，约 10 KB）和 schema 搬进引擎，文件格式不变。那是另一个里程碑的事，写在[以后](#以后)。
 
 ## 旧版的画布
 
@@ -54,9 +53,9 @@
 
 | 命令 | 条目 | 风险 | 谁实现 | 用途 |
 | --- | --- | --- | --- | --- |
-| `omg canvas read` | `canvas_read` | read | 旧版（桥接，已有） | Agent 读摘要 |
-| `omg canvas edit` | `canvas_edit` | write | 旧版（桥接，已有） | Agent 和界面改画布 |
-| `omg canvas gen` | `generate_canvas_media` | paid | 旧版（桥接，已有） | 跑节点 |
+| `omg canvas read` | `canvas_read` | read | Next（M8） | Agent 读摘要 |
+| `omg canvas edit` | `canvas_edit` | write | Next（M8） | Agent 和界面改画布 |
+| `omg canvas gen` | `canvas_gen` | paid | Next（M8） | 跑节点 |
 | `omg canvas board` | `canvas_board` | read | **Next（任务 8）** | 界面读整块画板 |
 | 事件 `canvas.changed` | | | **Next（任务 8）** | 画布文件变了 |
 
@@ -77,9 +76,10 @@
 
 ### 生成和确认
 
-跑节点就是 `canvas gen --input '{"boardId": "…", "nodeIds": [...]}'`（一次最多 8 个，互相依赖的按顺序跑；`regenerate` 要另一版时用）：
+跑节点就是 `omg canvas gen <节点…>`（一次最多 8 个，一起跑；读着还没做出东西的节点的，先说跑那个）：
 
-- 产物由旧 daemon 放到节点上（新版本、新登记），生成记录也是它写的，Next 只看见文件在变。
+- 每个节点照它自己的设置跑：提示词（连着的文字节点或文档在前）、模型、比例、参考图，走 `omg gen` 的选模型。产物成为节点的新版本，登记进素材，写一条生成记录，和旧版一样。
+- 设成旧版模型的节点一起交给旧 daemon；旧版没开时，那几个节点说一句换个模型。
 - 从对话里调，它和 `gen image` 一样是 `paid`，会在对话里问人，H9 加的「Always」也适用。
 - 在网页上点「Run」，是人自己点的，所以带 `--yes`，和网页上别的生成一样。
 
@@ -103,16 +103,13 @@
 
 - **版本**：节点标题右边是旧版的「‹ 2/3 ›」，切版本就是 `canvas edit` 改 `data.assetId`。
 - **撤销**：旧版的 `canvas_edit` 不返回反向操作，所以网页自己在改之前从画板文件算出反向（移动 → 原位置，改提示词、模型、比例、版本 → 原值，连线 ↔ 断开，加 → 删，删 → 用原来的 id 加回去再连上线），存在这一页里，⌘Z 或工具栏的撤销按钮用。只撤这一页做的，Agent 做的不在里面；换画板就清空。
-- **模型和比例**：表单里两个旧版的小按钮。模型列表来自旧 daemon 的 `inspect_media_models`（`alternatives: true`），第一次打开表单时问一次；比例是所选模型支持的。
+- **模型和比例**：表单里两个旧版的小按钮。模型列表来自 `omg models`（插件的、Codex Image，开着旧版时还有它的），第一次打开表单时问一次；比例是所选模型支持的。连线就是节点读别的节点（`promptSource`、`images` 这些引用），和旧版一样画出来。
 - **视频、音频**：节点里能直接播放。
-- 两个 daemon 改同一个项目：一个人同时用旧版应用和 Next 打开同一个项目时，会有两个旧 daemon。现在只记下来，不处理。
+- 旧版应用和 Next 同时改同一个项目：两边各自原子写文件，不共用锁，后写的赢。现在只记下来，不处理。
 
 ## 以后
 
-- **Next 有了自己的生成**（不再需要旧版桥接的那个里程碑）：
-  - 把 `canvas-core` 的操作、schema 和 `canvas_edit` 的规则搬进引擎。
-  - 画布的写由 Next 来做，事件改成推操作，文件格式不变。
-  - 版本列表、撤销一起做。
+- 事件改成推操作，等画板大到重读变慢再做。
 - **旧版重做的 PR 9 合并以后**，对照一次文件格式，有变化就记在这里。
 
 ## 依据

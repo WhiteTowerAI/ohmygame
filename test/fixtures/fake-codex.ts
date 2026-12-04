@@ -8,7 +8,7 @@
 //   die    quits with an error
 //   which model  says the thread's model (thread/start's, then a turn's)
 // A thread started with the image instructions (Codex Image) draws one picture instead: "refuse" makes none,
-// "slow" waits to be stopped; its revised prompt says the prompt and the pictures that came.
+// "slow" waits to be stopped ("slow1500" 1.5 s); its revised prompt says the prompt and the pictures that came.
 // Anything else: "You said: <message>", and the pictures (localImage) if any came. `model/list` gives two models
 // on two pages, as codex-cli 0.172.0 lists them. FAKE_CODEX_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
@@ -57,7 +57,7 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
   interrupted = false;
   const done = (status = "completed", error?: string) => notify("turn/completed", { threadId, turn: { id: turnId, status, error: error ? { message: error } : null, items: [] } });
   if (drawing.has(threadId)) {
-    if (text.includes("slow")) await pause(60_000);
+    if (text.includes("slow")) await pause(Number(/slow(\d+)/.exec(text)?.[1] ?? 60_000));
     if (text.includes("refuse")) {
       say(threadId, turnId, "I can't draw that.");
       return done();

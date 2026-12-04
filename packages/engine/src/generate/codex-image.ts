@@ -223,7 +223,7 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
     positional: ["prompt"],
     input: Type.Object({
       prompt: Type.String({ minLength: 1, description: "What to draw" }),
-      model: Type.Union([Type.Literal("codex-image")], { default: "codex-image", description: "Codex's image model" }),
+      model: Type.Union([Type.Literal("codex-image", { title: "Codex Image" })], { default: "codex-image", description: "Codex's image model" }),
       images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 8, description: "Reference pictures in the project" })),
     }),
     async cost() {

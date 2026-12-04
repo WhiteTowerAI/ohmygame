@@ -1,13 +1,15 @@
-// The canvas (M6, docs/canvas.zh-CN.md): OhMyGame's canvas files, unchanged. While generation comes through the
-// legacy bridge its daemon is their only writer, so agents and the web change boards with the bridged
-// `canvas edit` and run nodes with `canvas gen`. This module only reads: `canvas_board` gives a frontend one board
-// whole, and `canvas.changed` says when the files changed, whoever changed them.
+// The canvas (M6, M8; docs/canvas.zh-CN.md): OhMyGame's canvas files, unchanged, so the app opens them too.
+// `canvas edit` changes a board (edit.ts, store.ts), `canvas read` summarizes the canvas for agents, `canvas board`
+// gives a frontend one board whole, and `canvas.changed` says when the files changed, whoever changed them.
+// Running nodes is `canvas gen`, in the generate module.
 import { watch, type FSWatcher } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasEdge, CanvasNode } from "@omg/protocol";
 import { defineEntry } from "../entry.ts";
+import { applyEdits, sourceIds, type Edit } from "./edit.ts";
+import { chooseBoard, ensureIndex, readAssets, readBoard, readIndex, readJobs, registerAsset, withCanvasLock, writeBoard, writeDocuments } from "./store.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
@@ -140,6 +142,74 @@ function describe(data: CanvasBoardData): string {
   return lines.join("\n");
 }
 
+const excerpt = (text: string, length = 80) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > length ? `${line.slice(0, length - 1)}…` : line;
+};
+
+/** What a node is about, in a few words. */
+function gist(node: Json): string {
+  const data = (node.data ?? {}) as Json;
+  if (node.type === "text") return excerpt(String(data.text || data.instruction || ""));
+  if (node.type === "group") return `group "${String(data.name)}"`;
+  if (node.type === "asset") return `${String(data.mediaType)} asset`;
+  if (node.type === "file") return String(data.path);
+  if (node.type === "document") return `document ${String(data.documentId)}`;
+  if (node.type === "table") return `table ${String(data.tableId)}`;
+  if (node.type === "plugin") return String(data.node);
+  const model = data.model as { provider: string; id: string } | undefined;
+  return [model ? `${model.provider}/${model.id}` : "default model", excerpt(String(data.prompt ?? ""))].filter(Boolean).join(": ");
+}
+
+/** The canvas in brief, for working on it: per node its id, type, what it is about, its file and its last run. */
+async function summarize(root: string, input: { board?: string; nodes?: string[] }): Promise<string> {
+  const index = await readIndex(root);
+  if (!index) return "This project has no canvas yet. `omg canvas edit` makes one with the first node it adds, as `omg gen` does.";
+  const only = input.board ?? (input.nodes ? chooseBoard(index) : undefined);
+  if (only) chooseBoard(index, only);
+  const [jobs, assets] = await Promise.all([readJobs(root), readAssets(root)]);
+  const lines: string[] = [];
+  for (const entry of index.boards.filter((board) => !only || board.id === only)) {
+    const board = await readBoard(root, entry.id);
+    const latest = new Map<string, (typeof jobs)[number]>();
+    for (const job of jobs) if (job.context?.boardId === entry.id && !latest.has(job.context.nodeId)) latest.set(job.context.nodeId, job);
+    const listed = input.nodes ? board.nodes.filter((node) => input.nodes!.includes(node.id)) : only ? board.nodes : board.nodes.slice(0, 120);
+    lines.push(`Board ${entry.id} "${entry.name}": ${board.nodes.length} nodes`);
+    for (const node of listed) {
+      const made = (node.data as Json | undefined)?.assetId as string | undefined;
+      const job = latest.get(node.id);
+      const reads = sourceIds(node);
+      lines.push(
+        [
+          `- ${node.id} ${node.type}`,
+          node.title ? ` "${node.title}"` : "",
+          node.parentId ? ` in ${node.parentId}` : "",
+          `: ${gist(node)}`,
+          made ? ` → ${assets[made]?.path ?? `asset ${made} (not recorded)`}` : "",
+          job?.status === "running" ? " [generating]" : job?.status === "failed" ? ` [last run failed: ${excerpt(job.error ?? "", 160)}]` : "",
+          reads.length ? ` reads ${reads.join(", ")}` : "",
+        ].join(""),
+      );
+      if (input.nodes) lines.push(`  ${JSON.stringify(node)}`);
+    }
+    const missing = input.nodes?.filter((id) => !board.nodes.some((node) => node.id === id)) ?? [];
+    if (missing.length) lines.push(`Not on this board: ${missing.join(", ")}`);
+    else if (listed.length < board.nodes.length && !input.nodes) lines.push(`- … ${board.nodes.length - listed.length} more; \`omg canvas read --board ${entry.id}\` lists them all`);
+  }
+  if (!only && index.documents.length) lines.push(`Documents: ${index.documents.map((document) => `${document.id} "${document.title}" (canvas/documents/${document.id}.md)`).join("; ")}`);
+  return lines.join("\n");
+}
+
+const EDITS_HELP = [
+  "Change a board with a list of edits, applied together: all of them or, when one fails, none. Makes the canvas when there is none. Says the ids of the nodes it added. Edits don't generate: `omg canvas gen <node>` does.",
+  "- add: a node of a type (text, image, video, audio, model-3d, animate-3d, asset, file, document, table, group, plugin) with the data fields you set; the rest get their defaults, and one without a position goes beside the others. text: data.text. image, video, audio, model-3d: data.prompt, data.model {provider, id} (as `omg models` names it, split at the first /) and data.params (aspectRatio, resolution; duration for video). asset and file: path, a project file. document: title and markdown. group: title.",
+  "- update: title, description, position, width/height (text, document, table and group only), parentId, or data as a JSON Merge Patch (objects merge, null removes a key, lists are replaced).",
+  "- remove: a node, with what other nodes read from it; what was in a removed group stays.",
+  "- group: ids and a name; a new group sized around them. connect / disconnect: from and to: node `to` reads node `from`, as its prompt text, a reference picture or a source model.",
+].join("\n");
+
+const MEDIA_TYPES: Record<string, string> = { ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image", ".gif": "image", ".mp4": "video", ".webm": "video", ".mov": "video", ".mp3": "audio", ".wav": "audio", ".ogg": "audio", ".m4a": "audio", ".glb": "model", ".gltf": "model", ".fbx": "model", ".obj": "model" };
+
 /** Watches projects' canvas files and says when they changed, a little after they settle. */
 class CanvasWatch {
   readonly #watchers = new Map<string, { watcher: FSWatcher; used: number }>();
@@ -207,6 +277,63 @@ export function canvasModule(): EngineModule {
   return ({ catalog, publish, log }) => {
     const watching = new CanvasWatch((data) => publish("canvas.changed", data), log);
     catalog.register(
+      defineEntry({
+        name: "canvas_read",
+        command: ["canvas", "read"],
+        summary: "Read the canvas in brief: its boards and, per node, what it is about, the file it made and its last run",
+        description: "Lists the boards and, per node, its id, type, title, what it is about, the file it made (its current version), whether it is generating or its last run failed, and what it reads. --board lists all of one board's nodes; --nodes gives those nodes' full data, to change them with `omg canvas edit`.",
+        risk: "read",
+        scope: "project",
+        input: Type.Object({
+          board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "One board; all when left out" })),
+          nodes: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { minItems: 1, maxItems: 40, uniqueItems: true, description: "Nodes to give in full" })),
+        }),
+        async run(input, call) {
+          const root = await projectRoot(call.cwd ?? process.cwd());
+          return { text: await summarize(root, input) };
+        },
+      }),
+      defineEntry({
+        name: "canvas_edit",
+        command: ["canvas", "edit"],
+        summary: "Change a canvas board with a list of edits, all applied or none",
+        description: EDITS_HELP,
+        risk: "write",
+        scope: "project",
+        input: Type.Object({
+          board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The board to change; the first when left out" })),
+          edits: Type.Array(Type.Object({ op: Type.Union(["add", "update", "remove", "group", "connect", "disconnect"].map((op) => Type.Literal(op))) }, { additionalProperties: true }), { minItems: 1, maxItems: 200, description: "The edits, as JSON" }),
+        }),
+        async run(input, call) {
+          const root = await projectRoot(call.cwd ?? process.cwd());
+          const media = async (file: string) => {
+            const full = path.resolve(root, file);
+            const relative = path.relative(root, full);
+            if (relative.startsWith("..") || path.isAbsolute(relative)) throw new EngineError("invalid_input", `${file} is outside the project`);
+            if (!(await lstat(full).catch(() => undefined))?.isFile()) throw new EngineError("invalid_input", `No file ${file} in the project`);
+            const mediaType = MEDIA_TYPES[path.extname(full).toLowerCase()];
+            if (!mediaType) throw new EngineError("invalid_input", `${file} isn't a picture, video, sound or 3D model`);
+            const assetId = await registerAsset(root, { name: path.basename(full), path: relative.split(path.sep).join("/"), origin: "workspace" });
+            return { assetId, mediaType };
+          };
+          const { boardId, added, board } = await withCanvasLock(root, async () => {
+            const index = await ensureIndex(root);
+            const boardId = chooseBoard(index, input.board);
+            const prepared = await applyEdits(await readBoard(root, boardId), input.edits as Edit[], media);
+            await writeDocuments(root, index, prepared.documents);
+            await writeBoard(root, boardId, prepared.board);
+            return { boardId, added: prepared.added, board: prepared.board };
+          }).catch((cause: unknown) => {
+            if (cause instanceof EngineError && cause.code === "invalid_input") throw new EngineError("invalid_input", `No edit was applied: ${cause.message}. Fix that edit and send the whole list again.`);
+            throw cause;
+          });
+          watching.watch(root);
+          const nodes = new Map(board.nodes.map((node) => [node.id as string, node]));
+          const count = input.edits.length;
+          const lines = [`Board ${boardId}: ${count} edit${count === 1 ? "" : "s"} applied.`, ...added.map((id) => `Added ${id} (${String(nodes.get(id)?.type)}${nodes.get(id)?.title ? ` "${String(nodes.get(id)!.title)}"` : ""})`)];
+          return { text: lines.join("\n"), data: { board: boardId, added } };
+        },
+      }),
       defineEntry({
         name: "canvas_board",
         command: ["canvas", "board"],
