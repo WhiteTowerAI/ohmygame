@@ -415,7 +415,7 @@ export function createAgentTools(
   })] : [])]), defineTool({
     name: "update_plan",
     label: "Update Plan",
-    description: "Create or update a concise implementation plan for multi-step work. Use at most one in_progress step.",
+    description: "Create or update a concise implementation plan for multi-step work. Use at most one in_progress step. Pass an empty plan to clear it.",
     parameters: Type.Object({
       explanation: Type.Optional(Type.String({ maxLength: 2_000, description: "Optional explanation for this plan update" })),
       plan: Type.Array(Type.Object({
@@ -425,7 +425,7 @@ export function createAgentTools(
           Type.Literal("in_progress"),
           Type.Literal("completed"),
         ]),
-      }), { minItems: 1, maxItems: 12, description: "The complete list of plan steps" }),
+      }), { maxItems: 12, description: "The complete list of plan steps" }),
     }),
     execute: async (_toolCallId, input) => {
       const steps = input.plan.map((item) => ({ step: item.step.trim(), status: item.status }));
@@ -439,7 +439,7 @@ export function createAgentTools(
       };
       const completed = steps.filter((item) => item.status === "completed").length;
       return {
-        content: [{ type: "text", text: `Plan updated: ${completed}/${steps.length} steps completed.` }],
+        content: [{ type: "text", text: steps.length ? `Plan updated: ${completed}/${steps.length} steps completed.` : "Plan cleared." }],
         details: { plan },
       };
     },

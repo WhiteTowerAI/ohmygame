@@ -8,6 +8,9 @@ import { record } from "./driver-context.js";
 /** The `api` of assistant messages a coding agent's turn recorded in the shared session. */
 export const NATIVE_API = "ohmygame-native";
 
+/** Starts a turn the coding agent began by itself, with no message of the person's, in the shared session. */
+export const AGENT_TURN_ENTRY = "ohmygame-agent-turn";
+
 const MAX_RECENT_ITEMS = 12;
 const DEFAULT_HANDOFF_CHARS = 12_000;
 const MAX_HANDOFF_CHARS = 24_000;

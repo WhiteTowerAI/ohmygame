@@ -81,7 +81,7 @@ export const AGENT_RUNTIME_DEFINITIONS: Record<
       ),
     },
     versionArgs: ["--version"],
-    testedVersion: "0.163.0",
+    testedVersion: "0.172.0",
     loginCommand: "codex login",
     installUrl: "https://developers.openai.com/codex/cli",
   },

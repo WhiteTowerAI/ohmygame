@@ -60,6 +60,7 @@ import {
   releasePreview,
   stopPreview,
   answerApproval,
+  cancelNativeTask,
   answerQuestionnaire,
   holdQuestionnaire,
   cancelPrompt,
@@ -983,10 +984,18 @@ export function ProjectShell({
     if (isAgentRuntimeId(limitProvider)) changeLimitResume(updateAgentRuntime(limitProvider, { autoContinue: on }));
   }, [limitProvider, changeLimitResume]);
 
-  async function respondToApproval(decision: ApprovalDecision): Promise<boolean> {
-    if (!project || !conversation || !approval) return false;
+  const openConversationId = conversation?.id;
+  const cancelNativeTaskOf = useCallback(async (taskId: string) => {
+    if (!openConversationId) return;
+    try { await cancelNativeTask(projectId, openConversationId, taskId); }
+    catch (error) { dispatch({ type: "notice", message: errorMessage(error) }); }
+  }, [projectId, openConversationId]);
+
+  const nativeApproval = state.nativeActivity?.approvals[0];
+  async function respondToApproval(decision: ApprovalDecision, requestId = approval?.requestId): Promise<boolean> {
+    if (!project || !conversation || !requestId) return false;
     try {
-      await answerApproval(project.id, conversation.id, approval.requestId, decision);
+      await answerApproval(project.id, conversation.id, requestId, decision);
       return true;
     } catch (error) {
       dispatch({ type: "notice", message: errorMessage(error) });
@@ -1842,8 +1851,15 @@ export function ProjectShell({
       <ApprovalCard
         request={approval}
         agentName={approvalAgent}
-        waiting={approvals.length - 1}
+        waiting={approvals.length - 1 + (state.nativeActivity?.approvals.length ?? 0)}
         onDecide={respondToApproval}
+      />
+    ) : nativeApproval ? (
+      <ApprovalCard
+        request={nativeApproval}
+        agentName={nativeApproval.title}
+        waiting={(state.nativeActivity?.approvals.length ?? 1) - 1}
+        onDecide={(decision) => respondToApproval(decision, nativeApproval.requestId)}
       />
     ) : null}
 
@@ -1881,6 +1897,8 @@ export function ProjectShell({
       stopping={state.agent.status === "cancelling" || sendingInitialPrompt}
       pendingPrompts={state.pendingPrompts}
       scheduledMessages={state.scheduledMessages}
+      nativeTasks={state.nativeActivity?.tasks}
+      onCancelNativeTask={cancelNativeTaskOf}
       plan={activePlan}
       notice={state.connection === "reconnecting" ? t("projectShell.reconnecting") : state.notice}
       status={initialPromptReturned}
@@ -2031,7 +2049,7 @@ export function ProjectShell({
           </ErrorBoundary>
         )}
         running={currentConversationBusy}
-        attention={Boolean(approval || questionnaire)}
+        attention={Boolean(approval || nativeApproval || questionnaire)}
         onExpand={() => revealPanel("chat")}
         input={chatInputNode}
       /> : undefined}

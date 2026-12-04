@@ -2,9 +2,10 @@ import { createContext, memo, useContext, type ComponentType } from "react";
 import type { Node, NodeProps } from "@xyflow/react";
 import type { AssetCanvasNode, AssetCanvasNodeType } from "../shared/contracts.js";
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
-import { OUTPUT_HANDLE, type TextNodeRuntime } from "./asset-canvas-flow.js";
+import { OUTPUT_HANDLE } from "./asset-canvas-flow.js";
 import { CanvasPort } from "./canvas-node-interactions.js";
-import { AssetNode, CanvasGroupNode, TextNode, mediaAspectRatio } from "./asset-canvas-nodes.js";
+import { AssetNode, CanvasGroupNode, mediaAspectRatio } from "./asset-canvas-nodes.js";
+import { MediaBody, TextBody } from "./canvas-generation-nodes.js";
 import { CanvasNodeLabel, type CanvasNodeDetails } from "./canvas-node-label.js";
 import type { CanvasNodeResizeRuntime } from "./canvas-node-resizer.js";
 import { useCanvasAssetSources } from "./use-workspace-asset-url.js";
@@ -25,16 +26,8 @@ export const CanvasNodeActionsContext = createContext<CanvasNodeActions | undefi
 
 /** The flow node of the new editor: React Flow places it; `data.node` is the board's node, the same object until it changes. */
 export type CanvasEditorFlowNode = Node<{ node: AssetCanvasNode }, AssetCanvasNodeType>;
-type BodyProps = { node: AssetCanvasNode; selected: boolean; actions: CanvasNodeActions };
-
-function TextBody({ node, selected, actions }: BodyProps) {
-  if (node.type !== "text") return null;
-  // Writing with a model comes with the generation form in step 8b.
-  const runtime = { busy: false, onChange: ({ text }: { text?: string }) => actions.change(node.id, { data: { text: text ?? "" } }, `text:${node.id}`) } as unknown as TextNodeRuntime;
-  return <div onBlur={actions.settle}>
-    <TextNode selected={selected} data={{ text: node.data.text, instruction: node.data.instruction, textRuntime: runtime, resizeRuntime: actions.resize(node), nodeDetails: actions.details(node) }} />
-  </div>;
-}
+/** What each node type's body gets. */
+export type BodyProps = { node: AssetCanvasNode; selected: boolean; actions: CanvasNodeActions };
 
 function GroupBody({ node, selected, actions }: BodyProps) {
   if (node.type !== "group") return null;
@@ -56,9 +49,7 @@ function AssetBody({ node, selected, actions }: BodyProps) {
 function pendingLabel(node: AssetCanvasNode): string {
   if (node.type === "file") return t("assetCanvas.file");
   if (node.type === "plugin") return node.data.node;
-  if (node.type === "model-3d") return t("assetCanvas.node.model3d");
-  if (node.type === "animate-3d") return t("assetCanvas.node.animate3d");
-  if (node.type === "image" || node.type === "video" || node.type === "audio" || node.type === "document" || node.type === "table") return t(`assetCanvas.node.${node.type}`);
+  if (node.type === "document" || node.type === "table") return t(`assetCanvas.node.${node.type}`);
   return node.type;
 }
 
@@ -74,10 +65,13 @@ function PendingBody({ node, actions }: BodyProps) {
 }
 
 /**
- * What each node type brings to the new editor. Generation nodes and their form below the node come in 8b;
- * documents, tables, files and plugin nodes in 8c. Until then they show as `PendingBody`.
+ * What each node type brings to the new editor. Documents, tables, files and plugin nodes come in 8c; until
+ * then they show as `PendingBody`.
  */
-const BODIES: Partial<Record<AssetCanvasNodeType, ComponentType<BodyProps>>> = { text: TextBody, group: GroupBody, asset: AssetBody };
+const BODIES: Partial<Record<AssetCanvasNodeType, ComponentType<BodyProps>>> = {
+  text: TextBody, group: GroupBody, asset: AssetBody,
+  image: MediaBody, video: MediaBody, audio: MediaBody, "model-3d": MediaBody, "animate-3d": MediaBody,
+};
 
 /** The node's body, drawn again only when its node, its selection or the editor's actions change. */
 const CanvasEditorNode = memo(function CanvasEditorNode({ data, selected }: NodeProps<CanvasEditorFlowNode>) {

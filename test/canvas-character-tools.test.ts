@@ -10,7 +10,7 @@ import {
   resolveContinuousActionPrompt,
 } from "../src/shared/canvas-character-tools.js";
 import { PIXEL_SPRITE_SEQUENCE_REQUIREMENTS, withCharacterPixelArtStyle } from "../src/shared/canvas-pixel-style.js";
-import { toAssetCanvasNode } from "../src/renderer/asset-canvas-workspace.js";
+import { toAssetCanvasNode } from "../src/renderer/canvas-node-flow.js";
 
 describe("canvas character image tools", () => {
   it("builds distinct character prompts and does not wrap a prepared character prompt twice", () => {

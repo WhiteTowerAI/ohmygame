@@ -82,6 +82,13 @@ describe("rendererReducer", () => {
     ]);
   });
 
+  it("shows a turn the coding agent started by itself as running, with no message of the person's", () => {
+    const state = event(initialized(), runtimeEvent(1, "agent.started", { prompt: "", initiator: "agent" }));
+
+    expect(state.agent).toEqual({ status: "running" });
+    expect(state.turns).toEqual([turn("turn-1", "inProgress", [])]);
+  });
+
   it("keeps questionnaire lifecycle inside its ThreadItem", () => {
     let state = initialized();
     state = event(state, runtimeEvent(1, "agent.started", { prompt: "Plan" }));
@@ -303,6 +310,18 @@ describe("rendererReducer", () => {
     started = event(started, { ...runtimeEvent(3, "agent.started", { prompt: "Second" }), turnId: "turn-2" });
     started = event(started, { ...runtimeEvent(4, "prompt.removed", {}), turnId: "turn-2" });
     expect(started.turns.at(-1)).toMatchObject({ id: "turn-2", status: "inProgress" });
+  });
+
+  it("keeps native activity independent of turns and scoped to the selected conversation", () => {
+    const activity = { tasks: [], approvals: [] };
+    const state = rendererReducer(initialized(), { type: "conversation-loaded", detail: detail({ nativeActivity: activity }) });
+    expect(state.nativeActivity).toBe(activity);
+    const completed = event(state, runtimeEvent(1, "agent.completed", {}));
+    expect(completed.nativeActivity).toBe(activity);
+    const cleared = runtimeEvent(2, "agent.nativeActivity.changed", {});
+    expect(event(completed, { ...cleared, conversationId: "other" }).nativeActivity).toBe(activity);
+    expect(event(completed, cleared).nativeActivity).toBeUndefined();
+    expect(rendererReducer(completed, { type: "conversation-loaded", detail: detail() }).nativeActivity).toBeUndefined();
   });
 
   it("follows this conversation's scheduled messages and no other's", () => {

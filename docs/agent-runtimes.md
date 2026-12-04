@@ -314,10 +314,13 @@ of claiming steering parity across CLIs.
 
 A CLI idle for ten minutes is stopped and its replacement resumes the ready
 native session with the next message, so open conversations do not each keep
-a process. Codex conversations with the same executable, environment and
-staged Skills share one app server, routed by thread: thread configuration,
-permission profiles, dynamic tools and turns are per thread, and Skill roots
-are the one server-wide setting. A conversation that leaves interrupts its
+a process. A driver that reports work still running apart from its turns
+(Codex subagents and background terminals) is kept until that work ends; a
+driver that lets go of its thread stops such work first. Codex conversations
+with the same executable, environment and staged Skills share one app
+server, routed by thread: thread configuration, permission profiles, dynamic
+tools and turns are per thread, and Skill roots are the one server-wide
+setting. A conversation that leaves interrupts its
 own turn and releases the server, which stops with the last. OpenCode keeps
 one server per conversation: it registers MCP servers for the whole instance,
 so a shared server would offer every conversation the others' OhMyGame tools,
@@ -372,8 +375,17 @@ user-visible timeout policy and deliberately unsupported input types.
 | Runtime     | Interactive transport and tools                                                        | Real acceptance version |
 | ----------- | -------------------------------------------------------------------------------------- | --------------------- |
 | Claude Code | Long-lived stream-json stdin/stdout; control requests and MCP tool callbacks           | 2.1.302               |
-| Codex       | App Server JSON-RPC; native `dynamicTools`, approval responses, thread/turn lifecycle  | 0.163.0               |
+| Codex       | App Server JSON-RPC; native `dynamicTools`, approval responses, thread/turn lifecycle; subagent threads and background terminals as Codex tasks | 0.172.0 |
 | OpenCode    | Private authenticated `serve --stdio`; v2 HTTP API, SSE events, daemon MCP endpoint | 2.1.0 |
+
+Codex tasks come from App Server notifications: `subAgentActivity` and
+`collabAgentToolCall` items name subagent threads, which are routed to the
+conversation that started them; each subagent thread's own turn events give
+its status, and its turn's `rootTurnId` names the conversation's turn it works
+for. Background terminals use `thread/backgroundTerminals/list` and
+`terminate`, which need the experimental API OhMyGame already enables. Task
+snapshots are published at most every 120 ms, or every second when only
+output changed, and the event buffer keeps only a conversation's latest one.
 
 These versions record real acceptance, not minimum versions or certification of
 all later releases. Discovery checks required protocol capabilities; real drivers

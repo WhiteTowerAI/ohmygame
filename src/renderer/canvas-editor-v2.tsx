@@ -4,10 +4,12 @@ import type { AssetCanvasNode, ProjectState } from "../shared/contracts.js";
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 import { canvasDiffOps, mergePatch, type CanvasBoardContent } from "../shared/canvas-core/ops.js";
 import { canvasReadsAs, withCanvasSource, withoutCanvasSource } from "../shared/canvas-core/references.js";
-import { canvasNodeSourceIds } from "../shared/canvas-chains.js";
+import { canvasNodeSourceIds, staleCanvasNodes } from "../shared/canvas-chains.js";
 import { RESIZABLE_CANVAS_NODE_SIZES, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
 import { MAX_ASSET_CANVAS_NODES } from "../shared/asset-canvas-schema.js";
 import { CanvasBoardStore, type CanvasBoardState } from "./canvas-board-store.js";
+import { CanvasGenerationContext, useCanvasGeneration } from "./canvas-generation.js";
+import { applyRememberedSettings, createFlowNode, toAssetCanvasNode } from "./canvas-node-flow.js";
 import { CANVAS_EDITOR_NODE_TYPES, CanvasNodeActionsContext, type CanvasEditorFlowNode, type CanvasNodeActions } from "./canvas-node-registry.js";
 import { CanvasContextMenu, EditorCanvas, isTextEntry, undoShortcut, type CanvasContextMenuState } from "./editor-canvas.js";
 import { CanvasInteractions, CANVAS_CONNECTION_DRAG_THRESHOLD, CANVAS_REFERENCE_EDGE_TYPES } from "./canvas-node-interactions.js";
@@ -17,10 +19,21 @@ import { followCanvasChanges, followCanvasOps } from "./canvas-sync.js";
 import { workspaceVersion } from "./workspace-version.js";
 import { NodeToolbar, Position } from "@xyflow/react";
 import { Empty, Loading, Button, useToast } from "./ui/index.js";
-import { Layers3, Plus, Trash2, TriangleAlert, Type } from "./icons.js";
+import { Box, Film, Headphones, Image as ImageIcon, Layers3, Plus, Running, Trash2, TriangleAlert, Type } from "./icons.js";
 import { t } from "./i18n.js";
 
 const EDGE_PREFIX = "reads:";
+/** What the add menu offers, in order; documents, tables and plugin nodes come in 8c. */
+const ADDED_NODES = [
+  { type: "text", icon: Type, label: "assetCanvas.node.text" },
+  { type: "image", icon: ImageIcon, label: "assetCanvas.node.image" },
+  { type: "video", icon: Film, label: "assetCanvas.node.video" },
+  { type: "audio", icon: Headphones, label: "assetCanvas.node.audio" },
+  { type: "model-3d", icon: Box, label: "assetCanvas.node.model3d" },
+  { type: "animate-3d", icon: Running, label: "assetCanvas.node.animate3d" },
+  { type: "group", icon: Layers3, label: "assetCanvas.groupName" },
+] as const;
+type AddedNodeType = (typeof ADDED_NODES)[number]["type"];
 const readsEdgeId = (target: string, source: string) => `${EDGE_PREFIX}${target}:${source}`;
 
 /**
@@ -29,10 +42,11 @@ const readsEdgeId = (target: string, source: string) => `${EDGE_PREFIX}${target}
  * another window changes arrives the same way. React Flow places the nodes; each node's body draws again only
  * when its own node changes.
  */
-export function CanvasBoardEditorV2({ project, boardId, assets, overlay, onSaveReady }: {
+export function CanvasBoardEditorV2({ project, boardId, assets, overlay, onSaveReady, onAssetsAdded }: {
   project: ProjectState;
   boardId: string;
   assets: readonly CanvasAssetCatalogEntry[];
+  onAssetsAdded?: (entries: CanvasAssetCatalogEntry[]) => void;
   overlay?: ReactNode;
   onSaveReady?: (save: (() => Promise<void>) | undefined) => void;
 }) {
@@ -72,17 +86,19 @@ export function CanvasBoardEditorV2({ project, boardId, assets, overlay, onSaveR
   if (!opened) return <section className="viewer-pane canvas-pane"><div className="canvas-state"><Loading label={t("assetCanvas.loading")} /></div></section>;
   if ("error" in opened) return <section className="viewer-pane canvas-pane"><div className="canvas-state"><Empty fill tone="error" icon={<TriangleAlert size="md" />} title={t("assetCanvas.loadFailed", { error: opened.error })}
     action={<Button variant="primary" onClick={() => setAttempt((value) => value + 1)}>{t("assetCanvas.reload")}</Button>} /></div></section>;
-  return <BoardCanvas key={opened.store.boardId} projectId={project.id} store={opened.store} view={opened.view} assets={assets} overlay={overlay} report={report} />;
+  return <BoardCanvas key={opened.store.boardId} project={project} store={opened.store} view={opened.view} assets={assets} overlay={overlay} report={report} onAssetsAdded={onAssetsAdded} />;
 }
 
-function BoardCanvas({ projectId, store, view, assets, overlay, report }: {
-  projectId: string;
+function BoardCanvas({ project, store, view, assets, overlay, report, onAssetsAdded }: {
+  project: ProjectState;
   store: CanvasBoardStore;
   view?: { x: number; y: number; zoom: number };
   assets: readonly CanvasAssetCatalogEntry[];
   overlay?: ReactNode;
   report: (message: string) => void;
+  onAssetsAdded?: (entries: CanvasAssetCatalogEntry[]) => void;
 }) {
+  const projectId = project.id;
   const state: CanvasBoardState = useSyncExternalStore(store.subscribe, store.state);
   const board = state.board;
   const [flow, setFlow] = useState<CanvasEditorFlowNode[]>([]);
@@ -121,7 +137,12 @@ function BoardCanvas({ projectId, store, view, assets, overlay, report }: {
     });
     commit({ nodes, edges: current.edges.filter((edge) => !gone.has(edge.source) && !gone.has(edge.target)) });
   }, [store, commit]);
+  const generation = useCanvasGeneration({ project, store, assets, apply, onAssetsAdded });
+  // Out-of-date nodes as one key, so the node bodies draw again only when that set changes.
+  const upstream = useSyncExternalStore(generation.jobs.subscribe, generation.jobs.upstream);
+  const staleKey = useMemo(() => [...staleCanvasNodes(board.nodes, upstream)].join("\n"), [board.nodes, upstream]);
   const actions = useMemo<CanvasNodeActions>(() => {
+    const stale = new Set(staleKey.split("\n"));
     const byId = new Map(assets.map((asset) => [asset.id, asset]));
     return {
       assets: byId,
@@ -129,6 +150,8 @@ function BoardCanvas({ projectId, store, view, assets, overlay, report }: {
       settle: () => store.settle(),
       details: (node) => ({
         title: node.title?.trim(), description: node.description, edit: () => setRenaming(node.id),
+        // Running it again from here comes in 8d.
+        ...(stale.has(node.id) ? { stale: {} } : {}),
         ...(renaming === node.id ? { rename: (name?: string) => {
           setRenaming(undefined);
           if (name === undefined) return;
@@ -142,7 +165,7 @@ function BoardCanvas({ projectId, store, view, assets, overlay, report }: {
         return { end: () => commit({ nodes: placed(flowRef.current), edges: store.state().board.edges }), reset: () => actions.change(node.id, { ...size }) };
       },
     };
-  }, [assets, store, apply, renaming, commit, placed]);
+  }, [assets, store, apply, renaming, commit, placed, staleKey]);
   const edges = useMemo(() => readsEdges(board), [board]);
   const selected = flow.filter((node) => node.selected);
   const canGroup = canvasSelectionRoots(flow, new Set(selected.map((node) => node.id))).length > 1;
@@ -187,13 +210,19 @@ function BoardCanvas({ projectId, store, view, assets, overlay, report }: {
     const current = store.state().board;
     commit({ nodes: placed(kept).filter((node) => !groups.has(node.id)), edges: current.edges.filter((edge) => !groups.has(edge.source) && !groups.has(edge.target)) });
   }
-  function add(type: "text" | "group", position: { x: number; y: number }): void {
-    const id = crypto.randomUUID(), size = RESIZABLE_CANVAS_NODE_SIZES[type];
-    const node = type === "text"
-      ? { id, type, position, ...size, data: { text: "", instruction: "" } }
-      : { id, type, position, ...size, data: { name: t("assetCanvas.groupName") } };
-    apply([{ op: "add-node", node: node as AssetCanvasNode }]);
+  function add(type: AddedNodeType, position: { x: number; y: number }): void {
     setMenu(undefined);
+    if (store.state().board.nodes.length >= MAX_ASSET_CANVAS_NODES) { report(t("assetCanvas.nodeLimit")); return; }
+    const size = isResizableCanvasNodeType(type) ? RESIZABLE_CANVAS_NODE_SIZES[type] : undefined;
+    if (type === "group") { apply([{ op: "add-node", node: { id: crypto.randomUUID(), type, position, ...size!, data: { name: t("assetCanvas.groupName") } } }]); return; }
+    // A new node starts with the last settings chosen for its type, or the project's default model.
+    const { catalogs, text } = generation;
+    const flow = applyRememberedSettings(createFlowNode(type, position, catalogs.image.models, catalogs.video.models, text.defaultModel), generation.remembered()[type], {
+      imageModels: catalogs.image.models, videoModels: catalogs.video.models, audioModels: catalogs.audio.models, model3DModels: catalogs.model3D.models, textModels: text.models,
+      ...(catalogs.image.defaultModel ? { defaultImageModel: catalogs.image.defaultModel } : {}), ...(catalogs.video.defaultModel ? { defaultVideoModel: catalogs.video.defaultModel } : {}),
+      defaultAudioModels: catalogs.audio.defaultModels, ...(catalogs.model3D.defaultModel ? { defaultModel3D: catalogs.model3D.defaultModel } : {}),
+    });
+    apply([{ op: "add-node", node: { ...toAssetCanvasNode(flow, catalogs.model3D.models), ...size } }]);
   }
   function connect(connection: Connection): void {
     const current = store.state().board, source = current.nodes.find((node) => node.id === connection.source), target = current.nodes.find((node) => node.id === connection.target);
@@ -210,14 +239,29 @@ function BoardCanvas({ projectId, store, view, assets, overlay, report }: {
     if (patch && target) actions.change(target.id, { data: patch });
   }
   const addMenu = (position: { x: number; y: number }) => <>
-    <button type="button" role="menuitem" onClick={() => add("text", position)}><Type size="sm" /><span>{t("assetCanvas.node.text")}</span></button>
-    <button type="button" role="menuitem" onClick={() => add("group", position)}><Layers3 size="sm" /><span>{t("assetCanvas.groupName")}</span></button>
+    {ADDED_NODES.map(({ type, icon: Icon, label }) => <button key={type} type="button" role="menuitem" onClick={() => add(type, position)}><Icon size="sm" /><span>{t(label)}</span></button>)}
   </>;
   const surface = useRef<HTMLDivElement>(null);
   const center = () => {
     const bounds = surface.current?.getBoundingClientRect();
     return instance.current && bounds ? instance.current.screenToFlowPosition({ x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 }) : { x: 96, y: 96 };
   };
+  // The form below a selected node opens in view: the board pans just enough that it isn't cut off at an edge
+  // or under the toolbar.
+  const formNode = selected.length === 1 ? selected[0]!.id : undefined;
+  useEffect(() => {
+    if (!formNode) return;
+    const frame = requestAnimationFrame(() => {
+      const host = surface.current, flowInstance = instance.current;
+      const form = host?.querySelector(`.react-flow__node[data-id="${CSS.escape(formNode)}"] .canvas-node-auxiliary`);
+      if (!host || !form || !flowInstance) return;
+      const offset = formOffset(form.getBoundingClientRect(), host.getBoundingClientRect(), host.querySelector(".canvas-toolbar")?.getBoundingClientRect());
+      if (!offset.x && !offset.y) return;
+      const viewport = flowInstance.getViewport();
+      void flowInstance.setViewport({ ...viewport, x: viewport.x + offset.x, y: viewport.y + offset.y }, { duration: 200 });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [formNode]);
   const viewTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const saveView = (viewport: { x: number; y: number; zoom: number }) => {
     clearTimeout(viewTimer.current);
@@ -229,7 +273,7 @@ function BoardCanvas({ projectId, store, view, assets, overlay, report }: {
     portsDisabled: false, openPort: () => {}, pickReferences: () => {}, canPickReferences: () => false,
     disconnect, canDisconnect: () => true,
   }}>
-    <CanvasNodeActionsContext.Provider value={actions}>
+    <CanvasGenerationContext.Provider value={generation}><CanvasNodeActionsContext.Provider value={actions}>
       <section className="viewer-pane canvas-pane" aria-label={t("canvas.assetCanvasWorkspace")}>
         <div className="canvas-pane-body">
           <div ref={surface} className="canvas-surface" tabIndex={0} onKeyDown={(event) => {
@@ -291,7 +335,7 @@ function BoardCanvas({ projectId, store, view, assets, overlay, report }: {
             : addMenu(menu.flowPosition)}
         </CanvasContextMenu> : null}
       </section>
-    </CanvasNodeActionsContext.Provider>
+    </CanvasNodeActionsContext.Provider></CanvasGenerationContext.Provider>
   </CanvasInteractions.Provider>;
 }
 
@@ -313,6 +357,17 @@ function toFlowNodes(nodes: readonly AssetCanvasNode[], current: readonly Canvas
       deletable: true,
     };
   });
+}
+
+const FORM_MARGIN = 16;
+/** How far to pan so `form` is inside `surface` and clear of the toolbar; it keeps its top in view when it can't all fit. */
+export function formOffset(form: DOMRect, surface: DOMRect, toolbar?: DOMRect): { x: number; y: number } {
+  const overToolbar = toolbar && form.right > toolbar.left && form.left < toolbar.right;
+  const bottom = (overToolbar ? toolbar.top : surface.bottom) - FORM_MARGIN, top = surface.top + FORM_MARGIN;
+  const y = form.bottom > bottom ? Math.max(bottom - form.bottom, top - form.top) : 0;
+  const left = surface.left + FORM_MARGIN, right = surface.right - FORM_MARGIN;
+  const x = form.right > right ? Math.max(right - form.right, left - form.left) : form.left < left ? left - form.left : 0;
+  return { x: Math.round(x), y: Math.round(Math.min(0, y)) };
 }
 
 /** The lines the board shows: what each node reads, and the board's own edges. */

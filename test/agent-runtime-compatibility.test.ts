@@ -98,7 +98,7 @@ it.skipIf(process.platform === "win32")("accepts the reported Codex alpha by che
   });
   expect(status).toMatchObject({
     version: "0.162.0-alpha.17.2",
-    testedVersion: "0.163.0",
+    testedVersion: "0.172.0",
     diagnostics: [],
   });
   expect(await service.model("codex-cli", "fixture-model")).toBeDefined();
