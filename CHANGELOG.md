@@ -10,8 +10,6 @@ Older versions are documented in
 
 - First-run setup is two steps: pick the language, theme and palette with a live preview, then connect the coding agents found on this computer or a model provider, including Ollama, LM Studio and custom providers.
   ([#1322](https://github.com/WhiteTowerAI/ohmygame/pull/1322) by @dogxii)
-- Home ends with Community's popular games, the week's most played first, with a way to Community beside them.
-  ([#1329](https://github.com/WhiteTowerAI/ohmygame/pull/1329) by @dogxii)
 - The agent reads the Canvas in brief and edits it in one step with `canvas_read` and `canvas_edit`: adding, updating, grouping, connecting and removing nodes. External agents get the same tools over OhMyGame's MCP server.
   ([#1353](https://github.com/WhiteTowerAI/ohmygame/pull/1353) by @dogxii, [#1355](https://github.com/WhiteTowerAI/ohmygame/pull/1355) by @dogxii, [#1358](https://github.com/WhiteTowerAI/ohmygame/pull/1358) by @dogxii)
 - Codex subagents and commands still running after a turn show as Codex tasks, with their output and approvals, and can be stopped.
