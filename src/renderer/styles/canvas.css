@@ -2180,10 +2180,13 @@
   .asset-media-toolbar-menu { animation: none; }
 }
 
+/* As wide as the longest item, up to a limit; a menu and its submenu still fit the 600px it opens left within. */
 .canvas-context-menu,
 .canvas-context-submenu,
 .canvas-context-branch-menu {
-  width: 196px;
+  width: max-content;
+  min-width: 196px;
+  max-width: 260px;
 }
 
 .canvas-context-menu {
