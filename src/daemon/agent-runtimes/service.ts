@@ -27,12 +27,13 @@ import {
 } from "../../shared/agent-runtimes.js";
 import { EXTERNAL_MCP_SERVER_NAME } from "../../shared/external-mcp.js";
 import type { SkillCatalogItem } from "../agent.js";
-import { usesCodexAcp } from "../conversations.js";
+import { keepCodexOnAppServer, usesCodexAcp } from "../conversations.js";
 import type { EffectiveMcpConfig, McpGuard, PluginMcpHost } from "../plugin-mcp-host.js";
 import {
   agentRuntimeDefinition,
   agentRuntimeIds,
   findAgentRuntimeDefinition,
+  versionAtLeast,
 } from "./definitions.js";
 import { AcpActivity } from "./acp-activity.js";
 import { AcpDriver, CodexAcpDriver } from "./acp.js";
@@ -57,7 +58,7 @@ import {
   recoverAgentProcesses,
   recoverAgentDirectories,
 } from "./process-recovery.js";
-import { bounded, NativeCodingSession, type NativeDriver, type NativeTurnSink, type NativeUsage, type PromptImage } from "./native-session.js";
+import { bounded, NATIVE_SESSION_ENTRY, NativeCodingSession, type NativeDriver, type NativeTurnSink, type NativeUsage, type PromptImage } from "./native-session.js";
 import type { HostedToolHooks } from "../tool-hooks.js";
 import { ToolBridge } from "./tool-bridge.js";
 import type { DriverContext, HttpBridgeHandlers, SaveGeneratedImage } from "./driver-context.js";
@@ -85,6 +86,8 @@ const CLAUDE_CLIENT_ENV = {
 };
 
 const STATUS_TTL_MS = 60_000;
+/** The pinned @agentclientprotocol/codex-acp 2.12.1 requires @openai/codex ^0.172.0. */
+const CODEX_ACP_VERSION = "0.172.0";
 
 /**
  * Coding agents see OhMyGame's tools under their CLI's MCP names; Pi needs
@@ -670,9 +673,6 @@ export class AgentRuntimeService {
   async createSession(
     request: NativeSessionRequest,
   ): Promise<NativeCodingSession> {
-    const acpEntry = request.runtime === "codex-cli" && usesCodexAcp(request.sessionManager)
-      ? createRequire(import.meta.url).resolve("@agentclientprotocol/codex-acp")
-      : undefined;
     request = { ...request, profileId: isAccountRuntimeId(request.runtime) ? this.#profileId(request.runtime, request.profileId) : undefined };
     if (!isBuiltInAgentRuntimeId(request.runtime)) await this.#pluginAgents;
     const settings = this.settings.get(request.runtime);
@@ -689,6 +689,21 @@ export class AgentRuntimeService {
       );
     const probe = await this.#probe(request.runtime, binary, false, request.profileId);
     if (probe?.requirementError) throw probe.requirementError;
+    let acpEntry: string | undefined;
+    if (request.runtime === "codex-cli" && usesCodexAcp(request.sessionManager)) {
+      const supported = probe?.version ? versionAtLeast(probe.version, CODEX_ACP_VERSION) : undefined;
+      const started = request.sessionManager.getEntries().some((entry) =>
+        entry.type === "custom" && entry.customType === NATIVE_SESSION_ENTRY && (entry.data as { runtime?: unknown } | undefined)?.runtime === "codex-cli");
+      // compat: remove when the oldest supported Codex CLI is 0.172.0, which codex-acp 2.12.1 requires.
+      // A new conversation stays on App Server when Codex is older or its version is unknown, since App Server runs on every supported Codex.
+      if (!started && !supported) keepCodexOnAppServer(request.sessionManager);
+      else if (supported === false)
+        throw new AgentRuntimeCompatibilityError(
+          `Codex ${probe!.version} cannot continue this conversation. Update Codex to ${CODEX_ACP_VERSION} or newer and try again.`,
+          `Codex ACP (>=${CODEX_ACP_VERSION})`,
+        );
+      else acpEntry = createRequire(import.meta.url).resolve("@agentclientprotocol/codex-acp");
+    }
     // Do not offer a catalog during setup then reject the same CLI only after
     // its first message. This uses the discovery cache and sends no model turn.
     try {
@@ -729,7 +744,8 @@ export class AgentRuntimeService {
     const env = await this.#environment(request.runtime, binary.path, request.profileId);
     if (request.runtime === "claude-code-cli" && settings.identifyAsOhMyGame)
       Object.assign(env, CLAUDE_CLIENT_ENV);
-    // Legacy Codex conversations with the same executable, environment and Skills share one app server.
+    // compat: since beta.5.14, remove from beta.7 and 2027-01-03, and when the oldest supported Codex CLI is 0.172.0.
+    // App Server Codex conversations with the same executable, environment and Skills share one app server.
     const codexServer =
       request.runtime === "codex-cli" && !acpEntry
         ? await codexServerIdentity(

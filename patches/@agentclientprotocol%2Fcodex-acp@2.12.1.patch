@@ -2,17 +2,18 @@ diff --git a/dist/index.js b/dist/index.js
 index 589f10b30568d15692ee2ff80a926cfbf05ef025..670efca1d10f530ff0923e3f6cd67cb2b1324ded 100755
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -43488,7 +43488,8 @@ var AgentMode = class _AgentMode {
+@@ -43488,7 +43488,9 @@ var AgentMode = class _AgentMode {
        type: "readOnly",
        networkAccess: false
      },
 -    "read-only"
 +    "read-only",
++    // compat: OhMyGame selects Codex's named permission profiles here and in the two modes below. Remove when the pinned codex-acp selects them itself.
 +    ":read-only"
    );
    static WorkspaceWrite = new _AgentMode(
      "workspace-write",
-@@ -43504,7 +43505,8 @@ var AgentMode = class _AgentMode {
+@@ -43504,7 +43506,8 @@ var AgentMode = class _AgentMode {
        excludeTmpdirEnvVar: false,
        excludeSlashTmp: false
      },
@@ -22,7 +23,7 @@ index 589f10b30568d15692ee2ff80a926cfbf05ef025..670efca1d10f530ff0923e3f6cd67cb2
    );
    static Agent = new _AgentMode(
      "agent",
-@@ -43530,7 +43532,8 @@ var AgentMode = class _AgentMode {
+@@ -43530,7 +43533,8 @@ var AgentMode = class _AgentMode {
      "never",
      "user",
      { "type": "dangerFullAccess" },
@@ -32,7 +33,7 @@ index 589f10b30568d15692ee2ff80a926cfbf05ef025..670efca1d10f530ff0923e3f6cd67cb2
    );
    static DEFAULT_AGENT_MODE = _AgentMode.Agent;
    /** Only AIR gets the mode kind, in `_meta.jetbrains.air.kind`. */
-@@ -59069,6 +59072,10 @@ function startAcpServer() {
+@@ -59069,6 +59073,10 @@ function startAcpServer() {
    const authRequestString = process.env["DEFAULT_AUTH_REQUEST"];
    const modelProvider = process.env["MODEL_PROVIDER"];
    const config2 = configString ? JSON.parse(configString) : void 0;

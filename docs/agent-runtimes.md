@@ -339,7 +339,7 @@ user-visible timeout policy and deliberately unsupported input types.
 | Runtime     | Interactive transport and tools                                                        | Real acceptance version |
 | ----------- | -------------------------------------------------------------------------------------- | --------------------- |
 | Claude Code | Long-lived stream-json stdin/stdout; control requests and MCP tool callbacks           | 2.1.302               |
-| Codex       | Codex ACP v2 for newly created conversations; direct App Server for existing conversations, discovery, sealed runs and image generation | 0.172.0 (ACP), 0.163.0 (direct App Server) |
+| Codex       | Codex ACP v2 for newly created conversations when Codex is 0.172.0 or newer; direct App Server for older Codex, existing conversations, discovery, sealed runs and image generation | 0.172.0 (ACP), 0.163.0 (direct App Server) |
 | OpenCode    | Private authenticated `serve --stdio`; v2 HTTP API, SSE events, daemon MCP endpoint | 2.1.0 |
 
 Codex ACP is pinned in the application dependencies. The adapter runs the
@@ -348,8 +348,11 @@ App Server, and exposes OhMyGame tools through the daemon's HTTP MCP bridge. The
 conversation's versioned transport entry is independent of its native session
 ID. Resetting the native context therefore keeps the conversation on the same
 transport. A conversation created before the entry was introduced keeps the
-direct App Server driver for as long as its native context is supported. The
-pinned ACP adapter is patched to use Codex's named permission profiles for
+direct App Server driver at least until beta.7, as its `compat:` marker records. The
+pinned adapter requires Codex 0.172.0 or newer. A new conversation that starts
+Codex with an older version, or one whose version could not be read, records
+App Server as its transport, since App Server runs on every Codex OhMyGame
+supports. The pinned ACP adapter is patched to use Codex's named permission profiles for
 OhMyGame's workspace, planning, and full-access modes. Codex's workspace
 profile permits reads outside the workspace and scopes writes. Remove that
 part of the patch when the pinned upstream adapter can select the same named

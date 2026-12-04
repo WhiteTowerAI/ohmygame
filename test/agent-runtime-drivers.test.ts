@@ -27,6 +27,7 @@ import { setAgentProcessSpawner } from "../src/daemon/agent-runtimes/process.js"
 import { stagedSkillsRoot } from "../src/daemon/agent-runtimes/skills.js";
 import { ToolBridge } from "../src/daemon/agent-runtimes/tool-bridge.js";
 import { conversationItems } from "../src/daemon/agent.js";
+import { usesCodexAcp } from "../src/daemon/conversations.js";
 import {
   NativeCodingSession,
   NativeSessionExpiredError, latestNativeSession } from "../src/daemon/agent-runtimes/native-session.js";
@@ -3662,6 +3663,43 @@ describe("ACP adapter", () => {
     expect(clis[0]!.args).toEqual([createRequire(import.meta.url).resolve("@agentclientprotocol/codex-acp")]);
     expect(clis[0]!.env.CODEX_PATH).toBe(process.execPath);
     expect(JSON.stringify(session.messages.at(-1))).toContain("ACP answer");
+  });
+
+  it("keeps a new Codex conversation on App Server when the installed Codex is older than codex-acp needs", async () => {
+    const { clis } = codexAcp();
+    vi.spyOn(discovery, "probeVersion").mockResolvedValue("0.171.0");
+    vi.spyOn(discovery, "probeAuth").mockResolvedValue({ status: "signed-in", billing: "subscription" });
+    vi.spyOn(discovery, "probeModels").mockResolvedValue({
+      models: [{ provider: "codex-cli", providerName: "Codex", id: "smart", name: "Smart", nativeReasoningLevels: [] }] as never,
+    });
+    const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-codex-acp-old-"));
+    cleanup.push(() => rm(directory, { recursive: true, force: true }));
+    const service = new AgentRuntimeService(directory, () => "http://127.0.0.1:9");
+    cleanup.push(() => service.close());
+    await service.load();
+    await service.update("codex-cli", { enabled: true, binaryPath: process.execPath });
+    const request = (sessionManager: SessionManager) => ({
+      runtime: "codex-cli" as const,
+      model: "smart",
+      workspacePath: directory,
+      sessionManager,
+      tools: [],
+      skillDirectories: [],
+      instructions: "Fixture",
+      requestUserInput: async () => { throw new Error("Unexpected user input request"); },
+      requestApproval: async () => "deny" as const,
+    });
+    const fresh = SessionManager.inMemory(directory);
+    fresh.appendCustomEntry("ohmygame-codex-transport", { version: 1, transport: "acp" });
+    const session = await service.createSession(request(fresh));
+    cleanup.push(() => session.dispose());
+    expect(usesCodexAcp(fresh)).toBe(false);
+    expect(clis).toHaveLength(0);
+    // A conversation that already ran Codex over ACP cannot move to App Server.
+    const started = SessionManager.inMemory(directory);
+    started.appendCustomEntry("ohmygame-codex-transport", { version: 1, transport: "acp" });
+    started.appendCustomEntry("ohmygame-native-session", { version: 2, runtime: "codex-cli", state: "ready", sessionId: "root" });
+    await expect(service.createSession(request(started))).rejects.toThrow(/Update Codex to 0\.172\.0 or newer/);
   });
 
   it("ends a Codex ACP turn only on the completion after Codex recorded its message", async () => {

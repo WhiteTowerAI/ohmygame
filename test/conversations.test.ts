@@ -7,7 +7,7 @@ import { latestNativeSession } from "../src/daemon/agent-runtimes/native-session
 import { foldUsageReport, turnFiguresAt, type TurnFigures } from "../src/daemon/agent-runtimes/codex.js";
 import { ConversationImageStore } from "../src/daemon/conversation-images.js";
 import { carrySettings } from "../src/daemon/agent.js";
-import { ConversationManager, defaultConversationTitle, usesCodexAcp } from "../src/daemon/conversations.js";
+import { ConversationManager, defaultConversationTitle, keepCodexOnAppServer, usesCodexAcp } from "../src/daemon/conversations.js";
 import type { ProjectState } from "../src/shared/contracts.js";
 
 describe("ConversationManager", () => {
@@ -22,6 +22,10 @@ describe("ConversationManager", () => {
     const manager = conversations.open(project, created);
     expect(usesCodexAcp(manager)).toBe(true);
     expect(usesCodexAcp(SessionManager.inMemory(project.workspacePath))).toBe(false);
+    const older = SessionManager.inMemory(project.workspacePath);
+    older.appendCustomEntry("ohmygame-codex-transport", { version: 1, transport: "acp" });
+    keepCodexOnAppServer(older);
+    expect(usesCodexAcp(older)).toBe(false);
     expect(await conversations.list(project)).toEqual([created.summary]);
     expect(created.summary).toMatchObject({
       projectId: project.id,

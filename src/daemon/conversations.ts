@@ -19,13 +19,19 @@ export interface StoredConversation {
 const CODEX_TRANSPORT_ENTRY = "ohmygame-codex-transport";
 
 export function usesCodexAcp(manager: SessionManager): boolean {
-  // Existing conversations keep the transport that owns their native session.
-  const entry = manager.getEntries().find((item) => item.type === "custom" && item.customType === CODEX_TRANSPORT_ENTRY);
+  // Existing conversations keep the transport that owns their native session; the latest entry decides.
+  const entry = manager.getEntries().findLast((item) => item.type === "custom" && item.customType === CODEX_TRANSPORT_ENTRY);
   const data = entry?.type === "custom" ? entry.data as { version?: unknown; transport?: unknown } | undefined : undefined;
+  // compat: since beta.5.14, remove from beta.7 and 2027-01-03. Conversations created before the transport entry keep the direct App Server driver.
   if (!entry) return false;
-  if (data?.version !== 1 || data.transport !== "acp")
+  if (data?.version !== 1 || (data.transport !== "acp" && data.transport !== "app-server"))
     throw new Error("This conversation uses an unsupported Codex transport");
-  return true;
+  return data.transport === "acp";
+}
+
+/** A new conversation whose installed Codex cannot run ACP stays on the direct App Server. */
+export function keepCodexOnAppServer(manager: SessionManager): void {
+  manager.appendCustomEntry(CODEX_TRANSPORT_ENTRY, { version: 1, transport: "app-server" });
 }
 
 export const NATIVE_REASONING_ENTRY = "ohmygame-native-reasoning";

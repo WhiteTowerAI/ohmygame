@@ -389,9 +389,14 @@ conversation manager or event database is needed.
 | Codex       | ACP v2 via `codex-acp` for new conversations; App Server JSON-RPC for existing ones | HTTP MCP for ACP; dynamic tools for App Server | ACP permission requests or App Server approvals |
 | OpenCode    | `opencode serve` on loopback with its own password               | Remote MCP on the daemon with a turn token              | `permission.asked` events, answered on the server    |
 
-New Codex conversations select ACP v2 when they are created. The adapter uses
-the installed Codex executable and the conversation's selected account. Existing
-conversations continue to use their original App Server driver and session IDs.
+New Codex conversations run over ACP v2 when the installed Codex is 0.172.0 or
+newer, the version the pinned `codex-acp` adapter requires. With an older Codex,
+or one whose version could not be read, a conversation that has not yet started
+Codex stays on App Server from then on. A conversation that already ran Codex
+over ACP asks for Codex 0.172.0 or newer when an older one is installed. The
+adapter uses the installed Codex executable and the conversation's selected
+account. Existing conversations continue to use their original App Server
+driver and session IDs.
 Codex discovery, the dedicated image provider, and sealed runs also use App
 Server. In ACP a prompt acknowledgement means Codex accepted the message. The
 foreground turn ends when the main session reports completion. **Codex tasks**
@@ -819,7 +824,8 @@ is tested with the fake server in `test/agent-runtime-drivers.test.ts`.
 
 Compatibility follows the capabilities the adapter needs, rather than a CLI
 being older than the version used for acceptance. Settings records Claude Code
-2.1.302 and Codex 0.163.0 as reference acceptance versions. OpenCode uses the
+2.1.302 and Codex 0.172.0 as reference acceptance versions; Codex 0.172.0 is
+also the oldest version that runs a conversation over ACP. OpenCode uses the
 v2 server contract, records 2.1.0 as its real acceptance version, and requires
 2.1.0 or newer in the 2.x series; the version
 check selects that supported API generation, and runtime checks still apply.
