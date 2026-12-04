@@ -242,6 +242,13 @@ export class CodexTasks {
     this.store.finish(id, item.status === "failed" || (typeof item.exitCode === "number" && item.exitCode !== 0) ? "failed" : "completed");
   }
 
+  /** A turn's commands that outlived it and carry on as tasks. */
+  backgroundCommands(threadId: string, turnId: string): string[] {
+    return [...this.#commands.values()]
+      .filter((command) => command.background && command.threadId === threadId && command.turnId === turnId)
+      .map(({ itemId }) => itemId);
+  }
+
   /** Commands still running when their turn ended carry on in the background. */
   #detach(threadId: string, turnId: string | undefined): void {
     let detached = false;

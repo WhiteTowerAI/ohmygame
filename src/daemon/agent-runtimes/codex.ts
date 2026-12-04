@@ -49,6 +49,8 @@ import { EXTERNAL_MCP_SERVER_NAME } from "../../shared/external-mcp.js";
 const STOP_TASKS_MS = 3_000;
 /** What a subagent's call to OhMyGame's tools gets when no turn it works for is running. */
 const NO_TURN_FOR_TOOL = "No turn of this conversation is running. OhMyGame tools work only while one runs; report what you need in your answer instead.";
+/** The result of a call whose command outlived its turn: it started, and carries on as a task. */
+const BACKGROUND_COMMAND = "Still running in the background. Its output shows in Codex tasks.";
 /** A subagent's items shown in the turn it works for; its messages show in its task. */
 const CHILD_ITEMS = new Set(["commandExecution", "fileChange", "dynamicToolCall", "mcpToolCall", "webSearch"]);
 
@@ -699,6 +701,7 @@ export class CodexDriver implements NativeDriver {
         return;
       }
       case "turn/completed":
+        this.#settleBackground(turn.sink, params, this.#threadId!, (itemId) => itemId);
         // A turn this one took over ended before this message started its own.
         if (absorbed) {
           this.#endedTurns.add(turnId);
@@ -714,15 +717,38 @@ export class CodexDriver implements NativeDriver {
 
   /** A subagent's tool calls show in the turn it works for, while that turn runs. */
   #childEvent(child: CodexChild, method: string, params: Record<string, unknown>): void {
-    if (method !== "item/started" && method !== "item/completed") return;
+    if (method !== "item/started" && method !== "item/completed" && method !== "turn/completed") return;
     const turn = this.#turn;
-    if (!turn || turn.pending || turn.finishing || turn.signal.aborted || !turn.turnId || child.rootTurnId !== turn.turnId) return;
+    if (!turn || turn.pending || turn.finishing || !turn.turnId || child.rootTurnId !== turn.turnId) return;
+    // Stopping the turn leaves the subagent's commands running too.
+    if (method === "turn/completed") {
+      this.#settleBackground(turn.sink, params, child.threadId, (itemId) => childItemId(child.threadId, itemId));
+      return;
+    }
+    if (turn.signal.aborted) return;
     const item = record(params.item);
     if (typeof item?.id !== "string" || !CHILD_ITEMS.has(String(item.type))) return;
     // Item IDs are the subagent's own, so they are scoped to its thread.
     const scoped = { ...item, id: childItemId(child.threadId, item.id) };
     if (method === "item/started") this.#itemStarted(turn.sink, scoped, child.title);
     else this.#itemCompleted(turn.sink, scoped);
+  }
+
+  /**
+   * A command still running when its turn ends carries on as a task: its call
+   * started it, rather than being left unfinished. Stopping a turn leaves its
+   * commands running, as in Codex, so this holds for a stopped turn too.
+   */
+  #settleBackground(
+    sink: NativeTurnSink,
+    params: Record<string, unknown>,
+    threadId: string,
+    callId: (itemId: string) => string,
+  ): void {
+    const ended = record(params.turn);
+    if (typeof ended?.id !== "string") return;
+    for (const itemId of this.#tasks?.backgroundCommands(threadId, ended.id) ?? [])
+      sink.toolResult(callId(itemId), textResult(BACKGROUND_COMMAND), false);
   }
 
   /** Async questions are messages. A reply steers the originating turn; there is no RPC waiter to answer. */
