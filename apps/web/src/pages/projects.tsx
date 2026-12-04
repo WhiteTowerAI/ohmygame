@@ -3,7 +3,7 @@
 import { type FormEvent, useState } from "react";
 import { navigate } from "../app.tsx";
 import { ago, engine, type Project } from "../engine.ts";
-import { t } from "../i18n.ts";
+import { language, t } from "../i18n.ts";
 import { Plus, Spinner } from "../icons.ts";
 import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
 import { Button, Dialog, Empty, Field, Input, SearchInput } from "../ui/index.ts";
@@ -76,7 +76,7 @@ function ProjectCard({ project }: { project: Project }) {
               {project.name}
             </span>
           </span>
-          <span className="project-card-details" title={project.missing ? project.root : new Date(project.lastUsedAt).toLocaleString()}>
+          <span className="project-card-details" title={project.missing ? project.root : new Date(project.lastUsedAt).toLocaleString(language())}>
             <span className="project-card-time">{project.missing ? t("projects.missing") : ago(project.lastUsedAt)}</span>
           </span>
         </span>

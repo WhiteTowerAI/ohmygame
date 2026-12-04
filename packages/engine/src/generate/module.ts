@@ -325,6 +325,14 @@ export interface GenerateOptions {
 export function generateModule(options: GenerateOptions = {}): EngineModule {
   return ({ catalog, config }) => {
     const codex = codexFound(options.codex ?? {});
+    // Runs on the canvas still writing their records; stopping waits for them, so a cancelled run says so on disk.
+    const running = new Set<Promise<unknown>>();
+    const onCanvas: typeof runOnCanvas = (...args) => {
+      const work = runOnCanvas(...args);
+      const settled = work.catch(() => {}).finally(() => running.delete(settled));
+      running.add(settled);
+      return work;
+    };
     const prepare = (media: GenMedia, value: GenInput) => {
       const choice = choose(catalog, config, media, value.model, codex);
       const call = choice.via === "legacy" ? legacyInput(media, choice.model, value) : entryInput(choice, value);
@@ -355,7 +363,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           async run(value, context) {
             const { choice, call } = prepare(media, value as GenInput);
             if (choice.via === "legacy") return choice.entry.run(call, context);
-            return runOnCanvas(media, choice, call, value as GenInput, context);
+            return onCanvas(media, choice, call, value as GenInput, context);
           },
         }),
       ),
@@ -405,7 +413,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
             const asked = { ...fitted(choice, request), board: boardId, node: id };
             const call = entryInput(choice, asked);
             catalog.validate(choice.entry, call);
-            const done = await runOnCanvas(media, choice, call, asked, { ...context, cwd: root }, { keep: true });
+            const done = await onCanvas(media, choice, call, asked, { ...context, cwd: root }, { keep: true });
             return `${id}: ${(done.files ?? []).map((file) => path.relative(root, file)).join(", ") || done.text}`;
           });
           const settled = await Promise.allSettled(runs);
@@ -459,6 +467,12 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         },
       }),
     );
-    return { stop: async () => {} };
+    return {
+      stop: async () => {
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([Promise.all(running), new Promise((resolve) => (timer = setTimeout(resolve, 5000)))]);
+        clearTimeout(timer);
+      },
+    };
   };
 }

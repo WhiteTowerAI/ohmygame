@@ -272,6 +272,7 @@ try {
     // Colours ease into the new scheme (ui/tokens.css): shoot after.
     await page.waitForTimeout(300);
     await page.click(".sidebar-account");
+    await page.click("[role=menuitem]:has-text('Sign in')");
     await page.waitForSelector("text=Continue with GitHub");
     await page.screenshot({ path: path.join(out, `sign-in-${scheme}.png`) });
     await page.fill("input[type=email]", "pat@example.com");
@@ -292,6 +293,33 @@ try {
     if (!omg(["whoami"]).startsWith("Not signed in")) throw new Error("The engine is still signed in");
   }
   step("signing in by emailed code from the sidebar, a wrong code first, then out again (dark and light)");
+
+  // Chinese: picked in the account menu, kept for the next visit; a browser in Chinese starts in it.
+  await page.click(".sidebar-account");
+  await page.click("[role=menuitemradio]:has-text('简体中文')");
+  await page.waitForSelector("html[lang=zh-CN] .sidebar-account:has-text('登录')");
+  await page.goto(new URL("/p/second", page.url()).href);
+  await page.waitForSelector("[role=tab]:has-text('画布')");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `zh-project-${scheme}.png`) });
+  }
+  await page.click(".project-rail .sidebar-brand");
+  await page.waitForSelector("text=新建项目");
+  await page.screenshot({ path: path.join(out, "zh-projects.png") });
+  await page.click(".sidebar-account");
+  await page.waitForSelector("[role=menuitemradio]:has-text('跟随系统')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "zh-account-menu.png") });
+  await page.click("[role=menuitemradio]:has-text('跟随系统')");
+  await page.waitForSelector("html[lang=en] .sidebar-account:has-text('Sign in')");
+  const chinese = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN", isMobile: true, hasTouch: true });
+  await chinese.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
+  await chinese.waitForSelector("html[lang=zh-CN]");
+  await chinese.screenshot({ path: path.join(out, "zh-phone.png") });
+  await chinese.close();
+  step("Chinese: the account menu switches the language and back to the system's; a browser in Chinese starts in it (dark, light, phone)");
 
   // Share asks to sign in first, right there.
   await page.goto(new URL("/p/second", page.url()).href);

@@ -2,7 +2,7 @@
 import { EngineClient } from "@omg/client";
 import type { EngineEvent, JobState } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
-import { t } from "./i18n.ts";
+import { language, t } from "./i18n.ts";
 
 export const engine = new EngineClient({ url: "" });
 
@@ -149,5 +149,5 @@ export function ago(value: string, now = new Date()): string {
   if (hours < 24) return t("projectCard.editedHours", { count: hours });
   const days = Math.floor(hours / 24);
   if (days < 7) return t("projectCard.editedDays", { count: days });
-  return at.toLocaleDateString("en", { month: "short", day: "numeric", ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
+  return at.toLocaleDateString(language(), { month: "short", day: "numeric", ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
 }

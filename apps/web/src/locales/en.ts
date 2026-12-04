@@ -42,6 +42,8 @@ export default {
     you: "You",
     signOut: "Sign out",
     unreachable: "The engine can't be reached.",
+    language: "Language",
+    system: "System",
   },
   signIn: {
     title: "Sign in to OhMyGame",
@@ -174,6 +176,7 @@ export default {
     listed: "Listed in the community.",
     unlisted: "Only people with the link can play it.",
     again: "Share this version",
+    qr: "QR code of the link",
   },
   canvas: {
     none: {

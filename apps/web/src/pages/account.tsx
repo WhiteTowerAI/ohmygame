@@ -4,7 +4,7 @@
 import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import mark from "../brand/mark.svg";
 import { engine, isLocal } from "../engine.ts";
-import { t } from "../i18n.ts";
+import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
 import { Spinner, UserRound, X } from "../icons.ts";
 import { Avatar, Button, DropdownMenu, Field, IconButton, Input, type MenuEntry, Separator } from "../ui/index.ts";
 
@@ -95,20 +95,27 @@ export function AccountMenu({ avatarSize }: { avatarSize: number }) {
       </span>
     </>
   );
-  // Signed out there is nothing else to choose: OhMyGame's menu also holds settings, which Next doesn't have.
-  if (!user)
-    return (
-      <button type="button" className="sidebar-account" title={name} disabled={user === undefined} onClick={openSignIn}>
-        {face}
-      </button>
-    );
-  const items: MenuEntry[] = [{ heading: user.email ?? name }, { label: t("account.signOut"), onSelect: () => void signOut() }];
+  // As OhMyGame's account menu: who is signed in, then settings (here only the language), then signing in or out.
+  const chosen = languageChoice();
+  const languages: MenuEntry[] = (["system", "en", "zh-CN"] as LanguageChoice[]).map((choice) => ({
+    label: choice === "system" ? t("account.system") : LANGUAGE_NAMES[choice],
+    radio: true,
+    checked: chosen === choice,
+    onSelect: () => setLanguage(choice),
+  }));
+  const items: MenuEntry[] = [
+    ...(user ? [{ heading: user.email ?? name }] : []),
+    { heading: t("account.language") },
+    ...languages,
+    "separator",
+    user ? { label: t("account.signOut"), onSelect: () => void signOut() } : { label: t("sidebar.signIn"), onSelect: openSignIn },
+  ];
   return (
     <DropdownMenu
       placement="top-start"
       items={items}
       trigger={(props) => (
-        <button type="button" {...props} className="sidebar-account" title={user.email ?? name}>
+        <button type="button" {...props} className="sidebar-account" title={user?.email ?? name} disabled={user === undefined}>
           {face}
         </button>
       )}

@@ -170,7 +170,7 @@ function Qr({ text }: { text: string }) {
   let d = "";
   for (let row = 0; row < count; row++) for (let column = 0; column < count; column++) if (qr.isDark(row, column)) d += `M${column} ${row}h1v1h-1z`;
   return (
-    <svg viewBox={`0 0 ${count} ${count}`} width={148} height={148} role="img" aria-label="QR code of the link" shapeRendering="crispEdges">
+    <svg viewBox={`0 0 ${count} ${count}`} width={148} height={148} role="img" aria-label={t("share.qr")} shapeRendering="crispEdges">
       <path d={d} fill="#000" />
     </svg>
   );
