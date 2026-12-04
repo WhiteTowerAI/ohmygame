@@ -4,11 +4,13 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint } from "@omg/protocol";
 import { EntryCatalog } from "./catalog.ts";
+import { Config, configEntries } from "./config.ts";
 import { coreEntries } from "./entries/core.ts";
 import { testEntries } from "./entries/testing.ts";
 import type { Entry } from "./entry.ts";
 import { EventLog } from "./events.ts";
 import { Jobs } from "./jobs.ts";
+import type { EngineModule } from "./module.ts";
 import { createEngineServer } from "./server.ts";
 
 export const ENGINE_VERSION = "0.1.0-next";
@@ -21,8 +23,10 @@ export interface EngineOptions {
   idleTimeoutMs?: number;
   /** Register the `test_*` entries. */
   testEntries?: boolean;
-  /** More entries, e.g. from the legacy bridge. */
+  /** More entries. */
   entries?: Entry[];
+  /** Parts that add entries and own processes, such as the legacy bridge. */
+  modules?: EngineModule[];
 }
 
 export interface RunningEngine {
@@ -52,7 +56,19 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const closed = new Promise<void>((resolve) => (resolveClosed = resolve));
   const close = () => (closing ??= shutdown());
 
+  const config = new Config(home);
+  const pending = new Set<Promise<unknown>>();
+  const loading = (work: Promise<unknown>) => {
+    const settledWork = work.catch(() => {}).finally(() => pending.delete(settledWork));
+    pending.add(settledWork);
+  };
+  const settled = async (ms: number) => {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.all(pending), new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
+    clearTimeout(timer);
+  };
   catalog.register(...coreEntries({ version: ENGINE_VERSION, startedAt, jobs, stop: () => void close() }));
+  catalog.register(...configEntries(config));
   if (options.testEntries) catalog.register(...testEntries());
   if (options.entries) catalog.register(...options.entries);
 
@@ -67,7 +83,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     idleTimer.unref();
   };
 
-  const server = createEngineServer({ catalog, jobs, events, token, home, onActivity: touch });
+  const server = createEngineServer({ catalog, jobs, events, token, home, onActivity: touch, settled });
   try {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -79,7 +95,14 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   }
   const { port } = server.address() as AddressInfo;
   const url = `http://127.0.0.1:${port}`;
-  writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
+  const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
+  const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
+  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading }));
+  writeCatalog();
+  catalog.onChange = () => {
+    writeCatalog();
+    events.publish("catalog.changed", { entries: catalog.document().entries.length });
+  };
   const endpoint: Endpoint = { protocolVersion: PROTOCOL_VERSION, url, token, pid: process.pid, startedAt: new Date(startedAt).toISOString() };
   writePrivate(path.join(home, ENDPOINT_FILE), JSON.stringify(endpoint));
   events.publish("engine.ready", { url, pid: process.pid });
@@ -88,6 +111,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   async function shutdown(): Promise<void> {
     clearTimeout(idleTimer);
     for (const job of jobs.list()) if (job.status === "running") jobs.cancel(job.id);
+    await Promise.allSettled(modules.map((module) => module.stop()));
     rmSync(path.join(home, ENDPOINT_FILE), { force: true });
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -88,7 +88,7 @@ pub fn entry(entry: &Entry) -> String {
                 };
                 let mut notes = Vec::new();
                 if let Some(description) = schema.get("description").and_then(|value| value.as_str()) {
-                    notes.push(description.to_owned());
+                    notes.push(description.trim_end_matches('.').to_owned());
                 }
                 if needed.contains(name) {
                     notes.push("required".into());

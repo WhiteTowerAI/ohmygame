@@ -4,6 +4,25 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **The legacy bridge goes through the old daemon's `/external-mcp`, not its
+  233 app routes.** That surface is already shaped for agents: 18 tools with
+  schemas, jobs that outlive a request, and project choice by folder (roots).
+  Next runs the old daemon as a child (own data folder, port, token, IPC
+  channel so it dies with the engine), keeps one MCP session per working
+  folder, and turns each tool into an entry with a Next command name
+  (`gen image`, `models`, `canvas init`...). Unknown new tools appear under
+  `omg legacy`. Old jobs are followed inside a Next job; cancelling the Next
+  job sends `cancel_job`. Paid calls are never aborted mid-request, because
+  the old daemon would keep generating without telling us the job id. Only
+  `init` uses an app route (`POST /projects`).
+- **Engine modules and replaceable catalog groups.** A module (the bridge
+  now) adds entries and owns processes; `replaceGroup` swaps its entries at
+  runtime and the engine rewrites `catalog.json` and sends
+  `catalog.changed`. `GET /v1/catalog?settle=ms` waits for modules still
+  loading, so the very first `omg gen image` works.
+- **`omg config` with known keys only** (`legacy.root` for now, overridable by
+  env). Path settings resolve against the caller's folder.
+
 - **`--json` is output only; `--input` takes JSON input.** Global `--json`
   (print the engine's answer) and an entry's `--json <object>` (give input)
   collided. Following gh, `--json` means output. `--input` takes an inline

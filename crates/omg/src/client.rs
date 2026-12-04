@@ -83,8 +83,9 @@ impl Client {
         self.send(self.request("POST", &format!("/v1/jobs/{}/cancel", percent_encode(id))), Some("{}"))
     }
 
-    pub fn catalog(&self) -> Result<Value, CliError> {
-        match self.send(self.request("GET", "/v1/catalog"), None) {
+    /// The catalog; with `settle`, after the engine finishes loading entries (at most that long).
+    pub fn catalog(&self, settle: Duration) -> Result<Value, CliError> {
+        match self.send(self.request("GET", &format!("/v1/catalog?settle={}", settle.as_millis())), None) {
             Reply::Answer(200, value) => Ok(value),
             Reply::Answer(_, value) => Err(CliError::new(Exit::Unavailable, value["error"]["message"].as_str().unwrap_or("Could not read the catalog").to_owned())),
             Reply::NotSent(message) | Reply::Lost(message) => Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),

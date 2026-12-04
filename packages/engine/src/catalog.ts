@@ -19,6 +19,9 @@ export function flagName(property: string): string {
 export class EntryCatalog {
   readonly #entries = new Map<string, Entry>();
   readonly #commands = new Map<string, string>();
+  readonly #groups = new Map<string, string[]>();
+  /** Called after a group's entries change while the engine runs. */
+  onChange: (() => void) | undefined;
 
   readonly engineVersion: string;
 
@@ -55,6 +58,31 @@ export class EntryCatalog {
       this.#commands.set(path, name);
     }
     return this;
+  }
+
+  /**
+   * Replaces the entries a source owns, such as the legacy bridge's. Entries
+   * that can't be registered are left out and their problems returned.
+   */
+  replaceGroup(group: string, entries: Entry[]): string[] {
+    for (const name of this.#groups.get(group) ?? []) {
+      const entry = this.#entries.get(name);
+      if (entry) this.#commands.delete(entry.descriptor.command.join(" "));
+      this.#entries.delete(name);
+    }
+    const names: string[] = [];
+    const problems: string[] = [];
+    for (const entry of entries) {
+      try {
+        this.register(entry);
+        names.push(entry.descriptor.name);
+      } catch (cause) {
+        problems.push(cause instanceof Error ? cause.message : String(cause));
+      }
+    }
+    this.#groups.set(group, names);
+    this.onChange?.();
+    return problems;
   }
 
   get(name: string): Entry | undefined {

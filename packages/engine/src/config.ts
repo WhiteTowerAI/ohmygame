@@ -1,0 +1,131 @@
+// The engine's settings: a few known keys in `<home>/config.json`.
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { Type } from "typebox";
+import { defineEntry, type Entry } from "./entry.ts";
+import { EngineError } from "./errors.ts";
+
+interface KeySpec {
+  description: string;
+  /** Overrides the stored value when set. */
+  env?: string;
+  /** A path: relative values are resolved against the caller's folder. */
+  path?: boolean;
+}
+
+export const CONFIG_KEYS = {
+  "legacy.root": {
+    description: "An OhMyGame source checkout; its daemon provides generation, models and projects until Next has its own",
+    env: "OMG_LEGACY_ROOT",
+    path: true,
+  },
+} satisfies Record<string, KeySpec>;
+
+export type ConfigKey = keyof typeof CONFIG_KEYS;
+const KEYS = Object.keys(CONFIG_KEYS) as ConfigKey[];
+
+export class Config {
+  readonly #file: string;
+  readonly #listeners = new Set<(key: ConfigKey) => void>();
+
+  constructor(home: string) {
+    this.#file = path.join(home, "config.json");
+  }
+
+  #read(): Partial<Record<ConfigKey, string>> {
+    try {
+      return JSON.parse(readFileSync(this.#file, "utf8")) as Partial<Record<ConfigKey, string>>;
+    } catch {
+      return {};
+    }
+  }
+
+  /** The value in effect, and where it comes from. */
+  get(key: ConfigKey): { value: string | undefined; from: "env" | "file" | "unset" } {
+    const env = (CONFIG_KEYS[key] as KeySpec).env;
+    if (env && process.env[env]) return { value: process.env[env], from: "env" };
+    const value = this.#read()[key];
+    return value === undefined ? { value: undefined, from: "unset" } : { value, from: "file" };
+  }
+
+  set(key: ConfigKey, value: string | undefined): void {
+    const values = this.#read();
+    if (value === undefined) delete values[key];
+    else values[key] = value;
+    const temporary = `${this.#file}.${process.pid}.tmp`;
+    writeFileSync(temporary, `${JSON.stringify(values, null, 2)}\n`, { mode: 0o600 });
+    renameSync(temporary, this.#file);
+    for (const listener of this.#listeners) listener(key);
+  }
+
+  onChange(listener: (key: ConfigKey) => void): void {
+    this.#listeners.add(listener);
+  }
+}
+
+export function configEntries(config: Config): Entry[] {
+  const key = Type.Union(KEYS.map((name) => Type.Literal(name)), { description: "The setting" });
+  return [
+    defineEntry({
+      name: "config_list",
+      command: ["config", "list"],
+      summary: "Show every setting and where its value comes from",
+      risk: "read",
+      scope: "global",
+      input: Type.Object({}),
+      async run() {
+        const settings = KEYS.map((name) => ({ key: name, ...config.get(name), description: CONFIG_KEYS[name].description }));
+        const text = settings
+          .map((setting) => `${setting.key} = ${setting.value ?? "(unset)"}${setting.from === "env" ? `  (from ${(CONFIG_KEYS[setting.key] as KeySpec).env})` : ""}`)
+          .join("\n");
+        return { text, data: { settings } };
+      },
+    }),
+    defineEntry({
+      name: "config_get",
+      command: ["config", "get"],
+      summary: "Print one setting",
+      risk: "read",
+      scope: "global",
+      positional: ["key"],
+      input: Type.Object({ key }),
+      async run(input) {
+        const { value, from } = config.get(input.key);
+        if (value === undefined) throw new EngineError("not_found", `${input.key} is not set`, { next: `omg config set ${input.key} <value>` });
+        return { text: value, data: { key: input.key, value, from } };
+      },
+    }),
+    defineEntry({
+      name: "config_set",
+      command: ["config", "set"],
+      summary: "Change a setting",
+      risk: "write",
+      scope: "global",
+      positional: ["key", "value"],
+      input: Type.Object({ key, value: Type.String({ minLength: 1, description: "The new value" }) }),
+      async run(input, context) {
+        const spec = CONFIG_KEYS[input.key] as KeySpec;
+        const value = spec.path ? path.resolve(context.cwd ?? process.cwd(), input.value) : input.value;
+        config.set(input.key, value);
+        const shadowed = config.get(input.key).from === "env";
+        return {
+          text: `${input.key} = ${value}${shadowed ? ` (but ${spec.env} overrides it)` : ""}`,
+          data: { key: input.key, value },
+        };
+      },
+    }),
+    defineEntry({
+      name: "config_unset",
+      command: ["config", "unset"],
+      summary: "Remove a setting",
+      risk: "write",
+      scope: "global",
+      positional: ["key"],
+      input: Type.Object({ key }),
+      async run(input) {
+        config.set(input.key, undefined);
+        return { text: `${input.key} removed`, data: { key: input.key } };
+      },
+    }),
+  ];
+}

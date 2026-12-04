@@ -128,7 +128,9 @@ fn catalog_for(globals: &Globals, home: &Path, has: impl Fn(&Catalog) -> bool) -
         }
     }
     let endpoint = engine::connect(home, !globals.no_start)?;
-    let value = Client::new(endpoint, Duration::from_secs(5)).catalog()?;
+    // The first run may still be loading commands, e.g. the legacy bridge's.
+    let settle = Duration::from_secs(90);
+    let value = Client::new(endpoint, settle).catalog(settle)?;
     let catalog: Catalog = serde_json::from_value(value.clone()).map_err(|cause| CliError::new(Exit::Unavailable, format!("Unreadable catalog: {cause}")))?;
     let _ = write_cache(home, &value);
     Ok(catalog)

@@ -21,6 +21,8 @@ export interface ServerOptions {
   home: string;
   /** Called on every request, so an idle engine can stop itself. */
   onActivity?: () => void;
+  /** Resolves when modules have finished loading their entries, or after `ms`. */
+  settled?: (ms: number) => Promise<void>;
 }
 
 export function createEngineServer(options: ServerOptions): Server {
@@ -49,7 +51,11 @@ export function createEngineServer(options: ServerOptions): Server {
       return fail(response, new EngineError("unauthorized", "Missing or wrong engine token. The engine may have restarted; read its endpoint again.", { retryable: true }));
 
     const route = `${request.method} ${parts.slice(1, 2).join("/")}`;
-    if (route === "GET catalog" && parts.length === 2) return send(response, 200, options.catalog.document());
+    if (route === "GET catalog" && parts.length === 2) {
+      const settle = Math.min(Number(url.searchParams.get("settle") ?? 0) || 0, MAX_WAIT_MS);
+      if (settle > 0) await options.settled?.(settle);
+      return send(response, 200, options.catalog.document());
+    }
     if (route === "POST call" && parts.length === 3) return call(request, response, decodeURIComponent(parts[2]!), url);
     if (route === "GET jobs" && parts.length === 2) return send(response, 200, { ok: true, jobs: options.jobs.list() });
     if (route === "GET jobs" && parts.length === 3)

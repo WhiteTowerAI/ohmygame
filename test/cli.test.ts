@@ -1,6 +1,6 @@
 // The real `omg` binary against a real engine it starts itself, in a temp home.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -9,15 +9,17 @@ const root = path.resolve(import.meta.dirname, "..");
 const binary = path.join(root, "crates/omg/target/debug/omg");
 let home: string;
 
-function omg(...args: string[]) {
+function run(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]) {
   const result = spawnSync(binary, args, {
-    cwd: home,
+    cwd: options.cwd ?? options.home,
     encoding: "utf8",
-    env: { ...process.env, OMG_HOME: home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1" },
+    env: { ...process.env, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", ...options.env },
     timeout: 30_000,
   });
   return { code: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
 }
+
+const omg = (...args: string[]) => run({ home }, args);
 
 beforeAll(() => {
   execFileSync("cargo", ["build", "-q", "--manifest-path", path.join(root, "crates/omg/Cargo.toml")], { stdio: "inherit" });
@@ -113,5 +115,39 @@ describe("with the engine", () => {
     const status = omg("status", "--json");
     expect(status.code).toBe(0);
     expect(JSON.parse(status.stdout).result.data.pid).not.toBe(before);
+  });
+});
+
+describe("with the legacy bridge", () => {
+  const fake = path.join(root, "test/fixtures/fake-legacy.ts");
+  let legacyHome: string;
+  let game: string;
+  const legacy = (...args: string[]) =>
+    run({ home: legacyHome, cwd: game, env: { OMG_LEGACY_COMMAND: JSON.stringify([process.execPath, fake]) } }, args);
+
+  beforeAll(() => {
+    legacyHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-legacy-")));
+    game = path.join(legacyHome, "game");
+    mkdirSync(game);
+  });
+
+  afterAll(() => {
+    legacy("stop", "--no-start");
+  });
+
+  test("the very first command can be a bridged one", () => {
+    const outside = legacy("gen", "image", "a cat");
+    expect(outside.code).toBe(1);
+    expect(outside.stderr).toContain("next: omg init");
+    expect(legacy("init")).toMatchObject({ code: 0, stdout: "Made game a web-game project." });
+    expect(legacy("gen", "image", "a cat", "--aspect-ratio", "16:9")).toMatchObject({ code: 0, stdout: "Saved assets/image.png in game" });
+    expect(legacy("gen", "image", "--help").stdout).toContain("Risk: paid");
+  });
+
+  test("a slow generation returns a job that finishes later", () => {
+    const started = legacy("gen", "image", "slow1500", "--wait", "0.2", "--json");
+    expect(started.code).toBe(5);
+    const { job } = JSON.parse(started.stdout);
+    expect(legacy("job", "wait", job.id)).toMatchObject({ code: 0, stdout: "Saved assets/slow.png in game" });
   });
 });

@@ -23,6 +23,14 @@ bun run check                 # typecheck, lint, Rust and TS tests
 bun run bench                 # H3 speed targets
 ```
 
+To borrow the old app's generation, models and projects until Next has its
+own, point it at an OhMyGame checkout (its dependencies installed):
+
+```sh
+bun run omg config set legacy.root ~/Git/ohmygame
+cd some/game && bun run omg init && bun run omg gen image "a pixel spaceship"
+```
+
 The engine keeps its state in `~/.ohmygame-next` (or `OMG_HOME`) and stops
 after 30 idle minutes; `omg stop` stops it now.
 
