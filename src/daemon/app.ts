@@ -18,7 +18,7 @@ import { withCanvasLock } from "./canvas-workspace.js";
 import { validatePreviewSettings } from "../shared/preview-settings.js";
 import { previewPageUrl } from "../shared/preview-page.js";
 import { PANEL_CAPTURE_SCHEMA, PluginSetupManager, registerPluginSetupRoutes } from "./plugin-setup.js";
-import { readPluginIconAsset, readPluginScreenshot, registerPluginIconRoutes, sendImage } from "./plugin-icons.js";
+import { readPluginIconAsset, readPluginScreenshot, registerPluginIconRoutes } from "./plugin-icons.js";
 import { PluginMediaProviders } from "./plugin-media-providers.js";
 import { PluginModelProviders } from "./plugin-model-providers.js";
 import { pluginAgentDefinitions, pluginAgentIconFile } from "./plugin-agents.js";
@@ -150,7 +150,7 @@ import { SeedanceSettingsStore } from "./seedance-settings.js";
 import { MINIMAX_PROVIDER_IDS, MINIMAX_PROVIDERS } from "./minimax-models.js";
 import { MinimaxSettingsStore } from "./minimax-settings.js";
 import { PreinstalledPluginManager } from "./preinstalled-plugins.js";
-import { PreinstalledSkillManager } from "./preinstalled-skills.js";
+import { keepRetiredPluginOff, PreinstalledSkillManager } from "./preinstalled-skills.js";
 import { PluginSkillContentError, pluginSkillFolders, readPluginSkillContent, resolvePluginSkillFile } from "./plugin-runtime.js";
 import { BUNDLED_PLUGINS_OFF, PluginCommandInputError, PluginServices, PluginToolSchemaError, entryCommands, entryPanels, type DraftRunTarget, type ProjectPanel } from "./plugin-services.js";
 import { PluginHooks } from "./plugin-hooks.js";
@@ -447,7 +447,7 @@ const promptSchema = {
           additionalProperties: false,
           required: ["kind", "label", "text"],
           properties: {
-            kind: { enum: ["design-document", "canvas-board", "preview-element", "plugin-panel"] },
+            kind: { enum: ["design-document", "canvas-board", "preview-element", "plugin-panel", "skill-request"] },
             label: { type: "string", minLength: 1, maxLength: 200 },
             text: { type: "string", minLength: 1, maxLength: 16_000 },
           },
@@ -1517,11 +1517,15 @@ export function createApp(options: AppOptions = {}) {
       void pluginServices.copiesMayHaveAppeared(project.workspacePath).catch(() => {});
       void pruneCheckpoints(project);
     },
-    onTurnEnded: (project, end) => void pluginHooks.notify(project.workspacePath, "turn.completed", {
-      conversationId: end.conversationId,
-      status: end.status,
-      changes: end.changes.slice(0, HOOK_CHANGES_MAX).map(({ path, kind }) => ({ path, kind })),
-    }),
+    onTurnEnded: (project, end) => {
+      // An agent that wrote the project's own Skills, as when asked to save one: its sessions read them again.
+      if (end.changes.some(({ path }) => path.startsWith(".agents/skills/"))) agents.invalidateProjectSessions(project.id);
+      void pluginHooks.notify(project.workspacePath, "turn.completed", {
+        conversationId: end.conversationId,
+        status: end.status,
+        changes: end.changes.slice(0, HOOK_CHANGES_MAX).map(({ path, kind }) => ({ path, kind })),
+      });
+    },
   });
   const invalidatePluginSessions = () => {
     for (const project of projects.list()) agents.invalidateProjectSessions(project.id);
@@ -1862,6 +1866,19 @@ export function createApp(options: AppOptions = {}) {
           if (read?.ok && read.file.plugins?.[id] !== undefined && read.file.plugins[id] !== false) return false;
         }
         return true;
+      },
+      keepOffWhereInherited: async (id) => {
+        if (pluginServices.grants.plugin(id)?.everyProject !== false) return;
+        await keepRetiredPluginOff(id, projects.list().map((project) => {
+          // A plugin's type names its plugin, at the installed version, as `setProjectPlugin` writes it.
+          const owner = project.pluginType ? projectTypePlugin(project.pluginType.id) : undefined;
+          return {
+            folder: project.workspacePath,
+            initial: project.pluginType && owner
+              ? { type: project.pluginType.id, plugins: { [owner]: pluginServices.index.get(owner)?.version ?? true } }
+              : { type: (CORE_PROJECT_TYPES as readonly string[]).includes(project.type) ? project.type : "general" },
+          };
+        }));
       },
       uninstall: (id) => pluginServices.uninstall(id),
     })) app.log.warn(error);
@@ -3418,24 +3435,6 @@ export function createApp(options: AppOptions = {}) {
     const project = projects.get(request.params.projectId);
     if (!project) return reply.code(404).send({ error: "Project not found" });
     return pluginServices.canvas(project.workspacePath, request.query.locale === "zh-CN" ? "zh-CN" : "en");
-  });
-  app.get<{ Params: { projectId: string; publisher: string; name: string; preset: string } }>("/projects/:projectId/plugin-canvas/presets/:publisher/:name/:preset", async (request, reply) => {
-    const project = projects.get(request.params.projectId);
-    if (!project) return reply.code(404).send({ error: "Project not found" });
-    const { publisher, name, preset } = request.params;
-    try {
-      const board = await pluginServices.canvasPreset(project.workspacePath, `${publisher}/${name}`, preset);
-      return board ?? reply.code(404).send({ error: "Preset not found" });
-    } catch (error) {
-      return reply.code(422).send({ error: error instanceof Error ? error.message : String(error) });
-    }
-  });
-  app.get<{ Params: { projectId: string; publisher: string; name: string; preset: string } }>("/projects/:projectId/plugin-canvas/presets/:publisher/:name/:preset/preview", async (request, reply) => {
-    const project = projects.get(request.params.projectId);
-    if (!project) return reply.code(404).send({ error: "Project not found" });
-    const { publisher, name, preset } = request.params;
-    const image = await pluginServices.canvasPresetPreview(project.workspacePath, `${publisher}/${name}`, preset).catch(() => undefined);
-    return image ? sendImage(request.headers["if-none-match"], reply, image) : reply.code(404).send({ error: "Preset preview not found" });
   });
   // A plugin's settings: values for its page, secrets only as set or not.
   app.get<{ Params: { publisher: string; name: string }; Querystring: { locale?: string } }>("/plugin-store/:publisher/:name/settings-status", async (request, reply) => {
@@ -5270,7 +5269,9 @@ export function createApp(options: AppOptions = {}) {
       if (!conversation) return reply.code(404).send({ error: "Conversation not found" });
       let selectedModel = await conversations.model(project, conversation);
       if (selectedModel && !modelProviderEnabled(selectedModel.provider)) return reply.code(409).send({ error: "The selected provider is disabled. Enable it in Settings to continue." });
-      if (!request.body?.prompt?.trim() && !request.body?.images?.length && !request.body?.attachments?.length) return reply.code(400).send({ error: "Prompt or attachment is required" });
+      // A request to save a Skill says what to do by itself.
+      if (!request.body?.prompt?.trim() && !request.body?.images?.length && !request.body?.attachments?.length
+        && !request.body?.contexts?.some((context) => context.kind === "skill-request")) return reply.code(400).send({ error: "Prompt or attachment is required" });
       // A conversation started before any model was available runs on the one its picker shows now.
       if (!selectedModel && !agents.sessionRuntime(project.id, conversation.summary.id)) selectedModel = await startConversationOnDefault(project, conversation);
       let mentions;

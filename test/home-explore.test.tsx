@@ -96,7 +96,7 @@ it("shows two rows of examples under Start from a Template", async () => {
   expect(shown).toHaveLength(8);
   expect(shown.some((text) => text?.includes("Last Bus"))).toBe(true);
   expect(shown.some((text) => text?.includes("meadow"))).toBe(false);
-  // Asset presets live on the canvas.
+  // Home has no template picker.
   expect(container!.querySelector(".home-templates")).toBeNull();
   // Example cards are titled only; the type isn't repeated under every one.
   expect(container!.querySelector(".home-explore-card small")).toBeNull();
@@ -304,11 +304,19 @@ it("shows Continue to returning people as one row of cards under New project", a
   expect(window.location.hash).toBe("");
   // One row of cards, as many as the shelf fits (four here), latest first.
   expect([...section()!.querySelectorAll(".home-continue-body .project-card-name")].map((name) => name.textContent)).toEqual(["Storm Ruins", "Ghost Courier", "Cloud Run", "Kitchen Brawl"]);
+  // As on Projects, cards all of one type carry no type mark.
+  expect(section()!.querySelector(".project-card-type")).toBeNull();
   await act(async () => section()!.querySelector<HTMLButtonElement>(".project-card-open")!.click());
   expect(onOpen).toHaveBeenCalledWith("p0");
   // Starting comes first; the latest projects follow, always open.
   expect([...container!.querySelectorAll(".home-section")].map((item) => item.classList[1])).toEqual(["home-new", "home-continue", "home-explore"]);
   expect(section()!.querySelector(".home-section-head [aria-expanded]")).toBeNull();
+});
+
+it("marks each card's type in Continue when the projects are of several types", async () => {
+  projects = [{ ...created, id: "p0", name: "Storm Ruins" }, { ...created, id: "p1", name: "Sprites", type: "asset-canvas" }];
+  await renderHome();
+  expect(container!.querySelectorAll(".home-continue .project-card-type")).toHaveLength(2);
 });
 
 it.each([
@@ -321,6 +329,7 @@ it.each([
   await renderHome({ onOpen });
   const section = container!.querySelector<HTMLElement>(".home-continue")!;
   expect(section.querySelectorAll(".home-continue-body .project-card-name")).toHaveLength(count);
+  expect(section.querySelectorAll(".project-card-type")).toHaveLength(0);
   // All projects shows once there is more than one.
   expect([...section.querySelectorAll("button")].some((item) => item.textContent === "All projects")).toBe(allProjects);
   await act(async () => section.querySelector<HTMLButtonElement>(".project-card-open")!.click());

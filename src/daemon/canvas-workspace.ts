@@ -5,14 +5,14 @@ import { tableValidator, layoutValidator } from "../shared/canvas-validators.js"
 import { CANVAS_TABLE_SCHEMA, createCanvasTable, isCanvasTable, canvasTablePath, type CanvasTable, type CanvasTableDetail } from "../shared/canvas-table.js";
 import { createHash, randomUUID } from "node:crypto";
 import { applyCanvasNodeLayout, canvasNodeLayout, contentNodeSizeIssue, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
-import { lstat, readFile, rm, rmdir, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, rm, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AssetCanvasNode, AssetCanvasNodeLayout, AssetCanvasReference, ModelRef, ProjectState, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
 import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
 import { canvasNodeAssetIds } from "../shared/canvas-assets.js";
 import { migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
 import { migrateNodeParams } from "../shared/canvas-node-params.js";
-import { migratePresetFields, presetLinkedNodeIds, textNodeText } from "../shared/canvas-preset-fields.js";
+import { migratePresetFields, migrateTemplateFields, presetLinkedNodeIds, textNodeText } from "../shared/canvas-preset-fields.js";
 import { createAssetCanvasDocument, resolveAssetCanvasAssetId, validateAssetCanvasDocument } from "../shared/asset-canvas.js";
 import { getWorkspaceMedia } from "./workspace.js";
 import { createCanvasDocument, canvasDocumentPath, type CanvasDocumentDetail, type CanvasMarkdownDocument } from "../shared/canvas-document.js";
@@ -216,6 +216,26 @@ type InspectedBoard = {
 };
 // compat: since beta.5.13, remove from beta.7 and 2027-01-05. Version 1 kept positions, sizes and the view in editor/<id>.json.
 const legacyLayoutName = (id: string) => `editor/${validId(id)}.json`;
+/**
+ * Asks each version 1 board copied in from elsewhere, such as an example, to fit its nodes when it first
+ * opens here: its layout file holds the view of the screen it was made on, which may hide the board on this one.
+ * A layout file that can't be read is left as it is.
+ */
+export async function fitCopiedCanvasViews(workspace: string): Promise<void> {
+  let names: string[];
+  try { names = await readdir(path.dirname(await canvasPath(workspace, "editor/x.json"))); }
+  catch (cause) { if ((cause as NodeJS.ErrnoException).code === "ENOENT") return; throw cause; }
+  for (const name of names) {
+    if (!/^[a-zA-Z0-9_-]+\.json$/.test(name)) continue;
+    let layout: unknown;
+    try {
+      const text = await readCanvasFile(workspace, `editor/${name}`);
+      layout = text === undefined ? undefined : JSON.parse(text);
+    } catch { continue; }
+    if (!layout || typeof layout !== "object" || Array.isArray(layout) || (layout as { fitView?: unknown }).fitView === true) continue;
+    await writeJson(workspace, `editor/${name}`, { ...layout, fitView: true });
+  }
+}
 /** Removes a file Design no longer writes, and its folder once that is empty. */
 async function removeCanvasFile(workspace: string, name: string): Promise<void> {
   let file: string;
@@ -251,7 +271,7 @@ function placedNode(node: AssetCanvasNode, { x, y, width, height }: AssetCanvasN
 }
 async function inspectCanvasBoardText(workspace: string, id: string, text: string): Promise<InspectedBoard> {
   const name = `boards/${validId(id)}.json`;
-  let legacyAudio: string[] = [], legacyParams: string[] = [], legacyPresets: string[] = [], bakedLinks: string[] = [];
+  let legacyAudio: string[] = [], legacyParams: string[] = [], legacyPresets: string[] = [], bakedLinks: string[] = [], legacyTemplates: string[] = [];
   const documents = await presetLinkedDocuments(workspace, text);
   // Only a version 1 board reads it, so a leftover beside a version 2 board can't stop it opening.
   const layoutFile = await readCanvasFile(workspace, legacyLayoutName(id)).then((text) => ({ text }), (error: unknown) => ({ error, text: undefined }));
@@ -267,14 +287,16 @@ async function inspectCanvasBoardText(workspace: string, id: string, text: strin
     const nodeText = textNodeText(settings.value), presets = migratePresetFields(settings.value, (nodeId) => nodeText(nodeId) ?? documents.get(nodeId));
     legacyAudio = audio.migrated;
     legacyParams = settings.migrated.filter((nodeId) => !legacyAudio.includes(nodeId));
-    legacyPresets = presets.migrated; bakedLinks = presets.baked;
-    return presets.value;
+    const templates = migrateTemplateFields(presets.value);
+    legacyPresets = presets.migrated; bakedLinks = presets.baked; legacyTemplates = templates.migrated;
+    return templates.value;
   });
   const placed = fitCanvasLayout(raw.nodes, { ...createAssetCanvasDocument().editorLayout, nodes: Object.fromEntries(raw.nodes.flatMap((node) => node.position ? [[node.id, node.position]] : [])) });
   const editorLayout = { ...placed, nodes: Object.fromEntries(raw.nodes.map((node) => [node.id, canvasNodeLayout({ ...node, position: placed.nodes[node.id]! })])) };
   const issues = legacyAudio.map((nodeId) => `Node ${nodeId}: saved in an older audio shape. It opens as type "audio" with its text in prompt, without audioReferences, audioReferenceSerial or subtitles, and with any legacy Seed Audio reference moved to its current provider. Save it that way.`)
     .concat(legacyParams.map((nodeId) => `Node ${nodeId}: settings saved at the top of data. They open in data.params; save them there.`))
-    .concat(legacyPresets.map((nodeId) => `Node ${nodeId}: saved with preset settings. It opens with them written into its prompt${bakedLinks.includes(nodeId) ? ", which now also holds the text it linked to, and without promptSource" : ""}; save it that way.`));
+    .concat(legacyPresets.map((nodeId) => `Node ${nodeId}: saved with preset settings. It opens with them written into its prompt${bakedLinks.includes(nodeId) ? ", which now also holds the text it linked to, and without promptSource" : ""}; save it that way.`))
+    .concat(legacyTemplates.map((nodeId) => `Node ${nodeId}: saved with fields from an Asset preset or Home template (sourceInput, exampleImage, quickReskinMode, pixelStyle, a guide instruction or examplePrompt). It opens as an ordinary node without them; a filled upload slot opens as an asset node, an empty one as an empty text note, and nodes that read an empty slot no longer reference it. Save it that way.`));
   for (const node of raw.nodes) {
     const { width, height, ...position } = editorLayout.nodes[node.id]!;
     if (isResizableCanvasNodeType(node.type) || (width === undefined && height === undefined)) continue;
@@ -773,7 +795,7 @@ export class CanvasStore {
     if (!start) throw new CanvasError("Node not found", 404);
     if (canvasChainHasCycle(board.nodes, nodeId)) throw new CanvasError("The nodes after this one read each other in a loop, so there's no order to run them in.", 409);
     if (canvasChainTextStep(board.nodes, nodeId)) throw new CanvasError("A Text node after this one writes with a model. Generate it on the canvas, then run the nodes after it.", 409);
-    const plan = [start, ...canvasDownstream(board.nodes, nodeId)].filter((node) => Object.hasOwn(NODE_TOOLS, node.type) && !(node.type === "image" && node.data.sourceInput));
+    const plan = [start, ...canvasDownstream(board.nodes, nodeId)].filter((node) => Object.hasOwn(NODE_TOOLS, node.type));
     if (!plan.length) throw new CanvasError("Nothing here or after it makes anything");
     // The first node that makes something always runs again; the rest reuse what nothing upstream changed.
     const first = await this.generateNode(id, boardId, plan[0]!.id, false);

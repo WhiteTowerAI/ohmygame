@@ -136,8 +136,32 @@ In a project, **Plugins & Skills** in the project menu opens the project's
 panel. Its **Skills** tab lists the project's own Skills, which open their
 page; the Skills for every project, each with a switch for this project (off
 and greyed out where the project has its own of the same name); and the
-plugins on here that bring Skills. Below them it counts the Skills on here and
-adds a Skill to the project.
+plugins on here that bring Skills. Below them it counts the Skills on here,
+asks the project's agent to make one (as below) and adds a Skill to the
+project.
+
+## Saving as a Skill
+
+An agent writes a Skill into the project's `.agents/skills/<name>/` when a
+message asks it to save one. The message carries a `skill-request` context
+(`src/shared/skill-request.ts`): the conversation shows its label, and the
+agent reads how to write the folder (the name rules, `SKILL.md`'s `name` and
+`description`, files in `assets/`, a README for people, a cover, nothing
+secret) and to say afterwards that `$<name>` calls it. Three ways ask:
+
+- **Save as Skill** in a project conversation's `/` list keeps what worked in
+  the conversation, or makes the Skill the message describes. It can be sent
+  without more text.
+- **Save style as Skill** in a canvas image's menu keeps the look of the
+  selected images: the canvas's selection goes with the message, and the
+  agent copies the images into `assets/` as references.
+- **Make with AI** in the Skills page's Add menu (and the project panel's
+  Skills tab) starts a conversation with the request in a project the person
+  picks.
+
+Once the agent is done, the chat's `$` list reads the Skills again, and a
+notice names each Skill the project gained or changed, with a link to its page.
+The Skill is the project's own; the Skills page can move it to every project.
 
 ## The Skills market
 
@@ -196,7 +220,11 @@ removed, or moved into a project, doesn't come back.
 
 Moving over from the plugins (compat, until beta.9 and 2027-03-01): the first
 start installs a plugin's Skills unless the person had removed the plugin, or
-turned it off for every project and on in none, then removes the plugin. A project whose
+turned it off for every project and on in none, then removes the plugin. If
+it was off for every project but on in some, the other projects get the
+plugin's `false` written in their `ohmygame.json` first, so they keep it off;
+a project that carries its own copy of the plugin, or whose file the app
+can't read, is left alone. A project whose
 `ohmygame.json` turned the plugin off (`"plugins": { "ohmygame/web-game-studio":
 false }`) has its Skills off; turning one on there writes `"skills": { "<name>":
 true }`, which outlasts that switch.
@@ -236,6 +264,7 @@ for every project, the project's for its own.
 shapes), and in `src/daemon/app.ts`,
 `projectPluginSkills`, which gives agent sessions plugins' Skills and these.
 The page: `src/renderer/skills.tsx`, `skill-discover.tsx`, `skill-detail.tsx`,
-`skill-add-dialog.tsx` and `skill-media.tsx`. Tests:
+`skill-add-dialog.tsx` and `skill-media.tsx`; saving as a Skill:
+`src/shared/skill-request.ts` and `src/renderer/composer.tsx`. Tests:
 `test/skill-library.test.ts`, `test/skill-market.test.ts`,
 `test/skills-page.test.tsx`.

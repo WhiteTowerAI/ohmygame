@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const checkout = path.resolve(process.argv[2] ?? ".");
 const output = path.resolve(process.argv[3] ?? ".runtime/gallery-results.json");
@@ -102,7 +102,7 @@ try {
       },
     ],
   });
-  // Fixed across checkouts even when the project adds more template covers.
+  // Fixed across checkouts. The former template covers are kept beside this script.
   const sources = [
     ...[
       "circuit-craftsman",
@@ -110,21 +110,11 @@ try {
       "last-bus",
       "tidal-workshop",
       "wetland-birdwatching",
-    ].map((name) => `resources/examples/${name}/cover.webp`),
-    ...[
-      "animation-cover",
-      "characters-cover",
-      "creatures-cover",
-      "effects/covers/classic-cover",
-      "objects-cover",
-      "scenes-cover",
-      "skins-cover",
-      "terrain-cover",
-    ].map((name) => `src/renderer/assets/templates/examples/${name}.webp`),
+    ].map((name) => path.join(checkout, `resources/examples/${name}/cover.webp`)),
+    ...["animation", "characters", "creatures", "effects", "objects", "scenes", "skins", "terrain"]
+      .map((name) => fileURLToPath(new URL(`./pictures/${name}-cover.webp`, import.meta.url))),
   ];
-  const pictures = await Promise.all(
-    sources.map((p) => readFile(path.join(checkout, p))),
-  );
+  const pictures = await Promise.all(sources.map((p) => readFile(p)));
   const fixtures = {};
   for (const [name, count] of [
     ["65-images", 65],

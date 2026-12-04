@@ -14,7 +14,7 @@ describe("Asset Canvas node serialization", () => {
     canvas.nodes = [node]; canvas.editorLayout.nodes[node.id] = node.position;
     expect(isAssetCanvasDocument(canvas)).toBe(true);
     expect(node.data).toMatchObject({ backgroundRemoval: true, model: { provider: "plugin.fal", id: "cutout" } });
-    for (const patch of [{ prompt: "Redraw" }, { images: [{ type: "library", assetId: "a" }, { type: "library", assetId: "b" }] }, { sourceInput: true }, { transparentBackground: true }, { generationMode: "all-actions" }]) {
+    for (const patch of [{ prompt: "Redraw" }, { images: [{ type: "library", assetId: "a" }, { type: "library", assetId: "b" }] }, { transparentBackground: true }, { generationMode: "all-actions" }]) {
       const changed = structuredClone(canvas); Object.assign(changed.nodes[0]!.data, patch);
       expect(() => validateAssetCanvasDocument(changed)).toThrow();
     }
@@ -34,7 +34,7 @@ describe("Asset Canvas node serialization", () => {
     }
   });
 
-  it("keeps the palette expectations stored on earlier groups and images", () => {
+  it("drops the pixel density stored on earlier groups and images", () => {
     const canvas = createAssetCanvasDocument();
     const legacy = toAssetCanvasNode({ id: "legacy", type: "group", position: { x: 0, y: 0 }, width: 400, height: 300, data: { name: "Old assets" } });
     const pixel = toAssetCanvasNode({ id: "pixel", type: "group", position: { x: 500, y: 0 }, width: 400, height: 300, data: { name: "Classic pixels", pixelStyle: "classic" } });
@@ -47,8 +47,9 @@ describe("Asset Canvas node serialization", () => {
     };
     expect(legacy).toMatchObject({ type: "group", data: { name: "Old assets" } });
     expect(legacy.data).not.toHaveProperty("pixelStyle");
-    expect(pixel).toMatchObject({ type: "group", data: { name: "Classic pixels", pixelStyle: "classic" } });
-    expect(image.data).toHaveProperty("pixelStyle", "detailed");
+    expect(pixel).toMatchObject({ type: "group", data: { name: "Classic pixels" } });
+    expect(pixel.data).not.toHaveProperty("pixelStyle");
+    expect(image.data).not.toHaveProperty("pixelStyle");
     expect(isAssetCanvasDocument(canvas)).toBe(true);
   });
 

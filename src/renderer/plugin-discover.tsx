@@ -163,8 +163,13 @@ export function marketFact(plugin: MarketPlugin): string | undefined {
 /** What Discover shows: a section, a group, or All. */
 export type DiscoverShelf = PluginsSection | "all";
 
-/** All shows this many of each group, and a way into the rest. */
-const SHELF = 6;
+/**
+ * All shows up to this many of each group, and a way into the rest: two rows
+ * of four on a wide page. A narrower grid shows only SHELF_NARROW (two rows of
+ * three, three of two), so its rows stay whole (plugins.css).
+ */
+const SHELF = 8;
+const SHELF_NARROW = 6;
 
 /** A section's name says its group, as in "AI models · Image", wherever it stands alone. */
 function shelfLabel(id: DiscoverShelf): string {
@@ -234,7 +239,7 @@ export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen
     // A shelf starts at its top, wherever All was scrolled to.
     main.current?.closest<HTMLElement>(".sidebar-page")?.scrollTo({ top: 0 });
   };
-  const cards = (list: readonly MarketPlugin[]) => <div className="plugins-grid">
+  const cards = (list: readonly MarketPlugin[]) => <div className={`plugins-grid${shelf === "all" && !query ? " is-preview" : ""}`}>
     {list.map((plugin) => <MarketPluginCard key={plugin.id} plugin={plugin} installed={installed.has(plugin.id)} fact={marketFact(plugin)} onOpen={() => onOpen(plugin.id)} />)}
   </div>;
   const everything = groups.flatMap((group) => [group, ...group.sections]);
@@ -267,7 +272,8 @@ export function DiscoverView({ plugins, installed, query, shelf, onShelf, onOpen
       {shown.length ? shown.map((section) => <section key={section.id} className="plugins-section" aria-label={shelfLabel(section.id)}>
         <div className="plugins-section-head">
           <h2>{shelf === section.id || shelf === "all" ? shelfLabel(section.id) : t(`pluginCatalog.sections.${section.id as SectionId}`)}</h2>
-          {shelf === "all" && count(section.id) > section.plugins.length ? <Button variant="ghost" size="sm" onClick={() => pick(section.id)}>
+          {/* A narrow grid hides what's past SHELF_NARROW, so the way into the rest shows from there. */}
+          {shelf === "all" && count(section.id) > Math.min(section.plugins.length, SHELF_NARROW) ? <Button variant="ghost" size="sm" onClick={() => pick(section.id)}>
             {t("pluginCatalog.showAllInSection", { count: count(section.id) })}
           </Button> : null}
         </div>

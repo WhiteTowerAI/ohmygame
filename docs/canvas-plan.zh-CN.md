@@ -9,7 +9,7 @@
 
 ## 1. 目标
 
-画布成为项目里所有媒体的家：不管是人在画布上点生成、Agent 调用生成工具、插件节点还是预设，产物都以同一种方式出现在画板上，带着它是怎么做出来的，可以再生成、比较版本。Agent 和人用同一套操作改画布，改动实时出现在对方眼前。
+画布成为项目里所有媒体的家：不管是人在画布上点生成、Agent 调用生成工具还是插件节点，产物都以同一种方式出现在画板上，带着它是怎么做出来的，可以再生成、比较版本。Agent 和人用同一套操作改画布，改动实时出现在对方眼前。
 
 起因是 #767：Agent 用 `generate_image`、`generate_3d_asset`、`animate_3d_asset`、`generate_audio` 等直接工具生成的东西不会出现在画布上。现在游戏默认打开「游戏 + 画布」两个面板（#1240），打开画布就会创建 `canvas/`，这个缺口在每个游戏项目里都看得见。
 
@@ -27,7 +27,7 @@
 | 编辑器集中在 `CanvasBoardEditor` 一个组件（`asset-canvas-workspace.tsx` 4,149 行，86 个 `useState`），没有 store，节点不做 memo | `src/renderer/asset-canvas-workspace.tsx` | 拖动一帧就重建整份文档；状态来源约 9 处；画板、文档、表格各有一套草稿、三方合并和冲突界面 |
 | 每次保存整板 PUT，客户端三方合并；外部改动靠文件监听 | `canvas-board-storage.ts`、`canvas-sync.ts`、`canvas-watch.ts` | 2026-10 以来画布相关文件改了 240 次，其中约 93 次是修复，很多在同步、合并和冲突上；`jobs.json` 曾涨到 146 MB 卡住画布锁（#1145、#1151） |
 
-已经做掉的部分，本计划直接沿用：Library 已移除，素材以项目路径为准（#1166–#1190）；画布任务是唯一的任务列表（#1153、#1151）；产物写盘经过项目写入门（#1150）；预设成为可由插件提供的包（#1125）；图片模型能声明自己的参数（`modelParams`）；画布文本走 `TextModels`，可用封闭的 Agent CLI（#1208、#1210）；素材画布支持多画板（#1235）；`scripts/bench-canvas/` 能量拖动性能（#1267）。
+已经做掉的部分，本计划直接沿用：Library 已移除，素材以项目路径为准（#1166–#1190）；画布任务是唯一的任务列表（#1153、#1151）；产物写盘经过项目写入门（#1150）；图片模型能声明自己的参数（`modelParams`）；画布文本走 `TextModels`，可用封闭的 Agent CLI（#1208、#1210）；素材画布支持多画板（#1235）；`scripts/bench-canvas/` 能量拖动性能（#1267）。
 
 ## 3. 已定的决策
 
@@ -38,13 +38,13 @@
 | 3 | **一个生成服务**：画布的生成按钮、`generate_canvas_media`、直接工具和插件节点都交给它；每种媒体只在这里拼请求。写盘经过 `ProjectWrites`（#1150）。任务一个文件一条，放在 `.ohmygame/jobs/` | 拼两遍是 #767 的根源；单个大文件拖慢了画布锁 |
 | 4 | **直接工具的产物一律放上画板**（游戏和素材画布项目；还没有画布就先建）。新增可选参数 `boardId`（默认第一个画板）和 `nodeId`（给已有节点加新版本）；输入路径若是已有节点的产物，就引用那个节点，来源连线自动出现。结果里返回 `boardId`、`nodeId`、素材 ID 和路径 | 画布是游戏的默认面板；只靠提示词已经证明不够（系统提示词一直写着「Show final media deliverables on the relevant canvas board」） |
 | 5 | **Agent 用操作工具改画布**：`canvas_read`（精简摘要：节点、状态、当前版本路径、是否过期、问题）和 `canvas_edit`（增、改、删、移动、分组、连线，返回 ID）。`canvas_check`、`canvas_initialize` 并进这两个。文件照样可读，外部直接改文件也照样同步，但指令只教工具 | 由工具校验和布局，Agent 不再手写必填字段和 ID；工具描述就在用的地方（Anthropic 的工具设计建议） |
-| 6 | **预设在添加时展开成普通节点**，核心 schema 去掉第 2 节列出的预设专用字段，生成时不再展开。内置像素包和插件的 `canvasPresets` 用同一种预设画板文件 | 节点存的就是发给模型的内容，Agent 读得懂；一条路径 |
+| 6 | **画布不再有预设**：去掉 Asset presets（内置像素包、特效包）和插件的 `canvasPresets`，核心 schema 去掉第 2 节列出的预设专用字段，生成时不再展开。多节点的工作流改成 Skill，由 Agent 用画布工具搭到画板上（维护者 2026-12-03 决定，取代原来「预设在添加时展开成普通节点」） | 节点存的就是发给模型的内容，Agent 读得懂；工作流的知识放进 Skill，不再是画布和插件 API 的一部分 |
 | 7 | **模型参数统一**：所有生成节点和文本节点都是 `model` 加 `params`，按模型声明的能力校验。图片的 `modelParams`、音频设置、视频和 3D 的选项、文本的 `reasoningLevel` / `nativeReasoningLevel` 都并进来 | 新模型、插件模型不用再改 schema |
 | 8 | **一个画板一个文件**：`canvas/boards/<id>.json` 带上位置和尺寸，不再拆出 `editor/<id>.json`；视口留在本机 | 由 daemon 统一写盘后，不需要靠拆文件保持 Agent 的 diff 干净；少一处两份文件对不上 |
 | 9 | **daemon 持有画板的权威状态，改动以操作提交**。`src/shared/canvas-core/` 是纯 TS 的核心（类型、校验、`apply`、反向操作），daemon 和前端用同一份。daemon 应用后写盘，经现有的 `/canvas/events` 推送操作；前端用同一份 `apply` 先行显示；外部改文件由监听转成整板替换。撤销用反向操作 | 去掉客户端三方合并、整板 PUT、本机草稿和冲突选择界面；人和 Agent 的改动走同一条路 |
 | 10 | **参数表单留在节点下方**，就是现在的输入框（prompt、参考图、模型、设置）；只修它和工具栏、菜单的遮挡与溢出 | 维护者 2026-12-03 决定 |
 | 11 | **新编辑器在开关下开发**：数据格式的改动（PR 2、3、5）同时让旧编辑器能用；新编辑器在项目级开关下逐步做完，验收后切为默认，再删旧的 | 每个 PR 都能单独上线和回退 |
-| 12 | **兼容**：旧的画布、登记和任务文件在加载时迁移一次，写回新格式，兼容代码按 [compatibility](compatibility.md) 标注移除时间。插件的预设画板是对外契约，v1 格式在插入时转换，到插件 API 3 再去掉 | 维护者不要长期兼容成本；仓库规则要求加载时迁移、读不懂的不覆盖 |
+| 12 | **兼容**：旧的画布、登记和任务文件在加载时迁移一次，写回新格式，兼容代码按 [compatibility](compatibility.md) 标注移除时间。插件的 `canvasPresets` 和已移除的 `templates` 一样：应用忽略这个字段，插件照常加载 | 维护者不要长期兼容成本；仓库规则要求加载时迁移、读不懂的不覆盖 |
 
 ## 4. 不做的事
 
@@ -54,6 +54,7 @@
 | 复制进游戏的文件跟着版本自动更新 | 游戏打包计划（#1069）改成游戏直接引用 `.ohmygame/media/` 时 |
 | 多人实时协作、CRDT | 有了远程协作的需求时；现在只有本机一个 daemon |
 | 画布里单独的「让 Agent 来做」（封闭的行动回合，agent-models 计划第 3 节留给本计划的一项） | 画布旁边就是对话，PR 6 之后对话里的 Agent 用画布工具就能做到；有人需要在没有对话的地方用时再做，工具集直接用 PR 6 的 |
+| 画布预设、预设选择器 | 不考虑（决策 6）；工作流用 Skill |
 | 新的节点类型或媒体能力 | 另开计划 |
 | 文档改成富文本 | 不在本计划 |
 
@@ -153,21 +154,20 @@
 
 - 画板 schema v2：一个文件带位置和尺寸；所有生成节点和文本节点改为 `model` + `params`；去掉预设专用字段。
 - 加载时迁移 v1：把 `editor/<id>.json` 的位置并进来；把预设字段按现在生成时的规则展开成 prompt 写回节点（`canvasImagePresetPrompt`、`effectLibraryPrompt`、`resolveContinuousActionPrompt`、分组的像素密度），之后生成时不再展开。
-- 内置像素包和特效包改成预设画板文件，和插件的 `canvasPresets` 走同一个插入函数；插件的 v1 预设画板在插入时转换（`compat:` 到插件 API 3）。
+- 去掉 Asset presets、内置像素包和特效包、插件的 `canvasPresets`；旧画板上预设留下的上传位、示例图、换装、像素密度和说明节点在加载时变成普通节点。
 - 旧编辑器的 `toFlowNode` / `toAssetCanvasNode` 跟着改；分组标题不再读 `pixelStyle`。
 
-**测试**：`test/asset-canvas-schema.test.ts`、`test/asset-canvas-serialize.test.ts`、`test/asset-canvas-templates.test.ts`、`test/asset-canvas-preset-dialog.test.tsx`、`test/plugin-canvas.test.ts`；迁移 fixture：每个内置预设生成的 v1 画板，迁移后发出的生成请求和迁移前一字不差。
+**测试**：`test/asset-canvas-schema.test.ts`、`test/asset-canvas-serialize.test.ts`、`test/canvas-pixel-prompts.test.ts`、`test/canvas-media-routes.test.ts`、`test/plugin-canvas.test.ts`；迁移 fixture：预设生成的旧节点，迁移后发出的生成请求和迁移前一字不差。
 
-**文档**：`docs/canvas-agent.md`（节点字段）、`docs/plugins.md`（`canvasPresets` 的画板格式，标注旧格式什么时候不再接受）。
+**文档**：`docs/canvas-agent.md`（节点字段、旧画板怎么打开）、`docs/plugins.md`（`canvasPresets` 已移除）。
 
-**完成**：所有内置预设和一个插件预设插入后都能生成；迁移前后同一节点的请求相同。
+**完成**：旧画板都能打开并生成；迁移前后同一节点的请求相同。
 
 **拆分**：PR 5 分三个依次合并，各自能单独回退：
 
 - 5c `refactor/canvas-board-v2`（决策 8）：画板 v2 一个文件带位置和尺寸；v1 画板第一次打开时合并 `editor/<id>.json` 并删掉它；视口存在本机 `canvas-views.json`，没打开过的画板按节点适配；canvas_check 提示残留的 `editor/` 文件。
 - 5b（决策 7）：生成节点和文本节点改为 `model` + `params`。每种节点的固定设置（图片的 `resolution`/`aspectRatio`，视频、音频、3D 的现有字段）和模型自己声明的设置平铺在同一个 `params` 里；插件图片模型不能用 `resolution`、`aspectRatio` 命名自己的设置。视频、音频、3D 的模型能声明自己的设置以前，它们的 `params` 仍按固定字段校验。旧画板加载时把顶层设置移进 `params`，请求逐字节不变，canvas_check 提示保存成新格式。
-- 5a（决策 6）：预设字段展开成 prompt。`presetId`、`promptExpanded`、`materialStyle`、`effect*`、`actionDescription` 不再存在节点上，生成时不再展开；旧节点加载时按原来生成时的规则写进 prompt，预设包着的关联文本一起写进去并去掉 `promptSource`，canvas_check 提示。特效节点的透明背景改为节点上的 `transparentBackground: true`。上传位和示例图字段（`sourceInput`、`sourceInputLabel`、`exampleImage`、`quickReskinMode`）以及 `pixelStyle` 是旧编辑器的行为，不是 prompt，留给 PR 8 的新编辑器决定（2026-12-03 确认）。
-- 5a-2：内置像素包和特效包改成预设画板文件，和插件的 `canvasPresets` 走同一个插入函数。
+- 5a（决策 6）：预设字段展开成 prompt。`presetId`、`promptExpanded`、`materialStyle`、`effect*`、`actionDescription` 不再存在节点上，生成时不再展开；旧节点加载时按原来生成时的规则写进 prompt，预设包着的关联文本一起写进去并去掉 `promptSource`，canvas_check 提示。特效节点的透明背景改为节点上的 `transparentBackground: true`。- 5a-2（决策 6，2026-12-03 改）：去掉预设。删掉 Asset presets、内置像素包和特效包、插件的 `canvasPresets`（manifest 不再认这个字段，旧插件照常加载）。上传位和示例图字段（`sourceInput`、`sourceInputLabel`、`exampleImage`、`quickReskinMode`）、`pixelStyle`、说明节点的 `instruction` 和素材节点的 `examplePrompt` 在加载时去掉：有图的上传位变成素材节点，空的变成图片节点，像素密度分组以密度命名，说明节点变成普通文本；canvas_check 提示。像素工作流和特效的 prompt 写成 ohmygame-skills 里的 Skill。
 
 ### PR 6 · `feat/canvas-core`：共享核心和操作同步（决策 9）
 
@@ -220,7 +220,7 @@
 - 每个 PR 的「完成」一项，以及对应的测试名；
 - 第 4 节的内容都没有实现；
 - #767 的场景：内置 Agent 和 Claude Code（MCP）生成的图片、模型、重新生成的模型、动画和音频都在画板上，来源连线正确，重新生成的模型是同一节点的新版本；
-- 一个 beta.5.12 的项目（含内置预设、插件预设、生成历史）升级后：媒体、节点和生成历史都在，再生成的请求和升级前一致；
+- 一个 beta.5.12 的项目（含内置预设生成的节点、生成历史）升级后：媒体、节点和生成历史都在，再生成的请求和升级前一致；
 - 两个窗口和 Agent 同时改一个画板，没有冲突提示，结果一致；
 - `bench-canvas` 的数字不比计划开始时的 `dev` 差。
 

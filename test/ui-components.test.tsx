@@ -16,6 +16,7 @@ import {
   Select,
   ToastProvider,
   Tooltip,
+  useConfirm,
   useToast,
 } from "../src/renderer/ui/index.js";
 
@@ -516,4 +517,33 @@ it("shows a panel loading as its empty state does, a spinner in the tile and wha
   expect(named!.querySelector(".ui-empty.is-fill .ui-empty-icon .ui-spinner")).not.toBeNull();
   expect(named!.querySelector(".ui-empty-title")?.textContent).toBe("Loading canvas");
   expect(plain!.querySelector(".ui-empty-title")?.textContent).toBe("Loading…");
+});
+
+it("asks in the app's own dialog and answers with the button chosen, or no when dismissed", async () => {
+  const answers: boolean[] = [];
+  function Asker() {
+    const [confirm, dialog] = useConfirm();
+    return <>
+      <button type="button" onClick={() => void confirm({ title: "Delete this file?", description: "It can't be undone.", confirmLabel: "Delete", danger: true }).then((answer) => answers.push(answer))}>Ask</button>
+      {dialog}
+    </>;
+  }
+  await act(async () => root.render(<Asker />));
+  const ask = () => act(async () => container.querySelector<HTMLButtonElement>("button")!.click());
+  const footer = () => [...document.querySelectorAll<HTMLButtonElement>(".ui-dialog-footer button")];
+  await ask();
+  expect(document.querySelector(".ui-dialog-title")?.textContent).toBe("Delete this file?");
+  expect(document.querySelector(".ui-dialog-description")?.textContent).toBe("It can't be undone.");
+  expect(footer().map((button) => button.textContent)).toEqual(["Cancel", "Delete"]);
+  expect(footer()[1]!.className).toContain("ui-button-danger");
+  expect(document.activeElement).toBe(footer()[0]);
+  await act(async () => footer()[1]!.click());
+  expect(answers).toEqual([true]);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await ask();
+  await act(async () => footer()[0]!.click());
+  await ask();
+  await key(document.activeElement ?? document.body, "Escape");
+  expect(answers).toEqual([true, false, false]);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
 });

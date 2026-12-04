@@ -38,12 +38,13 @@ describe("conversation composer drafts", () => {
       planning: true, reference: { text: "the earlier answer" },
       designReference: { references: [{ type: "workspace-file", path: "canvas/documents/design.md" }],
         context: { kind: "design-document", label: "Game design", text: "Reference this document" } },
+      skillRequest: "style",
       attachments: [{ id: "file-1", file: new File(["attachment"], "notes.txt") as unknown as globalThis.File, relativePath: "notes.txt" }],
       submitting: true, focusRequestId: "request-1" });
 
     const restored = createComposerDraftStore(storage).get(scope).getSnapshot();
     expect(restored).toMatchObject({ prompt: "  revise this\n", mentions: [plugin], selectedPlugin: plugin,
-      planning: true, reference: draft.getSnapshot().reference, designReference: draft.getSnapshot().designReference });
+      planning: true, reference: draft.getSnapshot().reference, designReference: draft.getSnapshot().designReference, skillRequest: "style" });
     expect(restored.attachments).toEqual([]);
     expect(restored.submitting).toBe(false);
     expect(restored.focusRequestId).toBeUndefined();

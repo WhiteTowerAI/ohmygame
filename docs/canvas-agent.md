@@ -25,32 +25,10 @@ Before a 3D call, `inspect_media_models` with `media: "3d"` gives the model's
 face count range and texture support, and with `media: "animation"` the moves
 its library offers for a rig, by name.
 
-New Asset Canvas boards start empty. Asset presets come from the bottom-toolbar
-picker, grouped into preset packs. A pack is one style from one source; search
-looks through every pack. A preset is a workflow, not a single node: it adds
-its nodes, already linked, in one group named after it where the view is. The
-add menu (`+`) keeps to single nodes.
-
-- **Pixel art** uses the project's image model with the pixel style below. It
-  has one workflow for each category (characters, animation, terrain, objects,
-  creatures, scenes, outfits) and one for effects. A category workflow is a
-  guide, one reference picture and each of the category's generators reading
-  it; animation makes one action (walk) left to right, reference, sheet and
-  the GIF it becomes, each under the step that works on it, and outfits is
-  a person, an outfit and the result. Effects is a guide over one finished example
-  (its sprite sheet with the prompt that made it, beside its GIF), then the
-  person's own group: the four steps from a sprite sheet to a checked GIF in a
-  row, with an editable effect prompt under the first.
-- Each project plugin with [`canvasPresets`](plugins.md#canvas-nodes) adds a
-  pack named after it, its presets in the order it lists them, each card
-  showing the plugin's preview picture. A plugin that is missing or off in
-  the project has no pack. PixelLab appears here once the project uses a version
-  of the plugin that contributes presets.
-
-Presets add ordinary nodes, so a board stores nothing about the preset or pack
-that made them. Their guides and steps are text nodes written in the
-interface language at the time, which the person can edit; they do not change
-language later.
+New Asset Canvas boards start empty, and the canvas has no presets: the add
+menu (`+`) adds single nodes. Ready-made workflows, such as a pixel character
+with its action sheets, are Skills the agent follows to build them on the board
+with the canvas tools ([Skills](skills.md)).
 
 An Image node whose model declares settings of its own (a plugin model's
 [`params`](media-provider-plugins.md)) shows choices next to the model and
@@ -59,81 +37,33 @@ them. The node saves only the settings changed from their defaults, in `data.par
 beside its `resolution` and `aspectRatio`, so a model can't name a setting of
 its own either of those. Choosing another model keeps those it also declares
 with a value that still fits.
-Canvases made by the Home templates of earlier versions still open as ordinary
-boards. Their introduction text nodes use `pixel-asset-template:<category>` to
-render localized guidance; their saved text also preserves the introduction for
-file-based readers. Their density groups keep `data.pixelStyle` for the group
-label and the palette check.
 
-Template example images are served from
-`https://assets.ohmygame.ai/template-examples/pixel/` rather than bundled. The
-editor keeps a copy of each example it shows or uses on the device, so templates
-still open and generate from examples they have used before without a connection.
-An example never loaded before reports that it could not be loaded.
+Generation sends a node's prompt as it is: a node holds what its model is
+asked. A prompt that still holds `{USER_ACTION}` can't generate until the
+placeholder is replaced with the action.
 
-Pixel presets use one pixel style. The prompt sets a logical design size and a
-palette budget, then requires uniform nearest-neighbor enlargement: medium
-square-pixel clusters, 2–3 hard-edged tones per major material, and at most 16
-colors plus one plain background color or transparency. Character, creature,
-environment, object, and animation prompts each get their own detail rules.
-Environment and object prompts do not receive human facial rules. References
-supply subject design and essential colors, even when the source is already
-pixel art; the pixel style determines rendering complexity. Portraits and
-reference-sheet close-ups keep the same pixel scale and detail budget.
+Boards saved by earlier versions open in the current shape, and canvas_check
+notes each node that changed:
 
-Subject consistency means retaining the hairstyle or head silhouette, body
-proportions, main costume shapes, primary color blocks, essential equipment,
-and a few defining markings. It does not require copying every facial detail,
-accessory, seam, or pattern. Reuse the same simplifications across views, action
-frames, and close-ups. Pixel construction takes priority over detail reduction:
-silhouettes, diagonals, curves, and internal color boundaries use visible
-square-pixel clusters and stepped contours. Simplifying features must not turn
-them into smooth flat vector shapes. These are prompt instructions, not
-additional provider controls or image post-processing.
+- Image nodes that kept an Asset preset's settings (`presetId`,
+  `promptExpanded`, `materialStyle`, `effectBasePrompt`, `effectColor`,
+  `effectRhythm`, `actionDescription`) open with the prompt generation would
+  have sent. A preset that wrapped the text a node linked to takes that text
+  into the prompt and drops `promptSource`, and canvas_check says which ones
+  lost a link. An effect sheet keeps `transparentBackground: true`.
+- Fields only the preset editor read go: an upload slot (`sourceInput`) that
+  holds a picture opens as an asset node of it and an empty one as an empty
+  text note, each titled with its `sourceInputLabel`, and nodes that read an
+  empty slot read nothing in its place; `exampleImage`, `quickReskinMode`
+  and an image's `pixelStyle` are dropped; a density group (`pixelStyle`) is
+  titled after its density; a guide (`instruction` starting with
+  `pixel-asset-template`, `asset-canvas-template` or `effect-library`) opens as
+  a text note with its saved text; and an asset node's `examplePrompt` is
+  dropped.
 
-Prompts distinguish each cell's logical size from the complete sheet. Animation
-uses four columns and three rows of 64×64 cells; creature sheets use four by
-four, and item sheets four by three. Tilesets use 32×32 tiles. Nine-scene sheets
-use a square three-by-three composition with 160×160 panels. Reference sheets
-use a complete 16:9 logical canvas and separate full-body sprite budgets. Explicit
-tile sizes and atlas layouts override these defaults. Visible pixel block size
-comes from the complete logical canvas and actual output dimensions, with plain
-margins if needed to preserve square pixels, rather than fixed output-width hints.
-
-A preset writes its whole request into the image node's prompt when it adds the
-node, and generation sends the prompt as it is: a node holds what its model is
-asked. The Effects generator's prompt includes the sprite-sheet and
-transparency instructions, and the node sets `transparentBackground: true`.
-Images that earlier versions saved with `data.pixelStyle` keep it for palette
-checks. Saved prompts stay as edited; add the preset again to use the updated
-defaults. Empty optional requests use reference-based instructions instead of
-unresolved placeholders; a continuous-action prompt can't generate until its
-`{USER_ACTION}` is replaced with the action.
-
-Boards saved before this kept a preset's settings on the node (`presetId`,
-`promptExpanded`, `materialStyle`, `effectBasePrompt`, `effectColor`,
-`effectRhythm`, `actionDescription`) and expanded them when generating. They
-open with the prompt generation would have sent. A preset that wrapped the text
-a node linked to takes that text into the prompt and drops `promptSource`.
-canvas_check notes each node, and which ones lost a link.
-These are prompt targets:
-image generation does not enforce palette limits or guarantee logical dimensions.
-The animation presets include idle, walk, run, attack, hurt, and down. Walk and
-run specify one complete two-step cycle across 12 chronological frames, facing
-screen-right with consistent near/far leg identities. Walk fixes the head, torso,
-and hips while the arms and legs animate around them. Run adds grounded landing
-compression, knee passing, and brief low flight. Both alternate the limbs in the
-second half and avoid duplicating the first frame.
-Custom actions retain a fixed camera and scale while allowing the body movement
-required by jumps, rolls, crouches, or falls. Only inherently repeating actions
-need to connect the last frame to the first.
-
-Older boards are not migrated. Existing introduction nodes using
-`asset-canvas-template:<id>` and `asset-canvas-template:free-image:<style>` remain
-readable, and groups without `data.pixelStyle` keep their existing meaning.
-Saved prompts and node references stay as stored. During desktop development,
-schema changes require rebuilding the host and restarting the desktop app because
-renderer hot reload does not update the daemon's validation schema.
+During desktop development, schema changes require rebuilding the host and
+restarting the desktop app because renderer hot reload does not update the
+daemon's validation schema.
 
 ```text
 canvas/
@@ -154,8 +84,7 @@ optional `title` and `description`, content, and references. Markdown bodies
 are shared between document nodes. Connections for prompts and media are
 derived from `promptSource`, `images`, `references`, and `source`.
 
-Boards may also contain `group` nodes with `data.name` and the optional pixel
-density marker `data.pixelStyle`. A grouped node stores
+Boards may also contain `group` nodes with `data.name`. A grouped node stores
 `parentId` pointing to a group on the same board, and its layout position is
 relative to that parent. Groups can be nested, but parent chains cannot form a
 cycle. Group frames have width and height in the board file. The editor
@@ -260,7 +189,11 @@ without a position is placed automatically. Pan and zoom are not part of the
 project: the app keeps each board's view in `canvas-views.json` with the
 project's app data, and fits a board it hasn't shown to its nodes. A version 1
 board, whose layout lived in `editor/<board-id>.json`, is rewritten as one file
-the first time it opens, and its view is kept on that computer.
+the first time it opens, and its view is kept on that computer. A version 1
+board that arrives in a project made from an example or an imported archive
+keeps its nodes but not its view, which was made on another screen: it opens
+fitted. The first fit follows nodes that grow as their images and documents
+load, until they settle or the person moves the view.
 The agent usually edits only the semantic files. Deleting a board or node
 keeps its documents, tables and media.
 
@@ -405,8 +338,7 @@ Both editors share nodes, documents, metadata, generation, history, clipboard,
 file uploads and external file synchronization. An Asset Canvas project starts
 with one empty board. Use the board switcher to add, switch, rename, reorder
 or delete boards. A project always keeps at least one board, and its assets
-and documents are shared across boards. The Asset presets picker adds a workflow
-to the current board. Asset Canvas supports automatic covers and sending assets
+and documents are shared across boards. Asset Canvas supports automatic covers and sending assets
 to other projects. Game projects can also select a main game design document.
 
 Dropping, pasting or uploading files imports Markdown and text files as
@@ -490,7 +422,7 @@ is separate from image generation defaults. The node has no prompt or output
 size controls and preserves its model if that provider becomes unavailable.
 Its stored image data adds `backgroundRemoval: true`, keeps `prompt` empty and
 uses one `images` reference. Required `params.resolution` and `params.aspectRatio` stay
-in the file but do not resize processing output. Prompt sources and presets are
+in the file but do not resize processing output. Prompt sources are
 rejected. Ordinary image nodes retain their behavior. The item is disabled when
 no connected provider offers a background removal model.
 

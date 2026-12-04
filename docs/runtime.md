@@ -938,7 +938,9 @@ so a zoom set either way is kept and set again at launch.
 
 Home leads with **New project**; **Recent projects** follows for people with
 projects: one row of project cards, latest first, on the same grid as
-**Start from a Template** below, so a single project sits at the row's start; with two or more, **All
+**Start from a Template** below (four across, five on a wide page, three and
+two as it narrows), with each card's type shown only when the row holds more
+than one type, so a single project sits at the row's start; with two or more, **All
 projects** sits beside the heading. **New project** shows a card per
 project type, plugin types included: the type's icon, name and line on the
 left, and its picture filling the right, cut off by the card's edges and
@@ -959,7 +961,6 @@ example revision under its data directory, so downloaded examples can be played
 or remixed offline. When the bundled catalog switches revisions, the daemon
 removes older revision caches in the background at startup. Remixed projects
 keep their own workspace copies.
-Asset presets are available in the canvas.
 
 ![New project dialog showing Web Game and the available project types](assets/new-project-dialog.webp)
 
@@ -998,7 +999,7 @@ links (`#/web-game`, `#/interactive-story`, `#/godot`, `#/asset-canvas`,
 
 Projects lists every project as covers or as a list (name, type and when it
 was edited); the layout choice stays in that browser. Search, the type filter
-and sorting sit beside the title, and **New project** opens a menu: **New
+and sorting share the page's first row (the sidebar names the page), and **New project** opens a menu: **New
 project** (the new-project dialog: name, type and folder), **Import folder** (desktop app) and
 **Import ZIP**; a folder or ZIP file dragged onto the page does the same as
 **Import folder** or **Import ZIP**. Cards and rows share one menu, from **…** or a
@@ -1499,16 +1500,22 @@ profile loads, or with a Cloud that predates profiles, the app shows the
 GitHub or Google name, else "OhMyGame Creator"; it never shows the email
 address as a name.
 
+**Sign-in methods › Manage** opens the account site's list of sign-in methods
+(`https://account.ohmygame.ai/?open=sign-in-methods`), where GitHub or Google
+is linked to the account. The app doesn't link sign-ins itself.
+
 ### Community and creator profiles
 
 ![Creator profile with published game covers](assets/community-profile.webp)
 
-Community displays games in a responsive grid with 16:10 covers, titles, creator
+Community displays games in a grid of up to four columns, three and two as it
+narrows, with 16:10 covers, titles, creator
 links, and view and like counts visible below each cover. Search across title,
 description, and author, sorting by first listing, views, or likes, the
-first-listed time filter stay in one row above the grid (the time filter and
-search at its end, with no reset: each choice is one click back), under the page's title, and stick to the top while the list
-scrolls. Clicking or tapping a card opens the game's page, including on the
+first-listed time filter stay in one row above the grid (the time filter,
+search and, on the list, **My games** at its end, with no reset: each choice is one click back), start the page, and stick to the top while the list
+scrolls. With no games listed yet, the list offers **Publish from Projects**;
+when the filters leave none, **Clear filters** resets them and keeps the sort. Clicking or tapping a card opens the game's page, including on the
 owner's profile, where the game starts. Creator links and likes stay
 independently clickable. On
 the creator's own profile each card shows its publish date instead of their

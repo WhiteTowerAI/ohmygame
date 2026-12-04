@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { PluginMention, ProjectState } from "../shared/contracts.js";
+import type { SkillRequestKind } from "../shared/skill-request.js";
 import { listProjects, type AvailableProjectType } from "./api.js";
 import { t } from "./i18n.js";
 import { ChevronRight, FolderPlus, Spinner, Search } from "./icons.js";
@@ -14,6 +15,8 @@ export interface PluginTryTarget {
   turnOn?: string;
   /** The built-in type or namespaced plugin type for a new project. */
   newProjectType?: string;
+  /** The message asks the agent to save a Skill. */
+  skillRequest?: SkillRequestKind;
 }
 
 export type TryPlugin = (target: PluginTryTarget, prompt: string, projectId?: string) => Promise<void>;
@@ -29,8 +32,12 @@ export interface PluginTryMenu {
 }
 
 /** The project picker a plugin's Try buttons open. */
-export function usePluginTry({ displayName, suits, emptyLabel, findProjectType, target, onTry }: {
+export function usePluginTry({ displayName, label, hint, suits, emptyLabel, findProjectType, target, onTry }: {
   displayName: string;
+  /** The picker's name, when it isn't for trying `displayName`. */
+  label?: string;
+  /** What starting in a project does, when it isn't adding the prompt to a conversation. */
+  hint?: string;
   /** Which of the person's projects it works in. */
   suits: (project: ProjectState) => boolean;
   /** What the list says when no project suits it. */
@@ -41,7 +48,7 @@ export function usePluginTry({ displayName, suits, emptyLabel, findProjectType, 
 }): PluginTryMenu {
   const [prompt, setPrompt] = useState<string>();
   const [projects, setProjects] = useState<ProjectState[]>([]);
-  const available = usePluginProjectTypes(!!prompt && !!findProjectType);
+  const available = usePluginProjectTypes(prompt !== undefined && !!findProjectType);
   const pluginType = available.types && findProjectType?.(available.types);
   const [phase, setPhase] = useState<"loading" | "ready" | "error" | "starting">("loading");
   const [error, setError] = useState<string>();
@@ -49,7 +56,7 @@ export function usePluginTry({ displayName, suits, emptyLabel, findProjectType, 
   const anchor = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!prompt) return;
+    if (prompt === undefined) return;
     const close = (event: MouseEvent) => {
       if (!anchor.current?.contains(event.target as Node)) setPrompt(undefined);
     };
@@ -81,7 +88,7 @@ export function usePluginTry({ displayName, suits, emptyLabel, findProjectType, 
 
   const newProjectType = findProjectType ? pluginType?.id : target.newProjectType;
   async function start(projectId?: string): Promise<void> {
-    if (!prompt || phase === "starting") return;
+    if (prompt === undefined || phase === "starting") return;
     setPhase("starting");
     setError(undefined);
     try {
@@ -94,8 +101,8 @@ export function usePluginTry({ displayName, suits, emptyLabel, findProjectType, 
 
   const normalized = query.trim().toLowerCase();
   const visible = projects.filter((project) => !normalized || project.name.toLowerCase().includes(normalized));
-  const popover = prompt ? <div className="plugin-try-popover project-switcher-popover" role="dialog" aria-label={t("plugins.tryName", { name: displayName })}>
-    <div className="plugin-try-heading"><strong>{t("plugins.chooseProject")}</strong><span>{t("plugins.promptAdded")}</span></div>
+  const popover = prompt !== undefined ? <div className="plugin-try-popover project-switcher-popover" role="dialog" aria-label={label ?? t("plugins.tryName", { name: displayName })}>
+    <div className="plugin-try-heading"><strong>{t("plugins.chooseProject")}</strong><span>{hint ?? t("plugins.promptAdded")}</span></div>
     <label className="project-switcher-search">
       <Search size="sm" />
       <input value={query} placeholder={t("projects.search")} aria-label={t("projects.search")} onChange={(event) => setQuery(event.target.value)} />

@@ -149,10 +149,11 @@ function workspaceTitle(title: string): string {
 }
 
 /** Ways to start, each the opening of a prompt to finish. */
+// A Skill on its own is made on the Skills page.
 const STARTERS = [
-  { id: "skill", icon: FileText }, { id: "panel", icon: LayoutGrid }, { id: "tool", icon: Toolbox }, { id: "mcp", icon: Plug },
-  { id: "hook", icon: Bell }, { id: "projectType", icon: FolderPlus }, { id: "theme", icon: Palette },
-] as const;
+  { id: "panel", icon: LayoutGrid } as const, { id: "tool", icon: Toolbox } as const, { id: "mcp", icon: Plug } as const,
+  { id: "hook", icon: Bell } as const, { id: "projectType", icon: FolderPlus } as const, { id: "theme", icon: Palette } as const,
+];
 
 // What the rail last showed: opening another workspace remounts the page, and
 // the rail shouldn't empty and refill.

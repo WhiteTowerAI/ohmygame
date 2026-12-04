@@ -31,7 +31,7 @@ Use only the parts the request needs, and read a part's reference before writing
 - An existing MCP service: \`contributes.mcpServers\`. Read [references/mcp.md](references/mcp.md).
 - A kind of project with its own template: \`contributes.projectTypes\`. Read [references/project-types.md](references/project-types.md).
 - A menu, toolbar or slash entry: \`contributes.commands\`. A command can send a prompt, call a tool, open a panel or the plugin's settings, open a link, or run native code.
-- Anything else the manifest takes, such as \`themes\`, \`canvasNodes\`, \`canvasPresets\`, \`assetSources\`, \`previewDevices\`, \`previewFilters\`, \`inputMaps\`, \`providers\`, \`agents\` or \`settings\`: its section in [references/manifest.md](references/manifest.md), the JSON Schema the app checks every field against.
+- Anything else the manifest takes, such as \`themes\`, \`canvasNodes\`, \`assetSources\`, \`previewDevices\`, \`previewFilters\`, \`inputMaps\`, \`providers\`, \`agents\` or \`settings\`: its section in [references/manifest.md](references/manifest.md), the JSON Schema the app checks every field against.
 
 ## Manifest
 

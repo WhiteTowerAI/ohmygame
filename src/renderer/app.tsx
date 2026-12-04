@@ -149,7 +149,7 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
     navigate(projectHash(projectId, view));
   }
 
-  async function tryPlugin({ mention, turnOn, newProjectType }: PluginTryTarget, prompt: string, projectId?: string): Promise<void> {
+  async function tryPlugin({ mention, turnOn, newProjectType, skillRequest }: PluginTryTarget, prompt: string, projectId?: string): Promise<void> {
     const type = newProjectType ?? "general";
     const project = projectId ? await getProject(projectId) : await createProject(projectCreationType(type));
     const blocked = turnOn && (projectId || project.pluginType?.plugin !== turnOn) ? await turnOnProjectPlugin(project.id, turnOn) : undefined;
@@ -158,7 +158,10 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
     setInitialPrompt(undefined);
     setInitialDraft({
       conversationId: conversation.id,
-      draft: mention ? { prompt: `${pluginMentionToken(mention)} ${prompt}`, mentions: [mention] } : { prompt, mentions: [] },
+      draft: {
+        ...mention ? { prompt: `${pluginMentionToken(mention)} ${prompt}`, mentions: [mention] } : { prompt, mentions: [] },
+        ...skillRequest ? { skillRequest } : {},
+      },
     });
     navigateToConversation(project.id, conversation.id, false, createdProjectView(project.type));
   }

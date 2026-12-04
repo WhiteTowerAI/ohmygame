@@ -691,7 +691,7 @@ export type ImageNodeParams = { resolution: ImageResolution; aspectRatio: ImageA
 export type AudioNodeParams = import("./audio.js").AudioSettings & { durationSeconds?: number; loop?: boolean; instrumental?: boolean };
 
 export type AssetCanvasNode = (
-  | { id: string; type: "group"; position: AssetCanvasPosition; data: { name: string; /** The density assigned by an earlier Home template. */ pixelStyle?: import("./canvas-pixel-style.js").PixelArtLevel } }
+  | { id: string; type: "group"; position: AssetCanvasPosition; data: { name: string } }
   | { id: string; type: "table"; position: AssetCanvasPosition; data: { tableId: string } }
   /** Any other project file or folder, by project-relative path. */
   | { id: string; type: "file"; position: AssetCanvasPosition; data: { path: string; directory?: true } }
@@ -699,7 +699,6 @@ export type AssetCanvasNode = (
   | { id: string; type: "asset"; position: AssetCanvasPosition; data: {
     assetId: string;
     mediaType: "image" | "video" | "audio" | "model";
-    examplePrompt?: string;
   } }
   | { id: string; type: "text"; position: AssetCanvasPosition; data: {
     text: string;
@@ -714,11 +713,6 @@ export type AssetCanvasNode = (
     backgroundRemoval?: true;
     /** Asks the model for a transparent background, as effect sprite sheets do. */
     transparentBackground?: true;
-    /** Palette expectation saved by earlier pixel presets. */
-    pixelStyle?: import("./canvas-pixel-style.js").PixelArtLevel;
-    sourceInput?: boolean;
-    sourceInputLabel?: string;
-    quickReskinMode?: "person-clothing";
     // compat: since beta.5.3, remove from beta.7 and 2026-12-04. Read only by normalizeLegacyCharacterModes.
     /** Legacy drafts only; new nodes store the expanded prompt. */
     generationMode?: "character-asset" | "continuous-actions" | "all-actions";
@@ -727,8 +721,6 @@ export type AssetCanvasNode = (
     params: ImageNodeParams;
     images: AssetCanvasReference[];
     assetId?: string;
-    /** Bundled example image id shown until the node has an asset. */
-    exampleImage?: string;
   } }
   | { id: string; type: "video"; position: AssetCanvasPosition; data: {
     prompt: string;
@@ -859,11 +851,12 @@ export interface PromptReference {
 
 /**
  * Editor context sent with a prompt, such as the Design document, a canvas
- * board, an element picked in the game's preview, or a plugin's panel. The agent reads `text`; the
- * conversation shows only the label.
+ * board, an element picked in the game's preview, a plugin's panel, or a
+ * request to save a Skill. The agent reads `text`; the conversation shows
+ * only the label.
  */
 export interface PromptContext {
-  kind: "design-document" | "canvas-board" | "preview-element" | "plugin-panel";
+  kind: "design-document" | "canvas-board" | "preview-element" | "plugin-panel" | "skill-request";
   label: string;
   text: string;
 }
@@ -909,6 +902,8 @@ export interface PendingPrompt {
   references: PromptReference[];
   images: PromptImage[];
   attachments: ConversationAttachment[];
+  /** The editor context it carries, by label. */
+  contexts?: PromptContextLabel[];
   steering?: boolean;
 }
 
