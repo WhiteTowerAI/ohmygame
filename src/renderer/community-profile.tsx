@@ -12,6 +12,7 @@ import {
 } from "./api.js";
 import { useAuth } from "./auth.js";
 import {
+  CommunitySearch,
   CommunityToolbar,
   DEFAULT_COMMUNITY_FILTERS,
   filterCommunityGames,
@@ -173,6 +174,7 @@ export function CommunityProfilePage({
       onNavigate={onNavigate}
       onBack={onBack}
       scrollKey={`profile:${authorId}`}
+      wide
       actions={
         <IconButton
           label={t("common.refresh")}
@@ -239,7 +241,10 @@ export function CommunityProfilePage({
         <section className="community-section">
           <div className="community-section-head">
             <h2>{t("community.games")}</h2>
-            <CommunityToolbar value={filters} onChange={setFilters} search />
+            <CommunityToolbar value={filters} onChange={setFilters}>
+              {/* One creator's games, so the search is for games only. */}
+              <CommunitySearch value={filters} onChange={setFilters} placeholder={t("community.searchGames")} />
+            </CommunityToolbar>
           </div>
           {!loading && !visible.length ? (
             <CommunityState icon={profile.games.length ? <Search size="md" /> : undefined} art={profile.games.length ? undefined : <GameIcon name="rocket" tone="neutral" size={40} />}>

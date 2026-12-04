@@ -150,7 +150,7 @@ import { SeedanceSettingsStore } from "./seedance-settings.js";
 import { MINIMAX_PROVIDER_IDS, MINIMAX_PROVIDERS } from "./minimax-models.js";
 import { MinimaxSettingsStore } from "./minimax-settings.js";
 import { PreinstalledPluginManager } from "./preinstalled-plugins.js";
-import { PreinstalledSkillManager } from "./preinstalled-skills.js";
+import { keepRetiredPluginOff, PreinstalledSkillManager } from "./preinstalled-skills.js";
 import { PluginSkillContentError, pluginSkillFolders, readPluginSkillContent, resolvePluginSkillFile } from "./plugin-runtime.js";
 import { BUNDLED_PLUGINS_OFF, PluginCommandInputError, PluginServices, PluginToolSchemaError, entryCommands, entryPanels, type DraftRunTarget, type ProjectPanel } from "./plugin-services.js";
 import { PluginHooks } from "./plugin-hooks.js";
@@ -1866,6 +1866,19 @@ export function createApp(options: AppOptions = {}) {
           if (read?.ok && read.file.plugins?.[id] !== undefined && read.file.plugins[id] !== false) return false;
         }
         return true;
+      },
+      keepOffWhereInherited: async (id) => {
+        if (pluginServices.grants.plugin(id)?.everyProject !== false) return;
+        await keepRetiredPluginOff(id, projects.list().map((project) => {
+          // A plugin's type names its plugin, at the installed version, as `setProjectPlugin` writes it.
+          const owner = project.pluginType ? projectTypePlugin(project.pluginType.id) : undefined;
+          return {
+            folder: project.workspacePath,
+            initial: project.pluginType && owner
+              ? { type: project.pluginType.id, plugins: { [owner]: pluginServices.index.get(owner)?.version ?? true } }
+              : { type: (CORE_PROJECT_TYPES as readonly string[]).includes(project.type) ? project.type : "general" },
+          };
+        }));
       },
       uninstall: (id) => pluginServices.uninstall(id),
     })) app.log.warn(error);

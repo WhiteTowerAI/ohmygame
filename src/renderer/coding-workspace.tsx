@@ -86,7 +86,7 @@ import { GitChangesList, useWorkspaceGitChanges, WorkspaceGitDiff } from "./work
 import type { PanelNodes } from "./panel-layout.js";
 import { PanelTool, PanelTools, PanelToolsMenu } from "./panel-tools.js";
 import { useCanvasDocuments } from "./use-canvas-documents.js";
-import { Button, CategoryMark, Disclosure, Empty, ErrorDetails, IconButton, Loading, MediaTile, MenuAtPoint, SearchInput, Tabs, type MenuEntry, type MenuItem } from "./ui/index.js";
+import { Button, CategoryMark, Disclosure, Empty, ErrorDetails, IconButton, Loading, MediaTile, MenuAtPoint, SearchInput, Tabs, useConfirm, type MenuEntry, type MenuItem } from "./ui/index.js";
 import { GameIcon } from "./game-icon.js";
 
 const CanvasWorkspace = lazy(() => import("./canvas-workspace.js").then((module) => ({ default: module.CanvasWorkspace })));
@@ -1171,7 +1171,8 @@ export function WorkspaceFileBrowser({
     finally { setBusy(false); }
   }
 
-  function entryAction(action: WorkspaceEntryAction, entry: WorkspaceContextMenu): void {
+  const [confirm, confirmDialog] = useConfirm();
+  async function entryAction(action: WorkspaceEntryAction, entry: WorkspaceContextMenu): Promise<void> {
     setContextMenu(undefined);
     setActionError(undefined);
     if (!projectId || busy) return;
@@ -1185,12 +1186,17 @@ export function WorkspaceFileBrowser({
       void navigator.clipboard.writeText(entry.path).catch((cause) => setActionError(errorMessage(cause)));
       return;
     }
-    if (!window.confirm(entry.directory ? t("workspace.confirmDeleteFolder", { path: entry.path }) : t("workspace.confirmDelete", { path: entry.path }))) return;
+    if (!(await confirm({
+      title: entry.directory ? t("workspace.deleteFolderTitle") : t("workspace.deleteFileTitle"),
+      description: entry.directory ? t("workspace.confirmDeleteFolder", { path: entry.path }) : t("workspace.confirmDelete", { path: entry.path }),
+      confirmLabel: t("common.delete"),
+      danger: true,
+    }))) return;
     void mutate(async () => { await deleteWorkspaceEntry(projectId, entry.path); return { from: entry.path }; });
   }
   // A right-clicked entry's actions; empty space in the tree offers the first two.
   function entryMenu(entry: WorkspaceContextMenu): MenuEntry[] {
-    const act = (action: WorkspaceEntryAction) => () => entryAction(action, entry);
+    const act = (action: WorkspaceEntryAction) => () => void entryAction(action, entry);
     const openExternal = entry.path ? onOpenExternal : undefined;
     const openOptions = openExternal ? projectEntryOpenOptions(entry.directory, editors) : [];
     return [
@@ -1233,6 +1239,7 @@ export function WorkspaceFileBrowser({
   if (error && !selectedPath && files.length === 0) return <WorkspaceState error={error} />;
   return <>
     {toolbar}
+    {confirmDialog}
     <div className="code-view" ref={codeElement} style={{ "--file-explorer-width": `${explorerWidth}px` } as CSSProperties}>
       <div className="file-explorer">
         {git.data?.available || git.error ? <div className="file-explorer-views">

@@ -24,7 +24,6 @@ import { Bell, Check, CirclePlus, ExternalLink, FileText, FolderPlus, Palette, L
 import { Alert, Button, Dialog, DropdownMenu, Empty, IconButton, Tooltip, useContextMenu, type MenuEntry } from "./ui/index.js";
 import "./plugin-builder.css";
 import { language, t } from "./i18n.js";
-import { SKILLS_ENTRY_VISIBLE } from "./skills-entry.js";
 
 const RECENT_LIMIT = 8;
 
@@ -150,9 +149,8 @@ function workspaceTitle(title: string): string {
 }
 
 /** Ways to start, each the opening of a prompt to finish. */
-// A Skill on its own is made on the Skills page, once it shows.
+// A Skill on its own is made on the Skills page.
 const STARTERS = [
-  ...SKILLS_ENTRY_VISIBLE ? [] : [{ id: "skill", icon: FileText } as const],
   { id: "panel", icon: LayoutGrid } as const, { id: "tool", icon: Toolbox } as const, { id: "mcp", icon: Plug } as const,
   { id: "hook", icon: Bell } as const, { id: "projectType", icon: FolderPlus } as const, { id: "theme", icon: Palette } as const,
 ];
