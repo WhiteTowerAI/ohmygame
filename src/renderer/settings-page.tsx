@@ -87,7 +87,6 @@ export function SettingsPage({ section, agent, providersLink, onSectionChange, o
                 <button className={`settings-nav-item${active ? " is-current" : ""}`} type="button" aria-current={active ? "page" : undefined} onClick={() => chooseSection(item.section)} key={item.section}>
                   <Icon size={16} />
                   <span>{item.label}</span>
-                  {item.section === "mcp-server" ? <Badge>{t("settings.nav.mcpServerLegacy")}</Badge> : null}
                 </button>
               );
             })}
@@ -101,7 +100,6 @@ export function SettingsPage({ section, agent, providersLink, onSectionChange, o
           {!inDetail && current ? (
             <header className="settings-head">
               <h1>{current.label}</h1>
-              {section === "mcp-server" ? <Badge>{t("settings.nav.mcpServerLegacy")}</Badge> : null}
             </header>
           ) : null}
           {section === "general" ? <GeneralSettings /> : null}
@@ -282,7 +280,7 @@ function ProjectLocationRow() {
   }
   return (
     <>
-      <SettingsRow title={t("settings.general.projectLocation")} description={t("settings.general.projectLocationHint")}>
+      <SettingsRow title={t("settings.general.projectLocation")}>
         {loaded ? <span className="settings-mono settings-muted settings-location" title={location ?? storage}><bdi>{location ?? storage ?? t("settings.general.projectLocationDefault")}</bdi></span> : null}
         {location ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save(undefined)}>{t("settings.general.projectLocationReset")}</Button> : null}
         {choose ? <Button size="sm" disabled={busy || !loaded} onClick={() => void pick()}>{t("settings.general.projectLocationChange")}</Button> : null}
