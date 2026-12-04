@@ -26,3 +26,14 @@ before changing anything.
   PawKit's rules, flat surfaces, outlined fields; check dark and light.
 - Read third-party Skills and guides online to learn from them; never
   download or install them here.
+
+## Checks
+
+- `bun run check` before calling work done; `bun run bench` when the CLI,
+  engine startup or the protocol changes.
+- A capability change in the engine needs an end-to-end case in
+  `test/cli.test.ts`: the Rust CLI and the TS engine only meet there.
+- Bun installs packages in isolation: a package may import only what its own
+  `package.json` lists. Entries take `Type` from the engine, not `typebox`.
+- On macOS temp folders are symlinks (`/var` → `/private/var`); tests that
+  compare paths use `realpathSync` on them.
