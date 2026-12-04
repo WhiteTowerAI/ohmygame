@@ -11544,7 +11544,8 @@ button.project-skill:hover strong,
   line-height: 20px;
 }
 
-/* The hosts and programs, as plain text; one an update newly asks for is blue. */
+/* The hosts and programs, as plain text; one an update newly asks for is blue
+   and marked with a plus, like an added line. */
 .plugin-capability-items {
   display: flex;
   flex-wrap: wrap;
@@ -11564,6 +11565,10 @@ button.project-skill:hover strong,
 
 .plugin-capability-items code.is-new {
   color: var(--color-accent);
+}
+
+.plugin-capability-items code.is-new::before {
+  content: "+" / "";
 }
 
 /* Beside the game, not over it: see GameTuningPanel. */
