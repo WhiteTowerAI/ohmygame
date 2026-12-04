@@ -8,7 +8,7 @@ import { applyCanvasNodeLayout, canvasNodeLayout, contentNodeSizeIssue, isResiza
 import { lstat, readdir, readFile, rm, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AssetCanvasNode, AssetCanvasNodeLayout, AssetCanvasReference, ModelRef, ProjectState, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
-import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
+import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasOpsEvent, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
 import { canvasNodeAssetIds } from "../shared/canvas-assets.js";
 import { migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
 import { migrateNodeParams } from "../shared/canvas-node-params.js";
@@ -26,6 +26,7 @@ import { mediaRequest, nodeRecipe, saveGeneratedMedia, type CanvasTarget, type M
 import { readProjectAssets, registerProjectAsset } from "./project-assets.js";
 import { pruneMediaJobs, readMediaJobs, writeMediaJob, type StoredJob } from "./media-jobs.js";
 import { sameJson } from "../shared/same-json.js";
+import { applyCanvasOps, CanvasOpError, type CanvasBoardContent, type CanvasOp } from "../shared/canvas-core/ops.js";
 import { canvasViewStorage, readCanvasView, saveCanvasView } from "./canvas-views.js";
 import type { ProjectWrites } from "./project-writes.js";
 export { CanvasError } from "./canvas-files.js";
@@ -332,7 +333,7 @@ async function presetLinkedDocuments(workspace: string, text: string): Promise<M
   return documents;
 }
 /** A board as its file stores it: each node with its place, without the view. */
-function canvasBoardContent({ editorLayout, ...content }: CanvasBoard) {
+function canvasBoardContent({ editorLayout, ...content }: CanvasBoard): CanvasBoardContent {
   return { ...content, nodes: content.nodes.map((node) => placedNode(node, editorLayout.nodes[node.id]!)) };
 }
 async function writeCanvasBoard(workspace: string, board: CanvasBoard): Promise<CanvasBoardDetail> {
@@ -437,6 +438,7 @@ export class CanvasStore {
   }
   readonly #jobs = new Map<string, StoredJob[]>();
   readonly #controllers = new Map<string, AbortController>();
+  readonly #opListeners = new Map<string, Set<(event: CanvasOpsEvent) => void>>();
   #closed = false;
   constructor(private readonly projects: ProjectManager, private readonly tools: ToolRunner, private readonly plugins?: CanvasPluginRunner, private readonly mediaMigrations: MediaMigrationState = {}, private readonly writes?: Pick<ProjectWrites, "write">) {}
   /** A run saves its output as a workspace write once it has finished: a checkpoint waits for the save, not for the provider. */
@@ -574,26 +576,53 @@ export class CanvasStore {
     return readCanvasBoard(workspace, boardId);
   }
   async saveBoard(id: string, board: CanvasBoard, expected: string) {
-    const project = this.#project(id), workspace = project.workspacePath;
-    return withCanvasLock(workspace, async () => {
+    return withCanvasLock(this.#project(id).workspacePath, async () => {
       const current = await this.#board(id, board.id);
       if (current.revision !== expected) throw new CanvasError("The board changed. Reload the latest board before saving.", 409);
       if (!isCanvasBoard(board)) throw new CanvasError("Invalid canvas board");
-      board = migratedMediaBoard(board, this.mediaMigrations);
-      const index = (await readCanvasIndex(workspace))!;
-      const documents = index.documents;
-      const existingTables = new Set(current.board.nodes.flatMap((node) => node.type === "table" ? [node.data.tableId] : []));
-      if (board.nodes.some((node) => node.type === "table" && !existingTables.has(node.data.tableId) && !index.tables?.some((table) => table.id === node.data.tableId))) throw new CanvasError("Table reference not found", 404);
-      const existingDocuments = new Set(current.board.nodes.flatMap((node) => node.type === "document" ? [node.data.documentId] : []));
-      if (board.nodes.some((node) => node.type === "document" && !existingDocuments.has(node.data.documentId) && !documents.some((document) => document.id === node.data.documentId))) throw new CanvasError("Document reference not found", 404);
-      requireCanvasAssets(await readProjectAssets(workspace), canvasNodeAssetIds(board.nodes), canvasNodeAssetIds(current.board.nodes));
-      const detail = await writeCanvasBoard(workspace, board);
+      const detail = await this.#writeBoard(id, current, board);
       // The view stays on this computer, once the editor has fitted a board it hadn't shown.
       if (!board.editorLayout.fitView) await saveCanvasView(canvasViewStorage(this.#project(id)), board.id, board.editorLayout.viewport);
-      // Moving the view is not editing the project.
-      if (!sameJson(canvasBoardContent(current.board), canvasBoardContent(board))) await this.projects.touch(id);
       return this.#withView(id, detail);
     });
+  }
+  /**
+   * Applies operations to a board as it is on disk, so they build on whatever changed it last, an edit of
+   * its file included, and tells the project's listeners. `batch` names the call for the client that made it.
+   */
+  async applyOps(id: string, boardId: string, ops: readonly CanvasOp[], batch?: string): Promise<{ from: string; revision: string }> {
+    return withCanvasLock(this.#project(id).workspacePath, async () => {
+      const current = await this.#board(id, boardId);
+      let next: CanvasBoardContent;
+      try { next = applyCanvasOps(canvasBoardContent(current.board), ops).board; }
+      catch (cause) { throw cause instanceof CanvasOpError ? new CanvasError(cause.message, cause.conflict ? 409 : 400) : cause; }
+      const board = { ...next, editorLayout: { ...current.board.editorLayout, nodes: Object.fromEntries(next.nodes.map((node) => [node.id, canvasNodeLayout(node)])) } };
+      const { revision } = await this.#writeBoard(id, current, board);
+      const event: CanvasOpsEvent = { boardId, from: current.revision, revision, ops, ...(batch ? { batch } : {}) };
+      for (const listener of this.#opListeners.get(id) ?? []) listener(event);
+      return { from: current.revision, revision };
+    });
+  }
+  /** Hears the operations applied to a project's boards. */
+  onOps(id: string, listener: (event: CanvasOpsEvent) => void): () => void {
+    const listeners = this.#opListeners.get(id) ?? new Set();
+    this.#opListeners.set(id, listeners.add(listener));
+    return () => { listeners.delete(listener); if (!listeners.size && this.#opListeners.get(id) === listeners) this.#opListeners.delete(id); };
+  }
+  /** Writes a valid board over `current`, if what it references exists. Callers hold the canvas lock. */
+  async #writeBoard(id: string, current: CanvasBoardDetail, board: CanvasBoard): Promise<CanvasBoardDetail> {
+    const workspace = this.#project(id).workspacePath;
+    board = migratedMediaBoard(board, this.mediaMigrations);
+    const index = (await readCanvasIndex(workspace))!;
+    const existingTables = new Set(current.board.nodes.flatMap((node) => node.type === "table" ? [node.data.tableId] : []));
+    if (board.nodes.some((node) => node.type === "table" && !existingTables.has(node.data.tableId) && !index.tables?.some((table) => table.id === node.data.tableId))) throw new CanvasError("Table reference not found", 404);
+    const existingDocuments = new Set(current.board.nodes.flatMap((node) => node.type === "document" ? [node.data.documentId] : []));
+    if (board.nodes.some((node) => node.type === "document" && !existingDocuments.has(node.data.documentId) && !index.documents.some((document) => document.id === node.data.documentId))) throw new CanvasError("Document reference not found", 404);
+    requireCanvasAssets(await readProjectAssets(workspace), canvasNodeAssetIds(board.nodes), canvasNodeAssetIds(current.board.nodes));
+    const detail = await writeCanvasBoard(workspace, board);
+    // Moving the view is not editing the project.
+    if (!sameJson(canvasBoardContent(current.board), canvasBoardContent(board))) await this.projects.touch(id);
+    return detail;
   }
   async changeBoards(id: string, action: { type: "create"; name: string } | { type: "rename" | "delete" | "move"; boardId: string; name?: string; direction?: number }) {
     const { workspacePath: workspace } = this.#project(id);

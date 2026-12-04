@@ -1,0 +1,121 @@
+import { Errors } from "typebox/value";
+import type { AssetCanvasEdge, AssetCanvasNode } from "../contracts.js";
+import { ASSET_CANVAS_SCHEMA } from "../asset-canvas-schema.js";
+import { validateAssetCanvasDocument } from "../asset-canvas.js";
+import { boardContentValidator } from "../canvas-validators.js";
+import { canvasNodeLayout } from "../canvas-node-layout.js";
+
+/** A board as its file stores it: each node with its place, without this computer's view. */
+export interface CanvasBoardContent {
+  id: string;
+  version: 2;
+  viewport: { width: number; height: number };
+  nodes: AssetCanvasNode[];
+  edges: AssetCanvasEdge[];
+}
+
+/**
+ * One change to a board. Moving, resizing, grouping and choosing a node's current version are updates
+ * (`position`, `width`/`height`, `parentId`, `data.assetId`); connecting is adding an edge.
+ *
+ * `patch` is a JSON Merge Patch (RFC 7396) of the node without its `id` and `type`: objects merge key by key,
+ * `null` removes a key, anything else replaces it.
+ */
+export type CanvasOp =
+  | { op: "add-node"; node: AssetCanvasNode; index?: number }
+  | { op: "update-node"; id: string; patch: Record<string, unknown> }
+  | { op: "remove-node"; id: string }
+  | { op: "add-edge"; edge: AssetCanvasEdge; index?: number }
+  | { op: "remove-edge"; id: string };
+
+export const MAX_CANVAS_OPS = 500;
+
+const id = { type: "string", minLength: 1, maxLength: 120 } as const;
+const index = { type: "integer", minimum: 0 } as const;
+const object = { type: "object", required: ["id"], properties: { id } } as const;
+const op = (name: string, properties: object, required: string[]) =>
+  ({ type: "object", additionalProperties: false, required: ["op", ...required], properties: { op: { const: name }, ...properties } });
+/** The shape of a list of operations; what they add is checked against the board when they are applied. */
+export const CANVAS_OPS_SCHEMA = {
+  type: "array", minItems: 1, maxItems: MAX_CANVAS_OPS,
+  items: {
+    oneOf: [
+      op("add-node", { node: object, index }, ["node"]),
+      op("update-node", { id, patch: { type: "object" } }, ["id", "patch"]),
+      op("remove-node", { id }, ["id"]),
+      op("add-edge", { edge: object, index }, ["edge"]),
+      op("remove-edge", { id }, ["id"]),
+    ],
+  },
+} as const;
+
+/** `conflict`: the operation names a node or edge the board doesn't have, or already has. */
+export class CanvasOpError extends Error {
+  constructor(message: string, readonly conflict = false) { super(message); }
+}
+
+/**
+ * Applies operations in order to a copy of a board and checks the result once, so a list may pass through
+ * states that aren't valid, such as removing a node before the references to it. `inverse` undoes them.
+ */
+export function applyCanvasOps(board: CanvasBoardContent, ops: readonly CanvasOp[]): { board: CanvasBoardContent; inverse: CanvasOp[] } {
+  const nodes = [...board.nodes], edges = [...board.edges], inverse: CanvasOp[] = [];
+  const find = <T extends { id: string }>(items: T[], kind: string, itemId: string) => {
+    const at = items.findIndex((item) => item.id === itemId);
+    if (at < 0) throw new CanvasOpError(`The board has no ${kind} ${itemId}`, true);
+    return at;
+  };
+  const add = <T extends { id: string }>(items: T[], kind: string, item: T, at = items.length) => {
+    if (items.some((existing) => existing.id === item.id)) throw new CanvasOpError(`The board already has ${kind} ${item.id}`, true);
+    items.splice(Math.min(at, items.length), 0, item);
+  };
+  for (const change of ops) {
+    if (change.op === "add-node") { add(nodes, "node", change.node, change.index); inverse.push({ op: "remove-node", id: change.node.id }); }
+    else if (change.op === "remove-node") { const at = find(nodes, "node", change.id); inverse.push({ op: "add-node", node: nodes.splice(at, 1)[0]!, index: at }); }
+    else if (change.op === "add-edge") { add(edges, "edge", change.edge, change.index); inverse.push({ op: "remove-edge", id: change.edge.id }); }
+    else if (change.op === "remove-edge") { const at = find(edges, "edge", change.id); inverse.push({ op: "add-edge", edge: edges.splice(at, 1)[0]!, index: at }); }
+    else {
+      const at = find(nodes, "node", change.id);
+      if (!isObject(change.patch) || "id" in change.patch || "type" in change.patch) throw new CanvasOpError(`Node ${change.id}: a patch is an object that doesn't change id or type`);
+      const [node, undo] = mergePatch(nodes[at] as unknown as Record<string, unknown>, change.patch);
+      nodes[at] = node as unknown as AssetCanvasNode;
+      inverse.push({ op: "update-node", id: change.id, patch: undo });
+    }
+  }
+  const next = { ...board, nodes, edges }, issue = canvasBoardIssue(next);
+  if (issue) throw new CanvasOpError(issue);
+  return { board: next, inverse: inverse.reverse() };
+}
+
+/** Why a board can't be saved, or undefined when it can. */
+export function canvasBoardIssue({ id: _id, ...content }: CanvasBoardContent): string | undefined {
+  if (!boardContentValidator.Check(content)) return [...Errors(ASSET_CANVAS_SCHEMA, content)].slice(0, 3).map((issue) => `${issue.instancePath || "/"}: ${issue.message}`).join("; ");
+  const layout = Object.fromEntries(content.nodes.map((node) => [node.id, canvasNodeLayout(node)]));
+  try { validateAssetCanvasDocument({ ...content, editorLayout: { version: 1, nodes: layout, viewport: { x: 0, y: 0, zoom: 1 }, view: "canvas" } }); }
+  catch (cause) { return cause instanceof Error ? cause.message : String(cause); }
+  return undefined;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The patched value, and the patch that turns it back. */
+function mergePatch(target: Record<string, unknown> | undefined, patch: Record<string, unknown>): [Record<string, unknown>, Record<string, unknown>] {
+  const value: Record<string, unknown> = { ...target }, undo: Record<string, unknown> = {};
+  for (const [key, change] of Object.entries(patch)) {
+    if (key === "__proto__") throw new CanvasOpError("A patch can't set __proto__");
+    const before = target && Object.hasOwn(target, key) ? target[key] : undefined;
+    if (change === null) {
+      if (before === undefined) continue;
+      delete value[key];
+      undo[key] = before;
+    } else if (isObject(change)) {
+      const [next, back] = mergePatch(isObject(before) ? before : undefined, change);
+      value[key] = next;
+      undo[key] = isObject(before) ? back : before ?? null;
+    } else {
+      value[key] = change;
+      undo[key] = before ?? null;
+    }
+  }
+  return [value, undo];
+}
