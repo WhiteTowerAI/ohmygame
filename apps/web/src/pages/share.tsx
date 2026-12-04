@@ -4,6 +4,7 @@
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import qrcode from "qrcode-generator";
 import { useEffect, useRef, useState } from "react";
+import { fileUrl } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Share2, Spinner } from "../icons.ts";
 import { Button, Popover } from "../ui/index.ts";
@@ -17,6 +18,8 @@ interface Preview {
   files: unknown[];
   bytes: number;
   build?: string;
+  /** The picture the community shows for it, inside the project. */
+  cover?: string;
 }
 
 interface Shared {
@@ -43,7 +46,7 @@ export function ShareButton({ onClick }: { onClick?: () => void }) {
 }
 
 /** `openAtFirst`: clicked before this had loaded. */
-export function Share({ client, openAtFirst = false }: { client: EngineClient; openAtFirst?: boolean }) {
+export function Share({ client, root, openAtFirst = false }: { client: EngineClient; root: string; openAtFirst?: boolean }) {
   const [open, setOpen] = useState(openAtFirst);
   const anchor = useRef<HTMLSpanElement>(null);
   return (
@@ -52,13 +55,13 @@ export function Share({ client, openAtFirst = false }: { client: EngineClient; o
         <ShareButton onClick={() => setOpen((value) => !value)} />
       </span>
       <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} placement="bottom-end" className="share-popover" label={t("share.button")}>
-        <SharePanel client={client} />
+        <SharePanel client={client} root={root} />
       </Popover>
     </>
   );
 }
 
-function SharePanel({ client }: { client: EngineClient }) {
+function SharePanel({ client, root }: { client: EngineClient; root: string }) {
   const user = useUser();
   const [preview, setPreview] = useState<Preview>();
   const [shared, setShared] = useState<Shared>();
@@ -124,6 +127,7 @@ function SharePanel({ client }: { client: EngineClient }) {
         </>
       ) : (
         <>
+          {preview.cover ? <img className="share-cover" src={fileUrl(root, preview.cover)} alt={t("share.cover")} /> : <p className="share-note">{t("share.noCover")}</p>}
           <p className="share-note">{t("share.explain")}</p>
           <p className="share-note">{contents}</p>
           <Button variant="primary" disabled={!!busy} aria-busy={busy ? true : undefined} icon={spinner} onClick={share}>

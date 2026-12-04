@@ -387,6 +387,8 @@ export default {
     listed: "Listed in the community.",
     unlisted: "Only people with the link can play it.",
     again: "Share this version",
+    cover: "The game's cover",
+    noCover: "No cover yet: set one in Assets, or playtest once.",
     qr: "QR code of the link",
   },
   modelView: {

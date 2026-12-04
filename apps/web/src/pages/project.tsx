@@ -369,7 +369,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 </Button>
               }
             >
-              <Share client={client} openAtFirst={shareWanted} />
+              <Share client={client} root={project.root} openAtFirst={shareWanted} />
             </Suspense>
           </div>
         </div>

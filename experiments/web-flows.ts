@@ -496,6 +496,8 @@ try {
   await page.fill(".sign-in-email input", "123456");
   await page.click("form button:has-text('Sign in')");
   await page.waitForSelector("text=It won't be listed in the community.");
+  // The playtest's last screenshot is the cover until one is chosen.
+  await page.waitForFunction('document.querySelector(".share-cover")?.naturalWidth > 0');
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     // Colours ease into the new scheme (ui/tokens.css): shoot after.
@@ -505,6 +507,7 @@ try {
   await page.click(".share-popover button:has-text('Share')");
   await page.waitForSelector("[aria-label='QR code of the link']");
   if (!(await page.isVisible("text=ohmygame.example/g/game-1"))) throw new Error("The link isn't shown");
+  if (!cloud.games.get("game-1")?.deployments[0]?.includes("__ohmygame/cover.webp")) throw new Error("The upload has no cover");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     // Colours ease into the new scheme (ui/tokens.css): shoot after.
@@ -515,7 +518,7 @@ try {
   await page.waitForSelector("button:has-text('Share this version'):not([aria-busy])");
   const versions = cloud.games.get("game-1")?.deployments.length;
   if (versions !== 2) throw new Error(`Sharing again made ${versions} versions, not 2`);
-  step("Share signs in where it is, previews, shares with a link and QR code, and shares a new version (dark and light)");
+  step("Share signs in where it is, previews with the cover, shares with a link, QR code and cover, and shares a new version (dark and light)");
 
   // Settings list what was shared, from here and elsewhere, and take one down.
   cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });

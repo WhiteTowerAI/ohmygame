@@ -149,7 +149,7 @@ export class ProjectRegistry {
   }
 }
 
-async function latestShot(root: string): Promise<string | undefined> {
+export async function latestShot(root: string): Promise<string | undefined> {
   const runs = path.join(root, ".ohmygame", "playtest");
   const names = (await readdir(runs).catch(() => [] as string[])).sort().reverse();
   for (const name of names) {

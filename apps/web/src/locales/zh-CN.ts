@@ -388,6 +388,8 @@ const zhCN: typeof en = {
     listed: "已在社区展示。",
     unlisted: "只有拿到链接的人能玩。",
     again: "分享这个版本",
+    cover: "游戏封面",
+    noCover: "还没有封面：在素材里设一张，或者试玩一次。",
     qr: "链接的二维码",
   },
   modelView: {

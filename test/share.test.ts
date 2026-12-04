@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { fakeCloud, FAKE_USER, type FakeCloud } from "./fakes.ts";
-import { buildGame, gameContents, projectModule, shareModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { buildGame, gameContents, projectModule, shareModule, startEngine, writePicture, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { gameService } from "../packages/engine/src/share/sdk.ts";
 
 let home: string;
@@ -151,7 +151,7 @@ describe("omg share", () => {
     write("assets/ship.png", "x");
     const preview = await client(path.join(game, "assets")).run("share", {}).catch((cause: unknown) => cause);
     expect(preview).toBeInstanceOf(ConfirmRequired);
-    expect((preview as ConfirmRequired).confirm.text).toMatch(/^Shares "game" as Pat Example, unlisted: anyone with the link can play it\.\n3 files, [\d.]+ KB, from the game's folder:\n {2}assets\/ship\.png {2}1 B\n {2}game\.js {10}[\d.]+ KB\n {2}index\.html {7}[\d.]+ (KB|B)$/);
+    expect((preview as ConfirmRequired).confirm.text).toMatch(/^Shares "game" as Pat Example, unlisted: anyone with the link can play it\.\nNo cover: choose a picture in the project's assets, or playtest once \(omg play\)\.\n3 files, [\d.]+ KB, from the game's folder:\n {2}assets\/ship\.png {2}1 B\n {2}game\.js {10}[\d.]+ KB\n {2}index\.html {7}[\d.]+ (KB|B)$/);
     expect(cloud.seen).toEqual([]);
 
     const shared = await client().run("share", {}, { yes: true });
@@ -170,6 +170,30 @@ describe("omg share", () => {
     expect(cloud.games.size).toBe(1);
     expect(zipNames(cloud.games.get("game-1")!.deployments[1]!)).toContain("assets/meteor.png");
   });
+
+  test("the cover goes where the cloud looks for it, drawn as WebP", async () => {
+    await client(home).run("project_new", { folder: "game" });
+    mkdirSync(path.join(game, "assets"));
+    await writePicture(path.join(game, "assets/cover.png"), { width: 2000, height: 1000, data: new Uint8Array(2000 * 1000 * 4).fill(200) });
+    write("ohmygame.json", JSON.stringify({ type: "general", cover: "assets/cover.png" }));
+    await expect(client().run("share", {})).rejects.toMatchObject({ confirm: { text: expect.stringContaining("\nCover: assets/cover.png\n"), data: { cover: "assets/cover.png" } } });
+    expect((await client().run("share", {}, { yes: true })).data).toMatchObject({ cover: true });
+    const zip = path.join(home, "cover.zip");
+    writeFileSync(zip, cloud.games.get("game-1")!.deployments[0]!);
+    expect(zipNames(readFileSync(zip))).toContain("__ohmygame/cover.webp");
+    const cover = execFileSync("unzip", ["-p", zip, "__ohmygame/cover.webp"]);
+    expect([cover.toString("latin1", 0, 4), cover.toString("latin1", 8, 12)]).toEqual(["RIFF", "WEBP"]);
+    // Drawn no wider than a card needs: VP8 or VP8L, its width is in the header.
+    const width = cover.toString("latin1", 12, 16) === "VP8L" ? (cover.readUInt16LE(21) & 0x3fff) + 1 : cover.toString("latin1", 12, 16) === "VP8 " ? cover.readUInt16LE(26) & 0x3fff : (cover.readUIntLE(24, 3) + 1);
+    expect(width).toBe(1280);
+    // A WebP goes as it is.
+    write("art/cover.webp", cover);
+    write("ohmygame.json", JSON.stringify({ type: "general", cover: "art/cover.webp" }));
+    await client().run("share", {}, { yes: true });
+    const again = path.join(home, "again.zip");
+    writeFileSync(again, cloud.games.get("game-1")!.deployments[1]!);
+    expect(execFileSync("unzip", ["-p", again, "__ohmygame/cover.webp"]).equals(cover)).toBe(true);
+  }, 30_000);
 
   test("a game with a build script is built and shares its build; a game deleted elsewhere is made again", async () => {
     write("package.json", JSON.stringify({ scripts: { build: "node build.js" } }));
@@ -252,7 +276,7 @@ describe("omg share", () => {
     write("index.html", "<title>Moon Hop</title>");
     write("ohmygame.json", "{}");
     await expect(client().run("unpublish", {})).rejects.toMatchObject({ body: { code: "not_found", next: "omg share" } });
-    await expect(client().run("publish", {})).rejects.toMatchObject({ confirm: { text: expect.stringMatching(/^Lists "Moon Hop" in OhMyGame's community as Pat Example: anyone can find it and play it there\. Uploads it first\.\n1 file, /) } });
+    await expect(client().run("publish", {})).rejects.toMatchObject({ confirm: { text: expect.stringMatching(/^Lists "Moon Hop" in OhMyGame's community as Pat Example: anyone can find it and play it there\. Uploads it first\.\nNo cover: .+\n1 file, /) } });
     expect(cloud.seen).toEqual([]);
     const published = await client().run("publish", {}, { yes: true });
     expect(published.text).toBe(`Published "Moon Hop": https://ohmygame.example/g/game-1\nListed: anyone can find it in OhMyGame's community.`);

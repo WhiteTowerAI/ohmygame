@@ -983,3 +983,13 @@ button.project-name > svg {
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
 }
+
+/* The cover the community and link previews will show. */
+.share-cover {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
