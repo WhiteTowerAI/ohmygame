@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import path from "node:path";
-import { act } from "react";
+import { act, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Edge, Node } from "@xyflow/react";
+import { ReactFlowProvider, type Edge, type Node } from "@xyflow/react";
 import type { EditorCanvas } from "../src/renderer/editor-canvas.js";
-import type { AssetCanvasNode, ProjectState } from "../src/shared/contracts.js";
+import type { AssetCanvasNode, ImageModel, ProjectState, ToolJob } from "../src/shared/contracts.js";
 import type { CanvasOp } from "../src/shared/canvas-core/ops.js";
 import type { CanvasBoardDetail, CanvasOpsEvent } from "../src/shared/canvas-workspace.js";
 
@@ -13,7 +13,27 @@ type CanvasProps = Parameters<typeof EditorCanvas<Node>>[0];
 const captured = { props: undefined as CanvasProps | undefined };
 vi.doMock(path.resolve("src/renderer/editor-canvas.tsx"), async (original) => ({
   ...(await original<typeof import("../src/renderer/editor-canvas.js")>()),
-  EditorCanvas: (props: CanvasProps) => { captured.props = props; return <div className="react-flow" />; },
+  // Draws each node's body, as React Flow would, without laying them out.
+  EditorCanvas: (props: CanvasProps) => {
+    captured.props = props;
+    return <ReactFlowProvider><div className="react-flow">{props.nodes.map((node) => {
+      const Body = props.nodeTypes![node.type!] as ComponentType<{ id: string; data: unknown; selected: boolean }>;
+      return <div key={node.id} data-id={node.id}><Body id={node.id} data={node.data} selected={Boolean(node.selected)} /></div>;
+    })}</div></ReactFlowProvider>;
+  },
+}));
+const model: ImageModel = { provider: "studio", providerName: "Studio", id: "painter", name: "Painter", protocol: "openai-images", sizes: [], generationOptions: [{ resolution: "1K", aspectRatio: "1:1" }], supportsReferenceImage: false, maxOutputs: 1 };
+vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
+  ...(await original<typeof import("../src/renderer/api.js")>()),
+  listImageModelCatalog: async () => ({ models: [model], providers: [], defaultModel: { provider: "studio", id: "painter" } }),
+  listVideoModelCatalog: async () => ({ models: [], providers: [] }),
+  listAudioModelCatalog: async () => ({ models: [], providers: [] }),
+  listModel3DCatalog: async () => ({ models: [], providers: [] }),
+  listModel3DOperations: async () => [],
+}));
+vi.doMock(path.resolve("src/renderer/agent-model-catalog.ts"), async (original) => ({
+  ...(await original<typeof import("../src/renderer/agent-model-catalog.js")>()),
+  useTextModels: () => ({ models: [], status: "ready" }),
 }));
 const sent: CanvasOp[][] = [];
 let detail: CanvasBoardDetail;
@@ -22,30 +42,37 @@ vi.doMock(path.resolve("src/renderer/canvas-api.ts"), async (original) => ({
   getCanvasBoard: async (_project: string, _board: string, known?: string) => known === detail.revision ? undefined : structuredClone(detail),
   sendCanvasOps: async (_project: string, _board: string, ops: CanvasOp[]) => { sent.push(ops); const from = detail.revision; detail = { ...detail, revision: String(Number(from) + 1) }; return { from, revision: detail.revision }; },
   saveCanvasBoardView: async () => {},
+  listCanvasJobs: async () => jobs,
+  generateCanvasMedia: async (_project: string, boardId: string, nodeId: string) => { started.push({ nodeId, sent: sent.length }); return job(nodeId, "running"); },
 }));
+let jobs: ToolJob[] = [];
+const started: Array<{ nodeId: string; sent: number }> = [];
+const job = (nodeId: string, status: ToolJob["status"], more: Partial<ToolJob> = {}): ToolJob => ({ id: `${nodeId}-${status}`, toolId: "generate-image", createdAt: "2026-12-04T00:00:00Z", status, title: "Knight", context: { projectId: "p1", boardId: "main", nodeId }, ...more });
 let event: (event: CanvasOpsEvent) => void = () => {};
+let jobsChanged: () => void = () => {};
 vi.doMock(path.resolve("src/renderer/canvas-sync.ts"), () => ({
   followCanvasOps: (_project: string, listener: typeof event) => { event = listener; return () => {}; },
-  followCanvasChanges: () => () => {},
+  followCanvasChanges: (_project: string, scope: string, listener: () => void) => { if (scope === "jobs") jobsChanged = listener; return () => {}; },
 }));
 
-const { CanvasBoardEditorV2 } = await import("../src/renderer/canvas-editor-v2.js");
+const { CanvasBoardEditorV2, formOffset } = await import("../src/renderer/canvas-editor-v2.js");
 
 const nodes: AssetCanvasNode[] = [
   { id: "brief", type: "text", position: { x: 0, y: 0 }, width: 300, height: 190, data: { text: "A knight", instruction: "" } },
   { id: "notes", type: "text", position: { x: 700, y: 0 }, width: 300, height: 190, data: { text: "", instruction: "", references: [{ type: "node", nodeId: "brief" }] } },
   // A group listed after what it holds is still drawn behind it.
   { id: "hero", type: "group", position: { x: 0, y: 400 }, width: 600, height: 400, data: { name: "Hero" } },
+  { id: "render", type: "image", position: { x: 1100, y: 0 }, data: { prompt: "Knight", promptSource: { type: "node", nodeId: "brief" }, model: { provider: "studio", id: "painter" }, params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } },
 ];
 const project = { id: "p1", type: "asset-canvas" } as ProjectState;
 let root: ReturnType<typeof createRoot>, container: HTMLDivElement;
 const flowNodes = () => captured.props!.nodes;
-const flush = async () => { await act(async () => { await vi.runAllTimersAsync(); }); };
+const flush = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(1_000); }); };
 
 describe("the new canvas editor", () => {
   beforeEach(async () => {
     vi.useFakeTimers();
-    sent.length = 0;
+    sent.length = 0; started.length = 0; jobs = [];
     detail = { revision: "1", board: { id: "main", version: 2, viewport: { width: 1280, height: 720 }, nodes: structuredClone(nodes), edges: [], editorLayout: { version: 1, nodes: {}, viewport: { x: 0, y: 0, zoom: 1 }, view: "canvas" } } };
     container = document.createElement("div");
     document.body.append(container);
@@ -56,8 +83,8 @@ describe("the new canvas editor", () => {
   afterEach(() => { act(() => root.unmount()); container.remove(); vi.useRealTimers(); });
 
   it("draws the board from its nodes, groups first, with a line for what each node reads", () => {
-    expect(flowNodes().map((node) => node.id)).toEqual(["brief", "notes", "hero"]);
-    expect(captured.props!.edges!.map((edge: Edge) => [edge.source, edge.target])).toEqual([["brief", "notes"]]);
+    expect(flowNodes().map((node) => node.id)).toEqual(["brief", "notes", "hero", "render"]);
+    expect(captured.props!.edges!.map((edge: Edge) => [edge.source, edge.target])).toEqual([["brief", "notes"], ["brief", "render"]]);
     expect(captured.props!.defaultViewport).toEqual({ x: 0, y: 0, zoom: 1 });
   });
 
@@ -70,7 +97,7 @@ describe("the new canvas editor", () => {
     act(() => captured.props!.onNodeDragStop?.({} as never, flowNodes()[0]!, [flowNodes().find((node) => node.id === "brief")!]));
     await flush();
     expect(sent).toEqual([[{ op: "update-node", id: "brief", patch: { position: { x: 100, y: 100 }, parentId: "hero" } }]]);
-    expect(flowNodes().map((node) => [node.id, node.parentId])).toEqual([["hero", undefined], ["brief", "hero"], ["notes", undefined]]);
+    expect(flowNodes().map((node) => [node.id, node.parentId])).toEqual([["hero", undefined], ["brief", "hero"], ["notes", undefined], ["render", undefined]]);
     act(() => { container.querySelector<HTMLElement>(".canvas-surface")!.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, ctrlKey: true, bubbles: true })); });
     await flush();
     expect(sent[1]).toEqual([{ op: "update-node", id: "brief", patch: { position: { x: 0, y: 0 }, parentId: null } }]);
@@ -79,8 +106,8 @@ describe("the new canvas editor", () => {
   it("removes a node with what reads it, and connects one node to another", async () => {
     act(() => captured.props!.onDelete?.({ nodes: [flowNodes()[0]!], edges: captured.props!.edges! }));
     await flush();
-    expect(sent[0]).toEqual(expect.arrayContaining([{ op: "remove-node", id: "brief" }, { op: "update-node", id: "notes", patch: { data: { references: [] } } }]));
-    expect(sent[0]).toHaveLength(2);
+    expect(sent[0]).toEqual(expect.arrayContaining([{ op: "remove-node", id: "brief" }, { op: "update-node", id: "notes", patch: { data: { references: [] } } }, { op: "update-node", id: "render", patch: { data: { promptSource: null } } }]));
+    expect(sent[0]).toHaveLength(3);
     expect(captured.props!.isValidConnection?.({ source: "notes", target: "hero", sourceHandle: null, targetHandle: null })).toBe(false);
     act(() => captured.props!.onConnect?.({ source: "notes", target: "notes", sourceHandle: null, targetHandle: null }));
     await flush();
@@ -92,4 +119,69 @@ describe("the new canvas editor", () => {
     expect(flowNodes().map((node) => node.id)).toContain("idea");
     expect(sent).toEqual([]);
   });
+
+  it("sends typing in a node's form as one change, then runs it and shows how the run went", async () => {
+    select("render");
+    const prompt = node("render").querySelector<HTMLTextAreaElement>('textarea[aria-label="Image prompt"]')!;
+    type(prompt, "Knight,"); type(prompt, "Knight, front view");
+    await flush();
+    expect(sent).toEqual([[{ op: "update-node", id: "render", patch: { data: { prompt: "Knight," } } }, { op: "update-node", id: "render", patch: { data: { prompt: "Knight, front view" } } }]]);
+    act(() => node("render").querySelector<HTMLButtonElement>('button[aria-label="Generate image"]')!.click());
+    await flush();
+    // The prompt reached the daemon before the run started.
+    expect(started).toEqual([{ nodeId: "render", sent: 1 }]);
+    expect(node("render").querySelector(".canvas-media-generation")).not.toBeNull();
+    jobs = [job("render", "failed", { error: "The provider refused the prompt" })];
+    await act(async () => { jobsChanged(); });
+    await flush();
+    const status = node("render").querySelector(".canvas-node-status")!;
+    expect([status.textContent, status.getAttribute("title")]).toEqual(["Failed", "The provider refused the prompt"]);
+    expect(node("render").querySelector(".canvas-media-generation")).toBeNull();
+  });
+
+  it("marks a node out of date when what it read has changed since its run", async () => {
+    act(() => event({ boardId: "main", from: "1", revision: "2", ops: [{ op: "update-node", id: "render", patch: { data: { assetId: "made" } } }] }));
+    jobs = [job("render", "succeeded", { upstream: { brief: "an older brief" } })];
+    await act(async () => { jobsChanged(); });
+    await flush();
+    expect(node("render").querySelector(".canvas-node-stale")?.textContent).toBe("Out of date");
+    expect(node("brief").querySelector(".canvas-node-stale")).toBeNull();
+  });
+
+  it("adds a generation node with the default model", async () => {
+    act(() => captured.props!.onOpenMenu?.({ kind: "add", screenPosition: { x: 10, y: 10 }, flowPosition: { x: 40, y: 1200 } }));
+    act(() => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent === "Image")!.click());
+    await flush();
+    expect(sent[0]).toEqual([{ op: "add-node", node: expect.objectContaining({ type: "image", position: { x: 40, y: 1200 }, data: expect.objectContaining({ model: { provider: "studio", id: "painter" }, params: { resolution: "1K", aspectRatio: "1:1" } }) }) }]);
+  });
 });
+
+describe("a node's form opening", () => {
+  const box = (left: number, top: number, width: number, height: number) => new DOMRect(left, top, width, height);
+  const surface = box(0, 0, 1000, 800), toolbar = box(400, 740, 200, 44);
+  it("pans up past the toolbar, or the board's edge, only as far as needed", () => {
+    expect(formOffset(box(450, 600, 300, 200), surface, toolbar)).toEqual({ x: 0, y: -76 });
+    expect(formOffset(box(40, 600, 300, 200), surface, toolbar)).toEqual({ x: 0, y: -16 });
+    expect(formOffset(box(100, 300, 300, 200), surface, toolbar)).toEqual({ x: 0, y: 0 });
+  });
+  it("keeps the top of a form taller than the board in view, and pans in from the side", () => {
+    expect(formOffset(box(100, 100, 300, 900), surface)).toEqual({ x: 0, y: -84 });
+    expect(formOffset(box(900, 100, 300, 200), surface)).toEqual({ x: -216, y: 0 });
+  });
+});
+
+function node(id: string): HTMLElement {
+  return container.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+}
+
+function select(id: string): void {
+  act(() => captured.props!.onNodesChange?.([{ type: "select", id, selected: true }]));
+}
+
+/** Types into a controlled field, as a person would. */
+function type(field: HTMLTextAreaElement, value: string): void {
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}

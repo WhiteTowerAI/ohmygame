@@ -22,7 +22,10 @@ project. Its store (`src/renderer/canvas-board-store.ts`) shows each change at
 once, sends one batch at a time, applies the events in revision order, reads
 the board again after a gap or a file edit, and undoes by sending the reverse
 operations. `PUT .../boards/:boardId/view` keeps where this computer shows a
-board, apart from the board and its revision.
+board, apart from the board and its revision. Its generation nodes use the same
+forms as the editor (`src/renderer/canvas-generation-nodes.tsx`) and start their
+runs with the same generate route once the store has sent what was typed; a
+node's latest job shows on it, waiting and failed runs in its header.
 
 The agent can initialize a canvas when design or asset work needs it, without
 requiring the user to open Design first.

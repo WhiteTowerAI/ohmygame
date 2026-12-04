@@ -3652,6 +3652,8 @@ const zhCN: typeof en = {
       plugins: "插件",
     },
     stale: "需要更新",
+    queued: "排队中",
+    failed: "失败",
     staleHint: "它读取的内容在上次运行后变了。点击后可选择是否重新运行它和后面的节点。",
     regenerateFrom: "从这里重新生成",
     regenerateTitle: "重新运行这个节点和后面的节点？",

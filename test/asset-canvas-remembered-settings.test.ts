@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ImageModel, VideoModel, Model3DModel } from "../src/shared/contracts.js";
 import type { AudioModel } from "../src/shared/audio.js";
-import { applyRememberedSettings, nodeGenerationSettings } from "../src/renderer/asset-canvas-workspace.js";
+import { applyRememberedSettings, nodeGenerationSettings } from "../src/renderer/canvas-node-flow.js";
 import { seedanceModels } from "../src/daemon/seedance-models.js";
 import { videoReferenceLimit } from "../src/shared/video-references.js";
 

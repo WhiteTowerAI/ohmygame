@@ -10,6 +10,8 @@ export interface CanvasNodeDetails {
   rename?: (name?: string) => void;
   /** Its output came from inputs that have changed since; the button runs it and what follows again. */
   stale?: { regenerate?: () => void };
+  /** Where its run is, when that isn't shown on the node itself: waiting to start, or failed and why. */
+  status?: { label: string; detail?: string; tone?: "danger" };
 }
 
 /** A missing result leaves the stored title, including an automatic or localized one, untouched. */
@@ -61,6 +63,7 @@ export function CanvasNodeLabel({ icon: Icon, label, details, titleEditor, trail
     <Icon size={14} />
     {details?.rename ? <CanvasNodeRenameInput name={title || label} placeholder={label} onFinish={details.rename} /> : title ? <span title={title}>{title}</span> : titleEditor ?? <span title={label}>{label}</span>}
     {trailing ? <div className="canvas-node-meta">{trailing}</div> : null}
+    {details?.status ? <small className={`canvas-node-status${details.status.tone ? ` is-${details.status.tone}` : ""}`} role="status" title={details.status.detail}>{details.status.label}</small> : null}
     {details?.stale ? <button className="canvas-node-stale nodrag" type="button" disabled={!details.stale.regenerate} title={t("assetCanvas.staleHint")} onClick={details.stale.regenerate}><RefreshCw size="xs" /><span>{t("assetCanvas.stale")}</span></button> : null}
     {details && !details.rename ? <button className="canvas-node-details nodrag" type="button" title={t("common.rename")} aria-label={t("canvasNode.renameNode", { label: title || label })} onClick={details.edit}><Pencil size="xs" /></button> : null}
   </header>;
