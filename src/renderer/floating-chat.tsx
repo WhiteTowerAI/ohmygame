@@ -133,7 +133,7 @@ export function FloatingChat({ turnCount, thread, running, attention, onExpand, 
           <IconButton size="sm" label={t("floatingChat.fold")} onClick={fold}><ChevronDown size="sm" /></IconButton>
         </div>
       )}
-      {shown ? <div ref={threadRef} className="floating-chat-thread timeline">{thread(since)}</div> : null}
+      {shown ? <div ref={threadRef} className="floating-chat-thread timeline scroll-on-hover">{thread(since)}</div> : null}
       {/* Folded, the composer stays here, out of sight, so it keeps its state. */}
       <div ref={holder} className="floating-chat-input" hidden={folded} />
     </div>
