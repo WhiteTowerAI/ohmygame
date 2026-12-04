@@ -50,6 +50,10 @@ describe("cutout", () => {
     expect(at(cutout(scene(), { all: true }).picture, 30, 15)[3]).toBe(0);
     const trimmed = cutout(scene(), { trim: true }).picture;
     expect([trimmed.width, trimmed.height]).toEqual([35, 15]);
+    // A sprite already cut out (as gen --transparent leaves it) is only cropped (H1 in M8: agents asked for this).
+    const again = cutout(cutout(scene()).picture, { trim: true });
+    expect(again).toMatchObject({ trimmedOnly: true, removed: 0, picture: { width: 35, height: 15 } });
+    expect(() => cutout(cutout(scene()).picture)).toThrow("already transparent");
   });
 
   test("a picture without a flat background is refused", () => {

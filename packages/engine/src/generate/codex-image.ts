@@ -211,6 +211,13 @@ export interface CodexImageOptions {
 /** True when there is a Codex to run. */
 export const codexFound = (options: CodexImageOptions) => !!options.command || path.isAbsolute(codexPath());
 
+/** The sizes Codex's image generation makes, by the ratio people name them with. */
+const SHAPES: Record<string, string> = {
+  "1:1": "Make it a square picture, 1024×1024.",
+  "3:2": "Make it a landscape picture, 1536×1024.",
+  "2:3": "Make it a portrait picture, 1024×1536.",
+};
+
 export function codexImageEntry(options: CodexImageOptions = {}): Entry {
   return defineEntry({
     name: "codex_image",
@@ -224,6 +231,7 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
     input: Type.Object({
       prompt: Type.String({ minLength: 1, description: "What to draw" }),
       model: Type.Union([Type.Literal("codex-image", { title: "Codex Image" })], { default: "codex-image", description: "Codex's image model" }),
+      aspectRatio: Type.Optional(Type.Union(Object.keys(SHAPES).map((ratio) => Type.Literal(ratio)), { description: "Square 1:1, landscape 3:2 or portrait 2:3: the sizes Codex draws" })),
       images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 8, description: "Reference pictures in the project" })),
     }),
     async cost() {
@@ -238,7 +246,9 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
         return full;
       });
       context.progress("Codex is drawing");
-      const { bytes, revisedPrompt } = await generate(options.command ?? [codexPath()], input.prompt, images, context.signal);
+      // Codex picks the size from what it's asked; the shape goes in the request, as its own sizes.
+      const prompt = input.aspectRatio ? `${input.prompt.trim()}\n\n${SHAPES[input.aspectRatio]}` : input.prompt;
+      const { bytes, revisedPrompt } = await generate(options.command ?? [codexPath()], prompt, images, context.signal);
       const type = pictureType(bytes);
       if (!type) throw new EngineError("failed", "Codex returned something that isn't a PNG, JPEG or WebP picture");
       const name = `codex-${new Date().toLocaleDateString("sv-SE")}-${createHash("sha256").update(bytes).digest("hex").slice(0, 10)}.${type}`;

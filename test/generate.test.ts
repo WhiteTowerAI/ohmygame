@@ -94,7 +94,7 @@ describe("with plugins", () => {
     await start();
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/oil" })).rejects.toMatchObject({ body: { code: "not_found", next: "omg models image" } });
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", resolution: "2K" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "pics/sketch takes no resolution." } });
-    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", aspectRatio: "4:3" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", aspectRatio: "4:3" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "pics/sketch takes aspect ratio 1:1, 16:9, not 4:3." } });
     await expect(client().run("gen_video", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "unavailable" } });
   });
 
@@ -158,14 +158,17 @@ describe("on the canvas", () => {
         { op: "connect", from: "note", to: "hero" },
         { op: "add", type: "image", id: "odd", data: { prompt: "x", model: { provider: "acme", id: "x" } } },
         { op: "add", type: "image", id: "later", data: { prompt: "y", model: { provider: "codex-cli", id: "codex-image" } } },
+        // A shape Codex Image doesn't draw: the node runs at its own size.
+        { op: "add", type: "image", id: "wide", data: { prompt: "a wide sky", model: { provider: "codex-cli", id: "codex-image" }, params: { aspectRatio: "16:9" } } },
         { op: "connect", from: "odd", to: "later" },
       ],
     });
-    const ran = await client().run("canvas_gen", { nodes: ["hero", "odd", "later"] });
+    const ran = await client().run("canvas_gen", { nodes: ["hero", "odd", "later", "wide"] });
     expect(ran.text.split("\n")).toEqual([
       "hero: .ohmygame/media/plugins/pics/drawing.png",
       "odd: failed: No image model acme/x. Models: codex/codex-image, pics/sketch, pics/paint.",
       "later: failed: Node later reads a node with nothing made yet. Generate that one first.",
+      expect.stringMatching(/^wide: \.ohmygame\/media\/codex\/codex-.+\.png$/),
     ]);
     const hero = boardFile().nodes.find((node) => node.id === "hero")!;
     // The node's own settings stay; what ran read the note too.
@@ -197,6 +200,9 @@ describe("Codex Image", () => {
     expect(thread.config).toMatchObject({ "features.shell_tool": false, "features.image_generation": true, "mcp_servers.mine.enabled": false, web_search: "disabled" });
     expect(thread.cwd).not.toBe(game);
     expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship" }, context())).toEqual({ model: "Codex Image", free: true, note: "No extra cost: it runs on your own Codex sign-in." });
+    // Its three sizes, asked for in the request; others are refused with what it takes (H1 in M8: every agent asked for one).
+    expect((await client().run("gen_image", { prompt: "a tall sky", aspectRatio: "2:3" })).data).toMatchObject({ revisedPrompt: "a tall sky\n\nMake it a portrait picture, 1024×1536." });
+    await expect(client().run("gen_image", { prompt: "a sky", aspectRatio: "9:16" })).rejects.toMatchObject({ body: { message: "codex/codex-image takes aspect ratio 1:1, 3:2, 2:3, not 9:16." } });
   });
 
   test("says why when Codex makes no picture, is too old, or isn't there", async () => {

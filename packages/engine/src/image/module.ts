@@ -20,6 +20,7 @@ export interface CutoutDone {
   height: number;
   /** Set when the name asked for didn't end in .png. */
   renamed: boolean;
+  trimmedOnly?: boolean;
 }
 
 /** Removes `source`'s flat background into `target` (always a PNG). */
@@ -29,12 +30,13 @@ export async function cutoutFile(source: string, target: string, options: Cutout
   const result = cutout(await readPicture(source), options);
   await mkdir(path.dirname(target), { recursive: true });
   await writePicture(target, result.picture);
-  return { file: target, background: result.background, removed: result.removed, width: result.picture.width, height: result.picture.height, renamed };
+  return { file: target, background: result.background, removed: result.removed, width: result.picture.width, height: result.picture.height, renamed, ...(result.trimmedOnly ? { trimmedOnly: true } : {}) };
 }
 
 /** One line about a cutout, for command output. */
 export function describeCutout(done: CutoutDone, cwd: string): string {
   const where = path.relative(cwd, done.file) || path.basename(done.file);
+  if (done.trimmedOnly) return `Its edges were already transparent, so it was only cropped: ${where}, ${done.width}×${done.height}${done.renamed ? ", saved as PNG" : ""}.`;
   const share = Math.round(done.removed * 100);
   const lines = [`Removed the ${done.background} background (${share}% of the picture): ${where}, ${done.width}×${done.height}${done.renamed ? ", saved as PNG" : ""}.`];
   if (done.removed < 0.01) lines.push("Almost nothing was removed: the background may not be one flat color. Look at the result.");

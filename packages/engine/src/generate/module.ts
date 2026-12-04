@@ -186,7 +186,12 @@ function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
   const result: Record<string, unknown> = choice.id ? { model: choice.id } : {};
   for (const [key, item] of Object.entries(asked)) {
     if (item === undefined) continue;
-    if (!(key in properties)) throw new EngineError("invalid_input", `${choice.model} takes no ${key === "aspectRatio" ? "aspect ratio" : key}.`, { next: `omg ${choice.entry.descriptor.command.join(" ")} --help` });
+    const what = key === "aspectRatio" ? "aspect ratio" : key;
+    const next = { next: `omg ${choice.entry.descriptor.command.join(" ")} --help` };
+    if (!(key in properties)) throw new EngineError("invalid_input", `${choice.model} takes no ${what}.`, next);
+    // Said here, with what it does take, so a second try can get it right.
+    const allowed = choices(properties[key]);
+    if (allowed && typeof item === "string" && !allowed.includes(item)) throw new EngineError("invalid_input", `${choice.model} takes ${what} ${allowed.join(", ")}, not ${item}.`, next);
     result[key] = item;
   }
   if (value.transparent && typeof result.prompt === "string") result.prompt = `${result.prompt.trim().replace(/[.\s]*$/, ".")} ${ON_MAGENTA}`;
@@ -311,7 +316,10 @@ function fitted(choice: Choice, value: GenInput): GenInput {
   if (choice.via === "legacy") return value;
   const properties = propertiesOf(choice.entry.descriptor);
   const kept = { ...value } as Record<string, unknown>;
-  for (const key of ["aspectRatio", "resolution", "seconds", "images"]) if (!(key in properties)) delete kept[key];
+  for (const key of ["aspectRatio", "resolution", "seconds", "images"]) {
+    const allowed = choices(properties[key]);
+    if (!(key in properties) || (allowed && typeof kept[key] === "string" && !allowed.includes(kept[key]))) delete kept[key];
+  }
   return kept as GenInput;
 }
 

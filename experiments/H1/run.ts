@@ -4,10 +4,11 @@
 //   node experiments/H1/run.ts <arm>
 //
 // Arms: claude-bare (Claude Code, omg on PATH, no Skill), claude-skill (plus the
-// Skill), codex-mcp (Codex, omg mcp plus the Skill). Needs OMG_LEGACY_ROOT.
+// Skill), codex-mcp (Codex, omg mcp plus the Skill). With OMG_LEGACY_ROOT the OhMyGame app generates (M1–M7);
+// without it Next does (M8): Codex Image, with a temp CODEX_HOME holding only a copy of auth.json.
 // Output goes to experiments/H1/raw/<time>-<arm>/ (not committed).
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -17,10 +18,7 @@ if (!arms.includes(arm)) {
   console.error(`Usage: run.ts ${arms.join("|")}`);
   process.exit(2);
 }
-if (!process.env.OMG_LEGACY_ROOT) {
-  console.error("Set OMG_LEGACY_ROOT to an OhMyGame checkout.");
-  process.exit(2);
-}
+const legacyRoot = process.env.OMG_LEGACY_ROOT;
 
 const root = path.resolve(import.meta.dirname, "../..");
 execFileSync("cargo", ["build", "-q", "--release", "--manifest-path", path.join(root, "crates/omg/Cargo.toml")], { stdio: "inherit" });
@@ -34,8 +32,14 @@ const home = path.join(work, "omg-home");
 mkdirSync(run, { recursive: true });
 mkdirSync(game, { recursive: true });
 mkdirSync(home, { recursive: true });
+// The engine's Codex (Codex Image): its own home, so pictures and records don't land in this person's.
+const codexHome = path.join(work, "codex-home");
+mkdirSync(codexHome);
+copyFileSync(path.join(os.homedir(), ".codex/auth.json"), path.join(codexHome, "auth.json"));
 const task = readFileSync(path.join(import.meta.dirname, "task.md"), "utf8").trim();
-const env = { ...process.env, OMG_HOME: home, OMG_NODE: process.execPath, PATH: `${bin}:${process.env.PATH}` };
+const env: Record<string, string | undefined> = { ...process.env, OMG_HOME: home, OMG_NODE: process.execPath, PATH: `${bin}:${process.env.PATH}` };
+// Claude doesn't read CODEX_HOME, so the engine it starts gets it; Codex keeps its own and passes this one to omg mcp.
+if (arm !== "codex-mcp") env.CODEX_HOME = codexHome;
 const skill = path.join(root, "skills/ohmygame");
 
 let command: string[];
@@ -46,7 +50,7 @@ if (arm === "codex-mcp") {
     "-c", `mcp_servers.ohmygame.command=${JSON.stringify(omg)}`,
     "-c", 'mcp_servers.ohmygame.args=["mcp"]',
     "-c", 'mcp_servers.ohmygame.default_tools_approval_mode="approve"',
-    "-c", `mcp_servers.ohmygame.env={OMG_HOME=${JSON.stringify(home)},OMG_LEGACY_ROOT=${JSON.stringify(process.env.OMG_LEGACY_ROOT)},OMG_NODE=${JSON.stringify(process.execPath)}}`,
+    "-c", `mcp_servers.ohmygame.env={OMG_HOME=${JSON.stringify(home)},${legacyRoot ? `OMG_LEGACY_ROOT=${JSON.stringify(legacyRoot)},` : ""}CODEX_HOME=${JSON.stringify(codexHome)},OMG_NODE=${JSON.stringify(process.execPath)}}`,
     "-c", "mcp_servers.ohmygame.tool_timeout_sec=120",
     task,
   ];
@@ -84,7 +88,7 @@ if (existsSync(path.join(game, "index.html"))) {
     finalCheck = { failed: cause instanceof Error ? cause.message.split("\n")[0] : String(cause) };
   }
 }
-execFileSync(omg, ["stop", "--no-start"], { env, stdio: "ignore" });
+execFileSync(omg, ["stop", "--no-start"], { env: { ...env, CODEX_HOME: codexHome }, stdio: "ignore" });
 
 const events = readFileSync(path.join(run, "transcript.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => {
   try {
@@ -96,7 +100,8 @@ const events = readFileSync(path.join(run, "transcript.jsonl"), "utf8").split("\
 const agent = arm === "codex-mcp" ? codexStats(events) : claudeStats(events);
 const html = path.join(game, "index.html");
 const page = existsSync(html) ? readFileSync(html, "utf8") : "";
-const generated = listFiles(path.join(game, ".ohmygame/media/generated"));
+// The app put generations in media/generated; Next puts each model's in media/<who>.
+const generated = listFiles(path.join(game, ".ohmygame/media"), true);
 const referenced = [...page.matchAll(/["'`]([^"'`]+\.(?:png|jpe?g|webp))["'`]/g)].map((match) => match[1]!);
 const missing = referenced.filter((file) => !existsSync(path.join(game, file)));
 const result = {
@@ -105,7 +110,8 @@ const result = {
   seconds,
   agent,
   engineCalls: countBy(jobs.map((job) => `${job.entry}:${job.status}`)),
-  generations: jobs.filter((job) => job.entry.startsWith("legacy_generate")).length,
+  generations: jobs.filter((job) => /^(legacy_generate|gen_|codex_image)/.test(job.entry)).length,
+  generatedBy: legacyRoot ? "the OhMyGame app" : "Next",
   // Listed before the final check, so these are the agent's own.
   playtests: jobs.filter((job) => job.entry === "play").length,
   hook: page.includes("__OHMYGAME_PLAYTEST__") || listFiles(game).some((file) => file.endsWith(".js") && readFileSync(path.join(game, file), "utf8").includes("__OHMYGAME_PLAYTEST__")),
@@ -155,6 +161,7 @@ function countBy(values: string[]): Record<string, number> {
   return counts;
 }
 
-function listFiles(folder: string): string[] {
-  return existsSync(folder) ? readdirSync(folder).sort() : [];
+function listFiles(folder: string, deep = false): string[] {
+  if (!existsSync(folder)) return [];
+  return deep ? (readdirSync(folder, { recursive: true }) as string[]).filter((file) => /\.(png|jpe?g|webp|glb|mp3|wav|mp4)$/i.test(file)).sort() : readdirSync(folder).sort();
 }

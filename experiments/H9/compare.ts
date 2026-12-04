@@ -1,7 +1,9 @@
 // H9 task 6: the H1 task (task.md) done through a chat, as the web's chat panel does it, to compare with H1's
 // command-line runs. Runs one agent in its own folder, engine home and Codex home, in the system temp dir:
 //
-//   OMG_LEGACY_ROOT=<OhMyGame checkout> node experiments/H9/compare.ts claude|codex
+//   [OMG_LEGACY_ROOT=<OhMyGame checkout>] node experiments/H9/compare.ts claude|codex
+//
+// With OMG_LEGACY_ROOT the OhMyGame app generates; without it Next does (M8).
 //
 // It plays the person: sends the task with `omg chat send`, and answers every question as it shows up, "always"
 // when offered, else "yes". Then it measures the run as experiments/H1/run.ts does, adds what the chat asked,
@@ -17,10 +19,6 @@ import { launchBrowser } from "../../packages/engine/src/index.ts";
 const agent = process.argv[2] ?? "";
 if (agent !== "claude" && agent !== "codex") {
   console.error("Usage: compare.ts claude|codex");
-  process.exit(2);
-}
-if (!process.env.OMG_LEGACY_ROOT) {
-  console.error("Set OMG_LEGACY_ROOT to an OhMyGame checkout.");
   process.exit(2);
 }
 const LIMIT_MS = 20 * 60_000;
@@ -126,7 +124,7 @@ try {
     errors: items.filter((item) => item.kind === "note").map((item) => item.text),
     // From the chat's steps: the engine's job list fills up with this script's own `chat show` calls.
     steps: countBy(titles.map((title) => title.replace(/^(Ran omg \S+(?: \S+)?|Ran|Used OhMyGame: \w+|\w+).*$/, "$1"))),
-    generated: listFiles(path.join(game, ".ohmygame/media/generated")).length,
+    generated: existsSync(path.join(game, ".ohmygame/media")) ? (readdirSync(path.join(game, ".ohmygame/media"), { recursive: true }) as string[]).filter((file) => /\.(png|jpe?g|webp)$/i.test(file)).length : 0,
     playtests: titles.filter((title) => /^Ran omg play|^Used OhMyGame: play/.test(title)).length,
     hook: sources.includes("__OHMYGAME_PLAYTEST__"),
     finalCheck,

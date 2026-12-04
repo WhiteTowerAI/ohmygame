@@ -35,6 +35,8 @@ export interface CutoutResult {
   background: string;
   /** Share of pixels made fully transparent, 0–1. */
   removed: number;
+  /** The edges were already transparent and only the crop was asked for (`trim`). */
+  trimmedOnly?: boolean;
 }
 
 const DEFAULT_TOLERANCE = 40;
@@ -43,6 +45,8 @@ export function cutout(source: Picture, options: CutoutOptions = {}): CutoutResu
   const { width, height } = source;
   const data = Uint8Array.from(source.data);
   const tolerance = options.tolerance ?? DEFAULT_TOLERANCE;
+  // A sprite already cut out, as `gen --transparent` makes them: cropping is all that is left to do.
+  if (options.trim && transparentEdges(source)) return { picture: trim(source), background: "", removed: 0, trimmedOnly: true };
   const background = borderColor(source);
   const distance = (index: number) =>
     Math.max(Math.abs(data[index]! - background[0]), Math.abs(data[index + 1]! - background[1]), Math.abs(data[index + 2]! - background[2]));
@@ -108,6 +112,23 @@ export function cutout(source: Picture, options: CutoutOptions = {}): CutoutResu
 }
 
 /** The most common color along the border, averaged within its bucket. Refuses a border with no main color. */
+/** Whether most of the picture's edge is fully transparent. */
+function transparentEdges({ width, height, data }: Picture): boolean {
+  let clear = 0;
+  let all = 0;
+  for (let x = 0; x < width; x++)
+    for (const y of [0, height - 1]) {
+      all++;
+      if (data[(y * width + x) * 4 + 3] === 0) clear++;
+    }
+  for (let y = 0; y < height; y++)
+    for (const x of [0, width - 1]) {
+      all++;
+      if (data[(y * width + x) * 4 + 3] === 0) clear++;
+    }
+  return clear > all / 2;
+}
+
 function borderColor({ width, height, data }: Picture): [number, number, number] {
   const buckets = new Map<number, { count: number; sum: [number, number, number] }>();
   let total = 0;
@@ -133,7 +154,7 @@ function borderColor({ width, height, data }: Picture): [number, number, number]
     add(y * width + width - 1);
   }
   const best = [...buckets.values()].sort((a, b) => b.count - a.count)[0];
-  if (!best) throw new EngineError("conflict", "The picture's edges are already transparent; there is no background to remove.");
+  if (!best) throw new EngineError("conflict", "The picture's edges are already transparent; there is no background to remove. --trim crops it to the sprite.");
   if (best.count / total < 0.5)
     throw new EngineError("conflict", "The picture's edges are not one color, so there is no flat background to remove. Generate it on a plain color (`omg gen image --transparent`).");
   return best.sum.map((value) => Math.round(value / best.count)) as [number, number, number];
