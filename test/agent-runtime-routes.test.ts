@@ -991,6 +991,29 @@ describe("coding agent routes", () => {
     ).toEqual(["sonnet", "haiku"]);
   });
 
+  it.skipIf(process.platform === "win32")("lists Claude models signed in only through user settings", async () => {
+    // The sign-in lives in ~/.claude/settings.json's env: without the user
+    // settings, Claude Code falls back to an expired claude.ai session and exits.
+    const { call, claude } = await start(
+      FAKE_CLAUDE.replace(
+        'const readline = require("node:readline");',
+        `const sources = args.includes("--setting-sources") ? args[args.indexOf("--setting-sources") + 1] : "user,project,local";
+if (!sources.split(",").includes("user")) { console.error("Your Claude session has expired. Sign in again to continue (claude auth login)."); process.exit(1); }
+const readline = require("node:readline");`,
+      ),
+    );
+    await call("PATCH", "/agent-runtimes/claude-code-cli", {
+      binaryPath: claude,
+      enabled: true,
+    });
+    const catalog = await call<AgentModelCatalog>("GET", "/models?runtimes=1");
+    expect(
+      catalog.body.models
+        .filter((model) => isAgentRuntimeId(model.provider))
+        .map((model) => model.id),
+    ).toEqual(["sonnet", "haiku"]);
+  });
+
   it.skipIf(process.platform === "win32")("keeps arbitrary native efforts and defaults out of Pi settings and unrelated models", async () => {
     const { call, claude } = await start(
       FAKE_CLAUDE.replace(
