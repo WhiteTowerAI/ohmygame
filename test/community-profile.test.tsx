@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     state: { status: "signed-in", user: { id: "creator", name: "creator" } },
     requestAccessToken: vi.fn(async () => "token"),
     currentAccessToken: vi.fn(async () => undefined),
+    openSignIn: vi.fn(),
   },
   own: vi.fn(),
   projects: vi.fn<() => Promise<ProjectState[]>>(),
@@ -541,18 +542,15 @@ describe("creator profile", () => {
     ).not.toBeNull();
   });
 
-  it("likes public profile cards anonymously without opening sign-in", async () => {
+  it("asks a signed-out visitor to sign in from a profile card instead of liking", async () => {
     mocks.auth.state = { status: "signed-out", user: { id: "viewer", name: "viewer" } };
     await render();
     await click("Like Public game");
-    expect(mocks.like).toHaveBeenCalledWith("listed", undefined, true);
-    expect(mocks.auth.requestAccessToken).not.toHaveBeenCalled();
+    expect(mocks.auth.openSignIn).toHaveBeenCalledOnce();
+    expect(mocks.like).not.toHaveBeenCalled();
     expect(
       container.querySelector(".community-profile-summary")?.textContent,
-    ).toContain("2 likes");
-    expect(
-      container.querySelector('[aria-label="Unlike Public game"]'),
-    ).not.toBeNull();
+    ).toContain("1 like");
   });
 });
 
@@ -572,13 +570,35 @@ describe("Community card interactions", () => {
     await act(async () => window.dispatchEvent(new Event("focus")));
   }
 
-  it("leads the header with search and My games, and has no refresh button", async () => {
+  it("starts with one row of filters, search and My games, under a heading only screen readers read", async () => {
     await renderGames();
-    const head = container.querySelector(".community-page-head")!;
-    expect([...head.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["My games"]);
-    expect(head.querySelector('[aria-label="Refresh"]')).toBeNull();
+    expect(container.querySelector(".community-page-head")).toBeNull();
+    expect(container.querySelector("h1")?.className).toBe("visually-hidden");
+    const row = container.querySelector(".community-list .community-section-head")!;
+    expect([...row.querySelectorAll("button")].at(-1)?.textContent).toBe("My games");
+    expect(row.querySelector('[aria-label="Refresh"]')).toBeNull();
     // The community searches games and creators; a profile, only its games.
-    expect(head.querySelector("input")?.placeholder).toBe("Games or creators");
+    expect(row.querySelector("input")?.placeholder).toBe("Games or creators");
+  });
+
+  it("offers a next step from an empty community and from filters that match nothing", async () => {
+    const onNavigate = vi.fn();
+    mocks.games.mockResolvedValueOnce([]);
+    await act(async () => root.render(<GamesPage onNavigate={onNavigate} onOhMyGame={() => undefined} />));
+    const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>(".community-state button")].find((item) => item.textContent === label);
+    await act(async () => button("Publish from Projects")!.click());
+    expect(onNavigate).toHaveBeenCalledWith("projects");
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await renderGames();
+    const search = container.querySelector<HTMLInputElement>(".community-list .community-section-head input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "nothing like this");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(displayedGames()).toHaveLength(0);
+    await act(async () => button("Clear filters")!.click());
+    expect(displayedGames()).toHaveLength(2);
   });
 
   it("reloads the list when the window comes back after a minute, not sooner", async () => {
@@ -609,8 +629,8 @@ describe("Community card interactions", () => {
     expect(displayedGames()).toEqual(["Public game", "Hidden game"]);
   });
 
-  it("preserves an anonymous like against a delayed list refresh", async () => {
-    mocks.auth.state = { status: "signed-out", user: { id: "viewer", name: "viewer" } };
+  it("preserves a like against a delayed list refresh", async () => {
+    mocks.auth.state = { status: "signed-in", user: { id: "viewer", name: "viewer" } };
     await renderGames();
     let resolveLoad!: (value: CommunityProfile["games"]) => void;
     let resolveLike!: (value: {
@@ -630,7 +650,7 @@ describe("Community card interactions", () => {
     );
     await returnAfter(COMMUNITY_REFRESH_AFTER_MS);
     await click("Like Public game");
-    expect(mocks.like).toHaveBeenCalledWith("listed", undefined, true);
+    expect(mocks.like).toHaveBeenCalledWith("listed", "token", true);
     await act(async () =>
       resolveLike({ viewCount: 3, likeCount: 2, liked: true }),
     );

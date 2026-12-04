@@ -131,10 +131,13 @@ import {
   answerPluginPanelCapture,
   answerPluginPageTool,
   runDraftPageCommand,
+  listProjectSkills,
 } from "./api.js";
+import type { SkillRequestKind } from "../shared/skill-request.js";
+import { skillDisplayName } from "./composer-mentions.js";
 import { AgentAccountMenu } from "./agent-account-menu.js";
 import { PluginLogDialog } from "./plugin-log.js";
-import { ConversationMenu } from "./conversation-menu.js";
+import { ConversationMenu, conversationTitle } from "./conversation-menu.js";
 import { ConversationInstructionsDialog } from "./conversation-instructions-dialog.js";
 import { ProjectPluginsSheet } from "./project-plugins-sheet.js";
 import { ProjectSettings, type ProjectSettingsSlot, type ProjectSettingsTab } from "./project-settings.js";
@@ -158,7 +161,7 @@ import type { PluginUiConfirm } from "../shared/plugin-ui-protocol.js";
 import type { PublishDetails } from "./publish-dialog.js";
 import { useRuntimeConnection } from "./runtime-connection.js";
 import { ErrorBoundary } from "./error-boundary.js";
-import { createPanelNodes, PanelLayout, PanelMount, place, showPanel, visiblePanels, areaOf, type Layout, type PanelNodes } from "./panel-layout.js";
+import { createPanelNodes, PanelLayout, PanelMount, place, releasePanelNodes, showPanel, visiblePanels, areaOf, type Layout, type PanelNodes } from "./panel-layout.js";
 import { PanelTool, PanelTools } from "./panel-tools.js";
 import { fitLayout, gamePanelAddable, homeOf, keepLayout, panelTitle, loadingLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, typeOnRequest, type OnRequestPanels, type PanelHomes, type PanelId, type SavedLayout, type WorkspacePanel } from "./workspace-layout.js";
 import { announceProjectPluginsChanged, commandPrompt, commandsForSlot, pageCommand, type PluginCommandTarget, pluginPanelId, PluginPanelToolbar, PluginSlotsContext, slashCommands, useProjectPluginContributions } from "./project-plugin-contributions.js";
@@ -166,7 +169,7 @@ import { currentTheme, PluginFrame, PLUGIN_TOAST_LIMIT, PLUGIN_TOAST_WINDOW_MS, 
 import { draftSetupId, PANEL_SCREENSHOT_CAPTURE_MS, type PanelCapture } from "../shared/plugin-setup.js";
 import { blobBase64, captureElement, nextPaint } from "./page-capture.js";
 
-import { pluginHash } from "./routes.js";
+import { pluginHash, skillsHash } from "./routes.js";
 import type { ProjectPluginCommand } from "../shared/plugins.js";
 import type { CodingView } from "./coding-workspace.js";
 import { ProjectRail, reloadProjectLists, type RailConversations } from "./app-sidebar.js";
@@ -174,7 +177,7 @@ import { refreshSidebarProject } from "./sidebar-projects.js";
 import { ProjectRemovalDialog } from "./project-card.js";
 import { desktopSave } from "./desktop-save.js";
 import { ProjectFrame, ProjectTop, publishAction } from "./project-frame.js";
-import { Button, Dialog, DropdownMenu, Empty, IconButton, Loading, useToast, type Command, type MenuEntry } from "./ui/index.js";
+import { Button, Dialog, DropdownMenu, Empty, IconButton, Loading, useConfirm, useToast, type Command, type MenuEntry } from "./ui/index.js";
 import { openPluginWorkspace } from "./plugin-builder-navigation.js";
 import { leave, useLeaveGuard } from "./app-navigation.js";
 import { useCommands } from "./command-menu.js";
@@ -457,6 +460,7 @@ export function ProjectShell({
     if (pluginConfirm && !pluginPanels.has(pluginConfirm.panel)) answerPluginConfirm(false);
   }, [pluginConfirm, plugins.panels]);
   const toast = useToast();
+  const [confirm, confirmDialog] = useConfirm();
   const accountRuntime = isAccountRuntimeId(state.settings.model?.provider) ? state.settings.model.provider : undefined;
   const storedProfileId = accountRuntime ? state.settings.accountProfiles?.[accountRuntime] ?? "system" : "system";
   const selectedProfileId = accountProfiles.length && !accountProfiles.some((profile) => profile.id === storedProfileId) ? "system" : storedProfileId;
@@ -494,6 +498,12 @@ export function ProjectShell({
     node.className = "chat-input";
     return node;
   });
+  // Another project gets new nodes; these leave the document with this one, rather than
+  // waiting in the parking lot for a project that is gone.
+  useEffect(() => () => {
+    chatInputNode.remove();
+    for (const target of [...Object.values(nodes), ...pluginNodes.values()]) releasePanelNodes(target);
+  }, [chatInputNode, nodes, pluginNodes]);
   useLayoutEffect(() => {
     if (chatShown && timeline.current) place(timeline.current, chatInputNode);
   }, [chatShown, chatInputNode]);
@@ -917,6 +927,7 @@ export function ProjectShell({
       notifyPromptSent();
       const picks = previewPicks;
       const sent = [...designContexts, ...(currentDesignContext ? [currentDesignContext] : []), ...picks.map((item) => item.context)];
+      if (sent.some((context) => context.kind === "skill-request")) await watchSavedSkills(project.id, conversation.id);
       await sendPrompt(project.id, conversation.id, nextPrompt, references, images, mode, mentions, attachments, [...sent, ...shownPanelContexts.slice(0, Math.max(0, MAX_PROMPT_CONTEXTS - sent.length)).map((item) => item.context)]);
       readStartingSettings(project.id, conversation.id);
       if (picks.length) setPreviewPicks((current) => current.filter((item) => !picks.includes(item)));
@@ -1168,7 +1179,8 @@ export function ProjectShell({
   }
 
   const branchChat = useCallback(async (entryId: string) => {
-    if (!project || !conversation || creatingConversation || !window.confirm(t("timeline.branchConfirm"))) return;
+    if (!project || !conversation || creatingConversation) return;
+    if (!(await confirm({ title: t("timeline.branchChat"), description: t("timeline.branchConfirm"), confirmLabel: t("timeline.branchAction") }))) return;
     setCreatingConversation(true);
     dispatch({ type: "notice", message: undefined });
     try {
@@ -1177,7 +1189,7 @@ export function ProjectShell({
     } catch (error) {
       dispatch({ type: "notice", message: errorMessage(error) });
     } finally { setCreatingConversation(false); }
-  }, [project?.id, conversation?.id, creatingConversation, onOpenConversation]);
+  }, [project?.id, conversation?.id, creatingConversation, onOpenConversation, confirm]);
 
   async function changeReasoning(level: AgentReasoningLevel) {
     if (!project || !conversation || agentBusy || modelChanging) return;
@@ -1623,6 +1635,37 @@ export function ProjectShell({
     addToChat(text);
   }, [addToChat]);
 
+  /** Puts "save as Skill" on the next message, as the "/skill" command does. */
+  function requestSkill(kind: SkillRequestKind): void {
+    revealPanel("chat");
+    if (!conversation) return;
+    composerDrafts.get({ projectId, conversationId: conversation.id }).update({ skillRequest: kind, focusRequestId: crypto.randomUUID() });
+  }
+  // The project's own Skills as a "save as Skill" message found them, until its conversation's agent is done.
+  const skillsBefore = useRef<{ projectId: string; conversationId: string; sizes: Map<string, number> }>(undefined);
+  async function watchSavedSkills(id: string, conversationId: string): Promise<void> {
+    if (skillsBefore.current?.projectId === id && skillsBefore.current.conversationId === conversationId) return;
+    const view = await listProjectSkills(id).catch(() => undefined);
+    skillsBefore.current = { projectId: id, conversationId, sizes: new Map((view?.project ?? []).map((skill) => [skill.name, skill.size])) };
+  }
+  // Once the agent is done, a Skill it saved shows in "$" and can be opened.
+  useEffect(() => {
+    const before = skillsBefore.current;
+    if (agentBusy || !before || before.projectId !== projectId || before.conversationId !== conversation?.id || state.pendingPrompts.length) return;
+    skillsBefore.current = undefined;
+    setCapabilitiesRevision((value) => value + 1);
+    void listProjectSkills(projectId).then((view) => {
+      for (const skill of view.project ?? []) {
+        const size = before.sizes.get(skill.name);
+        if (size === skill.size) continue;
+        toast({
+          title: t(size === undefined ? "skillRequest.saved" : "skillRequest.updated", { name: skillDisplayName(skill.name) }),
+          action: { label: t("skillRequest.view"), onClick: () => { window.location.hash = skillsHash({ scope: "project", name: skill.name, project: projectId }); } },
+        });
+      }
+    }, () => undefined);
+  }, [agentBusy, projectId, conversation?.id, state.pendingPrompts.length]);
+
   function requestPrompt(text: string): void {
     revealPanel("chat");
     // Before a conversation is open, the text waits for one.
@@ -1898,6 +1941,8 @@ export function ProjectShell({
       onEditPending={editFollowUp}
       onScheduleMessage={(prompt, at) => conversationAction((projectId, conversationId) => scheduleMessage(projectId, conversationId, { prompt, at }))}
       onRemoveScheduled={(id) => conversationAction((projectId, conversationId) => removeScheduledMessage(projectId, conversationId, id))}
+      // A plugin workspace makes plugins; a Skill is made in a project or on the Skills page.
+      canSaveSkill={!workspace}
       canPublish={Boolean(project && isWebRuntimeProjectType(project.type) && !publishing && !agentBusy)}
       onPublish={project ? () => setPublishDialog({ projectId: project.id, status: "open" }) : undefined}
       pluginCommands={{ slash: slashCommands(plugins.commands, plugins.when), add: commandsForSlot(plugins.commands, "composer.add", plugins.when) }}
@@ -1940,6 +1985,7 @@ export function ProjectShell({
       onRename={(name) => void renameTo(name)} onClose={closeSettings} /> : null}
     <ProjectRemovalDialog project={removing ? project : undefined} onClose={() => setRemoving(false)} onConfirm={() => void removeThisProject()} />
     {project ? <ProjectPluginsSheet projectId={project.id} open={pluginsOpen} busy={agentBusy} onClose={() => setPluginsOpen(false)} onChanged={() => setCapabilitiesRevision((value) => value + 1)}
+      onMakeSkill={() => { setPluginsOpen(false); requestSkill("conversation"); }}
       onUndone={() => setWorkspaceRevision((value) => value + 1)} onOpenPlugins={() => onNavigate("plugins")} /> : null}
     <ProjectFrame
       rail={workspace ? workspace.rail(railConversations) : <ProjectRail projectId={projectId} project={project} menu={projectMenu} onNavigate={onNavigate} onLeave={leave} conversations={railConversations} />}
@@ -1977,7 +2023,7 @@ export function ProjectShell({
         // A draft's panel names no plugin, but its page is a plugin page all the same.
         const target = pluginPanels.has(id) ? pluginNodes.get(id) : nodes[id as WorkspacePanel];
         // The chat's card is headed by the conversation it shows.
-        const heading = id === "chat" ? conversation?.title || undefined : undefined;
+        const heading = id === "chat" && conversation?.title ? conversationTitle(conversation.title) : undefined;
         return { id, title, ...(heading ? { heading } : {}), icon: <Icon size={14} />, home: homeOf(id, homes), ...(source ? { source } : {}),
           content: target ? <PanelMount nodes={target} /> : null };
       })}
@@ -2039,6 +2085,7 @@ export function ProjectShell({
               {creatingConversation ? <Spinner size="sm" /> : <MessageSquarePlus size="sm" />}
             </IconButton>
     </div>, nodes.chat.toolbar)}
+    {confirmDialog}
     {instructionsOpen && projectId && conversation ? <ConversationInstructionsDialog projectId={projectId} conversationId={conversation.id} onClose={() => setInstructionsOpen(false)} /> : null}
     {createPortal(<section className="agent-pane" aria-label={t("workspace.agent")}>
       <div className="agent-body" ref={timeline} onScroll={(event) => {
@@ -2050,7 +2097,7 @@ export function ProjectShell({
       }}>
           <div className="timeline" aria-live="polite">
             {state.phase === "loading" ? <TimelineSkeleton /> : null}
-            {project && state.phase !== "loading" && state.turns.length === 0 && state.pendingPrompts.length === 0 ? <ChatStart type={project.type} /> : null}
+            {project && state.phase !== "loading" && state.turns.length === 0 && state.pendingPrompts.length === 0 ? <ChatStart type={project.type} description={workspace?.placeholder} /> : null}
             <Activity mode={chatShown ? "visible" : "hidden"}>
               <ErrorBoundary label={t("errorBoundary.label.conversation")} resetKey={conversation?.id}>
               <AgentTimeline
@@ -2096,6 +2143,7 @@ export function ProjectShell({
           onAskAgent={requestPrompt}
           onDesignSaveReady={registerDesignSave}
           onDesignContextChange={setDesignContext}
+          onSaveStyleSkill={() => requestSkill("style")}
           onProjectUpdated={(updated) => dispatch({ type: "project-updated", project: updated })}
           onGameRenamed={(renamed) => dispatch({ type: "game-renamed", projectId: project.id, renamed })}
           referencedDocument={referencedDocument}
@@ -2120,6 +2168,7 @@ export function ProjectShell({
         onProjectUpdated={(updated) => dispatch({ type: "project-updated", project: updated })}
         onSaveReady={registerDesignSave}
         onContextChange={setDesignContext}
+        onSaveStyleSkill={() => requestSkill("style")}
         headerActionsTarget={nodes.canvas.toolbar}
       /></Suspense></ErrorBoundary>, nodes.canvas.body) : null}
       {project && browserOpenedIn === project.id && window.ohMyGameDesktop?.browser ? createPortal(<ErrorBoundary label={panelTitle("browser")} resetKey={project.id}>
@@ -2252,7 +2301,7 @@ export function mergeFileChanges(
 }
 
 /** A conversation with nothing in it yet asks what to make, with a line on what happens for the project's type. */
-function ChatStart({ type }: { type: string }) {
+function ChatStart({ type, description }: { type: string; description?: string }) {
   const key = isAppProjectType(type) ? type : "other";
-  return <div className="chat-start"><Empty fill title={t("projectShell.start.title")} description={t(`projectShell.start.${key}`)} /></div>;
+  return <div className="chat-start"><Empty fill title={t("projectShell.start.title")} description={description ?? t(`projectShell.start.${key}`)} /></div>;
 }

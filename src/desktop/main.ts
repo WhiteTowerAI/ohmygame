@@ -40,6 +40,7 @@ import { BrowserViews } from "./browser-views.js";
 import { isBrowserMenuLabels, isBrowserUrl, type ProjectBrowser } from "../shared/browser.js";
 import { BackgroundRunning } from "./background-running.js";
 import { RendererCloseRequest } from "./renderer-close.js";
+import { RendererCrashRecovery } from "./renderer-crash.js";
 import { AgentNotifications, trayBadgeBitmap, waitingDotBitmap } from "./agent-notifications.js";
 import { NotificationPermission } from "./notification-permission.js";
 import type { AgentNoticesResponse } from "../shared/agent-notices.js";
@@ -88,6 +89,7 @@ async function createBackgroundTray(): Promise<Tray> {
   if (icon.isEmpty()) throw new Error("Could not load the background tray icon");
   trayIcon = icon;
   badgedTrayIcon = undefined;
+  trayBadgeUnavailable = false;
   const tray = new Tray(icon);
   try {
     tray.setToolTip("OhMyGame");
@@ -255,6 +257,8 @@ let waiting = { count: 0, description: "" };
 let unread = { count: 0, description: "" };
 let waitingOverlay: Electron.NativeImage | undefined;
 let badgedTrayIcon: Electron.NativeImage | undefined;
+/** Logged once when the tray icon could not take a badge; the tooltip still carries the count. */
+let trayBadgeUnavailable = false;
 
 function badgeCount(): number {
   return waiting.count + unread.count;
@@ -279,10 +283,22 @@ function updateBadges(): void {
     return;
   }
   if (!badgedTrayIcon) {
-    const size = trayIcon.getSize();
-    badgedTrayIcon = nativeImage.createFromBitmap(trayBadgeBitmap(trayIcon.toBitmap(), size), size);
+    // `getSize()` is in DIPs and can round on fractional DPI; decoding the representation's PNG at scale 1 gives exact pixels.
+    const scales = trayIcon.getScaleFactors();
+    const scaleFactor = scales.length ? Math.max(...scales) : 1;
+    const base = trayIcon.toBitmap({ scaleFactor });
+    const size = nativeImage.createFromBuffer(trayIcon.toPNG({ scaleFactor })).getSize();
+    const pixels = trayBadgeBitmap(base, size);
+    if (!pixels) {
+      if (!trayBadgeUnavailable) {
+        trayBadgeUnavailable = true;
+        mainLog.line(`The tray icon bitmap is ${base.length} bytes for a ${size.width}×${size.height} icon at ${scaleFactor}; showing it without a badge.`);
+      }
+    } else {
+      badgedTrayIcon = nativeImage.createFromBitmap(pixels, { ...size, scaleFactor });
+    }
   }
-  backgroundTray.setImage(badgedTrayIcon);
+  backgroundTray.setImage(badgedTrayIcon ?? trayIcon);
   backgroundTray.setToolTip(`OhMyGame (${badgeDescription()})`);
 }
 
@@ -336,7 +352,7 @@ async function editorShutdownRefusal(): Promise<string | undefined> {
 
 function prepareShutdown(forUpdate = false): Promise<void> {
   shutdown ??= (async () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isCrashed()) {
       try {
         await rendererClose?.request();
       } catch (cause) {
@@ -513,6 +529,22 @@ handle("ohmygame:reveal-plugin-skill", async (event, pluginId: unknown, skillId:
   if (!response.ok) throw new Error("Plugin Skill is not available");
   const result = await response.json() as { path?: unknown };
   if (typeof result.path !== "string" || !path.isAbsolute(result.path)) throw new Error("Invalid Plugin Skill path");
+  shell.showItemInFolder(result.path);
+});
+// An installed Skill's folder, which the daemon resolves and checks.
+handle("ohmygame:reveal-skill", async (event, scope: unknown, name: unknown, projectId: unknown) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid browse source");
+  if ((scope !== "global" && scope !== "project") || typeof name !== "string" || !/^[a-z0-9-]{1,64}$/.test(name)
+    || (projectId !== undefined && (typeof projectId !== "string" || !projectId || projectId.length > 200)) || !daemon) {
+    throw new Error("Invalid Skill");
+  }
+  const query = typeof projectId === "string" ? `?project=${encodeURIComponent(projectId)}` : "";
+  const response = await fetch(`${daemon.runtime.url}/skills/${scope}/${name}/folder${query}`, {
+    headers: { authorization: `Bearer ${daemon.runtime.token}` },
+  });
+  if (!response.ok) throw new Error("Skill is not available");
+  const result = await response.json() as { path?: unknown };
+  if (typeof result.path !== "string" || !path.isAbsolute(result.path)) throw new Error("Invalid Skill path");
   shell.showItemInFolder(result.path);
 });
 // Removes a project from OhMyGame. The daemon moves the files of a project in
@@ -751,7 +783,7 @@ async function startGameRecording(projectId: string): Promise<void> {
 function publishGameRecording(state: GameRecordingState): void {
   if (state.status === "idle") gameRecordings.delete(state.projectId);
   else gameRecordings.set(state.projectId, state);
-  mainWindow?.webContents.send("ohmygame:game-recording-state", state);
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("ohmygame:game-recording-state", state);
 }
 
 /** A recording goes to the media of the project it was recorded in, where the trimmer can cut it down. */
@@ -1098,7 +1130,41 @@ async function openMainWindow(): Promise<void> {
       window.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
         if (mainFrame && !inPlace) browserViews.dispose();
       });
-      window.webContents.on("render-process-gone", () => browserViews.dispose());
+      const crashRecovery = new RendererCrashRecovery();
+      let allowClose = false;
+      window.webContents.on("render-process-gone", (_event, details) => {
+        // The page is gone, so native views sitting over it have nothing left to anchor to.
+        browserViews.dispose();
+        webGamePlayers.close();
+        if (quitting || window.isDestroyed() || window.webContents.isDestroyed()) return;
+        const action = crashRecovery.record(details.reason);
+        if (action === "ignore") return;
+        mainLog.line(`Main window renderer stopped (${details.reason}, exit code ${details.exitCode}).`);
+        if (action === "reload") {
+          mainLog.line("Reloading main window after renderer exit.");
+          window.webContents.reload();
+          return;
+        }
+        mainLog.line("Main window renderer stopped repeatedly; asking before reloading.");
+        void dialog.showMessageBox(window, {
+          type: "error",
+          title: "OhMyGame",
+          message: "The OhMyGame window stopped unexpectedly.",
+          detail: `Reason: ${details.reason} (exit code ${details.exitCode}). Reload to try again, or close the window.`,
+          buttons: ["Reload", "Close"],
+          defaultId: 0,
+          cancelId: 1,
+        }).then(({ response }) => {
+          if (quitting || window.isDestroyed()) return;
+          if (response === 0 && !window.webContents.isDestroyed()) {
+            crashRecovery.reset();
+            window.webContents.reload();
+          } else {
+            allowClose = true;
+            window.close();
+          }
+        }).catch(() => {});
+      });
       // Electron shows no menu of its own, so text could not be copied or a link's address taken.
       window.webContents.on("context-menu", (_event, params) => {
         const items = windowContextMenuTemplate(params, menuLabels, {
@@ -1133,9 +1199,8 @@ async function openMainWindow(): Promise<void> {
         (id, error) => { if (!window.isDestroyed()) window.webContents.send("ohmygame:cancel-close", id, error); },
       );
       rendererClose = close;
-      let allowClose = false;
       window.on("close", (event) => {
-        if (quitting || allowClose) return;
+        if (quitting || allowClose || window.webContents.isCrashed()) return;
         event.preventDefault();
         if (backgroundRunning?.enabled && !quitPending) {
           // Hiding keeps the renderer and its workspace alive; do not enter its closing state.

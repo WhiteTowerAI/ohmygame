@@ -39,8 +39,9 @@ runs:
       run: echo "BUN_INSTALL_CACHE_DIR=${{ runner.temp }}/bun-store" >> "$GITHUB_ENV"
     # Run after an extract too: the archive loses the workspace links under
     # node_modules (such as @ohmygame/game-sdk), and this puts them back.
+    # Retried because install scripts download from GitHub releases, which refuses some requests.
     - shell: bash
-      run: bun install --frozen-lockfile
+      run: bash .github/actions/setup-platform/install-dependencies.sh
     - name: Pack Windows dependencies
       if: runner.os == 'Windows' && inputs.seed-windows-dependencies == 'true' && steps.dependencies.outputs.cache-hit != 'true'
       id: pack

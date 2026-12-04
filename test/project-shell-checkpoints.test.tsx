@@ -259,6 +259,13 @@ async function click(name: string) {
   await act(async () => button(name)!.click());
   await settle();
 }
+/** Answers the app's confirmation dialog with one of its buttons. */
+async function answerDialog(name: string) {
+  const choice = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] .ui-dialog-footer button')].find((candidate) => candidate.textContent === name);
+  expect(choice).toBeDefined();
+  await act(async () => choice!.click());
+  await settle();
+}
 /** Opens a panel that waits in the + menu, such as a game's Code. */
 async function openPanel(name: string) {
   await act(async () => container.querySelector<HTMLButtonElement>(".dock-area-center .dock-add")!.click());
@@ -350,8 +357,8 @@ describe("project shell layout", () => {
     });
     expect(container.textContent).toContain("Working next next next");
     expect(formattedResponse).not.toHaveBeenCalled();
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     await click("Branch in new chat");
+    await answerDialog("Branch");
     expect(onOpenConversation).toHaveBeenCalledWith("branched");
     expect(
       daemon.requests.find((request) => request.route.endsWith("/branch"))?.body,
@@ -466,7 +473,7 @@ describe("project shell layout", () => {
     expect(button("Layout and panels")).toBeUndefined();
     expect(button("Project settings")).toBeUndefined();
     await act(async () => container.querySelector<HTMLButtonElement>(".project-name")!.click());
-    expect([...document.querySelectorAll(".ui-menu-item")].map((item) => item.textContent?.trim()).slice(0, 2)).toEqual(["Project settings", "Plugins"]);
+    expect([...document.querySelectorAll(".ui-menu-item")].map((item) => item.textContent?.trim()).slice(0, 2)).toEqual(["Project settings", "Plugins & Skills"]);
     await act(async () => menuItem("Project settings").click());
     expect([...document.querySelectorAll('.project-settings [role="tab"]')].map((tab) => tab.textContent)).toEqual(["General", "Preview"]);
     expect(document.querySelector(".project-settings .workspace-settings")).not.toBeNull();
@@ -1590,14 +1597,15 @@ describe("checkpoints in the project shell", () => {
     const response = chat.turns[0]!.items[1]!;
     if (response.type === "agentMessage") response.branchEntryId = "stored-response";
     const onOpenConversation = vi.fn();
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const daemon = await openProject((route, init) => route.endsWith("/branch") && init.method === "POST"
       ? Response.json({ ...chat.conversation, id: "new-branch" }) : undefined, chat, { onOpenConversation });
     await click("Branch in new chat");
-    expect(confirm).toHaveBeenCalledWith("Create a new chat with all messages through this response?");
+    // The app asks in its own dialog, not the browser's.
+    expect(document.querySelector('[role="dialog"] .ui-dialog-description')?.textContent).toBe("Create a new chat with all messages through this response?");
+    await answerDialog("Cancel");
     expect(daemon.requests.some((request) => request.route.endsWith("/branch"))).toBe(false);
-    confirm.mockReturnValue(true);
     await click("Branch in new chat");
+    await answerDialog("Branch");
     expect(daemon.requests.find((request) => request.route.endsWith("/branch"))).toMatchObject({ method: "POST", body: JSON.stringify({ entryId: "stored-response" }) });
     expect(onOpenConversation).toHaveBeenCalledWith("new-branch");
   });

@@ -40,11 +40,12 @@ async function fixture(request: typeof fetch = vi.fn(async () => Response.json({
   return { app, runtime, directory, save };
 }
 /** Generates on a canvas node from a tool-shaped request; inline images become references on its canvas. */
-async function start(app: ReturnType<typeof createApp>, tool: ToolId, { projectId, nodeId: _, imageModel, images, ...data }: Record<string, unknown>) {
+async function start(app: ReturnType<typeof createApp>, tool: ToolId, { projectId, nodeId: _, imageModel, images, resolution, aspectRatio, duration, targetPolycount, ...data }: Record<string, unknown>) {
   const type = tool === "generate-image" ? "image" : tool === "generate-video" ? "video" : "model-3d";
+  const params = Object.fromEntries(Object.entries({ resolution, aspectRatio, duration, targetPolycount }).filter(([, value]) => value !== undefined));
   return generateOnCanvas(app, type, async (project) => {
     const references = Array.isArray(images) ? await Promise.all(images.map((image) => canvasReference(app, project, image))) : undefined;
-    return { ...data, ...(imageModel ? { model: imageModel } : {}), ...(references ? { images: references } : {}) } as never;
+    return { ...data, params, ...(imageModel ? { model: imageModel } : {}), ...(references ? { images: references } : {}) } as never;
   },
     typeof projectId === "string" ? { projectId } : {});
 }

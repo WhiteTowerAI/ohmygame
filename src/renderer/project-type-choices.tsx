@@ -6,38 +6,42 @@ import { Package } from "./icons.js";
 import { isAppProjectType, projectTypeDescription, projectTypeLabel, ProjectTypeMark } from "./project-types.js";
 import type { SelectOption } from "./ui/index.js";
 
-// What a new project can be: one of the app's own types, or a type a plugin
-// adds, named `publisher/name:type`. Plugin types the app still names itself
-// (Godot) appear only as the app's type.
+/** New-project choices built into the app, followed by available plugin types. */
+export const CORE_CREATION_TYPES = ["web-game", "general", "asset-canvas"] as const satisfies readonly ProjectType[];
 
 /**
- * The types installed and enabled plugins add, besides those the app names
- * itself. `types` is undefined until they load, and stays so when loading
+ * The types installed and enabled plugins add. `types` is undefined until they load, and stays so when loading
  * failed, so a plugin's type is never swapped for another one unseen.
  */
-export function usePluginProjectTypes(): { types?: AvailableProjectType[]; failed: boolean; retry: () => void } {
+export function usePluginProjectTypes(enabled = true): { types?: AvailableProjectType[]; failed: boolean; retry: () => void } {
   const [types, setTypes] = useState<AvailableProjectType[]>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
-    const named = new Set<string>(Object.values(PLUGIN_PROJECT_KINDS));
     setFailed(false);
+    if (!enabled) { setTypes(undefined); return; }
     void listProjectTypes()
-      .then((all) => { if (active) setTypes(all.filter((type) => type.plugin && !named.has(type.id))); })
+      .then((all) => { if (active) setTypes(all.filter((type) => type.plugin)); })
       .catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [attempt]);
+  }, [enabled, attempt]);
   return { types, failed, retry: () => setAttempt((value) => value + 1) };
 }
 
-/** What a new project of a type will be, for matching plugins' `appliesTo`: a plugin's type is a general project its plugin runs. */
-export function newProjectKind(type: string): { type: string; pluginType?: { id: string } } {
+/** The daemon accepts a built-in kind or the name of a plugin type. */
+export function projectCreationType(type: string): { type: ProjectType } | { projectType: string } {
+  return isAppProjectType(type) ? { type } : { projectType: type };
+}
+
+/** Match the kind the daemon assigns when checking plugins' `appliesTo`. */
+export function newProjectKind(type: string): { type: ProjectType; pluginType?: { id: string } } {
   if (isAppProjectType(type)) {
     const kinds: Record<string, string> = PLUGIN_PROJECT_KINDS;
     return kinds[type] ? { type, pluginType: { id: kinds[type] } } : { type };
   }
-  return { type: "general", pluginType: { id: type } };
+  const alias = Object.entries(PLUGIN_PROJECT_KINDS).find(([, id]) => id === type)?.[0] as ProjectType | undefined;
+  return { type: alias ?? "general", pluginType: { id: type } };
 }
 
 /** The type menu's options: the app's types, plugins' types. */

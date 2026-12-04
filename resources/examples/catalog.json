@@ -2,9 +2,25 @@
   "version": 2,
   "source": {
     "repository": "WhiteTowerAI/ohmygame-examples",
-    "commit": "9ca81fbb7da947df8e25bcbdd51567e385b30105"
+    "commit": "02eaf66bab0b083c9bda33274ec759bfe3bda886"
   },
   "examples": [
+    {
+      "id": "cloud-step-farm",
+      "type": "web-game",
+      "name": "Cloud Step Farm",
+      "description": "A cozy pixel-art idle farm: plant five crops, let little Sprouts water, weed and harvest them, then sell, expand the yard and work through a chain of goals. One HTML file with Canvas 2D, in Chinese and English.",
+      "directory": "cloud-step-farm/files",
+      "cover": "cloud-step-farm/cover.webp"
+    },
+    {
+      "id": "toy-lanes",
+      "type": "web-game",
+      "name": "Toy Lanes",
+      "description": "Draw roads across a toy bay city so cars reach destinations of their color, spend weekly upgrades on bridges, roundabouts, lights and motorways, and keep traffic flowing. One HTML file with Canvas 2D, in Chinese and English.",
+      "directory": "toy-lanes/files",
+      "cover": "toy-lanes/cover.webp"
+    },
     {
       "id": "circuit-craftsman",
       "type": "web-game",

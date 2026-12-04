@@ -105,7 +105,8 @@ describe("Web Game project codebase", () => {
     }));
     await writeFile(path.join(canvas, "jobs.json"), JSON.stringify(history));
     const copy = await manager.duplicate(project.id);
-    expect(JSON.parse(await readFile(path.join(copy.workspacePath, "canvas/jobs.json"), "utf8"))).toEqual(history.map((job) => ({ ...job, context: { ...job.context, projectId: copy.id } })));
+    // History in a project's folder is that project's, so the copy needs no change.
+    expect(JSON.parse(await readFile(path.join(copy.workspacePath, "canvas/jobs.json"), "utf8"))).toEqual(history);
     expect(JSON.parse(await readFile(path.join(canvas, "jobs.json"), "utf8"))).toEqual(history);
   });
   it.each([
@@ -219,11 +220,20 @@ describe("Web Game project codebase", () => {
     const restored = new ProjectManager(directory);
     await restored.load();
     expect(restored.get(project.id)?.mediaModelDefaults).toEqual(project.mediaModelDefaults);
+    // A kind is a model or off, not both.
+    await expect(restored.setMediaModelDefaults(project.id, { music: { provider: "studio", id: "music" } }, ["music"])).rejects.toThrow("Invalid");
+    await restored.setMediaModelDefaults(project.id, { image: { provider: "studio", id: "latest" } }, ["music", "speech"]);
+    const turnedOff = new ProjectManager(directory);
+    await turnedOff.load();
+    expect(turnedOff.get(project.id)).toMatchObject({ mediaModelDefaults: { image: { provider: "studio", id: "latest" } }, mediaGenerationOff: ["speech", "music"] });
     await restored.setMediaModelDefaults(project.id, {});
     const cleared = new ProjectManager(directory);
     await cleared.load();
     expect(cleared.get(project.id)?.mediaModelDefaults).toBeUndefined();
-    expect(JSON.parse(await readFile(path.join(directory, "projects", project.id, "project.json"), "utf8"))).not.toHaveProperty("mediaModelDefaults");
+    expect(cleared.get(project.id)?.mediaGenerationOff).toBeUndefined();
+    const record = JSON.parse(await readFile(path.join(directory, "projects", project.id, "project.json"), "utf8"));
+    expect(record).not.toHaveProperty("mediaModelDefaults");
+    expect(record).not.toHaveProperty("mediaGenerationOff");
   });
 
   it.each([
@@ -319,10 +329,13 @@ describe("Web Game project codebase", () => {
       expect(await read(".ohmygame/local/thumbnails/menu.webp")).toBe("thumbnail");
       expect(await read(".ohmygame/local/story-runtime/1/story/runtime.js")).toBe("runtime");
       expect((await readdir(path.join(workspace, ".ohmygame"))).sort()).toEqual([".gitignore", "asset-previews", "assets.json", "local", "settings.json"]);
-      expect(JSON.parse(await read(".ohmygame/assets.json"))).toMatchObject({
-        prompts: { "art/hero.png": "New prompt", "art/tree.png": "A tree", "art/rock.png": "A rock" },
-        previews: { "art/hero.png": ".ohmygame/asset-previews/hero.jpg" },
-      });
+      const { version, assets } = JSON.parse(await read(".ohmygame/assets.json"));
+      expect(version).toBe(2);
+      expect(Object.values(assets)).toEqual(expect.arrayContaining([
+        { name: "hero.png", path: "art/hero.png", prompt: "New prompt", preview: ".ohmygame/asset-previews/hero.jpg" },
+        { name: "tree.png", path: "art/tree.png", prompt: "A tree" },
+        { name: "rock.png", path: "art/rock.png", prompt: "A rock" },
+      ]));
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 

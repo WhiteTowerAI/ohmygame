@@ -303,16 +303,6 @@
   max-width: 100%;
 }
 
-/* The kinds no connection makes yet, on one quiet line under the defaults. */
-.settings-defaults-waiting {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  color: var(--color-text-tertiary);
-  font-size: var(--text-sm);
-}
-
 /* What can still be added: its own search and filters, then the groups. */
 .settings-catalogue {
   display: flex;
@@ -819,18 +809,6 @@
   .settings-row-control {
     max-width: none;
   }
-}
-
-/* ---------- media defaults, as rows ---------- */
-
-.settings-generation-defaults .media-default-field {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-  min-height: 48px;
-  padding: var(--space-2) var(--space-4);
-  font-weight: var(--weight-medium);
 }
 
 /* ---------- pages one step in (a provider, an agent) ----------

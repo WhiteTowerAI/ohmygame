@@ -11,8 +11,8 @@ import { ExampleShelf, useExamples } from "./examples.js";
 import { PROJECTS_CHANGED_EVENT, publishSidebarProjects } from "./sidebar-projects.js";
 import { PageFrame } from "./page-frame.js";
 import { ProjectCard, useProjectActions } from "./project-card.js";
-import { NEW_GAME_TYPES, NewGameCard, openNewGame } from "./new-game.js";
-import { usePluginProjectTypes } from "./project-type-choices.js";
+import { NewGameCard, openNewGame } from "./new-game.js";
+import { CORE_CREATION_TYPES, usePluginProjectTypes } from "./project-type-choices.js";
 import type { AppNavigationTarget } from "./routes.js";
 import { WindowDragRegion } from "./window-drag-region.js";
 import { useProjectShelfLayout } from "./use-project-shelf-layout.js";
@@ -139,7 +139,7 @@ export function Home({ onNavigate, onOpen, inert = false, start, onStartHandled 
               <span className="home-section-actions">{newGameActions}</span>
             </header>}
             <div className="home-new-grid">
-              {NEW_GAME_TYPES.map((type) => <NewGameCard key={type} type={type} pluginTypes={pluginTypes} />)}
+              {CORE_CREATION_TYPES.map((type) => <NewGameCard key={type} type={type} pluginTypes={pluginTypes} />)}
               {pluginTypes.map((type) => <NewGameCard key={type.id} type={type.id} pluginTypes={pluginTypes} />)}
             </div>
             <div className="home-starts"><PluginStarters /></div>
@@ -179,6 +179,9 @@ function ContinueSection({ projects, columns, activity, actionsFor, onOpen, onAl
   onOpen: (projectId: string) => void;
   onAll: () => void;
 }) {
+  const shown = projects.slice(0, columns);
+  // As on Projects: a type mark on every card says nothing when they are all one type.
+  const mixedTypes = new Set(shown.map((project) => project.type)).size > 1;
   return (
     <section className="home-section home-continue" aria-labelledby="home-continue-heading">
       <header className="home-section-head">
@@ -190,8 +193,9 @@ function ContinueSection({ projects, columns, activity, actionsFor, onOpen, onAl
       {/* One row of cards matching the template shelf, so a single project sits at the
           row's start like any shelf instead of stretching across it. */}
       <div className="home-continue-body">
-        {projects.slice(0, columns).map((project) => (
-          <ProjectCard key={project.id} project={project} agentStatus={activity.get(project.id)} onOpen={() => onOpen(project.id)} actions={actionsFor(project)} />
+        {shown.map((project) => (
+          <ProjectCard key={project.id} project={project} agentStatus={activity.get(project.id)} showType={mixedTypes}
+            onOpen={() => onOpen(project.id)} actions={actionsFor(project)} />
         ))}
       </div>
     </section>

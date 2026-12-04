@@ -9,3 +9,6 @@ schemas/*.json text eol=lf
 # Guides OhMyGame wrote into stories, matched by their exact bytes; the tests
 # check Windows line endings separately.
 test/fixtures/story-guides/** text eol=lf
+
+# Git Bash runs the CI installer on Windows.
+.github/actions/setup-platform/install-dependencies.sh text eol=lf

@@ -34,6 +34,9 @@ their code, documentation, and tests.
 - Add new UI text to both `src/renderer/locales/en.ts` and `zh-CN.ts` in the
   same PR, and keep text sent to the agent in English. See
   [UI languages](docs/ui-languages.md).
+- Follow [design](docs/design.md) for renderer look and behaviour: read the
+  tokens and `src/renderer/ui/` components, and render a visual change in dark
+  and light before calling it done.
 - Use the [checks guidance](CONTRIBUTING.md#make-and-check-your-change) for the
   change type. Record skipped checks and manual validation still needed.
 - Extend existing tests and guides before adding new ones. Follow
@@ -44,3 +47,6 @@ their code, documentation, and tests.
   [docs/agent-models-plan.zh-CN.md](docs/agent-models-plan.zh-CN.md). Implement
   one PR from it at a time, keep to its scope, and confirm scope changes with a
   maintainer before changing the plan.
+- Work on rebuilding the canvas (one asset registry and generation service,
+  agent media on the canvas, canvas tools for agents, the new editor) follows
+  [docs/canvas-plan.zh-CN.md](docs/canvas-plan.zh-CN.md) the same way.

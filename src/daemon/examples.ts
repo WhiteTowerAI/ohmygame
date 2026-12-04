@@ -1,12 +1,12 @@
 import { cp, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import type { ProjectState, ProjectType, ToolJob } from "../shared/contracts.js";
+import type { ProjectState, ProjectType } from "../shared/contracts.js";
 import { EXAMPLE_DOWNLOAD_UNAVAILABLE, isPreparedExampleCatalog, type ExampleArchiveKind, type ExampleSummary, type PreparedExample, type PreparedExampleCatalog } from "../shared/examples.js";
 import { PROJECT_FILE_NAME } from "../shared/project-file.js";
 import { LoopbackFileServer } from "./loopback-file-server.js";
 import { ProjectWorkspaceError, type ProjectManager } from "./projects.js";
-import { readCanvasFile, writeCanvasJson } from "./canvas-files.js";
 import { ExampleDownloads, hasExampleEntrypoint } from "./example-downloads.js";
+import { fitCopiedCanvasViews } from "./canvas-workspace.js";
 
 export class ExampleError extends Error {
   constructor(message: string, readonly statusCode: 400 | 404 | 502, readonly code?: string, options?: ErrorOptions) {
@@ -150,18 +150,8 @@ export class ExampleStore {
           errorOnExist: !named,
         });
       }
-      // Keep copied boards and layouts verbatim. Historical jobs belong to the
-      // new project; their node IDs, status, settings and outputs stay intact.
-      // Retry inputs can contain inline images, exceeding the board-file limit.
-      const history = await readCanvasFile(project.workspacePath, "jobs.json", Infinity);
-      if (history !== undefined) {
-        const jobs = JSON.parse(history) as ToolJob[];
-        if (!Array.isArray(jobs)) throw new ExampleError("The example has invalid Canvas generation history", 400);
-        await writeCanvasJson(project.workspacePath, "jobs.json", jobs.map((job) => ({
-          ...job,
-          context: { ...job.context, projectId: project.id },
-        })));
-      }
+      // compat: since beta.5.13, remove from beta.7 and 2027-01-05, with fitCopiedCanvasViews. Examples are still version 1 boards.
+      await fitCopiedCanvasViews(project.workspacePath);
       await projects.setCover(project.id, await readFile(path.join(this.directory!, example.cover)), "auto");
       await projects.storeSettings(project.id);
       return await projects.refreshPreviewReadiness(project.id);

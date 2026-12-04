@@ -1,4 +1,4 @@
-import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Search, Settings } from "./icons.js";
+import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "./icons.js";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AGENT_REASONING_LEVELS, type AgentModel, type AgentModelRef, type AgentReasoningLevel } from "../shared/contracts.js";
@@ -249,6 +249,18 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
     >{content}</button>
   );
 
+  // With nothing to choose from, the composer's button leads to where models are connected.
+  if (!canvas && status === "ready" && models.length === 0 && !value && !disabled) {
+    return (
+      <div className="model-selector" ref={root}>
+        <button className="model-selector-trigger model-selector-connect" type="button" onClick={() => { window.location.hash = settingsHash("providers"); }}>
+          <Plug aria-hidden="true" size="sm" />
+          <span className="model-selector-name">{t("modelSelector.connect")}</span>
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className={`model-selector${canvas ? " model-selector-canvas" : ""}`} ref={root}>
       <button
@@ -311,7 +323,7 @@ export function ModelSelector({ models, status = "ready", value, reasoningLevel,
                   return (
                     <button key={group.provider} type="button" role="tab" aria-selected={selected} aria-label={group.providerName} title={group.providerName} onClick={() => browse(group.provider)}>
                       <ProviderMark provider={group.provider} name={group.providerName} />
-                      {selected ? group.providerName : null}
+                      {selected ? <span className="model-picker-tab-name">{group.providerName}</span> : null}
                     </button>
                   );
                 })}

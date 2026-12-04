@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/daemon/app.js";
+import { readProjectAssets } from "../src/daemon/project-assets.js";
 import type { ProjectState } from "../src/shared/contracts.js";
 import type { CanvasAssetCatalogEntry } from "../src/shared/canvas-assets.js";
 
@@ -114,8 +115,7 @@ describe("canvas media", () => {
     const asset = response.json<CanvasAssetCatalogEntry>();
     expect(asset).toMatchObject({ mediaType: "image", contentType: "image/png" });
     expect(asset.path).toMatch(/^\.ohmygame\/media\/imported\/portrait.*\.png$/);
-    const manifest = JSON.parse(await readFile(path.join(project.workspacePath, "canvas", "assets.json"), "utf8"));
-    expect(manifest.assets[asset.id]).toEqual({ name: path.basename(asset.path), path: asset.path });
+    expect((await readProjectAssets(project.workspacePath)).assets[asset.id]).toEqual({ name: path.basename(asset.path), path: asset.path, origin: "uploaded", purpose: "asset" });
 
     // A name too long for the manifest once a second copy is numbered keeps its extension, and the canvas still opens.
     const long = `${"a".repeat(196)}.png`;

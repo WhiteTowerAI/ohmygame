@@ -1,8 +1,10 @@
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProviderVideos } from "../src/daemon/provider-videos.js";
 
 describe("ProviderVideos", () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
   it.each([false, true])("gates built-in MiniMax catalog and submission on committed cutover: %s", async (committed) => {
     const request = vi.fn<typeof fetch>();
     const videos = new ProviderVideos(async () => runtime(false), request, undefined, undefined, { minimaxApiKey: () => "retained-key", minimaxSettingsMigrated: committed });
@@ -66,6 +68,75 @@ describe("ProviderVideos", () => {
     });
   });
 
+  it("keeps an accepted OpenRouter video through status checks that fail in passing", async () => {
+    vi.useFakeTimers();
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    // Two failures, a good answer, then two more: only failures in a row count.
+    const request = acceptedVideo()
+      .mockResolvedValueOnce(Response.json({ error: { message: "Slow down" } }, { status: 429 }))
+      .mockResolvedValueOnce(new Response("Bad gateway", { status: 502 }))
+      .mockResolvedValueOnce(Response.json({ status: "in_progress" }))
+      .mockRejectedValueOnce(new DOMException("The operation timed out", "TimeoutError"))
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockResolvedValueOnce(Response.json({ status: "completed", unsigned_urls: ["https://files.example/video.mp4"] }))
+      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+    const video = new ProviderVideos(async () => runtime(), request).generate(videoInput());
+    const settled = expect(video).resolves.toMatchObject({ requestId: "video-job", bytes: Buffer.from([1, 2, 3]) });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settled;
+
+    expect(request).toHaveBeenCalledTimes(9);
+    // Each status check has a limit of its own, whether or not the caller can cancel.
+    expect(timeout.mock.calls.filter(([milliseconds]) => milliseconds === 60_000)).toHaveLength(6);
+    expect(request.mock.calls[2]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it.each([
+    ["bad gateway", () => new Response("Bad gateway", { status: 502 })],
+    ["null status", () => Response.json(null)],
+    ["array status", () => Response.json([])],
+    ["interrupted status body", () => new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError("terminated")); },
+    }))],
+  ])("stops after three consecutive status failures: %s", async (_name, answer) => {
+    vi.useFakeTimers();
+    const request = acceptedVideo().mockImplementation(async () => answer());
+    const video = new ProviderVideos(async () => runtime(), request).generate(videoInput());
+    const settled = video.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(await settled).toMatchObject({ statusCode: 502 });
+
+    expect(request).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([
+    ["rejected credentials", () => Response.json(null, { status: 401 }), 503],
+    ["forbidden credentials", () => Response.json(false, { status: 403 }), 503],
+    ["a missing job", () => Response.json({ error: { message: "No such video" } }, { status: 404 }), 400],
+  ])("does not repeat an OpenRouter status check after %s", async (_name, answer, statusCode) => {
+    const request = acceptedVideo().mockImplementation(async () => answer());
+
+    await expect(new ProviderVideos(async () => runtime(), request).generate(videoInput())).rejects.toMatchObject({ statusCode });
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["before headers", "during the response body"])("stops immediately when cancelled %s", async (phase) => {
+    const controller = new AbortController();
+    const stopped = new Error("Stopped");
+    const request = acceptedVideo().mockImplementation(async () => {
+      if (phase === "before headers") {
+        controller.abort(stopped);
+        throw stopped;
+      }
+      return new Response(new ReadableStream({
+        pull(stream) { controller.abort(stopped); stream.error(stopped); },
+      }), { status: 401 });
+    });
+
+    await expect(new ProviderVideos(async () => runtime(), request).generate(videoInput(), controller.signal)).rejects.toBe(stopped);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
   it("lists OpenRouter models only when its credential is configured", async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: [videoModel()] }));
     const configured = new ProviderVideos(async () => runtime(), request);
@@ -106,6 +177,17 @@ describe("ProviderVideos", () => {
     expect(runtimeFactory).not.toHaveBeenCalled();
   });
 });
+
+function videoInput() {
+  return { prompt: "A cinematic game trailer", model: { provider: "openrouter", id: "bytedance/seedance-2.0-mini" }, duration: 5, resolution: "720p", aspectRatio: "16:9" } as const;
+}
+
+/** The model list and an accepted job; what follows answers the status checks. */
+function acceptedVideo() {
+  return vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data: [videoModel()] }))
+    .mockResolvedValueOnce(Response.json({ id: "video-job", status: "pending", polling_url: "https://openrouter.ai/api/v1/videos/video-job" }));
+}
 
 function videoModel() {
   return {

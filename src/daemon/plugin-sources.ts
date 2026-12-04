@@ -558,7 +558,7 @@ export class PluginSources {
     if (!/^[0-9a-f]{40}$/.test(commit)) throw new PluginSourceError(`${commit} isn't a full commit id.`);
     return this.#inTemporaryFolder(async (folder) => {
       const archive = path.join(folder, "package.tgz");
-      await this.network.download(`https://codeload.github.com/${repository}/tar.gz/${commit}`, archive, PLUGIN_ARCHIVE_MAX_BYTES, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)).catch(downloadFailed);
+      await this.downloadGitHub(repository, commit, archive, PLUGIN_ARCHIVE_MAX_BYTES);
       return {
         root: await unpack(archive, folder, false),
         source: { type: "github", url: source.url, commit },
@@ -573,18 +573,33 @@ export class PluginSources {
    * in the repository's forks, so a fork could pose as the repository it forked.
    */
   async #resolveCommit(repository: string, ref: string | undefined): Promise<string> {
+    const commit = await this.gitHubCommit(repository, ref);
+    if (!commit) throw new PluginSourceError(`${repository} has no branch or tag named ${ref ?? "its default branch"}.`);
+    return commit;
+  }
+
+  /**
+   * The commit a branch or tag is at, or the default branch's without one;
+   * undefined when the repository has no such branch or tag. Skills use it too.
+   */
+  async gitHubCommit(repository: string, ref: string | undefined): Promise<string | undefined> {
     const base = `https://api.github.com/repos/${repository}`;
     const name = ref ?? (await this.#gitHubJson<{ default_branch?: unknown }>(base, repository))?.default_branch;
     if (typeof name !== "string") throw new PluginSourceError(`Could not find ${repository} on GitHub. Private repositories can't be added.`);
     const refPath = name.split("/").map(encodeURIComponent).join("/");
     let target = await this.#gitHubJson<GitObject>(`${base}/git/ref/heads/${refPath}`, repository);
     target ??= await this.#gitHubJson<GitObject>(`${base}/git/ref/tags/${refPath}`, repository);
-    if (!target) throw new PluginSourceError(`${repository} has no branch or tag named ${name}.`);
+    if (!target) return undefined;
     // An annotated tag points at a tag object, which points at the commit.
     for (let depth = 0; target?.object?.type === "tag" && depth < 5; depth += 1)
       target = await this.#gitHubJson<GitObject>(`${base}/git/tags/${target.object.sha}`, repository);
     if (target?.object?.type !== "commit" || typeof target.object.sha !== "string") throw new PluginSourceError(`${name} in ${repository} doesn't lead to a commit.`);
     return target.object.sha;
+  }
+
+  /** Downloads a commit's files as a `.tar.gz`. */
+  downloadGitHub(repository: string, commit: string, file: string, maxBytes: number): Promise<void> {
+    return this.network.download(`https://codeload.github.com/${repository}/tar.gz/${commit}`, file, maxBytes, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)).catch(downloadFailed);
   }
 
   /** The answer, or undefined when GitHub has no such thing. */

@@ -1,4 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import type { GameArchive } from "./archive.js";
+import { once } from "node:events";
+import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +11,7 @@ import type { CommunityGame, ProjectState, PublishResult } from "../../shared/co
 import { LOCAL_DEBUG_ACCESS_TOKEN, LOCAL_DEBUG_USER } from "../../shared/local-debug.js";
 import {
   COMMUNITY_COMMENT_MAX_LENGTH,
+  type CommunityAuthor,
   type CommunityComment,
   type CommunityCommentPage,
   type CommunityGameStats,
@@ -36,11 +39,12 @@ export class LocalPublisher {
   readonly #files = new LoopbackFileServer();
   readonly #games = new Map<string, LocalPublishedGame>();
   readonly #directories = new Map<string, { gameId: string; directory: string; token: string }>();
+  #name = LOCAL_DEBUG_USER.name;
 
   /** Takes the artifact, or a function that builds it for the game's ID, as RemotePublisher does. */
   async publish(
     project: ProjectState,
-    artifact: Buffer | ((gameId: string) => Promise<Buffer>),
+    artifact: GameArchive | ((gameId: string) => Promise<GameArchive>),
     accessToken: string,
     metadata: { title: string; description?: string },
   ): Promise<PublishResult> {
@@ -50,7 +54,7 @@ export class LocalPublisher {
     const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-local-publish-"));
     let mount: { token: string; url: string } | undefined;
     try {
-      await extractArtifact(artifact, directory);
+      await extractArtifact(artifact.file, directory);
       const deploymentId = `local-${randomUUID()}`;
       mount = await this.#files.mount(directory, () => {
         const current = this.#games.get(gameId);
@@ -71,7 +75,7 @@ export class LocalPublisher {
       };
       const previous = this.#games.get(gameId);
       this.#games.set(gameId, {
-        game: { ...game, author: { id: LOCAL_DEBUG_USER.id, displayName: LOCAL_DEBUG_USER.name } },
+        game: { ...game, author: this.#author() },
         firstListedAt: previous?.firstListedAt ?? publishedAt,
         updatedAt: publishedAt,
         viewCount: previous?.viewCount ?? 0,
@@ -84,7 +88,7 @@ export class LocalPublisher {
         deployment: {
           id: deploymentId,
           gameId,
-          artifactSha256: createHash("sha256").update(artifact).digest("hex"),
+          artifactSha256: artifact.sha256,
           versionUrl: playUrl,
           ...(coverUrl ? { coverUrl } : {}),
           publishedAt,
@@ -115,6 +119,23 @@ export class LocalPublisher {
     const records = [...this.#games.values()].reverse();
     if (authorId !== LOCAL_DEBUG_USER.id || !records.length) throw new RemotePublishError("Creator has no public games", 404);
     return this.#profile(records);
+  }
+
+  async accountProfile(accessToken: string): Promise<CommunityAuthor> {
+    this.#authorize(accessToken);
+    return this.#author();
+  }
+
+  /** Renames the debug account and its games here; the name lasts while the daemon runs. */
+  async renameAccount(accessToken: string, displayName: string): Promise<CommunityAuthor> {
+    this.#authorize(accessToken);
+    this.#name = displayName;
+    for (const record of this.#games.values()) record.game.author = this.#author();
+    return this.#author();
+  }
+
+  #author(): CommunityAuthor {
+    return { id: LOCAL_DEBUG_USER.id, displayName: this.#name };
   }
 
   async myGames(accessToken: string): Promise<CommunityProfile> {
@@ -150,7 +171,9 @@ export class LocalPublisher {
   }
 
   async setLike(gameId: string, accessToken: string | undefined, liked: boolean): Promise<CommunityGameStats> {
-    if (accessToken) this.#authorize(accessToken);
+    // Likes need an account, as in Cloud.
+    if (!accessToken) throw new RemotePublishError("Sign in to like games.", 401, "authentication_required");
+    this.#authorize(accessToken);
     const record = this.#listedGame(gameId);
     record.liked = liked;
     return this.#stats(record);
@@ -169,7 +192,7 @@ export class LocalPublisher {
       throw new RemotePublishError(`A comment must have 1 to ${COMMUNITY_COMMENT_MAX_LENGTH} characters`, 400, "validation_failed");
     const comment: CommunityComment = {
       id: randomUUID(), body: text, createdAt: new Date().toISOString(),
-      author: { id: LOCAL_DEBUG_USER.id, displayName: LOCAL_DEBUG_USER.name },
+      author: this.#author(),
     };
     record.comments.unshift(comment);
     return { comment: structuredClone(comment), commentCount: record.comments.length };
@@ -203,7 +226,7 @@ export class LocalPublisher {
     const games: ManagedCommunityGame[] = records.map(record => ({
       ...this.#publicGame(record, true), listingStatus: "listed", updatedAt: record.updatedAt,
     }));
-    return { author: { id: LOCAL_DEBUG_USER.id, displayName: LOCAL_DEBUG_USER.name },
+    return { author: this.#author(),
       totalLikes: games.reduce((sum, game) => sum + (game.stats?.likeCount ?? 0), 0),
       games };
   }
@@ -230,9 +253,9 @@ export class LocalPublisher {
   }
 }
 
-async function extractArtifact(artifact: Buffer, directory: string): Promise<void> {
+async function extractArtifact(file: string, directory: string): Promise<void> {
   const zip = await new Promise<ZipFile>((resolve, reject) => {
-    yauzl.fromBuffer(artifact, { lazyEntries: true, validateEntrySizes: true }, (error, result) => {
+    yauzl.open(file, { autoClose: false, lazyEntries: true, validateEntrySizes: true }, (error, result) => {
       if (error || !result) reject(error ?? new Error("Invalid publish archive"));
       else resolve(result);
     });
@@ -260,7 +283,9 @@ async function extractArtifact(artifact: Buffer, directory: string): Promise<voi
       await pipeline(stream, createWriteStream(target, { flags: "wx" }));
     }
   } finally {
+    const closed = once(zip, "close");
     zip.close();
+    await closed;
   }
 }
 

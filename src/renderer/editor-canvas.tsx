@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
   Background,
@@ -48,7 +48,7 @@ const EDGE_OPTIONS = {
   markerEnd: { type: MarkerType.ArrowClosed, width: 12, height: 12, color: EDGE_COLOR },
 };
 // The edge options set the stroke inline, which React Flow's `.selected` CSS cannot override, so selection restyles the edge itself.
-const SELECTED_EDGE_COLOR = "var(--theme-accent)";
+const SELECTED_EDGE_COLOR = "var(--color-ink)";
 const SELECTED_EDGE_OPTIONS = {
   style: { stroke: SELECTED_EDGE_COLOR, strokeWidth: 2 },
   markerEnd: { ...EDGE_OPTIONS.markerEnd, color: SELECTED_EDGE_COLOR },
@@ -106,6 +106,11 @@ export function EditorCanvas<N extends Node>({
   const needsInitialFit = fitViewOnLoad && nodes.some((node) => !node.hidden);
   const wrapper = useRef<HTMLDivElement>(null);
   const dragFrames = useRef<Map<string, AlignmentFrame>>(null);
+  // Leaving the page, its tree goes with it rather than staying the page's last canvas.
+  useLayoutEffect(() => {
+    const element = wrapper.current;
+    return () => { if (element) forgetCanvas(element); };
+  }, []);
   const spacePanning = useSpacePan(wrapper);
   const panning = mode === "pan" || spacePanning;
   const selecting = !panning && !pickingReferences;
@@ -262,7 +267,17 @@ export function pinchedViewport(
   };
 }
 
-/** Wait for actual node sizes and a visible canvas before consuming a remix's fit request. */
+/** How long node sizes must hold still before the first view is kept. */
+const INITIAL_FIT_SETTLE_MS = 600;
+/** The longest the first view keeps following nodes that are still sizing. */
+const INITIAL_FIT_LIMIT_MS = 5000;
+
+/**
+ * Fits a board the first time this computer shows it. Images and documents
+ * size their nodes as they load, so the view fits again each time a node's
+ * size changes, until the sizes settle, the person moves the view, or a few
+ * seconds pass; only then is the view handed on to be kept.
+ */
 function InitialCanvasView({ onReady, onVisible }: {
   onReady?: (viewport: { x: number; y: number; zoom: number }) => void;
   onVisible: (ready: boolean) => void;
@@ -270,18 +285,48 @@ function InitialCanvasView({ onReady, onVisible }: {
   const initialized = useNodesInitialized();
   const width = useStore((state) => state.width);
   const height = useStore((state) => state.height);
+  const sizes = useStore((state) => {
+    let key = "";
+    for (const node of state.nodeLookup.values()) key += `${node.id}:${node.measured.width ?? 0}x${node.measured.height ?? 0};`;
+    return key;
+  });
   const { fitView, getViewport } = useReactFlow();
+  const fitted = useRef<{ x: number; y: number; zoom: number }>(undefined);
+  const done = useRef(false);
+  const settle = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const limit = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const latest = useRef({ onReady, getViewport });
+  latest.current = { onReady, getViewport };
+  const finish = useCallback(() => {
+    if (done.current) return;
+    done.current = true;
+    clearTimeout(settle.current);
+    clearTimeout(limit.current);
+    if (fitted.current) latest.current.onReady?.(latest.current.getViewport());
+  }, []);
+  useEffect(() => () => { clearTimeout(limit.current); clearTimeout(settle.current); }, []);
   useEffect(() => {
-    if (!initialized || width <= 0 || height <= 0) return;
+    if (done.current || !initialized || width <= 0 || height <= 0) return;
+    const current = getViewport();
+    if (fitted.current && !sameViewport(current, fitted.current)) { finish(); return; }
     let disposed = false;
-    void fitView({ padding: 0.2, maxZoom: 1 }).then((fitted) => {
-      if (disposed) return;
+    void fitView({ padding: 0.2, maxZoom: 1 }).then((ok) => {
+      if (disposed || done.current) return;
       onVisible(true);
-      if (fitted) onReady?.(getViewport());
+      if (!ok) return;
+      // Counted from the first fit, so a board shown later, as in a background tab, still fits.
+      limit.current ??= setTimeout(finish, INITIAL_FIT_LIMIT_MS);
+      fitted.current = getViewport();
+      clearTimeout(settle.current);
+      settle.current = setTimeout(finish, INITIAL_FIT_SETTLE_MS);
     });
     return () => { disposed = true; };
-  }, [initialized, width, height, fitView, getViewport, onReady, onVisible]);
+  }, [initialized, width, height, sizes, fitView, getViewport, onVisible, finish]);
   return null;
+}
+
+function sameViewport(a: { x: number; y: number; zoom: number }, b: { x: number; y: number; zoom: number }): boolean {
+  return Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5 && Math.abs(a.zoom - b.zoom) < 0.001;
 }
 
 /** Where the tool bar adds a node: the center of the visible canvas. */
@@ -376,6 +421,10 @@ if (typeof document !== "undefined") {
   document.addEventListener("focusin", track, true);
 }
 const inSight = (element: Element) => element.isConnected && !element.closest("[hidden], .dock-parking");
+/** Forgets the canvas `within` held, as it leaves, so it isn't kept by the page. */
+function forgetCanvas(within: Element): void {
+  if (lastCanvas && within.contains(lastCanvas)) lastCanvas = undefined;
+}
 
 /** Whether the canvas keys pressed now belong to the canvas in `within`. */
 export function ownsCanvasKeys(within: Element | null | undefined): boolean {

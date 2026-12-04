@@ -117,7 +117,7 @@ function mockExampleDownloads(archives: Record<string, Awaited<ReturnType<typeof
 }
 
 describe("examples", () => {
-  it("preserves remixed node positions and the original viewport until explicitly edited", async () => {
+  it("preserves remixed node positions and fits the example's view to this screen until explicitly edited", async () => {
     const directory = await writeExamples();
     const canvas = path.join(directory, "pond/files/canvas");
     for (const folder of ["boards", "editor"]) await mkdir(path.join(canvas, folder), { recursive: true });
@@ -125,7 +125,7 @@ describe("examples", () => {
     const layout = { version: 1, view: "canvas", nodes: { note: { x: 96, y: 576 } }, viewport: { x: -4805, y: 44, zoom: 1.14 } };
     for (const id of ["design", "art"]) {
       const { editorLayout: _editorLayout, ...board } = createCanvasBoard();
-      await writeFile(path.join(canvas, `boards/${id}.json`), JSON.stringify({ ...board, id, nodes: [{ id: "note", type: "text", data: { text: "Example", instruction: "" } }] }));
+      await writeFile(path.join(canvas, `boards/${id}.json`), JSON.stringify({ ...board, version: 1, id, nodes: [{ id: "note", type: "text", data: { text: "Example", instruction: "" } }] }));
       await writeFile(path.join(canvas, `editor/${id}.json`), JSON.stringify(layout));
     }
     const app = await startApp(directory);
@@ -134,8 +134,15 @@ describe("examples", () => {
       const url = `/projects/${project.id}/canvas/boards/${id}`;
       const detail = (await app.inject({ method: "GET", url })).json();
       expect(detail.board.nodes[0].position).toEqual({ x: 96, y: 576 });
-      expect(detail.board.editorLayout).toEqual(layout);
+      // The example's view was made on another screen, where it may hide the board; it opens fitted to its nodes.
+      expect(detail.board.editorLayout.fitView).toBe(true);
+      expect(detail.board.editorLayout.nodes).toEqual(layout.nodes);
+      // The remix moved the layout into the board file; the example keeps its own.
+      expect(JSON.parse(await readFile(path.join(project.workspacePath, `canvas/boards/${id}.json`), "utf8")).nodes[0].position).toEqual({ x: 96, y: 576 });
+      await expect(readFile(path.join(project.workspacePath, `canvas/editor/${id}.json`))).rejects.toMatchObject({ code: "ENOENT" });
       expect(JSON.parse(await readFile(path.join(canvas, `editor/${id}.json`), "utf8"))).toEqual(layout);
+      // As the editor does once the fitted view is shown, or the person moves it.
+      delete detail.board.editorLayout.fitView;
       detail.board.editorLayout.viewport = { x: 64, y: 32, zoom: 0.3 };
       const saved = await app.inject({ method: "PUT", url, payload: detail });
       expect(saved.statusCode).toBe(200);
@@ -169,23 +176,25 @@ describe("examples", () => {
     const created = await app.inject({ method: "POST", url: "/projects", payload: { type: "web-game", exampleId: "pond" } });
     expect(created.statusCode).toBe(201);
     const project = created.json();
-    const expected = history.map((job) => ({ ...job, context: { ...job.context, projectId: project.id } }));
-    expect(JSON.parse(await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8"))).toEqual(expected);
+    expect(JSON.parse(await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8"))).toEqual(history);
     const response = await app.inject({ method: "GET", url: `/projects/${project.id}/canvas/jobs` });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual(expected.map(({ input: _input, ...job }) => job));
+    // History in the project's folder is the project's.
+    expect(response.json()).toEqual(history.map(({ input: _input, ...job }) => ({ ...job, context: { ...job.context, projectId: project.id } })));
     expect(JSON.parse(await readFile(path.join(canvas, "jobs.json"), "utf8"))).toEqual(history);
   });
 
-  it("rejects invalid generation history without leaving a partially copied project", async () => {
+  it("copies generation history it can't read as it is, for the canvas to report", async () => {
     const directory = await writeExamples();
     const canvas = path.join(directory, "pond/files/canvas");
     await mkdir(canvas, { recursive: true });
     await writeFile(path.join(canvas, "jobs.json"), JSON.stringify({ jobs: [] }));
     const app = await startApp(directory);
-    const response = await app.inject({ method: "POST", url: "/projects", payload: { type: "web-game", exampleId: "pond" } });
-    expect(response.statusCode).toBe(400);
-    expect((await app.inject({ method: "GET", url: "/projects" })).json()).toEqual([]);
+    const created = await app.inject({ method: "POST", url: "/projects", payload: { type: "web-game", exampleId: "pond" } });
+    expect(created.statusCode).toBe(201);
+    const project = created.json();
+    expect((await app.inject({ method: "GET", url: `/projects/${project.id}/canvas/jobs` })).statusCode).toBe(409);
+    expect(await readFile(path.join(project.workspacePath, "canvas/jobs.json"), "utf8")).toBe(JSON.stringify({ jobs: [] }));
   });
 
   it("lists packaged examples and serves their covers", async () => {

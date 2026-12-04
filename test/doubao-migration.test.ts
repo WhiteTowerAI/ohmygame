@@ -53,7 +53,8 @@ import type { RunToolRequest, AgentModelRef } from "../src/shared/contracts.js";
 import type { AudioKind, AudioSettings } from "../src/shared/audio.js";
 import { generateOnCanvas } from "./canvas-generation.js";
 
-const pin = DOUBAO_MIGRATION_PACKAGES[0];
+// The release the app ships.
+const pin = DOUBAO_MIGRATION_PACKAGES.at(-1)!;
 async function bytes(directory: string) {
   const files = await readdir(directory, {
     recursive: true,
@@ -137,16 +138,17 @@ async function unchangedIssue(directory: string, expected?: string) {
 }
 
 describe("reviewed Doubao Beta package", () => {
-  it("accepts actual published bytes and both model identities without preinstalling or changing the profile", async () => {
+  it("accepts actual published bytes and the mapped model identities without preinstalling or changing the profile", async () => {
     await installed(async (directory, root) => {
       await unchangedIssue(directory);
       const manifest = JSON.parse(
         await readFile(path.join(root, ".ohmygame-plugin/plugin.json"), "utf8"),
       );
       expect(manifest.beta).toBe(true);
-      expect(manifest.engines["ohmygame-api"]).toBe("^2.38.0");
+      expect(manifest.engines["ohmygame-api"]).toBe("^2.39.0");
       expect(capabilityGrants(manifest)).toEqual([
         "network:openspeech.bytedance.com",
+        "network:voice.cn-beijing.volces.com",
       ]);
       expect(manifest.configuration.apiKey.type).toBe("secret");
       expect(manifest.configuration.defaultVoiceId.type).toBe("text");
@@ -165,6 +167,8 @@ describe("reviewed Doubao Beta package", () => {
         { id: "seed-tts-2.0", kinds: ["speech"] },
         { id: "seed-audio-1.0", kinds: ["speech", "sound-effect", "music"] },
       ]);
+      // Speech Synthesis 3.0 is a provider of its own, which the migration leaves alone.
+      expect(manifest.contributes.providers.map((p: { id: string }) => p.id)).toEqual(["doubao-voice", "seed-tts-3"]);
       const prepared = JSON.parse(
         await readFile(".runtime/preinstalled-plugins/index.json", "utf8"),
       );
@@ -1006,18 +1010,16 @@ describe("prepared Doubao application ownership", () => {
           {
             model: nativeRef,
             prompt: "你好",
-            speed: 20,
-            pitch: 2,
-            output: { format: "mp3", sampleRate: 24000 },
+            params: { speed: 20, pitch: 2, output: { format: "mp3", sampleRate: 24000 } },
           },
           {
             model: { provider: "volcengine-seed-audio", id: "seed-audio-1.0" },
             prompt: "Wind through trees",
-            output: { format: "mp3", sampleRate: 48000 },
+            params: { output: { format: "mp3", sampleRate: 48000 } },
           },
         ]) {
           const completed = await (
-            await generateOnCanvas(app, "audio", payload as AudioSettings & { prompt: string })
+            await generateOnCanvas(app, "audio", payload as { prompt: string; params: AudioSettings })
           ).finished();
           expect(completed, JSON.stringify(completed)).toMatchObject({
             status: "succeeded",

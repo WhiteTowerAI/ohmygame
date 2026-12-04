@@ -3,7 +3,8 @@ import { createSupabaseClient } from "./auth-client.js";
 export { createSupabaseClient } from "./auth-client.js";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { SignInDialog, type SignInProvider } from "./sign-in-dialog.js";
-import { syncCloudSession } from "./api.js";
+import { getAccountProfile, renameAccount, syncCloudSession } from "./api.js";
+import type { CommunityAuthor } from "../shared/publish-v1.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { isLocalDebugEnabled, isLoopbackHostname, LOCAL_DEBUG_ACCESS_TOKEN, LOCAL_DEBUG_USER } from "../shared/local-debug.js";
 import { t } from "./i18n.js";
@@ -28,6 +29,8 @@ interface AuthContextValue {
   /** The signed-in token, without ever opening sign-in; undefined when there is none. */
   currentAccessToken: () => Promise<string | undefined>;
   signOut: () => Promise<void>;
+  /** Changes the account's name everywhere it shows; undefined until the Cloud's profile has loaded. */
+  rename?: (displayName: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -139,8 +142,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // The Cloud keeps the account's name and picture; the sign-in's own stand in until they load,
+  // or for good with a Cloud that predates profiles.
+  const [profile, setProfile] = useState<CommunityAuthor>();
+  const signedInId = state.status === "signed-in" ? state.user.id : undefined;
+  useEffect(() => {
+    // Another account's profile goes; the same account keeps its own while the daemon restarts.
+    setProfile((current) => current?.id === signedInId ? current : undefined);
+    if (!signedInId) return;
+    let active = true;
+    const token = localDebug ? Promise.resolve(LOCAL_DEBUG_ACCESS_TOKEN) : supabase ? getAccessToken(supabase) : Promise.resolve(undefined);
+    void token.then((accessToken) => accessToken ? getAccountProfile(accessToken) : undefined)
+      .then((loaded) => { if (active && loaded?.id === signedInId) setProfile(loaded); })
+      .catch(() => { /* The sign-in's own name stays. */ });
+    return () => { active = false; };
+  }, [signedInId, serviceGeneration]);
+  const shownState: AuthState = state.status === "signed-in" && profile?.id === state.user.id
+    ? { ...state, user: { ...state.user, name: profile.displayName, avatarUrl: profile.avatarUrl } }
+    : state;
+
   const value = useMemo<AuthContextValue>(() => ({
-    state,
+    state: shownState,
     openSignIn: () => {
       if (localDebug) {
         signInLocally();
@@ -165,7 +187,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!supabase) return;
       await signOut(supabase);
     },
-  }), [state]);
+    rename: profile ? async (displayName) => {
+      const accessToken = localDebug ? LOCAL_DEBUG_ACCESS_TOKEN : supabase ? await getAccessToken(supabase) : undefined;
+      if (!accessToken) throw new Error(t("auth.expired"));
+      const renamed = await renameAccount(accessToken, displayName);
+      // An answer that arrives after a switch to another account leaves that account's profile.
+      setProfile((current) => current?.id === renamed.id ? renamed : current);
+    } : undefined,
+  }), [state, profile]);
 
   async function requestAccessToken(): Promise<string | undefined> {
     if (localDebug) {
@@ -305,8 +334,9 @@ export function useAuth(): AuthContextValue {
 
 export function authUser(user: User): AuthUser {
   const metadata = user.user_metadata;
+  // A stand-in until the Cloud's profile loads; an email address is never shown as a name.
   const name = stringValue(metadata.full_name) ?? stringValue(metadata.name)
-    ?? stringValue(metadata.user_name) ?? user.email ?? t("auth.creator");
+    ?? stringValue(metadata.user_name) ?? t("auth.creator");
   return {
     id: user.id,
     name,

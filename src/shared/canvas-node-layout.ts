@@ -13,7 +13,7 @@ export function isResizableCanvasNodeType(type: AssetCanvasNodeType): type is ke
 }
 
 export function contentNodeSizeIssue(node: Pick<AssetCanvasNode, "id" | "type">): string {
-  return `Node ${node.id}: ${node.type} nodes size to their content; remove width/height from its editor layout (only ${Object.keys(RESIZABLE_CANVAS_NODE_SIZES).join(", ")} nodes are resizable)`;
+  return `Node ${node.id}: ${node.type} nodes size to their content; remove its width/height (only ${Object.keys(RESIZABLE_CANVAS_NODE_SIZES).join(", ")} nodes are resizable)`;
 }
 
 /**
@@ -34,15 +34,6 @@ export function canvasNodeLayout(
     ...(node.width !== undefined ? { width: node.width } : {}),
     ...(node.height !== undefined ? { height: node.height } : {}),
   };
-}
-
-export function canvasNodeContent({
-  position: _position,
-  width: _width,
-  height: _height,
-  ...node
-}: AssetCanvasNode) {
-  return node;
 }
 
 export function applyCanvasNodeLayout(

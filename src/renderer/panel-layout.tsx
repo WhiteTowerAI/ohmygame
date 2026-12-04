@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type HTMLAttributes, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent, type HTMLAttributes, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Maximize, Minimize, MoreHorizontal, Plus, X } from "./icons.js";
 import { PanelTools, toolScopeOf, type ToolScope } from "./panel-tools.js";
@@ -124,6 +124,19 @@ function parkingLot(): HTMLDivElement {
 /** Keeps a view rendered outside the layout out of sight until it is placed again. */
 export function park(node: Element): void {
   place(parkingLot(), node);
+}
+
+/**
+ * Takes a view's nodes out of the document for good, as when the project that
+ * rendered into them closes; a parked node is never removed otherwise.
+ */
+export function releasePanelNodes(nodes: PanelNodes): void {
+  nodes.body.remove();
+  nodes.toolbar.remove();
+  if (parking && !parking.firstChild) {
+    parking.remove();
+    parking = undefined;
+  }
 }
 
 /** A panel's content that shows a view from outside the layout. */
@@ -575,10 +588,16 @@ function visibleChildren(box: Element): Element[] {
 }
 
 const StripTools = createContext<{ scope?: ToolScope; version: number }>({ version: 0 });
+const noSubscription = () => () => {};
 
 /** The strip's ··· for tools that folded, when their panel has no menu of its own to take them. */
 function DockToolsMenu() {
   const { scope } = useContext(StripTools);
+  useSyncExternalStore(
+    scope?.subscribeMenus ?? noSubscription,
+    () => scope?.menuVersion ?? 0,
+    () => 0,
+  );
   const items = scope && !scope.menus ? scope.menu() : [];
   if (!items.length) return null;
   return <DropdownMenu placement="bottom-end" items={items} trigger={(props) => (

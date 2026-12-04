@@ -10,11 +10,12 @@ import { AUDIO_KINDS, AUDIO_PROMPT_MAX_LENGTH } from "./audio.js";
 import { AUDIO_SETTINGS_PROPERTIES } from "./audio-schema.js";
 import { EDITOR_LAYOUT_SCHEMA } from "./editor-layout-schema.js";
 import { MAX_ANIMATION_ACTIONS, MODEL_3D_MAX_POLYCOUNT, MODEL_3D_MAX_REFERENCE_IMAGES } from "./generation-config.js";
-import { CANVAS_IMAGE_PRESETS, CANVAS_MATERIAL_STYLES } from "./canvas-image-presets.js";
-import { PIXEL_ART_LEVELS } from "./canvas-pixel-style.js";
 
 export const MAX_ASSET_CANVAS_NODES = 2_000;
 export const MAX_TEXT_NODE_REFERENCES = 14;
+
+const position = { type: "object", additionalProperties: false, required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } as const;
+const size = { type: "number", minimum: 100, maximum: 4096, description: "Text, document, table and group nodes only; other nodes size to their content." } as const;
 
 export const ASSET_CANVAS_EDITOR_LAYOUT_SCHEMA = {
   ...EDITOR_LAYOUT_SCHEMA,
@@ -26,8 +27,8 @@ export const ASSET_CANVAS_EDITOR_LAYOUT_SCHEMA = {
         ...EDITOR_LAYOUT_SCHEMA.properties.nodes.additionalProperties,
         properties: {
           ...EDITOR_LAYOUT_SCHEMA.properties.nodes.additionalProperties.properties,
-          width: { type: "number", minimum: 100, maximum: 4096, description: "Text, document, table and group nodes only; other nodes size to their content." },
-          height: { type: "number", minimum: 100, maximum: 4096, description: "Text, document, table and group nodes only; other nodes size to their content." },
+          width: size,
+          height: size,
         },
       },
     },
@@ -54,15 +55,17 @@ const node = (type: string, data: object) => ({
   type: "object",
   additionalProperties: false,
   required: ["id", "type", "data"],
-  properties: { id, type: { const: type }, parentId: id, title: { type: "string", maxLength: 200 }, description: { type: "string", maxLength: 2000 }, data },
+  properties: { id, type: { const: type }, position: { ...position, description: "Where the node sits; a node without one is placed beside the others." }, width: size, height: size, parentId: id, title: { type: "string", maxLength: 200 }, description: { type: "string", maxLength: 2000 }, data },
 });
-const model3DOptions = { type: "object", additionalProperties: false, properties: {
+const model3DOptions = {
   pose: { enum: ["a-pose", "t-pose"] }, textureModel: id, textureQuality: { enum: ["fast", "standard", "detailed", "extreme"] },
   rigModel: { enum: ["v1.0-20240301", "v2.5-20260210", "v3.0-20260909"] }, rigType: { enum: ["biped", "quadruped", "hexapod", "octopod", "serpentine", "aquatic"] }, animateInPlace: { type: "boolean" },
-} } as const;
+} as const;
+/** What a node asks its model for, by setting. */
+const params = (properties: object, required: string[] = []) => ({ type: "object", additionalProperties: false, required, properties, description: "Settings for the node's model." });
 const audioProperties = AUDIO_SETTINGS_PROPERTIES;
 const nodes = [
-  node("group", { type: "object", additionalProperties: false, required: ["name"], properties: { name: { type: "string", minLength: 1, maxLength: 120 }, pixelStyle: { enum: PIXEL_ART_LEVELS } } }),
+  node("group", { type: "object", additionalProperties: false, required: ["name"], properties: { name: { type: "string", minLength: 1, maxLength: 120 } } }),
   node("table", { type: "object", additionalProperties: false, required: ["tableId"], properties: { tableId: { type: "string", pattern: "^[a-zA-Z0-9_-]{1,100}$" } } }),
   node("file", { type: "object", additionalProperties: false, required: ["path"], properties: { path: { type: "string", minLength: 1, maxLength: 1000, pattern: "^(?!/)(?![A-Za-z]:)(?!.*(?:^|/)\\.{0,2}(?:/|$))(?!.*\\\\).+", description: "Project-relative path of a file that is not a document, table or media asset." }, directory: { const: true, description: "The path is a folder." } } }),
   node("document", { type: "object", additionalProperties: false, required: ["documentId"], properties: { documentId: id, references: nodeReferences } }),
@@ -70,50 +73,38 @@ const nodes = [
     type: "object",
     additionalProperties: false,
     required: ["text", "instruction"],
-    properties: { text: { type: "string" }, instruction: { type: "string" }, model, reasoningLevel: { enum: AGENT_REASONING_LEVELS }, nativeReasoningLevel: { type: "string", minLength: 1, maxLength: 100, description: "A coding agent model's own effort, instead of reasoningLevel." }, references: nodeReferences },
+    properties: { text: { type: "string" }, instruction: { type: "string" }, model, params: params({ reasoningLevel: { enum: AGENT_REASONING_LEVELS }, nativeReasoningLevel: { type: "string", minLength: 1, maxLength: 100, description: "A coding agent model's own effort, instead of reasoningLevel." } }), references: nodeReferences },
   }),
   node("image", {
     type: "object",
     additionalProperties: false,
-    required: ["prompt", "resolution", "aspectRatio", "images"],
+    required: ["prompt", "params", "images"],
     properties: {
       prompt: { type: "string" },
       backgroundRemoval: { const: true },
-      presetId: { enum: CANVAS_IMAGE_PRESETS },
-      promptExpanded: { type: "boolean" },
-      effectBasePrompt: { type: "string" },
-      effectColor: { enum: ["original", "ice-blue", "electric-purple", "toxic-green", "gold"] },
-      effectRhythm: { enum: ["sample", "quick", "extended"] },
-      // compat: since beta.5.11, remove from beta.7 and 2026-12-24. The pixel
-      // density earlier versions saved on an image; it is kept for palette checks.
-      pixelStyle: { enum: PIXEL_ART_LEVELS },
-      actionDescription: { type: "string" },
-      materialStyle: { enum: CANVAS_MATERIAL_STYLES },
-      sourceInput: { type: "boolean" },
-      sourceInputLabel: { type: "string", maxLength: 100 },
-      quickReskinMode: { enum: ["person-clothing"] },
+      transparentBackground: { const: true },
       generationMode: { enum: ["character-asset", "continuous-actions", "all-actions"] },
       promptSource: { type: "object", additionalProperties: false, required: ["type", "nodeId"], properties: { type: { const: "node" }, nodeId: id } },
       model,
-      modelParams: { type: "object", maxProperties: 16, propertyNames: { pattern: "^[a-z][a-zA-Z0-9]{0,63}$" }, additionalProperties: { type: ["string", "number", "boolean"] }, description: "Values for the selected model's own settings, by key, as inspect_media_models lists them; only those changed from their defaults." },
-      resolution: { enum: IMAGE_RESOLUTIONS },
-      aspectRatio: { enum: IMAGE_ASPECT_RATIOS },
+      params: {
+        type: "object", required: ["resolution", "aspectRatio"], maxProperties: 18, propertyNames: { pattern: "^[a-z][a-zA-Z0-9]{0,63}$" },
+        properties: { resolution: { enum: IMAGE_RESOLUTIONS }, aspectRatio: { enum: IMAGE_ASPECT_RATIOS } },
+        additionalProperties: { type: ["string", "number", "boolean"] },
+        description: "resolution and aspectRatio, then the selected model's own settings by key, as inspect_media_models lists them; only those changed from their defaults.",
+      },
       images: { type: "array", maxItems: IMAGE_MAX_REFERENCE_IMAGES, items: reference },
       assetId: id,
-      exampleImage: { type: "string", maxLength: 100 },
     },
   }),
   node("video", {
     type: "object",
     additionalProperties: false,
-    required: ["prompt", "resolution", "aspectRatio", "duration", "references"],
+    required: ["prompt", "params", "references"],
     properties: {
       prompt: { type: "string" },
       promptSource: { type: "object", additionalProperties: false, required: ["type", "nodeId"], properties: { type: { const: "node" }, nodeId: id } },
       model,
-      resolution: { enum: VIDEO_RESOLUTIONS },
-      aspectRatio: { enum: VIDEO_ASPECT_RATIOS },
-      duration: { type: "integer", minimum: 1, maximum: 30 },
+      params: params({ resolution: { enum: VIDEO_RESOLUTIONS }, aspectRatio: { enum: VIDEO_ASPECT_RATIOS }, duration: { type: "integer", minimum: 1, maximum: 30 } }, ["resolution", "aspectRatio", "duration"]),
       references: { type: "array", maxItems: 30, items: reference },
       referenceMode: { enum: ["frame", "reference"] },
       referenceMentions: { type: "object", patternProperties: { "^Image[1-9][0-9]*$": reference }, additionalProperties: false },
@@ -125,30 +116,30 @@ const nodes = [
     additionalProperties: false,
     required: ["prompt"],
     properties: {
-      ...audioProperties,
       kind: { enum: [...AUDIO_KINDS] },
       prompt: { type: "string", maxLength: AUDIO_PROMPT_MAX_LENGTH },
       promptSource: { type: "object", additionalProperties: false, required: ["type", "nodeId"], properties: { type: { const: "node" }, nodeId: id } },
       model,
-      // Speech nodes saved fractional speeds.
-      speed: { type: "number", minimum: -50, maximum: 100 },
-      durationSeconds: { type: "number", minimum: 0.1, maximum: 600 },
-      loop: { type: "boolean" },
-      instrumental: { type: "boolean" },
+      params: params({
+        ...audioProperties,
+        // Speech nodes saved fractional speeds.
+        speed: { type: "number", minimum: -50, maximum: 100 },
+        durationSeconds: { type: "number", minimum: 0.1, maximum: 600 },
+        loop: { type: "boolean" },
+        instrumental: { type: "boolean" },
+      }),
       assetId: id,
     },
   }),
   node("model-3d", {
     type: "object",
     additionalProperties: false,
-    required: ["targetPolycount", "texture", "pbr", "images"],
+    required: ["params", "images"],
     properties: {
       model,
       operation: { enum: ["image", "text", "retexture", "remesh"] }, prompt: { type: "string" }, source: reference,
-      promptSource: reference.oneOf[1], options: model3DOptions,
-      targetPolycount: { type: "integer", minimum: 48, maximum: MODEL_3D_MAX_POLYCOUNT },
-      texture: { type: "boolean" },
-      pbr: { type: "boolean" },
+      promptSource: reference.oneOf[1],
+      params: params({ targetPolycount: { type: "integer", minimum: 48, maximum: MODEL_3D_MAX_POLYCOUNT }, texture: { type: "boolean" }, pbr: { type: "boolean" }, ...model3DOptions }, ["targetPolycount", "texture", "pbr"]),
       images: { type: "array", maxItems: MODEL_3D_MAX_REFERENCE_IMAGES, items: reference },
       assetId: id,
     },
@@ -156,10 +147,10 @@ const nodes = [
   node("animate-3d", {
     type: "object",
     additionalProperties: false,
-    required: ["heightMeters", "actionIds"],
+    required: ["params", "actionIds"],
     properties: {
-      source: reference, model, options: model3DOptions,
-      heightMeters: { type: "number", exclusiveMinimum: 0, maximum: 100 },
+      source: reference, model,
+      params: params({ heightMeters: { type: "number", exclusiveMinimum: 0, maximum: 100 }, ...model3DOptions }, ["heightMeters"]),
       actionIds: { type: "array", maxItems: MAX_ANIMATION_ACTIONS, uniqueItems: true, items: { anyOf: [{ type: "integer", minimum: 0 }, { type: "string", minLength: 1, maxLength: 120 }] } },
       assetId: id,
     },
@@ -180,7 +171,7 @@ const nodes = [
     type: "object",
     additionalProperties: false,
     required: ["assetId", "mediaType"],
-    properties: { assetId: id, mediaType: { enum: ["image", "video", "audio", "model"] }, examplePrompt: { type: "string" } },
+    properties: { assetId: id, mediaType: { enum: ["image", "video", "audio", "model"] } },
   }),
 ];
 
@@ -190,7 +181,7 @@ export const ASSET_CANVAS_SCHEMA = {
   additionalProperties: false,
   required: ["version", "viewport", "nodes", "edges"],
   properties: {
-    version: { const: 1 },
+    version: { const: 2 },
     viewport: {
       type: "object",
       additionalProperties: false,

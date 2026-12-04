@@ -47,7 +47,7 @@ describe("canvas board storage", () => {
   it("recovers character-tool drafts created before prompt-only canvas nodes", async () => {
     const base = createAssetCanvasDocument();
     const local = structuredClone(base);
-    local.nodes = [{ id: "character", type: "image", position: { x: 0, y: 0 }, data: { prompt: "pixel knight", generationMode: "character-asset", resolution: "1K", aspectRatio: "1:1", images: [] } }];
+    local.nodes = [{ id: "character", type: "image", position: { x: 0, y: 0 }, data: { prompt: "pixel knight", generationMode: "character-asset", params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } }];
     local.editorLayout.nodes.character = { x: 0, y: 0 };
     entries.set(recoveryKey, JSON.stringify({ base, local }));
     api.getCanvasBoard.mockResolvedValue(detail(base));
@@ -70,7 +70,7 @@ describe("canvas board storage", () => {
     entries.set(recoveryKey, JSON.stringify({ base, local }));
     api.getCanvasBoard.mockResolvedValue(detail(base));
     const recovered = await adapter().load();
-    expect(recovered.nodes[0]).toMatchObject({ type: "audio", data: { prompt: "harbor theme", instrumental: true } });
+    expect(recovered.nodes[0]).toMatchObject({ type: "audio", data: { prompt: "harbor theme", params: { instrumental: true } } });
     expect(recovered.nodes[0]!.data).not.toHaveProperty("lyrics");
   });
   it("compares JSON by own keys, whatever their order", () => {
@@ -148,7 +148,7 @@ describe("canvas board storage", () => {
     const base = canvas(), local = structuredClone(base), remote = structuredClone(base);
     local.nodes.push({
       id: "image", type: "image", position: { x: 500, y: 0 },
-      data: { prompt: "", resolution: "2K", aspectRatio: "16:9", images: [], promptSource: { type: "node", nodeId: "node" } },
+      data: { prompt: "", params: { resolution: "2K", aspectRatio: "16:9" }, images: [], promptSource: { type: "node", nodeId: "node" } },
     });
     local.editorLayout.nodes.image = local.nodes[1]!.position;
     remote.nodes[0] = { id: "node", type: "asset", position: { x: 0, y: 0 }, data: { assetId: "generated", mediaType: "image" } };

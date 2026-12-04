@@ -1,3 +1,4 @@
+import { fitCopiedCanvasViews } from "./canvas-workspace.js";
 import { createReadStream, createWriteStream } from "node:fs";
 import { access, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,6 +26,7 @@ import {
   type ProjectSettings,
 } from "../shared/project-archive.js";
 import { PROJECT_FILE_NAME } from "../shared/project-file.js";
+import { PROJECT_SKILLS_FOLDER, SKILL_STAGING_PREFIX } from "../shared/skills.js";
 import { defaultProjectName } from "../shared/project-names.js";
 import { isProjectType } from "../shared/project-runtime.js";
 import {
@@ -39,6 +41,7 @@ import type { ProjectManager } from "./projects.js";
 import { refreshStoryGuides } from "./story-guides.js";
 import {
   AUTOMATIC_COVER_FILE,
+  MEDIA_JOBS_DIRECTORY,
   PROJECT_BUILD_DIRECTORY,
   PROJECT_LOCAL_DIRECTORY,
   PROJECT_SETTINGS_FILE,
@@ -65,6 +68,8 @@ const EXCLUDED_AT_ROOT = new Set([
   ".ohmygame-install-pending",
   // compat: since beta.5.5, remove from beta.7 and 2026-12-06. Projects kept agent attachments in `.data/`.
   ".data/agent-attachments",
+  MEDIA_JOBS_DIRECTORY,
+  // compat: since beta.5.13, remove from beta.7 and 2027-01-05. The canvas kept its generation history here.
   "canvas/jobs.json",
 ]);
 const SKIPPED_ON_IMPORT_AT_ROOT = new Set([
@@ -120,7 +125,7 @@ export class ProjectArchiveError extends Error {
 
 /** Whether a workspace-relative path stays out of project archives. */
 export function excludedFromProjectArchive(relativePath: string): boolean {
-  return matchesPath(relativePath, EXCLUDED_AT_ROOT, true);
+  return relativePath.startsWith(`${PROJECT_SKILLS_FOLDER}/${SKILL_STAGING_PREFIX}`) || matchesPath(relativePath, EXCLUDED_AT_ROOT, true);
 }
 
 /**
@@ -387,6 +392,8 @@ export async function importProjectArchive(
     }
     // compat: since beta.5.12, remove from beta.7 and 2026-12-27. A story's guides stop describing the Story editor.
     await refreshStoryGuides(workspace);
+    // compat: since beta.5.13, remove from beta.7 and 2027-01-05, with fitCopiedCanvasViews. A version 1 board keeps the view of the computer it was exported from.
+    await fitCopiedCanvasViews(workspace);
     project = await projects.import(workspace, manifest.project);
   } finally {
     // The project may already exist, so a failed cleanup must not fail the

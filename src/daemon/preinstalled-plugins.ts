@@ -2,11 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { isPreparedPluginIndex, type PreparedPluginRelease } from "../shared/preinstalled-plugins.js";
 import { PLUGIN_ARCHIVE_MAX_BYTES, PLUGIN_ARCHIVE_MAX_ENTRIES, type PluginOrigin } from "../shared/plugins.js";
 import { extractArchive } from "./archive-extraction.js";
 import { restoreTemplateGitignores, unpackPlugin } from "./plugin-pack.js";
-import { indexPluginPackage } from "./plugin-index.js";
+import { indexPluginPackage, matchesPluginPackageDigest } from "./plugin-index.js";
 import { unpackRelease } from "./plugin-releases.js";
 import type { PluginSources } from "./plugin-sources.js";
 import type { PluginServices } from "./plugin-services.js";
@@ -22,6 +23,8 @@ interface PreinstalledPluginReceipt {
   removed: boolean;
   /** Identifies the exact npm seed; independent copies are not labelled preinstalled. */
   digest?: string;
+  /** The prepared archive that was unpacked and checked against this installed digest. */
+  artifactSha256?: string;
   [key: string]: unknown;
 }
 
@@ -140,6 +143,12 @@ export class PreinstalledPluginManager {
     if (archive.length !== entry.artifactBytes || digest !== entry.artifactSha256) {
       throw new Error("archive failed integrity verification");
     }
+    const receipt = this.#receipt(entry.pluginId);
+    // A new pin, an independent install or a changed/missing package still takes the normal installer path.
+    // Checking the shipped bytes above also reports damaged archives on a repeat launch.
+    const matchingSeed = sources && receipt && await matchesInstalledSeed(entry, receipt, services, sources);
+    if (matchingSeed && receipt.artifactSha256 === digest) return;
+
     const temporary = await mkdtemp(path.join(tmpdir(), "ohmygame-preinstalled-plugin-"));
     try {
       let root = temporary;
@@ -171,9 +180,9 @@ export class PreinstalledPluginManager {
           if (this.#removed.has(entry.pluginId) || this.#receipt(entry.pluginId)?.removed) throw new Error("Preinstalled plugin was removed");
         };
         // A first install; or, for a copy this app seeded, an update to the version it pins when that needn't ask.
-        const receipt = this.#receipt(entry.pluginId);
         const installed = await sources!.installPreinstalled(root, entry.origin as Extract<PluginOrigin, { type: "npm" | "github" }>, stillWanted, { mayUpdate: Boolean(receipt && !receipt.removed) });
-        if (installed) await this.#setReceipt(entry.pluginId, { seededReleaseId: entry.releaseId, version: entry.version, digest: installed.digest, removed: false });
+        if (installed) await this.#setReceipt(entry.pluginId, { seededReleaseId: entry.releaseId, version: entry.version, digest: installed.digest, artifactSha256: digest, removed: false });
+        else if (matchingSeed && checked.entry.digest === receipt.digest) await this.#setReceipt(entry.pluginId, { ...receipt, artifactSha256: digest });
       } else await services.installManaged(root);
     } finally {
       await rm(temporary, { recursive: true, force: true });
@@ -189,6 +198,12 @@ export class PreinstalledPluginManager {
       if (!receipt || receipt.removed || receipt.version !== version || receipt.digest !== digest) return undefined;
     }
     return entry.origin;
+  }
+
+  /** Whether the person removed the plugin the lock file named `pluginId`, even one it no longer lists. */
+  async wasRemoved(pluginId: string): Promise<boolean> {
+    await this.load();
+    return this.#receipt(pluginId)?.removed === true;
   }
 
   /** The person removed it, so it doesn't come back when the app starts. */
@@ -223,11 +238,20 @@ export class PreinstalledPluginManager {
   }
 }
 
+async function matchesInstalledSeed(entry: PreparedPluginRelease, receipt: PreinstalledPluginReceipt, services: PluginServices, sources: PluginSources): Promise<boolean> {
+  if (!throughSources(entry) || !receipt.digest || receipt.version !== entry.version || receipt.seededReleaseId !== entry.releaseId) return false;
+  const installed = services.index.get(entry.id, entry.version);
+  if (installed?.digest !== receipt.digest || installed.root !== path.resolve(services.packagesDirectory, entry.id, entry.version)) return false;
+  const origin = await sources.origin(entry.id, entry.version).catch(() => undefined);
+  return isDeepStrictEqual(origin, entry.origin) && matchesPluginPackageDigest(installed.root, receipt.digest);
+}
+
 function isState(value: unknown): value is PreinstalledPluginState {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const state = value as Partial<PreinstalledPluginState>;
   return state.version === 1 && Boolean(state.plugins) && typeof state.plugins === "object" && !Array.isArray(state.plugins) && Object.values(state.plugins ?? {}).every((receipt) =>
     Boolean(receipt) && typeof receipt === "object" && !Array.isArray(receipt) && typeof receipt.seededReleaseId === "string" && typeof receipt.removed === "boolean"
     && (receipt.version === undefined || typeof receipt.version === "string")
-    && (receipt.digest === undefined || typeof receipt.digest === "string"));
+    && (receipt.digest === undefined || typeof receipt.digest === "string")
+    && (receipt.artifactSha256 === undefined || typeof receipt.artifactSha256 === "string"));
 }

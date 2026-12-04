@@ -3,33 +3,46 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const host = vi.hoisted(() => ({
-  appEvents: new Map<string, (...args: any[]) => void>(),
-  ipcEvents: new Map<string, (...args: any[]) => void>(),
-  handlers: new Map<string, (...args: any[]) => any>(),
-  windowEvents: new Map<string, (...args: any[]) => void>(),
-  sender: { id: 1, mainFrame: {}, send: vi.fn(), on: vi.fn() },
-  updateUsageData: vi.fn((enabled: boolean) => enabled),
-  thumbnails: [] as Array<{ webContents: { id: number }; destroy: ReturnType<typeof vi.fn> }>,
-  prepareEditorShutdown: vi.fn<() => Promise<string | undefined>>(async () => undefined),
-  showMessageBox: vi.fn(async () => ({ response: 0 })),
-  stopped: vi.fn(async () => {}),
-  quit: vi.fn(), relaunch: vi.fn(), close: vi.fn(), hide: vi.fn(), show: vi.fn(), focus: vi.fn(),
-  visible: true,
-  dataDirectory: "",
-  trayEvents: new Map<string, () => void>(),
-  trayMenu: undefined as { template: Array<{ label: string; click: () => void }> } | undefined,
-  trayDestroyed: false,
-  getFileIcon: vi.fn(async () => ({ isEmpty: () => false })),
-  install: undefined as (() => Promise<void>) | undefined,
-  options: undefined as Record<string, unknown> | undefined,
-  daemonOptions: undefined as Record<string, unknown> | undefined,
-  applicationMenu: undefined as { template: Array<{ role?: string; label?: string }> } | undefined,
-  menuBeforeLabels: undefined as { template: Array<{ role?: string; label?: string }> } | undefined,
-  daemonGate: undefined as Promise<void> | undefined,
-  mainWindows: 0,
-  showErrorBox: vi.fn(),
-}));
+const host = vi.hoisted(() => {
+  const senderEvents = new Map<string, (...args: any[]) => void>();
+  const state = {
+    appEvents: new Map<string, (...args: any[]) => void>(),
+    ipcEvents: new Map<string, (...args: any[]) => void>(),
+    handlers: new Map<string, (...args: any[]) => any>(),
+    windowEvents: new Map<string, (...args: any[]) => void>(),
+    senderEvents,
+    crashed: false,
+    sender: {
+      id: 1, mainFrame: {}, send: vi.fn(),
+      on: vi.fn((name: string, fn: (...args: any[]) => void) => senderEvents.set(name, fn)),
+      isDestroyed: () => false,
+      isCrashed: () => state.crashed,
+      reload: vi.fn(),
+    },
+    webGamePlayersClose: vi.fn(),
+    updateUsageData: vi.fn((enabled: boolean) => enabled),
+    thumbnails: [] as Array<{ webContents: { id: number }; destroy: ReturnType<typeof vi.fn> }>,
+    prepareEditorShutdown: vi.fn<() => Promise<string | undefined>>(async () => undefined),
+    showMessageBox: vi.fn(async () => ({ response: 0 })),
+    stopped: vi.fn(async () => {}),
+    quit: vi.fn(), relaunch: vi.fn(), close: vi.fn(), hide: vi.fn(), show: vi.fn(), focus: vi.fn(),
+    visible: true,
+    dataDirectory: "",
+    trayEvents: new Map<string, () => void>(),
+    trayMenu: undefined as { template: Array<{ label: string; click: () => void }> } | undefined,
+    trayDestroyed: false,
+    getFileIcon: vi.fn(async () => ({ isEmpty: () => false })),
+    install: undefined as (() => Promise<void>) | undefined,
+    options: undefined as Record<string, unknown> | undefined,
+    daemonOptions: undefined as Record<string, unknown> | undefined,
+    applicationMenu: undefined as { template: Array<{ role?: string; label?: string }> } | undefined,
+    menuBeforeLabels: undefined as { template: Array<{ role?: string; label?: string }> } | undefined,
+    daemonGate: undefined as Promise<void> | undefined,
+    mainWindows: 0,
+    showErrorBox: vi.fn(),
+  };
+  return state;
+});
 vi.mock("electron", () => ({
   app: {
     isPackaged: false,
@@ -85,7 +98,7 @@ vi.doMock(path.resolve("src/desktop/oauth.ts"), () => ({
   isOAuthAuthorizationUrl: vi.fn(), OAuthCallbackFlow: class { cancel = async () => {}; },
 }));
 vi.doMock(path.resolve("src/desktop/playtest-driver.ts"), () => ({ ElectronPlaytestDriver: class { close() {} } }));
-vi.doMock(path.resolve("src/desktop/web-game-player.ts"), () => ({ WebGamePlayerWindows: class { close() {} } }));
+vi.doMock(path.resolve("src/desktop/web-game-player.ts"), () => ({ WebGamePlayerWindows: class { close = host.webGamePlayersClose; } }));
 vi.doMock(path.resolve("src/desktop/updater.ts"), () => ({ DesktopUpdater: class {
   constructor(_version: string, install: () => Promise<void>) { host.install = install; }
   subscribe() {} check() {}
@@ -126,7 +139,8 @@ const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
 beforeEach(async () => {
   Object.defineProperty(process, "platform", { value: "darwin" });
   vi.resetModules(); vi.clearAllMocks(); vi.useFakeTimers();
-  host.appEvents.clear(); host.ipcEvents.clear(); host.handlers.clear(); host.windowEvents.clear();
+  host.appEvents.clear(); host.ipcEvents.clear(); host.handlers.clear(); host.windowEvents.clear(); host.senderEvents.clear();
+  host.crashed = false;
   host.dataDirectory = mkdtempSync(path.join(os.tmpdir(), "ohmygame-close-"));
   vi.stubEnv("OHMYGAME_DATA_DIR", host.dataDirectory);
   host.visible = true;
@@ -346,4 +360,50 @@ it("creates a Windows tray with working restore, localized menu, and explicit Qu
     host.appEvents.get("will-quit")!();
     expect(host.trayDestroyed).toBe(true);
   } finally { Object.defineProperty(process, "platform", original); }
+});
+
+it("reloads the main window after renderer crashes and prompts once they repeat", async () => {
+  const gone = host.senderEvents.get("render-process-gone")!;
+  expect(gone).toBeTypeOf("function");
+  host.webGamePlayersClose.mockClear();
+
+  // Clean exits do not trigger reload or prompt.
+  gone({}, { reason: "clean-exit", exitCode: 0 });
+  expect(host.sender.reload).not.toHaveBeenCalled();
+  expect(host.showMessageBox).not.toHaveBeenCalled();
+
+  // First two crashes in a minute reload automatically and tear down native preview views.
+  gone({}, { reason: "oom", exitCode: -536870904 });
+  gone({}, { reason: "crashed", exitCode: -1073741819 });
+  expect(host.sender.reload).toHaveBeenCalledTimes(2);
+  expect(host.webGamePlayersClose).toHaveBeenCalledTimes(3);
+  expect(host.showMessageBox).not.toHaveBeenCalled();
+
+  // A third crash within the window prompts; choosing Reload resets the counter and reloads.
+  host.showMessageBox.mockResolvedValueOnce({ response: 0 });
+  gone({}, { reason: "oom", exitCode: -536870904 });
+  await settle();
+  expect(host.showMessageBox).toHaveBeenCalledOnce();
+  expect(host.sender.reload).toHaveBeenCalledTimes(3);
+
+  // Choosing Close on a later repeated crash closes the window cleanly.
+  gone({}, { reason: "oom", exitCode: -536870904 });
+  gone({}, { reason: "oom", exitCode: -536870904 });
+  host.showMessageBox.mockResolvedValueOnce({ response: 1 });
+  gone({}, { reason: "oom", exitCode: -536870904 });
+  await settle();
+  expect(host.close).toHaveBeenCalledOnce();
+});
+
+it("lets a crashed main window close and quit without waiting on renderer save", async () => {
+  host.crashed = true;
+  const closeEvent = { preventDefault: vi.fn() };
+  host.windowEvents.get("close")!(closeEvent);
+  expect(closeEvent.preventDefault).not.toHaveBeenCalled();
+  expect(host.sender.send).not.toHaveBeenCalled();
+
+  quit();
+  await settle();
+  expect(host.sender.send).not.toHaveBeenCalled();
+  expect(host.stopped).toHaveBeenCalledOnce();
 });
