@@ -1,0 +1,244 @@
+/* OhMyGame's page styles from e7142fb33, only the rules the web UI uses.
+   Made by scripts/ohmygame-ui.ts: don't edit; Next's own rules go in next.css. */
+/*  app-sidebar.css  */.sidebar {
+  user-select: none;
+  grid-area: rail;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  min-height: 0;
+  padding: 0 var(--space-2) var(--space-3);
+  overflow: hidden auto;
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  scrollbar-width: none;
+}/*  projects.css  *//*  project-frame.css  */:is(.project-top, .dock-tabs) .ui-icon-button:not(:hover, [aria-expanded="true"], [aria-pressed="true"]) {
+  color: color-mix(in srgb, var(--color-text-secondary) 55%, var(--color-text-tertiary));
+}/*  styles/shell.css  */:root {
+  color: var(--color-text);
+  background: var(--color-stage);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  /* Component values shared across these styles. Colours, type, radii and
+     shadows come from ui/tokens.css; see docs/design.md. */
+  --scrollbar-thumb: rgb(255 255 255 / 8%);
+  --scrollbar-thumb-hover: rgb(255 255 255 / 14%);
+  --search-border: rgb(255 255 255 / 8%);
+  --diff-added: #65c690;
+  --diff-removed: #ef817d;
+  /* The chat column: one left line for messages, cards and the composer, and
+     the corner its bubble and composer share. */
+  --chat-inset: var(--space-6);
+  /* between turns, where the speaker changes */
+  --chat-turn-gap: 32px;
+  --chat-radius: calc(var(--radius-lg) + var(--space-1) / 2);
+  --composer-accent: var(--color-ink);
+  --composer-accent-hover: var(--color-ink-hover);
+  --composer-border: var(--color-border);
+  --composer-surface: var(--color-surface-raised);
+  --menu-border: var(--composer-border);
+  --menu-hover: rgb(255 255 255 / 5%);
+  --menu-shadow: 0 2px 5px rgb(0 0 0 / 5%);
+  --menu-surface: var(--color-surface-raised);
+  --settings-row-surface: rgb(255 255 255 / 2%);
+  --settings-row-surface-emphasis: rgb(255 255 255 / 4%);
+  --settings-switch-accent: var(--color-accent);
+  --control-surface: color-mix(in srgb, var(--color-text) 4%, var(--color-surface));
+  --control-selected: color-mix(in srgb, var(--color-text) 8%, var(--color-surface));
+  --content-column-width: 820px;
+  --segmented-control-motion: 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --project-cover-bg-0: #637fad;
+  --project-cover-bg-1: #6c9587;
+  --project-cover-bg-2: #8a7ead;
+  --project-cover-bg-3: #ad8777;
+  --project-cover-ink: rgb(255 255 255 / 72%);
+}:root[data-appearance="light"] {
+  color-scheme: light;
+  --scrollbar-thumb: rgb(0 0 0 / 10%);
+  --scrollbar-thumb-hover: rgb(0 0 0 / 16%);
+  --search-border: rgb(0 0 0 / 7%);
+  --diff-added: #20834b;
+  --diff-removed: #cb4444;
+  --menu-hover: rgb(0 0 0 / 6%);
+  --settings-row-surface: rgb(0 0 0 / 3%);
+  --settings-row-surface-emphasis: rgb(0 0 0 / 5%);
+}:root[data-appearance="dark"] {
+  color-scheme: dark;
+}@font-face {
+  font-family: Inter;
+  src: url("./fonts/inter-500.woff2") format("woff2");
+  font-style: normal;
+  font-weight: var(--weight-medium);
+  font-display: swap;
+}@font-face {
+  font-family: Inter;
+  src: url("./fonts/inter-600.woff2") format("woff2");
+  font-style: normal;
+  font-weight: var(--weight-semibold);
+  font-display: swap;
+}@font-face {
+  font-family: Inter;
+  src: url("./fonts/inter-700.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}*::-webkit-scrollbar-track {
+  background: transparent;
+}*::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--scrollbar-thumb);
+  background-clip: padding-box;
+}*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
+}body {
+  min-width: 320px;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}/*  styles/settings.css  */.segmented-control {
+  position: relative;
+  isolation: isolate;
+}.segmented-control button {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  transition: color 140ms ease;
+}/*  styles/workspace.css  */button,
+textarea {
+  color: inherit;
+  font: inherit;
+}button {
+  -webkit-tap-highlight-color: transparent;
+}:where(
+  button,
+  a[href],
+  input,
+  textarea,
+  select,
+  summary,
+  [tabindex],
+  [contenteditable]:not([contenteditable="false"])
+) {
+  outline: 0;
+}/*  styles/canvas.css  */:root[data-appearance="light"] :is(.canvas-media-composer, .canvas-text-composer) {
+  border-color: transparent;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-float);
+}:is(.canvas-media-reference-add, .canvas-media-reference-slot) > span {
+  font-size: var(--text-xs);
+}/*  styles/panels.css  */:is(.pane-header-action, .design-header-actions > .icon-button):hover:not(:disabled) {
+  background: var(--color-hover);
+  color: #e5e7eb;
+}/*  styles/timeline.css  */:root[data-chat-font="serif"] :is(.assistant-message, .user-message) {
+  font-family: var(--font-chat);
+}/*  styles/composer.css  */.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}/*  styles/files.css  */.spin {
+  animation: spin 900ms linear infinite;
+}@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}@media (max-width: 720px) {
+  body {
+    overflow: auto;
+  }
+}@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
+  .segmented-control button {
+    transition: none;
+  }
+}/*  styles/light.css  */:root[data-appearance="light"] :is(body, #root) {
+  background: var(--color-stage);
+}:root[data-appearance="light"] :is(.pane-header-action, .design-header-actions > .icon-button) {
+  color: var(--color-text-secondary);
+}:root[data-appearance="light"] :is(.pane-header-action, .design-header-actions > .icon-button):hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}:root[data-appearance="light"]
+  :is(
+    .preview-location-trigger,
+    .preview-location-option,
+    .file-tree-node
+  ) {
+  color: var(--color-text-secondary);
+}:is(
+  .project-switcher-popover,
+  .conversation-popover,
+  .project-settings-dialog,
+  .library-dialog
+) {
+  border: 1px solid color-mix(in srgb, var(--color-border) 72%, transparent);
+}/*  styles/additions.css  */:is(.agent-account-trigger-usage, .agent-account-row-usage, .agent-account-window).is-danger { --usage-color: var(--color-danger); }:is(.agent-account-trigger-usage, .agent-account-row-usage):is(.is-warning, .is-danger) { color: var(--usage-color); }:is(.agent-account-menu, .agent-account-peek) { --agent-account-track: color-mix(in srgb, var(--color-text-tertiary) 35%, transparent); }:is(.file-open-menu, .canvas-context-menu, .canvas-context-submenu, .canvas-context-branch-menu, .library-dialog-actions-menu, .canvas-add-node-menu, .canvas-add-node-submenu, .selected-text-menu, .canvas-chip-menu) {
+  padding: var(--space-1);
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-float);
+}:is(
+  .file-open-menu,
+  .canvas-context-menu,
+  .canvas-context-submenu,
+  .canvas-context-branch-menu,
+  .library-dialog-actions-menu,
+  .canvas-add-node-menu,
+  .canvas-add-node-submenu
+) {
+  & [role^="menuitem"] {
+    min-height: 30px;
+    gap: var(--space-2);
+    padding: 0 var(--space-2);
+    border-radius: var(--radius-md);
+    color: var(--color-text);
+    font-size: var(--text-md);
+  }
+
+  & [role^="menuitem"]:is(:hover, :focus-visible):not(:disabled) {
+    outline: 0;
+    background: var(--color-hover);
+    color: var(--color-text);
+  }
+
+  & [role^="menuitem"] > svg {
+    color: var(--color-text-secondary);
+  }
+
+  & [role="menuitem"]:is(.is-danger, .library-action-delete):not(:disabled),
+  & [role="menuitem"]:is(.is-danger, .library-action-delete):not(:disabled):is(:hover, :focus-visible),
+  & [role="menuitem"]:is(.is-danger, .library-action-delete):not(:disabled) > svg {
+    color: var(--color-danger);
+  }
+
+  & [role="menuitem"]:is(.is-danger, .library-action-delete):not(:disabled):is(:hover, :focus-visible) {
+    background: color-mix(in srgb, var(--color-danger) 10%, transparent);
+  }
+
+  & > hr {
+    height: 1px;
+    margin: var(--space-1) 0;
+    border: 0;
+    background: var(--color-border);
+  }
+}

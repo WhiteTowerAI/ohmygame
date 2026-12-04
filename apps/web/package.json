@@ -11,6 +11,7 @@
     "@omg/client": "workspace:*",
     "@omg/protocol": "workspace:*",
     "@pawkit/ui": "0.2.1",
+    "@solar-icons/react": "2.1.0",
     "@xyflow/react": "^13.0.3",
     "qrcode-generator": "2.0.4",
     "react": "19.3.1",
