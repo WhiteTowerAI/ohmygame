@@ -251,11 +251,38 @@ prompt context and do not make another model call.
 An explicitly expired/not-found native resume receives one fresh-context retry,
 without appending the user message twice. Other failures remain visible.
 Moving back to Pi uses the shared messages; native hidden state is not imported.
-Native turns are replayed to Pi as text (`replay.ts`): the agent's words, each
-tool it used with bounded arguments, and bounded results, merged per turn,
-without reasoning. Replaying them as tool calls taught Pi the CLI's tool names
-and argument shapes; in a probe the text form made the next Pi turn call no
-foreign tools and cut the replayed history by about a third.
+Pi receives one attributed handoff before continuing (`replay.ts`, `history.ts`).
+It includes the original request if needed, the latest proposed plan, explicit
+answers, recorded check outcomes, and a few changed files. Recent CLI replies
+remain next to their original requests as attributed quotations, including when
+the conversation alternates between CLI agents and Pi. The handoff indexes
+older replies by item ID.
+Recorded checks include bounded command labels, tool statuses, item IDs and
+exit codes when available. A short saved result can travel as a quotation.
+Long output stays in history, and the index points to useful omitted
+commands, plans, choices and replies. Pi attributes historical results to
+the earlier agent and verifies the results of its own tools.
+
+The handoff budget accounts for the selected model window and estimates the
+input already in context. It falls back to 12,000 characters without a known
+window and is capped at 24,000. A long original request, plan or latest reply
+may be excerpted with instructions to recall the rest. Pi builds the handoff
+on the first request that needs it and reuses the rendered text on later
+full-context requests. It builds again if the source history or selected model
+changes, or if the cached text no longer fits the budget. When it shrinks a long
+handoff, it uses 2,000-character steps to keep the prompt prefix stable across
+small changes in input size. The OpenAI-compatible
+Chat Completions and Bedrock transports merge adjacent user messages after
+preparing attachments. Their text, images and historical quotations retain
+their order.
+
+When a conversation contains CLI history, Pi can search the active branch
+before the current request with `recall_history` and read saved chat items by
+ID. It can browse earlier turns with `list: true` and an optional turn
+number, without a search keyword. Reads page through the original saved
+text, including output beyond the chat preview. The tool exposes visible
+chat items only. Plans retain their recorded status as proposals until the user's
+messages establish what to carry out.
 
 ### Chat branches
 

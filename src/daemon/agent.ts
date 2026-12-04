@@ -2,6 +2,7 @@ import {
   createAgentSession,
   createBashToolDefinition,
   DefaultResourceLoader,
+  estimateTokens,
   loadSkills,
   ModelRuntime,
   parseSkillBlock,
@@ -25,7 +26,8 @@ import type { RuntimeEventBus } from "../shared/events.js";
 import { terminalAgentItemId } from "../shared/turns.js";
 import type { AgentRuntimeId, ApprovalDecision, ApprovalRequestDetails } from "../shared/agent-runtimes.js";
 import { NATIVE_FAST_MODE_ENTRY, NATIVE_REASONING_ENTRY, savedConversationReasoningLevel, type StoredConversation } from "./conversations.js";
-import { replayNativeMessages } from "./agent-runtimes/replay.js";
+import { handoffCharacterBudget, isNativeAssistant, replayNativeMessages, type NativeHandoffMemo } from "./agent-runtimes/replay.js";
+import { codingAgentHandoff, createHistoryTool, HISTORY_GUIDANCE, RECALL_HISTORY } from "./agent-runtimes/history.js";
 import { PROPOSED_PLAN_TOOL } from "./agent-runtimes/driver-context.js";
 import { invokedSkills } from "./agent-runtimes/skills.js";
 import {
@@ -148,6 +150,7 @@ export function conversationItems(
   entries: readonly SessionEntry[],
   markInterrupted = true,
   clearedBefore?: number,
+  includeFullToolOutput = false,
 ): ThreadItem[] {
   const items: ThreadItem[] = [];
   const tools = new Map<string, Extract<ThreadItem, { type: "dynamicToolCall" | "mcpToolCall" }>>();
@@ -408,11 +411,12 @@ export function conversationItems(
       if (tool) {
         tool.status = message.isError ? "failed" : "completed";
         tool.timestamp = timestamp;
-        const result = toolOutput(message);
+        const result = toolOutput(message, includeFullToolOutput);
         if (result.output) tool.output = result.output;
         if (result.truncated) tool.truncated = true;
         if (result.artifact) tool.artifact = result.artifact;
         if (result.images?.length) tool.images = result.images;
+        if (tool.type === "dynamicToolCall" && result.exitCode !== undefined) tool.exitCode = result.exitCode;
         if (tool.type === "dynamicToolCall" && result.lineChanges) tool.lineChanges = result.lineChanges;
         if (tool.type === "dynamicToolCall" && result.fileDiff) tool.fileDiff = result.fileDiff;
       }
@@ -1229,8 +1233,11 @@ export class AgentManager {
       }
 
       const activeTools = this.options.activeToolNames?.(active.mode, managed.session) ?? BASE_TOOL_NAMES;
-      managed.session.setActiveToolsByName?.(managed.session.getAllTools?.().some((tool) => tool.name === "recall_image")
-        ? [...new Set([...activeTools, "recall_image"])] : activeTools);
+      const recallTools = managed.session.getAllTools?.()
+        .filter((tool) => tool.name === "recall_image" || tool.name === RECALL_HISTORY)
+        .map((tool) => tool.name) ?? [];
+      managed.session.setActiveToolsByName?.(recallTools.length
+        ? [...new Set([...activeTools, ...recallTools])] : activeTools);
       appendPromptDetails(managed.session.sessionManager, active, prompt);
       const context = active.mode === "planning" ? PLANNING_CONTEXT : undefined;
       const options = { ...(images.length ? { images: images.map(toPiImage) } : {}), ...(context ? { context } : {}) };
@@ -2934,9 +2941,9 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-function toolOutput(result: unknown): Pick<
+function toolOutput(result: unknown, includeFullOutput = false): Pick<
   Extract<ThreadItem, { type: "dynamicToolCall" }>,
-  "output" | "truncated" | "artifact" | "images" | "webSearch" | "lineChanges" | "fileDiff"
+  "output" | "truncated" | "artifact" | "images" | "webSearch" | "lineChanges" | "fileDiff" | "exitCode"
 > {
   const details = record(record(result)?.details);
   const artifact = toolArtifact(result);
@@ -2946,6 +2953,7 @@ function toolOutput(result: unknown): Pick<
     : [];
   const media = {
     ...fileChangeMetadata(details),
+    ...(typeof details?.exitCode === "number" && Number.isInteger(details.exitCode) ? { exitCode: details.exitCode } : {}),
     ...(artifact ? { artifact } : {}),
     ...(images.length ? { images } : {}),
     ...(webSearch ? { webSearch } : {}),
@@ -2954,7 +2962,7 @@ function toolOutput(result: unknown): Pick<
     ? textContent((result as { content?: unknown }).content)
     : stringify(result);
   if (!value) return media;
-  if (value.length <= MAX_TOOL_OUTPUT) return { output: value, ...media };
+  if (includeFullOutput || value.length <= MAX_TOOL_OUTPUT) return { output: value, ...media };
   return { output: boundToolOutput(value), truncated: true, ...media };
 }
 
@@ -3151,6 +3159,20 @@ export async function createPiSession(
   snapshotBeforeMessage?: () => Promise<string>,
   toolHooks?: { hooks: HostedToolHooks; mcpTools: ReadonlySet<string> },
 ): Promise<CodingSession> {
+  const historyEntries = () => {
+    const branch = sessionManager.getBranch();
+    // A context edit can remove or replace an item. Recall must not expose the old version.
+    const edited = new Set(branch.flatMap((entry) => entry.type === "context_edit" ? [entry.targetId] : []));
+    return branch.filter((entry) => !edited.has(entry.id));
+  };
+  const history = sessionManager.getBranch().some((entry) => entry.type === "message" && isNativeAssistant(entry.message))
+    ? createHistoryTool(() => {
+      const entries = historyEntries();
+      // The current request often contains the query phrase. Search the turns before it.
+      const current = entries.findLastIndex((entry) => entry.type === "message" && entry.message.role === "user");
+      // Recall pages the saved output, including the middle hidden by the timeline's preview.
+      return conversationItems(current < 0 ? entries : entries.slice(0, current), false, undefined, true);
+    }) : undefined;
   let toolController = new AbortController();
   /** This turn's context, which the run starting now hears beside the person's message. */
   let turnContext: string | undefined;
@@ -3197,7 +3219,7 @@ export async function createPiSession(
   // Trusted-local phase: cwd guides Pi but is not an OS security boundary.
   const { resourceLoader, sessionSettings, pluginSkills } = await createPiResourceLoader(project.workspacePath, agentDir, {
     resolvePluginSkills,
-    appendSystemPrompt: appendSystemPromptForProject(project),
+    appendSystemPrompt: [...appendSystemPromptForProject(project), ...(history ? [HISTORY_GUIDANCE] : [])],
     mcpFactory: mcp?.factory,
     checkpointFactory: guardedCheckpoints,
   });
@@ -3209,7 +3231,7 @@ export async function createPiSession(
       shellPath: sessionSettings.getShellPath(),
       commandPrefix: sessionSettings.getShellCommandPrefix(),
       spawnHook: (context) => ({ ...context, env: projectProcessEnvironment(context.env) }),
-    }) as ToolDefinition, images.recallTool as ToolDefinition, ...customTools],
+    }) as ToolDefinition, images.recallTool as ToolDefinition, ...(history ? [history as ToolDefinition] : []), ...customTools],
     model: model ? compatibleRuntimeModel(model) : undefined,
     // Pi only restores the selected effort once the branch contains a message.
     thinkingLevel: savedConversationReasoningLevel(sessionManager),
@@ -3226,13 +3248,35 @@ export async function createPiSession(
     return streamFunction(...args);
   };
   const convertToLlm = session.agent.convertToLlm;
+  const handoffMemo: NativeHandoffMemo = {};
   session.agent.convertToLlm = async (messages) => {
-    // Turns a coding agent ran reach Pi's model as text, not as calls of tools Pi does not have or calls differently.
-    const converted = await convertToLlm(replayNativeMessages(messages));
+    const handoffSource = () => {
+      const entries = historyEntries();
+      const lastNative = entries.findLastIndex((entry) => entry.type === "message" && isNativeAssistant(entry.message));
+      const nextTurn = entries.findIndex((entry, index) => index > lastNative && entry.type === "message" && entry.message.role === "user");
+      const earlier = nextTurn < 0 ? entries : entries.slice(0, nextTurn);
+      const original = earlier.find((entry) => entry.type === "message" && entry.message.role === "user");
+      const request = original?.type === "message" && original.message.role === "user" ? original.message : undefined;
+      // Pi's extension runner can clone messages.
+      const inContext = request && messages.some((candidate) => candidate === request || (candidate.role === "user"
+        && candidate.timestamp === request.timestamp && JSON.stringify(candidate.content) === JSON.stringify(request.content)));
+      const includeOriginal = !!request && !inContext;
+      const key = JSON.stringify([earlier.at(-1)?.id, includeOriginal, session.model?.provider, session.model?.id,
+        ...entries.filter((entry) => entry.type === "context_edit").map((entry) => entry.id)]);
+      return { earlier, includeOriginal, key };
+    };
+    let source: ReturnType<typeof handoffSource> | undefined;
+    const getSource = () => source ??= handoffSource();
+    const converted = await convertToLlm(replayNativeMessages(messages, (budget, included) => {
+      const { earlier, includeOriginal } = getSource();
+      return codingAgentHandoff(conversationItems(earlier, false), includeOriginal, budget, included);
+    }, (retained) => handoffCharacterBudget(session.model?.contextWindow, session.model?.maxTokens ?? 0,
+      retained.reduce((total, message) => total + estimateTokens(message), 0)),
+    { memo: handoffMemo, key: () => getSource().key }));
     return converted.map((message) => message.role === "assistant" ? normalizeAssistantMessage(message) : message);
   };
   installDeepSeekImageFiles(session, agentDir);
-  installSessionImageRequests(session, images, agentDir, { transportMode: responsesTransport });
+  installSessionImageRequests(session, images, agentDir, { transportMode: responsesTransport, hasCliHistory: !!history });
   mcp?.host.manage(session);
   try { await session.bindExtensions({ mode: "rpc" }); } catch (cause) { session.dispose(); throw cause; }
   // The MCP host already does this for the sessions it manages.

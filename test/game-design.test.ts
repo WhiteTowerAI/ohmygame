@@ -63,17 +63,33 @@ async function waitForJob(store: CanvasStore, projectId: string) {
 describe("Markdown design workspace", () => {
   it("notifies both windows and follows atomic writes after replacing the canvas directory", async () => {
     const workspace = await temp(), folder = path.join(workspace, "canvas");
+    const assets = path.join(workspace, "assets");
     const watch = createCanvasWatches(), first = vi.fn(), second = vi.fn();
     const closeFirst = watch(workspace, first), closeSecond = watch(workspace, second);
     try {
-      expect(first).toHaveBeenCalledWith(["workspace", "board", "jobs"]);
+      const canvasScopes = ["workspace", "board", "jobs"];
+      expect(first).toHaveBeenCalledWith(canvasScopes);
+      expect(second).toHaveBeenCalledWith(canvasScopes);
+
+      // The initial snapshot is synchronous. Wait for a native event before the one-shot canvas creation.
+      await expect.poll(async () => {
+        if (second.mock.calls.some(([scopes]) => scopes.length === 1 && scopes[0] === "workspace")) return true;
+        await mkdir(assets);
+        await rm(assets, { recursive: true });
+        return false;
+      }).toBe(true);
+      first.mockClear();
+      second.mockClear();
+
       await mkdir(folder);
-      await expect.poll(() => second.mock.calls.length).toBeGreaterThan(1);
+      await expect.poll(() => first.mock.calls.flat(2)).toEqual(expect.arrayContaining(canvasScopes));
+      await expect.poll(() => second.mock.calls.flat(2)).toEqual(expect.arrayContaining(canvasScopes));
       closeFirst();
       const received = first.mock.calls.length;
+      second.mockClear();
       await rename(folder, path.join(workspace, "previous"));
       await mkdir(folder);
-      await expect.poll(() => second.mock.calls.length).toBeGreaterThan(2);
+      await expect.poll(() => second.mock.calls.flat(2)).toEqual(expect.arrayContaining(canvasScopes));
       second.mockClear();
       await mkdir(path.join(folder, "boards"));
       await writeFile(path.join(folder, "board.tmp"), "{}");

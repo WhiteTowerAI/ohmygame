@@ -2547,6 +2547,7 @@ const zhCN: typeof en = {
       cropImage: { name: "裁剪图片", running: "正在裁剪图片", done: "裁剪了图片", doneMany: "裁剪了 {{count}} 张图片" },
       splitGrid: { name: "切分图片网格", running: "正在切分图片网格", done: "切分了图片网格", doneMany: "切分了 {{count}} 张图片网格" },
       recallImage: { name: "回看图片", running: "正在回看图片", done: "回看了图片", doneMany: "回看了 {{count}} 张图片" },
+      recallHistory: { name: "回查聊天记录", running: "正在回查聊天记录", done: "回查了聊天记录", doneMany: "回查了 {{count}} 次聊天记录" },
       generateVideo: { name: "生成视频", running: "正在生成视频", done: "生成了视频", doneMany: "生成了 {{count}} 段视频" },
       videoFrames: { name: "抽取视频帧", running: "正在抽取视频帧", done: "抽取了视频帧", doneMany: "抽取了 {{count}} 段视频的帧" },
       composeVideo: { name: "用帧合成视频", running: "正在用帧合成视频", done: "用帧合成了视频", doneMany: "用帧合成了 {{count}} 段视频" },
