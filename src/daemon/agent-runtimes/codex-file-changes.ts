@@ -7,7 +7,7 @@ const MAX_STORED_PATCH = 32 * 1024;
 
 interface FilePatch {
   path: string;
-  change: "add" | "delete" | "update";
+  change: "write" | "delete" | "update";
   from?: string;
   patch: string;
   truncated?: boolean;
@@ -27,15 +27,22 @@ export function codexFileChangeResult(
           : [],
       )
     : [];
+  const completed = item.status === "completed";
   const result = textResult(
     changes
-      .map(
-        (change) => `${changeLabel(change.kind)} ${String(change.path ?? "")}`,
-      )
+      .map((change) => {
+        const path = String(change.path ?? "");
+        return completed ? `${changeLabel(change.kind)} ${path}` : path;
+      })
       .join("\n"),
   );
-  // A declined or failed change was never made, whatever its patch says.
-  if (item.status !== "completed") return result;
+  // Codex can leave earlier writes on disk when a later write fails. The
+  // fileChange event still lists planned patches, so only show the paths.
+  if (!completed) {
+    return item.status === "failed" || item.status === "declined"
+      ? { ...result, details: { fileChangeMayBePartial: true } }
+      : result;
+  }
   const files = changes.flatMap((change) => {
     const file = filePatch(change);
     return file ? [file] : [];
@@ -59,7 +66,7 @@ export function codexFileChangeResult(
 
 function changeLabel(kind: unknown): string {
   const type = record(kind)?.type;
-  return type === "add" ? "Added" : type === "delete" ? "Deleted" : "Updated";
+  return type === "add" ? "Wrote" : type === "delete" ? "Deleted" : "Updated";
 }
 
 function filePatch(change: Record<string, unknown>): FilePatch | undefined {
@@ -83,21 +90,23 @@ function filePatch(change: Record<string, unknown>): FilePatch | undefined {
       patch: diff,
     };
   }
-  // Codex gives an added or deleted file's contents, not a patch.
+  // Codex's Add File can also overwrite an existing file. It reports only
+  // the resulting contents, so encode them as neutral rows for the preview.
+  const deleted = type === "delete";
   return {
     path: change.path,
-    change: type,
-    patch: wholeFilePatch(diff, type === "add"),
+    change: deleted ? "delete" : "write",
+    patch: wholeFilePreview(diff, deleted),
   };
 }
 
-function wholeFilePatch(content: string, added: boolean): string {
+function wholeFilePreview(content: string, deleted: boolean): string {
   if (!content) return "";
   const lines = content.split(/\r?\n/);
   if (content.endsWith("\n")) lines.pop();
   const range = `1,${lines.length}`;
-  const sign = added ? "+" : "-";
-  return `@@ -${added ? "0,0" : range} +${added ? range : "0,0"} @@\n${lines
+  const sign = deleted ? "-" : " ";
+  return `@@ -${range} +${deleted ? "0,0" : range} @@\n${lines
     .map((line) => sign + line)
     .join("\n")}\n`;
 }
@@ -105,7 +114,7 @@ function wholeFilePatch(content: string, added: boolean): string {
 function boundPatch(file: FilePatch, limit: number): FilePatch {
   if (file.patch.length <= limit) return file;
   if (limit <= 0) return { ...file, patch: "", truncated: true };
-  let patch = file.patch.slice(0, file.patch.lastIndexOf("\n", limit) + 1);
+  let patch = file.patch.slice(0, file.patch.lastIndexOf("\n", limit - 1) + 1);
   // Keep at least part of a first changed line too long to keep whole.
   if (!/\n[ +-]/.test(patch)) {
     patch = file.patch.slice(0, limit - 1);

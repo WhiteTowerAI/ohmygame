@@ -195,7 +195,8 @@ counts them only for a verified repository of one plugin.
   a manifest field or something else a plugin can use is added, so a plugin
   that needs one asks for `^2.1.0`, say. Adding a plugin the app is too old for
   says so and, in the desktop app, offers the update, even if the rest of the
-  manifest uses values this app rejects. A plugin made for an API this app has
+  manifest uses values this app rejects; when the app is already the newest,
+  it says that version of OhMyGame isn't out yet instead. A plugin made for an API this app has
   left says its author needs to update it. That range alone decides
   whether a plugin needs a newer app. `validatePluginManifest` leaves out a
   field, a `categories` or `contributes.hooks` value, or a theme token this app
@@ -1755,6 +1756,16 @@ signed `release` record; and `github`, the asset's address on GitHub, when the
 release attaches the zip. A version the index rejected or blocked has
 `rejected` and loses `plugin` and `release`. `repositories` holds each
 repository's `stars`, `avatar` and `createdAt`.
+
+The `plugin` of a version says which plugin API it needs (`api`, its
+`engines["ohmygame-api"]`). Discover, the update a plugin offers and the
+daemon's update check go by the newest version this app can run, not the
+newest. When a newer one needs a newer OhMyGame, the listing says so
+(`needsApp`): it offers no update to it, and the plugin's page notes it beside
+its version. When no version runs here, **Get** is turned off. An older index
+has no `api`, so its newest version is listed as before. The index job holds
+back a version that needs a plugin API no published app release has (rejected
+as `waiting: …`), so an app that is already the newest isn't offered it.
 
 - **Sources.** The page's ⋯ menu, or the market-unavailable notice, opens
   **Plugin sources**, saved in

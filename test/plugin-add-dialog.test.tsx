@@ -68,13 +68,15 @@ describe("PluginAddDialog", () => {
       await type(repository(), "https://github.com/acme/maker");
       await submit();
     };
+    /** The desktop updater, last found in `status`. */
+    const updater = (status: string) => ({ updates: { onState: () => () => {}, state: async () => ({ currentVersion: "1.0.0", status: { type: status } }) } });
     afterEach(() => {
       delete (window as { ohMyGameDesktop?: unknown }).ohMyGameDesktop;
       window.location.hash = "";
     });
 
     it("offers the update where the app can update itself", async () => {
-      (window as { ohMyGameDesktop?: unknown }).ohMyGameDesktop = { updates: {} };
+      (window as { ohMyGameDesktop?: unknown }).ohMyGameDesktop = updater("available");
       await refuse("needs-app-update");
       expect(dialog().textContent).toContain("needs a newer version");
       expect(dialog().textContent).not.toContain("Refused in English.");
@@ -83,12 +85,19 @@ describe("PluginAddDialog", () => {
       expect(onClose).toHaveBeenCalled();
     });
 
+    it("says the version it needs isn't out yet when the app is already the newest", async () => {
+      (window as { ohMyGameDesktop?: unknown }).ohMyGameDesktop = updater("up-to-date");
+      await refuse("needs-app-update");
+      expect(dialog().textContent).toContain("needs a version of OhMyGame that isn't out yet");
+      expect(button("Update OhMyGame")).toBeUndefined();
+    });
+
     it("only says so where it can't, or when updating the app wouldn't help", async () => {
       await refuse("needs-app-update");
       expect(dialog().textContent).toContain("needs a newer version");
       expect(button("Update OhMyGame")).toBeUndefined();
 
-      (window as { ohMyGameDesktop?: unknown }).ohMyGameDesktop = { updates: {} };
+      (window as { ohMyGameDesktop?: unknown }).ohMyGameDesktop = updater("available");
       await refuse("needs-plugin-update");
       expect(dialog().textContent).toContain("Its author needs to update it");
       expect(button("Update OhMyGame")).toBeUndefined();

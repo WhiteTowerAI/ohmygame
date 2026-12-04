@@ -123,7 +123,7 @@ describe("recorded Codex turns", () => {
     expect(edits.flatMap(({ result }) => (result?.details as { files?: Array<{ change: string; patch: string }> } | undefined)?.files ?? []))
       .toEqual([
         expect.objectContaining({ change: "update", patch: "@@ -1 +1 @@\n-Hello\n+Hi\n" }),
-        expect.objectContaining({ change: "add", patch: "@@ -0,0 +1,1 @@\n+done\n" }),
+        expect.objectContaining({ change: "write", patch: "@@ -1,1 +1,1 @@\n done\n" }),
       ]);
     expect(reported.approvals).toEqual([]);
   });

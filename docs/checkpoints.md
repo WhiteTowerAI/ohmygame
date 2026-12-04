@@ -26,12 +26,13 @@ view as the turn summary. Tool previews retain up to 300 lines and 32,768 text c
 truncation does not reduce the full line counts. Pi's unified patch and older
 numbered Diff records are supported in both live events and history. An executing
 or failed call does not show successful change counts or a completed Diff.
-Codex sends the patch of each file its change touched. The call keeps the
-patches, up to 32,768 characters over all files, in the tool result's
-`details.files` with the full counts in `details.lineChanges`, and shows one
-Diff per file, marking added, deleted and moved files. Codex gives an added or deleted file's contents rather than a
-patch, so those are shown as whole-file additions or removals. A declined or
-failed change keeps no patch.
+Codex sends patches for edits and moves, and the former contents of deleted
+files. The call keeps up to 32,768 characters across all files in the tool
+result's `details.files` and records full counts in `details.lineChanges` when
+every file can be counted. Codex can create or overwrite a file with the same
+operation and sends only the written contents. The timeline previews those
+contents and leaves the call's totals unavailable. Failed or declined calls
+show the target paths and warn that some changes may have been applied.
 These counts describe individual calls; the turn summary describes the net file
 changes, including changes made outside tools during the turn. Counts are saved
 with the turn end, so showing history does not scan the current workspace. Older

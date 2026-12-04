@@ -724,8 +724,11 @@ describe("PluginSources", () => {
       requested.length = 0;
       expect(await sources.updates()).toEqual([{ id: "acme/maker", version: "1.1.0", source: fromMarket("acme/maker", "1.1.0") }]);
       expect(requested).toEqual([]);
-      // As does another index that lists the plugin, where the person found it.
       const listed = await market.listing();
+      // Not one that only a newer OhMyGame runs: adding it would be refused.
+      market.listing.mockResolvedValueOnce({ ...listed, plugins: listed.plugins.map((plugin) => ({ ...plugin, needsApp: plugin.version })) });
+      expect(await sources.updates()).toEqual([]);
+      // As does another index that lists the plugin, where the person found it.
       market.listing.mockResolvedValueOnce({ ...listed, plugins: listed.plugins.map((plugin) => ({ ...plugin, source: "https://lists.example.org/index.json" })) });
       expect(await sources.updates()).toEqual([{ id: "acme/maker", version: "1.1.0", source: fromMarket("acme/maker", "1.1.0") }]);
       now.mockReturnValue(Date.now() + 6 * 60 * 60 * 1000);

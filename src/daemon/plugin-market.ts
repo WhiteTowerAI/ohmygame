@@ -4,7 +4,7 @@ import path from "node:path";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { isNewerPluginVersion, isOfficialRepository, isPluginVersion, PROVIDER_KINDS, type MarketPlugin, type PluginDownloadSource, type PluginMarketListing, type PluginOrigin } from "../shared/plugins.js";
-import { OHMYGAME_PUBLISHER, PLUGIN_CATEGORIES, PLUGIN_KEYWORDS_MAX, PLUGIN_SCREENSHOT_MAX_BYTES, RESERVED_PUBLISHERS, type PluginCategory } from "../shared/plugin-manifest.js";
+import { OHMYGAME_PUBLISHER, PLUGIN_CATEGORIES, PLUGIN_HOST_API_VERSION, PLUGIN_KEYWORDS_MAX, PLUGIN_SCREENSHOT_MAX_BYTES, pluginApiIssue, RESERVED_PUBLISHERS, satisfiesVersionRange, type PluginCategory } from "../shared/plugin-manifest.js";
 import { PLUGIN_ICON_MAX_BYTES, PLUGIN_ICON_MEDIA_TYPES } from "../shared/plugin-icons.js";
 import { sniffImageType } from "./image-format.js";
 import { validatePluginIconImage } from "./plugin-icons.js";
@@ -74,6 +74,8 @@ const IndexedVersion = Type.Object({
     providerKinds: Type.Optional(Type.Array(Type.String({ maxLength: 32 }), { maxItems: 10 })),
     appliesTo: Type.Optional(Type.Array(Type.String({ maxLength: 200 }), { maxItems: 20 })),
     beta: Type.Optional(Type.Boolean()),
+    /** The plugin API it needs, its manifest's `engines["ohmygame-api"]`; an older index has none. */
+    api: Type.Optional(Type.String({ maxLength: 64 })),
     longDescription: Type.Optional(Localized),
     /**
      * The manifest's icon and screenshots, which the index job copies out of the
@@ -483,14 +485,28 @@ export class PluginMarket {
   }
 }
 
+/** Whether this app runs a version, by the plugin API the index says it needs; an older index doesn't say, so it may. */
+const runsHere = (version: IndexedVersion) => {
+  const api = version.plugin?.api;
+  // A range this app can't read is refused when the package is checked, so it doesn't run here either.
+  return api === undefined || satisfiesVersionRange(PLUGIN_HOST_API_VERSION, api);
+};
+/** Whether a version needs a newer OhMyGame than this one. */
+const needsNewerApp = (version: IndexedVersion) => {
+  const api = version.plugin?.api;
+  return api !== undefined && pluginApiIssue({ engines: { "ohmygame-api": api } })?.fix === "update-app";
+};
+
 /**
- * The plugins one index lists, by their newest version. `main` is whether it is
- * the main index: only that one's featured list, verified sources, avatars,
- * stars and downloads are taken at its word. Another's plugins say which
- * index they come from.
+ * The plugins one index lists, each by the newest version this app can run,
+ * or its newest when none can. `main` is whether it is the main index: only
+ * that one's featured list, verified sources, avatars, stars and downloads
+ * are taken at its word. Another's plugins say which index they come from.
  */
 function listed(index: MarketIndex, url: string, language: "en" | "zh-CN", main: boolean): MarketPlugin[] {
   const newest = new Map<string, IndexedVersion>();
+  const runnable = new Map<string, IndexedVersion>();
+  const waiting = new Map<string, IndexedVersion>();
   for (const item of index.versions) {
     const id = item.plugin?.id;
     // The entry installing would use, which a duplicate without a release isn't.
@@ -500,6 +516,9 @@ function listed(index: MarketIndex, url: string, language: "en" | "zh-CN", main:
     if (!main && id.startsWith(`${OHMYGAME_PUBLISHER}/`)) continue;
     const current = newest.get(id);
     if (!current || isNewerListing(version.version, current.version)) newest.set(id, version);
+    const into = runsHere(version) ? runnable : needsNewerApp(version) ? waiting : undefined;
+    const best = into?.get(id);
+    if (into && (!best || isNewerListing(version.version, best.version))) into.set(id, version);
   }
   // A repository's stars are one plugin's only when it holds no other, unlike OhMyGame's own, which share one.
   const plugins = new Map<string, Set<string>>();
@@ -511,7 +530,11 @@ function listed(index: MarketIndex, url: string, language: "en" | "zh-CN", main:
     const first = id && firstReleases.get(id);
     if (id && item.publishedAt && (!first || item.publishedAt < first)) firstReleases.set(id, item.publishedAt);
   }
-  return [...newest.values()].map((version): MarketPlugin => {
+  return [...newest.values()].map((top): MarketPlugin => {
+    const version = runnable.get(top.plugin!.id) ?? top;
+    // A newer version that waits for a newer OhMyGame: offered once the app has it.
+    const wait = waiting.get(top.plugin!.id);
+    const needsApp = wait && (wait === version || isNewerListing(wait.version, version.version)) ? wait.version : undefined;
     const plugin = version.plugin!;
     // The main index checked that the repository's owner is the publisher, so its owner's face is the publisher's.
     const facts = main ? index.repositories[version.repository] : undefined;
@@ -550,6 +573,7 @@ function listed(index: MarketIndex, url: string, language: "en" | "zh-CN", main:
       ...(version.publishedAt ? { publishedAt: version.publishedAt } : {}),
       ...(created ? { createdAt: created } : {}),
       size: version.release!.size,
+      ...(needsApp ? { needsApp } : {}),
       repository: `https://github.com/${version.repository}`,
       sourceVerified: main,
       ...(facts?.stars !== undefined && plugins.get(version.repository)?.size === 1 ? { stars: facts.stars } : {}),

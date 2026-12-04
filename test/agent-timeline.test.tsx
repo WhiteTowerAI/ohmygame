@@ -129,8 +129,21 @@ describe("AgentTimeline", () => {
     // A move without edits has no lines to show, which is not a line-ending change.
     expect(html).not.toContain("line endings");
     expect(html).toContain('aria-label="Lines added: 2; lines removed: 2"');
-    const declined = renderToStaticMarkup(<AgentTimeline items={[user(),{...edit,status:"failed"}]} activeTurnId="turn-1" />);
-    expect(declined).not.toContain("fresh note");
+    const written = renderToStaticMarkup(<AgentTimeline items={[user(),{...edit,lineChanges:undefined,fileDiffs:[
+      { path:"/w/notes.md",change:"write",hunks:[[{kind:"same",text:"written content",before:1,after:1}]] },
+    ]}]} activeTurnId="turn-1" />);
+    expect(written).toContain("Written file");
+    expect(written).toContain("The previous contents are unavailable.");
+    expect(written).toContain("<pre>written content</pre>");
+    expect(written).not.toContain("New file");
+    expect(written).not.toContain("change-counts");
+    expect(written).not.toContain("turn-change-line-added");
+
+    const failed = renderToStaticMarkup(<AgentTimeline items={[user(),{...edit,status:"failed",fileChangeMayBePartial:true,output:"/w/notes.md"}]} activeTurnId="turn-1" />);
+    expect(failed).not.toContain("fresh note");
+    expect(failed).toContain("/w/notes.md");
+    expect(failed).toContain("File change incomplete");
+    expect(failed).toContain("Some changes may have been applied.");
   });
 
   it("does not render structured plans in conversation history", () => {

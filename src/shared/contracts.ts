@@ -998,8 +998,12 @@ export type ThreadItem = (
       lineChanges?: LineChanges;
       /** Bounded preview of this tool's actual file mutation, independent of turn checkpoints. */
       fileDiff?: { hunks: DiffHunk[]; truncated?: boolean };
-      /** The same preview per file, for a tool that changed several or added, deleted or moved one. */
+      /** Per-file previews for a tool that can change multiple files. */
       fileDiffs?: FileDiffPreview[];
+      /** The tool reported failure without confirming which writes took effect. */
+      fileChangeMayBePartial?: boolean;
+      /** Process exit status when the runtime recorded one. */
+      exitCode?: number;
     }
   | {
       id: string;
@@ -1330,7 +1334,8 @@ export interface LineChanges {
 /** One file's part of a tool's change. */
 export interface FileDiffPreview {
   path: string;
-  change: "add" | "delete" | "update";
+  /** A write gives the resulting contents with no information about the prior file. */
+  change: "add" | "delete" | "update" | "write";
   /** Where a moved file was before. */
   from?: string;
   hunks: DiffHunk[];

@@ -7,6 +7,7 @@ import { RESIZABLE_CANVAS_NODE_SIZES, isResizableCanvasNodeType } from "../share
 import { DEFAULT_CHARACTER_HEIGHT_METERS } from "../shared/generation-config.js";
 import { fitCanvasLayout } from "../shared/canvas-workspace.js";
 import { createCanvasDocument, type CanvasMarkdownDocument } from "../shared/canvas-document.js";
+import { canvasReadsAs, withCanvasSource, withoutCanvasSource } from "../shared/canvas-core/references.js";
 
 const NODE_TYPES = ["text", "image", "video", "audio", "model-3d", "animate-3d", "asset", "file", "document", "table", "group", "plugin"] as const;
 const id = Type.String({ minLength: 1, maxLength: 120 });
@@ -53,41 +54,6 @@ function defaults(type: AssetCanvasNodeType): Record<string, unknown> {
   if (type === "animate-3d") return { params: { heightMeters: DEFAULT_CHARACTER_HEIGHT_METERS }, actionIds: [] };
   if (type === "plugin") return { params: {}, inputs: {} };
   return {};
-}
-
-/** Where a node reads another from, by the two nodes' types; undefined when it can't. */
-function readsAs(from: AssetCanvasNode, to: AssetCanvasNode, input?: string): string | undefined {
-  const media = from.type === "asset" ? from.data.mediaType : from.type;
-  const text = from.type === "text" || from.type === "document", image = media === "image", model = media === "model" || media === "model-3d" || media === "animate-3d";
-  if (to.type === "plugin") return input && `inputs.${input}`;
-  if (to.type === "text" || to.type === "document") return text || image ? "references" : undefined;
-  if (text && (to.type === "image" || to.type === "video" || to.type === "audio" || to.type === "model-3d")) return "promptSource";
-  if (to.type === "image") return image ? "images" : undefined;
-  if (to.type === "model-3d") return image ? "images" : model ? "source" : undefined;
-  if (to.type === "animate-3d") return model ? "source" : undefined;
-  if (to.type === "video") return image || media === "video" ? "references" : undefined;
-  return undefined;
-}
-
-const sameNode = (reference: unknown, nodeId: string) => (reference as { type?: string; nodeId?: string } | undefined)?.type === "node" && (reference as { nodeId: string }).nodeId === nodeId;
-
-/** The data patch that drops what a node reads from `nodeId`, or undefined when it reads nothing from it. */
-function withoutSource(node: AssetCanvasNode, nodeId: string): Record<string, unknown> | undefined {
-  const data = node.data as Record<string, unknown>, patch: Record<string, unknown> = {};
-  for (const key of ["promptSource", "source"]) if (sameNode(data[key], nodeId)) patch[key] = null;
-  for (const key of ["images", "references"]) {
-    const list = data[key];
-    if (Array.isArray(list) && list.some((reference) => sameNode(reference, nodeId))) patch[key] = list.filter((reference) => !sameNode(reference, nodeId));
-  }
-  for (const key of ["inputs", "referenceMentions"] as const) {
-    const entries = data[key] as Record<string, unknown> | undefined, changed: Record<string, unknown> = {};
-    for (const [name, value] of Object.entries(entries ?? {})) {
-      if (Array.isArray(value) && value.some((reference) => sameNode(reference, nodeId))) changed[name] = value.filter((reference) => !sameNode(reference, nodeId));
-      else if (sameNode(value, nodeId)) changed[name] = null;
-    }
-    if (Object.keys(changed).length) patch[key] = changed;
-  }
-  return Object.keys(patch).length ? patch : undefined;
 }
 
 /**
@@ -152,7 +118,7 @@ export async function canvasEditOps(board: CanvasBoardContent, edits: readonly C
       push({ op: "update-node", id: edit.id, patch });
     } else if (edit.op === "remove") {
       const current = node(edit.id);
-      for (const reader of work.nodes) { const patch = withoutSource(reader, edit.id); if (patch) push({ op: "update-node", id: reader.id, patch: { data: patch } }); }
+      for (const reader of work.nodes) { const patch = withoutCanvasSource(reader, edit.id); if (patch) push({ op: "update-node", id: reader.id, patch: { data: patch } }); }
       for (const edge of work.edges.filter((edge) => edge.source === edit.id || edge.target === edit.id)) push({ op: "remove-edge", id: edge.id });
       // What was in a removed group stays, where it was on screen.
       for (const child of work.nodes.filter((candidate) => candidate.parentId === edit.id)) push({ op: "update-node", id: child.id, patch: { parentId: current.parentId ?? null, position: within(absolute(child), current.parentId) } });
@@ -171,18 +137,14 @@ export async function canvasEditOps(board: CanvasBoardContent, edits: readonly C
     } else {
       const from = node(edit.from), to = node(edit.to);
       if (edit.op === "disconnect") {
-        const patch = withoutSource(to, from.id);
+        const patch = withoutCanvasSource(to, from.id);
         if (!patch) throw new CanvasEditError(`Node ${to.id} doesn't read node ${from.id}`);
         push({ op: "update-node", id: to.id, patch: { data: patch } });
         continue;
       }
-      const field = readsAs(from, to, edit.input);
-      if (!field) throw new CanvasEditError(to.type === "plugin" ? `Name the input of plugin node ${to.id} to connect ${from.id} to` : `A ${to.type} node can't read a ${from.type === "asset" ? `${from.data.mediaType} asset` : from.type} node`);
-      const reference = { type: "node", nodeId: from.id }, data = to.data as Record<string, unknown>;
-      if (field === "promptSource" || field === "source") { push({ op: "update-node", id: to.id, patch: { data: { [field]: reference } } }); continue; }
-      const [list, key] = field.startsWith("inputs.") ? [((data.inputs as Record<string, unknown[]>)[field.slice(7)] ?? []), field.slice(7)] : [(data[field] as unknown[] | undefined) ?? [], undefined];
-      if (list.some((item) => sameNode(item, from.id))) continue;
-      push({ op: "update-node", id: to.id, patch: { data: key ? { inputs: { [key]: [...list, reference] } } : { [field]: [...list, reference] } } });
+      if (!canvasReadsAs(from, to, edit.input)) throw new CanvasEditError(to.type === "plugin" ? `Name the input of plugin node ${to.id} to connect ${from.id} to` : `A ${to.type} node can't read a ${from.type === "asset" ? `${from.data.mediaType} asset` : from.type} node`);
+      const patch = withCanvasSource(to, from, edit.input);
+      if (patch) push({ op: "update-node", id: to.id, patch: { data: patch } });
     }
   }
   return { ops, added, documents };

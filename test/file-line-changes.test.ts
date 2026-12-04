@@ -169,7 +169,7 @@ describe("Codex file changes", () => {
       codexFileChangeResult(item).details as Record<string, unknown>,
     );
 
-  it("shows each file of a change, with added and deleted files as whole-file patches", () => {
+  it("shows updates, deletions and written contents without assuming the writes created files", () => {
     const result = codexFileChangeResult({
       status: "completed",
       changes: [
@@ -187,14 +187,14 @@ describe("Codex file changes", () => {
     expect(result.content).toEqual([
       {
         type: "text",
-        text: "Updated /w/hello.txt\nAdded /w/notes.md\nDeleted /w/old.md\nUpdated /w/a.ts\nAdded /w/empty.txt",
+        text: "Updated /w/hello.txt\nWrote /w/notes.md\nDeleted /w/old.md\nUpdated /w/a.ts\nWrote /w/empty.txt",
       },
     ]);
     const { lineChanges, fileDiffs, fileDiff } = fileChangeMetadata(
       result.details as Record<string, unknown>,
     );
     expect(fileDiff).toBeUndefined();
-    expect(lineChanges).toEqual({ added: 3, removed: 2 });
+    expect(lineChanges).toBeUndefined();
     expect(fileDiffs).toEqual([
       {
         path: "/w/hello.txt",
@@ -208,11 +208,11 @@ describe("Codex file changes", () => {
       },
       {
         path: "/w/notes.md",
-        change: "add",
+        change: "write",
         hunks: [
           [
-            { kind: "added", text: "a", after: 1 },
-            { kind: "added", text: "b", after: 2 },
+            { kind: "same", text: "a", before: 1, after: 1 },
+            { kind: "same", text: "b", before: 2, after: 2 },
           ],
         ],
       },
@@ -222,7 +222,7 @@ describe("Codex file changes", () => {
         hunks: [[{ kind: "removed", text: "gone", before: 1 }]],
       },
       { path: "/w/b.ts", change: "update", from: "/w/a.ts", hunks: [] },
-      { path: "/w/empty.txt", change: "add", hunks: [] },
+      { path: "/w/empty.txt", change: "write", hunks: [] },
     ]);
   });
 
@@ -232,10 +232,10 @@ describe("Codex file changes", () => {
         status,
         changes: [change("/w/a.txt", { type: "add" }, "a\n")],
       });
-      expect(result.details).toBeUndefined();
-      expect(result.content).toEqual([
-        { type: "text", text: "Added /w/a.txt" },
-      ]);
+      const details = status === "inProgress" ? undefined : { fileChangeMayBePartial: true };
+      expect(result.details).toEqual(details);
+      expect(fileChangeMetadata(details)).toEqual(details ?? {});
+      expect(result.content).toEqual([{ type: "text", text: "/w/a.txt" }]);
     }
   });
 
@@ -243,7 +243,7 @@ describe("Codex file changes", () => {
     const lines = Array.from({ length: 5_000 }, (_, i) => `line ${i}`);
     const result = codexFileChangeResult({
       status: "completed",
-      changes: [change("/w/big.txt", { type: "add" }, `${lines.join("\n")}\n`)],
+      changes: [change("/w/big.txt", { type: "delete" }, `${lines.join("\n")}\n`)],
     });
     const [file] = (
       result.details as { files: Array<{ patch: string; truncated?: boolean }> }
@@ -253,9 +253,9 @@ describe("Codex file changes", () => {
     expect(file!.truncated).toBe(true);
     const shown = metadata({
       status: "completed",
-      changes: [change("/w/big.txt", { type: "add" }, `${lines.join("\n")}\n`)],
+      changes: [change("/w/big.txt", { type: "delete" }, `${lines.join("\n")}\n`)],
     });
-    expect(shown.lineChanges).toEqual({ added: 5_000, removed: 0 });
+    expect(shown.lineChanges).toEqual({ added: 0, removed: 5_000 });
     expect(shown.fileDiffs?.[0]?.truncated).toBe(true);
   });
 
@@ -275,18 +275,38 @@ describe("Codex file changes", () => {
     expect(
       files.reduce((size, file) => size + file.patch.length, 0),
     ).toBeLessThanOrEqual(32 * 1024);
-    expect(files[0]!.patch).toMatch(/^@@ -0,0 \+1,1 @@\n\+y+\n$/);
+    expect(files[0]!.patch).toMatch(/^@@ -1,1 \+1,1 @@\n y+\n$/);
     expect(files.map(({ truncated }) => truncated)).toEqual([true, true, true]);
     expect(files[2]!.patch).toBe("");
     const shown = fileChangeMetadata(result.details as Record<string, unknown>);
-    expect(shown.lineChanges).toEqual({ added: 4, removed: 0 });
-    expect(shown.fileDiffs?.[0]?.hunks[0]?.[0]?.kind).toBe("added");
+    expect(shown.lineChanges).toBeUndefined();
+    expect(shown.fileDiffs?.[0]?.hunks[0]?.[0]?.kind).toBe("same");
     expect(
       codexFileChangeResult({
         status: "completed",
         changes: [change("/w/c.txt", { type: "add" }, "a\r\nb\r\n")],
       }).details,
-    ).toMatchObject({ files: [{ patch: "@@ -0,0 +1,2 @@\n+a\n+b\n" }] });
+    ).toMatchObject({ files: [{ patch: "@@ -1,2 +1,2 @@\n a\n b\n" }] });
+  });
+
+  it("does not retain a newline at the storage limit", () => {
+    const limit = 32 * 1024;
+    const header = "@@ -1,2 +0,0 @@\n";
+    const firstLine = "x".repeat(limit - header.length - 1);
+    const result = codexFileChangeResult({
+      status: "completed",
+      changes: [
+        change("/w/first.txt", { type: "delete" }, `${firstLine}\nsecond line\n`),
+        change("/w/next.txt", { type: "delete" }, "more\n"),
+      ],
+    });
+    expect(result.details).toEqual({
+      files: [
+        { path: "/w/first.txt", change: "delete", patch: `${header}-${firstLine.slice(0, -1)}\n`, truncated: true },
+        { path: "/w/next.txt", change: "delete", patch: "", truncated: true },
+      ],
+      lineChanges: { added: 0, removed: 3 },
+    });
   });
 
   it("shares one preview budget across the files of a change", () => {

@@ -982,17 +982,23 @@ function FileChangeDetails({ item, args }: { item: ToolCallItem; args: Record<st
   const completed = item.type === "dynamicToolCall" && item.status === "completed";
   const diff = completed ? item.fileDiff : undefined;
   const files = completed ? item.fileDiffs : undefined;
+  const mayBePartial = item.type === "dynamicToolCall" && item.status === "failed" && item.fileChangeMayBePartial;
   return <div className="tool-details">
     {files?.length ? files.map((file, index) => <ToolDetailBlock key={index} label={fileChangeLabel(file)}>
       <code>{file.path}</code>
-      <ToolDiff diff={file} sameLines={file.change === "update" && !file.from && !file.truncated} />
+      {file.change === "write" ? <>
+        <p className="turn-changes-note">{t("timeline.detail.beforeWriteUnavailable")}</p>
+        {file.hunks.length ? <pre>{file.hunks.flat().map((line) => line.text).join("\n")}</pre> : null}
+        {file.truncated ? <p className="tool-details-truncated">{t("timeline.detail.outputTruncated")}</p> : null}
+      </> : <ToolDiff diff={file} sameLines={file.change === "update" && !file.from && !file.truncated} />}
     </ToolDetailBlock>) : <>
       <ToolDetailBlock label={t("timeline.detail.file")}><code>{text(args?.path) || text(args?.file_path) || t("timeline.detail.unknownFile")}</code></ToolDetailBlock>
       {diff ? <ToolDetailBlock label={t("timeline.detail.diff")}><ToolDiff diff={diff} /></ToolDetailBlock> : null}
     </>}
     {item.output ? <ToolDetailBlock label={t("timeline.detail.result")}><pre>{item.output}</pre></ToolDetailBlock> : null}
     {item.truncated ? <p className="tool-details-truncated">{t("timeline.detail.resultTruncated")}</p> : null}
-    {!item.output && item.status === "failed" ? <p className="tool-details-error">{t("timeline.detail.fileChangeFailed")}</p> : null}
+    {mayBePartial ? <p className="tool-details-error">{t("timeline.detail.fileChangeMayBePartial")}</p>
+      : !item.output && item.status === "failed" ? <p className="tool-details-error">{t("timeline.detail.fileChangeFailed")}</p> : null}
   </div>;
 }
 
@@ -1006,6 +1012,7 @@ function ToolDiff({ diff, sameLines = true }: { diff: { hunks: DiffHunk[]; trunc
 
 function fileChangeLabel(file: FileDiffPreview): string {
   if (file.change === "add") return t("timeline.detail.addedFile");
+  if (file.change === "write") return t("timeline.detail.writtenFile");
   if (file.change === "delete") return t("timeline.detail.deletedFile");
   return file.from ? t("timeline.detail.movedFile", { path: file.from }) : t("timeline.detail.file");
 }
@@ -1192,7 +1199,12 @@ function completedToolPresentation(item: Extract<ThreadItem, { type: "dynamicToo
   switch (toolName) {
     case "bash": return { icon: Terminal, label: t("timeline.ran", { command: text(values?.command) || t("timeline.detail.command") }) };
     case "edit":
-    case "write": return { icon: Pencil, label: withTarget("edited", values) };
+    case "write": return {
+      icon: Pencil,
+      label: item.status === "failed" && item.fileChangeMayBePartial
+        ? t("timeline.detail.fileChangeIncomplete")
+        : withTarget("edited", values),
+    };
     case "read": return { icon: FileText, label: withTarget("read", values) };
     case "grep": return { icon: Search, label: searchLabel("searchedFor", values) };
     case "find": return { icon: Search, label: searchLabel("searchedFor", values) };

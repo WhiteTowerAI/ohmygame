@@ -25,11 +25,11 @@ export function changeText(bytes: Uint8Array | undefined): string | undefined {
 
 type FileChangeMetadata = Pick<
   Extract<ThreadItem, { type: "dynamicToolCall" }>,
-  "lineChanges" | "fileDiff" | "fileDiffs"
+  "lineChanges" | "fileDiff" | "fileDiffs" | "fileChangeMayBePartial"
 >;
 const MAX_PREVIEW_LINES = 300;
 const MAX_PREVIEW_CHARS = 32 * 1024;
-const FILE_CHANGES = new Set(["add", "delete", "update"]);
+const FILE_CHANGES = new Set(["add", "delete", "update", "write"]);
 
 /** What a tool's previews have kept so far, shared by every file it changed. */
 interface PreviewBudget {
@@ -44,6 +44,7 @@ interface PreviewBudget {
 export function fileChangeMetadata(
   details: Record<string, unknown> | undefined,
 ): FileChangeMetadata {
+  if (details?.fileChangeMayBePartial === true) return { fileChangeMayBePartial: true };
   const budget: PreviewBudget = { lines: 0, chars: 0 };
   const lines = details?.lineChanges as Partial<LineChanges> | undefined;
   const stated =
@@ -86,6 +87,8 @@ export function fileChangeMetadata(
       });
     }
     if (!fileDiffs.length) return stated ? { lineChanges: stated } : {};
+    // A write with only the resulting contents has no known per-call total.
+    if (fileDiffs.some((file) => file.change === "write")) return { fileDiffs };
     return { lineChanges: stated ?? counts, fileDiffs };
   }
   const read = readDiff(

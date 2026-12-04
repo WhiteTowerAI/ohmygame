@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Check } from "typebox/value";
-import { applyCanvasOps, CANVAS_OPS_SCHEMA, CanvasOpError, type CanvasBoardContent, type CanvasOp } from "../src/shared/canvas-core/ops.js";
+import { applyCanvasOps, canvasDiffOps, CANVAS_OPS_SCHEMA, CanvasOpError, type CanvasBoardContent, type CanvasOp } from "../src/shared/canvas-core/ops.js";
 import { MAX_ASSET_CANVAS_NODES } from "../src/shared/asset-canvas-schema.js";
 import type { AssetCanvasNode } from "../src/shared/contracts.js";
 
@@ -81,6 +81,33 @@ describe("canvas core operations", () => {
     const full: CanvasBoardContent = { ...board(), edges: [], nodes: Array.from({ length: MAX_ASSET_CANVAS_NODES }, (_, index) => text(`n${index}`, index * 10)) };
     expect(() => applyCanvasOps(full, [{ op: "update-node", id: "n0", patch: { title: "First" } }])).not.toThrow();
     expect(() => applyCanvasOps(full, [{ op: "add-node", node: text("one-more") }])).toThrow(/\/nodes: .*2000/);
+  });
+
+  it("works out the operations between two boards, sending only what changed", () => {
+    const before = board();
+    const after: CanvasBoardContent = {
+      ...before,
+      nodes: [
+        { ...text("brief"), position: { x: 0, y: 40 } },
+        { ...image, title: "Knight", data: { ...image.data, promptSource: undefined, params: { ...image.data.params, aspectRatio: "16:9" } } } as AssetCanvasNode,
+        { id: "notes", type: "group", position: { x: 800, y: 0 }, width: 500, height: 400, data: { name: "Notes" } },
+        text("idea", 1200),
+      ],
+      edges: [{ id: "brief-hero", source: "brief", target: "hero", label: "reads" } as CanvasBoardContent["edges"][number]],
+    };
+    const ops = canvasDiffOps(before, after);
+    expect(applyCanvasOps(before, ops, { check: false }).board).toEqual(after);
+    expect(ops).toEqual([
+      { op: "remove-edge", id: "brief-hero" },
+      // A node that changed type goes and comes back where it is.
+      { op: "remove-node", id: "notes" },
+      { op: "add-node", node: after.nodes[2], index: 2 },
+      { op: "add-node", node: after.nodes[3], index: 3 },
+      { op: "update-node", id: "brief", patch: { position: { y: 40 } } },
+      { op: "update-node", id: "hero", patch: { title: "Knight", data: { promptSource: null, params: { aspectRatio: "16:9" } } } },
+      { op: "add-edge", edge: after.edges[0] },
+    ]);
+    expect(canvasDiffOps(before, board())).toEqual([]);
   });
 
   it("describes the operations a request may carry", () => {

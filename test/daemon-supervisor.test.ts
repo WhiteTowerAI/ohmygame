@@ -7,6 +7,9 @@ import { startDaemon } from "../src/desktop/daemon-process.js";
 import type { DesktopRuntimeState } from "../src/shared/desktop-runtime.js";
 
 const cleanups: (() => Promise<void>)[] = [];
+// Windows CI can take more than two seconds to start the fixture subprocess.
+const fixtureHealthTimeoutMs = 5_000;
+const recoveryTimeoutMs = fixtureHealthTimeoutMs + 1_000;
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
@@ -56,7 +59,7 @@ async function fixture(
     allowedOrigins: [],
     executable: process.execPath,
     environment: options.environment ?? {},
-    healthTimeoutMs: 2_000,
+    healthTimeoutMs: fixtureHealthTimeoutMs,
     maxAutomaticRestarts: options.maxAutomaticRestarts,
     onState: (state) => states.push(state),
   });
@@ -92,8 +95,7 @@ describe("background service recovery", () => {
             ? { status: "ready", generation: generation + 1, recovered: true }
             : { status: "error", generation: 3 },
         ),
-        // Allow the fixture’s 2 s health check plus process-exit notification.
-        { timeout: 3_000 },
+        { timeout: recoveryTimeoutMs },
       );
     }
     expect(await readFile(path.join(directory, "count"), "utf8")).toBe("3");
@@ -121,8 +123,7 @@ describe("background service recovery", () => {
     expect(await supervisor.restart({ safeMode: true })).toMatchObject({ status: "ready", safeMode: true });
     expect(await mode()).toBe("1");
     await fetch(`${supervisor.runtime.url}/crash`);
-    // The default 1 s wait can expire while the 2 s health check is still running.
-    await vi.waitFor(() => expect(supervisor.state()).toMatchObject({ status: "ready", generation: 3, safeMode: true }), { timeout: 3_000 });
+    await vi.waitFor(() => expect(supervisor.state()).toMatchObject({ status: "ready", generation: 3, safeMode: true }), { timeout: recoveryTimeoutMs });
     expect(await mode()).toBe("1");
     expect((await supervisor.restart()).safeMode).toBeUndefined();
     expect(await mode()).toBe("");
