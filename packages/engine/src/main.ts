@@ -26,22 +26,27 @@ if (positionals[0] !== "serve") {
 const home = values.home ?? (process.env.OMG_HOME || path.join(os.homedir(), ".ohmygame-next"));
 const idleMinutes = Number(values["idle-timeout"] ?? 0);
 
-try {
-  const engine = await startEngine({
-    home,
-    port: Number(values.port ?? 0),
-    idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
-    testEntries: process.env.OMG_TEST_ENTRIES === "1",
-    modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule()],
-  });
-  process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);
-  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void engine.close());
-  await engine.closed;
-  process.exit(0);
-} catch (cause) {
-  if (cause instanceof EngineRunningError) {
-    process.stderr.write(`${cause.message}\n`);
-    process.exit(3);
+// No top-level await: a CommonJS bundle (Node's single executables) must be able to run this.
+async function main(): Promise<void> {
+  try {
+    const engine = await startEngine({
+      home,
+      port: Number(values.port ?? 0),
+      idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
+      testEntries: process.env.OMG_TEST_ENTRIES === "1",
+      modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule()],
+    });
+    process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);
+    for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void engine.close());
+    await engine.closed;
+    process.exit(0);
+  } catch (cause) {
+    if (cause instanceof EngineRunningError) {
+      process.stderr.write(`${cause.message}\n`);
+      process.exit(3);
+    }
+    throw cause;
   }
-  throw cause;
 }
+
+void main();

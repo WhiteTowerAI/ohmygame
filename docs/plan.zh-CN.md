@@ -243,7 +243,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 把 Next 做成别人装得上的东西：一个程序、一条命令安装、一个很薄的桌面壳（H6、H8）。还接上 M4 推后的两件：会话进系统钥匙串，登录服务和云端地址有默认值。
 
-- [ ] **1. H6 调研**：Node SEA、`bun build --compile`、带一份 Node 运行时，三种方式各打一次引擎（含 `playwright-core`、`qrcode-generator`、网页界面），比体积、冷启动到 `omg status` 的时间、能不能找到系统 Chrome；看 sharp、ffmpeg、sqlite 以后要用时各自怎么带。写 `experiments/H6/RESULT.md` 和决定。
+- [x] **1. H6 调研**：Node SEA、`bun build --compile`、带一份 Node 运行时，三种方式各打一次引擎（含 `playwright-core`、`qrcode-generator`、网页界面），比体积、冷启动到 `omg status` 的时间、能不能找到系统 Chrome；看 sharp、ffmpeg、sqlite 以后要用时各自怎么带。写 `experiments/H6/RESULT.md` 和决定。2026-12-04：选「带一份 Node 运行时 + Bun 打成一个 ESM 文件」，下载 41 MB、冷启动 195 ms；playwright-core 作为文件放在旁边。`bun --compile` 更小（29 MB）但引擎换成了 Bun，测试测不到；见 [H6](../experiments/H6/RESULT.md)。
 - [ ] **2. 打成一个程序**：按 H6 选的方式，`bun run package` 产出一个目录（`omg` 加引擎加网页），`omg` 从自己旁边找引擎；构建时从环境变量写进 `auth.url`、`auth.key`、`cloud.url` 的默认值（和旧版一样，不进仓库），设置仍然能覆盖。
 - [ ] **3. 安装脚本**：一条命令装到 `~/.local/bin`（macOS、Linux），能卸载；在系统临时目录的假 HOME 里测装、用、卸。
 - [ ] **4. 系统钥匙串**：会话存进 macOS 钥匙串（`security`）或 Linux 的 Secret Service，拿不到就退回 `account.json`；令牌照旧不出现在任何输出里。

@@ -4,6 +4,15 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **Ship the engine as a bundle plus a copy of Node, not as a single
+  executable.** H6 built it three ways: all start cold in under 0.2 s and
+  download as 29–41 MB. A Node single executable gains nothing over this and
+  costs CommonJS-only bundling, postject and re-signing. `bun build
+  --compile` is smallest (29 MB, 40 MB less memory), but runs the engine on
+  Bun while every test runs on Node: under Bun, one of 95 tests failed
+  because `os.homedir()` ignores a changed `HOME`. Revisit if size starts to
+  matter. playwright-core ships as files next to the bundle: bundled, it
+  loads its own `package.json` from the build machine's path.
 - **`omg publish` uploads the current version and lists it; `omg
   unpublish` unlists it and keeps the link.** Listing an old version is
   rarely what someone means, and the cloud won't list a game with no version
