@@ -202,11 +202,12 @@
   outline-offset: -2px;
 }
 
+/* The tile sits a step above the card in either theme, as a chosen segment does on its track. */
 .plugin-card .plugin-tile {
   width: 44px;
   height: 44px;
   border-radius: var(--radius-lg);
-  background: var(--color-surface);
+  background: var(--color-segment);
 }
 
 .plugin-card-text {
@@ -226,7 +227,10 @@
   font-weight: var(--weight-medium);
 }
 
+/* The name comes first; only a name too long for the line is cut short. */
 .plugin-card-name {
+  flex-shrink: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -250,6 +254,7 @@
 .plugin-card-publisher {
   flex: 0 1 auto;
   min-width: 0;
+  overflow: hidden;
   margin-left: auto;
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
