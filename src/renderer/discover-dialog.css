@@ -1,0 +1,57 @@
+/* What a Discover card opens, over the cards. See discover-dialog.tsx. */
+
+/* In the middle of the window, at one size whatever is open, so opening something
+   inside it or stepping to the next card moves nothing; what doesn't fit scrolls
+   inside. It shows at once, with no motion: it opens often. */
+.discover-dialog-backdrop {
+  padding: 40px;
+  animation: none;
+}
+
+.discover-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(960px, 100%);
+  height: min(600px, calc(100vh - 80px));
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-overlay);
+  container-type: inline-size;
+  outline: none;
+}
+
+.discover-dialog-controls {
+  position: absolute;
+  z-index: var(--z-above);
+  top: var(--space-3);
+  right: var(--space-3);
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-surface) 82%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+.discover-dialog-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-6);
+  outline: none;
+  overscroll-behavior: contain;
+  /* A long path or address in a description wraps rather than running under the side column. */
+  overflow-wrap: anywhere;
+}
+
+/* A plugin's page in it: its head clear of the controls, and one column when narrow. */
+.discover-dialog .plugin-head {
+  padding-right: 104px;
+}
+
+@container (max-width: 640px) {
+  .discover-dialog .plugin-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

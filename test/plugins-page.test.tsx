@@ -74,12 +74,23 @@ describe("PluginsSettings", () => {
     expect(html).toContain('role="tabpanel"');
   });
 
-  it("opens plugin details from the route beside Discover's list, which closes back to it", () => {
-    const html = renderToStaticMarkup(<PluginsSettings pluginId="ohmygame/web-game-studio" onPluginChange={() => undefined} onTryPlugin={async () => undefined} />);
-
-    expect(html).toContain('aria-label="Close"');
-    expect(html).toContain("Loading plugin");
-    expect(html).not.toContain("</span>Plugins</button>");
+  it("opens plugin details from the route in a dialog over Discover, which closes back to it", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    store = [pluginRow("acme/alpha", "Alpha", "1.0.0", "acme/alpha")];
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const onTabChange = vi.fn();
+    await act(async () => root.render(<PluginsSettings pluginId="acme/alpha" onPluginChange={() => undefined} onTabChange={onTabChange} onTryPlugin={async () => undefined} />));
+    const open = document.querySelector(".discover-dialog")!;
+    expect(open.getAttribute("aria-label")).toBe("Alpha");
+    expect(open.querySelector(".plugin-head h1")?.textContent).toContain("Alpha");
+    expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Discover");
+    await act(async () => open.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+    expect(onTabChange).toHaveBeenCalledWith("discover");
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
   });
 
   describe("Installed", () => {
