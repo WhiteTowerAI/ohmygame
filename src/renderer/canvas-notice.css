@@ -12,7 +12,7 @@
 .canvas-notice > .canvas-notice-close { width: 22px; height: 22px; color: var(--color-text-tertiary); }
 .canvas-notice > .canvas-notice-close:hover { background: var(--color-hover); color: var(--color-text); }
 .desktop-close-content { display: contents; }
-.desktop-close-status, .desktop-close-notice { position: fixed; z-index: 1500; bottom: 20px; left: 50%; transform: translateX(-50%); max-width: min(460px, calc(100% - 32px)); }
+.desktop-close-status, .desktop-close-notice { position: fixed; z-index: var(--z-app-notice); bottom: 20px; left: 50%; transform: translateX(-50%); max-width: min(460px, calc(100% - 32px)); }
 .desktop-close-status { display: flex; align-items: center; gap: 6px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-raised); box-shadow: var(--shadow-float); color: var(--color-text-secondary); font-size: var(--text-sm); }
 .desktop-close-notice { box-shadow: var(--shadow-float); }
 .canvas-pane:not([hidden]) .canvas-surface { anchor-name: --desktop-close-canvas; }

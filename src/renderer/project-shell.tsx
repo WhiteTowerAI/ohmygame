@@ -30,6 +30,7 @@ import {
 } from "./icons.js";
 import { createPortal } from "react-dom";
 import { observeWorkspaceVersion, workspaceVersion } from "./workspace-version.js";
+import { scrollMotion } from "./ui/motion.js";
 import {
   Activity,
   useEffect,
@@ -1873,7 +1874,7 @@ export function ProjectShell({
       placeholder={workspace?.placeholder}
       above={chatShown && awayFromLatest ? <button type="button" className="chat-jump" onClick={() => {
         followTimeline.current = true;
-        timeline.current?.scrollTo({ top: timeline.current.scrollHeight, behavior: "smooth" });
+        timeline.current?.scrollTo({ top: timeline.current.scrollHeight, behavior: scrollMotion() });
       }}><ArrowDown size="sm" />{t("projectShell.jumpToLatest")}</button> : undefined}
       conversationReady={Boolean(conversation) && state.connection === "open"}
       running={currentConversationBusy}

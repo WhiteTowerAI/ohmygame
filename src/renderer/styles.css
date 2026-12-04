@@ -146,7 +146,7 @@ body {
    space, so each page's own top row reaches the window's edge. */
 .desktop-window-controls {
   position: fixed;
-  z-index: 2000;
+  z-index: var(--z-window-controls);
   top: 0;
   right: 0;
   display: flex;
@@ -1486,7 +1486,7 @@ select.settings-search-input {
 .example-player-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: var(--z-popover);
   display: grid;
   place-items: center;
   padding: 32px;
@@ -2748,7 +2748,7 @@ select.settings-search-input {
 
 .library-dialog-backdrop {
   position: fixed;
-  z-index: 80;
+  z-index: var(--z-dialog);
   inset: 0;
   display: grid;
   place-items: center;
@@ -3410,7 +3410,7 @@ button {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Keep control focus behavior without drawing a focus ring. */
+/* No ring on a click; keyboard focus draws one (ui/base.css). */
 :where(
   button,
   a[href],
@@ -4592,7 +4592,7 @@ button {
 
 .canvas-chip-menu {
   position: fixed;
-  z-index: 200;
+  z-index: var(--z-picker);
   display: flex;
   max-width: 280px;
   max-height: min(360px, calc(100vh - 16px));
@@ -4764,7 +4764,7 @@ button {
 
 .canvas-video-picker-backdrop {
   position: fixed;
-  z-index: 100;
+  z-index: var(--z-popover);
   inset: 0;
   display: grid;
   place-items: center;
@@ -5295,18 +5295,6 @@ button {
   opacity: 0.45;
 }
 
-/* Toolbar tooltips sit above the bottom toolbar, centred on their button. */
-.canvas-toolbar [data-tooltip]::after {
-  top: auto;
-  right: auto;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  white-space: nowrap;
-}
-
-.canvas-toolbar [data-tooltip][aria-expanded="true"]::after { display: none; }
-
 .asset-media-toolbar-panel {
   pointer-events: auto;
 }
@@ -5497,7 +5485,7 @@ button {
 
 .asset-media-tool-backdrop {
   position: fixed;
-  z-index: 1400;
+  z-index: var(--z-workspace-tool);
   inset: 0;
   display: grid;
   place-items: center;
@@ -5721,7 +5709,7 @@ button {
 
 .canvas-context-menu {
   position: fixed;
-  z-index: 1200;
+  z-index: var(--z-canvas-menu);
   outline: 0;
 }
 
@@ -5926,7 +5914,7 @@ button {
 
 .project-switcher-popover {
   position: absolute;
-  z-index: 90;
+  z-index: var(--z-popover);
   top: 34px;
   left: 0;
   display: grid;
@@ -7819,8 +7807,8 @@ summary.work-summary:hover {
 
 .image-preview-backdrop {
   position: fixed;
-  /* Above the window controls (z-index: 2000) so the preview, not the close button, gets the click. */
-  z-index: 2010;
+  /* Above the window controls, so the preview, not the close button, gets the click. */
+  z-index: var(--z-viewer);
   inset: 0;
   display: grid;
   padding: 24px;
@@ -7831,7 +7819,7 @@ summary.work-summary:hover {
 
 /* The menu over the preview, which itself sits above the window controls. */
 .ui-popover.image-preview-menu {
-  z-index: 2020;
+  z-index: calc(var(--z-viewer) + 10);
 }
 
 .image-preview {
@@ -8177,7 +8165,7 @@ summary.work-summary:hover {
 
 .markdown-file-preview {
   position: fixed;
-  z-index: 110;
+  z-index: var(--z-tooltip);
   display: grid;
   gap: 3px;
   width: max-content;
@@ -8948,7 +8936,7 @@ summary.work-summary:hover {
 .composer-command-menu.is-floating {
   position: fixed;
   right: auto;
-  z-index: 100;
+  z-index: var(--z-popover);
 }
 
 .composer-context-menu-section {
@@ -9623,37 +9611,6 @@ summary.work-summary:hover {
 .icon-button:disabled {
   cursor: default;
   opacity: 0.42;
-}
-
-[data-tooltip] {
-  position: relative;
-}
-
-[data-tooltip]::after {
-  position: absolute;
-  z-index: 100;
-  top: calc(100% + 8px);
-  right: 0;
-  width: max-content;
-  max-width: min(240px, calc(100vw - 24px));
-  padding: 6px 8px;
-  border: 1px solid var(--color-border);
-  border-radius: 5px;
-  background: var(--color-surface-raised);
-  color: var(--color-text);
-  box-shadow: 0 3px 12px rgb(0 0 0 / 12%);
-  font: 11px/1.4 Inter, sans-serif;
-  text-align: left;
-  white-space: normal;
-  pointer-events: none;
-  visibility: hidden;
-  opacity: 0;
-  content: attr(data-tooltip);
-}
-
-[data-tooltip]:is(:hover, :focus-visible)::after {
-  visibility: visible;
-  opacity: 1;
 }
 
 .send-button {
@@ -11333,7 +11290,7 @@ summary.work-summary:hover {
 /* Another account's windows, beside the menu while its row is hovered. */
 .agent-account-peek {
   position: fixed;
-  z-index: 101;
+  z-index: calc(var(--z-popover) + 1);
   display: grid;
   gap: 2px;
   padding: 10px 6px 2px;

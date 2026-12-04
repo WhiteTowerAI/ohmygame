@@ -4,7 +4,7 @@
   top: 52px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 10000;
+  z-index: var(--z-runtime-notice);
   display: flex;
   align-items: flex-start;
   gap: var(--space-4);
