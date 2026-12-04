@@ -6,13 +6,18 @@ import {
   SKILL_ARCHIVE_MAX_BYTES,
   SKILL_NAME_MAX_LENGTH,
   SKILL_NAME_PATTERN,
+  isOwnSkill,
   type InstallSkillsRequest,
+  type PublishSkillsRequest,
   type SkillMarketListing,
   type SkillScope,
   type SkillUpdate,
 } from "../shared/skills.js";
+import { sniffImageType } from "./image-format.js";
 import { PluginFileError } from "./plugin-files.js";
+import { GitHubError, type GitHubAccount } from "./plugin-github.js";
 import { projectFolderKey } from "./project-plugins.js";
+import { publishSkills, SKILL_COVER_MAX_BYTES } from "./skill-github.js";
 import { SkillLibraryError, type SkillLibrary, type SkillPlace } from "./skill-library.js";
 import { SkillMarketError, type SkillMarket } from "./skill-market.js";
 import { WorkspaceError } from "./workspace.js";
@@ -34,8 +39,10 @@ const skillParams = { type: "object", required: ["scope", "name"], properties: {
  * `/skills`: the Skills the person installs, for every project or one
  * project. `project` names the project by id. See docs/skills.md.
  */
-export function registerSkillRoutes(app: FastifyInstance, { library, market, project, projects, leavingEveryProject }: {
+export function registerSkillRoutes(app: FastifyInstance, { library, market, github, project, projects, leavingEveryProject }: {
   library: SkillLibrary;
+  /** The GitHub account the person publishes their own Skills with; without one, publishing is off. */
+  github?: GitHubAccount;
   /** Told when the person removes a Skill for every project (first) or moves it into one (once moved), so the app doesn't bring it back. */
   leavingEveryProject?: (name: string) => Promise<void>;
   /** The Skills market; without one, its routes say it is off. */
@@ -48,7 +55,7 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
   const failed = (reply: FastifyReply, cause: unknown) => {
     if (cause instanceof SkillLibraryError && cause.code)
       return reply.code(cause.statusCode).send({ error: cause.message, code: cause.code, ...(cause.names?.length ? { conflicts: cause.names } : {}) });
-    if (cause instanceof SkillLibraryError || cause instanceof PluginFileError || cause instanceof SkillMarketError) return reply.code(cause.statusCode).send({ error: cause.message });
+    if (cause instanceof SkillLibraryError || cause instanceof PluginFileError || cause instanceof SkillMarketError || cause instanceof GitHubError) return reply.code(cause.statusCode).send({ error: cause.message });
     if (cause instanceof WorkspaceError) return reply.code(cause.code === "ENOENT" ? 404 : 400).send({ error: cause.message });
     // An `ohmygame.json` that can't be read is never written over.
     if (cause instanceof Error && /^ohmygame\.json (?:is invalid|does not exist)/.test(cause.message)) return reply.code(409).send({ error: cause.message });
@@ -271,6 +278,53 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
     required: ["id", "scope"],
     properties: { id, scope, project: { type: "string", maxLength: 200 }, replace: { type: "boolean" }, rename: { type: "boolean" } },
   } as const;
+
+  // The person's own Skills where they are, published to Discover from their GitHub account: one as itself, or
+  // several as a collection in `repository`. Skills from the market or someone's repository aren't theirs to publish.
+  app.post<{ Body: PublishSkillsRequest }>("/skills/publish-github", {
+    bodyLimit: Math.ceil(SKILL_COVER_MAX_BYTES * 4 / 3) + 64 * 1024,
+    schema: {
+      body: {
+        type: "object",
+        additionalProperties: false,
+        required: ["scope", "names"],
+        properties: {
+          scope,
+          project: { type: "string", maxLength: 200 },
+          names: { type: "array", minItems: 1, maxItems: 100, uniqueItems: true, items: name },
+          repository: { type: "string", maxLength: 100 },
+          title: { type: "string", maxLength: 200 },
+          description: { type: "string", maxLength: 1000 },
+          cover: { type: "string", maxLength: Math.ceil(SKILL_COVER_MAX_BYTES * 4 / 3) + 4 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    if (!github) return reply.code(409).send({ error: "Publishing to GitHub is off." });
+    const { names, repository, title = "", description = "", cover } = request.body;
+    try {
+      const where = await place(request.body.scope, request.body.project);
+      const here = where.scope === "global" ? (await library.list()).global : await library.projectSkills(where.folder);
+      for (const each of names) {
+        const skill = here.find((other) => other.name === each);
+        if (!skill) return reply.code(404).send({ error: `There is no Skill ${each} here.` });
+        if (!isOwnSkill(skill)) return reply.code(400).send({ error: `${each} came from someone else's repository or the market; only your own Skills can be published.` });
+      }
+      let picture: { bytes: Buffer; extension: string } | undefined;
+      if (cover) {
+        const bytes = Buffer.from(cover, "base64");
+        const type = sniffImageType(bytes);
+        if (!type || bytes.length > SKILL_COVER_MAX_BYTES) return reply.code(400).send({ error: `A cover is a PNG, JPEG or WebP picture of up to ${SKILL_COVER_MAX_BYTES / 1024 / 1024} MB.` });
+        picture = { bytes, extension: type === "image/jpeg" ? "jpg" : type.slice("image/".length) };
+      }
+      if (names.length > 1 && !repository) return reply.code(400).send({ error: "Name the repository the collection goes in." });
+      const skills = await Promise.all(names.map(async (each) => ({ name: each, folder: await library.folder(each, where) })));
+      return await publishSkills(github, skills, names.length > 1 ? { repository: repository!, title, description, ...(picture ? { cover: picture } : {}) } : undefined,
+        here.map((skill) => skill.name));
+    } catch (cause) {
+      return failed(reply, cause);
+    }
+  });
 
   app.get<{ Querystring: { locale?: string } }>("/skills/market", async (request) =>
     market ? market.listing(request.query.locale) : { status: "off", categories: [], collections: [], skills: [] });

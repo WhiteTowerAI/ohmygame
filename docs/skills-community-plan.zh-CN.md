@@ -190,6 +190,6 @@
 | B5 | 已合并 ohmygame-plugins#100 |
 | A1 | 已合并 ohmygame-skills#8 |
 | A2 | 已合并 #1402 |
-| A3 | 本 PR |
-| A4 | 未开始 |
+| A3 | 已合并 #1415 |
+| A4 | 本 PR |
 | A5 | 未开始 |

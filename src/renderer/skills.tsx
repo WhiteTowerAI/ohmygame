@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import type { ProjectState } from "../shared/contracts.js";
 import type { StorePlugin } from "../shared/plugins.js";
-import type { InstalledSkill, SkillMarketListing, SkillsView, SkillUpdate } from "../shared/skills.js";
+import { isOwnSkill, type InstalledSkill, type SkillMarketListing, type SkillsView, type SkillUpdate } from "../shared/skills.js";
 import { ApiError, listMarketSkills, listProjects, listSkills, listSkillUpdates, listStorePlugins, moveSkill, removeSkill, updateMarketSkill, waitForRuntime, type SkillTarget } from "./api.js";
 import { skillDisplayName } from "./composer-mentions.js";
 import { t } from "./i18n.js";
@@ -15,6 +15,7 @@ import { SkillAddDialog, type SkillAddKind } from "./skill-add-dialog.js";
 import { SkillDetail } from "./skill-detail.js";
 import { CollectionLogo, SkillDiscover, type DiscoverOpen } from "./skill-discover.js";
 import { SkillIcon } from "./skill-media.js";
+import { SkillPublishDialog } from "./skill-publish.js";
 import { Alert, Badge, Button, Dialog, DropdownMenu, Empty, Field, SearchInput, Select, Spinner, Tabs, type MenuEntry } from "./ui/index.js";
 import "./skills.css";
 
@@ -45,6 +46,12 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
   const [adding, setAdding] = useState<SkillAddKind>();
   const [moving, setMoving] = useState<{ skill: InstalledSkill; project?: string }>();
   const [removing, setRemoving] = useState<{ skill: InstalledSkill; project?: string }>();
+  // A Skill of the person's own going to Discover, with the others of theirs where it is.
+  const [publishing, setPublishing] = useState<{ skill: InstalledSkill; project?: string }>();
+  // The person's own Skills in a place: not the market's, nor a repository's someone published.
+  const ownSkills = (project?: string) => (project
+    ? loaded?.view.projects?.find((each) => each.project === project)?.skills ?? []
+    : loaded?.view.global ?? []).filter(isOwnSkill);
   const [updating, setUpdating] = useState<SkillUpdate>();
   const [market, setMarket] = useState<SkillMarketListing>();
   const [marketError, setMarketError] = useState<string>();
@@ -142,6 +149,8 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
         <Button onClick={() => setUpdating(undefined)}>{t("common.cancel")}</Button>
         <Button variant="primary" onClick={() => { const chosen = updating; setUpdating(undefined); void update(chosen, true); }}>{t("skills.update")}</Button>
       </>} /> : null}
+    {publishing ? <SkillPublishDialog skill={publishing.skill} choices={ownSkills(publishing.project)}
+      target={publishing.project ? { scope: "project", project: publishing.project } : { scope: "global" }} onClose={() => setPublishing(undefined)} /> : null}
     {removing ? <SkillRemoveDialog skill={removing.skill} project={removing.project ? projectsById.get(removing.project) : undefined}
       onClose={() => setRemoving(undefined)} onRemoved={() => {
         setRemoving(undefined);
@@ -202,6 +211,7 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
       label: t("skills.showInFolder"), icon: <FolderOpen size="sm" />,
       onSelect: () => void window.ohMyGameDesktop!.revealSkill!(target.scope, target.name, project).catch((cause: unknown) => setError(errorMessage(cause))),
     }] : []),
+    ...(isOwnSkill(target) ? [{ label: t("skillPublish.action"), onSelect: () => setPublishing({ skill: target, project }) }] : []),
     "separator",
     { label: t("skills.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => setRemoving({ skill: target, project }) },
   ];
@@ -482,3 +492,4 @@ function errorMessage(cause: unknown): string {
 function leads(skill: InstalledSkill): boolean {
   return !!skill.collection && (skill.source?.type === "market" ? skill.source.id === skill.collection : skill.name === skill.collection);
 }
+

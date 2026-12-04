@@ -104,11 +104,16 @@ export class GitHubAccount {
   }
 
   /** Publishes `entry`, an installed plugin made in the Plugin Builder. */
-  async publish(entry: PluginIndexEntry): Promise<GitHubPublished> {
+  publish(entry: PluginIndexEntry): Promise<GitHubPublished> {
+    return this.session((github, wait) => publish(entry, github, wait));
+  }
+
+  /** Runs `task` with GitHub's API as the signed-in person. A token GitHub no longer takes signs them out. */
+  async session<T>(task: (github: GitHubApi, wait: (ms: number) => Promise<unknown>) => Promise<T>): Promise<T> {
     const { token } = this.store.resolved(ACCOUNT);
     if (typeof token !== "string") throw new GitHubError("Sign in to GitHub first.", 409);
     try {
-      return await publish(entry, api(token, this.#fetch), (ms) => this.#wait(ms, new AbortController().signal));
+      return await task(api(token, this.#fetch), (ms) => this.#wait(ms, new AbortController().signal));
     } catch (cause) {
       if (cause instanceof GitHubSignInError) await this.store.update(ACCOUNT, { token: null, login: null });
       throw cause;
@@ -153,7 +158,7 @@ export class GitHubAccount {
   }
 }
 
-type Api = ReturnType<typeof api>;
+export type GitHubApi = ReturnType<typeof api>;
 
 /** GitHub's REST API with the person's token. A 401 means the token no longer works. */
 function api(token: string, fetch: Fetch) {
@@ -184,7 +189,7 @@ function api(token: string, fetch: Fetch) {
   };
 }
 
-async function publish(entry: PluginIndexEntry, github: Api, wait: (ms: number) => Promise<unknown>): Promise<GitHubPublished> {
+async function publish(entry: PluginIndexEntry, github: GitHubApi, wait: (ms: number) => Promise<unknown>): Promise<GitHubPublished> {
   const login = String((await github.ok("GET", "/user")).login);
   const publisher = login.toLowerCase();
   const name = exportedName(entry, publisher);
@@ -294,7 +299,7 @@ function unreachable(cause: unknown): never {
 }
 
 /** GitHub's answer to making something that is there already. */
-function alreadyExists(data: any): boolean {
+export function alreadyExists(data: any): boolean {
   return Array.isArray(data?.errors) && data.errors.some((error: any) => error?.code === "already_exists" || /already exists/.test(String(error?.message)));
 }
 
@@ -309,7 +314,7 @@ function packageFiles(content: unknown): string[] {
 }
 
 /** Git's id for a blob of these bytes. */
-function gitBlob(bytes: Buffer): string {
+export function gitBlob(bytes: Buffer): string {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }
 

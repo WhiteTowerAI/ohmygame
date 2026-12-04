@@ -3,12 +3,15 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import path from "node:path";
 import Fastify from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ZipFile } from "yazl";
+import { PluginConfigurationStore } from "../src/daemon/plugin-configuration.js";
+import { GitHubAccount } from "../src/daemon/plugin-github.js";
 import { SkillLibrary } from "../src/daemon/skill-library.js";
 import { SkillMarket, skillReleaseMessage } from "../src/daemon/skill-market.js";
 import { registerSkillRoutes } from "../src/daemon/skill-routes.js";
 import type { InstalledSkill, SkillMarketListing, SkillUpdate, SkillsView } from "../src/shared/skills.js";
+import { fakeGitHub } from "./fake-github.js";
 
 const cleanup: string[] = [];
 afterEach(async () => {
@@ -408,5 +411,119 @@ describe("the Skills market", () => {
     const rewritten = JSON.parse(await readFile(file, "utf8"));
     expect(rewritten.version).toBe(2);
     expect(rewritten.global.helper).toMatchObject({ source: { type: "market", id: "ohmygame/helper" }, collection: "ohmygame/kit" });
+  });
+});
+
+describe("publishing Skills to Discover", () => {
+  /** The person's own Skills, added from a folder, and a GitHub account signed in as Octo. */
+  async function publishing(skills: Record<string, Record<string, string>>) {
+    const data = await temporary();
+    const library = new SkillLibrary(path.join(data, "skill-library"));
+    const source = await temporary();
+    for (const [name, files] of Object.entries(skills)) {
+      for (const [file, content] of Object.entries(files)) {
+        await mkdir(path.dirname(path.join(source, name, file)), { recursive: true });
+        await writeFile(path.join(source, name, file), content, { mode: file.endsWith(".sh") ? 0o755 : 0o644 });
+      }
+      await library.install({ type: "directory", path: path.join(source, name) }, { scope: "global" });
+    }
+    const github = fakeGitHub();
+    const store = new PluginConfigurationStore(data);
+    await store.load();
+    const account = new GitHubAccount(store, { fetch: github.fetch as typeof fetch, wait: async () => {} });
+    await account.signIn();
+    await vi.waitFor(() => expect(account.view().login).toBe("Octo"));
+    const app = Fastify();
+    registerSkillRoutes(app, { library, github: account, project: () => undefined, projects: () => [] });
+    const publish = (body: Record<string, unknown>) => app.inject({ method: "POST", url: "/skills/publish-github", payload: { scope: "global", ...body } });
+    return { library, github, account, publish, folder: (name: string) => library.folder(name, { scope: "global" }) };
+  }
+  const files = (repo: { files: Map<string, Buffer> }) => Object.fromEntries([...repo.files].map(([file, bytes]) => [file, bytes.toString()]));
+
+  it("publishes one Skill as its own repository, again only when it changed", async () => {
+    const { github, publish, folder } = await publishing({
+      "pixel-16": { "SKILL.md": skill("pixel-16"), "scripts/run.sh": "echo", ".notes": "mine", "node_modules/x/index.js": "x" },
+    });
+    const first = await publish({ names: ["pixel-16"] });
+    expect(first.statusCode).toBe(200);
+    const tag = first.json().release.split("/").at(-1);
+    expect(tag).toMatch(/^[0-9a-f]{12}$/);
+    expect(first.json()).toEqual({ id: "octo/pixel-16", repository: "https://github.com/Octo/pixel-16", release: `https://github.com/Octo/pixel-16/releases/tag/${tag}` });
+    const repo = github.repos.get("octo/pixel-16")!;
+    // Hidden files and installed dependencies stay here, as an install leaves them out.
+    expect(files(repo)).toEqual({ "SKILL.md": skill("pixel-16"), "scripts/run.sh": "echo" });
+    expect(repo.topics).toEqual(["ohmygame-skill"]);
+    expect(repo.releases.map((release) => release.tag)).toEqual([tag]);
+
+    // Unchanged, there's nothing to publish.
+    expect((await publish({ names: ["pixel-16"] })).json()).toEqual({ id: "octo/pixel-16", repository: "https://github.com/Octo/pixel-16", unchanged: true });
+    expect(repo.releases).toHaveLength(1);
+    // A topic taken off on GitHub comes back.
+    repo.topics = [];
+    expect((await publish({ names: ["pixel-16"] })).json().unchanged).toBe(true);
+    expect(repo.topics).toEqual(["ohmygame-skill"]);
+
+    // A license added on GitHub stays; a file gone here goes there.
+    repo.files = new Map([...repo.files, ["LICENSE", Buffer.from("MIT")]]);
+    repo.head = github.commitOf(repo.files);
+    await rm(path.join(await folder("pixel-16"), "scripts"), { recursive: true });
+    await writeFile(path.join(await folder("pixel-16"), "SKILL.md"), skill("pixel-16", "Better steps."));
+    const second = (await publish({ names: ["pixel-16"] })).json();
+    expect(second.release).not.toContain(tag);
+    expect(files(repo)).toEqual({ "SKILL.md": skill("pixel-16", "Better steps."), LICENSE: "MIT" });
+
+    // Back as it was first: a release of its own, as the index reads the latest.
+    await writeFile(path.join(await folder("pixel-16"), "SKILL.md"), skill("pixel-16"));
+    await mkdir(path.join(await folder("pixel-16"), "scripts"));
+    await writeFile(path.join(await folder("pixel-16"), "scripts/run.sh"), "echo", { mode: 0o755 });
+    expect((await publish({ names: ["pixel-16"] })).json().release).toMatch(new RegExp(`/${tag}-2$`));
+  });
+
+  it("publishes several as a collection, with its README and cover, and keeps linked Skills together", async () => {
+    const { github, publish } = await publishing({
+      "level-kit": { "SKILL.md": skill("level-kit", "Read ../tile-rules/rules.md first.") },
+      "tile-rules": { "SKILL.md": skill("tile-rules"), "rules.md": "Rules" },
+    });
+    // A Skill alone can't reach the files of one beside it.
+    const alone = await publish({ names: ["level-kit"] });
+    expect(alone.statusCode).toBe(400);
+    expect(alone.json().error).toBe("level-kit uses files of tile-rules. Publish it with it.");
+    expect((await publish({ names: ["level-kit", "tile-rules"], title: "Level Kit" })).json().error).toBe("Name the repository the collection goes in.");
+
+    const cover = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const published = await publish({ names: ["level-kit", "tile-rules"], repository: "Level_Kit", title: "Level Kit", description: "Levels\nfrom tiles.", cover: cover.toString("base64") });
+    expect(published.json()).toMatchObject({ id: "octo/level-kit", repository: "https://github.com/Octo/Level_Kit" });
+    const repo = github.repos.get("octo/level_kit")!;
+    expect(Object.keys(files(repo)).sort()).toEqual(["README.md", "cover.png", "skills/level-kit/SKILL.md", "skills/tile-rules/SKILL.md", "skills/tile-rules/rules.md"]);
+    expect(files(repo)["README.md"]).toBe("# Level Kit\n\nLevels from tiles.\n\n## Skills\n\n"
+      + "- [`level-kit`](skills/level-kit/SKILL.md): Does level-kit.\n- [`tile-rules`](skills/tile-rules/SKILL.md): Does tile-rules.\n");
+    expect(repo.topics).toEqual(["ohmygame-skill"]);
+
+    // Published again without a cover, the one there stays.
+    expect((await publish({ names: ["level-kit", "tile-rules"], repository: "Level_Kit", title: "Level Kit, again" })).statusCode).toBe(200);
+    expect(files(repo)["cover.png"]).toBeDefined();
+    expect((await publish({ names: ["level-kit", "tile-rules"], repository: "Level_Kit", title: "Level Kit", cover: "bm90IGEgcGljdHVyZQ==" })).json().error).toContain("A cover is a PNG, JPEG or WebP picture");
+  });
+
+  it("refuses a repository that isn't the Skill's and someone else's Skill, and asks to sign in again when GitHub no longer takes the token", async () => {
+    const { github, publish, library, account } = await publishing({ "pixel-16": { "SKILL.md": skill("pixel-16") } });
+    await library.installMarket([{ id: "alice/posing", name: "posing", version: "1", archive: await zip("posing", { "SKILL.md": skill("posing") }) }], { scope: "global" });
+    expect((await publish({ names: ["posing"] })).json().error).toBe("posing came from someone else's repository or the market; only your own Skills can be published.");
+    expect((await publish({ names: ["gone"] })).statusCode).toBe(404);
+
+    // Octo already has a repository of that name with something else in it.
+    expect((await publish({ names: ["pixel-16"] })).statusCode).toBe(200);
+    const repo = github.repos.get("octo/pixel-16")!;
+    repo.files = new Map([["SKILL.md", Buffer.from(skill("other"))]]);
+    repo.head = github.commitOf(repo.files);
+    const taken = await publish({ names: ["pixel-16"] });
+    expect(taken.statusCode).toBe(409);
+    expect(taken.json().error).toBe("Your GitHub account already has a repository named pixel-16 that isn't this Skill. Pick another name, or rename it on GitHub.");
+
+    github.revoke();
+    const expired = await publish({ names: ["pixel-16"] });
+    expect(expired.statusCode).toBe(409);
+    expect(expired.json().error).toContain("Sign in to GitHub again");
+    expect(account.view()).toEqual({});
   });
 });

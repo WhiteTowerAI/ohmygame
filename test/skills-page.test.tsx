@@ -31,6 +31,8 @@ const api = {
   readSkillMarketAvatar: vi.fn(async () => new Blob(["png"])),
   installMarketSkill: vi.fn(async () => ({ installed: [skill("lead"), skill("helper")], notes: [] })),
   updateMarketSkill: vi.fn(async () => ({ installed: [skill("hit-feel")], notes: [] })),
+  readGitHubAccount: vi.fn(async () => ({ login: "Octo" })),
+  publishSkillsToGitHub: vi.fn(async () => ({ id: "octo/level-kit", repository: "https://github.com/Octo/level-kit", release: "https://github.com/Octo/level-kit/releases/tag/abc" })),
 };
 vi.doMock(path.resolve("src/renderer/api.ts"), async () => ({
   ...(await vi.importActual(path.resolve("src/renderer/api.ts"))),
@@ -175,9 +177,36 @@ describe("SkillsPage", () => {
     await render({ scope: "project", name: "pixel-16", project: "p1" });
     await act(async () => host.querySelector<HTMLButtonElement>('.plugin-head button[aria-label="More for Pixel 16"]')!.click());
     const items = [...document.querySelectorAll<HTMLButtonElement>(".ui-popover-menu [role^='menuitem']")];
-    expect(items.map((item) => item.textContent)).toEqual(["Use in all projects", "Remove"]);
+    expect(items.map((item) => item.textContent)).toEqual(["Use in all projects", "Publish to Discover", "Remove"]);
     await act(async () => items[0]!.click());
     expect(api.moveSkill).toHaveBeenCalledWith(expect.objectContaining({ name: "pixel-16", scope: "project" }), "p1");
+  });
+
+  it("publishes the person's own Skills to Discover, several as a collection, and not one from someone's repository", async () => {
+    view = { ...view, global: [view.global[0]!, skill("difficulty-curve"), skill("level-kit")] };
+    const menu = async (name: string) => {
+      await render({ scope: "global", name });
+      await act(async () => host.querySelector<HTMLButtonElement>(".plugin-head button[aria-label^='More for']")!.click());
+      return [...document.querySelectorAll<HTMLButtonElement>(".ui-popover-menu [role^='menuitem']")];
+    };
+    const items = await menu("level-kit");
+    await act(async () => items.find((item) => item.textContent === "Publish to Discover")!.click());
+    const dialog = document.querySelector<HTMLElement>("[role='dialog']")!;
+    // Its own Skills there go with it, one chosen at first: hit-feel came from someone's repository.
+    const boxes = [...dialog.querySelectorAll<HTMLInputElement>("input[type='checkbox']")];
+    expect(boxes.map((box) => [box.closest("label")!.textContent, box.checked])).toEqual([["Difficulty Curve$difficulty-curve", false], ["Level Kit$level-kit", true]]);
+    expect(dialog.querySelector(".plugin-publish-facts")!.textContent).toBe("Repositorygithub.com/Octo/level-kit");
+    await act(async () => boxes[0]!.click());
+    // Several are a collection, which needs a title.
+    expect(button("Publish", dialog)!.disabled).toBe(true);
+    const [repository, title] = [...dialog.querySelectorAll<HTMLInputElement>("input:not([type])")];
+    expect(repository!.value).toBe("skills");
+    await type(title!, "Level Kit");
+    await act(async () => button("Publish", dialog)!.click());
+    expect(api.publishSkillsToGitHub).toHaveBeenCalledWith({ scope: "global" }, { names: ["level-kit", "difficulty-curve"], repository: "skills", title: "Level Kit", description: "" });
+    expect(dialog.textContent).toContain("It shows on Discover as octo/level-kit in about half an hour.");
+    await act(async () => button("Done", dialog)!.click());
+    expect((await menu("hit-feel")).map((item) => item.textContent)).not.toContain("Publish to Discover");
   });
 
   it("shows a Skill's README with its own pictures, never the web's", async () => {
