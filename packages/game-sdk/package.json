@@ -83,7 +83,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@colyseus/sdk": "^0.18.5"
+    "@colyseus/sdk": "^0.18.10"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
