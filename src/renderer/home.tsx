@@ -1,6 +1,6 @@
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { CircleHelp, Plus, RefreshCw } from "./icons.js";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { ProjectState } from "../shared/contracts.js";
 import { listPluginStarters, listProjects, waitForRuntime } from "./api.js";
 import type { ProjectPluginCommand } from "../shared/plugins.js";
@@ -21,14 +21,9 @@ import { Button, IconButton, Tooltip } from "./ui/index.js";
 import "./home.css";
 import { t } from "./i18n.js";
 
-// Community's cards and styles load with the section, not with Home.
-const HomeCommunity = lazy(() => import("./home-community.js").then((module) => ({ default: module.HomeCommunity })));
-
 interface HomeProps {
   onNavigate: (page: AppNavigationTarget) => void;
   onOpen: (projectId: string, view?: "design") => void;
-  /** Opens a Community game so that Back returns to Home. */
-  onOpenGame: (gameId: string) => void;
 }
 
 // Home is where projects start and continue: 新建游戏's type cards open the new
@@ -58,7 +53,7 @@ function PluginStarters() {
   }} />;
 }
 
-export function Home({ onNavigate, onOpen, onOpenGame }: HomeProps) {
+export function Home({ onNavigate, onOpen }: HomeProps) {
   const serviceGeneration = useReadyRuntimeGeneration();
   const [projects, setProjects] = useState<ProjectState[]>([]);
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
@@ -155,11 +150,6 @@ export function Home({ onNavigate, onOpen, onOpenGame }: HomeProps) {
             </header>
             <ExampleShelf examples={visibleExamples} covers={exampleCovers} onOpenProject={onOpen} />
           </section> : null}
-
-          {/* Last, as a feed ends: what others are playing, with the way to the rest. */}
-          <Suspense fallback={null}>
-            <HomeCommunity columns={columns} onCommunity={() => onNavigate("community")} onOpenGame={onOpenGame} />
-          </Suspense>
         </div>
       </main>
       {projectActions.dialogs}

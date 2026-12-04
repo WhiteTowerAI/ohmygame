@@ -172,11 +172,9 @@ export function GamesPage({
   );
 }
 
-export function GamePlayer({ gameId, onBack, backTo, onNavigate, onOhMyGame }: {
+export function GamePlayer({ gameId, onBack, onNavigate, onOhMyGame }: {
   gameId: string;
   onBack: () => void;
-  /** Where Back goes when it isn't Community: a game opened from Home. */
-  backTo?: "home";
   onNavigate: (page: AppNavigationTarget) => void;
   onOhMyGame: (gameId: string) => void;
 }) {
@@ -278,7 +276,7 @@ export function GamePlayer({ gameId, onBack, backTo, onNavigate, onOhMyGame }: {
 
   const owner = auth.state.status === "signed-in" && auth.state.user.id === game?.author.id;
   return (
-    <CommunityPage onNavigate={onNavigate} onBack={onBack} backTo={backTo} scrollKey={`game:${gameId}`} wide>
+    <CommunityPage onNavigate={onNavigate} onBack={onBack} scrollKey={`game:${gameId}`} wide>
       {error ? <CommunityState tone="error" action={<Button onClick={() => void load()}>{t("common.retry")}</Button>}>{error}</CommunityState> : null}
       {game || !error ? (
         <GameDetail
