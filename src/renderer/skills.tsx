@@ -93,7 +93,9 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
     setOpened(undefined);
     onTabChange?.(next);
   };
-  const installedNames = useMemo(() => new Set([...(loaded?.view.global ?? []), ...(loaded?.view.projects ?? []).flatMap(({ skills }) => skills)].map(({ name }) => name)), [loaded]);
+  // The market's Skills installed anywhere, by id.
+  const installedIds = useMemo(() => new Set([...(loaded?.view.global ?? []), ...(loaded?.view.projects ?? []).flatMap(({ skills }) => skills)]
+    .flatMap(({ source }) => source?.type === "market" ? [source.id] : [])), [loaded]);
   const updateFor = (target: InstalledSkill, project?: string) => updates.find((each) => each.name === target.name && each.scope === target.scope && each.project === project);
 
   const projectsById = useMemo(() => new Map((loaded?.projects ?? []).map((project) => [project.id, project])), [loaded]);
@@ -173,7 +175,7 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
     }
     setBusyUpdate(`${chosen.scope}/${chosen.project ?? ""}/${chosen.name}`);
     try {
-      await updateMarketSkill(chosen.name, chosen.scope === "global" ? { scope: "global" } : { scope: "project", project: chosen.project! }, confirmed);
+      await updateMarketSkill(chosen.id, chosen.scope === "global" ? { scope: "global" } : { scope: "project", project: chosen.project! }, confirmed);
       await load();
     } catch (cause) {
       // Changed since the page looked: ask, as for one it knew was changed.
@@ -218,7 +220,7 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
 
   // A collection's Skills are one row, under its logo and name from the market when it lists it.
   const collectionOf = (id: string) => market?.collections.find((each) => each.id === id);
-  const entries = (skills: InstalledSkill[]) => grouped(skills, (id) => collectionOf(id)?.title ?? skillDisplayName(id));
+  const entries = (skills: InstalledSkill[]) => grouped(skills, (id) => collectionOf(id)?.title ?? skillDisplayName(id.slice(id.indexOf("/") + 1)));
   const firstOf = (skills: InstalledSkill[]) => { const top = entries(skills)[0]; return top && "skills" in top ? top.skills[0] : top; };
   const logoFor = (target: InstalledSkill, large = false) => {
     const cover = target.collection ? collectionOf(target.collection)?.cover : undefined;
@@ -316,7 +318,7 @@ export function SkillsPage({ skill, tab: routeTab, onOpenSkill, onTabChange, onO
     </div>} />
     {tab ? <div className="skills-panel plugins-panel" role="tabpanel" aria-label={t(tab === "discover" ? "skills.discoverTab" : "skills.installedTab")}>
       {tab === "discover"
-        ? <SkillDiscover listing={market} error={marketError} installed={installedNames} projects={loaded?.projects ?? []} query={query}
+        ? <SkillDiscover listing={market} error={marketError} installed={installedIds} projects={loaded?.projects ?? []} query={query}
           opened={opened} onOpen={setOpened} onRetry={() => void loadMarket()} onInstalled={async (name, target) => {
             await load();
             setOpened(undefined);
@@ -349,7 +351,7 @@ function grouped(skills: InstalledSkill[], title: (collection: string) => string
   for (const each of skills) if (each.collection) members.set(each.collection, [...members.get(each.collection) ?? [], each]);
   const collections = [...members].filter(([, inside]) => inside.length > 1)
     // The Skill named as its collection first, as Discover lists it.
-    .map(([collection, inside]) => ({ collection, title: title(collection), skills: [...inside].sort((a, b) => Number(b.name === collection) - Number(a.name === collection)) }))
+    .map(([collection, inside]) => ({ collection, title: title(collection), skills: [...inside].sort((a, b) => Number(leads(b)) - Number(leads(a))) }))
     .sort((a, b) => a.title.localeCompare(b.title));
   const taken = new Set(collections.map(({ collection }) => collection));
   return [...collections, ...skills.filter((each) => !each.collection || !taken.has(each.collection))];
@@ -371,7 +373,7 @@ function InstalledSkillRow({ skill, selected, update, icon, nested = false, onOp
   if (nested) return <li className="installed-plugin-row">
     <button type="button" className="installed-plugin-open" aria-current={selected ? "true" : undefined} onClick={onOpen}>
       <span className="installed-plugin-name" title={name}>{name}</span>
-      {skill.name === skill.collection ? <em className="skills-collection-lead">{t("skillDiscover.lead")}</em> : null}
+      {leads(skill) ? <em className="skills-collection-lead">{t("skillDiscover.lead")}</em> : null}
       {skill.on === false ? <Badge tone="outline">{t("skills.off")}</Badge> : null}
     </button>
     {update}
@@ -474,4 +476,9 @@ function SkillRemoveDialog({ skill, project, onClose, onRemoved }: {
 
 function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : t("common.somethingWrong");
+}
+
+/** It's its collection's main Skill: named as the collection, or, from the market, of the collection's id. */
+function leads(skill: InstalledSkill): boolean {
+  return !!skill.collection && (skill.source?.type === "market" ? skill.source.id === skill.collection : skill.name === skill.collection);
 }

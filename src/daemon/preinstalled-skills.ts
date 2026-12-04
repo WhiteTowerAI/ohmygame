@@ -4,7 +4,7 @@ import path from "node:path";
 import { Check } from "typebox/value";
 import type { ProjectFile } from "../shared/project-file.js";
 import { PROJECT_PLUGINS_DIRECTORY } from "../shared/project-layout.js";
-import { isSkillName } from "../shared/skills.js";
+import { isMarketId, OFFICIAL_SKILL_PUBLISHER } from "../shared/skills.js";
 import { readProjectFile, writeProjectFile } from "./project-plugins.js";
 import type { SkillLibrary } from "./skill-library.js";
 import { SKILL_RELEASE_KEYS, SkillRelease, verifySkillRelease } from "./skill-market.js";
@@ -20,14 +20,15 @@ import { SKILL_RELEASE_KEYS, SkillRelease, verifySkillRelease } from "./skill-ma
 // docs/skills.md.
 
 export interface PreinstalledSkill {
-  /** The market collection it belongs to. */
+  /** The id of the market collection it belongs to. */
   collection: string;
   release: SkillRelease;
 }
 
 /** `config/preinstalled-skills.json`, and the prepared folder's `index.json`. */
 export interface PreinstalledSkillsLock {
-  version: 1;
+  /** 2: releases by `publisher/name`, from the market's index v2. */
+  version: 2;
   skills: PreinstalledSkill[];
 }
 
@@ -40,8 +41,8 @@ export interface PreinstalledSkillsLock {
  * 2027-03-01, once people have had a release to move over.
  */
 export const RETIRED_SKILL_PLUGINS: Readonly<Record<string, string>> = {
-  "ohmygame/web-game-studio": "web-game-studio",
-  "ohmygame/game-studio": "game-studio",
+  "ohmygame/web-game-studio": "ohmygame/web-game-studio",
+  "ohmygame/game-studio": "ohmygame/game-studio",
 };
 
 /**
@@ -66,21 +67,27 @@ export async function keepRetiredPluginOff(id: string, projects: readonly { fold
   }
 }
 
+/** The folder a pinned Skill installs as: the name in its id. */
+export function preinstalledSkillName(release: Pick<SkillRelease, "id">): string {
+  return release.id.slice(release.id.indexOf("/") + 1);
+}
+
 /** A prepared archive's file name. */
-export function preinstalledSkillFile(release: Pick<SkillRelease, "name" | "version">): string {
-  return `${release.name}-${release.version}.zip`;
+export function preinstalledSkillFile(release: Pick<SkillRelease, "id" | "version">): string {
+  return `${preinstalledSkillName(release)}-${release.version}.zip`;
 }
 
 export function isPreinstalledSkillsLock(value: unknown): value is PreinstalledSkillsLock {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const lock = value as Partial<PreinstalledSkillsLock>;
-  if (lock.version !== 1 || !Array.isArray(lock.skills)) return false;
+  if (lock.version !== 2 || !Array.isArray(lock.skills)) return false;
+  // They install side by side for every project, so their names differ too.
   const names = new Set<string>();
   for (const entry of lock.skills as unknown[]) {
     if (!entry || typeof entry !== "object") return false;
     const { collection, release } = entry as Partial<PreinstalledSkill>;
-    if (typeof collection !== "string" || !isSkillName(collection) || !Check(SkillRelease, release) || names.has(release.name)) return false;
-    names.add(release.name);
+    if (!isMarketId(collection) || !Check(SkillRelease, release) || !isMarketId(release.id) || names.has(preinstalledSkillName(release))) return false;
+    names.add(preinstalledSkillName(release));
   }
   return true;
 }
@@ -105,7 +112,8 @@ interface Receipt {
 }
 
 interface State {
-  version: 1;
+  version: 2;
+  /** By the Skill's market id. */
   skills: Record<string, Receipt>;
   /** Plugins from `RETIRED_SKILL_PLUGINS` already moved over. */
   retired: string[];
@@ -116,7 +124,7 @@ export class PreinstalledSkillManager {
   #ready?: Promise<void>;
   #writes: Promise<unknown> = Promise.resolve();
   #entries: PreinstalledSkill[] = [];
-  #state: State = { version: 1, skills: {}, retired: [] };
+  #state: State = { version: 2, skills: {}, retired: [] };
 
   constructor(private readonly directory: string | undefined, dataDirectory: string) {
     this.#statePath = path.join(dataDirectory, "skill-library", "preinstalled.json");
@@ -129,7 +137,7 @@ export class PreinstalledSkillManager {
   async #load(): Promise<void> {
     if (this.directory) {
       const value = await readFile(path.join(this.directory, "index.json"), "utf8").then(JSON.parse, (cause: NodeJS.ErrnoException) => {
-        if (cause.code === "ENOENT") return { version: 1, skills: [] };
+        if (cause.code === "ENOENT") return { version: 2, skills: [] };
         throw cause;
       });
       if (!isPreinstalledSkillsLock(value)) throw new Error("Invalid preinstalled Skills index");
@@ -137,8 +145,11 @@ export class PreinstalledSkillManager {
     }
     try {
       const value = JSON.parse(await readFile(this.#statePath, "utf8")) as unknown;
-      if (isState(value)) this.#state = value;
-      else throw new Error("Invalid preinstalled Skills state");
+      if (isState(value, 2)) this.#state = value;
+      else if (isState(value, 1)) {
+        this.#state = stateFromVersion1(value);
+        await this.#update((state) => state);
+      } else throw new Error("Invalid preinstalled Skills state");
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
     }
@@ -164,7 +175,7 @@ export class PreinstalledSkillManager {
         // Off before, its Skills stay off: they aren't installed, as if the person had removed them.
         if (await plugins.off(id)) {
           for (const entry of this.#entries)
-            if (entry.collection === collection && !this.#receipt(entry.release.name)) await this.#setReceipt(entry.release.name, { removed: true });
+            if (entry.collection === collection && !this.#receipt(entry.release.id)) await this.#setReceipt(entry.release.id, { removed: true });
         } else await plugins.keepOffWhereInherited(id);
       } catch (cause) {
         unread.add(id);
@@ -194,46 +205,46 @@ export class PreinstalledSkillManager {
   }
 
   async #seedCollection(library: SkillLibrary, collection: string): Promise<void> {
-    const wanted = this.#entries.filter((entry) => entry.collection === collection && !this.#receipt(entry.release.name)?.removed);
+    const wanted = this.#entries.filter((entry) => entry.collection === collection && !this.#receipt(entry.release.id)?.removed);
     if (!wanted.length) return;
     const present = new Set((await library.list()).global.map((skill) => skill.name));
-    const market = new Map((await library.marketInstalls({ scope: "global" })).map((skill) => [skill.name, skill]));
-    const missing = wanted.filter((entry) => !present.has(entry.release.name));
+    const market = new Map((await library.marketInstalls({ scope: "global" })).map((skill) => [skill.id, skill]));
+    const missing = wanted.filter((entry) => !present.has(preinstalledSkillName(entry.release)));
     // Only a copy this installed, at the version it installed, unchanged: the person's own updates and edits stay.
     const stale = wanted.filter((entry) => {
-      const installed = market.get(entry.release.name);
-      const receipt = this.#receipt(entry.release.name);
+      const installed = market.get(entry.release.id);
+      const receipt = this.#receipt(entry.release.id);
       return installed && !installed.modified && installed.version !== entry.release.version && receipt?.version === installed.version;
     });
     if (missing.length) await library.installMarket(await this.#downloads(missing), { scope: "global" }, { collection });
     if (stale.length) {
-      const names = stale.map((entry) => entry.release.name);
+      const names = stale.map((entry) => preinstalledSkillName(entry.release));
       await library.installMarket(await this.#downloads(stale), { scope: "global" }, { collection, replace: names, update: { confirmed: false } });
     }
-    for (const entry of [...missing, ...stale]) await this.#setReceipt(entry.release.name, { version: entry.release.version, removed: false });
+    for (const entry of [...missing, ...stale]) await this.#setReceipt(entry.release.id, { version: entry.release.version, removed: false });
   }
 
-  async #downloads(entries: readonly PreinstalledSkill[]): Promise<{ name: string; version: string; archive: Buffer }[]> {
+  async #downloads(entries: readonly PreinstalledSkill[]): Promise<{ id: string; name: string; version: string; archive: Buffer }[]> {
     return Promise.all(entries.map(async ({ release }) => {
       const archive = await readFile(path.join(this.directory!, preinstalledSkillFile(release)));
       if (archive.length !== release.size || createHash("sha256").update(archive).digest("hex") !== release.sha256 || !verifySkillRelease(release, SKILL_RELEASE_KEYS))
-        throw new Error(`${release.name}'s archive failed its check`);
-      return { name: release.name, version: release.version, archive };
+        throw new Error(`${release.id}'s archive failed its check`);
+      return { id: release.id, name: preinstalledSkillName(release), version: release.version, archive };
     }));
   }
 
-  /** The person removed it, or moved it into one project, so it doesn't come back when the app starts. */
+  /** The person removed the Skill of this name for every project, or moved it into one, so it doesn't come back when the app starts. */
   async markRemoved(name: string): Promise<void> {
     await this.load();
-    if (this.#entries.some((entry) => entry.release.name === name)) await this.#setReceipt(name, { removed: true });
+    for (const entry of this.#entries) if (preinstalledSkillName(entry.release) === name) await this.#setReceipt(entry.release.id, { removed: true });
   }
 
-  #receipt(name: string): Receipt | undefined {
-    return Object.hasOwn(this.#state.skills, name) ? this.#state.skills[name] : undefined;
+  #receipt(id: string): Receipt | undefined {
+    return Object.hasOwn(this.#state.skills, id) ? this.#state.skills[id] : undefined;
   }
 
-  #setReceipt(name: string, receipt: Receipt): Promise<void> {
-    return this.#update((state) => ({ ...state, skills: { ...state.skills, [name]: receipt } }));
+  #setReceipt(id: string, receipt: Receipt): Promise<void> {
+    return this.#update((state) => ({ ...state, skills: { ...state.skills, [id]: receipt } }));
   }
 
   #update(change: (state: State) => State): Promise<void> {
@@ -254,13 +265,24 @@ export class PreinstalledSkillManager {
   }
 }
 
-function isState(value: unknown): value is State {
+function isState(value: unknown, version: 1 | 2): value is State {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const state = value as Partial<State>;
-  return state.version === 1 && Boolean(state.skills) && typeof state.skills === "object" && !Array.isArray(state.skills)
+  const state = value as { version?: unknown; skills?: Record<string, Receipt>; retired?: unknown[] };
+  return state.version === version && Boolean(state.skills) && typeof state.skills === "object" && !Array.isArray(state.skills)
     && Array.isArray(state.retired) && state.retired.every((id) => typeof id === "string")
     && Object.values(state.skills ?? {}).every((receipt) => Boolean(receipt) && typeof receipt === "object" && typeof receipt.removed === "boolean"
       && (receipt.version === undefined || typeof receipt.version === "string"));
+}
+
+/**
+ * Version 1 kept receipts by name, when every preinstalled Skill was OhMyGame's.
+ *
+ * compat: since beta.5.15, remove from beta.7 and 2027-01-15. Receipts written before market ids.
+ */
+function stateFromVersion1(state: State): State {
+  const skills: Record<string, Receipt> = {};
+  for (const [name, receipt] of Object.entries(state.skills)) skills[name.includes("/") ? name : `${OFFICIAL_SKILL_PUBLISHER}/${name}`] = receipt;
+  return { ...state, version: 2, skills };
 }
 
 function message(cause: unknown): string {

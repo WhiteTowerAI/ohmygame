@@ -12,6 +12,24 @@ export function isSkillName(value: unknown): value is string {
   return typeof value === "string" && value.length <= SKILL_NAME_MAX_LENGTH && new RegExp(SKILL_NAME_PATTERN).test(value);
 }
 
+/**
+ * A market Skill's or collection's id: `publisher/name`, where the publisher
+ * is the GitHub owner it's published from, in lower case. Two publishers'
+ * Skills may share a name; their ids differ.
+ */
+export const MARKET_ID_PATTERN = "^[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*$";
+/** A GitHub name, then a Skill's. */
+export const MARKET_ID_MAX_LENGTH = 39 + 1 + SKILL_NAME_MAX_LENGTH;
+
+export function isMarketId(value: unknown): value is string {
+  if (typeof value !== "string" || !new RegExp(MARKET_ID_PATTERN).test(value)) return false;
+  const [publisher, name] = value.split("/") as [string, string];
+  return publisher.length <= 39 && name.length <= SKILL_NAME_MAX_LENGTH;
+}
+
+/** OhMyGame's own publisher on the Skills market: WhiteTowerAI/ohmygame-skills. */
+export const OFFICIAL_SKILL_PUBLISHER = "ohmygame";
+
 /** Image formats the Skill page displays as a cover. */
 export const SKILL_COVER_FILE = /^cover\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 
@@ -32,8 +50,8 @@ export type SkillSource =
   | { type: "github"; repository: string; commit: string; ref?: string; path?: string }
   | { type: "directory"; path: string }
   | { type: "archive"; name?: string }
-  /** The Skills market (WhiteTowerAI/ohmygame-skills), at a version that is a hash of its files. */
-  | { type: "market"; version: string };
+  /** The Skills market, as its `publisher/name` id, at a version that is a hash of its files. */
+  | { type: "market"; id: string; version: string };
 
 /** What to install from. A GitHub address may name a branch or tag and a folder: `…/tree/main/skills/pixel`. */
 export type SkillInstallSource =
@@ -57,7 +75,10 @@ export interface InstalledSkill {
   scope: SkillScope;
   /** Absent for a Skill that was already in the project's folder. */
   source?: SkillSource;
-  /** The repository or folder it came in with others from, when it held more than one. */
+  /**
+   * The repository or folder it came in with others from, when it held more
+   * than one; for a market Skill, its collection's `publisher/name` id.
+   */
   collection?: string;
   installedAt?: string;
   /** Bytes of its files. */
@@ -107,14 +128,22 @@ export interface SkillFileEntry {
 
 /** A Skill the market lists, as the Discover page shows it. */
 export interface MarketSkill {
+  /** `publisher/name`. */
+  id: string;
+  /** The folder it installs as, and how it's called. */
   name: string;
+  publisher: string;
+  /** The GitHub repository it's published from, `owner/repo`. */
+  repository?: string;
+  /** The publisher's GitHub avatar. */
+  avatar?: string;
   description: string;
   categories: string[];
-  /** The collection it belongs to. */
+  /** The id of the collection it belongs to. */
   collection?: string;
   /** The project types it is for; every type when absent. */
   projectTypes?: string[];
-  /** Skills in its collection it links to, installed with it. */
+  /** The ids of the Skills in its collection it links to, installed with it. */
   links?: string[];
   /** For `GET /skills/market/asset?path=`. */
   cover?: string;
@@ -127,10 +156,15 @@ export interface MarketSkill {
 }
 
 export interface MarketSkillCollection {
+  /** `publisher/name`; the Skill of the same id, if there is one, is its main Skill. */
   id: string;
+  publisher: string;
+  repository?: string;
+  avatar?: string;
   title: string;
   description: string;
   cover?: string;
+  /** Its Skills' ids. */
   skills: string[];
 }
 
@@ -147,6 +181,9 @@ export interface SkillMarketListing {
 
 /** An installed market Skill the market has a newer version of. */
 export interface SkillUpdate {
+  /** The market's id for it. */
+  id: string;
+  /** Its folder where it's installed. */
   name: string;
   scope: SkillScope;
   /** The project's id, for a project's own. */

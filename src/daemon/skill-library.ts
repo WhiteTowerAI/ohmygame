@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   isSkillName,
+  OFFICIAL_SKILL_PUBLISHER,
   PROJECT_SKILLS_FOLDER,
   SKILL_ARCHIVE_MAX_BYTES,
   SKILL_COVER_FILE,
@@ -61,7 +62,7 @@ interface SourceRecord {
 
 /** The shape of `sources.json`; project Skills by the project's real folder. */
 interface Records {
-  version: 1;
+  version: 2;
   global: Record<string, SourceRecord>;
   projects: Record<string, Record<string, SourceRecord>>;
 }
@@ -135,7 +136,7 @@ export class SkillLibrary {
    * that may replace a Skill there. `update` replaces only a Skill from the
    * market, and, unless `confirmed`, only one whose files are as installed.
    */
-  async installMarket(downloads: readonly { name: string; version: string; archive: Buffer }[], place: SkillPlace, options: {
+  async installMarket(downloads: readonly { id: string; name: string; version: string; archive: Buffer }[], place: SkillPlace, options: {
     replace?: readonly string[];
     collection?: string;
     update?: { confirmed: boolean };
@@ -155,7 +156,7 @@ export class SkillLibrary {
           error: (reason) => new SkillLibraryError(`${download.name} can't be unpacked (${reason}).`),
         });
       }
-      const sources = Object.fromEntries(downloads.map(({ name, version }): [string, SkillSource] => [name, { type: "market", version }]));
+      const sources = Object.fromEntries(downloads.map(({ id, name, version }): [string, SkillSource] => [name, { type: "market", id, version }]));
       return await this.#installFetched({
         root: unpacked,
         declared: ["."],
@@ -177,10 +178,10 @@ export class SkillLibrary {
    * The market Skills installed in a place, at their versions, and whether
    * their files changed since; one that can't be read counts as changed.
    */
-  async marketInstalls(place: SkillPlace): Promise<{ name: string; version: string; modified: boolean }[]> {
+  async marketInstalls(place: SkillPlace): Promise<{ id: string; name: string; version: string; modified: boolean }[]> {
     const records = this.#recordsFor(await this.#loadRecords(), place.scope === "global" ? place : { scope: "project", folder: await projectFolderKey(place.folder) });
     const root = await this.#root(place, false);
-    const installs: { name: string; version: string; modified: boolean }[] = [];
+    const installs: { id: string; name: string; version: string; modified: boolean }[] = [];
     for (const [name, record] of Object.entries(records)) {
       if (record.source?.type !== "market" || !isSkillName(name)) continue;
       const folder = path.join(root, name);
@@ -188,7 +189,7 @@ export class SkillLibrary {
       if (!(await lstat(folder).catch(() => undefined))?.isDirectory()) continue;
       if (!(await lstat(path.join(folder, "SKILL.md")).catch(() => undefined))?.isFile()) continue;
       const hash = await folderHash(folder).catch(() => undefined);
-      installs.push({ name, version: record.source.version, modified: record.hash !== undefined && record.hash !== hash });
+      installs.push({ id: record.source.id, name, version: record.source.version, modified: record.hash !== undefined && record.hash !== hash });
     }
     return installs.sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -607,14 +608,14 @@ export class SkillLibrary {
       .then((text) => {
         const value: unknown = JSON.parse(text);
         if (!isObject(value)) throw new SkillLibraryError("The Skills' sources file can't be read.", 409);
-        if (value.version !== 1) throw new SkillLibraryError("The Skills' sources were written by a newer OhMyGame.", 409);
+        if (value.version !== 1 && value.version !== 2) throw new SkillLibraryError("The Skills' sources were written by a newer OhMyGame.", 409);
         if (!isObject(value.global) || !isObject(value.projects) || !Object.values(value.projects).every(isObject))
           throw new SkillLibraryError("The Skills' sources file can't be read.", 409);
         // Keep unknown fields when rewriting a supported version.
-        return value as unknown as Records;
+        return value.version === 1 ? recordsFromVersion1(value as unknown as Records) : value as unknown as Records;
       })
       .catch((cause: NodeJS.ErrnoException) => {
-        if (cause.code === "ENOENT") return { version: 1 as const, global: {}, projects: {} };
+        if (cause.code === "ENOENT") return { version: 2 as const, global: {}, projects: {} };
         if (cause instanceof SyntaxError) throw new SkillLibraryError("The Skills' sources file can't be read.", 409);
         throw cause;
       });
@@ -684,6 +685,27 @@ class SkillFolderChanges {
   async cleanup(): Promise<void> {
     await Promise.all(this.#temporary.map((folder) => rm(folder, { recursive: true, force: true })));
   }
+}
+
+/**
+ * Version 1 knew one market, so its Skills went by name: each becomes
+ * `ohmygame/<name>`, and the collection it came with `ohmygame/<collection>`.
+ * The next write saves version 2.
+ *
+ * compat: since beta.5.15, remove from beta.7 and 2027-01-15. Market Skills installed before ids.
+ */
+function recordsFromVersion1(records: Records): Records {
+  const migrate = (skills: Record<string, SourceRecord>) => {
+    for (const [name, record] of Object.entries(skills)) {
+      if (!isObject(record) || !isObject(record.source) || record.source.type !== "market") continue;
+      const source = record.source as { id?: unknown };
+      if (typeof source.id !== "string") source.id = `${OFFICIAL_SKILL_PUBLISHER}/${name}`;
+      if (typeof record.collection === "string" && !record.collection.includes("/")) record.collection = `${OFFICIAL_SKILL_PUBLISHER}/${record.collection}`;
+    }
+  };
+  migrate(records.global);
+  for (const skills of Object.values(records.projects)) migrate(skills);
+  return { ...records, version: 2 };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

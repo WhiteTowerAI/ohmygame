@@ -249,12 +249,12 @@ async function prepareSkills(destination: string): Promise<void> {
   const temporary = await mkdtemp(path.join(path.dirname(destination), "preinstalled-skills-build-"));
   try {
     for (const { release } of skillLock.skills) {
-      if (!verifySkillRelease(release, SKILL_RELEASE_KEYS)) throw new Error(`${release.name}'s pinned release isn't signed with the app's key`);
+      if (!verifySkillRelease(release, SKILL_RELEASE_KEYS)) throw new Error(`${release.id}'s pinned release isn't signed with the app's key`);
       const file = path.join(temporary, preinstalledSkillFile(release));
       await downloadWithRetry(release.url, file, release.size, AbortSignal.timeout(300_000));
       const archive = await readFile(file);
       if (archive.length !== release.size || createHash("sha256").update(archive).digest("hex") !== release.sha256)
-        throw new Error(`${release.name}'s download isn't the archive the market signed`);
+        throw new Error(`${release.id}'s download isn't the archive the market signed`);
     }
     await writeFile(path.join(temporary, "index.json"), `${JSON.stringify(skillLock, null, 2)}\n`);
     await writeFile(path.join(temporary, "lock.sha256"), `${expected}\n`);

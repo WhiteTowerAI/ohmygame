@@ -1,6 +1,8 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { fileExtension } from "../shared/media-files.js";
 import {
+  MARKET_ID_MAX_LENGTH,
+  MARKET_ID_PATTERN,
   SKILL_ARCHIVE_MAX_BYTES,
   SKILL_NAME_MAX_LENGTH,
   SKILL_NAME_PATTERN,
@@ -260,11 +262,12 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
   });
 
   // The Skills market: what it lists, its pictures, installing and updating from it.
+  const id = { type: "string", pattern: MARKET_ID_PATTERN, maxLength: MARKET_ID_MAX_LENGTH } as const;
   const marketBody = {
     type: "object",
     additionalProperties: false,
-    required: ["name", "scope"],
-    properties: { name, scope, project: { type: "string", maxLength: 200 }, replace: { type: "boolean" } },
+    required: ["id", "scope"],
+    properties: { id, scope, project: { type: "string", maxLength: 200 }, replace: { type: "boolean" } },
   } as const;
   const installedNames = async (where: SkillPlace) => new Set((where.scope === "global"
     ? (await library.list()).global
@@ -286,18 +289,31 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
   });
 
   // Installs a Skill and those it links to that aren't there yet; a Skill of its name is replaced only with `replace`,
-  // and one of theirs never.
-  app.post<{ Body: { name: string; scope: SkillScope; project?: string; replace?: boolean } }>("/skills/market/install", {
-    schema: { body: marketBody },
+  // and one of theirs never. With `collection`, `id` names a collection, and its Skills not there yet are installed,
+  // or all of them, which asks to replace them, when every one is there.
+  app.post<{ Body: { id: string; collection?: boolean; scope: SkillScope; project?: string; replace?: boolean } }>("/skills/market/install", {
+    schema: { body: { ...marketBody, properties: { ...marketBody.properties, collection: { type: "boolean" } } } },
   }, async (request, reply) => {
     if (!market) return reply.code(409).send({ error: "The Skills market is off." });
     try {
       const where = await place(request.body.scope, request.body.project);
-      const listed = (await market.listing(undefined)).skills.find((skill) => skill.name === request.body.name);
-      const downloads = await market.download(request.body.name, { skip: await installedNames(where) });
+      const listing = await market.listing(undefined);
+      const present = await installedNames(where);
+      let ids = [request.body.id];
+      let collection = listing.skills.find((skill) => skill.id === request.body.id)?.collection;
+      if (request.body.collection) {
+        const found = listing.collections.find((each) => each.id === request.body.id);
+        if (!found) return reply.code(404).send({ error: `The Skills market has no collection ${request.body.id}.` });
+        const names = new Map(listing.skills.map((skill) => [skill.id, skill.name]));
+        const missing = found.skills.filter((id) => !present.has(names.get(id)!));
+        ids = request.body.replace || !missing.length ? found.skills : missing;
+        collection = found.id;
+      }
+      const downloads = await market.download(ids, { skip: present });
+      const requested = downloads.filter((download) => ids.includes(download.id)).map((download) => download.name);
       return reply.code(201).send(await library.installMarket(downloads, where, {
-        ...(request.body.replace ? { replace: [request.body.name] } : {}),
-        ...(listed?.collection ? { collection: listed.collection } : {}),
+        ...(request.body.replace ? { replace: requested } : {}),
+        ...(collection ? { collection } : {}),
       }));
     } catch (cause) {
       return failed(reply, cause);
@@ -306,18 +322,18 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
 
   // Replaces an installed market Skill with the market's version, alone: the Skills it links to update by themselves.
   // Files changed since it was installed are replaced only when `confirmed`.
-  app.post<{ Body: { name: string; scope: SkillScope; project?: string; confirmed?: boolean } }>("/skills/market/update", {
-    schema: { body: { ...marketBody, properties: { name, scope, project: { type: "string", maxLength: 200 }, confirmed: { type: "boolean" } } } },
+  app.post<{ Body: { id: string; scope: SkillScope; project?: string; confirmed?: boolean } }>("/skills/market/update", {
+    schema: { body: { ...marketBody, properties: { id, scope, project: { type: "string", maxLength: 200 }, confirmed: { type: "boolean" } } } },
   }, async (request, reply) => {
     if (!market) return reply.code(409).send({ error: "The Skills market is off." });
     try {
       const where = await place(request.body.scope, request.body.project);
-      if (!(await library.marketInstalls(where)).some((skill) => skill.name === request.body.name))
-        return reply.code(404).send({ error: `There is no Skill named ${request.body.name} from the market here.` });
-      const listed = (await market.listing(undefined)).skills.find((skill) => skill.name === request.body.name);
-      const downloads = await market.download(request.body.name, { alone: true });
+      const installed = (await library.marketInstalls(where)).find((skill) => skill.id === request.body.id);
+      if (!installed) return reply.code(404).send({ error: `There is no Skill ${request.body.id} from the market here.` });
+      const listed = (await market.listing(undefined)).skills.find((skill) => skill.id === request.body.id);
+      const downloads = await market.download([request.body.id], { alone: true });
       return await library.installMarket(downloads, where, {
-        replace: [request.body.name],
+        replace: [installed.name],
         update: { confirmed: request.body.confirmed === true },
         ...(listed?.collection ? { collection: listed.collection } : {}),
       });
@@ -332,11 +348,11 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
     try {
       const latest = await market.versions();
       const updates: SkillUpdate[] = [];
-      const add = (installs: { name: string; version: string; modified: boolean }[], scope: SkillScope, id?: string) => {
+      const add = (installs: { id: string; name: string; version: string; modified: boolean }[], scope: SkillScope, project?: string) => {
         for (const install of installs) {
-          const version = latest.get(install.name);
+          const version = latest.get(install.id);
           if (version && version !== install.version)
-            updates.push({ name: install.name, scope, ...(id ? { project: id } : {}), version: install.version, latest: version, modified: install.modified });
+            updates.push({ id: install.id, name: install.name, scope, ...(project ? { project } : {}), version: install.version, latest: version, modified: install.modified });
         }
       };
       add(await library.marketInstalls({ scope: "global" }), "global");

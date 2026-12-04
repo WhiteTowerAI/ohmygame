@@ -423,8 +423,9 @@ const tgz = (...entries: Buffer[]) => gzipSync(Buffer.concat([...entries, Buffer
 
 describe("preinstalled Skills", () => {
   const prepared = path.resolve(".runtime/preinstalled-plugins/skills");
-  const lock = async () => JSON.parse(await readFile("config/preinstalled-skills.json", "utf8")) as { skills: { collection: string; release: { name: string; version: string } }[] };
-  const inCollection = async (collection: string) => (await lock()).skills.filter((entry) => entry.collection === collection).map((entry) => entry.release.name).sort();
+  const lock = async () => JSON.parse(await readFile("config/preinstalled-skills.json", "utf8")) as { skills: { collection: string; release: { id: string; version: string } }[] };
+  const nameOf = (id: string) => id.slice(id.indexOf("/") + 1);
+  const inCollection = async (collection: string) => (await lock()).skills.filter((entry) => entry.collection === `ohmygame/${collection}`).map((entry) => nameOf(entry.release.id)).sort();
   async function setup(options: { off?: string[]; prepared?: string } = {}) {
     const data = await temporary();
     const library = new SkillLibrary(path.join(data, "skill-library"));
@@ -441,7 +442,7 @@ describe("preinstalled Skills", () => {
   it("installs the pinned Skills for every project, each loading in the kinds of project it names, and retires their plugins once", async () => {
     const { library, plugins, start } = await setup();
     expect(await start().seed(library, plugins)).toEqual([]);
-    expect(await names(library)).toEqual((await lock()).skills.map((entry) => entry.release.name).sort());
+    expect(await names(library)).toEqual((await lock()).skills.map((entry) => nameOf(entry.release.id)).sort());
     expect(plugins.uninstall.mock.calls.map(([id]) => id).sort()).toEqual(["ohmygame/game-studio", "ohmygame/web-game-studio"]);
     const skills = (await library.list()).global;
     for (const name of await inCollection("web-game-studio")) expect(skills.find((item) => item.name === name)?.projectTypes, name).toEqual(["web-game"]);
@@ -515,7 +516,7 @@ describe("preinstalled Skills", () => {
     const state = JSON.parse(await readFile(path.join(data, "skill-library", "preinstalled.json"), "utf8"));
     for (const name of ["game-studio", "game-foundations"]) {
       records.global[name].source.version = old;
-      state.skills[name].version = old;
+      state.skills[`ohmygame/${name}`].version = old;
     }
     await writeFile(sources, JSON.stringify(records));
     await writeFile(path.join(data, "skill-library", "preinstalled.json"), JSON.stringify(state));
@@ -524,17 +525,33 @@ describe("preinstalled Skills", () => {
     expect(await start().seed(library, plugins)).toEqual([]);
     expect(await names(library)).not.toContain("game-qa");
     const versions = new Map((await library.marketInstalls({ scope: "global" })).map((item) => [item.name, item.version]));
-    const pinned = new Map((await lock()).skills.map((entry) => [entry.release.name, entry.release.version]));
+    const pinned = new Map((await lock()).skills.map((entry) => [nameOf(entry.release.id), entry.release.version]));
     expect(versions.get("game-studio")).toBe(pinned.get("game-studio"));
     expect(versions.get("game-foundations")).toBe(old);
+  });
+
+  it("reads what it installed before market ids, by name, as OhMyGame's", async () => {
+    const { data, library, plugins, start } = await setup();
+    // As an older OhMyGame left it: both plugins moved over, one Skill removed, receipts by name.
+    const state = path.join(data, "skill-library", "preinstalled.json");
+    await mkdir(path.dirname(state), { recursive: true });
+    await writeFile(state, JSON.stringify({ version: 1, skills: { "game-qa": { removed: true } }, retired: ["ohmygame/web-game-studio", "ohmygame/game-studio"] }));
+    expect(await start().seed(library, plugins)).toEqual([]);
+    expect(await names(library)).not.toContain("game-qa");
+    expect(plugins.uninstall).not.toHaveBeenCalled();
+    const saved = JSON.parse(await readFile(state, "utf8"));
+    expect(saved.version).toBe(2);
+    expect(saved.skills["ohmygame/game-qa"]).toEqual({ removed: true });
+    expect(saved.skills["game-qa"]).toBeUndefined();
+    expect(saved.skills["ohmygame/game-studio"]).toMatchObject({ removed: false });
   });
 
   it("keeps a plugin whose Skills couldn't be installed, to try again", async () => {
     const copy = await temporary();
     await cp(prepared, copy, { recursive: true });
     const [missing] = await inCollection("web-game-studio");
-    const entry = (await lock()).skills.find((item) => item.release.name === missing)!;
-    await rm(path.join(copy, `${entry.release.name}-${entry.release.version}.zip`));
+    const entry = (await lock()).skills.find((item) => nameOf(item.release.id) === missing)!;
+    await rm(path.join(copy, `${missing}-${entry.release.version}.zip`));
     const { library, plugins, start } = await setup({ prepared: copy });
     const errors = await start().seed(library, plugins);
     expect(errors).toHaveLength(1);
