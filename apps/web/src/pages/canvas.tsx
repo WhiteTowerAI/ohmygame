@@ -27,6 +27,7 @@ import { fileUrl, onEvents, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, FileText, Film, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Plus, Type, Undo2 } from "../icons.ts";
 import { DropdownMenu, type MenuEntry, Spinner } from "../ui/index.ts";
+import { ModelView, viewable } from "./model-view.tsx";
 
 /** What a drawn node needs; the canvas's own node stays as the file has it. */
 type Shown = Node<{ node: CanvasNode; file?: string; run?: CanvasBoardData["runs"][string]; versions?: CanvasBoardData["versions"][string] }>;
@@ -444,6 +445,8 @@ const MediaNode = memo(function MediaNode({ data: { node, file, run, versions },
   const tone = node.type === "image" || node.type === "video" || node.type === "audio" ? node.type : "model";
   const label = node.title || t(`canvas.kind.${tone}`);
   const running = run?.status === "running";
+  // A model turns once its node is selected; before, a drag moves the node.
+  const turnable = Boolean(file && viewable(new URL(file, location.href).searchParams.get("path") ?? ""));
   return (
     <div className={`canvas-node canvas-media-node canvas-generation-media-node${selected ? " is-selected" : ""}`} style={{ "--canvas-media-width": `${WIDTH}px`, "--canvas-media-height": `${WIDTH}px` } as CSSProperties}>
       <header className={`canvas-media-node-label canvas-node-label is-${tone}`}>
@@ -472,7 +475,8 @@ const MediaNode = memo(function MediaNode({ data: { node, file, run, versions },
         {file && node.type === "image" && <img src={file} alt="" draggable={false} />}
         {file && node.type === "video" && <video className="nodrag" src={file} controls preload="metadata" />}
         {file && node.type === "audio" && <audio className="canvas-media-audio nodrag" src={file} controls preload="metadata" />}
-        {file && node.type !== "image" && node.type !== "video" && node.type !== "audio" && <span className="canvas-media-file">{decodeURIComponent(file.split("%2F").pop() ?? "")}</span>}
+        {file && tone === "model" && turnable && <ModelView url={file} label={label} interactive={selected} controls={selected} />}
+        {file && tone === "model" && !turnable && <span className="canvas-media-file">{decodeURIComponent(file.split("%2F").pop() ?? "")}</span>}
         {!file && !running && (
           <div className="canvas-media-empty">
             <Icon size={34} aria-hidden="true" />

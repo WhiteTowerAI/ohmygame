@@ -3,8 +3,8 @@
 //
 //   bun run build:web && node experiments/web-shots.ts <out-folder> [path[>text] ...]
 //
-// Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first ("a>b>c" clicks b, then c). Sample projects come from `omg new`, and get a
-// playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, and a chat with the test entries' fake agent:
+// Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first ("a>b>c" clicks b, then c; "@Add panel" clicks what has that aria-label). Sample projects come from `omg new`, and get a
+// playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, the Blender template's robot (a model with two clips) on its canvas, and a chat with the test entries' fake agent:
 // an earlier turn written into its record, then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole; with OMG_SHOTS_GODOT=1 there is
 // also space-rocks, a Godot project whose web build fails; with OMG_SHOTS_NO_AGENT=1 no agent is installed.
@@ -65,6 +65,7 @@ try {
     const phone = process.env.OMG_SHOTS_PHONE === "1";
     const page = await browser.newPage({ viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, colorScheme: scheme, ...(phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) });
     page.on("pageerror", (error) => console.error(`page error: ${error.message}`));
+    page.on("console", (message) => message.type() === "error" && console.error(`console: ${message.text()}`));
     page.on("requestfailed", (request) => console.error(`failed: ${request.method()} ${request.url()} ${request.failure()?.errorText}`));
     await page.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
     await page.waitForURL((url) => url.pathname !== "/login");
@@ -75,9 +76,12 @@ try {
       await page.waitForSelector("header, .gate-page");
       await page.waitForTimeout(1500);
       for (const click of clicks) {
-        await page.click(`text=${click}`);
+        await page.click(click.startsWith("@") ? `[aria-label="${click.slice(1)}"]` : `text="${click}" >> visible=true`);
         await page.waitForTimeout(300);
       }
+      // A model's viewer takes a moment to load three.js and draw.
+      await page.waitForTimeout(500);
+      await page.waitForSelector(".model-view-state .ui-spinner", { state: "detached", timeout: 15_000 }).catch(() => console.error("a model was still loading"));
       const file = path.join(out, `${shot.replace(/\W+/g, "-").replace(/^-|-$/g, "") || "home"}-${scheme}.png`);
       await page.screenshot({ path: process.env.OMG_SHOTS_PHONE === "1" ? file.replace(/\.png$/, "-phone.png") : file, fullPage: process.env.OMG_SHOTS_PHONE === "1" });
       console.log(file);
@@ -101,6 +105,7 @@ function seedCanvas(game: string) {
   const media = path.join(game, ".ohmygame/media/generated");
   mkdirSync(media, { recursive: true });
   for (const name of ["a-player.png", "a-enemy.png", "a-bg.png"]) copyFileSync(path.join(art, name), path.join(media, name));
+  copyFileSync(path.join(root, "plugins/blender/templates/three/models/hero.glb"), path.join(media, "hero.glb"));
   const image = (id: string, title: string, x: number, prompt: string, assetId?: string) => ({
     id, type: "image", title, position: { x, y: 40 },
     data: { prompt, images: [], model: { provider: "codex-cli", id: "codex-image" }, params: { resolution: "1K", aspectRatio: "1:1" }, ...(assetId ? { assetId } : {}) },
@@ -113,11 +118,12 @@ function seedCanvas(game: string) {
         image("player", "Player ship", 0, "top-down player ship, blue and white, pointing up", "asset-player"),
         image("enemy", "Enemy ship", 300, "top-down alien fighter, red and purple, pointing down", "asset-enemy"),
         image("background", "Background", 600, "deep space, vertical scrolling, stars and a faint nebula"),
+        { id: "hero", type: "model-3d", title: "Hero", position: { x: 900, y: 40 }, data: { prompt: "a small friendly robot", images: [], assetId: "asset-hero" } },
         { id: "waves", type: "text", position: { x: -10, y: 400 }, width: 250, height: 96, data: { text: "Enemies come down from the top in waves of five; the third wave fires back." } },
       ],
       edges: [{ id: "waves-enemy", source: "waves", target: "enemy" }],
     },
-    ".ohmygame/assets.json": { version: 2, assets: { "asset-player": { name: "a-player.png", path: ".ohmygame/media/generated/a-player.png", origin: "generated" }, "asset-enemy": { name: "a-enemy.png", path: ".ohmygame/media/generated/a-enemy.png", origin: "generated" } } },
+    ".ohmygame/assets.json": { version: 2, assets: { "asset-player": { name: "a-player.png", path: ".ohmygame/media/generated/a-player.png", origin: "generated" }, "asset-enemy": { name: "a-enemy.png", path: ".ohmygame/media/generated/a-enemy.png", origin: "generated" }, "asset-hero": { name: "hero.glb", path: ".ohmygame/media/generated/hero.glb", origin: "generated" } } },
     ".ohmygame/jobs/j-enemy.json": { id: "j-enemy", status: "running", createdAt: new Date(Date.now() - 12_000).toISOString(), context: { boardId: board, nodeId: "enemy" } },
     ".ohmygame/jobs/j-background.json": { id: "j-background", status: "failed", error: "The model refused the prompt", createdAt: new Date().toISOString(), context: { boardId: board, nodeId: "background" } },
   };

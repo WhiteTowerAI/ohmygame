@@ -314,6 +314,12 @@ export default {
     again: "Share this version",
     qr: "QR code of the link",
   },
+  modelView: {
+    failed: "This model couldn't be shown.",
+    play: "Play",
+    pause: "Pause",
+    clip: "Animation",
+  },
   canvas: {
     none: {
       image: "No image yet",

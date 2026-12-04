@@ -359,6 +359,74 @@ textarea.prompt-editor {
   padding: 0 11px;
 }
 
+/* A 3D model (model-view.tsx): the picture takes what Play leaves, so the controls never cover it. */
+.model-view {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.model-view-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.model-view-stage > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+.model-view:not(.nodrag) .model-view-stage > canvas {
+  pointer-events: none;
+}
+
+.model-view.nodrag .model-view-stage > canvas {
+  cursor: grab;
+  touch-action: none;
+}
+
+.model-view-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+.model-view-state.is-failed {
+  color: var(--color-danger);
+}
+
+.model-view-controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+}
+
+.model-dialog .ui-dialog-body {
+  padding: 0 var(--dialog-inset) var(--space-4);
+}
+
+.model-dialog .model-view {
+  height: min(560px, calc(100dvh - 200px));
+  border-radius: var(--radius-lg);
+  background: var(--color-stage);
+}
+
 .canvas-media-file {
   padding: var(--space-3);
   color: var(--color-text-secondary);

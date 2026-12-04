@@ -26,6 +26,7 @@ import { follow, PageFrame, ProjectCover, projectPath, useProjects, useSidebarLa
 import { Button, DropdownMenu, Empty, IconButton, MediaTile } from "../ui/index.ts";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
+import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 
 // With its popover and QR code, after the first screen, as the account is (H3), or at once when clicked before.
@@ -624,7 +625,16 @@ function Job({ subject, startedAt }: { subject: string; startedAt: string }) {
   );
 }
 
+/** Opens a file: a model in the viewer, the rest in a tab of their own. */
+function useOpenFile(root: string): [(path: string) => void, ReactNode] {
+  const [model, setModel] = useState<string>();
+  const openFile = (path: string) => (viewable(path) ? setModel(path) : open(fileUrl(root, path), "_blank"));
+  const dialog = model ? <ModelDialog url={fileUrl(root, model)} name={model.slice(model.lastIndexOf("/") + 1)} onClose={() => setModel(undefined)} /> : null;
+  return [openFile, dialog];
+}
+
 function AssetsPanel({ root, assets, jobs }: { root: string; assets: Asset[] | undefined; jobs: { id: string; subject: string; startedAt: string }[] }) {
+  const [openFile, dialog] = useOpenFile(root);
   if (!assets) return null;
   if (!assets.length && !jobs.length) return <Empty fill title={t("assets.none")} description={t("assets.noneHint")} />;
   const group = (title: string, inGame: boolean) => {
@@ -642,7 +652,7 @@ function AssetsPanel({ root, assets, jobs }: { root: string; assets: Asset[] | u
               name={inGame ? asset.path : asset.path.slice(asset.path.lastIndexOf("/") + 1)}
               meta={size(asset.size)}
               ratio="1 / 1"
-              onClick={() => open(fileUrl(root, asset.path), "_blank")}
+              onClick={() => openFile(asset.path)}
             />
           ))}
         </div>
@@ -656,6 +666,7 @@ function AssetsPanel({ root, assets, jobs }: { root: string; assets: Asset[] | u
       ))}
       {group(t("assets.inGame"), true)}
       {group(t("assets.generated"), false)}
+      {dialog}
     </div>
   );
 }
@@ -666,6 +677,7 @@ interface FolderNode {
 }
 
 function FilesPanel({ root, files }: { root: string; files: ProjectFile[] | undefined }) {
+  const [openFile, dialog] = useOpenFile(root);
   const tree = useMemo(() => {
     const top: FolderNode = { folders: new Map(), files: [] };
     for (const file of files ?? []) {
@@ -682,12 +694,13 @@ function FilesPanel({ root, files }: { root: string; files: ProjectFile[] | unde
   if (!files.length) return <Empty fill title={t("files.none")} />;
   return (
     <ul className="files scroll-on-hover">
-      <FolderRows root={root} folder={tree} depth={0} />
+      <FolderRows root={root} folder={tree} depth={0} openFile={openFile} />
+      {dialog}
     </ul>
   );
 }
 
-function FolderRows({ root, folder, depth }: { root: string; folder: FolderNode; depth: number }) {
+function FolderRows({ root, folder, depth, openFile }: { root: string; folder: FolderNode; depth: number; openFile: (path: string) => void }) {
   const indent = { paddingLeft: depth * 14 + 8 };
   return (
     <>
@@ -697,13 +710,24 @@ function FolderRows({ root, folder, depth }: { root: string; folder: FolderNode;
             {name}/
           </div>
           <ul>
-            <FolderRows root={root} folder={inner} depth={depth + 1} />
+            <FolderRows root={root} folder={inner} depth={depth + 1} openFile={openFile} />
           </ul>
         </li>
       ))}
       {folder.files.map((file) => (
         <li key={file.path}>
-          <a href={fileUrl(root, file.path)} target="_blank" rel="noreferrer" className="files-row" style={indent}>
+          <a
+            href={fileUrl(root, file.path)}
+            target="_blank"
+            rel="noreferrer"
+            className="files-row"
+            style={indent}
+            onClick={(event) => {
+              if (!viewable(file.path)) return;
+              event.preventDefault();
+              openFile(file.path);
+            }}
+          >
             <span>{file.path.slice(file.path.lastIndexOf("/") + 1)}</span>
             <small>{size(file.size)}</small>
           </a>

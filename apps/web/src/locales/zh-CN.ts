@@ -315,6 +315,12 @@ const zhCN: typeof en = {
     again: "分享这个版本",
     qr: "链接的二维码",
   },
+  modelView: {
+    failed: "这个模型显示不出来。",
+    play: "播放",
+    pause: "暂停",
+    clip: "动画",
+  },
   canvas: {
     none: {
       image: "还没有图片",
