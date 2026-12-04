@@ -433,6 +433,8 @@ export function conversationItems(
         if (tool.type === "dynamicToolCall" && result.exitCode !== undefined) tool.exitCode = result.exitCode;
         if (tool.type === "dynamicToolCall" && result.lineChanges) tool.lineChanges = result.lineChanges;
         if (tool.type === "dynamicToolCall" && result.fileDiff) tool.fileDiff = result.fileDiff;
+        if (tool.type === "dynamicToolCall" && result.fileDiffs) tool.fileDiffs = result.fileDiffs;
+        if (tool.type === "dynamicToolCall" && result.fileChangeMayBePartial) tool.fileChangeMayBePartial = true;
       }
     }
   }
@@ -3107,7 +3109,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 function toolOutput(result: unknown, includeFullOutput = false): Pick<
   Extract<ThreadItem, { type: "dynamicToolCall" }>,
-  "output" | "truncated" | "artifact" | "images" | "webSearch" | "lineChanges" | "fileDiff" | "exitCode"
+  "output" | "truncated" | "artifact" | "images" | "webSearch" | "lineChanges" | "fileDiff" | "fileDiffs" | "fileChangeMayBePartial" | "exitCode"
 > {
   const details = record(record(result)?.details);
   const artifact = toolArtifact(result);

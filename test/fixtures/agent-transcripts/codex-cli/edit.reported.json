@@ -19,7 +19,21 @@
       },
       "result": {
         "isError": false,
-        "text": "Updated /tmp/ohmygame-transcript/workspace/hello.txt\nAdded /tmp/ohmygame-transcript/workspace/notes.md"
+        "text": "Updated /tmp/ohmygame-transcript/workspace/hello.txt\nWrote /tmp/ohmygame-transcript/workspace/notes.md",
+        "details": {
+          "files": [
+            {
+              "path": "/tmp/ohmygame-transcript/workspace/hello.txt",
+              "change": "update",
+              "patch": "@@ -1 +1 @@\n-Hello\n+Hi\n"
+            },
+            {
+              "path": "/tmp/ohmygame-transcript/workspace/notes.md",
+              "change": "write",
+              "patch": "@@ -1,1 +1,1 @@\n done\n"
+            }
+          ]
+        }
       }
     }
   ],

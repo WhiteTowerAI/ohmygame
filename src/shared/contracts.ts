@@ -998,6 +998,10 @@ export type ThreadItem = (
       lineChanges?: LineChanges;
       /** Bounded preview of this tool's actual file mutation, independent of turn checkpoints. */
       fileDiff?: { hunks: DiffHunk[]; truncated?: boolean };
+      /** Per-file previews for a tool that can change multiple files. */
+      fileDiffs?: FileDiffPreview[];
+      /** The tool reported failure without confirming which writes took effect. */
+      fileChangeMayBePartial?: boolean;
       /** Process exit status when the runtime recorded one. */
       exitCode?: number;
     }
@@ -1342,6 +1346,17 @@ export type LibraryUploadMediaType = MediaContentType;
 export interface LineChanges {
   added: number;
   removed: number;
+}
+
+/** One file's part of a tool's change. */
+export interface FileDiffPreview {
+  path: string;
+  /** A write gives the resulting contents with no information about the prior file. */
+  change: "add" | "delete" | "update" | "write";
+  /** Where a moved file was before. */
+  from?: string;
+  hunks: DiffHunk[];
+  truncated?: boolean;
 }
 
 /** The file changes of one Agent turn. */
