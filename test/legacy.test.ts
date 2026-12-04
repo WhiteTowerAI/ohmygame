@@ -41,7 +41,7 @@ afterEach(async () => {
 describe("legacy bridge", () => {
   test("the first run starts the daemon and its tools become commands", async () => {
     const list = await commands();
-    expect(list).toEqual(expect.arrayContaining(["gen image", "gen 3d", "legacy projects", "legacy mystery-tool", "legacy status"]));
+    expect(list).toEqual(expect.arrayContaining(["legacy gen image", "legacy gen 3d", "legacy projects", "legacy mystery-tool", "legacy status"]));
     // Job tools are Next's own, and the folder picks the project.
     expect(list).not.toContain("legacy wait-job");
     const image = engine.catalog.get("legacy_generate_image")!.descriptor;

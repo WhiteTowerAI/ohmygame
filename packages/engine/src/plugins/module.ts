@@ -155,6 +155,7 @@ export function pluginsModule(): EngineModule {
             scope: spec.scope,
             input: spec.input as never,
             ...(spec.positional ? { positional: spec.positional as never[] } : {}),
+            ...(spec.provides ? { provides: spec.provides } : {}),
             run: async (input, context) => {
               const project = context.cwd ? (spec.scope === "project" ? await projectRoot(context.cwd) : await findProject(context.cwd)) : undefined;
               const saved: string[] = [];

@@ -1,4 +1,4 @@
-import type { CallResult, ConfirmBody, EntryDescriptor, Risk, Scope } from "@omg/protocol";
+import type { CallResult, ConfirmBody, EntryDescriptor, Provides, Risk, Scope } from "@omg/protocol";
 import type { Static, TObject } from "typebox";
 
 /** What an entry gets besides its input. */
@@ -26,6 +26,7 @@ interface EntrySpecBase<S extends TObject> {
   positional?: (keyof Static<S> & string)[];
   input: S;
   experimental?: boolean;
+  provides?: Provides;
   run(input: Static<S>, context: CallContext): Promise<CallResult>;
 }
 
@@ -67,6 +68,7 @@ export function defineEntry<S extends TObject>(spec: EntrySpec<S>): Entry {
     ...(spec.positional?.length ? { positional: spec.positional } : {}),
     input: spec.input as unknown as Record<string, unknown>,
     ...(spec.experimental ? { experimental: true } : {}),
+    ...(spec.provides ? { provides: spec.provides } : {}),
   };
   return {
     descriptor,

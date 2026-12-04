@@ -102,14 +102,15 @@ const call = (entry, input = {}) =>
 
 - `provides: "image" | "video" | "3d" | "audio"` 的条目按这几个输入约定：`prompt`（必填）；`model`（`enum` 列出模型，`default` 是这个插件推荐的；每个值可以在 `description` 里写一句）；可选的 `aspectRatio`（`enum`）、`seconds`（`minimum`、`maximum`）、`images`（参考图，项目里的路径）。结果的 `files[0]` 是生成的文件（用 `host.save`）。一个插件可以有几个生成条目（ElevenLabs 的 `speak`、`sound`、`music`）。
 - 模型的全名是 `<插件>/<模型>`，例如 `elevenlabs/eleven_flash_v2_5`；引擎自带的生成（Codex Image）是 `codex/codex-image`。
-- `omg models image` 列出所有 `provides: image` 条目的模型，加上旧版守护进程的（还接着时）；画布的模型菜单、比例菜单从同一份读。
-- `omg gen image <prompt> [--model <全名>] [--aspect-ratio …] [--save-as …] [--transparent]` 是引擎的一个条目：按 `--model` 找到条目去跑，没给就用默认（设置 `gen.image`，没设就是 Codex Image，没有 Codex 就是第一个能用的）。`--save-as`、`--transparent`、任务、取消、花钱的确认都由 `gen` 统一做，插件不用管。
-- 价钱：条目的 `description` 写一句（谁付、大概多少）；确认卡片上显示。
+- 没有 `model` 输入的条目算一个模型，名字是 `<插件>/<条目的命令>`（`pics/beep`）。
+- `omg models [image|video|3d|audio]` 列出所有提供这种媒体的条目的模型，加上旧版守护进程的（还接着、在项目里时，名字是它的 `<provider>/<id>`），标出默认的。
+- `omg gen image <prompt> [--model <全名>] [--aspect-ratio …] [--resolution …] [--images …] [--save-as …] [--transparent] [--options <JSON>]` 是引擎的条目：按 `--model` 找到条目去跑；没给就用默认：设置 `gen.image`（`omg config set gen.image pics/paint`），没设而旧版接着就用旧版的默认，都没有就是第一个。模型不收的设置直接报错，不悄悄丢掉；模型自己的别的输入放 `--options`。`--save-as`、`--transparent`、任务、取消、花钱的确认都由 `gen` 统一做，插件不用管。`omg gen video`、`3d`、`audio` 一样（视频和音频有 `--seconds`，音频有 `--kind`）。
+- 价钱：确认卡片写「`<插件>` 插件用你在 `<插件>` 的账号跑」。
 
 为什么不用单独的 `models` 条目：模型的选项本来就要写成输入参数，命令行、MCP、Agent 都靠它；再写一份清单会对不上。旧版把这些写在 manifest 里，宿主要懂几十个字段（H10）。
 
 ## 还没做
 
-- `provides` 接进 `gen` 和画布在 M8 任务 2 做（上面「生成」）。
+- 画布的模型菜单还只列旧版的模型（M8 任务 5）。
 - `skills`、`templates` 和 MCP 形式的 `entries`（H10 草案里的）还没实现。
 - 网页里还没有插件页（装、卸、填密钥）；密钥现在只能用命令行填（会进 shell 历史）。

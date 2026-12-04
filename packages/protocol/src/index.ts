@@ -7,6 +7,10 @@ export const PROTOCOL_VERSION = 1;
 export const RISKS = ["read", "write", "paid", "public", "secret"] as const;
 export type Risk = (typeof RISKS)[number];
 
+/** What a generation makes; `assets` finds ready-made ones. */
+export const PROVIDES = ["image", "video", "3d", "audio", "assets"] as const;
+export type Provides = (typeof PROVIDES)[number];
+
 /** `project` entries act on the project the caller's working folder is in. */
 export type Scope = "global" | "project";
 
@@ -31,6 +35,8 @@ export interface EntryDescriptor {
   input: JsonSchema;
   /** Not part of the stable contract yet; may change or go. */
   experimental?: boolean;
+  /** What it makes, for `omg gen` and the canvas: a generation whose `model` input lists its models. */
+  provides?: Provides;
 }
 
 export interface Catalog {

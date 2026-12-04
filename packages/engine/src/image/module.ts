@@ -8,6 +8,10 @@ import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
 import { cutout, readPicture, writePicture, type CutoutOptions } from "./cutout.ts";
 
+/** Added to a prompt for a sprite whose background `cutoutFile` then removes. */
+export const ON_MAGENTA =
+  "Draw it on a plain, flat, solid magenta (#FF00FF) background that fills the whole image, with no shadow, gradient, ground or scenery, and use no magenta in the subject itself.";
+
 export interface CutoutDone {
   file: string;
   background: string;

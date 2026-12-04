@@ -11,7 +11,7 @@ import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { LegacyDaemon, sourceCommand, type LegacyRunning } from "./daemon.ts";
 import { copyFile, mkdir } from "node:fs/promises";
-import { cutoutFile, describeCutout } from "../image/module.ts";
+import { cutoutFile, describeCutout, ON_MAGENTA } from "../image/module.ts";
 import { findProject, projectRoot } from "../project/module.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { describePlan, planImport, runImport } from "./import-app.ts";
@@ -39,12 +39,12 @@ const MAPPINGS: Record<string, Mapping | "hidden"> = {
   list_projects: { command: ["legacy", "projects"], risk: "read", scope: "global", empty: "The OhMyGame app has no projects yet. It learns of a project the first time a command that needs it runs there." },
   get_project: { command: ["project", "show"], risk: "read" },
   project_guide: { command: ["project", "guide"], risk: "read", positional: ["topic"] },
-  inspect_media_models: { command: ["models"], risk: "read", positional: ["media"] },
-  generate_image: { command: ["gen", "image"], risk: "paid", positional: ["prompt"], saves: true, transparent: true, media: "image" },
-  generate_video: { command: ["gen", "video"], risk: "paid", positional: ["prompt"], saves: true, media: "video" },
-  generate_3d_asset: { command: ["gen", "3d"], risk: "paid", positional: ["prompt"], saves: true, media: "3d" },
+  inspect_media_models: { command: ["legacy", "models"], risk: "read", positional: ["media"] },
+  generate_image: { command: ["legacy", "gen", "image"], risk: "paid", positional: ["prompt"], saves: true, transparent: true, media: "image" },
+  generate_video: { command: ["legacy", "gen", "video"], risk: "paid", positional: ["prompt"], saves: true, media: "video" },
+  generate_3d_asset: { command: ["legacy", "gen", "3d"], risk: "paid", positional: ["prompt"], saves: true, media: "3d" },
   animate_3d_asset: { command: ["gen", "animate"], risk: "paid", positional: ["modelPath"], saves: true, media: "animation" },
-  generate_audio: { command: ["gen", "audio"], risk: "paid", positional: ["prompt"], saves: true, media: "audio" },
+  generate_audio: { command: ["legacy", "gen", "audio"], risk: "paid", positional: ["prompt"], saves: true, media: "audio" },
   remove_image_background: { command: ["image", "remove-bg"], risk: "paid", positional: ["sourcePath"], saves: true },
   list_background_removal_models: {
     command: ["image", "bg-models"],
@@ -75,8 +75,6 @@ const MAPPINGS: Record<string, Mapping | "hidden"> = {
 const NO_PROJECT = "No OhMyGame project is selected";
 const SAVE_AS = "saveAs";
 const TRANSPARENT = "transparent";
-const ON_MAGENTA =
-  "Draw it on a plain, flat, solid magenta (#FF00FF) background that fills the whole image, with no shadow, gradient, ground or scenery, and use no magenta in the subject itself.";
 // The old tools say "Generated image saved to <path>" or "Saved <path>", relative to the project.
 const SAVED = /(?:\bsaved to |^Saved )(\S+?)[.,;]?(?=\s|$)/m;
 const NOT_AVAILABLE = /^Tool (\w+) is not available for project [^.]*\.?\s*(.*)$/s;
@@ -363,8 +361,11 @@ function toResult(result: McpToolResult): CallResult {
 const TOOL_NAME = new RegExp(`\\b(${Object.keys(MAPPINGS).filter((name) => MAPPINGS[name] !== "hidden").join("|")})\\b`, "g");
 
 /** Old descriptions name old tools; Next users know them as commands. */
+/** Old tools whose work the engine's own commands now front: descriptions point there. */
+const SHOWN: Record<string, string> = { generate_image: "gen image", generate_video: "gen video", generate_3d_asset: "gen 3d", generate_audio: "gen audio", inspect_media_models: "models" };
+
 function rename(value: unknown): unknown {
-  if (typeof value === "string") return value.replace(TOOL_NAME, (name) => `\`omg ${(MAPPINGS[name] as Mapping).command.join(" ")}\``);
+  if (typeof value === "string") return value.replace(TOOL_NAME, (name) => `\`omg ${SHOWN[name] ?? (MAPPINGS[name] as Mapping).command.join(" ")}\``);
   if (Array.isArray(value)) return value.map(rename);
   if (value && typeof value === "object")
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, key === "description" || typeof item === "object" ? rename(item) : item]));

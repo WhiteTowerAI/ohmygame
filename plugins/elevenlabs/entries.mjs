@@ -29,7 +29,6 @@ export default [
     summary: "Read text aloud in an ElevenLabs voice, as an MP3 in the project",
     risk: "paid",
     scope: "project",
-    provides: "audio",
     positional: ["text"],
     input: object(
       {

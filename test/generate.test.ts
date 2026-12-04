@@ -1,0 +1,149 @@
+// `omg gen` and `omg models`: plugins' models (entries that `provides` the media) and, while it is set up, the old
+// app's (test/fixtures/fake-legacy.ts), behind one command.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { EngineClient } from "../packages/client/src/index.ts";
+import { generateModule, legacyModule, pluginsModule, projectModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
+
+const fake = path.resolve(import.meta.dirname, "fixtures/fake-legacy.ts");
+let home: string;
+let game: string;
+let engine: RunningEngine | undefined;
+
+// A picture plugin: two models and their ratios; a blue square on magenta, so --transparent has something to remove.
+// "slow" waits until the job is cancelled.
+const ENTRIES = `
+import fs from "node:fs";
+const sprite = fs.readFileSync(new URL("./sprite.png", import.meta.url));
+export default [
+  { name: "draw", summary: "Draw a picture", risk: "paid", scope: "project", provides: "image", positional: ["prompt"],
+    input: { type: "object", properties: { prompt: { type: "string" }, model: { enum: ["sketch", "paint"], default: "sketch" }, aspectRatio: { enum: ["1:1", "16:9"] } }, required: ["prompt"] },
+    run: async (input, host) => {
+      if (input.prompt.includes("slow")) await new Promise((resolve, reject) => host.signal.addEventListener("abort", () => reject(new Error("stopped"))));
+      const file = await host.save("drawing.png", sprite);
+      return { text: "Drew " + file.split("/").pop(), data: { prompt: input.prompt, model: input.model, aspectRatio: input.aspectRatio ?? null } };
+    } },
+  { name: "beep", summary: "Make a beep", risk: "paid", scope: "project", provides: "audio",
+    input: { type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"] },
+    run: async (_, host) => ({ text: "Beeped", files: [await host.save("beep.txt", "beep")] }) },
+];
+`;
+
+const sprite = () => {
+  const data = new Uint8Array(32 * 32 * 4);
+  for (let pixel = 0; pixel < 32 * 32; pixel++) {
+    const [x, y] = [pixel % 32, Math.floor(pixel / 32)];
+    data.set(x >= 8 && x < 24 && y >= 8 && y < 24 ? [30, 60, 220, 255] : [255, 0, 255, 255], pixel * 4);
+  }
+  return { width: 32, height: 32, data };
+};
+
+beforeEach(async () => {
+  home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-gen-")));
+  game = path.join(home, "game");
+  mkdirSync(game);
+  writeFileSync(path.join(game, "ohmygame.json"), "{}");
+  const source = path.join(home, "pics");
+  mkdirSync(source);
+  writeFileSync(path.join(source, "omg-plugin.json"), JSON.stringify({ name: "pics", version: "1.0.0", description: "Pictures for tests", entries: "./entries.mjs" }));
+  writeFileSync(path.join(source, "entries.mjs"), ENTRIES);
+  await writePicture(path.join(source, "sprite.png"), sprite());
+});
+
+afterEach(async () => {
+  await engine?.close();
+  engine = undefined;
+  rmSync(home, { recursive: true, force: true });
+});
+
+const start = async (...extra: EngineModule[]) => {
+  engine = await startEngine({ home, modules: [projectModule(), ...extra, pluginsModule(), generateModule()] });
+  await client().run("plugin_add", { source: path.join(home, "pics") }, { yes: true });
+};
+const client = (cwd = game) => new EngineClient({ url: engine!.url, token: engine!.token, cwd });
+const context = () => ({ home, cwd: game, signal: new AbortController().signal, progress: () => {} });
+
+describe("with plugins", () => {
+  test("models lists what plugins provide; gen runs the default or the one asked for", async () => {
+    await start();
+    const models = await client().run("models", { media: "image" });
+    expect(models.text).toBe("image:\n  pics/sketch  (default)\n  pics/paint");
+    expect((await client().run("models", { media: "audio" })).text).toContain("pics/beep  (default)");
+
+    const first = await client().run("gen_image", { prompt: "a ship" });
+    expect(first.text).toBe("Drew drawing.png");
+    expect(first.data).toMatchObject({ model: "pics/sketch", prompt: "a ship", aspectRatio: null });
+    expect(first.files).toEqual([path.join(game, ".ohmygame/media/plugins/pics/drawing.png")]);
+    expect((await client().run("gen_image", { prompt: "a ship", model: "pics/paint", aspectRatio: "16:9" })).data).toMatchObject({ model: "pics/paint", aspectRatio: "16:9" });
+
+    // The setting picks the default.
+    await client().run("config_set", { key: "gen.image", value: "pics/paint" });
+    expect((await client().run("gen_image", { prompt: "a ship" })).data).toMatchObject({ model: "pics/paint" });
+    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  pics/sketch\n  pics/paint  (default)");
+  });
+
+  test("an unknown model or a setting the model doesn't take is refused, not ignored", async () => {
+    await start();
+    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/oil" })).rejects.toMatchObject({ body: { code: "not_found", next: "omg models image" } });
+    await expect(client().run("gen_image", { prompt: "a ship", resolution: "2K" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "pics/sketch takes no resolution." } });
+    await expect(client().run("gen_image", { prompt: "a ship", aspectRatio: "4:3" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("gen_video", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "unavailable" } });
+  });
+
+  test("--save-as copies it into the game and --transparent removes the background", async () => {
+    await start();
+    mkdirSync(path.join(game, "src"));
+    const saved = await client(path.join(game, "src")).run("gen_image", { prompt: "a ship", saveAs: "../assets/ship.jpg" });
+    expect(saved.text).toContain("Copied to ../assets/ship.png (the file is .png).");
+    expect(existsSync(path.join(game, "assets/ship.png"))).toBe(true);
+    await expect(client().run("gen_image", { prompt: "a ship", saveAs: "../away.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+    const clear = await client().run("gen_image", { prompt: "a ship.", transparent: true, saveAs: "assets/clear.png" });
+    expect((clear.data as { prompt: string }).prompt).toMatch(/^a ship\. Draw it on a plain, flat, solid magenta/);
+    expect(clear.text).toContain("Removed the #ff00ff background");
+    const picture = await readPicture(path.join(game, "assets/clear.png"));
+    expect(picture.data[3]).toBe(0);
+    expect(clear.files).toContain(path.join(game, "assets/clear.png"));
+  });
+
+  test("a paid card names the plugin's model, and cancelling stops the plugin", async () => {
+    await start();
+    expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship", model: "pics/paint" }, context())).toEqual({ model: "pics/paint", free: false, note: "The pics plugin runs it on your pics account; OhMyGame doesn't know the price." });
+    const started = await client().call("gen_image", { prompt: "slow" }, { wait: 100 });
+    if (!("job" in started)) throw new Error("expected a job");
+    await client().cancel(started.job.id);
+    let state = await client().job(started.job.id);
+    for (let attempt = 0; attempt < 50 && "job" in state && state.job.status === "running"; attempt++) state = await client().job(started.job.id, 100);
+    expect(state).toMatchObject({ error: { code: "cancelled" } });
+  });
+});
+
+describe("with the OhMyGame app", () => {
+  const calls = () => readFileSync(path.join(home, "legacy/calls.log"), "utf8").trim().split("\n");
+  const settled = async () => {
+    for (let attempt = 0; attempt < 100 && !engine!.catalog.get("legacy_generate_image"); attempt++) await delay(100);
+  };
+
+  test("the app's default stays the default, its models are listed, and --model reaches it", async () => {
+    await start(legacyModule({ command: { command: [process.execPath, fake], cwd: home } }));
+    await settled();
+    const models = (await client().run("models", { media: "image" })).text;
+    expect(models).toContain("codex-cli/codex-image  Codex Image  (OhMyGame app)  (default)");
+    expect(models).toContain("fake/fake-image  Fake Image  (OhMyGame app)");
+    expect(models).toContain("pics/sketch");
+    expect((await client(home).run("models", { media: "image" })).text).toContain("The OhMyGame app's models show in a project folder.");
+
+    expect((await client().run("gen_image", { prompt: "a cat", aspectRatio: "16:9" })).text).toBe("Generated image saved to assets/image.png in game");
+    await client().run("gen_image", { prompt: "a dog", model: "fake/fake-image" });
+    expect((await client().run("gen_image", { prompt: "a ship", model: "pics/paint" })).data).toMatchObject({ model: "pics/paint" });
+    const generated = calls().filter((line) => line.startsWith("generate_image "));
+    expect(generated.map((line) => JSON.parse(line.slice("generate_image ".length)))).toEqual([
+      { prompt: "a cat", aspectRatio: "16:9" },
+      { prompt: "a dog", imageModel: { provider: "fake", id: "fake-image" } },
+    ]);
+    expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a cat" }, context())).toMatchObject({ model: "Codex Image", free: true });
+  }, 20_000);
+});

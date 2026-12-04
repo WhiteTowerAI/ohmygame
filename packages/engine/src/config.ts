@@ -21,6 +21,10 @@ export const CONFIG_KEYS = {
     env: "OMG_LEGACY_ROOT",
     path: true,
   },
+  "gen.image": { description: "The model `omg gen image` uses when --model is left out, as `omg models image` names it" },
+  "gen.video": { description: "The model `omg gen video` uses when --model is left out" },
+  "gen.3d": { description: "The model `omg gen 3d` uses when --model is left out" },
+  "gen.audio": { description: "The model `omg gen audio` uses when --model is left out" },
   "cloud.url": {
     description: "OhMyGame's cloud (publish API) address, where `omg share` uploads",
     env: "OMG_CLOUD_URL",
