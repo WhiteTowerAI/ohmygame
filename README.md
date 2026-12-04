@@ -40,8 +40,16 @@ nothing else installed. It then tries the result in a temp home. Set
 `OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY` and `OMG_DEFAULT_CLOUD_URL`
 while building to give the package defaults for the three settings below.
 
+`bun run package --desktop` adds the desktop shell (`apps/desktop`, Tauri):
+`OhMyGame Next.app` on macOS. It runs `omg open` and shows the web UI in a
+window, with a menu bar icon; closing the window keeps the icon, and the
+engine keeps running for agents and phones. `bun run check:desktop` lints and
+builds it and tries it in a temp home (not part of `bun run check`: Tauri's
+first build takes minutes).
+
 `install.sh` installs a package for the current user (macOS, Linux) into
-`~/.local/share/omg`, links `omg` and `ohmygame` in `~/.local/bin`, and
+`~/.local/share/omg`, links `omg` and `ohmygame` in `~/.local/bin` (and the
+app in `~/Applications`), and
 checks the download's SHA-256; `--uninstall` removes it and keeps
 `~/.ohmygame-next`. Until there are releases, point it at a local build:
 `OMG_DOWNLOAD_URL=dist sh install.sh`.
@@ -54,7 +62,9 @@ checks the download's SHA-256; `--uninstall` removes it and keeps
 | `packages/engine` | The engine: catalog, jobs, events, HTTP server |
 | `packages/client` | TypeScript client for web UI, MCP adapter and scripts |
 | `crates/omg` | The `omg` CLI, generated from the catalog |
-| `scripts/` | `package.ts`: the folder people install |
+| `apps/web` | The web UI, served by the engine |
+| `apps/desktop` | The desktop shell (Tauri): a window on the web UI and a menu bar icon |
+| `scripts/` | `package.ts`: the folder people install; `desktop.ts`: checks the shell |
 | `experiments/` | One folder per hypothesis, with its result |
 | `docs/` | Plan, decisions, research |
 

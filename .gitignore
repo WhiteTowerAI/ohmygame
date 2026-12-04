@@ -8,3 +8,4 @@ experiments/cli-runtime/out/
 experiments/cli-runtime/rust/target/
 experiments/cli-runtime/rust/Cargo.lock
 target/
+apps/desktop/gen/

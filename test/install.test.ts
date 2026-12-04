@@ -15,10 +15,11 @@ let downloads: string;
 let log: string;
 
 /** A package whose `omg` only writes down how it was called. */
-function makePackage(version: string) {
+function makePackage(version: string, options: { app?: boolean } = {}) {
   const folder = path.join(temp, "build", name);
   rmSync(folder, { recursive: true, force: true });
   mkdirSync(path.join(folder, "bin"), { recursive: true });
+  if (options.app) mkdirSync(path.join(folder, "OhMyGame Next.app/Contents/MacOS"), { recursive: true });
   writeFileSync(path.join(folder, "bin/omg"), `#!/bin/sh\necho "${version} $*" >> "${log}"\n[ "$1" = --version ] && echo "omg ${version} (protocol 1)"\nexit 0\n`);
   chmodSync(path.join(folder, "bin/omg"), 0o755);
   const archive = path.join(downloads, `${name}.tar.gz`);
@@ -113,6 +114,21 @@ describe.each(shells)("install.sh in %s", (which) => {
     expect(existsSync(link()) || existsSync(link("ohmygame"))).toBe(false);
     expect(existsSync(path.join(home, ".ohmygame-next/config.json"))).toBe(true);
     expect(install("--uninstall")).toMatchObject({ code: 0, stdout: `omg is not installed in ${data()}.\n` });
+  });
+
+  test("a package with the desktop app links it in ~/Applications, and only that link goes on uninstall", () => {
+    const apps = path.join(home, "Applications");
+    makePackage("1.0.0", { app: true });
+    expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining(`The desktop app is in ${apps}.`) });
+    expect(readlinkSync(path.join(apps, "OhMyGame Next.app"))).toBe(path.join(data(), "OhMyGame Next.app"));
+    expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining(`The desktop app is in ${apps}.`) });
+    expect(install("--uninstall")).toMatchObject({ code: 0 });
+    expect(existsSync(path.join(apps, "OhMyGame Next.app"))).toBe(false);
+    // Someone's own copy stays.
+    mkdirSync(path.join(apps, "OhMyGame Next.app"));
+    expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining("Left") });
+    install("--uninstall");
+    expect(existsSync(path.join(apps, "OhMyGame Next.app"))).toBe(true);
   });
 
   test("a missing package fails before touching anything", () => {

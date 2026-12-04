@@ -21,7 +21,8 @@
     "bench": "node experiments/H3/bench.ts",
     "bench:web": "bun run build:web && node experiments/H3/web.ts",
     "build:web": "bun run --cwd apps/web build",
-    "package": "node scripts/package.ts"
+    "package": "node scripts/package.ts",
+    "check:desktop": "node scripts/desktop.ts"
   },
   "devDependencies": {
     "@types/node": "^24.3.0",

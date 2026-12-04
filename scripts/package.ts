@@ -1,5 +1,5 @@
-// `bun run package [--out dir] [--no-smoke]`: OhMyGame Next as one folder and a .tar.gz of it (with its SHA-256,
-// for install.sh), for this platform.
+// `bun run package [--out dir] [--desktop] [--no-smoke]`: OhMyGame Next as one folder and a .tar.gz of it (with its
+// SHA-256, for install.sh), for this platform. --desktop adds the desktop shell (apps/desktop).
 //
 //   omg-<os>-<arch>/
 //     bin/omg                    the CLI; finds everything below from its real location
@@ -9,6 +9,7 @@
 //     lib/omg/engine/template/   what `omg new` copies
 //     lib/omg/engine/web/        the web UI
 //     lib/omg/engine/node_modules/playwright-core/  as files: bundled, it reads its own files from the build machine
+//     OhMyGame Next.app          with --desktop, on macOS; bin/omg-desktop elsewhere. Finds bin/omg beside it
 //
 // Why this shape: experiments/H6/RESULT.md. Then it tries the package in a temp home with no Node on the PATH,
 // through a symlink to bin/omg as the installer makes, and deletes the temp folder.
@@ -19,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
-const { values } = parseArgs({ options: { out: { type: "string" }, "no-smoke": { type: "boolean" } } });
+const { values } = parseArgs({ options: { out: { type: "string" }, desktop: { type: "boolean" }, "no-smoke": { type: "boolean" } } });
 const repo = path.resolve(import.meta.dirname, "..");
 mkdirSync(path.resolve(values.out ?? path.join(repo, "dist")), { recursive: true });
 // Real paths: on macOS the temp folder is behind a symlink, and the CLI resolves its own.
@@ -69,6 +70,9 @@ writeFileSync(path.join(engine, "defaults.json"), `${JSON.stringify(defaults, nu
 const missing = ["auth.url", "auth.key", "cloud.url"].filter((key) => !(key in defaults));
 if (missing.length) step(`No default for ${missing.join(", ")}: people set them with omg config set.`);
 
+const app = path.join(root, "OhMyGame Next.app");
+if (values.desktop) desktop();
+
 step("Packing");
 const archive = path.join(out, `${name}.tar.gz`);
 // No AppleDouble files from macOS's tar.
@@ -80,6 +84,63 @@ if (!values["no-smoke"]) smoke();
 
 const size = Number(run("du", ["-sk", root]).split("\t")[0]) * 1024;
 process.stdout.write(`${root}  ${mb(size)}\n${archive}  ${mb(statSync(archive).size)}\n`);
+
+/** The desktop shell: an app bundle on macOS (ad-hoc signed; WebKit needs Info.plist to allow 127.0.0.1). */
+function desktop() {
+  step("Building the desktop shell");
+  const crate = path.join(repo, "apps/desktop");
+  run("cargo", ["build", "-q", "--release"], { cwd: crate });
+  const binary = path.join(crate, "target/release/ohmygame-desktop");
+  if (process.platform !== "darwin") {
+    copyFileSync(binary, path.join(root, "bin/omg-desktop"));
+    chmodSync(path.join(root, "bin/omg-desktop"), 0o755);
+    return;
+  }
+  mkdirSync(path.join(app, "Contents/MacOS"), { recursive: true });
+  mkdirSync(path.join(app, "Contents/Resources"));
+  copyFileSync(binary, path.join(app, "Contents/MacOS/ohmygame-desktop"));
+  const version = JSON.parse(readFileSync(path.join(crate, "tauri.conf.json"), "utf8")).version as string;
+  const plist = {
+    CFBundleExecutable: "ohmygame-desktop",
+    CFBundleIdentifier: "ai.ohmygame.next",
+    CFBundleName: "OhMyGame Next",
+    CFBundleDisplayName: "OhMyGame Next",
+    CFBundleIconFile: "icon",
+    CFBundlePackageType: "APPL",
+    CFBundleShortVersionString: version,
+    CFBundleVersion: version,
+    LSMinimumSystemVersion: "11.0",
+  };
+  const entries = Object.entries(plist).map(([key, value]) => `  <key>${key}</key><string>${value}</string>`);
+  writeFileSync(
+    path.join(app, "Contents/Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+${entries.join("\n")}
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>
+`,
+  );
+  const iconset = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-iconset-")));
+  const set = path.join(iconset, "icon.iconset");
+  mkdirSync(set);
+  try {
+    for (const size of [16, 32, 128, 256, 512])
+      for (const scale of [1, 2]) {
+        const pixels = size * scale;
+        if (pixels > 512) continue;
+        run("sips", ["-z", String(pixels), String(pixels), path.join(crate, "icons/icon.png"), "--out", path.join(set, `icon_${size}x${size}${scale === 2 ? "@2x" : ""}.png`)]);
+      }
+    run("iconutil", ["-c", "icns", set, "-o", path.join(app, "Contents/Resources/icon.icns")]);
+  } finally {
+    rmSync(iconset, { recursive: true, force: true });
+  }
+  run("codesign", ["--force", "--sign", "-", app]);
+}
 
 /** Uses the package as someone who just installed it would, without Node on the PATH. */
 function smoke() {
@@ -93,6 +154,8 @@ function smoke() {
   symlinkSync(path.join(root, "bin/omg"), omgPath);
   const env: NodeJS.ProcessEnv = { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: os.tmpdir(), OMG_HOME: path.join(home, ".ohmygame-next"), OMG_LAN_ADDRESS: "127.0.0.1", OMG_NO_BROWSER: "1" };
   const omg = (args: string[], cwd = path.join(temp, "games")) => run(omgPath, args, { cwd, env });
+  const webkitData = ["Caches", "WebKit"].map((folder) => path.join(os.homedir(), "Library", folder, "ai.ohmygame.next"));
+  const existed = new Set(webkitData.filter((folder) => existsSync(folder)));
   try {
     const status = JSON.parse(omg(["status", "--json"])) as { result: { data: { pid: number } } };
     const runtime = run("ps", ["-o", "command=", "-p", String(status.result.data.pid)]);
@@ -109,9 +172,17 @@ function smoke() {
     const page = run("curl", ["-s", `${endpoint.url}/`]);
     if (!/<script[^>]+type="module"/.test(page)) throw new Error(`The web UI is missing: ${page.slice(0, 120)}`);
     step("  status, config, new, web UI: ok");
+    if (existsSync(app)) {
+      // Found from inside the package, with nothing on the PATH; WebKit's data for it is removed below.
+      const shell = spawnSync(path.join(app, "Contents/MacOS/ohmygame-desktop"), [], { env: { ...env, OMG_DESKTOP_SMOKE: "1" }, encoding: "utf8", timeout: 60_000 });
+      const page = shell.stdout.split("\n").find((line) => line.startsWith("loaded "));
+      if (!page || !page.includes(`${endpoint.url}/login`)) throw new Error(`The desktop shell didn't open the web UI:\n${shell.stdout}${shell.stderr}`);
+      step("  desktop shell: ok");
+    }
   } finally {
     spawnSync(omgPath, ["stop", "--no-start"], { env });
     for (let tries = 0; tries < 100 && existsSync(path.join(env.OMG_HOME!, "run/endpoint.json")); tries++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     rmSync(temp, { recursive: true, force: true });
+    for (const folder of webkitData) if (!existed.has(folder)) rmSync(folder, { recursive: true, force: true });
   }
 }

@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- Shown only when the engine can't be started; the web UI itself comes from the engine. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>OhMyGame</title>
+    <style>
+      :root { color-scheme: light dark; font: 14px/1.5 -apple-system, system-ui, sans-serif; }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
+      main { max-width: 32rem; padding: 2rem; }
+      h1 { font-size: 16px; font-weight: 600; margin: 0 0 0.5rem; }
+      pre { white-space: pre-wrap; font: 12.5px/1.5 ui-monospace, monospace; opacity: 0.7; margin: 0 0 1rem; }
+      button { font: inherit; padding: 0.35rem 0.9rem; border-radius: 8px; border: 1px solid color-mix(in srgb, CanvasText 25%, transparent); background: none; color: inherit; cursor: pointer; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>OhMyGame couldn't start its engine</h1>
+      <pre id="detail"></pre>
+      <button onclick="location.href = 'retry://'">Try again</button>
+    </main>
+    <script>
+      document.getElementById("detail").textContent = new URLSearchParams(location.search).get("error") ?? "";
+    </script>
+  </body>
+</html>

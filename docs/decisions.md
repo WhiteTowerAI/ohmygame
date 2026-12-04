@@ -4,6 +4,14 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **The desktop shell reaches the engine only through `omg`.** It runs `omg
+  open --no-browser` for a signed-in address (which starts the engine) and
+  shows it; no engine code in the shell, so it stays a few hundred lines and
+  the CLI's way of finding and starting the engine is the only one. Closing
+  the window hides it; Quit leaves the engine running for agents and phones
+  until it stops itself when idle. The engine's own pages open in more
+  windows sharing the session; anything else (a game's preview, a shared
+  link) goes to the default browser.
 - **The desktop shell is Tauri 2, and holds only what the OS gives.** Of the
   old preload's 98 methods, 23 stay in a shell (starting the engine, window,
   menus, menu-bar icon, folder picker, notifications, its own updates); the
