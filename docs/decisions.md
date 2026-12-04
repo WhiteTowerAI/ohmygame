@@ -4,6 +4,15 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **The desktop shell is Tauri 2, and holds only what the OS gives.** Of the
+  old preload's 98 methods, 23 stay in a shell (starting the engine, window,
+  menus, menu-bar icon, folder picker, notifications, its own updates); the
+  rest are engine entries, plain web or dropped (H8). A minimal Tauri shell is
+  5 MB and 163 MB of memory against Electron's 289 MB and 345 MB, opens a
+  page as fast, and is Rust like `omg`. The cost: games in the shell run in
+  WebKit while `omg play` uses Chromium. The web UI must work in WebKit for
+  iPhones anyway, the shell keeps "Open in browser", and being thin it can
+  switch to a Chrome `--app` window if the difference starts to matter.
 - **The sign-in goes in the system keychain through its command-line tools,
   else the private file.** `security` on macOS and `secret-tool` on Linux,
   with the session passed on stdin, never as an argument others could see
