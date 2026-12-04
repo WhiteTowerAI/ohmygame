@@ -13,7 +13,7 @@ import { useTextModels, type AgentModelCatalogState } from "./agent-model-catalo
 import { errorMessage, nodeModel3D, type AssetCanvasFlowData } from "./asset-canvas-flow.js";
 import type { CanvasBoardStore } from "./canvas-board-store.js";
 import type { CanvasContent } from "./canvas-content.js";
-import { cancelCanvasJob, generateCanvasMedia, generateCanvasText, getCanvasBoardVersions, listCanvasJobs } from "./canvas-api.js";
+import { cancelCanvasJob, generateCanvasMedia, generateCanvasText, getCanvasBoardVersions, listCanvasJobs, regenerateCanvasFrom } from "./canvas-api.js";
 import { checkReferenceImage, imageReferenceLimit, nodeGenerationSettings, selectedVideoModel, toAssetCanvasNode, toFlowNode, type RememberedSettings } from "./canvas-node-flow.js";
 import { followCanvasChanges } from "./canvas-sync.js";
 import { textEffortData } from "./canvas-text-composer.js";
@@ -141,6 +141,19 @@ export class CanvasJobs {
     if (changed) { this.#runs = runs; this.#emit(); }
   }
 
+  /** The node's job once it no longer runs; undefined when it has none. Rejects once `signal` aborts. */
+  finished(nodeId: string, signal: AbortSignal): Promise<ToolJob | undefined> {
+    return new Promise((resolve, reject) => {
+      const done = () => { stop(); signal.removeEventListener("abort", abort); };
+      const abort = () => { done(); reject(signal.reason); };
+      const check = () => { const job = this.run(nodeId).job; if (job?.status !== "running") { done(); resolve(job); } };
+      const stop = this.subscribe(check);
+      if (signal.aborted) { abort(); return; }
+      signal.addEventListener("abort", abort, { once: true });
+      check();
+    });
+  }
+
   /** A job the daemon just answered with, before its list has it. */
   put(job: ToolJob): void {
     if (job.context?.nodeId) this.update(job.context.nodeId, { job });
@@ -176,9 +189,13 @@ export interface CanvasGeneration {
   content: CanvasContent;
   /** The canvas nodes of the project's active plugins. */
   plugins: readonly ProjectCanvasNode[];
-  generate(nodeId: string): void;
+  /** Starts a node's job; once it settles, the node's run has the job or the error. */
+  generate(nodeId: string): Promise<void>;
+  /** Runs a node and the nodes after it in the daemon; their jobs show the progress. */
+  regenerate(nodeId: string): void;
   cancel(nodeId: string): void;
-  write(nodeId: string, model: AgentModelRef, effort: TextEffort): void;
+  /** Writes a text node; once it settles, the node has the text or its run the error. */
+  write(nodeId: string, model: AgentModelRef, effort: TextEffort): Promise<void>;
   upload(nodeId: string, files: File[]): void;
   pick(nodeId: string, file: ProjectMedia): void;
   /** Keeps what a form chose, for the next new node of its type. */
@@ -257,6 +274,15 @@ export function useCanvasGeneration({ project, store, content, assets, apply, on
         try {
           await store.flush();
           jobs.put(await generateCanvasMedia(projectId, boardId, id, version));
+        } catch (cause) { fail(id, cause); } finally { jobs.update(id, { starting: false }); }
+      },
+      regenerate: async (id) => {
+        const run = jobs.run(id);
+        if (run.starting || run.job?.status === "running") return;
+        jobs.update(id, { starting: true, error: undefined });
+        try {
+          await store.flush();
+          jobs.put((await regenerateCanvasFrom(projectId, boardId, id, version)).job);
         } catch (cause) { fail(id, cause); } finally { jobs.update(id, { starting: false }); }
       },
       cancel: async (id) => {

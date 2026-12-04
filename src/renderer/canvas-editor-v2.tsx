@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { applyNodeChanges, type Connection, type Edge, type NodeChange, type ReactFlowInstance } from "@xyflow/react";
-import type { AssetCanvasEdge, AssetCanvasNode, ProjectState } from "../shared/contracts.js";
+import type { AgentModelRef, AssetCanvasEdge, AssetCanvasNode, ProjectState } from "../shared/contracts.js";
 import { canvasNodeTitle, type CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 import { canvasDiffOps, mergePatch, type CanvasBoardContent, type CanvasOp } from "../shared/canvas-core/ops.js";
 import { canvasReadsAs, withCanvasSource, withoutCanvasSource } from "../shared/canvas-core/references.js";
-import { canvasNodeSourceIds, staleCanvasNodes } from "../shared/canvas-chains.js";
+import { canRegenerateFrom, canRunWithImages, canvasNodeRuns, canvasNodeSourceIds, staleCanvasNodes } from "../shared/canvas-chains.js";
+import { textEffort } from "./canvas-text-composer.js";
+import { BatchImagePicker, GroupCanvasToolbarOverlay, RegenerateDialog, runCanvasGroup } from "./canvas-chain-runs.js";
 import { RESIZABLE_CANVAS_NODE_SIZES, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
 import { MAX_ASSET_CANVAS_NODES } from "../shared/asset-canvas-schema.js";
 import { CanvasBoardStore, type CanvasBoardState } from "./canvas-board-store.js";
@@ -13,13 +15,13 @@ import { CanvasGenerationContext, useCanvasGeneration } from "./canvas-generatio
 import { CanvasContent } from "./canvas-content.js";
 import { ExpandedCanvasDocument, type CanvasDocuments } from "./canvas-document-node.js";
 import type { CanvasTables } from "./canvas-table-node.js";
-import { nodeReferences } from "./canvas-generation-nodes.js";
+import { nodeReferences, textModels } from "./canvas-generation-nodes.js";
 import { applyRememberedSettings, createFlowNode, toAssetCanvasNode } from "./canvas-node-flow.js";
 import { CANVAS_EDITOR_NODE_TYPES, CanvasNodeActionsContext, type CanvasEditorFlowNode, type CanvasNodeActions } from "./canvas-node-registry.js";
 import { CanvasContextMenu, EditorCanvas, isTextEntry, undoShortcut, type CanvasContextMenuState } from "./editor-canvas.js";
 import { CanvasInteractions, CANVAS_CONNECTION_DRAG_THRESHOLD, CANVAS_REFERENCE_EDGE_TYPES, type CanvasPortType } from "./canvas-node-interactions.js";
 import { placeInOpenSpace, snapCanvasPosition } from "./canvas-alignment.js";
-import { canvasAbsolutePosition, canvasDescendantIds, canvasDropGroup, canvasSelectionRoots, expandCanvasGroups, findCanvasFreeArea, orderedCanvasNodes, reparentCanvasNode } from "./canvas-groups.js";
+import { canvasAbsolutePosition, canvasDescendantIds, canvasDropGroup, canvasSelectionRoots, canvasGroupExecutionPlan, expandCanvasGroups, findCanvasFreeArea, orderedCanvasNodes, reparentCanvasNode } from "./canvas-groups.js";
 import { getCanvasBoard, runCanvasMedia, saveCanvasBoardView, sendCanvasOps } from "./canvas-api.js";
 import { MediaCanvasToolbarOverlay, MediaToolDialog, type DialogMediaOperation, type MediaGridSize } from "./canvas-media-tools.js";
 import { CanvasImageCrop } from "./canvas-image-crop.js";
@@ -34,9 +36,9 @@ import { AssetCanvasAddControl, AssetCanvasContextMenu, canvasCreationGroups, ca
 import { importCanvasFiles, type DroppedFolder } from "./canvas-file-import.js";
 import { clipboardFiles, hasTransferredFiles, pasteNativeFiles, transferredFiles, type TransferredFile } from "./file-transfer.js";
 import { FolderImportDialog } from "./asset-canvas-nodes.js";
-import { errorMessage, modelRef, titleCase } from "./asset-canvas-flow.js";
+import { errorMessage, modelRef, sameModel, titleCase } from "./asset-canvas-flow.js";
 import type { ProjectMedia } from "./media-picker.js";
-import { canvasClipboardOutside, createCanvasClipboard, duplicateCanvasSelection, lastCanvasClipboard, parseCanvasClipboard, readCanvasClipboard, rememberCanvasClipboard, writeCanvasClipboard, writeImageClipboard, type CanvasClipboard } from "./asset-canvas-clipboard.js";
+import { canvasBatchCopies, canvasClipboardOutside, createCanvasClipboard, duplicateCanvasSelection, lastCanvasClipboard, parseCanvasClipboard, readCanvasClipboard, rememberCanvasClipboard, writeCanvasClipboard, writeImageClipboard, type CanvasClipboard } from "./asset-canvas-clipboard.js";
 import { pngBlob } from "./image-viewer.js";
 import { followCanvasChanges, followCanvasOps } from "./canvas-sync.js";
 import { workspaceVersion } from "./workspace-version.js";
@@ -221,9 +223,14 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   }
   // Out-of-date nodes as one key, so the node bodies draw again only when that set changes.
   const upstream = useSyncExternalStore(generation.jobs.subscribe, generation.jobs.upstream);
-  const staleKey = useMemo(() => [...staleCanvasNodes(board.nodes, upstream)].join("\n"), [board.nodes, upstream]);
+  const [staleKey, regenerableKey] = useMemo(() => {
+    const stale = [...staleCanvasNodes(board.nodes, upstream)];
+    return [stale.join("\n"), stale.filter((id) => canRegenerateFrom(board.nodes, id)).join("\n")];
+  }, [board.nodes, upstream]);
+  /** The node whose chain to run again, once confirmed. */
+  const [regenerating, setRegenerating] = useState<string>();
   const actions = useMemo<CanvasNodeActions>(() => {
-    const stale = new Set(staleKey.split("\n"));
+    const stale = new Set(staleKey.split("\n")), regenerable = new Set(regenerableKey.split("\n"));
     const byId = new Map(assets.map((asset) => [asset.id, asset]));
     return {
       assets: byId,
@@ -232,8 +239,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
       report,
       details: (node) => ({
         title: node.title?.trim(), description: node.description, edit: () => setRenaming(node.id),
-        // Running it again from here comes in 8d.
-        ...(stale.has(node.id) ? { stale: {} } : {}),
+        ...(stale.has(node.id) ? { stale: regenerable.has(node.id) ? { regenerate: () => setRegenerating(node.id) } : {} } : {}),
         ...(renaming === node.id ? { rename: (name?: string) => {
           setRenaming(undefined);
           if (name === undefined) return;
@@ -247,7 +253,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
         return { end: () => commit({ nodes: placed(flowRef.current), edges: store.state().board.edges }), reset: () => actions.change(node.id, { ...size }) };
       },
     };
-  }, [assets, store, apply, report, renaming, commit, placed, staleKey]);
+  }, [assets, store, apply, report, renaming, commit, placed, staleKey, regenerableKey]);
   const edges = useMemo(() => readsEdges(board), [board]);
   const selected = flow.filter((node) => node.selected);
   const canGroup = canvasSelectionRoots(flow, new Set(selected.map((node) => node.id))).length > 1;
@@ -364,6 +370,57 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
       onAssetsAdded?.([entry]);
       addNodes([{ id: crypto.randomUUID(), type: "asset", position, data: { assetId: entry.id, mediaType: entry.mediaType } }]);
     }, (cause: unknown) => report(errorMessage(cause)));
+  }
+  // A selected group runs its nodes, each after what it reads.
+  const selectedGroup = selected.length === 1 && selected[0]!.type === "group" ? selected[0] : undefined;
+  const groupNodes = selectedGroup ? groupRunNodes(board.nodes, selectedGroup.id, generation.text.defaultModel) : [];
+  const [groupRunning, setGroupRunning] = useState(false);
+  const groupRun = useRef<AbortController>(undefined);
+  useEffect(() => () => groupRun.current?.abort(), []);
+  async function runGroup(nodes: readonly AssetCanvasNode[]): Promise<void> {
+    if (groupRun.current || !nodes.length) return;
+    const plan = canvasGroupExecutionPlan(nodes);
+    if (!plan) { report(t("assetCanvas.groupDependencyCycle")); return; }
+    const controller = new AbortController();
+    groupRun.current = controller;
+    setGroupRunning(true);
+    try {
+      const failures = await runCanvasGroup(plan, (node) => runGroupNode(node.id, controller.signal), controller.signal);
+      if (failures.length) report(failures.join("\n"));
+    } finally {
+      groupRun.current = undefined;
+      if (!controller.signal.aborted) setGroupRunning(false);
+    }
+  }
+  /** Runs one node of a group run, settling once its text is written or its job has finished. */
+  async function runGroupNode(id: string, signal: AbortSignal): Promise<void> {
+    const node = store.state().board.nodes.find((candidate) => candidate.id === id);
+    if (!node) throw new Error(t("assetCanvas.groupNodeUnavailable"));
+    if (node.type === "text") {
+      const model = node.data.model ?? generation.text.defaultModel, saved = node.data.params ?? {};
+      if (!model) throw new Error(t("assetCanvas.selectModel"));
+      const listed = generation.text.models.find((candidate) => sameModel(candidate, model));
+      // A model still loading keeps the node's saved effort.
+      await generation.write(id, model, listed ? textEffort(listed, saved, textModels(generation)) : saved);
+    } else {
+      await generation.generate(id);
+      const job = generation.jobs.run(id).error ? undefined : await generation.jobs.finished(id, signal);
+      if (job && job.status !== "succeeded") throw new Error(job.error || t("assetCanvas.groupGenerationFailed"));
+    }
+    const error = generation.jobs.run(id).error;
+    if (error) throw new Error(error);
+  }
+  /** The image whose chain runs once per picked image. */
+  const [batchSource, setBatchSource] = useState<string>();
+  /** Copies the chain after an image once per picked image, each in its own group, and runs every copy. */
+  async function runWithImages(sourceId: string, picked: readonly ProjectMedia[]): Promise<void> {
+    const entries = await Promise.all(picked.map((file) => addCanvasMediaFromProject(projectId, { projectId: file.projectId, path: file.path })));
+    onAssetsAdded?.(entries);
+    const board = store.state().board, { nodes: copies, starts } = canvasBatchCopies(board.nodes, sourceId, entries.map((entry) => ({ assetId: entry.id, name: entry.name })), (name) => name);
+    if (!copies.length) return;
+    if (board.nodes.length + copies.length > MAX_ASSET_CANVAS_NODES) { report(t("assetCanvas.nodeLimit")); return; }
+    addNodes(copies);
+    for (const start of starts) generation.regenerate(start);
   }
   const [dropActive, setDropActive] = useState(false);
   const dragDepth = useRef(0);
@@ -715,6 +772,8 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
                   {canUngroup ? <button className="asset-media-toolbar-button" type="button" onClick={ungroup}><Layers3 size="md" /><span>{t("assetCanvas.ungroup")}</span></button> : null}
                 </div>
               </NodeToolbar> : null}
+              {selectedGroup ? <GroupCanvasToolbarOverlay node={selectedGroup} nodes={flow} canExecute={groupNodes.length > 0 && !groupRunning}
+                onExecute={() => void runGroup(groupNodes)} onUngroup={ungroup} /> : null}
               {mediaType && !cropping ? <MediaCanvasToolbarOverlay node={selectedMedia[0]!.node} nodes={flow}
                 // Only a generation node has a form, which shows while it is selected.
                 formOpen={selectedMedia[0]!.node.type !== "asset"}
@@ -740,6 +799,8 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
           canDuplicate={Boolean(menuNode)} canUngroup={canUngroup}
           canView={Boolean(menuNode && viewableCanvasAsset(menuNode))} canDownload={Boolean(menuAssetId)} canSendToProject={Boolean(menuAssetId)}
           onView={() => { if (menuNode) openViewer(menuNode.id); }}
+          onRegenerate={menuNode && canRegenerateFrom(board.nodes, menuNode.id) ? () => generation.regenerate(menuNode.id) : undefined}
+          onBatch={menuNode && canRunWithImages(board.nodes, menuNode.id) ? () => setBatchSource(menuNode.id) : undefined}
           onDownload={() => { if (menuNode && menuAssetId) download(menuAssetId, downloadName(menuAssetId, menuNode.id)); }}
           onSendToProject={() => { if (menuNode && menuAssetId) sendToProject(menuAssetId, titleCase(menuNode.type)); }}
           nodeActionsDisabled={false} importing={importing}
@@ -767,6 +828,11 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
         {toolDialog ? <MediaToolDialog key={toolDialog.operation} operation={toolDialog.operation} assetIds={toolDialog.assetIds} busy={toolBusy} error={toolError}
           onClose={() => { if (!toolBusy) setToolDialog(undefined); }}
           onSubmit={(options, ordered) => void runTool(toolDialog.operation, ordered, options)} /> : null}
+        <RegenerateDialog nodes={board.nodes} nodeId={regenerating} onClose={() => setRegenerating(undefined)} onConfirm={(id) => { setRegenerating(undefined); generation.regenerate(id); }} />
+        {batchSource ? <BatchImagePicker projectId={projectId} nodes={board.nodes} sourceId={batchSource} onClose={() => setBatchSource(undefined)} onPick={(picked) => {
+          setBatchSource(undefined);
+          runWithImages(batchSource, picked).catch((cause: unknown) => report(errorMessage(cause)));
+        }} /> : null}
         {sent ? <SendToProjectDialog from={sent.from} name={sent.name} onClose={() => setSent(undefined)} /> : null}
         {folderPrompt ? createPortal(<FolderImportDialog folders={folderPrompt.folders} onAnswer={folderPrompt.answer} />, window.document.body) : null}
         {expanded && expandedDocument ? <div className="design-expanded-document" role="dialog" aria-modal="true" aria-label={expanded.title}>
@@ -778,6 +844,13 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
       </section>
     </CanvasNodeActionsContext.Provider></CanvasGenerationContext.Provider>
   </CanvasInteractions.Provider>;
+}
+
+/** The nodes inside group `groupId` that its run runs: what makes something, and text with an instruction and a model. */
+function groupRunNodes(nodes: readonly AssetCanvasNode[], groupId: string, defaultTextModel: AgentModelRef | undefined): AssetCanvasNode[] {
+  const inside = canvasDescendantIds(nodes, new Set([groupId]));
+  return orderedCanvasNodes(nodes).filter((node) => inside.has(node.id)
+    && (node.type === "text" ? Boolean(node.data.instruction.trim() && (node.data.model ?? defaultTextModel)) : canvasNodeRuns(node)));
 }
 
 /** A node's image, video or audio file, which the media tools can work on. */
