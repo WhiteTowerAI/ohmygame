@@ -4,6 +4,13 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **The web UI signs in with a one-time code turned into a cookie, and gets
+  images from a documented read-only route.** `omg open` opens
+  `/login#<code>`; the page trades the code for an HttpOnly, SameSite=Strict
+  cookie and drops it from the address. `GET /v1/files?root=&path=` serves
+  files of registered projects only, with the preview server's rules, for
+  `<img>` tags that can't send headers. Both are protocol, open to every
+  client. Sketches and the rest of the UI's choices: [design](design.zh-CN.md).
 - **Transparent sprites are made on this computer: `omg image cutout` and
   `omg gen image --transparent`.** Image models don't give alpha, a fresh
   setup has no background-removal model, and in H1 every agent keyed colors

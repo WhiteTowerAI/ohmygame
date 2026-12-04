@@ -1,0 +1,59 @@
+# 网页界面设计（M3）
+
+日期：2026-12-04 · 草图在 [`design/sketch/`](design/sketch/)，截图在 [`design/shots/`](design/shots/)（用 `omg play` 截的，暗色加 `?dark`）。
+
+规则来自 [前端调研](research/frontend.zh-CN.md)：PawKit 的原则，加维护者的偏好——扁平不用阴影、输入框描边、默认不加动效、文案短、宽屏最大 1400 px、不显示页面标题。
+
+## 两个页面
+
+### 项目列表（`/`）
+
+![](design/shots/projects-dark.png)
+
+- 顶栏只有：标识、生成中的任务数（有任务时才出现）、「New game」。没有页面标题、没有搜索（项目多了再加）。
+- 一行最多 5 张卡片。卡片 = 封面 + 名字 + 最近使用时间。封面是最近一次试玩的最后一张截图（`omg projects` 的 `cover`），没试玩过就是空的灰块，写「Not played yet」。
+- 文件夹不见了的项目：封面变淡，写「Folder missing」；不在主界面放删除按钮，`omg projects --forget-missing` 已经够用，界面里放进卡片的右键菜单。
+- 空状态（[截图](design/shots/empty-dark.png)）：四格线框图、一句话、一个按钮，并给出 Agent 用的命令 `omg new my-game`。界面和 Agent 做的是同一件事。
+- 手机（[截图](design/shots/projects-phone-dark.png)）：两列。
+
+### 项目页（`/p/<项目>`）
+
+![](design/shots/project-light.png)
+
+- 左边是游戏本身（内嵌预览，`omg preview` 的地址），下面是最近一次试玩：截图一排、有没有报错、游戏状态一行。「Playtest」是唯一的强调色按钮，点了就跑 `omg play`，结果替换这一块。
+- 右边是素材：
+  - 最上面是正在生成的任务（提示词 + 计时，进度来自事件流）。
+  - 「In the game」是项目文件夹里的图片。
+  - 「Generated」是生成了、还在 `.ohmygame/media/` 里的。
+  - 透明的图放在棋盘格上。
+- 标签只有「Assets」「Files」两个。草图第一版有「Jobs」，和「生成中」重复，去掉了。
+- 手机（[截图](design/shots/project-phone-light.png)）：上下排，游戏在最上面。
+- 暗色（[截图](design/shots/project-dark.png)）。
+
+## 界面要用的目录条目（H2：没有私有接口）
+
+| 界面上的东西 | 条目 | 状态 |
+| --- | --- | --- |
+| 项目列表、封面、丢失 | `project_list`（`omg projects`） | 有 |
+| 新游戏 | `project_new` | 有 |
+| 游戏预览 | `preview` | 有 |
+| 试玩 | `play` | 有 |
+| 最近一次试玩 | `play` 把报告存成 `report.json`，加 `playtest_last` | 要加 |
+| 文件树 | `project_files`（只读，跳过 `.ohmygame/`、`node_modules/`） | 要加 |
+| 素材 | `project_assets`（项目里的图片、音频、模型，加生成的媒体，标出是否在游戏里） | 要加 |
+| 生成中 | `GET /v1/jobs` 加事件流 | 有 |
+| 生成 | `gen image` 等（桥接） | 有 |
+
+## 两个协议层面的决定
+
+- **浏览器怎么登录**：`omg open` 生成一个一次性码，打开 `http://127.0.0.1:<端口>/login#<码>`。页面用这个码换一个 HttpOnly、SameSite=Strict 的 cookie，然后把地址改掉，所以码不会留在历史记录里。目录接口同时接受 bearer token 和这个 cookie。
+- **图片怎么给浏览器**：`<img>` 带不了请求头，所以加一个公开写进协议的只读路由 `GET /v1/files?root=<项目>&path=<文件>`。它只服务已登记项目里的文件，规则和预览服务一样（不出项目、不跟软链出去），也要登录（cookie 或 token）。这是给所有客户端用的，不算界面的私有接口。
+
+## 取舍
+
+- **一个强调色**（蓝紫，暗色更亮）：只用在「New game」「Playtest」和选中的标签上。绿色只用来表示「没有报错」。
+- **不做**：页面标题、卡片阴影、进入动画、进度条（生成中只显示转圈和计时）、标签胶囊。
+- **以后再说**：
+  - 画布（M6 做可编辑的；只读的画布等真用上旧版画布的人再说）；
+  - 搜索；
+  - 卡片右键菜单的其他操作。
