@@ -10,6 +10,7 @@ import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { LegacyDaemon, sourceCommand, type LegacyRunning } from "./daemon.ts";
 import { copyFile, mkdir } from "node:fs/promises";
+import { cutoutFile, describeCutout } from "../image/module.ts";
 import { findProject, projectRoot } from "../project/module.ts";
 import { defaultAppFolder, importSettings } from "./import-settings.ts";
 import { LegacyMcpClient, type McpTool, type McpToolResult } from "./mcp.ts";
@@ -22,6 +23,8 @@ interface Mapping {
   experimental?: boolean;
   /** Makes a media file: gets `--save-as` to copy it where the game wants it. */
   saves?: boolean;
+  /** Makes a picture from a prompt: gets `--transparent`. */
+  transparent?: boolean;
 }
 
 /** How each old tool appears in Next. Tools not listed here appear under `omg legacy`. */
@@ -30,7 +33,7 @@ const MAPPINGS: Record<string, Mapping | "hidden"> = {
   get_project: { command: ["project", "show"], risk: "read" },
   project_guide: { command: ["project", "guide"], risk: "read", positional: ["topic"] },
   inspect_media_models: { command: ["models"], risk: "read", positional: ["media"] },
-  generate_image: { command: ["gen", "image"], risk: "paid", positional: ["prompt"], saves: true },
+  generate_image: { command: ["gen", "image"], risk: "paid", positional: ["prompt"], saves: true, transparent: true },
   generate_video: { command: ["gen", "video"], risk: "paid", positional: ["prompt"], saves: true },
   generate_3d_asset: { command: ["gen", "3d"], risk: "paid", positional: ["prompt"], saves: true },
   animate_3d_asset: { command: ["gen", "animate"], risk: "paid", positional: ["modelPath"], saves: true },
@@ -57,6 +60,9 @@ const MAPPINGS: Record<string, Mapping | "hidden"> = {
 
 const NO_PROJECT = "No OhMyGame project is selected";
 const SAVE_AS = "saveAs";
+const TRANSPARENT = "transparent";
+const ON_MAGENTA =
+  "Draw it on a plain, flat, solid magenta (#FF00FF) background that fills the whole image, with no shadow, gradient, ground or scenery, and use no magenta in the subject itself.";
 // The old tools say "Generated image saved to <path>" or "Saved <path>", relative to the project.
 const SAVED = /(?:\bsaved to |^Saved )(\S+?)[.,;]?(?=\s|$)/m;
 const NOT_AVAILABLE = /^Tool (\w+) is not available for project [^.]*\.?\s*(.*)$/s;
@@ -173,6 +179,7 @@ function toolEntry(tool: McpTool, client: LegacyMcpClient, register: Register): 
     schema.properties = {
       ...(schema.properties as object),
       [SAVE_AS]: { type: "string", minLength: 1, description: "Also copy the result to this path in the project, e.g. assets/player.png" },
+      ...(known.transparent ? { [TRANSPARENT]: { type: "boolean", default: false, description: "Draw on a plain magenta background and remove it on this computer, for a sprite with transparency" } } : {}),
     };
   const properties = (schema.properties ?? {}) as Record<string, unknown>;
   const description = rename(tool.description ?? tool.name) as string;
@@ -187,8 +194,10 @@ function toolEntry(tool: McpTool, client: LegacyMcpClient, register: Register): 
     input: { type: "object", ...schema } as unknown as ReturnType<typeof Type.Object>,
     ...(known.experimental ? { experimental: true } : {}),
     run: async (input, context) => {
-      const { [SAVE_AS]: saveAs, ...rest } = input as Record<string, unknown>;
+      const { [SAVE_AS]: saveAs, [TRANSPARENT]: transparent, ...rest } = input as Record<string, unknown>;
+      if (transparent === true && typeof rest.prompt === "string") rest.prompt = `${rest.prompt.trim().replace(/[.\s]*$/, ".")} ${ON_MAGENTA}`;
       const result = await callTool(client, register, tool.name, rest, context, known.risk === "paid");
+      if (transparent === true) return cutoutResult(result, typeof saveAs === "string" ? saveAs : undefined, context.cwd);
       return typeof saveAs === "string" ? saveCopy(result, saveAs, context.cwd) : result;
     },
   });
@@ -241,6 +250,24 @@ async function saveCopy(result: CallResult, saveAs: string, cwd: string | undefi
   await mkdir(path.dirname(target), { recursive: true });
   await copyFile(source, target);
   return { ...result, text: `${result.text}\nCopied to ${path.relative(cwd, target)}${note}.`, files: [...(result.files ?? []), target] };
+}
+
+/** Takes the magenta off a `--transparent` picture: into `saveAs`, or next to the original. Never fails a paid call. */
+async function cutoutResult(result: CallResult, saveAs: string | undefined, cwd: string | undefined): Promise<CallResult> {
+  const saved = SAVED.exec(result.text)?.[1];
+  if (!cwd || !saved) return { ...result, text: `${result.text}\nCould not find the saved file, so the background was not removed.` };
+  const root = await projectRoot(cwd);
+  const source = path.resolve(root, saved);
+  const target = saveAs ? path.resolve(cwd, saveAs) : path.join(path.dirname(source), `${path.basename(source, path.extname(source))}-cutout.png`);
+  if (!target.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `--save-as must be inside the project (${root}); the result is still at ${saved}.`);
+  try {
+    const done = await cutoutFile(source, target);
+    return { ...result, text: `${result.text}\n${describeCutout(done, cwd)}`, files: [...(result.files ?? []), done.file] };
+  } catch (cause) {
+    const why = cause instanceof Error ? cause.message : String(cause);
+    const copy = saveAs ? await saveCopy(result, saveAs, cwd) : result;
+    return { ...copy, text: `${copy.text}\nThe background was not removed: ${why}` };
+  }
 }
 
 function runningJob(result: McpToolResult): string | undefined {

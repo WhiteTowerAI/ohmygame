@@ -5,7 +5,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { legacyModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { legacyModule, projectModule, readPicture, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import type { Catalog } from "../packages/protocol/src/index.ts";
 
 const fake = path.resolve(import.meta.dirname, "fixtures/fake-legacy.ts");
@@ -57,10 +57,24 @@ describe("legacy bridge", () => {
     mkdirSync(path.join(game, "src"));
     const result = await client(path.join(game, "src")).run("legacy_generate_image", { prompt: "a cat", saveAs: "../sprites/cat.jpg" });
     expect(result.text).toContain("Copied to ../sprites/cat.png (the file is .png, not .jpg).");
-    expect(readFileSync(path.join(game, "sprites/cat.png"), "utf8")).toBe("png:a cat");
+    expect(readFileSync(path.join(game, "sprites/cat.png"))).toEqual(readFileSync(path.join(game, "assets/image.png")));
     expect(result.files).toEqual([path.join(game, "sprites/cat.png")]);
     expect(calls().some((line) => line.includes("saveAs"))).toBe(false);
     await expect(client().run("legacy_generate_image", { prompt: "a cat", saveAs: "../elsewhere.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+  });
+
+  test("--transparent asks for magenta and takes it off on this computer", async () => {
+    await commands();
+    await client().run("project_init", {});
+    const result = await client().run("legacy_generate_image", { prompt: "a ship.", transparent: true, saveAs: "sprites/ship.webp" });
+    expect(calls().find((line) => line.startsWith("generate_image"))).toContain("a ship. Draw it on a plain, flat, solid magenta (#FF00FF) background");
+    expect(result.text).toContain("Removed the #ff00ff background (75% of the picture): sprites/ship.png, 32×32, saved as PNG.");
+    const picture = await readPicture(path.join(game, "sprites/ship.png"));
+    expect(picture.data[3]).toBe(0);
+    expect([...picture.data.subarray((16 * 32 + 16) * 4, (16 * 32 + 16) * 4 + 4)]).toEqual([30, 60, 220, 255]);
+    // Without --save-as, the cutout goes next to the original.
+    const beside = await client().run("legacy_generate_image", { prompt: "a rock", transparent: true });
+    expect(beside.files).toEqual([path.join(game, "assets/image-cutout.png")]);
   });
 
   test("project commands need a project, which init makes and the app learns of when first needed", async () => {

@@ -4,6 +4,14 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **Transparent sprites are made on this computer: `omg image cutout` and
+  `omg gen image --transparent`.** Image models don't give alpha, a fresh
+  setup has no background-removal model, and in H1 every agent keyed colors
+  out by hand. `--transparent` asks for a flat magenta background and removes
+  it: flood fill from the edges (the sprite's own magenta stays), edge alpha
+  from the nearby solid color, background tint taken out. Pure-JS codecs
+  (pngjs, jpeg-js) rather than sharp, so packaging (H6) has no native module
+  to carry for this. A failed cutout never fails the paid generation.
 - **`omg play` renders WebGL on the GPU on macOS (`--use-angle=metal`).** The
   headless shell otherwise falls back to SwiftShader: 2.6 fps against 63 for
   a three.js scene, and 17–28 s against 8–13 s per heavy 3D playtest (H5).

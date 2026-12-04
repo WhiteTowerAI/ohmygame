@@ -4,6 +4,17 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import path from "node:path";
+import { writePicture } from "../../packages/engine/src/image/cutout.ts";
+
+/** What the fake "generates": a blue square on magenta, 32×32. */
+function sprite() {
+  const data = new Uint8Array(32 * 32 * 4);
+  for (let pixel = 0; pixel < 32 * 32; pixel++) {
+    const [x, y] = [pixel % 32, Math.floor(pixel / 32)];
+    data.set(x >= 8 && x < 24 && y >= 8 && y < 24 ? [30, 60, 220, 255] : [255, 0, 255, 255], pixel * 4);
+  }
+  return { width: 32, height: 32, data };
+}
 
 const port = Number(process.env.DAEMON_PORT);
 const appToken = process.env.OHMYGAME_DAEMON_TOKEN!;
@@ -88,7 +99,7 @@ async function call(session: { projectId?: string }, name: string, args: Record<
     if (!prompt.includes("slow")) {
       // Like the real tool: the file is in the project, the text names it.
       mkdirSync(path.join(project.workspacePath, "assets"), { recursive: true });
-      writeFileSync(path.join(project.workspacePath, "assets", "image.png"), `png:${prompt}`);
+      await writePicture(path.join(project.workspacePath, "assets", "image.png"), sprite());
       return { ...text(`Generated image saved to assets/image.png in ${project.name}`), structuredContent: { files: ["assets/image.png"], prompt } };
     }
     const id = randomUUID();

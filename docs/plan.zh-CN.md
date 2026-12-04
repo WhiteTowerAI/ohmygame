@@ -212,7 +212,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 先清 H1 第二轮的发现（Agent 做游戏时的直接阻碍），再做网页界面。界面只通过目录做事（H2）；先画草图再写，暗色亮色都看。
 
-- [ ] **1. 透明精灵**：`omg image cutout <file>` 在本机去掉纯色背景（从边缘往里找背景色，不碰画面中间的同色），不花钱；`omg gen image --transparent` 让模型画在纯色背景上再自动去掉。H1 里 9 次都在游戏里或用 ffmpeg 自己抠。
+- [x] **1. 透明精灵**：`omg image cutout <file>` 在本机去掉纯色背景（从边缘往里找背景色，不碰画面中间的同色），不花钱；`omg gen image --transparent` 让模型画在纯色背景上再自动去掉。H1 里 9 次都在游戏里或用 ffmpeg 自己抠。
 - [ ] **2. 空结果说人话**：桥接的列表类命令返回空时（`image bg-models` 只打 `[]`），说明为什么空、下一步做什么；查一遍其他桥接命令的空结果。
 - [ ] **3. 真旧版冒烟**：`experiments/legacy-smoke.ts` 对真的旧 daemon 跑测试里假 daemon 的那套场景（init、生成、`--save-as`、任务、取消），桥接有改动时跑；把结果和假的对不上的地方修进假 daemon。
 - [ ] **4. 引擎自己的项目列表**：`omg new`/`init`/在项目里跑命令时记到 `<home>/projects.json`；`omg projects` 由引擎回答（旧版的改叫 `legacy projects`）；项目被删或移走时标出来。界面的项目列表用它。
