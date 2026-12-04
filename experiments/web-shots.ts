@@ -58,7 +58,7 @@ try {
       const [route = "/", click] = shot.split(">");
       if (index > 0 || route !== "/") await page.goto(new URL(route, page.url()).href);
       // Not "networkidle": the page keeps the event stream open.
-      await page.waitForSelector("header");
+      await page.waitForSelector("header, .gate-page");
       await page.waitForTimeout(1500);
       if (click) {
         await page.click(`text=${click}`);

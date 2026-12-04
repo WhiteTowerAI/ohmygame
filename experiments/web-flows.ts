@@ -127,14 +127,15 @@ try {
   const boardOf = () => JSON.parse(omg(["canvas", "board", "--json"], second)).result.data as { board?: { nodes: { id: string; title?: string; position: { x: number; y: number }; data: Record<string, unknown> }[]; edges: unknown[] } };
   await page.click("[role=tab]:has-text('Canvas')");
   await page.waitForSelector("text=No canvas yet.");
-  await page.click("button:has-text('+ Image')");
+  await page.click(".canvas-toolbar button[aria-label=Add]");
+  await page.click("[role=menuitem]:has-text('Image')");
   const image = page.locator(".react-flow__node").filter({ hasText: "New image" });
   await image.waitFor();
-  step("Canvas: empty at first; + Image adds a node through canvas edit");
+  step("Canvas: empty at first; Add → Image adds a node through canvas edit");
 
   await image.click();
-  await page.fill("textarea[aria-label=Prompt]", "a red slime, slow1500");
-  await page.click("button:has-text('Run')");
+  await page.fill("textarea[aria-label='Describe what to make']", "a red slime, slow1500");
+  await page.click("button[aria-label=Run]");
   await image.locator("text=Generating").waitFor();
   await image.locator("img").waitFor({ timeout: 10_000 });
   if (boardOf().board?.nodes[0]?.data.prompt !== "a red slime, slow1500") throw new Error("The prompt wasn't saved to the node");

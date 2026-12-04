@@ -1,8 +1,10 @@
 // /login#<code>: trade the one-time code for the session cookie, then drop it from the address.
 import { useEffect, useState } from "react";
+import { t } from "../i18n.ts";
+import { Gate, WithCommand } from "./parts.tsx";
 
 export function Login({ onDone }: { onDone: () => void }) {
-  const [failed, setFailed] = useState<string>();
+  const [failed, setFailed] = useState<string | "stopped">();
 
   useEffect(() => {
     const code = location.hash.slice(1);
@@ -11,16 +13,11 @@ export function Login({ onDone }: { onDone: () => void }) {
       .then(async (response) => {
         if (response.ok) return onDone();
         const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
-        setFailed(body.error?.message ?? "Could not sign in.");
+        setFailed(body.error?.message ?? t("gate.couldNotSignIn"));
       })
-      .catch(() => setFailed("The engine is not running. Start it with `omg open`."));
+      .catch(() => setFailed("stopped"));
   }, [onDone]);
 
   if (!failed) return null;
-  return (
-    <main className="mx-auto max-w-sm px-6 py-32 text-center">
-      <h1 className="text-[15px] font-medium">Sign-in link expired</h1>
-      <p className="mt-1 text-[13px] text-fg-2">{failed}</p>
-    </main>
-  );
+  return <Gate title={t("gate.linkExpired")} description={failed === "stopped" ? <WithCommand text="gate.engineStopped" command="omg open" /> : failed} />;
 }

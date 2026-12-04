@@ -8,7 +8,6 @@
       // Before first paint, so a dark system never flashes light.
       var dark = matchMedia("(prefers-color-scheme: dark)").matches;
       document.documentElement.dataset.appearance = dark ? "dark" : "light";
-      if (dark) document.documentElement.classList.add("dark");
     </script>
   </head>
   <body>

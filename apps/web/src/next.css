@@ -276,3 +276,177 @@ textarea.prompt-editor {
 .timeline > :is(.tool-activity-group, .timeline-event) + :not(.tool-activity-group, .timeline-event) {
   margin-top: 10px;
 }
+
+/* Signing in and pairing, before the app: the mark and a line in the middle of the page. */
+.gate-page {
+  display: flex;
+  min-height: 100dvh;
+  background: var(--color-app);
+}
+
+.gate-page .ui-empty-description code {
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--color-hover);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+.pair-form {
+  display: flex;
+  width: min(320px, 100%);
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pair-row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.pair-code {
+  flex: 1;
+}
+
+.pair-code input {
+  font-family: var(--font-mono);
+  letter-spacing: 0.06em;
+  text-align: center;
+}
+
+.pair-error {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+}
+
+/* The canvas, on OhMyGame's canvas classes. What Next adds: notes take the size the board gives them, groups, the
+   board picker (OhMyGame's sits in its pane header), and the board's problems. */
+.canvas-surface {
+  height: 100%;
+  --canvas-grid: var(--color-grid-dot);
+  --canvas-edge-color: var(--color-text-tertiary);
+  --canvas-editor-surface: var(--color-surface);
+  --canvas-editor-stage: var(--color-surface-raised);
+}
+
+:root[data-appearance="light"] .canvas-surface {
+  --canvas-editor-stage: var(--color-surface);
+}
+
+.canvas-text-node {
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-text-body {
+  flex: 1;
+  min-height: 0;
+  margin: 0 10px 10px;
+  padding: 2px 2px 0;
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: var(--text-md);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.canvas-text-body.is-placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.canvas-other-label {
+  padding: 0 11px;
+}
+
+.canvas-media-file {
+  padding: var(--space-3);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.canvas-media-model {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-group {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border: var(--canvas-px, 1px) solid var(--color-border);
+  border-radius: var(--canvas-node-radius, var(--radius-lg));
+  background: color-mix(in srgb, var(--color-fill) 35%, transparent);
+}
+
+.canvas-group.is-selected {
+  border-color: var(--color-accent);
+}
+
+.canvas-group-name {
+  position: absolute;
+  bottom: 100%;
+  left: 2px;
+  padding-bottom: 4px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.canvas-board-picker {
+  position: absolute;
+  z-index: 5;
+  top: var(--space-3);
+  left: var(--space-3);
+}
+
+.canvas-board-button {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.canvas-board-button:hover,
+.canvas-board-button[aria-expanded="true"] {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.canvas-issues {
+  position: absolute;
+  z-index: 5;
+  top: var(--space-3);
+  left: 50%;
+  display: grid;
+  max-width: min(480px, calc(100% - 24px));
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-float);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  translate: -50% 0;
+}
+
+.canvas-issues p {
+  margin: 0;
+}
+
+.canvas-issues .is-error {
+  color: var(--color-danger);
+}

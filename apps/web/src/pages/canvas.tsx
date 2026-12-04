@@ -10,19 +10,23 @@ import {
   type Connection,
   type Edge,
   Handle,
+  MarkerType,
   type Node,
   type NodeProps,
-  NodeToolbar,
+  Panel,
   Position,
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
   useNodesState,
   useReactFlow,
+  useViewport,
 } from "@xyflow/react";
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, type CSSProperties, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, onEvents, useNow } from "../engine.ts";
-import { Button, Spinner } from "../ui/index.ts";
+import { t } from "../i18n.ts";
+import { ArrowUp, Box, ChevronDown, FileText, Film, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Plus, Type } from "../icons.ts";
+import { DropdownMenu, Spinner } from "../ui/index.ts";
 
 /** What a drawn node needs; the canvas's own node stays as the file has it. */
 type Shown = Node<{ node: CanvasNode; file?: string; run?: CanvasBoardData["runs"][string] }>;
@@ -70,6 +74,7 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const flow = useReactFlow<Shown, Edge>();
   const fitted = useRef(false);
+  const surface = useRef<HTMLDivElement>(null);
   const say = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
 
   const load = useCallback(async () => {
@@ -137,19 +142,21 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
   );
 
   const add = async (type: "image" | "text") => {
-    const box = document.querySelector(".omg-canvas")?.getBoundingClientRect();
+    const box = surface.current?.getBoundingClientRect();
     const center = flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 2, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 });
-    const id = await edit([{ op: "add", type, title: type === "image" ? "New image" : undefined, position: { x: Math.round(center.x - WIDTH / 2), y: Math.round(center.y) } }]);
+    const id = await edit([{ op: "add", type, title: type === "image" ? t("canvas.newImage") : undefined, position: { x: Math.round(center.x - WIDTH / 2), y: Math.round(center.y) } }]);
     if (id) setNodes((list) => list.map((node) => ({ ...node, selected: node.id === id })));
   };
 
   const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, edit, run }), [current, root, phone, edit, run]);
   const empty = data && !data.board?.nodes.length;
+  const board = data?.boards.find((option) => option.id === current);
 
   return (
     <Actions.Provider value={actions}>
-      <div className="omg-canvas relative h-full overflow-hidden rounded-[10px] bg-bg outline -outline-offset-1 outline-hairline">
+      <div ref={surface} className="canvas-surface">
         <ReactFlow<Shown, Edge>
+          className="canvas-flow canvas-flow-pointer"
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
@@ -169,48 +176,62 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
           minZoom={0.1}
           maxZoom={2}
           proOptions={{ hideAttribution: true }}
-          defaultEdgeOptions={{ style: { stroke: "var(--color-fg-3, #a1a1aa)", strokeWidth: 1.5 } }}
+          defaultEdgeOptions={EDGE_OPTIONS}
+          connectionLineStyle={EDGE_OPTIONS.style}
         >
-          <Background variant={BackgroundVariant.Dots} gap={22} size={1.2} color="var(--color-hairline)" />
-        </ReactFlow>
-        <div className="absolute top-2.5 left-2.5 flex items-center gap-1">
-          {data && data.boards.length > 1 && (
-            <select className="field h-7 rounded-md bg-surface px-1.5 text-[12.5px]" value={current} onChange={(event) => ((fitted.current = false), setBoardId(event.target.value))} aria-label="Board">
-              {data.boards.map((board) => (
-                <option key={board.id} value={board.id}>
-                  {board.name}
-                </option>
-              ))}
-            </select>
-          )}
-          {!phone && (
-            <div className="flex gap-0.5 rounded-lg bg-surface p-0.5 outline -outline-offset-1 outline-hairline">
-              <Button variant="ghost" size="sm" onClick={() => void add("image")}>
-                + Image
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => void add("text")}>
-                + Text
-              </Button>
+          <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--canvas-grid)" />
+          <ZoomVariable target={surface} />
+          {empty && (
+            <div className="canvas-flow-empty" role="note">
+              <strong>{t(data.boards.length ? "canvas.emptyBoard" : "canvas.noCanvas")}</strong>
+              <span>{t(phone ? "canvas.emptyHintPhone" : "canvas.emptyHint")}</span>
             </div>
           )}
-        </div>
-        <div className="absolute top-2.5 right-2.5">
-          <Button variant="ghost" size="sm" onClick={() => void flow.fitView({ padding: 0.15, maxZoom: 1, duration: 0 })}>
-            Fit
-          </Button>
-        </div>
-        {empty && (
-          <p className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 text-center text-[13px] text-fg-2">
-            {data.boards.length ? "This board is empty." : "No canvas yet."} Ask the agent to lay out the game's art here{phone ? "." : ", or add a node."}
-          </p>
+          <Panel className="canvas-toolbar" position="bottom-center">
+            {!phone && (
+              <>
+                <DropdownMenu
+                  placement="top-start"
+                  items={[
+                    { label: t("canvas.image"), icon: <Image size="sm" />, onSelect: () => void add("image") },
+                    { label: t("canvas.text"), icon: <Type size="sm" />, onSelect: () => void add("text") },
+                  ]}
+                  trigger={(props) => (
+                    <button {...props} type="button" aria-label={t("canvas.add")} data-tooltip={t("canvas.add")}>
+                      <Plus size="md" />
+                    </button>
+                  )}
+                />
+                <span className="canvas-toolbar-separator" aria-hidden="true" />
+              </>
+            )}
+            <ZoomMenu />
+          </Panel>
+        </ReactFlow>
+        {data && data.boards.length > 1 && (
+          <div className="canvas-board-picker">
+            <DropdownMenu
+              items={data.boards.map((option) => ({
+                label: option.name,
+                checked: option.id === current,
+                radio: true,
+                onSelect: () => ((fitted.current = false), setBoardId(option.id)),
+              }))}
+              trigger={(props) => (
+                <button {...props} type="button" className="canvas-board-button" aria-label={t("canvas.board")}>
+                  <Layers3 size="sm" aria-hidden="true" />
+                  <span>{board?.name}</span>
+                  <ChevronDown size="sm" aria-hidden="true" />
+                </button>
+              )}
+            />
+          </div>
         )}
         {(failed || data?.issues.length) && (
-          <div className="absolute inset-x-2.5 bottom-2.5 grid gap-0.5 rounded-lg bg-surface px-3 py-2 text-[12.5px] outline -outline-offset-1 outline-hairline">
-            {failed && <p className="text-danger">{failed}</p>}
+          <div className="canvas-issues" role="status">
+            {failed && <p className="is-error">{failed}</p>}
             {data?.issues.map((issue) => (
-              <p key={issue} className="text-fg-2">
-                {issue}
-              </p>
+              <p key={issue}>{issue}</p>
             ))}
           </div>
         )}
@@ -219,58 +240,111 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
   );
 }
 
+// OhMyGame's lines: the muted text colour with an arrow, darker when selected.
+const EDGE_OPTIONS = {
+  style: { stroke: "var(--canvas-edge-color)", strokeWidth: 1.5 },
+  markerEnd: { type: MarkerType.ArrowClosed, width: 12, height: 12, color: "var(--canvas-edge-color)" },
+};
+
+/** Tells the CSS the zoom, so a node's label, frame and handles keep their size on screen. */
+function ZoomVariable({ target }: { target: React.RefObject<HTMLDivElement | null> }) {
+  const { zoom } = useViewport();
+  useLayoutEffect(() => {
+    target.current?.style.setProperty("--canvas-zoom", String(zoom));
+  }, [target, zoom]);
+  return null;
+}
+
+function ZoomMenu() {
+  const { zoomIn, zoomOut, zoomTo, fitView } = useReactFlow();
+  const { zoom } = useViewport();
+  return (
+    <DropdownMenu
+      placement="top"
+      items={[
+        { label: t("canvas.zoomIn"), icon: <Plus size="sm" />, onSelect: () => void zoomIn() },
+        { label: t("canvas.zoomOut"), icon: <Minus size="sm" />, onSelect: () => void zoomOut() },
+        "separator",
+        { label: t("canvas.actualSize"), onSelect: () => void zoomTo(1) },
+        { label: t("canvas.fit"), icon: <Maximize size="sm" />, onSelect: () => void fitView({ padding: 0.15, maxZoom: 1 }) },
+      ]}
+      trigger={(props) => (
+        <button {...props} type="button" className="canvas-zoom-value" aria-label={t("canvas.zoom")}>
+          {Math.round(zoom * 100)}%<ChevronDown size="sm" />
+        </button>
+      )}
+    />
+  );
+}
+
+// A picture's handles sit at the middle of the picture, below its label; other nodes' at their middle.
+const mediaHandles = (
+  <>
+    <Handle type="target" position={Position.Left} className="canvas-media-input-handle" />
+    <Handle type="source" position={Position.Right} className="canvas-media-output-handle" />
+  </>
+);
 const handles = (
   <>
-    <Handle type="target" position={Position.Left} className="!size-2.5 !border-hairline !bg-surface" />
-    <Handle type="source" position={Position.Right} className="!size-2.5 !border-hairline !bg-surface" />
+    <Handle type="target" position={Position.Left} />
+    <Handle type="source" position={Position.Right} />
   </>
 );
 
-const frame = (selected: boolean) => `rounded-[10px] bg-surface text-[12.5px] outline -outline-offset-1 ${selected ? "outline-[1.5px] outline-fg" : "outline-hairline"}`;
+const MEDIA_ICON: Record<string, IconComponent> = { image: Image, video: Film, audio: Music2 };
 
-/** Image, video, audio and 3D nodes: what they made, and how their last run went. */
+/** Image, video, audio and 3D nodes, as OhMyGame's: a label above the picture, and under a selected one its form. */
 const MediaNode = memo(function MediaNode({ data: { node, file, run }, selected }: NodeProps<Shown>) {
   const { readOnly } = useContext(Actions);
+  const Icon = MEDIA_ICON[node.type] ?? Box;
+  const tone = node.type === "image" || node.type === "video" || node.type === "audio" ? node.type : "model";
+  const label = node.title || t(`canvas.kind.${tone}`);
+  const running = run?.status === "running";
   return (
-    <div className={frame(selected)} style={{ width: WIDTH }}>
-      {handles}
-      <div className="flex h-[30px] items-center gap-1.5 px-2.5">
-        <b className="min-w-0 flex-1 truncate font-medium">{node.title || "Untitled"}</b>
-        <span className="text-fg-3">{node.type}</span>
+    <div className={`canvas-node canvas-media-node canvas-generation-media-node${selected ? " is-selected" : ""}`} style={{ "--canvas-media-width": `${WIDTH}px`, "--canvas-media-height": `${WIDTH}px` } as CSSProperties}>
+      <header className={`canvas-media-node-label canvas-node-label is-${tone}`}>
+        <Icon size={14} aria-hidden="true" />
+        <span title={label}>{label}</span>
+        {run?.status === "failed" && (
+          <small className="canvas-node-status is-danger" role="status" title={run.error}>
+            {t("canvas.failed")}
+          </small>
+        )}
+      </header>
+      <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
+        {file && node.type === "image" && <img src={file} alt="" draggable={false} />}
+        {file && node.type === "video" && <video src={file} muted />}
+        {file && node.type !== "image" && node.type !== "video" && <span className="canvas-media-file">{decodeURIComponent(file.split("%2F").pop() ?? "")}</span>}
+        {!file && !running && (
+          <div className="canvas-media-empty">
+            <Icon size={34} aria-hidden="true" />
+            <strong>{t(`canvas.none.${tone}`)}</strong>
+          </div>
+        )}
+        {running && <Generating at={run.at} />}
       </div>
-      <div className="checker relative mx-2 aspect-square overflow-hidden rounded-md">
-        {file && node.type === "image" && <img src={file} alt="" className="absolute inset-0 size-full object-contain" draggable={false} />}
-        {file && node.type === "video" && <video src={file} muted className="absolute inset-0 size-full object-contain" />}
-        {file && node.type !== "image" && node.type !== "video" && <span className="absolute inset-0 grid place-items-center text-fg-2">{file.split("%2F").pop()}</span>}
-      </div>
-      <Status run={run} />
-      {selected && !readOnly && <Form node={node} running={run?.status === "running"} />}
+      {mediaHandles}
+      {selected && !readOnly && <Form node={node} running={running} error={run?.status === "failed" ? run.error : undefined} />}
     </div>
   );
 });
 
-function Status({ run }: { run?: CanvasBoardData["runs"][string] }) {
-  const now = useNow(run?.status === "running");
-  if (run?.status === "running") {
-    const seconds = Math.max(0, Math.round((now - Date.parse(run.at)) / 1000));
-    return (
-      <div className="flex h-7 items-center gap-1.5 px-2.5 text-fg-2">
-        <Spinner size={12} />
-        Generating · {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
-      </div>
-    );
-  }
-  if (run?.status === "failed")
-    return (
-      <div className="h-7 truncate px-2.5 leading-7 text-danger" title={run.error}>
-        {run.error ?? "The last run failed"}
-      </div>
-    );
-  return <div className="h-2" />;
+function Generating({ at }: { at: string }) {
+  const now = useNow(true);
+  const seconds = Math.max(0, Math.round((now - Date.parse(at)) / 1000));
+  return (
+    <div className="canvas-media-empty canvas-media-generation" role="status">
+      <Spinner size={20} />
+      <strong>{t("canvas.generating")}</strong>
+      <span>
+        {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+      </span>
+    </div>
+  );
 }
 
-/** Under a selected media node: its prompt, model and Run. */
-function Form({ node, running }: { node: CanvasNode; running: boolean }) {
+/** Under a selected media node, as OhMyGame's: what to make, the model, and Run. */
+function Form({ node, running, error }: { node: CanvasNode; running: boolean; error?: string }) {
   const { edit, run } = useContext(Actions);
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
   const [prompt, setPrompt] = useState(saved);
@@ -281,63 +355,67 @@ function Form({ node, running }: { node: CanvasNode; running: boolean }) {
     if (prompt !== saved) await edit([{ op: "update", id: node.id, data: { prompt } }]);
   };
   return (
-    <NodeToolbar isVisible position={Position.Bottom} offset={8} className="nodrag nopan">
-      <div className="w-[300px] rounded-[10px] bg-surface p-2.5 text-[12.5px] outline -outline-offset-1 outline-hairline">
-        <textarea
-          className="field h-[72px] w-full resize-none rounded-lg px-2 py-1.5"
-          placeholder="What to make"
-          value={prompt}
-          onChange={(event) => setPrompt(event.target.value)}
-          onBlur={() => void save()}
-          aria-label="Prompt"
-        />
-        <div className="mt-2 flex items-center gap-2">
-          <span className="min-w-0 flex-1 truncate text-fg-2">{[model?.id, params?.aspectRatio].filter(Boolean).join(" · ")}</span>
-          <Button
-            variant="primary"
-            size="sm"
+    <div className="canvas-node-auxiliary">
+      <div className="canvas-media-composer nodrag nowheel">
+        <textarea placeholder={t("canvas.prompt")} value={prompt} onChange={(event) => setPrompt(event.target.value)} onBlur={() => void save()} aria-label={t("canvas.prompt")} rows={3} />
+        {error && <p>{error}</p>}
+        <div className="canvas-media-controls">
+          <span className="canvas-media-model">{[model?.id, params?.aspectRatio].filter(Boolean).join(" · ")}</span>
+          <button
+            type="button"
+            aria-label={t("canvas.run")}
+            title={t("canvas.run")}
             disabled={running || !prompt.trim()}
             onClick={async () => {
               await save();
               await run(node.id);
             }}
           >
-            Run
-          </Button>
+            <ArrowUp size="md" />
+          </button>
         </div>
       </div>
-    </NodeToolbar>
+    </div>
   );
 }
 
+/** A note on the board. Agents write them; here they are read. */
 const TextNode = memo(function TextNode({ data: { node }, selected }: NodeProps<Shown>) {
   const text = typeof node.data.text === "string" && node.data.text ? node.data.text : typeof node.data.instruction === "string" ? node.data.instruction : "";
   return (
-    <div className={`${frame(selected)} size-full overflow-hidden p-2.5 leading-[1.45] whitespace-pre-wrap`}>
+    <div className={`canvas-node canvas-text-node${selected ? " is-selected" : ""}`}>
+      <div className="canvas-text-output">
+        <header className="canvas-media-node-label canvas-node-label is-text">
+          <Type size={14} aria-hidden="true" />
+          <span>{node.title || t("canvas.kind.text")}</span>
+        </header>
+        <div className={`canvas-text-body${text ? "" : " is-placeholder"}`}>{text || t("canvas.emptyText")}</div>
+      </div>
       {handles}
-      {text || <span className="text-fg-3">Empty text</span>}
     </div>
   );
 });
 
 const GroupNode = memo(function GroupNode({ data: { node }, selected }: NodeProps<Shown>) {
   return (
-    <div className={`size-full rounded-[12px] bg-fill/40 outline -outline-offset-1 ${selected ? "outline-fg" : "outline-hairline"}`}>
-      <span className="absolute -top-5 left-1 text-[12px] text-fg-2">{node.title || (node.data.name as string) || "Group"}</span>
+    <div className={`canvas-group${selected ? " is-selected" : ""}`}>
+      <span className="canvas-group-name">{node.title || (node.data.name as string) || t("canvas.group")}</span>
     </div>
   );
 });
 
 /** Documents, tables, files, plugin nodes: shown, not edited here yet. */
 const OtherNode = memo(function OtherNode({ data: { node }, selected }: NodeProps<Shown>) {
+  const title = node.title || (typeof node.data.path === "string" ? node.data.path : t("canvas.untitled"));
   return (
-    <div className={`${frame(selected)} px-2.5 py-2`} style={{ width: WIDTH }}>
+    <div className={`canvas-node${selected ? " is-selected" : ""}`} style={{ width: WIDTH }}>
+      <header className="canvas-media-node-label canvas-node-label is-document canvas-other-label">
+        <FileText size={14} aria-hidden="true" />
+        <span title={title}>{title}</span>
+        <small>{node.type}</small>
+      </header>
+      {node.description && <p>{node.description}</p>}
       {handles}
-      <div className="flex items-center gap-1.5">
-        <b className="min-w-0 flex-1 truncate font-medium">{node.title || (typeof node.data.path === "string" ? node.data.path : "Untitled")}</b>
-        <span className="text-fg-3">{node.type}</span>
-      </div>
-      {node.description && <p className="mt-1 line-clamp-3 text-fg-2">{node.description}</p>}
     </div>
   );
 });

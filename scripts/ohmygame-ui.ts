@@ -45,6 +45,8 @@ const SOURCES = [
   "styles/files.css",
   "styles/light.css",
   "styles/additions.css",
+  // Loaded with the canvas, so after the rest; its node rules (a label's status, the form under a node) are the canvas's.
+  "game-design.css",
 ];
 
 const show = (file: string) => execFileSync("git", ["-C", repo, "show", `${ref}:${file.startsWith("src/") ? file : `src/renderer/${file}`}`], { maxBuffer: 64 << 20 });

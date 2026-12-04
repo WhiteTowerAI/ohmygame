@@ -22,8 +22,10 @@ before changing anything.
   `.claude/skills/` (`.agents/skills` links to it); a rule broken twice becomes
   a test, check or hook. Write no Skill without first seeing an agent fail
   without it, and evaluate Skill changes against a baseline.
-- Build UI by [docs/research/frontend.zh-CN.md](docs/research/frontend.zh-CN.md):
-  PawKit's rules, flat surfaces, outlined fields; check dark and light.
+- Build UI as OhMyGame's: its tokens, `ui/` components and page classes come
+  from `scripts/ohmygame-ui.ts` (run it again after using a new class); Next's
+  own rules go in `apps/web/src/next.css`, text through `t()`. Fix the old
+  app's detours instead of copying them. Check dark, light and phone.
 - Read third-party Skills and guides online to learn from them; never
   download or install them here.
 
