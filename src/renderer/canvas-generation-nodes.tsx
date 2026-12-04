@@ -58,6 +58,17 @@ function runDetails(details: CanvasNodeDetails, run: CanvasNodeRun): CanvasNodeD
   return details;
 }
 
+/** Which of its versions still in the project the node shows, when it has more than one, and whether the agent made it. */
+function versionDetails(details: CanvasNodeDetails, run: CanvasNodeRun, assetId: string | undefined, actions: CanvasNodeActions, nodeId: string): CanvasNodeDetails {
+  const versions = (run.versions ?? []).filter((version) => actions.assets.get(version.assetId)), index = versions.findIndex((version) => version.assetId === assetId);
+  if (index < 0) return details;
+  return {
+    ...details,
+    ...(versions[index]!.by === "agent" ? { byAgent: true } : {}),
+    ...(versions.length > 1 ? { versions: { index, count: versions.length, show: (position: number) => actions.change(nodeId, { data: { assetId: versions[position]!.assetId } }) } } : {}),
+  };
+}
+
 function runError(run: CanvasNodeRun): string | undefined {
   if (run.error) return run.error;
   return (run.job?.status === "failed" || run.job?.status === "cancelled") && run.job.error ? errorMessage(run.job.error) : undefined;
@@ -89,7 +100,7 @@ export function MediaBody({ node, selected, actions }: BodyProps) {
     onAddPickedReference: (file) => generation.pick(node.id, file),
   });
   const asset = flow.data.assetId ? actions.assets.get(flow.data.assetId) : undefined;
-  const data: AssetCanvasFlowData = { ...flow.data, panelOpen: selected, nodeDetails: runDetails(actions.details(node), run), assetAspectRatio: mediaAspectRatio(asset), audioAsset: asset?.audio };
+  const data: AssetCanvasFlowData = { ...flow.data, panelOpen: selected, nodeDetails: runDetails(versionDetails(actions.details(node), run, flow.data.assetId, actions, node.id), run), assetAspectRatio: mediaAspectRatio(asset), audioAsset: asset?.audio };
   if (node.type === "image") return <ImageNode selected={selected} data={{ ...data, imageRuntime: { ...references(imageReferenceViews(flow, nodes, media), imageReferenceLimit(flow, catalogs.image.models), "images"), models: catalogs.image.models, backgroundRemovalModels: catalogs.image.backgroundRemovalModels, providers: catalogs.image.providers } }} />;
   if (node.type === "video") return <VideoNode selected={selected} data={{ ...data, videoRuntime: { ...references(videoReferenceViews(flow, nodes, media), videoReferenceLimit(selectedVideoModel(flow, catalogs.video.models), flow.data.referenceMode), "references"), models: catalogs.video.models, providers: catalogs.video.providers } }} />;
   if (node.type === "audio") return <AudioNode selected={selected} data={{ ...data, audioRuntime: { ...base, models: catalogs.audio.models.filter((model) => model.capabilities.produces.length), defaultModels: catalogs.audio.defaultModels, providers: catalogs.audio.providers } }} />;

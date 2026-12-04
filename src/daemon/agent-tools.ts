@@ -991,7 +991,7 @@ async function runCanvasNode(canvasStore: CanvasStore, projectId: string, boardI
   signal?.throwIfAborted();
   let job: Awaited<ReturnType<typeof canvasStore.generateNode>>;
   try {
-    job = await canvasStore.generateNode(projectId, boardId, nodeId, options.reuse, { ...(options.reads ? { reads: options.reads } : {}), ...(signal ? { signal } : {}) });
+    job = await canvasStore.generateNode(projectId, boardId, nodeId, options.reuse, { by: "agent", ...(options.reads ? { reads: options.reads } : {}), ...(signal ? { signal } : {}) });
   } catch (cause) {
     // Another node saving its output changes the board while this one starts.
     if (!retried && cause instanceof CanvasError && cause.statusCode === 409 && cause.message.startsWith("The node settings changed")) return runCanvasNode(canvasStore, projectId, boardId, nodeId, options, signal, true);

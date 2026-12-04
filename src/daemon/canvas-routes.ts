@@ -175,6 +175,9 @@ export function registerCanvasRoutes(app: FastifyInstance, options: {
     const run = () => runCanvasMedia({ ...options, store }, request.params.projectId, request.body);
     try { return reply.code(200).send(await (request.body?.operation === "transcribe-audio" ? run() : withMediaTask(run))); } catch (cause) { return failure(cause, reply); }
   });
+  app.get<{ Params: { projectId: string; boardId: string } }>(`${boardRoute}/versions`, async (request, reply) => {
+    try { return await store.versions(request.params.projectId, request.params.boardId); } catch (cause) { return failure(cause, reply); }
+  });
   app.get<{ Params: { projectId: string } }>(`${base}/jobs`, async (request, reply) => {
     try { return await store.jobs(request.params.projectId); } catch (cause) { return failure(cause, reply); }
   });

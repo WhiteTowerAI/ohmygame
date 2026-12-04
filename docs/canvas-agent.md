@@ -26,6 +26,12 @@ board, apart from the board and its revision. Its generation nodes use the same
 forms as the editor (`src/renderer/canvas-generation-nodes.tsx`) and start their
 runs with the same generate route once the store has sent what was typed; a
 node's latest job shows on it, waiting and failed runs in its header.
+`GET .../boards/:boardId/versions` lists every file each node's runs made,
+oldest first, whatever the length of the job list. A node with more than one
+steps through them in its header; showing another only changes its `assetId`,
+so it undoes like any edit. A job the agent started through its tools records
+`by: "agent"` (older jobs don't say), and a node showing such a file says
+**Agent**.
 
 The agent can initialize a canvas when design or asset work needs it, without
 requiring the user to open Design first.

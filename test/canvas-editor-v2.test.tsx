@@ -7,7 +7,8 @@ import { ReactFlowProvider, type Edge, type Node } from "@xyflow/react";
 import type { EditorCanvas } from "../src/renderer/editor-canvas.js";
 import type { AssetCanvasNode, ImageModel, ProjectState, ToolJob } from "../src/shared/contracts.js";
 import type { CanvasOp } from "../src/shared/canvas-core/ops.js";
-import type { CanvasBoardDetail, CanvasOpsEvent } from "../src/shared/canvas-workspace.js";
+import type { CanvasBoardDetail, CanvasNodeVersion, CanvasOpsEvent } from "../src/shared/canvas-workspace.js";
+import type { CanvasAssetCatalogEntry } from "../src/shared/canvas-assets.js";
 
 type CanvasProps = Parameters<typeof EditorCanvas<Node>>[0];
 const captured = { props: undefined as CanvasProps | undefined };
@@ -43,9 +44,11 @@ vi.doMock(path.resolve("src/renderer/canvas-api.ts"), async (original) => ({
   sendCanvasOps: async (_project: string, _board: string, ops: CanvasOp[]) => { sent.push(ops); const from = detail.revision; detail = { ...detail, revision: String(Number(from) + 1) }; return { from, revision: detail.revision }; },
   saveCanvasBoardView: async () => {},
   listCanvasJobs: async () => jobs,
+  getCanvasBoardVersions: async () => versions,
   generateCanvasMedia: async (_project: string, boardId: string, nodeId: string) => { started.push({ nodeId, sent: sent.length }); return job(nodeId, "running"); },
 }));
 let jobs: ToolJob[] = [];
+let versions: Record<string, CanvasNodeVersion[]> = {};
 const started: Array<{ nodeId: string; sent: number }> = [];
 const job = (nodeId: string, status: ToolJob["status"], more: Partial<ToolJob> = {}): ToolJob => ({ id: `${nodeId}-${status}`, toolId: "generate-image", createdAt: "2026-12-04T00:00:00Z", status, title: "Knight", context: { projectId: "p1", boardId: "main", nodeId }, ...more });
 let event: (event: CanvasOpsEvent) => void = () => {};
@@ -65,6 +68,7 @@ const nodes: AssetCanvasNode[] = [
   { id: "render", type: "image", position: { x: 1100, y: 0 }, data: { prompt: "Knight", promptSource: { type: "node", nodeId: "brief" }, model: { provider: "studio", id: "painter" }, params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } },
 ];
 const project = { id: "p1", type: "asset-canvas" } as ProjectState;
+const assets: CanvasAssetCatalogEntry[] = ["first", "second"].map((id) => ({ id, name: `${id}.png`, path: `.ohmygame/media/${id}.png`, mediaType: "image", contentType: "image/png", size: 5, createdAt: "2026-12-04T00:00:00Z" }));
 let root: ReturnType<typeof createRoot>, container: HTMLDivElement;
 const flowNodes = () => captured.props!.nodes;
 const flush = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(1_000); }); };
@@ -72,12 +76,12 @@ const flush = async () => { await act(async () => { await vi.advanceTimersByTime
 describe("the new canvas editor", () => {
   beforeEach(async () => {
     vi.useFakeTimers();
-    sent.length = 0; started.length = 0; jobs = [];
+    sent.length = 0; started.length = 0; jobs = []; versions = {};
     detail = { revision: "1", board: { id: "main", version: 2, viewport: { width: 1280, height: 720 }, nodes: structuredClone(nodes), edges: [], editorLayout: { version: 1, nodes: {}, viewport: { x: 0, y: 0, zoom: 1 }, view: "canvas" } } };
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () => { root.render(<CanvasBoardEditorV2 project={project} boardId="main" assets={[]} />); });
+    await act(async () => { root.render(<CanvasBoardEditorV2 project={project} boardId="main" assets={assets} />); });
     await flush();
   });
   afterEach(() => { act(() => root.unmount()); container.remove(); vi.useRealTimers(); });
@@ -146,6 +150,22 @@ describe("the new canvas editor", () => {
     await flush();
     expect(node("render").querySelector(".canvas-node-stale")?.textContent).toBe("Out of date");
     expect(node("brief").querySelector(".canvas-node-stale")).toBeNull();
+  });
+
+  it("steps through a node's versions still in the project, and marks the ones the agent made", async () => {
+    act(() => event({ boardId: "main", from: "1", revision: "2", ops: [{ op: "update-node", id: "render", patch: { data: { assetId: "second" } } }] }));
+    versions = { render: [{ jobId: "a", assetId: "first", createdAt: "2026-12-04T00:00:00Z" }, { jobId: "deleted", assetId: "gone", createdAt: "2026-12-04T00:00:30Z" }, { jobId: "b", assetId: "second", createdAt: "2026-12-04T00:01:00Z", by: "agent" }] };
+    await act(async () => { jobsChanged(); });
+    await flush();
+    const header = () => node("render").querySelector(".canvas-node-label")!;
+    expect(header().querySelector(".canvas-node-versions small")?.textContent).toBe("2/2");
+    expect(header().querySelector(".canvas-node-status.is-accent")?.textContent).toBe("Agent");
+    act(() => header().querySelector<HTMLButtonElement>('button[aria-label="Previous version"]')!.click());
+    await flush();
+    expect(sent).toEqual([[{ op: "update-node", id: "render", patch: { data: { assetId: "first" } } }]]);
+    expect(header().querySelector(".canvas-node-versions small")?.textContent).toBe("1/2");
+    expect(header().querySelector(".canvas-node-status.is-accent")).toBeNull();
+    expect(header().querySelector<HTMLButtonElement>('button[aria-label="Previous version"]')!.disabled).toBe(true);
   });
 
   it("adds a generation node with the default model", async () => {

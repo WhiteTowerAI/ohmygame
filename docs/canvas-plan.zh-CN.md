@@ -208,7 +208,7 @@
 
 **8a 实现**（`feat/canvas-editor-v2`）：开关在开发版的画板菜单里，按项目记在本机。`CanvasBoardStore` 存 daemon 确认过的画板和本窗口还没确认的改动；React Flow 摆放节点，节点主体按 ID 拿到自己的节点对象，没变就不重画。编辑器的改动先用原来的分组、拖放规则算出新画板，再用 `canvasDiffOps` 算出操作；连线和删除的引用规则和 `canvas_edit` 共用 `src/shared/canvas-core/references.ts`。视口走 `PUT .../boards/:boardId/view`。
 
-**8b 实现**：分两个 PR。8b-1（`feat/canvas-editor-v2-generation`）：生成节点和文本节点直接用旧编辑器的节点和表单，节点和表单数据的互转从旧编辑器移到 `src/renderer/canvas-node-flow.ts` 两边共用；表单改动算成 `update-node`，连续打字合成一次撤销。生成先把 store 里的改动发完再调生成接口；任务按节点存在 `CanvasJobs`，节点只在自己的任务变了时重画。等待开始和失败显示在节点标题行，已过期沿用原来的标记（从这里重新生成在 8d）。选中节点时画布平移到表单完整可见、不压在工具栏下。8b-2：版本条和 Agent 来源（任务记下由谁发起）。
+**8b 实现**：分两个 PR。8b-1（`feat/canvas-editor-v2-generation`）：生成节点和文本节点直接用旧编辑器的节点和表单，节点和表单数据的互转从旧编辑器移到 `src/renderer/canvas-node-flow.ts` 两边共用；表单改动算成 `update-node`，连续打字合成一次撤销。生成先把 store 里的改动发完再调生成接口；任务按节点存在 `CanvasJobs`，节点只在自己的任务变了时重画。等待开始和失败显示在节点标题行，已过期沿用原来的标记（从这里重新生成在 8d）。选中节点时画布平移到表单完整可见、不压在工具栏下。8b-2（`feat/canvas-editor-v2-versions`）：任务可选记下 `by: "agent"`（只有 Agent 的工具会替画布节点发起运行，插件不会，所以不需要别的值）；`GET .../boards/:boardId/versions` 按节点列出成功任务生成的文件，不受任务列表只留最近 80 条的限制；节点标题行在有多个版本时显示「‹ 2/3 ›」，切换只改 `assetId`，可撤销；当前版本由 Agent 生成时标「Agent」。
 
 **测试**：按功能把现有的组件测试搬到新编辑器上（`test/canvas-*.test.tsx`、`test/editor-canvas*.test.tsx`），旧编辑器的测试在 PR 9 删掉。
 

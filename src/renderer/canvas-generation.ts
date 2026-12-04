@@ -1,6 +1,7 @@
 import { createContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentModelRef, AssetCanvasNode, AssetCanvasNodeType, AssetCanvasReference, BackgroundRemovalModel, ImageModel, ImageModelRef, LibraryUploadMediaType, MediaProviderStatus, Model3DModel, ModelRef, ProjectState, TextEffort, ToolJob, VideoModel } from "../shared/contracts.js";
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
+import type { CanvasNodeVersion } from "../shared/canvas-workspace.js";
 import { canvasDiffOps, type CanvasOp } from "../shared/canvas-core/ops.js";
 import { MODEL_3D_MAX_REFERENCE_IMAGES } from "../shared/generation-config.js";
 import { videoReferenceLimit } from "../shared/video-references.js";
@@ -10,7 +11,7 @@ import { addCanvasMedia, addCanvasMediaFromProject, listAudioModelCatalog, listI
 import { useTextModels, type AgentModelCatalogState } from "./agent-model-catalog.js";
 import { errorMessage, nodeModel3D, type AssetCanvasFlowData } from "./asset-canvas-flow.js";
 import type { CanvasBoardStore } from "./canvas-board-store.js";
-import { cancelCanvasJob, generateCanvasMedia, generateCanvasText, listCanvasJobs } from "./canvas-api.js";
+import { cancelCanvasJob, generateCanvasMedia, generateCanvasText, getCanvasBoardVersions, listCanvasJobs } from "./canvas-api.js";
 import { checkReferenceImage, imageReferenceLimit, nodeGenerationSettings, selectedVideoModel, toAssetCanvasNode, toFlowNode, type RememberedSettings } from "./canvas-node-flow.js";
 import { followCanvasChanges } from "./canvas-sync.js";
 import { textEffortData } from "./canvas-text-composer.js";
@@ -89,6 +90,8 @@ function withDefaults(loaded: Loaded, defaults: NonNullable<ProjectState["mediaM
 /** What a node is doing: its latest job, and what this window is doing for it before the daemon has a job. */
 export interface CanvasNodeRun {
   job?: ToolJob;
+  /** What its successful runs made, oldest first. */
+  versions?: readonly CanvasNodeVersion[];
   /** The request to run it is on its way, or a text node is writing. */
   starting?: boolean;
   uploading?: boolean;
@@ -110,8 +113,8 @@ export class CanvasJobs {
   readonly run = (nodeId: string): CanvasNodeRun => this.#runs.get(nodeId) ?? IDLE;
   readonly upstream = (): Record<string, Record<string, string> | undefined> => this.#upstream;
 
-  /** The daemon's list of this board's jobs. */
-  set(jobs: readonly ToolJob[]): void {
+  /** The daemon's list of this board's jobs, and its nodes' versions. */
+  set(jobs: readonly ToolJob[], versions: Readonly<Record<string, readonly CanvasNodeVersion[]>>): void {
     const latest = new Map<string, ToolJob>(), upstream: Record<string, Record<string, string> | undefined> = {};
     for (const job of jobs) {
       const nodeId = job.context?.nodeId;
@@ -122,11 +125,11 @@ export class CanvasJobs {
     let changed = !sameJson(upstream, this.#upstream);
     if (changed) this.#upstream = upstream;
     const runs = new Map(this.#runs);
-    for (const nodeId of new Set([...runs.keys(), ...latest.keys()])) {
-      const run = runs.get(nodeId) ?? IDLE, job = latest.get(nodeId);
-      if (sameJson(run.job, job)) continue;
-      const { job: _job, ...rest } = run;
-      runs.set(nodeId, job ? { ...rest, job } : rest);
+    for (const nodeId of new Set([...runs.keys(), ...latest.keys(), ...Object.keys(versions)])) {
+      const run = runs.get(nodeId) ?? IDLE, job = latest.get(nodeId), made = versions[nodeId];
+      if (sameJson(run.job, job) && sameJson(run.versions, made)) continue;
+      const { job: _job, versions: _versions, ...rest } = run;
+      runs.set(nodeId, { ...rest, ...(job ? { job } : {}), ...(made?.length ? { versions: made } : {}) });
       changed = true;
     }
     if (changed) { this.#runs = runs; this.#emit(); }
@@ -211,7 +214,9 @@ export function useCanvasGeneration({ project, store, assets, apply, onAssetsAdd
   const projectId = project.id, boardId = store.boardId;
   useEffect(() => {
     let active = true;
-    const refresh = () => listCanvasJobs(projectId).then((list) => { if (active) jobs.set(list.filter((job) => job.context?.boardId === boardId)); }, () => { /* A node keeps its last run. */ });
+    const refresh = () => Promise.all([listCanvasJobs(projectId), getCanvasBoardVersions(projectId, boardId)]).then(([list, versions]) => {
+      if (active) jobs.set(list.filter((job) => job.context?.boardId === boardId), versions);
+    }, () => { /* A node keeps its last run. */ });
     void refresh();
     const stop = followCanvasChanges(projectId, "jobs", refresh);
     return () => { active = false; stop(); };
