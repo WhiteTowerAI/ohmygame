@@ -28,6 +28,7 @@ interface Installed {
   ui?: boolean;
   /** Entry names; their commands come from the catalog. */
   entries: string[];
+  templates?: { name: string; title: string }[];
   keys: Record<string, boolean>;
   keyNotes: Record<string, string>;
   problems: string[];
@@ -42,6 +43,7 @@ interface Preview {
   network: string[];
   keyNotes: Record<string, string>;
   code: boolean;
+  templates?: { name: string; title: string }[];
 }
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
@@ -227,6 +229,12 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
                 <dd>{t("plugins.panelHint")}</dd>
               </>
             ) : null}
+            {plugin.templates?.length ? (
+              <>
+                <dt>{t("plugins.templates")}</dt>
+                <dd>{plugin.templates.map((template) => template.title).join(", ")}</dd>
+              </>
+            ) : null}
           </dl>
         </aside>
       </div>
@@ -359,6 +367,12 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
             <dd>{preview.network.length ? preview.network.join(", ") : t("plugins.noHosts")}</dd>
             <dt>{t("plugins.keys")}</dt>
             <dd>{keys.length ? keys.map(([key, about]) => <div key={key}><span className="plugins-mono">{key}</span> · {about}</div>) : t("plugins.noKeys")}</dd>
+            {preview.templates?.length ? (
+              <>
+                <dt>{t("plugins.templates")}</dt>
+                <dd>{preview.templates.map((template) => template.title).join(", ")}</dd>
+              </>
+            ) : null}
           </dl>
           <p className="plugins-note">{preview.code ? t("plugins.codeWarning") : t("plugins.noCode")}</p>
           {failed ? <Alert tone="danger" title={failed} /> : null}

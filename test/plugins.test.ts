@@ -1,7 +1,7 @@
 // Plugins: installing from a folder or a GitHub release, their entries in the catalog, the child process's
 // limits, and keys that only the engine puts into requests to the plugin's own hosts.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -130,6 +130,26 @@ describe("installing", () => {
     const added = await client().run("plugin_add", { source: path.join(home, "broken") }, { yes: true });
     expect(added.text).toContain("Plugin broken couldn't load: nope");
     expect((await client().run("plugin_list", {})).text).toContain("problem: Plugin broken couldn't load: nope");
+  });
+
+  test("a plugin's templates show before it installs, list after, and start new projects without its links", async () => {
+    await start();
+    const folder = path.join(home, "kit");
+    writePlugin(folder, { name: "kit", version: "1.0.0", description: "Starts", templates: "./starts" }, "export default [];");
+    mkdirSync(path.join(folder, "starts/godot-2d"), { recursive: true });
+    writeFileSync(path.join(folder, "starts/godot-2d/template.json"), JSON.stringify({ title: "Godot 2D", description: "A Godot project" }));
+    writeFileSync(path.join(folder, "starts/godot-2d/project.godot"), "config_version=5\n");
+    symlinkSync(path.join(home, "plugins.json"), path.join(folder, "starts/godot-2d/elsewhere"));
+    mkdirSync(path.join(folder, "starts/no-manifest"));
+    const preview = (await client().run("plugin_add", { source: folder }).catch((cause: unknown) => cause)) as ConfirmRequired;
+    expect(preview.confirm.text).toContain("Templates: kit/godot-2d (omg new <folder> --template <name>)");
+    expect(preview.confirm.data).toMatchObject({ templates: [{ name: "kit/godot-2d", title: "Godot 2D" }] });
+    await client().run("plugin_add", { source: folder }, { yes: true });
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "kit", templates: [{ name: "kit/godot-2d", title: "Godot 2D" }] }] });
+    const listed = (await client(home).run("project_templates", {})).data as { templates: { name: string; plugin?: string }[] };
+    expect(listed.templates.map((template) => template.name)).toEqual(["canvas", "phaser", "three", "kit/godot-2d"]);
+    const made = await client(home).run("project_new", { folder: "made", template: "kit/godot-2d" });
+    expect(made.data).toMatchObject({ template: "kit/godot-2d", files: ["ohmygame.json", "project.godot"] });
   });
 
   test("installs from a GitHub release, loads again after a restart, and removes with its keys", async () => {

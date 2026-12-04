@@ -168,6 +168,19 @@ describe("with the engine", () => {
     expect(existsSync(path.join(home, "nothing"))).toBe(false);
   });
 
+  test("a plugin's template starts a project: omg plugin add, omg templates, omg new --template", () => {
+    const kit = path.join(home, "kit");
+    mkdirSync(path.join(kit, "starts/tiny"), { recursive: true });
+    writeFileSync(path.join(kit, "omg-plugin.json"), JSON.stringify({ name: "kit", version: "1.0.0", description: "Starts", templates: "starts" }));
+    writeFileSync(path.join(kit, "starts/tiny/template.json"), JSON.stringify({ title: "Tiny", description: "One page" }));
+    writeFileSync(path.join(kit, "starts/tiny/index.html"), "<title>New game</title>");
+    expect(omg("plugin", "add", kit, "--yes").code).toBe(0);
+    expect(omg("templates").stdout).toMatch(/\nkit\/tiny +Tiny {2}One page$/);
+    expect(omg("new", "tiny-game", "--template", "kit/tiny")).toMatchObject({ code: 0, stdout: expect.stringContaining("Made tiny-game from the Tiny template: index.html, ohmygame.json.") });
+    expect(readFileSync(path.join(home, "tiny-game/index.html"), "utf8")).toBe("<title>tiny-game</title>");
+    expect(omg("plugin", "remove", "kit", "--yes").code).toBe(0);
+  });
+
   test("omg chat sends a message and shows the chat", () => {
     const game = path.join(home, "chat-game");
     mkdirSync(game);

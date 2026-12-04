@@ -13,7 +13,7 @@ M7 任务 1（2026-12-04），任务 12 时（2026-12-05）按任务 4–9 更�
 
 | 功能 | 旧版 | Next | 挡替换 |
 | --- | --- | --- | --- |
-| 新建项目 | 新建对话框，网页游戏、通用游戏两类，插件加类型（Godot 等），示例模板 | **部分**：`omg new --template`、`omg templates`、`omg init`、网页新建对话框选模板：Canvas 2D、Phaser、Three.js（库复制进项目，不联网也能跑；M9 任务 1）；没有插件带的项目类型和示例 | 否（插件模板在 M9 任务 2） |
+| 新建项目 | 新建对话框，网页游戏、通用游戏两类，插件加类型（Godot 等），示例模板 | **部分**：`omg new --template`、`omg templates`、`omg init`、网页新建对话框选模板：Canvas 2D、Phaser、Three.js（库复制进项目，不联网也能跑；M9 任务 1）；插件可以带模板（M9 任务 2）；没有示例 | 否 |
 | 让 Agent 做游戏 | 应用内对话（自带 Pi Agent，40 多个模型商）；也能用 Claude Code、Codex、OpenCode | **部分**：网页对话驱动 Claude Code、Codex（H9 成立）；Agent 在终端里用 `omg` 也行（H1）；没有自带的 Agent、没有 OpenCode | 是，对没装 Claude Code 或 Codex 的人：Next 要求自带一个 Agent CLI。是不是要自带 Agent，评估报告里要单独说 |
 | 对话的细节 | 会话列表、停止、审批卡、每轮文件改动和撤销、对话说明、`/later` 定时发、图片附件、选模型、用量 | **部分**：会话列表、停止、确认卡、Markdown、图片附件、选模型（M7 任务 4）；没有撤销、定时、用量 | 撤销是 |
 | 预览 | 预览服务、Electron 游戏窗口、录屏、调参面板 | **部分**：预览服务、网页里的游戏、`omg play` 不开窗口的试玩（H5），手机上也能玩；没有录屏、调参 | 否 |

@@ -149,6 +149,7 @@ const zhCN: typeof en = {
     noKeys: "无",
     panel: "面板",
     panelHint: "在项目里用 + 添加",
+    templates: "模板",
     addTitle: "添加插件",
     addDescription: "从这台电脑上的文件夹或 GitHub 仓库添加。",
     sourceLabel: "文件夹或 GitHub 仓库",

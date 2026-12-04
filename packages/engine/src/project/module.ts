@@ -12,7 +12,7 @@ import type { EngineModule } from "../module.ts";
 import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
 import { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
 import { ProjectRegistry } from "./registry.ts";
-import { builtInTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
+import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
 
 export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
 
@@ -70,7 +70,7 @@ export function projectModule(): EngineModule {
         name: "project_new",
         command: ["new"],
         summary: "Make a new web game project to start from",
-        description: `Makes the folder with a small playable web game from a template (index.html, game.js, ${PROJECT_FILE}): a player moved with the arrow keys, WASD or by holding a finger on the screen, a score, and the window.__OHMYGAME_PLAYTEST__ hook \`omg play\` reads. Replace it with the real game. Templates: canvas (Canvas 2D, no library; the default), phaser (Phaser 4) and three (three.js); the library is copied into vendor/, so no network or build step is needed. \`omg templates\` lists them. The folder must not exist yet, or be empty.`,
+        description: `Makes the folder with a small playable web game from a template (index.html, game.js, ${PROJECT_FILE}): a player moved with the arrow keys, WASD or by holding a finger on the screen, a score, and the window.__OHMYGAME_PLAYTEST__ hook \`omg play\` reads. Replace it with the real game. Templates: canvas (Canvas 2D, no library; the default), phaser (Phaser 4) and three (three.js), with the library copied into vendor/ so no network or build step is needed; plugins add theirs as <plugin>/<template>. \`omg templates\` lists them all. The folder must not exist yet, or be empty.`,
         risk: "write",
         scope: "global",
         positional: ["folder"],
@@ -79,7 +79,7 @@ export function projectModule(): EngineModule {
           template: Type.Optional(Type.String({ minLength: 1, description: `What to start from; \`omg templates\` lists them. Default ${DEFAULT_TEMPLATE}` })),
         }),
         async run(input, context) {
-          const templates = await builtInTemplates();
+          const templates = await allTemplates(home);
           const name = input.template ?? DEFAULT_TEMPLATE;
           const template = templates.find((candidate) => candidate.name === name);
           if (!template) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
@@ -94,7 +94,8 @@ export function projectModule(): EngineModule {
           // Named after its folder: the title is what a shared game is called.
           const page = path.join(root, "index.html");
           const escaped = path.basename(root).replace(/[&<>]/g, (char) => `&#${char.charCodeAt(0)};`);
-          await writeFile(page, (await readFile(page, "utf8")).replace("<title>New game</title>", `<title>${escaped}</title>`));
+          const html = await readFile(page, "utf8").catch(() => undefined);
+          if (html !== undefined) await writeFile(page, html.replace("<title>New game</title>", `<title>${escaped}</title>`));
           await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
           const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
           await remember(await realpath(root), true);
@@ -110,12 +111,12 @@ export function projectModule(): EngineModule {
         name: "project_templates",
         command: ["templates"],
         summary: "List what `omg new` can start a project from",
-        description: "Each template's name (for `omg new <folder> --template <name>`), title and what it is. Every template is a small playable game with its library in the project.",
+        description: "Each template's name (for `omg new <folder> --template <name>`), title and what it is: the engine's, each a small playable game with its library in the project, then installed plugins' (`<plugin>/<template>`).",
         risk: "read",
         scope: "global",
         input: Type.Object({}),
         async run() {
-          const templates = (await builtInTemplates()).map(({ name, title, description }) => ({ name, title, description, default: name === DEFAULT_TEMPLATE }));
+          const templates = (await allTemplates(home)).map(({ name, title, description, plugin }) => ({ name, title, description, ...(plugin ? { plugin } : {}), default: name === DEFAULT_TEMPLATE }));
           const width = Math.max(...templates.map((template) => template.name.length));
           return { text: templates.map((template) => `${template.name.padEnd(width)}  ${template.title}${template.default ? " (default)" : ""}  ${template.description}`).join("\n"), data: { templates } };
         },

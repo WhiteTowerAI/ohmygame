@@ -13,6 +13,7 @@ import { defineEntry, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { findProject, projectRoot } from "../project/paths.ts";
+import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { Secret } from "../secrets.ts";
 import { allowedHost, checkEntry, entryPrefix, type Manifest, MANIFEST, readManifest } from "./manifest.ts";
 import { type FetchAnswer, type FetchRequest, PluginProcess, toResult } from "./runner.ts";
@@ -294,8 +295,9 @@ export function pluginsModule(): EngineModule {
           try {
             const { manifest } = staged;
             const earlier = (await readState()).plugins[manifest.name];
+            const templates = (await templatesOf(staged.root, manifest)).map(({ name, title }) => ({ name, title }));
             return {
-              text: describe(manifest, staged.source, earlier),
+              text: [describe(manifest, staged.source, earlier), ...(templates.length ? [`Templates: ${templates.map((template) => template.name).join(", ")} (omg new <folder> --template <name>)`] : [])].join("\n"),
               data: {
                 name: manifest.name,
                 version: manifest.version,
@@ -307,6 +309,7 @@ export function pluginsModule(): EngineModule {
                 keyNotes: manifest.secrets,
                 code: Boolean(manifest.entries),
                 ...(manifest.ui ? { ui: true } : {}),
+                ...(templates.length ? { templates } : {}),
               },
             };
           } finally {
@@ -332,6 +335,7 @@ export function pluginsModule(): EngineModule {
         run: async () => {
           const state = await readState();
           const setKeys = readKeys();
+          const templates = await pluginTemplates(home);
           const plugins = Object.entries(state.plugins).map(([name, installed]) => {
             const current = loaded.get(name);
             const secrets = current ? Object.keys(current.manifest.secrets) : [];
@@ -341,6 +345,7 @@ export function pluginsModule(): EngineModule {
               source: installed.source,
               ...(current ? { description: current.manifest.description, network: current.manifest.network, ...(current.manifest.ui ? { ui: true } : {}) } : {}),
               entries: current?.entries ?? [],
+              templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
               keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
               keyNotes: current?.manifest.secrets ?? {},
               problems: current?.problems ?? ["Not loaded"],
@@ -350,7 +355,7 @@ export function pluginsModule(): EngineModule {
           const lines = plugins.map((plugin) => {
             const unset = Object.entries(plugin.keys).filter(([, set]) => !set).map(([key]) => key);
             return [
-              `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
+              `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
               ...plugin.problems.map((problem) => `  problem: ${problem}`),
             ].join("\n");
           });

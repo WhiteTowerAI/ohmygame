@@ -246,7 +246,10 @@ try {
   // A plugin with a panel: it calls its own entry through the page, and nothing else.
   const notes = path.join(work, "notes-plugin");
   mkdirSync(path.join(notes, "ui"), { recursive: true });
-  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", ui: "./ui/panel.html", network: ["example.com"], secrets: { token: "A test token" } }));
+  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", ui: "./ui/panel.html", templates: "./starts", network: ["example.com"], secrets: { token: "A test token" } }));
+  mkdirSync(path.join(notes, "starts", "notebook"), { recursive: true });
+  writeFileSync(path.join(notes, "starts", "notebook", "template.json"), JSON.stringify({ title: "Notebook", description: "A page of notes to start from" }));
+  writeFileSync(path.join(notes, "starts", "notebook", "index.html"), "<title>New game</title><p>Notes</p>");
   writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }];`);
   writeFileSync(
     path.join(notes, "ui", "panel.html"),
@@ -269,6 +272,7 @@ try {
   await page.click(".ui-dialog button:has-text('Continue')");
   await page.waitForSelector(".ui-dialog :text('example.com')");
   await page.waitForSelector(".ui-dialog :text('Its code runs on this computer')");
+  await page.waitForSelector(".ui-dialog dd:has-text('Notebook')");
   await page.screenshot({ path: path.join(out, "plugin-add.png") });
   await page.click(".ui-dialog button:has-text('Install')");
   await page.waitForURL(/\/plugins\/notes$/);
@@ -278,8 +282,18 @@ try {
   await page.waitForSelector("text=token · set");
   if (!omg(["plugin", "config", "notes", "token"]).includes("token is set")) throw new Error("The key wasn't kept");
   if ((await page.content()).includes("secret-123")) throw new Error("The page shows the key");
+  await page.waitForSelector(".plugin-props dd:has-text('Notebook')");
   await page.screenshot({ path: path.join(out, "plugins.png") });
-  step("Plugins: Add plugin shows what it reaches first, installs, and takes its key, which the page doesn't show again");
+  step("Plugins: Add plugin shows what it reaches and its templates first, installs, and takes its key, which the page doesn't show again");
+  await page.click(".sidebar a[href='/']");
+  await page.click("text=New project");
+  await page.click(".ui-dialog button:has-text('Canvas 2D')");
+  await page.waitForSelector("[role=option]:has-text('Notebook')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "new-project-plugin-template.png") });
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  step("Plugins: a plugin's template is offered in New project");
   await page.goto(back);
   await page.click("button[aria-label='Add panel']");
   await page.click("[role=menuitem]:has-text('Notes')");

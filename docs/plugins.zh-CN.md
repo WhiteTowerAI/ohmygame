@@ -20,6 +20,7 @@
 - `network`：`host.fetch` 能去的主机，`*.example.com` 表示所有子域名。只走 https（本机地址可以 http）。
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。
 - `ui`：一个自带样式和脚本的 HTML 文件，项目页「+」菜单里多一个以插件命名的面板。见下面「面板」。
+- `templates`：一个文件夹，里面每个子文件夹是一个 `omg new` 的模板，见下面「模板」。
 - 别的字段不认识就忽略，新插件在旧引擎上也能装。
 
 ## 条目模块
@@ -85,6 +86,18 @@ const call = (entry, input = {}) =>
 
 试面板：`omg plugin ui <插件>` 打印它的 HTML；`omg open` 打开网页，在项目页「+」里打开面板。条目先用命令行试。
 
+## 模板
+
+`templates` 指向的文件夹里，每个名字是小写字母、数字和 `-` 的子文件夹，带一个 `template.json`，就是一个模板，和引擎自带的（`canvas`、`phaser`、`three`）一样：
+
+```json
+{ "title": "Godot 2D", "description": "A Godot 4 project with a player scene" }
+```
+
+- 名字是 `<插件>/<文件夹>`：`omg new my-game --template godot/2d`。`omg templates` 和网页的新建对话框列出所有模板，插件的在引擎的后面；插件页和「添加插件」的预览也列出来。
+- 复制时去掉 `template.json` 和所有链接（链接可能指向这台电脑上的任何地方）。有 `index.html` 时，里面的 `<title>New game</title>` 换成项目名。
+- 模板不跑代码。要库就放在模板里（引擎自带的模板用 `vendor` 从引擎的依赖复制，插件的模板直接带文件）。
+
 ## 运行
 
 每个插件的代码在单独的 Node 进程里跑，启动时列条目，闲 60 秒就停，下次调用再起。Node 的权限模型只让它读自己的文件夹、读写 `host.data`：不能碰别的文件、不能起子进程；拿不到引擎的环境变量。它挡不住网络，所以保证的是密钥：插件手里没有密钥，引擎只在发往它声明的主机的请求里放进去。崩了不影响引擎，正在跑的调用失败。
@@ -113,4 +126,4 @@ const call = (entry, input = {}) =>
 
 ## 还没做
 
-- `skills`、`templates` 和 MCP 形式的 `entries`（H10 草案里的）还没实现。
+- `skills` 和 MCP 形式的 `entries`（H10 草案里的）还没实现。

@@ -148,6 +148,7 @@ export default {
     noKeys: "None",
     panel: "Panel",
     panelHint: "Add it with + in a project",
+    templates: "Templates",
     addTitle: "Add plugin",
     addDescription: "From a folder on this computer or a GitHub repository.",
     sourceLabel: "Folder or GitHub repository",

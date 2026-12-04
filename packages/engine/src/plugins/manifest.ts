@@ -27,6 +27,8 @@ export interface Manifest {
   entries?: string;
   /** One self-contained HTML file, shown as a panel of the project page. */
   ui?: string;
+  /** A folder of templates for `omg new`, one folder each, as the engine's own (docs/plugins.zh-CN.md). */
+  templates?: string;
 }
 
 /** One entry as the plugin's module exports it, without its `run`. */
@@ -81,7 +83,12 @@ export async function readManifest(folder: string): Promise<Manifest> {
     if (!path.resolve(folder, raw.ui).startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "ui" must be inside the plugin's folder`);
     ui = raw.ui;
   }
-  return { name, version: text("version"), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(ui ? { ui } : {}) };
+  let templates: string | undefined;
+  if (raw.templates !== undefined) {
+    if (typeof raw.templates !== "string" || !path.resolve(folder, raw.templates).startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "templates" must be a folder inside the plugin's folder`);
+    templates = raw.templates;
+  }
+  return { name, version: text("version"), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(ui ? { ui } : {}), ...(templates ? { templates } : {}) };
 }
 
 /** The snake_case prefix of a plugin's entries. */
