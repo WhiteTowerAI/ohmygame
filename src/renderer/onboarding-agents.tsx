@@ -19,8 +19,7 @@ import {
   Spinner,
   Terminal,
 } from "./icons.js";
-import { PROVIDER_ICONS } from "./provider-icons.js";
-import { usePluginIcon } from "./plugin-mark-icon.js";
+import { AgentMark } from "./agent-mark.js";
 import { useExternalLink } from "./external-link.js";
 import { t } from "./i18n.js";
 import { Button } from "./ui/index.js";
@@ -322,7 +321,7 @@ export function OnboardingAgents({
                         disabled={locked || Boolean(checking)}
                         onClick={() => chooseInstalledAgent(agent)}
                       >
-                        <OnboardingAgentMark agent={agent} />
+                        <AgentMark id={agent.id} iconRevision={agent.iconRevision} className="settings-provider-mark" />
                         <span className="onboarding-row-copy">
                           <strong className="onboarding-row-title">
                             {agent.name}
@@ -444,7 +443,7 @@ export function OnboardingAgents({
                         aria-label={agent.name}
                       >
                         <div className="onboarding-row-info">
-                          <OnboardingAgentMark agent={agent} />
+                          <AgentMark id={agent.id} iconRevision={agent.iconRevision} className="settings-provider-mark" />
                           <span className="onboarding-row-copy">
                             <strong className="onboarding-row-title">
                               {agent.name}
@@ -547,14 +546,3 @@ function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** An agent's logo: built in, else its plugin's own icon, else a terminal. */
-function OnboardingAgentMark({ agent }: { agent: AgentRuntimeStatus }) {
-  const pluginIcon = usePluginIcon(agent.iconRevision ? agent.id : undefined, agent.iconRevision);
-  const icon = PROVIDER_ICONS[agent.id] ?? (pluginIcon ? { src: pluginIcon, tone: "color" as const } : undefined);
-  return (
-    <span className={`settings-provider-mark${icon ? ` is-${icon.tone}` : " is-fallback"}`} aria-hidden="true">
-      {/* A plugin's icon loading keeps the space empty, rather than flashing the terminal. */}
-      {icon ? <img src={icon.src} alt="" /> : pluginIcon === undefined && agent.iconRevision ? null : <Terminal size="md" />}
-    </span>
-  );
-}
