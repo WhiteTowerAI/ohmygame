@@ -12,6 +12,7 @@ import { Type } from "typebox";
 import { codexPath } from "../chat/codex.ts";
 import { defineEntry, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
+import { cropMiddle, decodePicture, encodePng } from "../image/cutout.ts";
 import { projectRoot } from "../project/module.ts";
 
 type Message = Record<string, any>;
@@ -212,11 +213,25 @@ export interface CodexImageOptions {
 export const codexFound = (options: CodexImageOptions) => !!options.command || path.isAbsolute(codexPath());
 
 /** The sizes Codex's image generation makes, by the ratio people name them with. */
-const SHAPES: Record<string, string> = {
-  "1:1": "Make it a square picture, 1024×1024.",
-  "3:2": "Make it a landscape picture, 1536×1024.",
-  "2:3": "Make it a portrait picture, 1024×1536.",
+const SHAPES: Record<string, { width: number; height: number; words: string }> = {
+  "1:1": { width: 1024, height: 1024, words: "a square picture" },
+  "3:2": { width: 1536, height: 1024, words: "a landscape picture" },
+  "2:3": { width: 1024, height: 1536, words: "a portrait picture" },
 };
+/** Shapes Codex doesn't draw: drawn at the nearest one and cropped around the middle (M10's dogfood: an agent asked for 16:9). */
+const CROPPED = ["16:9", "9:16", "4:3", "3:4", "21:9"];
+
+/** What to draw for a ratio, and the middle of it to keep. */
+function shapeFor(ratio: string) {
+  const [across, down] = ratio.split(":").map(Number) as [number, number];
+  const wanted = across / down;
+  const drawn = SHAPES[ratio] ? ratio : wanted >= 1.2 ? "3:2" : wanted <= 1 / 1.2 ? "2:3" : "1:1";
+  const { width, height, words } = SHAPES[drawn]!;
+  const keep = wanted > width / height ? { width, height: Math.round(width / wanted) } : { width: Math.round(height * wanted), height };
+  const cropped = drawn !== ratio;
+  const ask = `Make it ${words}, ${width}×${height}.${cropped ? ` It will be cropped to ${ratio} (${keep.width}×${keep.height}) around the middle, so keep everything that matters inside that.` : ""}`;
+  return { drawn, wanted, cropped, ask };
+}
 
 export function codexImageEntry(options: CodexImageOptions = {}): Entry {
   return defineEntry({
@@ -231,7 +246,7 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
     input: Type.Object({
       prompt: Type.String({ minLength: 1, description: "What to draw" }),
       model: Type.Union([Type.Literal("codex-image", { title: "Codex Image" })], { default: "codex-image", description: "Codex's image model" }),
-      aspectRatio: Type.Optional(Type.Union(Object.keys(SHAPES).map((ratio) => Type.Literal(ratio)), { description: "Square 1:1, landscape 3:2 or portrait 2:3: the sizes Codex draws" })),
+      aspectRatio: Type.Optional(Type.Union([...Object.keys(SHAPES), ...CROPPED].map((ratio) => Type.Literal(ratio)), { description: "1:1, 3:2 and 2:3 are the sizes Codex draws; others are drawn at the nearest of those and cropped around the middle" })),
       images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 8, description: "Reference pictures in the project" })),
     }),
     async cost() {
@@ -247,16 +262,31 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
       });
       context.progress("Codex is drawing");
       // Codex picks the size from what it's asked; the shape goes in the request, as its own sizes.
-      const prompt = input.aspectRatio ? `${input.prompt.trim()}\n\n${SHAPES[input.aspectRatio]}` : input.prompt;
-      const { bytes, revisedPrompt } = await generate(options.command ?? [codexPath()], prompt, images, context.signal);
-      const type = pictureType(bytes);
+      const shape = input.aspectRatio ? shapeFor(input.aspectRatio) : undefined;
+      const prompt = shape ? `${input.prompt.trim()}\n\n${shape.ask}` : input.prompt;
+      const drawn = await generate(options.command ?? [codexPath()], prompt, images, context.signal);
+      const { revisedPrompt } = drawn;
+      let bytes = drawn.bytes;
+      let type = pictureType(bytes);
       if (!type) throw new EngineError("failed", "Codex returned something that isn't a PNG, JPEG or WebP picture");
+      let said = "Drew it with Codex Image:";
+      if (shape?.cropped) {
+        // WebP can't be read here; Codex sends PNG.
+        if (type === "webp") said = `Drew it with Codex Image at ${shape.drawn}; it came as WebP, which can't be cropped here, so it isn't ${input.aspectRatio}:`;
+        else {
+          const picture = decodePicture(bytes, "Codex's picture");
+          const keep = shape.wanted > picture.width / picture.height ? { width: picture.width, height: Math.round(picture.width / shape.wanted) } : { width: Math.round(picture.height * shape.wanted), height: picture.height };
+          bytes = encodePng(cropMiddle(picture, keep.width, keep.height));
+          type = "png";
+          said = `Drew it with Codex Image at ${shape.drawn} (${picture.width}×${picture.height}) and cropped the middle to ${input.aspectRatio} (${keep.width}×${keep.height}):`;
+        }
+      }
       const name = `codex-${new Date().toLocaleDateString("sv-SE")}-${createHash("sha256").update(bytes).digest("hex").slice(0, 10)}.${type}`;
       const file = path.join(root, ".ohmygame", "media", "codex", name);
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(file, bytes);
       // The file follows the text in every frontend.
-      return { text: "Drew it with Codex Image:", data: revisedPrompt ? { revisedPrompt } : {}, files: [file] };
+      return { text: said, data: revisedPrompt ? { revisedPrompt } : {}, files: [file] };
     },
   });
 }

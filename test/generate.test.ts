@@ -158,7 +158,7 @@ describe("on the canvas", () => {
         { op: "connect", from: "note", to: "hero" },
         { op: "add", type: "image", id: "odd", data: { prompt: "x", model: { provider: "acme", id: "x" } } },
         { op: "add", type: "image", id: "later", data: { prompt: "y", model: { provider: "codex-cli", id: "codex-image" } } },
-        // A shape Codex Image doesn't draw: the node runs at its own size.
+        // A shape Codex Image doesn't draw: drawn at 3:2 and cropped.
         { op: "add", type: "image", id: "wide", data: { prompt: "a wide sky", model: { provider: "codex-cli", id: "codex-image" }, params: { aspectRatio: "16:9" } } },
         { op: "connect", from: "odd", to: "later" },
       ],
@@ -202,7 +202,14 @@ describe("Codex Image", () => {
     expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship" }, context())).toEqual({ model: "Codex Image", free: true, note: "No extra cost: it runs on your own Codex sign-in." });
     // Its three sizes, asked for in the request; others are refused with what it takes (H1 in M8: every agent asked for one).
     expect((await client().run("gen_image", { prompt: "a tall sky", aspectRatio: "2:3" })).data).toMatchObject({ revisedPrompt: "a tall sky\n\nMake it a portrait picture, 1024×1536." });
-    await expect(client().run("gen_image", { prompt: "a sky", aspectRatio: "9:16" })).rejects.toMatchObject({ body: { message: "codex/codex-image takes aspect ratio 1:1, 3:2, 2:3, not 9:16." } });
+    // Other shapes: drawn at the nearest size and cropped around the middle (the border's top and bottom go).
+    const wide = await client().run("gen_image", { prompt: "a wide sky", aspectRatio: "16:9" });
+    expect(wide.text).toBe("Drew it with Codex Image at 3:2 (1536×1024) and cropped the middle to 16:9 (1536×864):");
+    expect(wide.data).toMatchObject({ revisedPrompt: "a wide sky\n\nMake it a landscape picture, 1536×1024. It will be cropped to 16:9 (1536×864) around the middle, so keep everything that matters inside that." });
+    const cropped = await readPicture(wide.files![0]!);
+    expect([cropped.width, cropped.height, [...cropped.data.subarray(0, 4)], [...cropped.data.subarray(4 * 5, 4 * 6)]]).toEqual([1536, 864, [255, 0, 0, 255], [0, 0, 255, 255]]);
+    expect((await client().run("gen_image", { prompt: "a tower", aspectRatio: "9:16" })).text).toBe("Drew it with Codex Image at 2:3 (1024×1536) and cropped the middle to 9:16 (864×1536):");
+    await expect(client().run("gen_image", { prompt: "a sky", aspectRatio: "7:3" })).rejects.toMatchObject({ body: { message: expect.stringMatching(/^codex\/codex-image takes aspect ratio 1:1, 3:2, 2:3, 16:9, .+, not 7:3\.$/) } });
   });
 
   test("says why when Codex makes no picture, is too old, or isn't there", async () => {

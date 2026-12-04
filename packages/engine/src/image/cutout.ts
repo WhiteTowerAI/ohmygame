@@ -238,6 +238,11 @@ export async function readPicture(file: string): Promise<Picture> {
   const bytes = await readFile(file).catch(() => {
     throw new EngineError("invalid_input", `No such file: ${file}`);
   });
+  return decodePicture(bytes, path.basename(file));
+}
+
+/** A PNG's or JPEG's pixels; `name` is what the error calls it. */
+export function decodePicture(bytes: Buffer, name: string): Picture {
   if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
     const png = PNG.sync.read(bytes);
     return { width: png.width, height: png.height, data: new Uint8Array(png.data) };
@@ -246,11 +251,24 @@ export async function readPicture(file: string): Promise<Picture> {
     const decoded = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 512 });
     return { width: decoded.width, height: decoded.height, data: decoded.data };
   }
-  throw new EngineError("invalid_input", `${path.basename(file)} is not a PNG or JPEG picture.`);
+  throw new EngineError("invalid_input", `${name} is not a PNG or JPEG picture.`);
+}
+
+export function encodePng(picture: Picture): Buffer {
+  const png = new PNG({ width: picture.width, height: picture.height });
+  png.data = Buffer.from(picture.data);
+  return PNG.sync.write(png);
 }
 
 export async function writePicture(file: string, picture: Picture): Promise<void> {
-  const png = new PNG({ width: picture.width, height: picture.height });
-  png.data = Buffer.from(picture.data);
-  await writeFile(file, PNG.sync.write(png));
+  await writeFile(file, encodePng(picture));
+}
+
+/** The middle `width`×`height` of the picture. */
+export function cropMiddle(picture: Picture, width: number, height: number): Picture {
+  const left = Math.floor((picture.width - width) / 2);
+  const top = Math.floor((picture.height - height) / 2);
+  const data = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++) data.set(picture.data.subarray(((top + y) * picture.width + left) * 4, ((top + y) * picture.width + left + width) * 4), y * width * 4);
+  return { width, height, data };
 }

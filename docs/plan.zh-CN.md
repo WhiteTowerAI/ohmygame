@@ -351,7 +351,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 维护者自用的这几周，我做不用等他的：让发布只差证书，让他遇到问题时一条命令交出诊断，补代用里留下的和本机能真试的插件。旧版照旧只读。
 
-- [ ] **1. Codex Image 的宽比例**：16:9、9:16、21:9 这类 Codex 不直接给的比例，用最接近的尺寸生成再居中裁成要的比例（代用第 7 条）；结果说明裁过。真 Codex Image 在临时 CODEX_HOME 里试一张 16:9。
+- [x] **1. Codex Image 的宽比例**：16:9、9:16、21:9 这类 Codex 不直接给的比例，用最接近的尺寸生成再居中裁成要的比例（代用第 7 条）；结果说明裁过。真 Codex Image 在临时 CODEX_HOME 里试一张 16:9。 2026-12-05 完成：多了 16:9、9:16、4:3、3:4、21:9（只加常用的，选模型的列表不会太长）；按最接近的 1:1、3:2、2:3 画，请求里写明会裁成多大、要紧的放在里面，收到后居中裁成 PNG，结果写「drawn at 3:2 (1536×1024) and cropped the middle to 16:9 (1536×864)」。画布节点用 16:9 也一样。真 Codex Image：40 秒，1536×864，主体在中间没被裁到。
 - [ ] **2. 签名接进发布**：`bun run package` 在有 `OMG_CODESIGN_IDENTITY` 时用它签桌面壳和 `omg`（hardened runtime），有公证凭据（`OMG_NOTARY_*`）时公证并 staple；发布流程从 secrets 取，没有就照旧 ad hoc。用假的 `codesign`、`xcrun` 测命令；写清维护者要加哪几个 secret。
 - [ ] **3. `omg doctor`**：查这台电脑能不能用：Agent CLI、试玩用的浏览器、引擎和 CLI 版本、有没有新版、装了的插件要的程序、局域网地址；每项一行，有问题说怎么修。`--bundle <文件>` 打一个诊断包（引擎日志、去掉密钥的设置、版本、插件列表），给维护者报问题用；先查清日志里会不会有密钥。
 - [ ] **4. Blender 插件**：`omg blender export <.blend>` 在后台跑 Blender 导出 `.glb` 到 `assets/`（应用修改器、带动画），导出后说网格、面数、动画；`script`（Python，后台跑）、`open`、`status`；一个 Three.js 模板加载它。真 Blender 在临时的配置目录里试（`--factory-startup`，`BLENDER_USER_*` 指到临时目录），先查它在 macOS 上还会写哪里。

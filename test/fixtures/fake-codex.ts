@@ -8,7 +8,8 @@
 //   die    quits with an error
 //   which model  says the thread's model (thread/start's, then a turn's)
 // A thread started with the image instructions (Codex Image) draws one picture instead: "refuse" makes none,
-// "slow" waits to be stopped ("slow1500" 1.5 s); its revised prompt says the prompt and the pictures that came.
+// "slow" waits to be stopped ("slow1500" 1.5 s); its revised prompt says the prompt and the pictures that came. A
+// prompt naming a size ("1536×1024") gets a picture that size, blue with a one-pixel red border; others a 1×1.
 // Anything else: "You said: <message>", and the pictures (localImage) if any came. `model/list` gives two models
 // on two pages, as codex-cli 0.172.0 lists them. FAKE_CODEX_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
@@ -16,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { encodePng } from "../../packages/engine/src/image/cutout.ts";
 
 type Message = Record<string, any>;
 const args = process.argv.slice(2);
@@ -53,6 +55,20 @@ function say(threadId: string, turnId: string, text: string): void {
   notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: itemId, text } });
 }
 
+/** The picture a prompt asks for, as base64. */
+function picture(text: string): string {
+  const size = /(\d+)×(\d+)/.exec(text);
+  if (!size) return PNG;
+  const [width, height] = [Number(size[1]), Number(size[2])];
+  const data = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const edge = x === 0 || y === 0 || x === width - 1 || y === height - 1;
+      data.set(edge ? [255, 0, 0, 255] : [0, 0, 255, 255], (y * width + x) * 4);
+    }
+  return encodePng({ width, height, data }).toString("base64");
+}
+
 async function turn(threadId: string, turnId: string, text: string, pictures: string[]): Promise<void> {
   interrupted = false;
   const done = (status = "completed", error?: string) => notify("turn/completed", { threadId, turn: { id: turnId, status, error: error ? { message: error } : null, items: [] } });
@@ -62,7 +78,7 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
       say(threadId, turnId, "I can't draw that.");
       return done();
     }
-    const item = { type: "imageGeneration", id: `ig_${++items}`, status: "completed", revisedPrompt: `${text}${pictures.length ? ` (pictures: ${pictures.join(", ")})` : ""}`, result: PNG };
+    const item = { type: "imageGeneration", id: `ig_${++items}`, status: "completed", revisedPrompt: `${text}${pictures.length ? ` (pictures: ${pictures.join(", ")})` : ""}`, result: picture(text) };
     notify("item/started", { threadId, turnId, item: { ...item, status: "inProgress", result: "" } });
     notify("item/completed", { threadId, turnId, item });
     say(threadId, turnId, "Here it is.");
