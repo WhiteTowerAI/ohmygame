@@ -195,7 +195,7 @@ export function createAgentTools(
   // Offered everywhere so the tools read the same; a plugin's workspace refuses them.
   const placement = {
     boardId: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The board to put the result on; defaults to the first." })),
-    nodeId: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "A node of this kind on that board to generate a new version of, such as one made by an earlier call. Settings left out keep the node's." })),
+    nodeId: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "A node of this kind on that board to make a new version of, such as one made by an earlier call: pass it to redo or change that result. The node keeps its earlier versions, so a new node isn't needed to keep them. Settings left out keep the node's." })),
     title: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "A short label for the node, such as Hero idle." })),
   };
   const imageSource = async (sourcePath: string) => {

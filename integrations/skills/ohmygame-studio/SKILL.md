@@ -39,9 +39,11 @@ the person's provider credits, so:
 - Results name the saved file's workspace-relative path. Read the file with
   your own tools to check it before using it in the game.
 - In a project with a canvas, each result also goes on it as a node, and
-  the result names the board and node. To redo one, call the tool again
-  with that `boardId` and `nodeId`: that keeps the node and its history,
-  and optional settings you leave out stay as they were.
+  the result names the board and node. To redo or change one, such as a
+  model in another pose or face count, call the tool again with that
+  `boardId` and `nodeId`. The node gets a new version and keeps its earlier
+  ones, which the person can switch back to, so don't make a new node to keep
+  the first. Optional settings you leave out stay as they were.
 - `generate_audio` makes speech, sound effects and music. Set `kind` and
   OhMyGame picks a model that makes it, or pick a `model` yourself. For a
   text-to-speech model the prompt is the exact line to speak; otherwise it
