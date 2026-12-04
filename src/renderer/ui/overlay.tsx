@@ -635,8 +635,9 @@ export function useConfirm(): [confirm: (request: ConfirmRequest) => Promise<boo
       description={pending?.request.description}
       footer={
         <>
-          <Button onClick={() => settle(false)}>{t("common.cancel")}</Button>
-          <Button variant={pending?.request.danger ? "danger" : "primary"} autoFocus onClick={() => settle(true)}>
+          {/* Enter shouldn't lose work, so a danger confirm starts on Cancel. */}
+          <Button autoFocus={!!pending?.request.danger} onClick={() => settle(false)}>{t("common.cancel")}</Button>
+          <Button variant={pending?.request.danger ? "danger" : "primary"} autoFocus={!pending?.request.danger} onClick={() => settle(true)}>
             {pending?.request.confirmLabel}
           </Button>
         </>

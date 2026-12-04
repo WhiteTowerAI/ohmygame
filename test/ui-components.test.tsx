@@ -536,6 +536,7 @@ it("asks in the app's own dialog and answers with the button chosen, or no when 
   expect(document.querySelector(".ui-dialog-description")?.textContent).toBe("It can't be undone.");
   expect(footer().map((button) => button.textContent)).toEqual(["Cancel", "Delete"]);
   expect(footer()[1]!.className).toContain("ui-button-danger");
+  expect(document.activeElement).toBe(footer()[0]);
   await act(async () => footer()[1]!.click());
   expect(answers).toEqual([true]);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
