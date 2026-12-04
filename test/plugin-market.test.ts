@@ -183,6 +183,27 @@ describe("PluginMarket listing", () => {
     expect(await list("1.0.0", "2.0.0+build-1")).toEqual(["2.0.0+build-1"]);
   });
 
+  it("offers the newest version this app can run, and says which newer one needs a newer OhMyGame", async () => {
+    const needing = (ver: string, api?: string) => {
+      const item = version("a/b", ver, "a/b", { publishedAt: `2026-01-0${ver.split(".")[1] ?? "1"}T00:00:00.000Z` });
+      return api ? { ...item, plugin: { ...item.plugin, api } } : item;
+    };
+    const list = async (...versions: ReturnType<typeof needing>[]) =>
+      (await (await market(index({ versions }))).market.listing("en")).plugins.map((plugin) => [plugin.version, plugin.needsApp]);
+    // The released app can't run 1.2.0 yet: it keeps 1.1.0, and says 1.2.0 waits for the app.
+    expect(await list(needing("1.0.0", "^2.0.0"), needing("1.1.0", "^2.0.0"), needing("1.2.0", "^9.0.0"))).toEqual([["1.1.0", "1.2.0"]]);
+    // None runs here: the newest shows, as one that needs the app.
+    expect(await list(needing("1.0.0", "^9.0.0"))).toEqual([["1.0.0", "1.0.0"]]);
+    // One made for an API this app has left is passed over without blaming the app.
+    expect(await list(needing("1.0.0", "^2.0.0"), needing("1.1.0", "^1.0.0"))).toEqual([["1.0.0", undefined]]);
+    // A newer version made for an API this app has left doesn't hide one that waits for the app.
+    expect(await list(needing("1.0.0", "^2.0.0"), needing("1.1.0", "^9.0.0"), needing("1.2.0", "^1.0.0"))).toEqual([["1.0.0", "1.1.0"]]);
+    // A range this app can't read doesn't run here.
+    expect(await list(needing("1.0.0", "^2.0.0"), needing("1.1.0", ">=3.0.0 <4.0.0"))).toEqual([["1.0.0", undefined]]);
+    // An older index doesn't say, so its newest version shows as before.
+    expect(await list(needing("1.0.0"), needing("1.1.0"))).toEqual([["1.1.0", undefined]]);
+  });
+
   it("leaves out a version installing wouldn't find signed as listed", async () => {
     // Installing looks for exactly the plugin and version on the card. A card for one of
     // these would miss the index when installing, and so the signature check.

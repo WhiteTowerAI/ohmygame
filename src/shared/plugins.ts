@@ -88,6 +88,11 @@ export interface MarketPlugin {
   createdAt?: string;
   /** The listed version's archive, in bytes. */
   size?: number;
+  /**
+   * Its newest version, when that needs a newer OhMyGame than this one.
+   * `version` is then the newest this app can run, or the same one when none can.
+   */
+  needsApp?: string;
   /** Its GitHub repository's page. */
   repository?: string;
   /** The main index checked that the repository's owner is the plugin's publisher. */
