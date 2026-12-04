@@ -40,6 +40,9 @@ vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   listModel3DCatalog: async () => ({ models: [], providers: [] }),
   listModel3DOperations: async () => [],
   getProjectPluginCanvas: async () => ({ nodes: [plugin] }),
+  // The project has a cover, so the board doesn't make one.
+  getProjectCover: async () => new Blob(["cover"]),
+  getProjectCoverState: async () => ({ mode: "manual" }),
 }));
 vi.doMock(path.resolve("src/renderer/agent-model-catalog.ts"), async (original) => ({
   ...(await original<typeof import("../src/renderer/agent-model-catalog.js")>()),
@@ -308,6 +311,21 @@ describe("the new canvas editor", () => {
     await flush();
     expect(sent[1]).toEqual([{ op: "update-node", id: "pixel", patch: { data: { inputs: { image: [{ type: "node", nodeId: "render" }] } } } }]);
     expect(captured.props!.edges!.find((edge: Edge) => edge.target === "pixel")).toMatchObject({ source: "render", targetHandle: "image" });
+  });
+
+  it("views a node's file full size from its menu or its picture", async () => {
+    act(() => event({ boardId: "main", from: "1", revision: "2", ops: [{ op: "add-node", node: { id: "pic", type: "asset", position: { x: 0, y: 1400 }, data: { assetId: "first", mediaType: "image" } } }] }));
+    detail = { ...detail, revision: "2" };
+    await flush();
+    act(() => captured.props!.onOpenMenu?.({ kind: "node", nodeId: "pic", screenPosition: { x: 10, y: 10 }, flowPosition: { x: 0, y: 0 } }));
+    expect(menuItem("Download")).toBeTruthy();
+    act(() => menuItem("View").click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("first.png");
+    act(() => document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"], [role="dialog"] button[aria-label="关闭"]')?.click());
+    // A node without a file has nothing to view.
+    act(() => captured.props!.onOpenMenu?.({ kind: "node", nodeId: "brief", screenPosition: { x: 10, y: 10 }, flowPosition: { x: 0, y: 0 } }));
+    expect(menuItem("View")).toBeUndefined();
+    expect(menuItem("Download")).toBeUndefined();
   });
 
   it("leaves a copy where Option-dragged nodes started, only when they moved", async () => {

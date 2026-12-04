@@ -21,14 +21,19 @@ import { CanvasInteractions, CANVAS_CONNECTION_DRAG_THRESHOLD, CANVAS_REFERENCE_
 import { placeInOpenSpace, snapCanvasPosition } from "./canvas-alignment.js";
 import { canvasAbsolutePosition, canvasDescendantIds, canvasDropGroup, canvasSelectionRoots, expandCanvasGroups, orderedCanvasNodes, reparentCanvasNode } from "./canvas-groups.js";
 import { getCanvasBoard, saveCanvasBoardView, sendCanvasOps } from "./canvas-api.js";
-import { addCanvasMediaFromProject, getWorkspaceAsset } from "./api.js";
+import { addCanvasMedia, addCanvasMediaFromProject, getWorkspaceAsset } from "./api.js";
+import { CanvasAssetViewer, useAutoCover, viewableCanvasAsset, type ViewableCanvasAsset } from "./canvas-media-viewer.js";
+import { SendToProjectDialog } from "./send-to-project-dialog.js";
+import { useCanvasAssetSources } from "./use-workspace-asset-url.js";
+import { canvasAssetDownloadName, canvasMedia, downloadAssetBlob } from "./media-assets.js";
+import { trimmedVideoFile } from "./video-trimmer.js";
 import { AssetCanvasAddControl, AssetCanvasContextMenu, canvasCreationGroups, canvasNodeTarget, isCanvasNodeCreationLeaf, type CanvasNodeCreationLeaf } from "./canvas-menus.js";
 import { importCanvasFiles, type DroppedFolder } from "./canvas-file-import.js";
 import { clipboardFiles, hasTransferredFiles, pasteNativeFiles, transferredFiles, type TransferredFile } from "./file-transfer.js";
 import { FolderImportDialog } from "./asset-canvas-nodes.js";
-import { errorMessage } from "./asset-canvas-flow.js";
+import { errorMessage, titleCase } from "./asset-canvas-flow.js";
 import type { ProjectMedia } from "./media-picker.js";
-import { canvasClipboardOutside, createCanvasClipboard, duplicateCanvasSelection, lastCanvasClipboard, parseCanvasClipboard, readCanvasClipboard, rememberCanvasClipboard, writeCanvasClipboard, type CanvasClipboard } from "./asset-canvas-clipboard.js";
+import { canvasClipboardOutside, createCanvasClipboard, duplicateCanvasSelection, lastCanvasClipboard, parseCanvasClipboard, readCanvasClipboard, rememberCanvasClipboard, writeCanvasClipboard, writeImageClipboard, type CanvasClipboard } from "./asset-canvas-clipboard.js";
 import { pngBlob } from "./image-viewer.js";
 import { followCanvasChanges, followCanvasOps } from "./canvas-sync.js";
 import { workspaceVersion } from "./workspace-version.js";
@@ -163,6 +168,46 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   const [content] = useState(() => new CanvasContent(documents, tables));
   useLayoutEffect(() => content.set(documents, tables), [content, documents, tables]);
   const generation = useCanvasGeneration({ project, store, content, assets, apply, onAssetsAdded });
+  const runs = useSyncExternalStore(generation.jobs.subscribe, generation.jobs.runs);
+  const latestJobs = useMemo(() => [...runs.values()].flatMap((run) => run.job ? [run.job] : []), [runs]);
+  const media = useMemo(() => assets.map(canvasMedia), [assets]);
+  useAutoCover({ projectId, enabled: project.type === "asset-canvas", nodes: board.nodes, jobs: latestJobs, assets: media });
+  const assetSources = useCanvasAssetSources();
+  const [viewed, setViewed] = useState<ViewableCanvasAsset>();
+  const [sent, setSent] = useState<{ from: { projectId: string; path: string }; name: string }>();
+  function assetBlob(assetId: string): Promise<Blob> {
+    const local = assetSources.get(assetId);
+    return local ? getWorkspaceAsset(local.projectId, local.path) : Promise.reject(new Error(t("assetCanvas.mediaTools.resultUnavailable")));
+  }
+  /** The name a node's file downloads as: the node's title, else the file's name. */
+  function downloadName(assetId: string, nodeId: string): string {
+    const node = store.state().board.nodes.find((candidate) => candidate.id === nodeId), asset = assets.find((candidate) => candidate.id === assetId);
+    return canvasAssetDownloadName(node?.title, asset?.name || titleCase(node?.type ?? "asset"), asset?.contentType);
+  }
+  function download(assetId: string, name: string): void {
+    void assetBlob(assetId).then((blob) => downloadAssetBlob(blob, name)).catch((cause: unknown) => report(t("assetCanvas.downloadFailed", { error: errorMessage(cause) })));
+  }
+  function sendToProject(assetId: string, fallbackName: string): void {
+    setViewed(undefined);
+    const local = assetSources.get(assetId);
+    if (!local) { report(t("assetCanvas.sendFailed", { error: t("assetCanvas.mediaTools.resultUnavailable") })); return; }
+    setSent({ from: { projectId: local.projectId, path: local.path }, name: assets.find((candidate) => candidate.id === assetId)?.name ?? fallbackName });
+  }
+  function openViewer(nodeId: string): void {
+    const node = store.state().board.nodes.find((candidate) => candidate.id === nodeId), asset = node ? viewableCanvasAsset(node) : undefined;
+    if (asset) setViewed(asset);
+  }
+  /** Saves the kept part of a viewed video as a new video, beside the node it came from. */
+  async function saveTrimmed(from: ViewableCanvasAsset, video: Blob): Promise<void> {
+    const trimmed = trimmedVideoFile(video, assets.find((candidate) => candidate.id === from.assetId)?.name ?? "video");
+    const entry = await addCanvasMedia(projectId, trimmed.file, trimmed.mediaType);
+    onAssetsAdded?.([entry]);
+    const shown = flowRef.current, source = shown.find((node) => node.id === from.nodeId), at = source ? canvasAbsolutePosition(source, shown) : { x: 0, y: 0 };
+    const position = placeInOpenSpace(snapCanvasPosition({ x: at.x + (source?.measured?.width ?? 440) + 60, y: at.y }), { width: 440, height: 520 },
+      shown.map((node) => ({ ...canvasAbsolutePosition(node, shown), width: node.measured?.width ?? 440, height: node.measured?.height ?? 520 })));
+    addNodes([{ id: crypto.randomUUID(), type: "asset", position, data: { assetId: entry.id, mediaType: entry.mediaType } }]);
+    setViewed(undefined);
+  }
   // Out-of-date nodes as one key, so the node bodies draw again only when that set changes.
   const upstream = useSyncExternalStore(generation.jobs.subscribe, generation.jobs.upstream);
   const staleKey = useMemo(() => [...staleCanvasNodes(board.nodes, upstream)].join("\n"), [board.nodes, upstream]);
@@ -447,6 +492,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
     });
   }, [flow, board.nodes, pickTarget, picking?.handle, content, actions.assets]);
   const menuNode = menu?.kind === "node" ? board.nodes.find((node) => node.id === menu.nodeId) : undefined;
+  const menuAssetId = menuNode && "assetId" in menuNode.data && typeof menuNode.data.assetId === "string" ? menuNode.data.assetId : undefined;
   const expanded = expandedDocument ? content.document(expandedDocument.id) : undefined;
   const expandedNode = expandedDocument?.nodeId ? board.nodes.find((node) => node.id === expandedDocument.nodeId && node.type === "document") : undefined;
   const surface = useRef<HTMLDivElement>(null);
@@ -559,7 +605,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
               deleteKeyCode={picking ? null : ["Backspace", "Delete"]}
               // While picking references, a click links a node instead of selecting it.
               onNodesChange={(changes: NodeChange<CanvasEditorFlowNode>[]) => setFlow((current) => applyNodeChanges(changes.filter((change) => change.type !== "remove" && !(picking && change.type === "select")), current))}
-              onNodeClick={(_event, node) => { if (picking) pick(node.id); }}
+              onNodeClick={(event, node) => { if (picking) pick(node.id); else if (within(event.target, ".canvas-media-view-button")) openViewer(node.id); }}
               onPaneClick={() => setPort(undefined)}
               onDelete={({ nodes, edges: lines }) => {
                 // Removing a node takes what reads it and its lines with it; other lines are cut on their own.
@@ -569,7 +615,8 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
               }}
               onNodeDragStart={(event, _node, dragged) => startDrag(event, dragged)}
               onNodeDragStop={(_event, _node, dragged) => finishDrag(dragged)}
-              onNodeDoubleClick={(_event, node) => { if (!picking && node.type === "group") setRenaming(node.id); }}
+              // Only the picture opens the viewer; a form's fields keep their own double-click.
+              onNodeDoubleClick={(event, node) => { if (picking) return; if (node.type === "group") setRenaming(node.id); else if (within(event.target, ".canvas-media-stage")) openViewer(node.id); }}
               onConnect={connect}
               isValidConnection={(connection) => {
                 const nodes = store.state().board.nodes, source = nodes.find((node) => node.id === connection.source), target = nodes.find((node) => node.id === connection.target);
@@ -600,8 +647,10 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
           menu={menu}
           canUndo={state.canUndo} canRedo={state.canRedo} canPaste={Boolean(lastCanvasClipboard())}
           canDuplicate={Boolean(menuNode)} canUngroup={canUngroup}
-          // Viewing, downloading and adding a node's file elsewhere come in 8d-3.
-          canView={false} canDownload={false} canSendToProject={false} onView={() => {}} onDownload={() => {}} onSendToProject={() => {}}
+          canView={Boolean(menuNode && viewableCanvasAsset(menuNode))} canDownload={Boolean(menuAssetId)} canSendToProject={Boolean(menuAssetId)}
+          onView={() => { if (menuNode) openViewer(menuNode.id); }}
+          onDownload={() => { if (menuNode && menuAssetId) download(menuAssetId, downloadName(menuAssetId, menuNode.id)); }}
+          onSendToProject={() => { if (menuNode && menuAssetId) sendToProject(menuAssetId, titleCase(menuNode.type)); }}
           nodeActionsDisabled={false} importing={importing}
           onUpload={(files) => importFiles(files.map((file) => ({ file })), menu.flowPosition)}
           onClose={() => setMenu(undefined)}
@@ -617,6 +666,14 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
           onDelete={() => { if (menuNode) remove(new Set([menuNode.id])); }}
           pluginTarget={menuNode ? canvasNodeTarget(store.boardId, menuNode) : undefined}
         /> : null}
+        {viewed ? <CanvasAssetViewer asset={viewed} name={downloadName(viewed.assetId, viewed.nodeId)}
+          onDownload={(name) => download(viewed.assetId, name)}
+          onCopyImage={viewed.mediaType === "image" ? () => void writeImageClipboard(assetBlob(viewed.assetId).then(pngBlob))
+            .then(() => toast({ title: t("imageViewer.copied"), tone: "success" }), () => toast({ title: t("imageViewer.copyFailed"), tone: "danger" })) : undefined}
+          onSendToProject={(name) => sendToProject(viewed.assetId, name)}
+          onClose={() => setViewed(undefined)}
+          {...(viewed.mediaType === "video" ? { trimmer: { loadSource: () => assetBlob(viewed.assetId), onSave: (video: Blob) => saveTrimmed(viewed, video) } } : {})} /> : null}
+        {sent ? <SendToProjectDialog from={sent.from} name={sent.name} onClose={() => setSent(undefined)} /> : null}
         {folderPrompt ? createPortal(<FolderImportDialog folders={folderPrompt.folders} onAnswer={folderPrompt.answer} />, window.document.body) : null}
         {expanded && expandedDocument ? <div className="design-expanded-document" role="dialog" aria-modal="true" aria-label={expanded.title}>
           <ExpandedCanvasDocument design={documents} document={expanded}

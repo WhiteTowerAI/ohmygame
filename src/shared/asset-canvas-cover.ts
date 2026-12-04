@@ -6,7 +6,7 @@ export interface AssetCanvasCoverSource {
 }
 
 /** Finds the last available image/video in an Asset Canvas document. */
-export function findAssetCanvasCoverSource(document: AssetCanvasDocument): AssetCanvasCoverSource | undefined {
+export function findAssetCanvasCoverSource(document: Pick<AssetCanvasDocument, "nodes">): AssetCanvasCoverSource | undefined {
   for (let index = document.nodes.length - 1; index >= 0; index -= 1) {
     const node = document.nodes[index];
     if (!node) continue;
