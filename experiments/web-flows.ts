@@ -6,7 +6,7 @@
 //
 // Always: New game, then Playtest, then chatting with the test entries' fake
 // agent (streaming, a question, tool steps, stop, a message from `omg chat`, a
-// second chat), then a paid job shows as generating, then signing in by
+// second chat), then the canvas (against the fake old daemon), then a paid job shows as generating, then signing in by
 // emailed code (against a fake sign-in service) and out again.
 // --lan: also pairs a phone-sized browser over this computer's real network
 // address (by QR link and by typed code), plays through it, unpairs. The
@@ -41,6 +41,8 @@ const env: Record<string, string | undefined> = {
   OMG_CLOUD_URL: cloud.url,
   // Fake sessions stay out of this person's keychain.
   OMG_KEYCHAIN: "file",
+  // The fake old daemon, for the canvas's `canvas edit` and `canvas gen`.
+  OMG_LEGACY_COMMAND: JSON.stringify([process.execPath, path.join(root, "test/fixtures/fake-legacy.ts")]),
 };
 if (!flags.includes("--lan")) env.OMG_LAN_ADDRESS = "127.0.0.1";
 else delete env.OMG_LAN_ADDRESS;
@@ -116,6 +118,61 @@ try {
   await page.click("[role=menuitem]:has-text('hello there')");
   await page.waitForSelector("text=You said: from the terminal");
   step("Chat: New chat starts another; the list switches between them");
+
+  // The canvas, against the fake old daemon's canvas tools (test/fixtures/fake-legacy-canvas.ts).
+  const second = path.join(work, "second");
+  const boardOf = () => JSON.parse(omg(["canvas", "board", "--json"], second)).result.data as { board?: { nodes: { id: string; title?: string; position: { x: number; y: number }; data: Record<string, unknown> }[]; edges: unknown[] } };
+  await page.click("[role=tab]:has-text('Canvas')");
+  await page.waitForSelector("text=No canvas yet.");
+  await page.click("button:has-text('+ Image')");
+  const image = page.locator(".react-flow__node").filter({ hasText: "New image" });
+  await image.waitFor();
+  step("Canvas: empty at first; + Image adds a node through canvas edit");
+
+  await image.click();
+  await page.fill("textarea[aria-label=Prompt]", "a red slime, slow1500");
+  await page.click("button:has-text('Run')");
+  await image.locator("text=Generating").waitFor();
+  await image.locator("img").waitFor({ timeout: 10_000 });
+  if (boardOf().board?.nodes[0]?.data.prompt !== "a red slime, slow1500") throw new Error("The prompt wasn't saved to the node");
+  step("Canvas: a selected node's prompt is saved and runs; it shows generating, then its picture");
+
+  const before = boardOf().board!.nodes[0]!.position;
+  const box = (await image.boundingBox())!;
+  await page.mouse.move(box.x + 60, box.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 260, box.y + 132, { steps: 10 });
+  await page.mouse.up();
+  for (let tries = 0; tries < 50 && boardOf().board!.nodes[0]!.position.x === before.x; tries++) await page.waitForTimeout(100);
+  const after = boardOf().board!.nodes[0]!.position;
+  if (after.x <= before.x || after.y <= before.y) throw new Error(`The node moved from ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
+  step("Canvas: dragging a node moves it in the board file");
+
+  omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "text", position: { x: after.x - 320, y: after.y }, data: { text: "Slimes bounce twice" } }] })], second);
+  const note = page.locator(".react-flow__node").filter({ hasText: "Slimes bounce twice" });
+  await note.waitFor();
+  step("Canvas: a node an agent adds with omg canvas edit shows up live");
+
+  const from = (await note.locator(".react-flow__handle.source").boundingBox())!;
+  const to = (await image.locator(".react-flow__handle.target").boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await page.locator(".react-flow__edge").first().waitFor();
+  for (let tries = 0; tries < 50 && !boardOf().board?.edges.length; tries++) await page.waitForTimeout(100);
+  if (boardOf().board?.edges.length !== 1) throw new Error("The line wasn't saved");
+  await page.screenshot({ path: path.join(out, "canvas.png") });
+  step("Canvas: connecting the note to the image saves the line");
+
+  await note.click();
+  await page.keyboard.press("Backspace");
+  await note.waitFor({ state: "detached" });
+  for (let tries = 0; tries < 50 && boardOf().board!.nodes.length !== 1; tries++) await page.waitForTimeout(100);
+  const left = boardOf().board!;
+  if (left.nodes.length !== 1 || left.edges.length !== 0) throw new Error(`After removing, the board has ${left.nodes.length} nodes and ${left.edges.length} lines`);
+  await page.click("[role=tab]:has-text('Game')");
+  step("Canvas: removing a node removes it and its line from the file");
 
   const slow = spawn(omgBinary, ["test", "slow", "8000"], { cwd: work, env, stdio: "ignore" });
   await page.click("text=Projects");

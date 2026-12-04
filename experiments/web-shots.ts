@@ -9,7 +9,7 @@
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole.
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
@@ -41,6 +41,7 @@ try {
       await writePicture(path.join(game, file), sprite(color));
     }
     seedChat(game);
+    seedCanvas(game);
   }
   const browser = await launchBrowser();
   mkdirSync(out, { recursive: true });
@@ -75,6 +76,39 @@ try {
     // Not running.
   }
   rmSync(work, { recursive: true, force: true });
+}
+
+/** A canvas as the old daemon writes it: the sketch's art on a board, a note read by the enemy, one node generating, one failed. */
+function seedCanvas(game: string) {
+  const board = "b0a4d000-0000-4000-8000-000000000001";
+  const art = path.join(root, "docs/design/sketch/img");
+  const media = path.join(game, ".ohmygame/media/generated");
+  mkdirSync(media, { recursive: true });
+  for (const name of ["a-player.png", "a-enemy.png", "a-bg.png"]) copyFileSync(path.join(art, name), path.join(media, name));
+  const image = (id: string, title: string, x: number, prompt: string, assetId?: string) => ({
+    id, type: "image", title, position: { x, y: 40 },
+    data: { prompt, images: [], model: { provider: "codex-cli", id: "codex-image" }, params: { resolution: "1K", aspectRatio: "1:1" }, ...(assetId ? { assetId } : {}) },
+  });
+  const files = {
+    "canvas/index.json": { version: 1, boards: [{ id: board, name: "Art" }], documents: [] },
+    [`canvas/boards/${board}.json`]: {
+      version: 2, viewport: { width: 1280, height: 720 },
+      nodes: [
+        image("player", "Player ship", 0, "top-down player ship, blue and white, pointing up", "asset-player"),
+        image("enemy", "Enemy ship", 300, "top-down alien fighter, red and purple, pointing down", "asset-enemy"),
+        image("background", "Background", 600, "deep space, vertical scrolling, stars and a faint nebula"),
+        { id: "waves", type: "text", position: { x: -10, y: 400 }, width: 250, height: 96, data: { text: "Enemies come down from the top in waves of five; the third wave fires back." } },
+      ],
+      edges: [{ id: "waves-enemy", source: "waves", target: "enemy" }],
+    },
+    ".ohmygame/assets.json": { version: 2, assets: { "asset-player": { name: "a-player.png", path: ".ohmygame/media/generated/a-player.png", origin: "generated" }, "asset-enemy": { name: "a-enemy.png", path: ".ohmygame/media/generated/a-enemy.png", origin: "generated" } } },
+    ".ohmygame/jobs/j-enemy.json": { id: "j-enemy", status: "running", createdAt: new Date(Date.now() - 12_000).toISOString(), context: { boardId: board, nodeId: "enemy" } },
+    ".ohmygame/jobs/j-background.json": { id: "j-background", status: "failed", error: "The model refused the prompt", createdAt: new Date().toISOString(), context: { boardId: board, nodeId: "background" } },
+  };
+  for (const [file, value] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(game, file)), { recursive: true });
+    writeFileSync(path.join(game, file), `${JSON.stringify(value, null, 2)}\n`);
+  }
 }
 
 /** A chat as the panel shows it mid-work: an earlier turn from its record, then the fake agent asking. */

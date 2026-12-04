@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } fr
 import { createServer, type IncomingMessage } from "node:http";
 import path from "node:path";
 import { writePicture } from "../../packages/engine/src/image/cutout.ts";
+import { CANVAS_TOOLS, canvasEdit, generateCanvasMedia } from "./fake-legacy-canvas.ts";
 
 /** What the fake "generates": a blue square on magenta, 32×32. */
 function sprite() {
@@ -49,6 +50,7 @@ const TOOLS = [
   { name: "asset_search", description: "Search asset sources.", inputSchema: { type: "object", properties: { query: { type: "string" } } } },
   { name: "game_use", description: "Play the game in the desktop app.", inputSchema: { type: "object", properties: {} } },
   { name: "mystery_tool", description: "Something new in the old app. Works like generate_image.", inputSchema: { type: "object", properties: {} } },
+  ...CANVAS_TOOLS,
 ];
 
 interface Project { id: string; name: string; type: string; workspacePath: string }
@@ -96,6 +98,10 @@ async function call(session: { projectId?: string }, name: string, args: Record<
   if (!project) return text("No OhMyGame project is selected. Work in a project folder, or call list_projects and open_project.", true);
   // Project tools in the real app, like most.
   if (name === "list_background_removal_models") return text("[]");
+  if (name === "canvas_edit" || name === "generate_canvas_media") {
+    const done = name === "canvas_edit" ? canvasEdit(project.workspacePath, args) : await generateCanvasMedia(project.workspacePath, args);
+    return text(done.text, done.isError);
+  }
   if (name === "asset_search") return text(`Tool asset_search is not available for project ${project.name} (web-game).`, true);
   if (name === "generate_image") {
     const prompt = String(args.prompt);

@@ -13,6 +13,10 @@ const Share = lazy(async () => {
   await Promise.race([pageSettled, clicked]);
   return { default: (await import("./share.tsx")).Share };
 });
+// React Flow and the canvas load when the canvas is first opened.
+const Canvas = lazy(async () => ({ default: (await import("./canvas.tsx")).Canvas }));
+/** A phone looks at the canvas and runs nodes; moving and connecting them wants a pointer. */
+const narrow = () => window.matchMedia("(max-width: 700px)").matches;
 
 interface Playtest {
   at: string;
@@ -133,6 +137,8 @@ function Loaded({ project, paid }: { project: ProjectInfo; paid: Set<string> }) 
   }, [client, loadPlaytest, loadContents, fail]);
 
   const [shareWanted, setShareWanted] = useState(false);
+  const [view, setView] = useState<"game" | "canvas">("game");
+  const [canvasOpened, setCanvasOpened] = useState(false);
 
   const playtestNow = async () => {
     setPlaying(true);
@@ -175,10 +181,32 @@ function Loaded({ project, paid }: { project: ProjectInfo; paid: Set<string> }) 
       {failed && <p className="mb-3 text-[13px] text-danger">{failed}</p>}
       <div className="grid grid-cols-[minmax(0,1fr)_380px] items-start gap-6 max-[900px]:grid-cols-1">
         <div>
-          <div className="aspect-[16/10] overflow-hidden rounded-[10px] bg-black outline -outline-offset-1 outline-hairline">
-            {preview && <iframe src={preview} title={project.name} className="size-full border-0" allow="autoplay; fullscreen; gamepad" />}
+          <Tabs
+            value={view}
+            onValueChange={(value) => {
+              setView(value as "game" | "canvas");
+              if (value === "canvas") setCanvasOpened(true);
+            }}
+          >
+            <TabsList variant="pill" className="mb-2.5">
+              <TabsTrigger value="game">Game</TabsTrigger>
+              <TabsTrigger value="canvas">Canvas</TabsTrigger>
+            </TabsList>
+          </Tabs>
+          {/* Hidden, not unmounted: the game keeps running and the canvas keeps its place. */}
+          <div className={view === "game" ? undefined : "hidden"}>
+            <div className="aspect-[16/10] overflow-hidden rounded-[10px] bg-black outline -outline-offset-1 outline-hairline">
+              {preview && <iframe src={preview} title={project.name} className="size-full border-0" allow="autoplay; fullscreen; gamepad" />}
+            </div>
+            <Report root={project.root} playtest={playtest} error={playError} playing={playing} />
           </div>
-          <Report root={project.root} playtest={playtest} error={playError} playing={playing} />
+          {canvasOpened && (
+            <div className={view === "canvas" ? "h-[calc(100vh-126px)] min-h-[440px] max-[900px]:h-[70vh]" : "hidden"}>
+              <Suspense fallback={<Spinner className="m-6" />}>
+                <Canvas client={client} root={project.root} phone={narrow()} />
+              </Suspense>
+            </div>
+          )}
         </div>
         {/* As tall as the window beside the game, so the chat's field stays in view; below it on a phone. */}
         <div className="flex h-[calc(100vh-84px)] min-h-[480px] flex-col rounded-[10px] bg-surface p-3 min-[901px]:sticky min-[901px]:top-3 max-[900px]:h-[75vh]">
