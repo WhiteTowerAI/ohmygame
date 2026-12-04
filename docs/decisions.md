@@ -2,6 +2,23 @@
 
 Newest first. Each entry: the decision, why, and what it replaces.
 
+## 2026-12-05
+
+- **A plugin is a folder with `omg-plugin.json`: catalog entries, and optionally
+  Skills, a web panel and templates.** Entries are an ES module exporting entry
+  definitions like the engine's own, run in a child Node process per plugin with
+  a small `host` (fetch limited to the declared hosts, with the key added by the
+  engine; progress; the project; saving media). A provider is an entry with
+  `provides: "image" | …`, an asset source one with `provides: "assets"`; an MCP
+  server can stand in for the module. Secrets live in the keychain; installing
+  shows the hosts, secrets and riskiest entry and needs `--yes`. Why: the 39
+  plugins in the plugin repository use 13 of the old system's contribution
+  points, four of them for two thirds of the uses, and all of those fit
+  (experiments/H10/RESULT.md). Model abilities come from a `models` entry, not
+  the manifest. Coding agents, hooks, themes and the unused preview and canvas
+  points are left out. Replaces nothing yet; old plugins still work through the
+  bridge.
+
 ## 2026-12-04
 
 - **The web UI copies OhMyGame's: its tokens, components and layout.**
