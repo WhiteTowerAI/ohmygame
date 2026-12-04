@@ -408,10 +408,12 @@ conversation.
   call is refused with a message saying so, since nothing would show its
   result. Questions a subagent asks are answered empty.
 - **Background terminals.** A command still running when its turn ends
-  becomes a terminal task. Its end arrives later on the ended turn; the
-  driver also checks `thread/backgroundTerminals/list`, since Codex can end
-  a turn without reporting the end of a command whose shell already exited.
-  **Stop task** terminates the command.
+  becomes a terminal task, and its call in the turn shows that it carries on
+  in the background rather than as unfinished; a turn the person stopped
+  leaves its calls stopped. The command's end arrives later on the ended turn;
+  the driver also checks `thread/backgroundTerminals/list`, since Codex can
+  end a turn without reporting the end of a command whose shell already
+  exited. **Stop task** terminates the command.
 - **Plans.** Codex updates the conversation's checklist above the composer
   through `ohmygame_update_plan`. An empty list clears the checklist. OhMyGame
   selects this tool in its Codex threads, including when the user's Codex
