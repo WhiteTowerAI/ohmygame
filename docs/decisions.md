@@ -376,3 +376,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
 ## 2026-12-05 自己更新：和 install.sh 同一个地方，整个目录换掉
 
 `omg update` 从 `install.sh` 下载的地方（设置 `update.url`，默认 GitHub Releases 的 latest）拿 `omg-<系统>-<架构>.version`，比当前的 `lib/omg/VERSION` 新才下 `.tar.gz` 和 `.sha256`；校验通过后解到安装目录旁边，两次改名换上，失败就原样不动。换完引擎自己停，下一条命令起新的。只换安装目录：游戏和 `~/.ohmygame-next` 不动。从源码跑的引擎只报告，不更新（用 git）。装好的引擎每天看一次，结果放进 `omg status` 和设置页；不弹窗，不自己装。不做增量包和回滚版本：包只有几十 MB，坏了重装。签名要维护者的证书，没做。下载只走 HTTPS，本机和局域网可以 http（真机测试用）。
+
+## 2026-12-05 插件起程序：在 manifest 里列出来，由引擎起
+
+引擎类插件（Godot）要起这台电脑上的程序，而插件的进程在 Node 权限模型里起不了子进程。不放开权限，而是加 `programs`：插件写出程序的名字和去哪找，`host.run` 让引擎在项目文件夹里起它（参数是数组，不经 shell；环境去掉 `OMG_*`；有超时、能取消、输出截断）。装的时候预览写明会起什么。程序本身不受限制，这一点和旧版一样，靠的是人看过预览再装。同时加 `web`：插件说明哪种项目（根上有某个文件）从哪个文件夹玩、哪个条目构建，预览、试玩、分享在项目改过后先构建；判断「改过」只看非点开头的文件比构建的 `index.html` 新，Godot 的 `.godot/` 缓存不算。Godot 的网页导出模板放在插件自己的文件夹，导出时把 Godot 的 HOME 和 XDG 目录指过去，不碰这个人的 Godot 文件夹。

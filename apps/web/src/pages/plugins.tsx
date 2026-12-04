@@ -25,6 +25,8 @@ interface Installed {
   source: string;
   description?: string;
   network?: string[];
+  /** Programs on this computer it starts (Godot). */
+  programs?: string[];
   ui?: boolean;
   /** Entry names; their commands come from the catalog. */
   entries: string[];
@@ -41,6 +43,7 @@ interface Preview {
   source: string;
   replaces?: string;
   network: string[];
+  programs?: string[];
   keyNotes: Record<string, string>;
   code: boolean;
   templates?: { name: string; title: string }[];
@@ -223,6 +226,12 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
             <dd>{plugin.source}</dd>
             <dt>{t("plugins.reaches")}</dt>
             <dd>{plugin.network?.length ? plugin.network.join(", ") : t("plugins.noHosts")}</dd>
+            {plugin.programs?.length ? (
+              <>
+                <dt>{t("plugins.runs")}</dt>
+                <dd>{plugin.programs.join(", ")}</dd>
+              </>
+            ) : null}
             {plugin.ui ? (
               <>
                 <dt>{t("plugins.panel")}</dt>
@@ -365,6 +374,12 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
             <dd>{preview.source}</dd>
             <dt>{t("plugins.reaches")}</dt>
             <dd>{preview.network.length ? preview.network.join(", ") : t("plugins.noHosts")}</dd>
+            {preview.programs?.length ? (
+              <>
+                <dt>{t("plugins.runs")}</dt>
+                <dd>{preview.programs.join(", ")}</dd>
+              </>
+            ) : null}
             <dt>{t("plugins.keys")}</dt>
             <dd>{keys.length ? keys.map(([key, about]) => <div key={key}><span className="plugins-mono">{key}</span> · {about}</div>) : t("plugins.noKeys")}</dd>
             {preview.templates?.length ? (

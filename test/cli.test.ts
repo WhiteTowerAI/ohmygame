@@ -183,6 +183,26 @@ describe("with the engine", () => {
     expect(omg("plugin", "remove", "kit", "--yes").code).toBe(0);
   });
 
+  test("a plugin that runs a program: Godot's template, headless runs, and omg play on its web export", () => {
+    // Its own engine, whose PATH has a fake godot first.
+    const godotHome = path.join(home, "godot-home");
+    const bin = path.join(godotHome, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(path.join(bin, "godot"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-godot.ts"))} "$@"\n`, { mode: 0o755 });
+    const godot = (...args: string[]) => run({ home: godotHome, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
+    try {
+      expect(godot("plugin", "add", path.join(root, "plugins/godot"), "--yes").code).toBe(0);
+      expect(godot("new", "space", "--template", "godot/2d").stdout).toContain("Made space from the Godot 2D template:");
+      const inGame = (...args: string[]) => run({ home: godotHome, cwd: path.join(godotHome, "space"), env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
+      expect(inGame("godot", "run", "--frames", "10")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Ran 10 frames with no errors \(exit 0\)\./) });
+      const played = inGame("play", "--settle", "100");
+      expect(played).toMatchObject({ code: 0, stdout: expect.stringContaining('Played "Godot game"') });
+      expect(existsSync(path.join(godotHome, "space/.ohmygame/build/web/index.html"))).toBe(true);
+    } finally {
+      godot("stop", "--no-start");
+    }
+  }, 60_000);
+
   test("omg chat sends a message and shows the chat", () => {
     const game = path.join(home, "chat-game");
     mkdirSync(game);

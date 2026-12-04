@@ -32,6 +32,8 @@ export interface GameContents {
   bytes: number;
   /** The build command, for games that have one. */
   build?: string;
+  /** Built by a plugin (project/web.ts), which builds again only when the game changed. */
+  plugin?: string;
 }
 
 interface PackageJson {
@@ -70,8 +72,12 @@ async function buildScript(root: string): Promise<string | undefined> {
   return `${packageManager(root)} run build`;
 }
 
-/** What sharing `root` would upload, without building: the last build for games with a build script. */
-export async function gameContents(root: string): Promise<GameContents> {
+/** What sharing `root` would upload, without building: the last build for games with a build script or a plugin's build. */
+export async function gameContents(root: string, web?: { folder: string; command: string; plugin: string }): Promise<GameContents> {
+  if (web) {
+    const built = existsSync(path.join(web.folder, "index.html"));
+    return built ? { source: "build", folder: web.folder, build: web.command, plugin: web.plugin, ...(await sized(web.folder, false)) } : { source: "unbuilt", folder: web.folder, build: web.command, plugin: web.plugin, files: [], bytes: 0 };
+  }
   const build = await buildScript(root);
   if (build) {
     for (const folder of BUILD_FOLDERS) {

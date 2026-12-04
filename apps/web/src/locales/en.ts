@@ -148,6 +148,7 @@ export default {
     source: "Source",
     reaches: "Reaches",
     noHosts: "No hosts",
+    runs: "Runs",
     noKeys: "None",
     panel: "Panel",
     panelHint: "Add it with + in a project",

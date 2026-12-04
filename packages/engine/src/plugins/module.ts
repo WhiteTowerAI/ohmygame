@@ -16,6 +16,7 @@ import { findProject, projectRoot } from "../project/paths.ts";
 import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { Secret } from "../secrets.ts";
 import { allowedHost, checkEntry, entryPrefix, type Manifest, MANIFEST, readManifest } from "./manifest.ts";
+import { findProgram, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, PluginProcess, toResult } from "./runner.ts";
 
 const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
@@ -123,7 +124,8 @@ export function pluginsModule(): EngineModule {
           continue;
         }
         const length = Number(response.headers.get("content-length") ?? 0);
-        if (length > MAX_RESPONSE) throw new Error("host.fetch: the response is larger than 100 MB");
+        // A HEAD answer carries the size of what a GET would send, and no body.
+        if (method !== "HEAD" && length > MAX_RESPONSE) throw new Error("host.fetch: the response is larger than 100 MB");
         const bytes = new Uint8Array(await response.arrayBuffer());
         if (bytes.length > MAX_RESPONSE) throw new Error("host.fetch: the response is larger than 100 MB");
         // The public part of the address only: a key in the query stays here.
@@ -174,6 +176,19 @@ export function pluginsModule(): EngineModule {
                   const target = await writeInside(inProject(project, "host.write", file), path.normalize(file), body);
                   saved.push(target);
                   return target;
+                },
+                exec: async (request, signal) => {
+                  const program = manifest.programs[request.program];
+                  if (!program) throw new Error(`host.run: ${request.program} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
+                  const executable = findProgram(program);
+                  if (!executable) throw new EngineError("unavailable", `${name} needs ${request.program} (${program.about}), and it isn't on this computer. Looked for: ${program.find.join(", ")}.`);
+                  // In the project, or (outside one: `godot --version`) the temp folder.
+                  return runProgram(executable, request, project ?? os.tmpdir(), signal, (line) => context.progress(line));
+                },
+                which: async (program) => {
+                  const known = manifest.programs[program];
+                  if (!known) throw new Error(`host.which: ${program} isn't one of the plugin's "programs"`);
+                  return findProgram(known) ?? null;
                 },
                 read: async (file) => {
                   const root = inProject(project, "host.read", file);
@@ -255,6 +270,7 @@ export function pluginsModule(): EngineModule {
         `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version} from ${source}: ${manifest.description}`,
         `Reaches: ${manifest.network.join(", ") || "no hosts"} (through the engine, which adds its keys there)`,
         `Keys: ${Object.entries(manifest.secrets).map(([key, about]) => `${key} (${about})`).join("; ") || "none"}`,
+        ...(Object.keys(manifest.programs).length ? [`Runs: ${Object.entries(manifest.programs).map(([program, { about }]) => `${program} (${about})`).join("; ")}, in the project's folder`] : []),
         manifest.entries ? "Its code runs on this computer and can read only its own folder; it isn't kept off the network. Install plugins you trust." : "It has no code.",
       ].join("\n");
 
@@ -305,6 +321,7 @@ export function pluginsModule(): EngineModule {
                 source: staged.source,
                 ...(earlier ? { replaces: earlier.version } : {}),
                 network: manifest.network,
+                programs: Object.keys(manifest.programs),
                 secrets: Object.keys(manifest.secrets),
                 keyNotes: manifest.secrets,
                 code: Boolean(manifest.entries),
@@ -343,7 +360,7 @@ export function pluginsModule(): EngineModule {
               name,
               version: installed.version,
               source: installed.source,
-              ...(current ? { description: current.manifest.description, network: current.manifest.network, ...(current.manifest.ui ? { ui: true } : {}) } : {}),
+              ...(current ? { description: current.manifest.description, network: current.manifest.network, programs: Object.keys(current.manifest.programs), ...(current.manifest.ui ? { ui: true } : {}) } : {}),
               entries: current?.entries ?? [],
               templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
               keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),

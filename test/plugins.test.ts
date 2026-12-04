@@ -1,14 +1,14 @@
 // Plugins: installing from a folder or a GitHub release, their entries in the catalog, the child process's
 // limits, and keys that only the engine puts into requests to the plugin's own hosts.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
-import { pluginsModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { pluginsModule, previewModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
 let source: string;
@@ -226,6 +226,77 @@ describe("the ElevenLabs plugin", () => {
     expect(await commands()).toEqual(expect.arrayContaining(["elevenlabs speak", "elevenlabs sound", "elevenlabs music", "elevenlabs transcribe", "elevenlabs voices"]));
     await expect(client().run("elevenlabs_voices", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config elevenlabs apiKey <value>" } });
     await expect(client().run("elevenlabs_speak", { text: "hi" }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+  });
+});
+
+describe("the Godot plugin", () => {
+  const PATH = process.env.PATH;
+  let log: string;
+  beforeEach(() => {
+    // A fake godot first on the PATH, where the plugin looks for it.
+    const bin = path.join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "godot"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-godot.ts"))} "$@"\n`, { mode: 0o755 });
+    log = path.join(home, "godot.log");
+    process.env.PATH = `${bin}${path.delimiter}${PATH}`;
+    process.env.FAKE_GODOT_LOG = log;
+    process.env.OMG_SOMETHING = "engine only";
+  });
+  afterEach(() => {
+    process.env.PATH = PATH;
+    delete process.env.FAKE_GODOT_LOG;
+    delete process.env.FAKE_GODOT_NO_TEMPLATES;
+    delete process.env.OMG_SOMETHING;
+  });
+  const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+
+  test("says it runs Godot, starts projects from its template, runs them and reports Godot's errors", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule()] });
+    const preview = ((await client().run("plugin_add", { source: path.resolve("plugins/godot") }).catch((cause: unknown) => cause)) as ConfirmRequired).confirm;
+    expect(preview.text).toContain("Runs: godot (Godot 4.3 or later, from godotengine.org), in the project's folder");
+    expect(preview.text).toContain("Templates: godot/2d");
+    expect(preview.data).toMatchObject({ programs: ["godot"] });
+    await client().run("plugin_add", { source: path.resolve("plugins/godot") }, { yes: true });
+    const folder = path.join(home, "space");
+    await client(home).run("project_new", { folder, template: "godot/2d" });
+    expect(["project.godot", "main.gd", "main.tscn", "export_presets.cfg", "AGENTS.md", "ohmygame.json"].every((file) => existsSync(path.join(folder, file)))).toBe(true);
+    expect(existsSync(path.join(folder, "template.json"))).toBe(false);
+
+    expect((await client(folder).run("godot_status", {})).text).toBe(`Godot 4.6.1.stable: ${path.join(home, "bin", "godot")}\nWeb templates: Godot's own if it has them; \`omg godot templates\` gets them otherwise.`);
+    const ran = await client(folder).run("godot_run", { args: ["--level", "2"] });
+    expect(ran.text).toBe("Ran 60 frames with no errors (exit 0).\nOutput:\nGame started\nargs: --level 2\nframes: 60, OMG_ variables: 0");
+    writeFileSync(path.join(folder, "main.gd"), "extends Node2D\n\nBUG\n");
+    expect((await client(folder).run("godot_run", { frames: 5 })).text).toMatch(/^1 error in 5 frames \(exit 1\):\nSCRIPT ERROR: Parse Error: Unexpected identifier "BUG" in class body\. \(at: GDScript::reload \(res:\/\/main\.gd:3\)\)\n/);
+
+    await client(folder).run("godot_open", {});
+    for (let tries = 0; tries < 50 && !existsSync(path.join(folder, "editor-opened")); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(existsSync(path.join(folder, "editor-opened"))).toBe(true);
+  });
+
+  test("the preview plays the web export, made again only when the project changed; missing templates say what to do", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule()] });
+    await client().run("plugin_add", { source: path.resolve("plugins/godot") }, { yes: true });
+    const folder = path.join(home, "space");
+    await client(home).run("project_new", { folder, template: "godot/2d" });
+    const exports = () => calls().filter((call) => call.includes("--export-release")).length;
+
+    const served = (await client(folder).run("preview", {})).data as { url: string };
+    expect(await (await fetch(served.url)).text()).toContain("<title>Godot game</title>");
+    expect(exports()).toBe(1);
+    await client(folder).run("preview", {});
+    expect(exports()).toBe(1);
+    const later = new Date(Date.now() + 5000);
+    utimesSync(path.join(folder, "main.gd"), later, later);
+    await client(folder).run("preview", {});
+    expect(exports()).toBe(2);
+
+    process.env.FAKE_GODOT_NO_TEMPLATES = "1";
+    await expect(client(folder).run("godot_export", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("`omg godot templates` downloads the 18 MB") } });
+    // A project without the Web preset gets one; the others stay.
+    delete process.env.FAKE_GODOT_NO_TEMPLATES;
+    writeFileSync(path.join(folder, "export_presets.cfg"), '[preset.0]\n\nname="Linux"\nplatform="Linux"\n');
+    await client(folder).run("godot_export", {});
+    expect(readFileSync(path.join(folder, "export_presets.cfg"), "utf8")).toMatch(/name="Linux"[\s\S]*\[preset\.1\]\n\nname="Web"/);
   });
 });
 

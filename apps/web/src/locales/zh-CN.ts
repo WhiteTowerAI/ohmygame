@@ -149,6 +149,7 @@ const zhCN: typeof en = {
     source: "来源",
     reaches: "访问",
     noHosts: "不联网",
+    runs: "运行",
     noKeys: "无",
     panel: "面板",
     panelHint: "在项目里用 + 添加",

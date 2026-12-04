@@ -11,6 +11,7 @@ import { defineEntry, type CallContext } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/paths.ts";
+import { ensureWebBuild, webBuildOf } from "../project/web.ts";
 import { Cloud, CloudError } from "./cloud.ts";
 import { buildGame, formatBytes, gameContents, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
 import { gameSdkSetup, gameService, sharedManifest } from "./sdk.ts";
@@ -54,8 +55,9 @@ async function gameTitle(root: string): Promise<string> {
 
 export function describeContents(contents: GameContents, root: string): string {
   if (contents.source === "unbuilt")
-    return `The game hasn't been built yet. Sharing runs \`${contents.build}\` first, then shares what it puts in dist/, build/ or out/.`;
-  const from = contents.source === "build" ? `the last build in ${path.relative(root, contents.folder)}/ (sharing runs \`${contents.build}\` again first)` : "the game's folder";
+    return `The game hasn't been built yet. Sharing runs \`${contents.build}\` first, then shares what it puts in ${contents.plugin ? `${path.relative(root, contents.folder)}/` : "dist/, build/ or out/"}.`;
+  const again = contents.plugin ? `sharing runs \`${contents.build}\` again first if the game changed` : `sharing runs \`${contents.build}\` again first`;
+  const from = contents.source === "build" ? `the last build in ${path.relative(root, contents.folder)}/ (${again})` : "the game's folder";
   const lines = [`${contents.files.length} file${contents.files.length === 1 ? "" : "s"}, ${formatBytes(contents.bytes)}, from ${from}:`];
   const width = Math.max(...contents.files.slice(0, LISTED).map((file) => file.path.length));
   for (const file of contents.files.slice(0, LISTED)) lines.push(`  ${file.path.padEnd(width)}  ${formatBytes(file.bytes)}`);
@@ -69,7 +71,7 @@ const who = (user: { name?: string; email?: string; id: string }) => user.name ?
 const visibility = (listed: boolean | undefined) => (listed ? "Listed: anyone can find it in OhMyGame's community." : "Unlisted: only people with the link can find it.");
 
 export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModule {
-  return ({ catalog, config, account }) => {
+  return ({ home, catalog, config, account }) => {
     const cloud = new Cloud(config, account, options.fetch);
     /** The earlier share, if it was to this cloud by this account. */
     const earlier = async (root: string, publisherId: string, url: string) => {
@@ -86,7 +88,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
     const preview = async (cwd: string | undefined, publishing: boolean) => {
       const root = await projectRoot(cwd ?? process.cwd());
       const { url, user } = cloud.ready();
-      const contents = await gameContents(root);
+      const contents = await gameContents(root, await webBuildOf(home, catalog, root));
       const before = await earlier(root, user.id, url);
       const title = before?.title ?? (await gameTitle(root));
       const head = publishing
@@ -104,8 +106,9 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
     const upload = async (cwd: string | undefined, context: CallContext) => {
       const root = await projectRoot(cwd ?? process.cwd());
       const { url: cloudUrl, user } = cloud.ready();
-      let contents = await gameContents(root);
-      if (contents.build) {
+      const web = await ensureWebBuild(home, catalog, root, context);
+      let contents = await gameContents(root, web);
+      if (contents.build && !web) {
         context.progress(`Building: ${contents.build}`);
         await buildGame(root, context.signal);
         contents = await gameContents(root);

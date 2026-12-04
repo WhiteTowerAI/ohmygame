@@ -1,6 +1,6 @@
 # 插件
 
-一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](../experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)（模型商，要密钥）、[`plugins/fal/`](../plugins/fal/)（图片、视频、3D、音效，走 fal.ai 的队列）、[`plugins/openai/`](../plugins/openai/)（GPT Image）、[`plugins/pixel-sprites/`](../plugins/pixel-sprites/)（素材来源，下载数据到 `host.data`，带面板）。
+一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](../experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)（模型商，要密钥）、[`plugins/fal/`](../plugins/fal/)（图片、视频、3D、音效，走 fal.ai 的队列）、[`plugins/openai/`](../plugins/openai/)（GPT Image）、[`plugins/pixel-sprites/`](../plugins/pixel-sprites/)（素材来源，下载数据到 `host.data`，带面板）、[`plugins/godot/`](../plugins/godot/)（引擎类：起 Godot、模板、网页导出）。
 
 ## omg-plugin.json
 
@@ -21,6 +21,8 @@
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。
 - `ui`：一个自带样式和脚本的 HTML 文件，项目页「+」菜单里多一个以插件命名的面板。见下面「面板」。
 - `templates`：一个文件夹，里面每个子文件夹是一个 `omg new` 的模板，见下面「模板」。
+- `programs`：`host.run` 能起的这台电脑上的程序，名字 → `{ "about": "是什么、去哪装", "find": [...] }`。`find` 里不带 `/` 的在 PATH 里找，带的是路径（`~/` 是家目录），用第一个找到的。见下面「起程序」。
+- `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目根上有 `when` 这个文件时，预览、`omg play`、`omg share` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
 - 别的字段不认识就忽略，新插件在旧引擎上也能装。
 
 ## 条目模块
@@ -55,6 +57,8 @@ export default [
 - `host.progress(message, fraction?)`：任务进度，各个界面实时看到。
 - `host.signal`：任务取消时中止。
 - `host.project`：项目的路径，不在项目里时没有。
+- `host.run(program, args, { timeoutMs?, background?, env? })`：起 `programs` 里的一个程序，返回 `{ exitCode, output }`（输出最后 4 万字）；输出的最后一行自动当进度。在项目文件夹里跑（不在项目里时在临时文件夹），环境是这个人的，去掉引擎自己的 `OMG_*`。默认 2 分钟超时，最多 30 分钟；任务取消时停掉。`background: true` 只起不等（编辑器），返回 `{ started, pid }`。
+- `host.which(program)`：程序在哪，没有是 `null`。
 
 ## 面板
 
@@ -110,6 +114,12 @@ const call = (entry, input = {}) =>
 - 网页侧栏的「插件」（`/plugins`）做同样的事：列出装了的（版本、来源、会去的主机、命令、面板、问题），「添加插件」先显示预览再装，卸载，填密钥（不进 shell 历史，填完页面不再显示）。从配对的手机打开时只能看：密钥不该在局域网里传。
 - `omg plugin remove <插件>`：删文件夹和它的密钥。
 
+## 起程序
+
+插件自己的进程起不了子进程，要用这台电脑上的程序（Godot、Aseprite、Blender）就在 `programs` 里写出来，由引擎替它起。装的时候预览里有一行「Runs: godot (…), in the project's folder」。程序是这个人自己装的，能做的事不受插件的限制：所以只列真要用的。
+
+[`plugins/godot/`](../plugins/godot/)：`omg godot run`（无窗口跑若干帧，报脚本错误和位置）、`export`（网页导出，`web` 用它）、`open`（打开编辑器）、`status`、`templates`（Godot 没有网页导出模板时，从官方发布的 1 GB 包里按范围只读网页用的两个文件，约 18 MB，放在插件自己的文件夹；导出时把 Godot 的 HOME 指过去）；模板 `godot/2d` 带一份 `AGENTS.md` 教 Agent 用这些命令。和旧版比：旧版 951 行（代码、manifest、工具 schema、两种语言），外加一个 npx 起的 Godot MCP；Next 272 行（`entries.mjs` 257 + manifest 15），引擎加了 150 行（`programs.ts`、`project/web.ts`）。没搬：Godot MCP 的建场景工具（Agent 直接改 `.tscn` 和 `.gd`，`run` 报错）、Windows 上找 Godot、设置里选 Godot 的路径（按 PATH 和常见位置找）。
+
 ## 生成（M8）
 
 模型商不另起一套接口：**一个生成就是一个带 `provides` 的条目**，模型能做什么就写在它的输入 Schema 里。
@@ -126,4 +136,5 @@ const call = (entry, input = {}) =>
 
 ## 还没做
 
-- `skills` 和 MCP 形式的 `entries`（H10 草案里的）还没实现。
+- `skills` 和 MCP 形式的 `entries`（H10 草案里的）还没实现；要教 Agent 的先写进模板的 `AGENTS.md`（Godot 这样做）。
+- 程序的路径不能手动指定：找不到就装到常见位置或放进 PATH。

@@ -29,6 +29,22 @@ export interface Manifest {
   ui?: string;
   /** A folder of templates for `omg new`, one folder each, as the engine's own (docs/plugins.zh-CN.md). */
   templates?: string;
+  /** Programs on this computer `host.run` may start: name → what it is and where to look for it. */
+  programs: Record<string, Program>;
+  /** Games this plugin builds for the web: a project with the file `when` at its top plays from `folder`, which the entry `build` makes. */
+  web?: WebSpec;
+}
+
+export interface Program {
+  about: string;
+  /** Names looked up on the PATH, or paths (`~/` is the home folder); the first found is used. */
+  find: string[];
+}
+
+export interface WebSpec {
+  when: string;
+  build: string;
+  folder: string;
 }
 
 /** One entry as the plugin's module exports it, without its `run`. */
@@ -88,7 +104,20 @@ export async function readManifest(folder: string): Promise<Manifest> {
     if (typeof raw.templates !== "string" || !path.resolve(folder, raw.templates).startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "templates" must be a folder inside the plugin's folder`);
     templates = raw.templates;
   }
-  return { name, version: text("version"), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(ui ? { ui } : {}), ...(templates ? { templates } : {}) };
+  const programs = (raw.programs ?? {}) as Record<string, Partial<Program>>;
+  if (typeof programs !== "object" || Array.isArray(programs)) throw bad(`${MANIFEST} "programs" must map names to { about, find }`);
+  for (const [key, value] of Object.entries(programs))
+    if (!PLUGIN_NAME.test(key) || typeof value?.about !== "string" || !Array.isArray(value.find) || !value.find.length || !value.find.every((place) => typeof place === "string" && place.trim()))
+      throw bad(`Program "${key}" needs a lowercase name, "about" (what it is) and "find" (names or paths to look for)`);
+  let web: WebSpec | undefined;
+  if (raw.web !== undefined) {
+    const spec = raw.web as Partial<WebSpec>;
+    const inside = (value: unknown) => typeof value === "string" && !!value.trim() && !path.isAbsolute(value) && !value.split(/[\\/]/).includes("..");
+    if (!spec || !inside(spec.when) || /[\\/]/.test(spec.when!) || typeof spec.build !== "string" || !ENTRY_NAME.test(spec.build) || !inside(spec.folder))
+      throw bad(`${MANIFEST} "web" needs "when" (a file at a project's top), "build" (one of its entries) and "folder" (where the build goes, inside the project)`);
+    web = { when: spec.when!, build: spec.build, folder: spec.folder! };
+  }
+  return { name, version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(ui ? { ui } : {}), ...(templates ? { templates } : {}) };
 }
 
 /** The snake_case prefix of a plugin's entries. */

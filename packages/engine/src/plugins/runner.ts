@@ -1,7 +1,8 @@
 // Runs one plugin's code in its own Node process. Node's permission model lets it read only its own folder: no
 // other files, no child processes. It can't be kept off the network, so the guarantee is about keys: the plugin
 // never holds one. `host.fetch` goes through the engine, which only reaches the hosts the manifest lists and
-// puts `{{secret:name}}` in for the plugin there.
+// puts `{{secret:name}}` in for the plugin there. `host.run` too: the engine starts the programs the manifest lists
+// (Godot, say), in the project's folder.
 import { type ChildProcess, spawn } from "node:child_process";
 import type { CallResult } from "@omg/protocol";
 import { EngineError } from "../errors.ts";
@@ -69,6 +70,8 @@ process.on("message", async (message) => {
     save: (file, body) => ask({ type: "save", run, file: String(file), body: bytes(body) }),
     read: (file) => ask({ type: "read", run, file: String(file) }),
     write: (file, body) => ask({ type: "write", run, file: String(file), body: bytes(body) }),
+    run: (program, args = [], options = {}) => ask({ type: "exec", run, program: String(program), args: args.map(String), options }),
+    which: (program) => ask({ type: "which", run, program: String(program) }),
   };
   try {
     const entry = byName.get(message.entry);
@@ -108,6 +111,15 @@ export interface FetchAnswer {
   body: Uint8Array;
 }
 
+export interface ExecRequest {
+  program: string;
+  args: string[];
+  options: { timeoutMs?: number; background?: boolean; env?: Record<string, string> };
+}
+
+/** A program's run: its exit code and the end of what it printed; or, started in the background, its pid. */
+export type ExecAnswer = { exitCode: number | null; output: string } | { started: true; pid: number };
+
 /** What a run may ask the engine for. */
 export interface RunHooks {
   signal: AbortSignal;
@@ -117,6 +129,8 @@ export interface RunHooks {
   save(file: string, body: Uint8Array): Promise<string>;
   read(file: string): Promise<Uint8Array>;
   write(file: string, body: Uint8Array): Promise<string>;
+  exec(request: ExecRequest, signal: AbortSignal): Promise<ExecAnswer>;
+  which(program: string): Promise<string | null>;
 }
 
 type Message =
@@ -128,7 +142,9 @@ type Message =
   | ({ type: "fetch"; run: number; id: number } & FetchRequest)
   | { type: "save"; run: number; id: number; file: string; body?: Uint8Array }
   | { type: "read"; run: number; id: number; file: string }
-  | { type: "write"; run: number; id: number; file: string; body?: Uint8Array };
+  | { type: "write"; run: number; id: number; file: string; body?: Uint8Array }
+  | ({ type: "exec"; run: number; id: number } & ExecRequest)
+  | { type: "which"; run: number; id: number; program: string };
 
 interface Running {
   hooks: RunHooks;
@@ -261,6 +277,8 @@ export class PluginProcess {
     else if (message.type === "save") void answer(running.hooks.save(message.file, message.body ?? new Uint8Array()));
     else if (message.type === "read") void answer(running.hooks.read(message.file));
     else if (message.type === "write") void answer(running.hooks.write(message.file, message.body ?? new Uint8Array()));
+    else if (message.type === "exec") void answer(running.hooks.exec({ program: message.program, args: Array.isArray(message.args) ? message.args.map(String) : [], options: message.options ?? {} }, running.hooks.signal));
+    else if (message.type === "which") void answer(running.hooks.which(message.program));
   }
 }
 

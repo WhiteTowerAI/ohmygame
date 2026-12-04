@@ -1,5 +1,6 @@
 // Previews: the engine serves a project's folder on 127.0.0.1 so a browser,
-// `omg play` or a phone (later) can open the game. One server per project.
+// `omg play` or a phone (later) can open the game. One server per project. A game a plugin builds for the web
+// (project/web.ts) is served from its build, made first when the project changed.
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Type } from "typebox";
@@ -8,6 +9,7 @@ import { serveFile } from "../files.ts";
 import type { LanAccess } from "../lan.ts";
 import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
+import { ensureWebBuild } from "../project/web.ts";
 import { listPlaytests, parseSteps, play, type PlayReport, STEP_HELP } from "./play.ts";
 
 export interface Preview {
@@ -25,6 +27,8 @@ interface Listening {
 export class Previews {
   readonly #servers = new Map<string, Listening>();
   readonly #lanServers = new Map<string, Listening>();
+  /** What each project's preview serves, when not the project's folder. */
+  readonly #served = new Map<string, string>();
   readonly #onRequest: () => void;
   readonly #lan: LanAccess | undefined;
 
@@ -35,7 +39,9 @@ export class Previews {
     lan?.onChange(() => void this.#followLan());
   }
 
-  async open(root: string): Promise<Preview> {
+  async open(root: string, folder?: string): Promise<Preview> {
+    if (folder) this.#served.set(root, folder);
+    else this.#served.delete(root);
     if (!this.#servers.has(root)) this.#servers.set(root, await this.#listen(root, "127.0.0.1"));
     await this.#openOnLan(root);
     return this.get(root)!;
@@ -55,6 +61,7 @@ export class Previews {
     const known = this.#servers.get(root);
     if (!known) return false;
     this.#servers.delete(root);
+    this.#served.delete(root);
     await Promise.all([stop(known), this.#closeOnLan(root)]);
     return true;
   }
@@ -71,7 +78,7 @@ export class Previews {
         return;
       }
       this.#onRequest();
-      void serveFile(root, request.url ?? "/", response);
+      void serveFile(this.#served.get(root) ?? root, request.url ?? "/", response);
     });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -109,7 +116,7 @@ function stop({ server }: Listening): Promise<void> {
 }
 
 export function previewModule(): EngineModule {
-  return ({ catalog, activity, lan }) => {
+  return ({ home, catalog, activity, lan }) => {
     const previews = new Previews(activity, lan);
     catalog.register(
       defineEntry({
@@ -117,7 +124,7 @@ export function previewModule(): EngineModule {
         command: ["preview"],
         summary: "Serve this project's folder and print its address",
         description:
-          "Serves the project (the nearest folder with ohmygame.json, or this folder) on this computer, so a browser or `omg play` can open the game. Running it again gives the same address; files are read fresh on every request. Previews stop with the engine.",
+          "Serves the project (the nearest folder with ohmygame.json, or this folder) on this computer, so a browser or `omg play` can open the game; a game a plugin builds (Godot) is built first when it changed, and its build is served. Running it again gives the same address; files are read fresh on every request. Previews stop with the engine.",
         risk: "write",
         scope: "project",
         input: Type.Object({
@@ -129,7 +136,8 @@ export function previewModule(): EngineModule {
             const stopped = await previews.close(root);
             return { text: stopped ? `Stopped the preview of ${root}.` : "No preview was running for this project.", data: { stopped, root } };
           }
-          const preview = await previews.open(root);
+          const build = await ensureWebBuild(home, catalog, root, context);
+          const preview = await previews.open(root, build?.folder);
           return { text: preview.url, data: preview };
         },
       }),
@@ -152,7 +160,8 @@ export function previewModule(): EngineModule {
         async run(input, context) {
           const steps = parseSteps(input.step ?? []);
           const root = await projectRoot(context.cwd ?? process.cwd());
-          const preview = await previews.open(root);
+          const build = await ensureWebBuild(home, catalog, root, context);
+          const preview = await previews.open(root, build?.folder);
           const report = await play({
             url: new URL(input.path.replace(/^\/*/, ""), preview.url).href,
             root,
