@@ -128,15 +128,16 @@ page says whose it is under **Source** or **Publisher**.
   - A card is one button, a row on the page with no box behind it until
     hovered. It shows the plugin's icon, or its first letter, then its name
     with **Installed** at the end of the line when it is, two lines of its
-    description, and for a community plugin the publisher's avatar and
-    `@publisher` on a line of their own. With no box, a row taller than its
-    neighbour shows as space. **Beta** and what a provider makes are on the
-    plugin's page: nearly every plugin listed is Beta, and the sections already
-    sort providers by what they make.
+    description, and for a community plugin `@publisher`, after its avatar
+    when the main index gives one, on a line of its own. With no box, a row
+    taller than its neighbour shows as space. **Beta** is on the plugin's page:
+    nearly every plugin listed is Beta, and the sections already sort providers
+    by what they make.
   - A card opens the plugin's page in a dialog over the cards
     (`DiscoverDialog`), so they stay where they were. It hangs from a fixed
     top and shows without motion, so stepping keeps its controls where they
-    were; its height follows the page, and what doesn't fit scrolls inside. ← and → step to the
+    were; its height follows the page, and what doesn't fit scrolls inside (a
+    Skill's keeps one height, so its columns scroll by themselves). ← and → step to the
     plugin before or after it, in the picked section or All
     (`discoverSequence`); the arrows in its corner do too, unless a field, a
     menu or tabs have focus. The close button, Esc or a click outside
@@ -1871,8 +1872,8 @@ as `waiting: …`), so an app that is already the newest isn't offered it.
   installed plugin's (PNG, WebP or static SVG); a screenshot up to 1 MB as a
   PNG, JPEG or WebP. `GET /plugin-market/avatars/<id>` serves only an avatar
   the main index gives a repository, read from GitHub's avatar host
-  at 96 pixels, up to 256 KB, without following redirects. Avatars show only
-  in the dialog, so a card doesn't wait on GitHub.
+  at 96 pixels, up to 256 KB, without following redirects. A community row and
+  the plugin's page show it once it arrives; neither waits on GitHub.
 
 ## More manifest fields
 

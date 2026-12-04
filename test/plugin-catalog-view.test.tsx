@@ -299,7 +299,7 @@ describe("plugin catalog browsing", () => {
       const letter = card("Market popular").querySelector<HTMLElement>(".plugin-monogram")!;
       expect(letter.textContent).toBe("M");
       expect(letter.style.getPropertyValue("--monogram-hue")).toMatch(/^var\(--hue-[a-z]+\)$/);
-      // With one, its own icon, read from the package file mirror; a publisher's avatar is only on its page.
+      // With one, its own icon, read from the package file mirror; a publisher's avatar is never the tile.
       await vi.waitFor(() => expect(card("Market avatar").querySelector(".plugin-tile img")).toBeTruthy());
       expect(card("Market official").querySelector(".plugin-tile img")).toBeNull();
       expect(card("Market official").querySelector(".plugin-monogram")?.textContent).toBe("M");

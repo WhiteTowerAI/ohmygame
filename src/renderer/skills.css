@@ -656,6 +656,13 @@
   text-decoration-color: currentColor;
 }
 
+/* A Skill keeps the dialog at one height, as it was, so its columns scroll by
+   themselves and Install stays in view while the list scrolls. A plugin's page
+   lets the dialog follow its height instead. */
+.discover-dialog:has(.skills-open) {
+  height: min(600px, calc(100vh - max(48px, 9vh) - 40px));
+}
+
 /* What a card opens, in the Discover dialog (skill-discover.tsx): what it is and
    Install on the left, what's in it on the right, each scrolling by itself, so
    the dialog keeps its size whatever is open. One column when it's narrow. */
