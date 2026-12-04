@@ -33,7 +33,7 @@ cd "$(mktemp -d)" && omg new real-test && cd real-test
 | # | 做什么 | 应该看到 |
 | --- | --- | --- |
 | 5 | `omg login github`（或 google） | 浏览器打开授权页；授权后页面写「Signed in to OhMyGame as …」；终端写同样的名字 |
-| 6 | `omg whoami`；`ls -l "$OMG_HOME/account.json"` | 名字和邮箱；文件只有你能读写（`-rw-------`） |
+| 6 | `omg whoami --json`；`ls "$OMG_HOME"` | 名字和邮箱，`keptIn` 是 `macOS Keychain`；目录里没有 `account.json`。「钥匙串访问」里能搜到「OhMyGame Next」，账户是 `$OMG_HOME` 的路径 |
 | 7 | `omg logout`，再 `omg login 你的邮箱`，收到邮件后 `omg login 你的邮箱 --code <码>` | 两步都成功 |
 | 8 | 手机上点右上角头像 | 同一个账号（手机用电脑的登录） |
 
@@ -53,7 +53,7 @@ cd "$(mktemp -d)" && omg new real-test && cd real-test
 
 ```sh
 omg unshare --yes        # 链接失效
-omg logout
+omg logout              # 也删掉钥匙串里那一项
 omg unpair iPhone; omg unpair "iPhone 2"
 omg stop
 game="$(dirname "$PWD")"; cd ~ && rm -rf "$(dirname "$OMG_HOME")" "$game"

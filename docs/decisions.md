@@ -4,6 +4,14 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **The sign-in goes in the system keychain through its command-line tools,
+  else the private file.** `security` on macOS and `secret-tool` on Linux,
+  with the session passed on stdin, never as an argument others could see
+  in `ps`; no native module to ship (H6). One item per engine home (the
+  home's path is the account), so test homes never meet the real one. A
+  session that made it into the keychain is removed from the file; when the
+  keychain can't be used (no keyring, locked, no desktop session) the file
+  stays, as before. Read on first use, so the engine's start doesn't wait.
 - **`install.sh` installs per user and edits nothing it didn't make.** The
   package goes to `~/.local/share/omg` with links in `~/.local/bin`, so no
   admin rights; it prints the line to add to the PATH instead of editing

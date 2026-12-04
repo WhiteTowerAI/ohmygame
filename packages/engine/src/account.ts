@@ -1,16 +1,16 @@
 // The person's OhMyGame account, held by the engine (H7): signed in by a
-// browser callback to this engine (PKCE) or by an emailed code, kept in
-// <home>/account.json (readable only by this user) and refreshed before it
-// expires. Tokens never leave that file: no entry, event or log line shows
-// them. Frontends and paired phones use this one session.
+// browser callback to this engine (PKCE) or by an emailed code, kept in the
+// system's keychain (else <home>/account.json, readable only by this user;
+// see secrets.ts) and refreshed before it expires. Tokens never leave there:
+// no entry, event or log line shows them. Frontends and paired phones use
+// this one session.
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
-import path from "node:path";
 import { Type } from "typebox";
 import type { Config } from "./config.ts";
 import { defineEntry, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
+import { Secret } from "./secrets.ts";
 
 export const CALLBACK_PATH = "/auth/callback/";
 /** Refreshed when less than this is left, so a call never starts with a token about to lapse. */
@@ -53,23 +53,37 @@ export interface AccountAccess {
 }
 
 export class Account implements AccountAccess {
-  readonly #file: string;
+  readonly #secret: Secret;
   readonly #config: Config;
   readonly #fetch: typeof fetch;
-  #stored: Stored | undefined;
+  /** Read from the keychain when first needed: asking it takes a few milliseconds the engine's start shouldn't wait for. */
+  #loaded = false;
+  #session: Stored | undefined;
   #refreshing: Promise<string> | undefined;
   readonly #callbacks = new Map<string, (query: URLSearchParams) => Promise<AccountUser>>();
 
   constructor(home: string, config: Config, fetcher: typeof fetch = fetch) {
-    this.#file = path.join(home, "account.json");
+    this.#secret = new Secret(home, "account.json");
     this.#config = config;
     this.#fetch = fetcher;
-    this.#stored = this.#read();
+  }
+
+  get #stored(): Stored | undefined {
+    if (!this.#loaded) {
+      this.#session = this.#read();
+      this.#loaded = true;
+    }
+    return this.#session;
+  }
+
+  /** Where the session is kept, for people. */
+  get keptIn(): string {
+    return this.#secret.keptIn;
   }
 
   #read(): Stored | undefined {
     try {
-      const value = JSON.parse(readFileSync(this.#file, "utf8")) as Partial<Stored>;
+      const value = JSON.parse(this.#secret.read() ?? "") as Partial<Stored>;
       const ok = value.version === 1 && typeof value.service === "string" && typeof value.accessToken === "string" && typeof value.refreshToken === "string" && typeof value.expiresAt === "number" && typeof value.user?.id === "string";
       return ok ? (value as Stored) : undefined;
     } catch {
@@ -78,12 +92,11 @@ export class Account implements AccountAccess {
   }
 
   #write(stored: Stored | undefined): void {
-    this.#stored = stored;
-    if (!stored) return rmSync(this.#file, { force: true });
-    // Refresh tokens are used once: the new one must be on disk before anything else happens.
-    const temporary = `${this.#file}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(stored), { mode: 0o600 });
-    renameSync(temporary, this.#file);
+    this.#session = stored;
+    this.#loaded = true;
+    if (!stored) return this.#secret.delete();
+    // Refresh tokens are used once: the new one must be kept before anything else happens.
+    this.#secret.write(JSON.stringify(stored));
   }
 
   /** The sign-in service, from `auth.url` and `auth.key`. */
@@ -373,7 +386,7 @@ export function accountEntries(account: Account, engineUrl: () => string, openBr
       input: Type.Object({}),
       async run() {
         const user = account.user();
-        return user ? { text: `Signed in as ${describe(user)}.`, data: { signedIn: true, user } } : { text: "Not signed in. `omg login` signs in.", data: { signedIn: false } };
+        return user ? { text: `Signed in as ${describe(user)}.`, data: { signedIn: true, user, keptIn: account.keptIn } } : { text: "Not signed in. `omg login` signs in.", data: { signedIn: false } };
       },
     }),
   ];

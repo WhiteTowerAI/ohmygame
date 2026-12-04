@@ -81,5 +81,10 @@ builds use: `omg config set auth.url …`, `auth.key …` and `cloud.url …`. A
 package built with defaults has them already; `omg config set` still wins,
 and `omg config unset` goes back to the default.
 
+The sign-in is kept in the system's keychain (macOS Keychain, or the Secret
+Service through `secret-tool` on Linux), one item per engine home, else in
+`<home>/account.json` readable only by you. `OMG_KEYCHAIN=file` keeps it in
+the file; `OMG_KEYCHAIN=<path>` uses that macOS keychain file.
+
 `omg` exits 0 ok, 1 failed, 2 usage, 3 unavailable, 4 sign-in needed,
 5 still running (prints the job), 6 outcome unknown, 7 needs `--yes`.

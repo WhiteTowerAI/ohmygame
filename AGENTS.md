@@ -52,5 +52,10 @@ before changing anything.
 - When the legacy bridge or `test/fixtures/fake-legacy.ts` changes, run
   `OMG_LEGACY_ROOT=<OhMyGame checkout> node experiments/legacy-smoke.ts`: the
   same scenarios against the real old daemon. Fix the fake where they differ.
+- Never sign in against the person's keychain from a test or experiment:
+  `OMG_KEYCHAIN=file` (vitest sets it) or a keychain file you created.
+  `security` sent to a keychain path that doesn't exist writes to the login
+  keychain instead. Afterwards `security find-generic-password -s "OhMyGame
+  Next"` must exit 44.
 - On macOS temp folders are symlinks (`/var` → `/private/var`); tests that
   compare paths use `realpathSync` on them.

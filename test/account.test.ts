@@ -1,6 +1,7 @@
 // The engine's sign-in against a fake sign-in service (Supabase Auth's HTTP API): emailed codes, the browser
 // callback, refreshing, signing out, and tokens never showing.
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -13,7 +14,7 @@ let home: string;
 let engine: RunningEngine;
 let account: AccountAccess;
 let auth: FakeAuth;
-const previous = { url: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY, browser: process.env.OMG_NO_BROWSER };
+const previous = { url: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY, browser: process.env.OMG_NO_BROWSER, keychain: process.env.OMG_KEYCHAIN, path: process.env.PATH };
 
 const start = () =>
   startEngine({
@@ -39,7 +40,7 @@ afterEach(async () => {
   await engine.close();
   await auth.close();
   rmSync(home, { recursive: true, force: true });
-  for (const [name, value] of [["OMG_AUTH_URL", previous.url], ["OMG_AUTH_KEY", previous.key], ["OMG_NO_BROWSER", previous.browser]] as const)
+  for (const [name, value] of [["OMG_AUTH_URL", previous.url], ["OMG_AUTH_KEY", previous.key], ["OMG_NO_BROWSER", previous.browser], ["OMG_KEYCHAIN", previous.keychain], ["PATH", previous.path]] as const)
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
 });
@@ -160,5 +161,73 @@ describe("account", () => {
     await expect(client().run("account_login", { with: "github" })).rejects.toMatchObject({ body: { code: "unavailable", next: "omg config set auth.url <url> && omg config set auth.key <key>" } });
     await expect(client().run("account_login", { with: "someone" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     expect((await client().run("account_login", {})).text).toContain("omg login you@example.com");
+  });
+
+  test("the session goes in the keychain, never also in a file", async () => {
+    // A keychain of this test's own: never the person's login keychain.
+    if (process.platform !== "darwin") return;
+    const keychain = path.join(home, "test.keychain-db");
+    spawnSync("security", ["create-keychain", "-p", "test", keychain]);
+    spawnSync("security", ["unlock-keychain", "-p", "test", keychain]);
+    try {
+      process.env.OMG_KEYCHAIN = keychain;
+      await engine.close();
+      engine = await start();
+      await client().run("account_login", { with: "pat@example.com", code: "123456" });
+      expect((await client().run("account_whoami", {})).data).toMatchObject({ signedIn: true, keptIn: "macOS Keychain" });
+      expect(existsSync(path.join(home, "account.json"))).toBe(false);
+      const item = spawnSync("security", ["find-generic-password", "-s", "OhMyGame Next", "-a", home, "-w", keychain], { encoding: "utf8" });
+      expect(JSON.parse(Buffer.from(item.stdout.trim(), "base64").toString())).toMatchObject({ accessToken: "access-1", user: { id: "user-1" } });
+
+      await engine.close();
+      engine = await start();
+      expect(await account.accessToken()).toBe("access-1");
+      await client().run("account_logout", {});
+      expect(spawnSync("security", ["find-generic-password", "-s", "OhMyGame Next", "-a", home, keychain]).status).toBe(44);
+    } finally {
+      spawnSync("security", ["delete-keychain", keychain]);
+    }
+  });
+
+  test("with no keychain that works, the session falls back to the private file", async () => {
+    process.env.OMG_KEYCHAIN = process.platform === "darwin" ? path.join(home, "missing", "none.keychain-db") : "secret-tool";
+    // A secret-tool that can't reach a keyring, as without a desktop session.
+    const bin = path.join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "secret-tool"), '#!/bin/sh\necho "Cannot autolaunch D-Bus without X11 $DISPLAY" >&2\nexit 1\n');
+    chmodSync(path.join(bin, "secret-tool"), 0o755);
+    process.env.PATH = `${bin}:${previous.path}`;
+    await engine.close();
+    engine = await start();
+    await client().run("account_login", { with: "pat@example.com", code: "123456" });
+    expect((await client().run("account_whoami", {})).data).toMatchObject({ signedIn: true, keptIn: "a file only you can read" });
+    expect(statSync(path.join(home, "account.json")).mode & 0o777).toBe(0o600);
+    // `security` sent to a missing keychain used to write to the login keychain instead.
+    if (process.platform === "darwin") expect(spawnSync("security", ["find-generic-password", "-s", "OhMyGame Next", "-a", home]).status).toBe(44);
+  });
+
+  test("on Linux the session goes to the Secret Service through secret-tool, by stdin", async () => {
+    // A stand-in secret-tool that keeps one value in a file and writes down its arguments.
+    const bin = path.join(home, "bin");
+    mkdirSync(bin);
+    const kept = path.join(home, "keyring");
+    writeFileSync(
+      path.join(bin, "secret-tool"),
+      `#!/bin/sh\necho "$*" >> "${kept}.args"\ncase $1 in\n  store) cat > "${kept}" ;;\n  lookup) [ -f "${kept}" ] && cat "${kept}" || exit 1 ;;\n  clear) rm -f "${kept}" ;;\nesac\n`,
+    );
+    chmodSync(path.join(bin, "secret-tool"), 0o755);
+    process.env.PATH = `${bin}:${previous.path}`;
+    process.env.OMG_KEYCHAIN = "secret-tool";
+    await engine.close();
+    engine = await start();
+    await client().run("account_login", { with: "pat@example.com", code: "123456" });
+    expect((await client().run("account_whoami", {})).data).toMatchObject({ signedIn: true, keptIn: "the system keyring" });
+    expect(JSON.parse(readFileSync(kept, "utf8"))).toMatchObject({ refreshToken: "refresh-1" });
+    expect(existsSync(path.join(home, "account.json"))).toBe(false);
+    const args = readFileSync(`${kept}.args`, "utf8");
+    expect(args).toContain(`store --label=OhMyGame Next sign-in service OhMyGame Next account ${home}`);
+    expect(args).not.toMatch(/access-\d|refresh-\d/);
+    await client().run("account_logout", {});
+    expect(existsSync(kept)).toBe(false);
   });
 });

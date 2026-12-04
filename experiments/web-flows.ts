@@ -37,6 +37,8 @@ const env: Record<string, string | undefined> = {
   OMG_AUTH_URL: auth.url,
   OMG_AUTH_KEY: "fake",
   OMG_CLOUD_URL: cloud.url,
+  // Fake sessions stay out of this person's keychain.
+  OMG_KEYCHAIN: "file",
 };
 if (!flags.includes("--lan")) env.OMG_LAN_ADDRESS = "127.0.0.1";
 else delete env.OMG_LAN_ADDRESS;
