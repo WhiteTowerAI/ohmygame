@@ -6,6 +6,18 @@ A workspace or board GET accepts an optional `knownRevision` from its previous
 response. When disk contents match, the daemon returns HTTP 204. A changed
 resource returns its current contents and revision, including external edits.
 
+A board also takes edits as operations: `POST .../canvas/boards/:boardId/ops`
+with `ops` and an optional `batch` name. The operations (`add-node`,
+`update-node` with a JSON Merge Patch of the node, `remove-node`, `add-edge`,
+`remove-edge`; `src/shared/canvas-core/ops.ts`) apply in order to the board as
+its file is now, so they build on an edit of the file too, and the result is
+checked once. A list that leaves the board invalid is refused with 400, one
+naming a node or edge the board doesn't have, or already has, with 409; neither
+writes. The reply gives the revision before and after, and `/canvas/events`
+sends the operations with both revisions and the `batch` to every window. Its
+other messages remain lists of what to read again. The editor still saves
+whole boards with PUT.
+
 The agent can initialize a canvas when design or asset work needs it, without
 requiring the user to open Design first.
 The agent's media tools (`generate_image`, `remove_image_background`,
