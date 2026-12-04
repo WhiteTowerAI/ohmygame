@@ -5,9 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
+import { fakeCloud, FAKE_USER, type FakeCloud } from "./fakes.ts";
 import { buildGame, gameContents, projectModule, shareModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
@@ -117,76 +116,22 @@ describe("the zip", () => {
 });
 
 describe("omg share", () => {
-  /** A fake of the cloud's publish v1 API, for the account with the token access-1. */
-  let cloud: Server;
-  let cloudUrl: string;
-  let seen: { method: string; path: string; idempotencyKey?: string }[];
-  let games: Map<string, { id: string; title: string; deployments: Buffer[]; listed?: boolean }>;
-  let made: number;
+  let cloud: FakeCloud;
   const previous = { cloud: process.env.OMG_CLOUD_URL, auth: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY };
 
   beforeEach(async () => {
-    seen = [];
-    games = new Map();
-    made = 0;
-    cloud = createServer((request, response) => {
-      const chunks: Buffer[] = [];
-      request.on("data", (chunk: Buffer) => chunks.push(chunk));
-      request.on("end", async () => {
-        const url = new URL(request.url ?? "/", "http://cloud");
-        seen.push({ method: request.method!, path: url.pathname, ...(request.headers["idempotency-key"] ? { idempotencyKey: String(request.headers["idempotency-key"]) } : {}) });
-        const json = (status: number, value?: unknown) => {
-          response.writeHead(status, { "content-type": "application/json" });
-          response.end(value === undefined ? undefined : JSON.stringify(value));
-        };
-        if (request.headers.authorization !== "Bearer access-1") return json(401, { error: { code: "unauthorized", message: "Sign in again" } });
-        const shown = (game: { id: string; title: string; deployments: Buffer[] }) => ({ id: game.id, publisherId: "user-1", title: game.title, playUrl: `${cloudUrl}/play/${game.id}/`, pageUrl: `https://ohmygame.example/g/${game.id}`, currentDeploymentId: game.deployments.length ? `deployment-${game.deployments.length}` : null });
-        const [, , what, id, sub] = url.pathname.split("/");
-        if (what !== "games") return json(404, { error: { code: "not_found", message: "No route" } });
-        if (request.method === "POST" && !id) {
-          if (!request.headers["idempotency-key"]) return json(400, { error: { code: "validation_failed", message: "Idempotency-Key header is required" } });
-          const game = { id: `game-${++made}`, title: JSON.parse(Buffer.concat(chunks).toString()).title, deployments: [] };
-          games.set(game.id, game);
-          return json(201, shown(game));
-        }
-        const game = games.get(id!);
-        if (!game) return json(404, { error: { code: "not_found", message: "Game not found" } });
-        if (request.method === "GET" && !sub) return json(200, shown(game));
-        if (request.method === "DELETE" && !sub) {
-          games.delete(game.id);
-          return json(204);
-        }
-        if (request.method === "PUT" && sub === "listing") {
-          if (!game.deployments.length) return json(409, { error: { code: "conflict", message: "Game must be published before it can be listed" } });
-          game.listed = JSON.parse(Buffer.concat(chunks).toString()).status === "listed";
-          return json(200, { status: game.listed ? "listed" : "unlisted" });
-        }
-        if (request.method === "POST" && sub === "deployments") {
-          const form = await new Response(Buffer.concat(chunks), { headers: { "content-type": String(request.headers["content-type"]) } }).formData();
-          const metadata = JSON.parse(String(form.get("metadata"))) as { artifactSha256: string; artifactBytes: number };
-          const artifact = form.get("artifact") as File;
-          const zip = Buffer.from(await artifact.arrayBuffer());
-          if (artifact.type !== "application/zip" || createHash("sha256").update(zip).digest("hex") !== metadata.artifactSha256 || zip.length !== metadata.artifactBytes)
-            return json(400, { error: { code: "validation_failed", message: "Artifact digest or byte length does not match metadata" } });
-          game.deployments.push(zip);
-          return json(201, { game: shown(game), deployment: { id: `deployment-${game.deployments.length}`, gameId: game.id, publishedAt: new Date().toISOString() } });
-        }
-        json(404, { error: { code: "not_found", message: "No route" } });
-      });
-    });
-    await new Promise<void>((resolve) => cloud.listen(0, "127.0.0.1", resolve));
-    cloudUrl = `http://127.0.0.1:${(cloud.address() as AddressInfo).port}`;
-    process.env.OMG_CLOUD_URL = cloudUrl;
+    cloud = await fakeCloud();
+    process.env.OMG_CLOUD_URL = cloud.url;
     process.env.OMG_AUTH_URL = "http://auth.invalid";
     process.env.OMG_AUTH_KEY = "key";
     // Signed in, as `omg login` leaves it.
-    const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: "user-1", name: "Pat Example" } };
+    const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
     writeFileSync(path.join(home, "account.json"), JSON.stringify(account), { mode: 0o600 });
     engine = await startEngine({ home, modules: [projectModule(), shareModule()] });
   });
 
   afterEach(async () => {
-    await new Promise((resolve) => cloud.close(resolve));
+    await cloud.close();
     for (const [name, value] of [["OMG_CLOUD_URL", previous.cloud], ["OMG_AUTH_URL", previous.auth], ["OMG_AUTH_KEY", previous.key]] as const)
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
@@ -206,14 +151,14 @@ describe("omg share", () => {
     const preview = await client(path.join(game, "assets")).run("share", {}).catch((cause: unknown) => cause);
     expect(preview).toBeInstanceOf(ConfirmRequired);
     expect((preview as ConfirmRequired).confirm.text).toMatch(/^Shares "game" as Pat Example, unlisted: anyone with the link can play it\.\n3 files, [\d.]+ KB, from the game's folder:\n {2}assets\/ship\.png {2}1 B\n {2}game\.js {10}[\d.]+ KB\n {2}index\.html {7}[\d.]+ (KB|B)$/);
-    expect(seen).toEqual([]);
+    expect(cloud.seen).toEqual([]);
 
     const shared = await client().run("share", {}, { yes: true });
     expect(shared.text).toBe(`Shared "game": https://ohmygame.example/g/game-1\nUnlisted: only people with the link can find it.`);
     expect(shared.links).toEqual(["https://ohmygame.example/g/game-1"]);
-    expect(seen.map((request) => `${request.method} ${request.path}`)).toEqual(["POST /v1/games", "POST /v1/games/game-1/deployments"]);
-    expect(seen[1]!.idempotencyKey).toMatch(/^deploy-game-1-[0-9a-f]{64}$/);
-    expect(zipNames(games.get("game-1")!.deployments[0]!)).toEqual(["assets/ship.png", "game.js", "index.html"]);
+    expect(cloud.seen.map((request) => `${request.method} ${request.path}`)).toEqual(["POST /v1/games", "POST /v1/games/game-1/deployments"]);
+    expect(cloud.seen[1]!.idempotencyKey).toMatch(/^deploy-game-1-[0-9a-f]{64}$/);
+    expect(zipNames(cloud.games.get("game-1")!.deployments[0]!)).toEqual(["assets/ship.png", "game.js", "index.html"]);
     expect(JSON.parse(readFileSync(path.join(game, ".ohmygame", "share.json"), "utf8"))).toMatchObject({ gameId: "game-1", publisherId: "user-1", url: "https://ohmygame.example/g/game-1" });
     expect(JSON.stringify(shared)).not.toContain("access-1");
 
@@ -221,8 +166,8 @@ describe("omg share", () => {
     write("assets/meteor.png", "y");
     await expect(client().run("share", {})).rejects.toMatchObject({ confirm: { text: expect.stringMatching(/^Shares a new version of "game" as Pat Example, at https:\/\/ohmygame\.example\/g\/game-1\./) } });
     expect((await client().run("share", {}, { yes: true })).text).toBe(`Shared a new version of "game": https://ohmygame.example/g/game-1\nUnlisted: only people with the link can find it.`);
-    expect(games.size).toBe(1);
-    expect(zipNames(games.get("game-1")!.deployments[1]!)).toContain("assets/meteor.png");
+    expect(cloud.games.size).toBe(1);
+    expect(zipNames(cloud.games.get("game-1")!.deployments[1]!)).toContain("assets/meteor.png");
   });
 
   test("a game with a build script is built and shares its build; a game deleted elsewhere is made again", async () => {
@@ -231,10 +176,10 @@ describe("omg share", () => {
     write("ohmygame.json", "{}");
     await expect(client().run("share", {})).rejects.toMatchObject({ confirm: { text: expect.stringContaining("The game hasn't been built yet. Sharing runs `npm run build` first") } });
     expect((await client().run("share", {}, { yes: true })).text).toContain(`Shared "game": https://ohmygame.example/g/game-1`);
-    expect(zipNames(games.get("game-1")!.deployments[0]!)).toEqual(["index.html"]);
-    games.clear();
+    expect(zipNames(cloud.games.get("game-1")!.deployments[0]!)).toEqual(["index.html"]);
+    cloud.games.clear();
     expect((await client().run("share", {}, { yes: true })).text).toContain(`Shared "game": https://ohmygame.example/g/game-2`);
-    expect(seen.filter((request) => request.method === "POST" && request.path === "/v1/games")).toHaveLength(2);
+    expect(cloud.seen.filter((request) => request.method === "POST" && request.path === "/v1/games")).toHaveLength(2);
   });
 
   test("unshare deletes the game from the cloud and forgets it here", async () => {
@@ -243,7 +188,7 @@ describe("omg share", () => {
     await client().run("share", {}, { yes: true });
     await expect(client().run("unshare", {})).rejects.toMatchObject({ confirm: { text: `Deletes "Moon Hop" from OhMyGame: https://ohmygame.example/g/game-1 stops working.` } });
     expect((await client().run("unshare", {}, { yes: true })).text).toBe(`Deleted "Moon Hop". https://ohmygame.example/g/game-1 no longer works.`);
-    expect(games.size).toBe(0);
+    expect(cloud.games.size).toBe(0);
     expect(existsSync(path.join(game, ".ohmygame", "share.json"))).toBe(false);
     await expect(client().run("unshare", {})).rejects.toMatchObject({ body: { code: "not_found", next: "omg share" } });
   });
@@ -253,16 +198,16 @@ describe("omg share", () => {
     write("ohmygame.json", "{}");
     await expect(client().run("unpublish", {})).rejects.toMatchObject({ body: { code: "not_found", next: "omg share" } });
     await expect(client().run("publish", {})).rejects.toMatchObject({ confirm: { text: expect.stringMatching(/^Lists "Moon Hop" in OhMyGame's community as Pat Example: anyone can find it and play it there\. Uploads it first\.\n1 file, /) } });
-    expect(seen).toEqual([]);
+    expect(cloud.seen).toEqual([]);
     const published = await client().run("publish", {}, { yes: true });
     expect(published.text).toBe(`Published "Moon Hop": https://ohmygame.example/g/game-1\nListed: anyone can find it in OhMyGame's community.`);
-    expect(seen.map((request) => `${request.method} ${request.path}`)).toEqual(["POST /v1/games", "POST /v1/games/game-1/deployments", "PUT /v1/games/game-1/listing"]);
-    expect(games.get("game-1")!.listed).toBe(true);
+    expect(cloud.seen.map((request) => `${request.method} ${request.path}`)).toEqual(["POST /v1/games", "POST /v1/games/game-1/deployments", "PUT /v1/games/game-1/listing"]);
+    expect(cloud.games.get("game-1")!.listed).toBe(true);
 
     expect((await client().run("share", {}, { yes: true })).text).toBe(`Shared a new version of "Moon Hop": https://ohmygame.example/g/game-1\nListed: anyone can find it in OhMyGame's community.`);
     await expect(client().run("unpublish", {})).rejects.toMatchObject({ confirm: { text: `Takes "Moon Hop" out of OhMyGame's community. https://ohmygame.example/g/game-1 keeps working for people who have it.` } });
     expect((await client().run("unpublish", {}, { yes: true })).text).toBe(`"Moon Hop" is out of the community. https://ohmygame.example/g/game-1 still works.\nUnlisted: only people with the link can find it.`);
-    expect(games.get("game-1")!.listed).toBe(false);
+    expect(cloud.games.get("game-1")!.listed).toBe(false);
     expect((await client().run("share", {}, { yes: true })).text).toContain("Unlisted: only people with the link can find it.");
   });
 

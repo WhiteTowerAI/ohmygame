@@ -58,6 +58,13 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `GET /v1/jobs/<id>?wait=<ms>` | The job, once done or when the wait ends |
 | `POST /v1/jobs/<id>/cancel` | Cancels it |
 | `GET /v1/events?since=<id>` | Server-sent events |
+| `GET /v1/files?root=&path=` | A file of a known project, for `<img>` |
+| `POST /v1/login` | Trades `omg open`'s one-time code for the web UI's cookie |
+| `POST /v1/pair` | Trades `omg pair`'s code for a paired device's cookie (network listener only) |
+| `GET /auth/callback/<id>` | Where the browser comes back after `omg login github` (this computer only) |
+
+Signing in and sharing need three settings, the public values OhMyGame's
+builds use: `omg config set auth.url …`, `auth.key …` and `cloud.url …`.
 
 `omg` exits 0 ok, 1 failed, 2 usage, 3 unavailable, 4 sign-in needed,
 5 still running (prints the job), 6 outcome unknown, 7 needs `--yes`.

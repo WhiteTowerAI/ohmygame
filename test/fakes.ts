@@ -1,0 +1,142 @@
+// Stand-ins for the services the engine talks to, written from their real contracts: Supabase Auth's HTTP API
+// (experiments/H7) and the cloud's publish v1 API (ohmygame-cloud apps/api). Used by the tests and by
+// experiments/web-flows.ts. On 127.0.0.1, random ports; close them when done.
+import { createHash } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+
+const listen = (server: Server) =>
+  new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)));
+const closing = (server: Server) => () => new Promise<void>((resolve) => server.close(() => resolve()));
+
+function reply(response: ServerResponse) {
+  return (status: number, value?: unknown) => {
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(value === undefined ? undefined : JSON.stringify(value));
+  };
+}
+
+async function body(request: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
+}
+
+/** The one person both fakes know. */
+export const FAKE_USER = { id: "user-1", email: "pat@example.com", name: "Pat Example" };
+/** The emailed code that works. */
+export const FAKE_CODE = "123456";
+
+export interface FakeAuth {
+  url: string;
+  /** Every request, in order. */
+  seen: { path: string; body: Record<string, unknown>; apikey?: string; authorization?: string }[];
+  /** Sessions last this long (seconds); under two minutes, the engine refreshes them at once. */
+  expiresIn: number;
+  /** Refresh tokens are refused, as when signed out elsewhere. */
+  refuseRefresh: boolean;
+  close(): Promise<void>;
+}
+
+/**
+ * Supabase Auth: emailed codes (FAKE_CODE works), the browser sign-in (authorize sends the browser straight back
+ * with the code `auth-code`), PKCE and refresh-token exchanges, sign-out. Sessions are numbered: access-1, access-2…
+ */
+export async function fakeAuth(): Promise<FakeAuth> {
+  let issued = 0;
+  const session = () => {
+    issued++;
+    return { access_token: `access-${issued}`, refresh_token: `refresh-${issued}`, expires_in: fake.expiresIn, token_type: "bearer", user: { id: FAKE_USER.id, email: FAKE_USER.email, user_metadata: { full_name: FAKE_USER.name } } };
+  };
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://auth");
+    const raw = (await body(request)).toString();
+    const sent = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    fake.seen.push({ path: `${url.pathname}${url.search}`, body: sent, apikey: request.headers.apikey as string, authorization: request.headers.authorization });
+    const json = reply(response);
+    if (url.pathname === "/auth/v1/authorize") {
+      response.writeHead(302, { location: `${url.searchParams.get("redirect_to")}?code=auth-code` });
+      return response.end();
+    }
+    if (url.pathname === "/auth/v1/otp") return json(200, {});
+    if (url.pathname === "/auth/v1/verify") return sent.token === FAKE_CODE ? json(200, session()) : json(403, { code: 403, error_code: "otp_expired", msg: "Token has expired or is invalid" });
+    if (url.pathname === "/auth/v1/token" && url.searchParams.get("grant_type") === "pkce")
+      return sent.auth_code === "auth-code" && typeof sent.code_verifier === "string" ? json(200, session()) : json(400, { msg: "bad code" });
+    if (url.pathname === "/auth/v1/token") return fake.refuseRefresh ? json(400, { error_code: "refresh_token_not_found", msg: "Invalid Refresh Token" }) : json(200, session());
+    if (url.pathname === "/auth/v1/logout") return json(204);
+    json(404, { msg: "no route" });
+  });
+  const fake: FakeAuth = { url: await listen(server), seen: [], expiresIn: 3600, refuseRefresh: false, close: closing(server) };
+  return fake;
+}
+
+export interface FakeGame {
+  id: string;
+  title: string;
+  /** Each uploaded zip, oldest first. */
+  deployments: Buffer[];
+  listed?: boolean;
+}
+
+export interface FakeCloud {
+  url: string;
+  seen: { method: string; path: string; idempotencyKey?: string }[];
+  games: Map<string, FakeGame>;
+  close(): Promise<void>;
+}
+
+/**
+ * The cloud's publish v1 API for FAKE_USER, signed in with any token fakeAuth gave out: games, deployments (checked
+ * against their metadata, as the cloud does), listing (refused before a first deployment) and deleting.
+ */
+export async function fakeCloud(): Promise<FakeCloud> {
+  let made = 0;
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://cloud");
+    const received = await body(request);
+    fake.seen.push({ method: request.method!, path: url.pathname, ...(request.headers["idempotency-key"] ? { idempotencyKey: String(request.headers["idempotency-key"]) } : {}) });
+    const json = reply(response);
+    if (!/^Bearer access-\d+$/.test(request.headers.authorization ?? "")) return json(401, { error: { code: "unauthorized", message: "Sign in again" } });
+    const shown = (game: FakeGame) => ({
+      id: game.id,
+      publisherId: FAKE_USER.id,
+      title: game.title,
+      playUrl: `${fake.url}/play/${game.id}/`,
+      pageUrl: `https://ohmygame.example/g/${game.id}`,
+      currentDeploymentId: game.deployments.length ? `deployment-${game.deployments.length}` : null,
+    });
+    const [, , what, id, sub] = url.pathname.split("/");
+    if (what !== "games") return json(404, { error: { code: "not_found", message: "No route" } });
+    if (request.method === "POST" && !id) {
+      if (!request.headers["idempotency-key"]) return json(400, { error: { code: "validation_failed", message: "Idempotency-Key header is required" } });
+      const game: FakeGame = { id: `game-${++made}`, title: (JSON.parse(received.toString()) as { title: string }).title, deployments: [] };
+      fake.games.set(game.id, game);
+      return json(201, shown(game));
+    }
+    const game = fake.games.get(id!);
+    if (!game) return json(404, { error: { code: "not_found", message: "Game not found" } });
+    if (request.method === "GET" && !sub) return json(200, shown(game));
+    if (request.method === "DELETE" && !sub) {
+      fake.games.delete(game.id);
+      return json(204);
+    }
+    if (request.method === "PUT" && sub === "listing") {
+      if (!game.deployments.length) return json(409, { error: { code: "conflict", message: "Game must be published before it can be listed" } });
+      game.listed = (JSON.parse(received.toString()) as { status: string }).status === "listed";
+      return json(200, { status: game.listed ? "listed" : "unlisted" });
+    }
+    if (request.method === "POST" && sub === "deployments") {
+      const form = await new Response(received, { headers: { "content-type": String(request.headers["content-type"]) } }).formData();
+      const metadata = JSON.parse(String(form.get("metadata"))) as { artifactSha256: string; artifactBytes: number };
+      const artifact = form.get("artifact") as File;
+      const zip = Buffer.from(await artifact.arrayBuffer());
+      if (artifact.type !== "application/zip" || createHash("sha256").update(zip).digest("hex") !== metadata.artifactSha256 || zip.length !== metadata.artifactBytes)
+        return json(400, { error: { code: "validation_failed", message: "Artifact digest or byte length does not match metadata" } });
+      game.deployments.push(zip);
+      return json(201, { game: shown(game), deployment: { id: `deployment-${game.deployments.length}`, gameId: game.id, publishedAt: new Date().toISOString() } });
+    }
+    json(404, { error: { code: "not_found", message: "No route" } });
+  });
+  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), close: closing(server) };
+  return fake;
+}

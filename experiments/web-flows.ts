@@ -10,12 +10,11 @@
 // address (by QR link and by typed code), plays through it, unpairs. The
 // listener is gone when the script ends.
 import { execFileSync, spawn } from "node:child_process";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { launchBrowser } from "../packages/engine/src/index.ts";
+import { fakeAuth, fakeCloud } from "../test/fakes.ts";
 
 const [out, ...flags] = process.argv.slice(2);
 if (!out) {
@@ -26,53 +25,18 @@ mkdirSync(out, { recursive: true });
 const root = path.resolve(import.meta.dirname, "..");
 const omgBinary = path.join(root, "crates/omg/target/debug/omg");
 const work = mkdtempSync(path.join(os.tmpdir(), "omg-web-flows-"));
-// A fake sign-in service: any email gets the code 123456.
-const auth = createServer((request, response) => {
-  let raw = "";
-  request.on("data", (chunk) => (raw += chunk));
-  request.on("end", () => {
-    const body = raw ? (JSON.parse(raw) as { email?: string; token?: string }) : {};
-    const session = { access_token: "a", refresh_token: "r", expires_in: 3600, user: { id: "u", email: body.email, user_metadata: { full_name: "Pat Example" } } };
-    const ok = !request.url!.startsWith("/auth/v1/verify") || body.token === "123456";
-    response.writeHead(ok ? 200 : 403, { "content-type": "application/json" });
-    response.end(JSON.stringify(request.url!.startsWith("/auth/v1/verify") ? (ok ? session : { msg: "Token has expired or is invalid" }) : {}));
-  });
-});
-await new Promise<void>((resolve) => auth.listen(0, "127.0.0.1", resolve));
-// A fake cloud: games, versions and listing, no checks.
-const games = new Map<string, number>();
-const cloud = createServer((request, response) => {
-  request.resume();
-  request.on("end", () => {
-    const [, , , id, sub] = new URL(request.url!, "http://cloud").pathname.split("/");
-    const game = (gameId: string) => ({ id: gameId, publisherId: "u", title: "second", playUrl: `https://play.example/${gameId}/`, pageUrl: `https://ohmygame.example/g/${gameId}`, currentDeploymentId: null });
-    const send = (status: number, body: unknown) => {
-      response.writeHead(status, { "content-type": "application/json" });
-      response.end(JSON.stringify(body));
-    };
-    if (request.method === "POST" && !id) {
-      const made = `game-${games.size + 1}`;
-      games.set(made, 0);
-      return send(201, game(made));
-    }
-    if (!id || !games.has(id)) return send(404, { error: { code: "not_found", message: "Game not found" } });
-    if (request.method === "POST" && sub === "deployments") {
-      games.set(id, games.get(id)! + 1);
-      return send(201, { game: game(id), deployment: { id: `d${games.get(id)}`, gameId: id, publishedAt: new Date().toISOString() } });
-    }
-    send(200, game(id));
-  });
-});
-await new Promise<void>((resolve) => cloud.listen(0, "127.0.0.1", resolve));
+// Fake sign-in service and cloud: pat@example.com signs in with the code 123456.
+const auth = await fakeAuth();
+const cloud = await fakeCloud();
 const env: Record<string, string | undefined> = {
   ...process.env,
   OMG_HOME: path.join(work, "home"),
   OMG_NODE: process.execPath,
   OMG_NO_BROWSER: "1",
   OMG_TEST_ENTRIES: "1",
-  OMG_AUTH_URL: `http://127.0.0.1:${(auth.address() as AddressInfo).port}`,
+  OMG_AUTH_URL: auth.url,
   OMG_AUTH_KEY: "fake",
-  OMG_CLOUD_URL: `http://127.0.0.1:${(cloud.address() as AddressInfo).port}`,
+  OMG_CLOUD_URL: cloud.url,
 };
 if (!flags.includes("--lan")) env.OMG_LAN_ADDRESS = "127.0.0.1";
 else delete env.OMG_LAN_ADDRESS;
@@ -161,7 +125,8 @@ try {
   }
   await page.click("button:has-text('Share this version')");
   await page.waitForSelector("button:has-text('Share this version'):not([aria-busy])");
-  if (games.get("game-1") !== 2) throw new Error(`Sharing again made ${games.get("game-1")} versions, not 2`);
+  const versions = cloud.games.get("game-1")?.deployments.length;
+  if (versions !== 2) throw new Error(`Sharing again made ${versions} versions, not 2`);
   step("Share signs in where it is, previews, shares with a link and QR code, and shares a new version (dark and light)");
 
   if (flags.includes("--lan")) {
@@ -226,7 +191,7 @@ try {
   } catch {
     // Not running.
   }
-  auth.close();
-  cloud.close();
+  await auth.close();
+  await cloud.close();
   rmSync(work, { recursive: true, force: true });
 }
