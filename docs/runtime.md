@@ -961,6 +961,13 @@ example revision under its data directory, so downloaded examples can be played
 or remixed offline. When the bundled catalog switches revisions, the daemon
 removes older revision caches in the background at startup. Remixed projects
 keep their own workspace copies.
+**Popular in Community** ends Home, as a feed ends: two rows of Community's
+cards, the week's most played first and then the most played ever, with **Go
+to Community** beside the heading. It reads Community's list (and its cache),
+and shows nothing while offline or when there are no games. A list read in the
+last minute, on Home or Community, shows without being read again. A game
+opened here returns to Home: its back button says **Home**, and the sidebar
+keeps Home selected.
 
 ![New project dialog showing Web Game and the available project types](assets/new-project-dialog.webp)
 

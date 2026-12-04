@@ -19,6 +19,7 @@ import "./community.css";
 export function CommunityPage({
   actions,
   onBack,
+  backTo = "community",
   scrollKey,
   wide,
   children,
@@ -26,6 +27,8 @@ export function CommunityPage({
 }: {
   actions?: ReactNode;
   onBack?: () => void;
+  /** The page Back returns to, which the sidebar shows as current. */
+  backTo?: "community" | "home";
   scrollKey?: string;
   /** Widens on big screens as Home and Projects do: for game cards, and a game to play. */
   wide?: boolean;
@@ -42,7 +45,7 @@ export function CommunityPage({
     return () => node.removeEventListener("scroll", save);
   }, [scrollKey]);
   return (
-    <PageFrame active="community" onNavigate={onNavigate}>
+    <PageFrame active={backTo} onNavigate={onNavigate}>
       <main ref={scroller} className="sidebar-page community-page">
         <WindowDragRegion />
         <div className={`sidebar-page-inner community-page-body${wide ? " page-wide" : ""}`}>
@@ -54,7 +57,7 @@ export function CommunityPage({
                 icon={<ChevronLeft size="sm" />}
                 onClick={onBack}
               >
-                {t("community.title")}
+                {backTo === "home" ? t("sidebar.home") : t("community.title")}
               </Button>
               {actions}
             </header>
