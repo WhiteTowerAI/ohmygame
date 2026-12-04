@@ -190,6 +190,12 @@ These checks run on Ubuntu. Plugin preparation, types, tests and the Node
 startup check also run on macOS and Windows, the platforms the app ships for.
 Test shards run alongside the build checks: two on Ubuntu and macOS, and three
 on Windows, where the same tests take about twice as long.
+Not every run needs every platform, and the organization's few macOS runners
+were most of a run's wait. A PR runs every platform unless it changes only
+`docs/` and Markdown files at the root; then the checks, build and tests run on
+Ubuntu alone. A push to `dev` was already checked as its PR and runs Ubuntu and
+the Windows build, which saves the Windows dependency cache. A push to `main`
+runs every platform.
 [vitest.config.ts](vitest.config.ts) distributes test files by descending size,
 dealing them to the shards in turn. Run `bun run test -- --shard=1/2` locally
 to run the files of one shard (`1/3` for a Windows shard).
@@ -202,7 +208,7 @@ install in four tar files before running checks. On a hit, Windows extracts
 the four files in parallel, each into its own set of top-level package paths.
 If extraction fails, CI removes the partial dependency tree and runs a frozen
 install. Packing or uploading the cache is optional. The `check` status
-requires every build and test shard to pass.
+requires every build and test shard the run asked for to pass.
 When a test cannot hold on one platform, skip only the assertion that does not
 apply there, as the file permission checks do on Windows.
 CLI integration cases that execute POSIX script fixtures run on Ubuntu and macOS;
