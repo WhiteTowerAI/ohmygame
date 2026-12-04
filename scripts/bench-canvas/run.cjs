@@ -38,7 +38,7 @@ async function buildAndRun() {
             if (
               !id
                 .replaceAll("\\", "/")
-                .endsWith("/src/renderer/asset-canvas-workspace.tsx")
+                .endsWith("/src/renderer/canvas-editor-v2.tsx")
             )
               return;
             const ast = ts.createSourceFile(
@@ -48,13 +48,16 @@ async function buildAndRun() {
               true,
               ts.ScriptKind.TSX,
             );
+            // The nodes React Flow is given, worked out again whenever the board or the selection changes.
             let projection;
             function find(node) {
               if (
                 ts.isVariableDeclaration(node) &&
-                node.name.getText(ast) === "renderedNodes"
+                node.name.getText(ast) === "shownFlow" &&
+                node.initializer &&
+                ts.isCallExpression(node.initializer)
               )
-                projection = node.initializer;
+                projection = node.initializer.arguments[0];
               else ts.forEachChild(node, find);
             }
             find(ast);
@@ -64,7 +67,7 @@ async function buildAndRun() {
             );
             return (
               code.slice(0, projection.getStart(ast)) +
-              "window.measureBoardNodes(() => " +
+              "() => window.measureBoardNodes(" +
               projection.getText(ast) +
               ")" +
               code.slice(projection.end)
