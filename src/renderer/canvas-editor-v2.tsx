@@ -5,7 +5,8 @@ import type { AssetCanvasEdge, AssetCanvasNode, ProjectState } from "../shared/c
 import { canvasNodeTitle, type CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 import { canvasDiffOps, mergePatch, type CanvasBoardContent, type CanvasOp } from "../shared/canvas-core/ops.js";
 import { canvasReadsAs, withCanvasSource, withoutCanvasSource } from "../shared/canvas-core/references.js";
-import { canvasNodeSourceIds, staleCanvasNodes } from "../shared/canvas-chains.js";
+import { canRegenerateFrom, canRunWithImages, canvasNodeSourceIds, staleCanvasNodes } from "../shared/canvas-chains.js";
+import { BatchImagePicker, RegenerateDialog } from "./canvas-chain-runs.js";
 import { RESIZABLE_CANVAS_NODE_SIZES, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
 import { MAX_ASSET_CANVAS_NODES } from "../shared/asset-canvas-schema.js";
 import { CanvasBoardStore, type CanvasBoardState } from "./canvas-board-store.js";
@@ -36,7 +37,7 @@ import { clipboardFiles, hasTransferredFiles, pasteNativeFiles, transferredFiles
 import { FolderImportDialog } from "./asset-canvas-nodes.js";
 import { errorMessage, modelRef, titleCase } from "./asset-canvas-flow.js";
 import type { ProjectMedia } from "./media-picker.js";
-import { canvasClipboardOutside, createCanvasClipboard, duplicateCanvasSelection, lastCanvasClipboard, parseCanvasClipboard, readCanvasClipboard, rememberCanvasClipboard, writeCanvasClipboard, writeImageClipboard, type CanvasClipboard } from "./asset-canvas-clipboard.js";
+import { canvasBatchCopies, canvasClipboardOutside, createCanvasClipboard, duplicateCanvasSelection, lastCanvasClipboard, parseCanvasClipboard, readCanvasClipboard, rememberCanvasClipboard, writeCanvasClipboard, writeImageClipboard, type CanvasClipboard } from "./asset-canvas-clipboard.js";
 import { pngBlob } from "./image-viewer.js";
 import { followCanvasChanges, followCanvasOps } from "./canvas-sync.js";
 import { workspaceVersion } from "./workspace-version.js";
@@ -221,9 +222,14 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   }
   // Out-of-date nodes as one key, so the node bodies draw again only when that set changes.
   const upstream = useSyncExternalStore(generation.jobs.subscribe, generation.jobs.upstream);
-  const staleKey = useMemo(() => [...staleCanvasNodes(board.nodes, upstream)].join("\n"), [board.nodes, upstream]);
+  const [staleKey, regenerableKey] = useMemo(() => {
+    const stale = [...staleCanvasNodes(board.nodes, upstream)];
+    return [stale.join("\n"), stale.filter((id) => canRegenerateFrom(board.nodes, id)).join("\n")];
+  }, [board.nodes, upstream]);
+  /** The node whose chain to run again, once confirmed. */
+  const [regenerating, setRegenerating] = useState<string>();
   const actions = useMemo<CanvasNodeActions>(() => {
-    const stale = new Set(staleKey.split("\n"));
+    const stale = new Set(staleKey.split("\n")), regenerable = new Set(regenerableKey.split("\n"));
     const byId = new Map(assets.map((asset) => [asset.id, asset]));
     return {
       assets: byId,
@@ -232,8 +238,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
       report,
       details: (node) => ({
         title: node.title?.trim(), description: node.description, edit: () => setRenaming(node.id),
-        // Running it again from here comes in 8d.
-        ...(stale.has(node.id) ? { stale: {} } : {}),
+        ...(stale.has(node.id) ? { stale: regenerable.has(node.id) ? { regenerate: () => setRegenerating(node.id) } : {} } : {}),
         ...(renaming === node.id ? { rename: (name?: string) => {
           setRenaming(undefined);
           if (name === undefined) return;
@@ -247,7 +252,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
         return { end: () => commit({ nodes: placed(flowRef.current), edges: store.state().board.edges }), reset: () => actions.change(node.id, { ...size }) };
       },
     };
-  }, [assets, store, apply, report, renaming, commit, placed, staleKey]);
+  }, [assets, store, apply, report, renaming, commit, placed, staleKey, regenerableKey]);
   const edges = useMemo(() => readsEdges(board), [board]);
   const selected = flow.filter((node) => node.selected);
   const canGroup = canvasSelectionRoots(flow, new Set(selected.map((node) => node.id))).length > 1;
@@ -364,6 +369,18 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
       onAssetsAdded?.([entry]);
       addNodes([{ id: crypto.randomUUID(), type: "asset", position, data: { assetId: entry.id, mediaType: entry.mediaType } }]);
     }, (cause: unknown) => report(errorMessage(cause)));
+  }
+  /** The image whose chain runs once per picked image. */
+  const [batchSource, setBatchSource] = useState<string>();
+  /** Copies the chain after an image once per picked image, each in its own group, and runs every copy. */
+  async function runWithImages(sourceId: string, picked: readonly ProjectMedia[]): Promise<void> {
+    const entries = await Promise.all(picked.map((file) => addCanvasMediaFromProject(projectId, { projectId: file.projectId, path: file.path })));
+    onAssetsAdded?.(entries);
+    const board = store.state().board, { nodes: copies, starts } = canvasBatchCopies(board.nodes, sourceId, entries.map((entry) => ({ assetId: entry.id, name: entry.name })), (name) => name);
+    if (!copies.length) return;
+    if (board.nodes.length + copies.length > MAX_ASSET_CANVAS_NODES) { report(t("assetCanvas.nodeLimit")); return; }
+    addNodes(copies);
+    for (const start of starts) generation.regenerate(start);
   }
   const [dropActive, setDropActive] = useState(false);
   const dragDepth = useRef(0);
@@ -740,6 +757,8 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
           canDuplicate={Boolean(menuNode)} canUngroup={canUngroup}
           canView={Boolean(menuNode && viewableCanvasAsset(menuNode))} canDownload={Boolean(menuAssetId)} canSendToProject={Boolean(menuAssetId)}
           onView={() => { if (menuNode) openViewer(menuNode.id); }}
+          onRegenerate={menuNode && canRegenerateFrom(board.nodes, menuNode.id) ? () => generation.regenerate(menuNode.id) : undefined}
+          onBatch={menuNode && canRunWithImages(board.nodes, menuNode.id) ? () => setBatchSource(menuNode.id) : undefined}
           onDownload={() => { if (menuNode && menuAssetId) download(menuAssetId, downloadName(menuAssetId, menuNode.id)); }}
           onSendToProject={() => { if (menuNode && menuAssetId) sendToProject(menuAssetId, titleCase(menuNode.type)); }}
           nodeActionsDisabled={false} importing={importing}
@@ -767,6 +786,11 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
         {toolDialog ? <MediaToolDialog key={toolDialog.operation} operation={toolDialog.operation} assetIds={toolDialog.assetIds} busy={toolBusy} error={toolError}
           onClose={() => { if (!toolBusy) setToolDialog(undefined); }}
           onSubmit={(options, ordered) => void runTool(toolDialog.operation, ordered, options)} /> : null}
+        <RegenerateDialog nodes={board.nodes} nodeId={regenerating} onClose={() => setRegenerating(undefined)} onConfirm={(id) => { setRegenerating(undefined); generation.regenerate(id); }} />
+        {batchSource ? <BatchImagePicker projectId={projectId} nodes={board.nodes} sourceId={batchSource} onClose={() => setBatchSource(undefined)} onPick={(picked) => {
+          setBatchSource(undefined);
+          runWithImages(batchSource, picked).catch((cause: unknown) => report(errorMessage(cause)));
+        }} /> : null}
         {sent ? <SendToProjectDialog from={sent.from} name={sent.name} onClose={() => setSent(undefined)} /> : null}
         {folderPrompt ? createPortal(<FolderImportDialog folders={folderPrompt.folders} onAnswer={folderPrompt.answer} />, window.document.body) : null}
         {expanded && expandedDocument ? <div className="design-expanded-document" role="dialog" aria-modal="true" aria-label={expanded.title}>

@@ -13,7 +13,7 @@ import { useTextModels, type AgentModelCatalogState } from "./agent-model-catalo
 import { errorMessage, nodeModel3D, type AssetCanvasFlowData } from "./asset-canvas-flow.js";
 import type { CanvasBoardStore } from "./canvas-board-store.js";
 import type { CanvasContent } from "./canvas-content.js";
-import { cancelCanvasJob, generateCanvasMedia, generateCanvasText, getCanvasBoardVersions, listCanvasJobs } from "./canvas-api.js";
+import { cancelCanvasJob, generateCanvasMedia, generateCanvasText, getCanvasBoardVersions, listCanvasJobs, regenerateCanvasFrom } from "./canvas-api.js";
 import { checkReferenceImage, imageReferenceLimit, nodeGenerationSettings, selectedVideoModel, toAssetCanvasNode, toFlowNode, type RememberedSettings } from "./canvas-node-flow.js";
 import { followCanvasChanges } from "./canvas-sync.js";
 import { textEffortData } from "./canvas-text-composer.js";
@@ -177,6 +177,8 @@ export interface CanvasGeneration {
   /** The canvas nodes of the project's active plugins. */
   plugins: readonly ProjectCanvasNode[];
   generate(nodeId: string): void;
+  /** Runs a node and the nodes after it in the daemon; their jobs show the progress. */
+  regenerate(nodeId: string): void;
   cancel(nodeId: string): void;
   write(nodeId: string, model: AgentModelRef, effort: TextEffort): void;
   upload(nodeId: string, files: File[]): void;
@@ -257,6 +259,15 @@ export function useCanvasGeneration({ project, store, content, assets, apply, on
         try {
           await store.flush();
           jobs.put(await generateCanvasMedia(projectId, boardId, id, version));
+        } catch (cause) { fail(id, cause); } finally { jobs.update(id, { starting: false }); }
+      },
+      regenerate: async (id) => {
+        const run = jobs.run(id);
+        if (run.starting || run.job?.status === "running") return;
+        jobs.update(id, { starting: true, error: undefined });
+        try {
+          await store.flush();
+          jobs.put((await regenerateCanvasFrom(projectId, boardId, id, version)).job);
         } catch (cause) { fail(id, cause); } finally { jobs.update(id, { starting: false }); }
       },
       cancel: async (id) => {

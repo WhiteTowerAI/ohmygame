@@ -51,6 +51,10 @@ The media toolbar over selected images, videos or audio, and the dialogs its
 tools open, are shared too (`src/renderer/canvas-media-tools.tsx`): what a tool
 makes lands beside its file as one batch, and background removal adds a node
 that reads the picture.
+An out-of-date node runs its chain again once confirmed, and an image can run
+the chain after it once per picked image, each copy in its own group; both
+editors share those checks and dialogs (`src/renderer/canvas-chain-runs.tsx`),
+and the daemon runs the chain.
 
 The agent can initialize a canvas when design or asset work needs it, without
 requiring the user to open Design first.
