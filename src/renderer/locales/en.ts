@@ -1221,7 +1221,6 @@ const en = {
     globalDefaults: "Global generation defaults",
     title: "Default models",
     off: "Off",
-    offHint: "With Off, the agent won’t generate that kind of media. You can still generate it yourself on the canvas.",
     saving: "Saving",
     usage: {
       image: "Image",

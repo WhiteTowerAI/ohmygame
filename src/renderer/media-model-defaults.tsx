@@ -5,7 +5,7 @@ import { MEDIA_MODEL_USAGES, type MediaModelCatalog, type MediaModelDefaults, ty
 import { listAudioModelCatalog, listImageModelCatalog, listMediaGenerationOff, listModel3DCatalog, listVideoModelCatalog, MODELS_CHANGED_EVENT, setDefaultMediaModel, setMediaGenerationOff, updateProjectMediaModelDefaults } from "./api.js";
 import { leave } from "./app-navigation.js";
 import { CanvasChipSelect, type CanvasChipOption } from "./canvas-chip-select.js";
-import { Spinner, SlidersHorizontal } from "./icons.js";
+import { Ban, Spinner, SlidersHorizontal } from "./icons.js";
 import { menuPlacement } from "./popover-placement.js";
 import { t } from "./i18n.js";
 import { SettingsGroup, SettingsNote, SettingsRow } from "./settings-parts.js";
@@ -83,7 +83,7 @@ function ModelDefaultField({ usage, catalog, selected, off = false, globalOff = 
   const automaticLabel = catalog ? inherit ? t("mediaDefaults.useGlobal", { label: effectiveLabel }) : t("mediaDefaults.automatic", { label: effectiveLabel }) : effectiveLabel;
   const options: CanvasChipOption<string>[] = [
     { value: "", label: automaticLabel, shortLabel: effectiveLabel, ...(effective && !globalOff ? { mark: chipMark(effective) } : {}) },
-    { value: OFF, label: t("mediaDefaults.off") },
+    { value: OFF, label: t("mediaDefaults.off"), mark: <Ban size="sm" className="media-default-off-mark" aria-hidden="true" /> },
     ...(selected && !selectedModel ? [{ value: modelKey(selected), label: t("mediaDefaults.modelUnavailable", { id: selected.id }), group: selected.provider }] : []),
     ...(catalog?.models.map((model) => ({ value: modelKey(model), label: model.name, group: model.providerName, mark: chipMark(model) })) ?? []),
   ];
@@ -114,7 +114,7 @@ function GlobalModelDefaultRow({ usage, catalog, off, disabled, onChange }: {
     // Kept with no model left, so an Off kind can still be set back to automatic.
     first ? { value: "", label: t("mediaDefaults.automatic", { label: first.name }), icon: <ProviderMark provider={first.provider} name={first.providerName} /> }
       : { value: "", label: t("mediaDefaults.automatic", { label: t("mediaDefaults.noModel") }) },
-    { value: OFF, label: t("mediaDefaults.off") },
+    { value: OFF, label: t("mediaDefaults.off"), icon: <Ban size="sm" className="media-default-off-mark" aria-hidden="true" /> },
     ...(selected && !selectedModel ? [{ value: modelKey(selected), label: t("mediaDefaults.modelUnavailable", { id: selected.id }) }] : []),
     ...catalog.models.map((model) => ({ value: modelKey(model), label: model.name, description: model.providerName, icon: <ProviderMark provider={model.provider} name={model.providerName} /> })),
   ];
@@ -146,7 +146,7 @@ export function GlobalMediaModelDefaults() {
     finally { setBusy(false); }
   }
   if (!usable.length && !error && !loadError) return null;
-  return <SettingsGroup label={t("mediaDefaults.globalDefaults")} title={t("mediaDefaults.title")} description={t("mediaDefaults.offHint")}>
+  return <SettingsGroup label={t("mediaDefaults.globalDefaults")} title={t("mediaDefaults.title")}>
     {usable.map(({ usage, catalog }, index) => <Fragment key={usage}>
       {/* Speech, sound effects and music each have their own default, under one heading as on the canvas. */}
       {isAudioKind(usage) && !usable.slice(0, index).some((item) => isAudioKind(item.usage)) ? <div className="media-default-audio-label">{t("assetCanvas.node.audio")}</div> : null}
@@ -228,7 +228,6 @@ export function ProjectMediaModelSettings({ project, onSaved }: {
         <div className="media-default-audio-label">{t("assetCanvas.node.audio")}</div>
         {AUDIO_KINDS.map((usage) => <ModelDefaultField key={usage} usage={usage} catalog={catalogs[usage]} selected={defaults[usage]} off={off.includes(usage)} globalOff={globalOff.includes(usage)} inherit loading={loading} disabled={saving || loading} menuContainer={popup} onChange={(model) => void choose(usage, model)} />)}
       </div>
-      <p className="media-default-hint">{t("mediaDefaults.offHint")}</p>
       {error || loadError ? <p className="settings-error" role="alert">{error ?? loadError}</p> : null}
     </div>, document.body) : null}
   </>;
