@@ -43,7 +43,7 @@ The marks beside a plugin's name are defined once (`src/renderer/plugin-marks.ts
 **Official** is the only icon: a solid blue seal on OhMyGame's own plugins,
 bundled, from its `@ohmygame` npm scope, or released from a `WhiteTowerAI/`
 repository. Everything else is a quiet text
-label (**Beta**, **Included**, **In development**, **Update available**), red
+label (**Beta**, **In development**, **Update available**), red
 only when it needs the person (**Stopped**, **Blocked**, a development build
 that failed). Discover and Installed display each publisher as `@publisher`;
 an installed row leaves it out when the seal already says OhMyGame, and for the
@@ -112,8 +112,9 @@ person's own.
     or a section, each with how many plugins it has. A group with more than
     one section the market has something in opens to them when it or one of
     them is picked, under a line from the group; the others stay one row each.
-    Groups and sections the market has nothing in are left out. All shows six
-    of each group, ones not shown above it first so a plugin in several
+    Groups and sections the market has nothing in are left out. All shows up
+    to eight of each group, two rows of four, or six where the grid has three
+    or two columns, so its rows stay whole, ones not shown above it first so a plugin in several
     groups isn't repeated unless a group would be left short, and **All N**
     picks the group for the rest. A group shows its sections, each plugin
     once, in the first section it's in, so a gateway only under Gateways; a
@@ -171,7 +172,7 @@ offers: **View log**, **Open folder**, **Export** for the person's own, and
 **On in every project** switch has a row of its own that says what on and off
 mean. Below are **About** (the long description and Try it prompts),
 **Skills**, and **Settings** tabs, beside an **Information** card: where it
-came from, its categories, keywords, project types, repository and version,
+came from (**Included with OhMyGame** for one the app brings), its categories, keywords, project types, repository and version,
 or with several versions each with its own **Uninstall**. A plugin that
 stopped after crashing says so at the top, with **Turn on again**. A Try it
 prompt turns the plugin on in the project it starts in and mentions it. A

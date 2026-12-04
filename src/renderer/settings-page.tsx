@@ -36,6 +36,8 @@ import "./settings.css";
 import { readUsageDataEnabled, setUsageDataEnabled } from "./analytics.js";
 
 const BILLING_DASHBOARD_URL = "https://account.ohmygame.ai/account/billing";
+/** The account site opens its list of sign-in methods, where GitHub and Google are linked. */
+const SIGN_IN_METHODS_URL = "https://account.ohmygame.ai/?open=sign-in-methods";
 const LANGUAGE_OPTIONS: readonly { value: LanguagePreference; label: string }[] = [
   { value: "system", label: t("settings.appearance.system") },
   // Language names stay in their own language so people can find theirs.
@@ -442,6 +444,7 @@ function AppearanceSettings() {
 
 function AccountSettings() {
   const auth = useAuth();
+  const link = useExternalLink();
   const [error, setError] = useState<string>();
   const [renaming, setRenaming] = useState(false);
   if (auth.state.status !== "signed-in") {
@@ -467,6 +470,10 @@ function AccountSettings() {
           {auth.rename ? <Button onClick={() => setRenaming(true)}>{t("settings.account.changeName")}</Button> : null}
           <Button onClick={() => void auth.signOut().catch((cause) => setError(errorMessage(cause)))}>{t("common.signOut")}</Button>
         </div>
+        <SettingsRow title={t("settings.account.signInMethods")} description={t("settings.account.signInMethodsHint")}>
+          <Button icon={<ExternalLink size="sm" />} onClick={() => void link.open(SIGN_IN_METHODS_URL)}>{t("settings.account.manage")}</Button>
+        </SettingsRow>
+        <ExternalLinkFallback url={link.failedUrl} />
       </SettingsGroup>
       {error ? <SettingsNote tone="danger">{error}</SettingsNote> : null}
       {renaming && auth.rename ? <RenameAccountDialog name={user.name} onRename={auth.rename} onClose={() => setRenaming(false)} /> : null}

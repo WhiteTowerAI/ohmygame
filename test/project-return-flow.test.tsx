@@ -46,8 +46,8 @@ vi.doMock(path.resolve("src/renderer/sidebar-page.tsx"), () => ({
   SidebarPageLayout: ({ children }: { children: React.ReactNode }) => (
     <main>{children}</main>
   ),
-  SidebarPageHeader: ({ actions }: { actions: React.ReactNode }) => (
-    <header>{actions}</header>
+  SidebarPageHeader: ({ actions, lead }: { actions: React.ReactNode; lead?: React.ReactNode }) => (
+    <header>{lead}{actions}</header>
   ),
 }));
 vi.doMock(path.resolve("src/renderer/project-card.tsx"), () => ({

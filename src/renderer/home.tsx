@@ -179,6 +179,9 @@ function ContinueSection({ projects, columns, activity, actionsFor, onOpen, onAl
   onOpen: (projectId: string) => void;
   onAll: () => void;
 }) {
+  const shown = projects.slice(0, columns);
+  // As on Projects: a type mark on every card says nothing when they are all one type.
+  const mixedTypes = new Set(shown.map((project) => project.type)).size > 1;
   return (
     <section className="home-section home-continue" aria-labelledby="home-continue-heading">
       <header className="home-section-head">
@@ -190,8 +193,9 @@ function ContinueSection({ projects, columns, activity, actionsFor, onOpen, onAl
       {/* One row of cards matching the template shelf, so a single project sits at the
           row's start like any shelf instead of stretching across it. */}
       <div className="home-continue-body">
-        {projects.slice(0, columns).map((project) => (
-          <ProjectCard key={project.id} project={project} agentStatus={activity.get(project.id)} onOpen={() => onOpen(project.id)} actions={actionsFor(project)} />
+        {shown.map((project) => (
+          <ProjectCard key={project.id} project={project} agentStatus={activity.get(project.id)} showType={mixedTypes}
+            onOpen={() => onOpen(project.id)} actions={actionsFor(project)} />
         ))}
       </div>
     </section>
