@@ -108,8 +108,8 @@ const call = (entry, input = {}) =>
 
 ## 装、卸、配置
 
-- `omg plugin add <文件夹 | owner/repo[@tag]>`：不带 `--yes` 只显示会去哪些主机、要哪些密钥；带上才装（在对话里由人在卡片上点）。GitHub 来源取 release 里第一个 `.tar.gz`，没有就取源码包。装进 `~/.ohmygame-next/plugins/<name>/`，`plugins.json` 记来源、版本和文件的 sha256。同名再装就是替换。
-- `omg plugin list`：版本、条目数、哪些密钥没填、加载时的问题。
+- `omg plugin add <名字 | 文件夹 | owner/repo[@tag]>`：名字指 Next 自带的插件（仓库的 `plugins/`，安装包里的 `lib/omg/engine/plugins/`），同名文件夹要写成 `./名字`。不带 `--yes` 只显示会去哪些主机、要哪些密钥；带上才装（在对话里由人在卡片上点）。GitHub 来源取 release 里第一个 `.tar.gz`，没有就取源码包。装进 `~/.ohmygame-next/plugins/<name>/`，`plugins.json` 记来源、版本和文件的 sha256。同名再装就是替换。
+- `omg plugin list`：版本、条目数、哪些密钥没填、加载时的问题。`--all` 再列出没装的自带插件，各自要哪些密钥和程序（程序这台电脑有没有）；网页「添加插件」把它们列在填来源的框上面，点一个先看预览再装。
 - `omg plugin config <插件> [密钥] [值]`：列出、查看、设置（空值清掉）。密钥和登录存在一处（系统钥匙串，用不了就是只有本人可读的文件），任何输出里都没有。
 - 网页侧栏的「插件」（`/plugins`）做同样的事：列出装了的（版本、来源、会去的主机、命令、面板、问题），「添加插件」先显示预览再装，卸载，填密钥（不进 shell 历史，填完页面不再显示）。从配对的手机打开时只能看：密钥不该在局域网里传。
 - `omg plugin remove <插件>`：删文件夹和它的密钥。

@@ -2,7 +2,8 @@
 // plugin-store.tsx), over `omg plugin list`, `add`, `remove` and `config`. Adding shows what the plugin reaches and
 // keeps before it installs, as `omg plugin add` does without --yes. Keys are typed here instead of in a shell, so
 // they stay out of its history; on a paired phone the page only shows, since a key shouldn't cross the network.
-// Next has no plugin market, so there is no Discover tab: a plugin comes from a folder or a GitHub repository.
+// Next has no plugin market and no Discover tab: Add lists the plugins that come with Next (`omg plugin list --all`)
+// above the field for a folder or a GitHub repository, so finding one and adding one are the same place.
 import { type FormEvent, Fragment, useCallback, useEffect, useState } from "react";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
@@ -36,6 +37,14 @@ interface Installed {
   problems: string[];
 }
 
+/** A plugin that comes with Next and isn't installed. */
+interface Available {
+  name: string;
+  description: string;
+  keyNotes: Record<string, string>;
+  programs: { name: string; about: string; found: boolean }[];
+}
+
 interface Preview {
   name: string;
   version: string;
@@ -57,14 +66,17 @@ export function Plugins({ selected }: { selected?: string }) {
   const [entries, setEntries] = useState<Map<string, Entry>>(new Map());
   const [failed, setFailed] = useState<string>();
   const [adding, setAdding] = useState(false);
+  const [available, setAvailable] = useState<Available[]>([]);
   const { narrow } = useSidebarLayout();
   const local = isLocal();
 
   const load = useCallback(async () => {
     try {
-      const [listed, catalog] = await Promise.all([engine.run("plugin_list", {}), engine.catalog()]);
+      const [listed, catalog] = await Promise.all([engine.run("plugin_list", { all: true }), engine.catalog()]);
       setEntries(new Map((catalog.entries as Entry[]).map((entry) => [entry.name, entry])));
-      setPlugins((listed.data as { plugins: Installed[] }).plugins);
+      const data = listed.data as { plugins: Installed[]; available?: Available[] };
+      setPlugins(data.plugins);
+      setAvailable(data.available ?? []);
       setFailed(undefined);
     } catch (cause) {
       setFailed(failure(cause));
@@ -140,6 +152,7 @@ export function Plugins({ selected }: { selected?: string }) {
       </section>
       {adding ? (
         <AddPlugin
+          available={available}
           onClose={() => setAdding(false)}
           onAdded={async (name) => {
             setAdding(false);
@@ -223,7 +236,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
             <dt>{t("plugins.version")}</dt>
             <dd>{plugin.version}</dd>
             <dt>{t("plugins.source")}</dt>
-            <dd>{plugin.source}</dd>
+            <dd>{plugin.source === plugin.name ? t("plugins.bundled") : plugin.source}</dd>
             <dt>{t("plugins.reaches")}</dt>
             <dd>{plugin.network?.length ? plugin.network.join(", ") : t("plugins.noHosts")}</dd>
             {plugin.programs?.length ? (
@@ -311,56 +324,67 @@ function KeyField({ plugin, name, note, set, local, onChanged }: { plugin: strin
   );
 }
 
-/** Add a plugin: where it comes from, then what it would reach and keep, then install. */
-function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: string) => Promise<void> }) {
+/** What a bundled plugin needs before it's any use: its keys, and programs this computer doesn't have. */
+function needs(plugin: Available): string | undefined {
+  const missing = plugin.programs.filter((program) => !program.found).map((program) => program.name);
+  if (missing.length) return t("plugins.needsProgram", { name: missing.join(", ") });
+  return Object.keys(plugin.keyNotes).length ? t("plugins.needsKey") : undefined;
+}
+
+/** Add a plugin: one that comes with Next or a folder or repository, then what it would reach and keep, then install. */
+function AddPlugin({ available, onClose, onAdded }: { available: Available[]; onClose: () => void; onAdded: (name: string) => Promise<void> }) {
   const [source, setSource] = useState("");
+  // What the preview is of: a bundled plugin's name or the typed source.
+  const [chosen, setChosen] = useState("");
   const [preview, setPreview] = useState<Preview>();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string>();
   const [failed, setFailed] = useState<string>();
 
-  const review = async (event: FormEvent) => {
-    event.preventDefault();
-    setBusy(true);
+  const review = async (from: string) => {
+    setBusy(from);
     setFailed(undefined);
     try {
-      await engine.run("plugin_add", { source: source.trim() });
+      await engine.run("plugin_add", { source: from });
     } catch (cause) {
-      if (cause instanceof ConfirmRequired) setPreview(cause.confirm.data as Preview);
-      else setFailed(failure(cause));
+      if (cause instanceof ConfirmRequired) {
+        setChosen(from);
+        setPreview(cause.confirm.data as Preview);
+      } else setFailed(failure(cause));
     }
-    setBusy(false);
+    setBusy(undefined);
   };
   const install = async () => {
-    setBusy(true);
+    setBusy(chosen);
     setFailed(undefined);
     try {
-      const added = (await engine.run("plugin_add", { source: source.trim() }, { yes: true })).data as { name: string };
+      const added = (await engine.run("plugin_add", { source: chosen }, { yes: true })).data as { name: string };
       await onAdded(added.name);
     } catch (cause) {
       setFailed(failure(cause));
-      setBusy(false);
+      setBusy(undefined);
     }
   };
-  const spinner = busy ? <Spinner size="md" aria-hidden="true" /> : undefined;
+  const spinner = busy !== undefined ? <Spinner size="md" aria-hidden="true" /> : undefined;
+  const typed = source.trim();
   const keys = Object.entries(preview?.keyNotes ?? {});
   return (
     <Dialog
       open
       onClose={onClose}
-      size="sm"
+      size={preview ? "sm" : "md"}
       title={preview ? `${preview.name} ${preview.version}` : t("plugins.addTitle")}
-      description={preview ? preview.description : t("plugins.addDescription")}
+      description={preview ? preview.description : undefined}
       footer={
         <>
           <Button variant="ghost" onClick={preview ? () => (setPreview(undefined), setFailed(undefined)) : onClose}>
             {preview ? t("plugins.back") : t("common.cancel")}
           </Button>
           {preview ? (
-            <Button variant="primary" disabled={busy} icon={spinner} onClick={() => void install()}>
+            <Button variant="primary" disabled={busy !== undefined} icon={spinner} onClick={() => void install()}>
               {preview.replaces ? t("plugins.replace", { version: preview.replaces }) : t("plugins.install")}
             </Button>
           ) : (
-            <Button variant="primary" type="submit" form="add-plugin" disabled={busy || !source.trim()} icon={spinner}>
+            <Button variant="primary" type="submit" form="add-plugin" disabled={busy !== undefined || !typed} icon={busy === typed && typed ? spinner : undefined}>
               {t("plugins.review")}
             </Button>
           )}
@@ -371,7 +395,7 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
         <div className="plugin-add-review">
           <dl className="plugin-props">
             <dt>{t("plugins.source")}</dt>
-            <dd>{preview.source}</dd>
+            <dd>{preview.source === preview.name ? t("plugins.bundled") : preview.source}</dd>
             <dt>{t("plugins.reaches")}</dt>
             <dd>{preview.network.length ? preview.network.join(", ") : t("plugins.noHosts")}</dd>
             {preview.programs?.length ? (
@@ -393,11 +417,44 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
           {failed ? <Alert tone="danger" title={failed} /> : null}
         </div>
       ) : (
-        <form id="add-plugin" onSubmit={(event) => void review(event)}>
-          <Field label={t("plugins.sourceLabel")} error={failed}>
-            {(field) => <Input {...field} autoFocus value={source} onChange={(event) => setSource(event.target.value)} placeholder={t("plugins.sourcePlaceholder")} spellCheck={false} />}
-          </Field>
-        </form>
+        <div className="plugin-add-start">
+          {available.length ? (
+            <section className="plugin-add-bundled" aria-labelledby="plugin-add-bundled">
+              <h3 id="plugin-add-bundled">{t("plugins.bundledTitle")}</h3>
+              <ul className="installed-plugin-list">
+                {available.map((plugin) => {
+                  const need = needs(plugin);
+                  return (
+                    <li key={plugin.name} className="installed-plugin-row">
+                      <button type="button" className="installed-plugin-open" disabled={busy !== undefined} onClick={() => void review(plugin.name)}>
+                        <span className="installed-plugin-label">
+                          <span className="installed-plugin-title">
+                            <span className="installed-plugin-name">{plugin.name}</span>
+                            {busy === plugin.name ? <Spinner size="sm" aria-hidden="true" /> : need ? <span className="plugin-mark-quiet">{need}</span> : null}
+                          </span>
+                          <span className="installed-plugin-meta">
+                            <span className="discover-row-text">{plugin.description}</span>
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ) : null}
+          <form
+            id="add-plugin"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (typed) void review(typed);
+            }}
+          >
+            <Field label={t("plugins.sourceLabel")} error={failed}>
+              {(field) => <Input {...field} autoFocus={!available.length} value={source} onChange={(event) => setSource(event.target.value)} placeholder={t("plugins.sourcePlaceholder")} spellCheck={false} />}
+            </Field>
+          </form>
+        </div>
       )}
     </Dialog>
   );

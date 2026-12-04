@@ -286,6 +286,26 @@ describe("with the engine", () => {
     expect(omg("plugin", "remove", "kit", "--yes").code).toBe(0);
   });
 
+  test("plugins that come with Next: omg plugin list --all, omg plugin add <name>", () => {
+    const listed = omg("plugin", "list", "--all", "--json");
+    const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[] }[] } } }).result.data;
+    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "godot", "openai", "pixel-sprites", "tiled"]);
+    expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [] });
+    // Whether Tiled is on this computer differs; that it's needed doesn't.
+    expect(available.find((plugin) => plugin.name === "tiled")).toMatchObject({ programs: [{ name: "tiled", about: expect.stringContaining("Tiled") }], templates: [{ name: "tiled/phaser" }] });
+    expect(omg("plugin", "list", "--all").stdout).toMatch(/Come with Next \(omg plugin add <name>\):\n {2}aseprite {2}/);
+    // The name wins over a folder of that name where the command runs.
+    mkdirSync(path.join(home, "pixel-sprites"));
+    expect(omg("plugin", "add", "pixel-sprites")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install pixel-sprites 0.1.0, which comes with Next: Search") });
+    expect(omg("plugin", "add", "pixel-sprites", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed pixel-sprites 0.1.0") });
+    const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: { name: string; source: string }[]; available: { name: string }[] } } }).result;
+    expect(after.data.plugins).toMatchObject([{ name: "pixel-sprites", source: "pixel-sprites" }]);
+    expect(after.data.available.map((plugin) => plugin.name)).not.toContain("pixel-sprites");
+    expect(omg("plugin", "add", "nothing-like-it")).toMatchObject({ code: 2, stderr: expect.stringContaining("omg plugin list --all") });
+    expect(omg("plugin", "remove", "pixel-sprites", "--yes").code).toBe(0);
+    rmSync(path.join(home, "pixel-sprites"), { recursive: true });
+  });
+
   test("a plugin that runs a program: Godot's template, headless runs, and omg play on its web export", () => {
     // Its own engine, whose PATH has a fake godot first.
     const godotHome = path.join(home, "godot-home");

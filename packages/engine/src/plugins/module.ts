@@ -15,6 +15,7 @@ import type { Check, EngineModule } from "../module.ts";
 import { findProject, projectRoot } from "../project/paths.ts";
 import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { Secret } from "../secrets.ts";
+import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
 import { allowedHost, checkEntry, entryPrefix, type Manifest, MANIFEST, readManifest } from "./manifest.ts";
 import { findProgram, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, PluginProcess, toResult } from "./runner.ts";
@@ -247,14 +248,21 @@ export function pluginsModule(): EngineModule {
         const local = path.resolve(cwd ?? process.cwd(), source.replace(/^~(?=$|\/)/, os.homedir()));
         let root: string;
         let recorded: string;
-        if (existsSync(local) || source.startsWith(".") || source.startsWith("/")) {
+        // A bundled plugin's name wins over a folder of that name here; `./fal` is the folder.
+        const bundled = BUNDLED_NAME.test(source) ? (await bundledPlugins()).find((plugin) => plugin.manifest.name === source) : undefined;
+        if (bundled) {
+          root = path.join(dir, "plugin");
+          await cp(bundled.folder, root, { recursive: true });
+          recorded = source;
+        } else if (existsSync(local) || source.startsWith(".") || source.startsWith("/")) {
           if (!existsSync(local)) throw new EngineError("not_found", `No folder ${local}`);
           root = path.join(dir, "plugin");
           await cp(local, root, { recursive: true, filter: (from) => !from.split(path.sep).includes(".git") });
           recorded = local;
         } else {
           const match = GITHUB.exec(source);
-          if (!match) throw new EngineError("invalid_input", `${source} is neither a folder nor a GitHub owner/repo[@tag]`);
+          if (!match)
+            throw new EngineError("invalid_input", `${source} is neither a plugin that comes with Next, a folder, nor a GitHub owner/repo[@tag]`, { next: "omg plugin list --all" });
           root = await download(match[1]!, match[2]!, match[3], dir);
           recorded = source;
         }
@@ -267,7 +275,8 @@ export function pluginsModule(): EngineModule {
 
     const describe = (manifest: Manifest, source: string, earlier: Installed | undefined) =>
       [
-        `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version} from ${source}: ${manifest.description}`,
+        // A bundled plugin's source is its name; a folder's is a path, a release's owner/repo.
+        `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version}${source === manifest.name ? ", which comes with Next" : ` from ${source}`}: ${manifest.description}`,
         `Reaches: ${manifest.network.join(", ") || "no hosts"} (through the engine, which adds its keys there)`,
         `Keys: ${Object.entries(manifest.secrets).map(([key, about]) => `${key} (${about})`).join("; ") || "none"}`,
         ...(Object.keys(manifest.programs).length ? [`Runs: ${Object.entries(manifest.programs).map(([program, { about }]) => `${program} (${about})`).join("; ")}, in the project's folder`] : []),
@@ -300,12 +309,12 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_add",
         command: ["plugin", "add"],
-        summary: "Install a plugin from a folder or a GitHub release (owner/repo[@tag])",
-        description: "Shows what the plugin would reach and keep, and installs it with --yes. Installing one with the same name replaces it.",
+        summary: "Install a plugin that comes with Next (by name), from a folder, or from a GitHub release (owner/repo[@tag])",
+        description: "Shows what the plugin would reach and keep, and installs it with --yes. Installing one with the same name replaces it. omg plugin list --all lists the ones that come with Next.",
         risk: "write",
         scope: "global",
         positional: ["source"],
-        input: Type.Object({ source: Type.String({ minLength: 1, description: "A folder, or a GitHub owner/repo with an optional @tag" }) }),
+        input: Type.Object({ source: Type.String({ minLength: 1, description: "A plugin's name (one that comes with Next), a folder, or a GitHub owner/repo with an optional @tag" }) }),
         preview: async (input, context) => {
           const staged = await stage(input.source, context.cwd);
           try {
@@ -345,11 +354,11 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_list",
         command: ["plugin", "list"],
-        summary: "List installed plugins, their entries and which keys are set",
+        summary: "List installed plugins, their entries and which keys are set; --all adds the ones that come with Next",
         risk: "read",
         scope: "global",
-        input: Type.Object({}),
-        run: async () => {
+        input: Type.Object({ all: Type.Optional(Type.Boolean({ description: "Also list the plugins that come with Next and aren't installed" })) }),
+        run: async (input) => {
           const state = await readState();
           const setKeys = readKeys();
           const templates = await pluginTemplates(home);
@@ -368,7 +377,34 @@ export function pluginsModule(): EngineModule {
               problems: current?.problems ?? ["Not loaded"],
             };
           });
-          if (!plugins.length) return { text: "No plugins installed. Install one with omg plugin add <folder | owner/repo>.", data: { plugins } };
+          // What comes with Next and isn't installed: what each does and what it needs before it's any use.
+          const available = input.all
+            ? await Promise.all(
+              (await bundledPlugins())
+                .filter(({ manifest }) => !state.plugins[manifest.name])
+                .map(async ({ folder, manifest }) => ({
+                  name: manifest.name,
+                  version: manifest.version,
+                  description: manifest.description,
+                  network: manifest.network,
+                  keyNotes: manifest.secrets,
+                  programs: Object.entries(manifest.programs).map(([program, about]) => ({ name: program, about: about.about, found: Boolean(findProgram(about)) })),
+                  templates: (await templatesOf(folder, manifest)).map(({ name, title }) => ({ name, title })),
+                  ...(manifest.ui ? { ui: true } : {}),
+                })),
+            )
+            : undefined;
+          const extra = available ? { available } : {};
+          const offered = (available ?? []).map((plugin) => {
+            const needs = [...Object.keys(plugin.keyNotes), ...plugin.programs.map((program) => `${program.name}${program.found ? "" : " (not found)"}`)];
+            return `  ${plugin.name}  ${plugin.description}${needs.length ? `  needs ${needs.join(", ")}` : ""}`;
+          });
+          const offer = offered.length ? ["", "Come with Next (omg plugin add <name>):", ...offered] : [];
+          if (!plugins.length)
+            return {
+              text: [input.all ? "No plugins installed." : "No plugins installed. omg plugin list --all lists the ones that come with Next; omg plugin add <name | folder | owner/repo> installs one.", ...offer].join("\n"),
+              data: { plugins, ...extra },
+            };
           const lines = plugins.map((plugin) => {
             const unset = Object.entries(plugin.keys).filter(([, set]) => !set).map(([key]) => key);
             return [
@@ -376,7 +412,7 @@ export function pluginsModule(): EngineModule {
               ...plugin.problems.map((problem) => `  problem: ${problem}`),
             ].join("\n");
           });
-          return { text: lines.join("\n"), data: { plugins } };
+          return { text: [...lines, ...offer].join("\n"), data: { plugins, ...extra } };
         },
       }),
       defineEntry({

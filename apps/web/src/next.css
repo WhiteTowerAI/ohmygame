@@ -776,3 +776,22 @@ textarea.prompt-editor {
     display: none;
   }
 }
+
+/* Add plugin: the plugins that come with Next, then the field for a folder or a repository. */
+.plugin-add-start {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.plugin-add-bundled h3 {
+  margin: 0 0 var(--space-1);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.plugin-add-bundled .installed-plugin-list {
+  max-height: min(360px, 50vh);
+  overflow-y: auto;
+}
