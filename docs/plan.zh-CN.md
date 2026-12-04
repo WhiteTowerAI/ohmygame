@@ -282,8 +282,8 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
   - [x] b. token 和基础组件：搬 `src/renderer/ui/`（token、按钮、表单、弹层、标签、分段控件……）和要用到的图标，替掉 PawKit。 2026-12-05 完成：`scripts/ohmygame-ui.ts` 用 `git show` 从主仓库搬 `ui/`、图标、标志和字体（原样，不改），页面样式只取网页用到的类的规则，生成 `ohmygame.css`；Next 自己的规则写 `next.css`。文字走 `t()`，键和旧版一样，先只有英文。外观跟系统，用旧版的 `data-appearance`。
   - [x] c. 外壳和项目列表：侧栏、页面框架、项目卡片。 2026-12-05 完成：旧版的侧栏（标志、Projects、Quick access、底部账号）、页面框架、项目卡片和搜索；窄屏收成图标列，和旧版一样。新建项目、登录改成旧版的对话框；没登录时点账号直接开登录框（旧版的菜单里还有设置，Next 没有）。亮暗两色、手机截图和旧版对过，`web-flows` 跟着改，全部通过。
   - [x] d. 项目页：旧版的项目框架和面板（游戏、画布、对话），手机上怎么排另想。 2026-12-05 完成：旧版的项目栏、标题栏（项目名、在浏览器里打开、Share）和两块面板：左边对话（历史、新对话在标签栏，宽度可拖），右边 Game、Canvas，「+」开 Playtest、Assets、Files（有生成在跑时 Assets 自己打开，标签上显示个数）。游戏工具栏有 Playtest 和重新加载，跑完开 Playtest 面板。Share 换成旧版的弹层。没照搬旧版的绕弯：标题栏不用 portal 插槽，面板不能在四块区域间拖，两块固定。手机上项目栏默认收起，所有面板合成一组标签，Game 在前。亮暗两色、手机截图看过，`web-flows` 17 步全过；截图前等配色过渡完。
-  - [ ] e. 对话：旧版的时间线（步骤、确认卡片）和输入框。
-  - [ ] f. 其余：画布节点、分享、配对、登录页；`web-flows` 和截图脚本跟着改；最后去掉 PawKit 和 Tailwind。
+  - [x] e. 对话：旧版的时间线（步骤、确认卡片）和输入框。 2026-12-05 完成：用旧版的 agent-pane、时间线、步骤折叠（`tool-activity-group`，行可展开看输出）、确认卡片（`approval-card`，Allow / Always allow / Deny）、答过的确认一行、「Working for」计时和输入框（`prompt-box`，Agent 选择在里面）。Markdown 用旧版的 `markdown-content`。去掉 Tailwind 的 preflight（只留 theme 和 utilities），旧版的列表、重置才生效；画布和配对页顺手换成 ui 的 Button、Input、Spinner。没照搬的：等回答的卡片固定在输入框上方，不在时间线里；不另做「Worked for」折叠，步骤本来就折着；时间只留一个 `ago()`；输入框用 textarea，不用 Lexical。亮暗两色、手机截图看过，`web-flows` 17 步全过。
+  - [ ] f. 其余：画布节点和工具栏、配对、登录页；`web-flows` 和截图脚本跟着改；最后去掉 PawKit 和 Tailwind。
 - [ ] **4. 对话里选模型、带图片**：新对话可以选 Agent 用的模型；图片拖进或粘进输入框，存进项目，Agent 拿到路径。先画草图。2026-12-04 引擎部分和草图已提交（`chat models`、`--model`、`--images`，真 Claude Code、Codex 都试过）；网页部分等第 3 项的组件做好再做。
 - [ ] **5. 画布补齐**：节点的版本切换、撤销（都经 `canvas edit`）、选模型和比例；视频、音频节点能播。先画草图。
 - [ ] **6. H10 调研**：旧插件系统里哪些贡献点真的有插件在用（读主仓库和插件仓库，只读）；新扩展模型的草案：一个插件 = 一组目录条目 + 可选界面 + Skill，怎么装、怎么登记、界面放在哪。写 `experiments/H10/RESULT.md` 和决定。

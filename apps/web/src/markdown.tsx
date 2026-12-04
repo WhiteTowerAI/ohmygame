@@ -48,19 +48,19 @@ function inline(text: string): ReactNode[] {
     const key = match.index;
     if (match[1] !== undefined)
       parts.push(
-        <code key={key} className="rounded bg-fill px-1 font-mono text-[0.92em]">
+        <code key={key}>
           {match[1]}
         </code>,
       );
     else if (match[2] !== undefined)
       parts.push(
-        <strong key={key} className="font-semibold">
+        <strong key={key}>
           {match[2]}
         </strong>,
       );
     else
       parts.push(
-        <a key={key} href={match[4]} target="_blank" rel="noreferrer" className="text-accent underline-offset-2 hover:underline">
+        <a key={key} href={match[4]} target="_blank" rel="noreferrer">
           {match[3]}
         </a>,
       );
@@ -80,17 +80,18 @@ const lines = (list: string[]) =>
 
 export function Markdown({ text }: { text: string }) {
   return (
-    <div className="grid gap-2 break-words">
+    // OhMyGame's markdown-content styles the plain elements.
+    <div className="markdown-content">
       {blocks(text).map((block, index) =>
         block.kind === "code" ? (
-          <pre key={index} className="overflow-auto rounded-md bg-fill px-2 py-1.5 font-mono text-[12px]">
-            {block.lines.join("\n")}
+          <pre key={index}>
+            <code>{block.lines.join("\n")}</code>
           </pre>
         ) : block.kind === "ul" || block.kind === "ol" ? (
           (() => {
             const List = block.kind;
             return (
-              <List key={index} className={`grid gap-0.5 pl-5 ${block.kind === "ul" ? "list-disc" : "list-decimal"}`}>
+              <List key={index}>
                 {block.items.map((item, at) => (
                   <li key={at}>{inline(item)}</li>
                 ))}
@@ -98,9 +99,7 @@ export function Markdown({ text }: { text: string }) {
             );
           })()
         ) : block.kind === "h" ? (
-          <p key={index} className="font-semibold">
-            {lines(block.lines)}
-          </p>
+          <h3 key={index}>{lines(block.lines)}</h3>
         ) : (
           <p key={index}>{lines((block as { lines: string[] }).lines)}</p>
         ),

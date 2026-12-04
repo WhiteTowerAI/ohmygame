@@ -4,7 +4,7 @@
 // areas are fixed and the chat's width drags. On a phone the panels share one area, the game first.
 import { type CSSProperties, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { fileUrl, isLocal, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
+import { ago, fileUrl, isLocal, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import {
   ChatSquare,
@@ -25,7 +25,6 @@ import { follow, PageFrame, ProjectCover, projectPath, useProjects, useSidebarLa
 import { Button, DropdownMenu, Empty, IconButton, MediaTile } from "../ui/index.ts";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
-import { projectTime } from "./projects.tsx";
 
 // With its popover and QR code, after the first screen, as the account is (H3), or at once when clicked before.
 let shareClicked!: () => void;
@@ -517,7 +516,7 @@ function PlaytestPanel({ root, playtest, error, playing, onPlaytest }: { root: s
       <div className="playtest-head">
         <strong>{t("playtest.last")}</strong>
         <span className={`playtest-status ${status.tone}`}>{status.text}</span>
-        <span className="playtest-time">{playing ? t("playtest.playing") : projectTime(playtest.at)}</span>
+        <span className="playtest-time">{playing ? t("playtest.playing") : ago(playtest.at)}</span>
         {button}
       </div>
       {error && <p className="playtest-problems is-danger">{error}</p>}

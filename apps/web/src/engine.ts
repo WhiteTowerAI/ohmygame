@@ -2,6 +2,7 @@
 import { EngineClient } from "@omg/client";
 import type { EngineEvent, JobState } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
+import { t } from "./i18n.ts";
 
 export const engine = new EngineClient({ url: "" });
 
@@ -137,16 +138,16 @@ export function useNow(on: boolean): number {
   return now;
 }
 
-const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
-  ["day", 86_400_000],
-  ["hour", 3_600_000],
-  ["minute", 60_000],
-];
-
-/** "5 minutes ago", "yesterday", or "just now". */
-export function ago(iso: string): string {
-  const elapsed = Date.now() - Date.parse(iso);
-  const format = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
-  for (const [unit, size] of UNITS) if (elapsed >= size) return format.format(-Math.floor(elapsed / size), unit);
-  return "just now";
+/** "4m ago", "Just now", or the date after a week: as OhMyGame's project cards say it (project-card.tsx projectTime). */
+export function ago(value: string, now = new Date()): string {
+  const at = new Date(value);
+  const elapsed = now.getTime() - at.getTime();
+  if (!Number.isFinite(elapsed) || elapsed < 60_000) return t("projectCard.editedJustNow");
+  const minutes = Math.floor(elapsed / 60_000);
+  if (minutes < 60) return t("projectCard.editedMinutes", { count: minutes });
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return t("projectCard.editedHours", { count: hours });
+  const days = Math.floor(hours / 24);
+  if (days < 7) return t("projectCard.editedDays", { count: days });
+  return at.toLocaleDateString("en", { month: "short", day: "numeric", ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
 }

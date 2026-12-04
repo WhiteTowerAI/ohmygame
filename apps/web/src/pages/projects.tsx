@@ -2,7 +2,7 @@
 // cards with the latest playtest's picture, newest use first.
 import { type FormEvent, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, type Project } from "../engine.ts";
+import { ago, engine, type Project } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Plus, Spinner } from "../icons.ts";
 import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
@@ -77,7 +77,7 @@ function ProjectCard({ project }: { project: Project }) {
             </span>
           </span>
           <span className="project-card-details" title={project.missing ? project.root : new Date(project.lastUsedAt).toLocaleString()}>
-            <span className="project-card-time">{project.missing ? t("projects.missing") : projectTime(project.lastUsedAt)}</span>
+            <span className="project-card-time">{project.missing ? t("projects.missing") : ago(project.lastUsedAt)}</span>
           </span>
         </span>
       </span>
@@ -96,20 +96,6 @@ function ProjectCard({ project }: { project: Project }) {
       </div>
     </article>
   );
-}
-
-/** "4m ago", as OhMyGame's cards say it (project-card.tsx projectTime). */
-export function projectTime(value: string, now = new Date()): string {
-  const at = new Date(value);
-  const elapsed = now.getTime() - at.getTime();
-  if (!Number.isFinite(elapsed) || elapsed < 60_000) return t("projectCard.editedJustNow");
-  const minutes = Math.floor(elapsed / 60_000);
-  if (minutes < 60) return t("projectCard.editedMinutes", { count: minutes });
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return t("projectCard.editedHours", { count: hours });
-  const days = Math.floor(hours / 24);
-  if (days < 7) return t("projectCard.editedDays", { count: days });
-  return at.toLocaleDateString("en", { month: "short", day: "numeric", ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
 }
 
 /** Beside the newest project, else ~/Games. */

@@ -247,3 +247,32 @@ a.files-row:hover {
     max-width: none;
   }
 }
+
+/* OhMyGame's prompt editor is a rich editor; Next's is a textarea, which brings its own frame and handle. */
+textarea.prompt-editor {
+  resize: none;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-md);
+}
+
+/* OhMyGame's step summary takes the page's size; Next's page is 16px, so it is set to the rows'. A failure count
+   adds a column. */
+.tool-group-summary {
+  font-size: var(--text-sm);
+}
+
+.tool-group-summary:has(.tool-group-failed) {
+  grid-template-columns: 14px minmax(0, auto) auto 14px;
+}
+
+.tool-group-failed {
+  color: var(--color-danger);
+}
+
+/* OhMyGame folds a turn's work into one line with space below it; Next shows the steps and answered questions in
+   place, so the text after a run of them gets that space. */
+.timeline > :is(.tool-activity-group, .timeline-event) + :not(.tool-activity-group, .timeline-event) {
+  margin-top: 10px;
+}

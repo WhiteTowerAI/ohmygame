@@ -4,7 +4,6 @@
 import "@xyflow/react/dist/base.css";
 import type { EngineClient } from "@omg/client";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasNode } from "@omg/protocol";
-import { Button, Spinner } from "@pawkit/ui";
 import {
   Background,
   BackgroundVariant,
@@ -23,6 +22,7 @@ import {
 } from "@xyflow/react";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, onEvents, useNow } from "../engine.ts";
+import { Button, Spinner } from "../ui/index.ts";
 
 /** What a drawn node needs; the canvas's own node stays as the file has it. */
 type Shown = Node<{ node: CanvasNode; file?: string; run?: CanvasBoardData["runs"][string] }>;
@@ -255,7 +255,7 @@ function Status({ run }: { run?: CanvasBoardData["runs"][string] }) {
     const seconds = Math.max(0, Math.round((now - Date.parse(run.at)) / 1000));
     return (
       <div className="flex h-7 items-center gap-1.5 px-2.5 text-fg-2">
-        <Spinner className="size-3" />
+        <Spinner size={12} />
         Generating · {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
       </div>
     );

@@ -1,4 +1,8 @@
-@import "tailwindcss";
+/* Tailwind's theme and utilities, without its reset: OhMyGame's styles bring their own. Only the pages not yet
+   moved to OhMyGame's components (the canvas, pairing) use these; they go with PawKit (M7 task 3f). */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
 @import "@pawkit/ui/styles.css";
 @source "../node_modules/@pawkit/ui/dist";
 

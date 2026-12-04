@@ -1,6 +1,7 @@
 // /pair#<code> from the QR code `omg pair` shows, or /pair to type the code.
-import { Button, Input } from "@pawkit/ui";
 import { type FormEvent, useEffect, useState } from "react";
+import { Spinner } from "../icons.ts";
+import { Button, Input } from "../ui/index.ts";
 
 export function Pair({ onDone }: { onDone: () => void }) {
   const [code, setCode] = useState(() => decodeURIComponent(location.hash.slice(1)));
@@ -47,9 +48,9 @@ export function Pair({ onDone }: { onDone: () => void }) {
           placeholder="ABCD-EFGH"
           autoCapitalize="characters"
           autoComplete="one-time-code"
-          className="field flex-1 text-center font-mono tracking-wider"
+          className="flex-1"
         />
-        <Button type="submit" variant="primary" loading={busy} disabled={!code.trim()}>
+        <Button type="submit" variant="primary" disabled={busy || !code.trim()} icon={busy ? <Spinner size="md" aria-hidden="true" /> : undefined}>
           Pair
         </Button>
       </form>

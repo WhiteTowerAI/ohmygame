@@ -79,7 +79,7 @@ try {
   step("Playtest opens its panel, with three screenshots and no errors");
 
   const field = "textarea[aria-label=Message]";
-  await page.waitForSelector("text=Tell Fake agent what to make or change.");
+  await page.waitForSelector("text=Tell Fake agent what to make or change. It works on this game's folder.");
   await page.fill(field, "hello there");
   await page.press(field, "Enter");
   await page.waitForSelector("text=You said: hello there");
@@ -89,14 +89,15 @@ try {
   await page.fill(field, "use a tool, then ask");
   await page.press(field, "Enter");
   await page.waitForSelector("text=Write notes.txt");
-  await page.waitForSelector("text=Waiting for your answer");
+  await page.waitForSelector(".approval-card:has-text('Fake agent asks for permission')");
   await page.screenshot({ path: path.join(out, "chat-question.png") });
-  await page.click("button:has-text('Always')");
+  await page.click(".approval-card button:has-text('Always allow')");
   await page.waitForSelector("text=Got always.");
-  await page.waitForSelector("text=Write notes.txt · Always");
-  await page.click("summary:has-text('Ran omg status')");
+  await page.waitForSelector(".timeline-event:has-text('Always allowed: Write notes.txt')");
+  await page.click(".tool-group-summary:has-text('Ran omg status')");
+  await page.click(".tool-activity-details > summary:has-text('Ran omg status')");
   await page.waitForSelector("pre:has-text('engine running')");
-  step("Chat: a question waits as a card and is answered there; tool steps open for their output");
+  step("Chat: a question waits as a card above the composer and is answered there; tool steps open for their output");
 
   await page.fill(field, "slow please");
   await page.press(field, "Enter");
@@ -110,7 +111,7 @@ try {
   step("Chat: a message sent with omg chat shows up live");
 
   await page.click("button[aria-label='New conversation']");
-  await page.waitForSelector("text=Tell Fake agent what to make or change.");
+  await page.waitForSelector("text=Tell Fake agent what to make or change. It works on this game's folder.");
   await page.fill(field, "a second chat");
   await page.press(field, "Enter");
   await page.waitForSelector("text=You said: a second chat");

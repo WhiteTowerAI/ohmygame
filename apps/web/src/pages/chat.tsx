@@ -3,13 +3,12 @@
 // entries and the event stream; `omg chat` sees the same chat.
 import type { EngineClient } from "@omg/client";
 import type { ChatAnswer, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
-import { Button, Spinner } from "@pawkit/ui";
-import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ago, onEvents, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { History, Pencil } from "../icons.ts";
+import { ArrowUp, ChevronDown, ChevronRight, DangerCircle, FileText, History, type IconComponent, InfoCircle, Pencil, Search, Spinner, Stop, Terminal, Toolbox, WandSparkles, X } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
-import { DropdownMenu, IconButton, Button as UiButton } from "../ui/index.ts";
+import { Button, DropdownMenu, Empty, IconButton } from "../ui/index.ts";
 
 interface Agent {
   name: string;
@@ -175,165 +174,210 @@ export function ChatActions({ state }: { state: ChatState }) {
   );
 }
 
+/** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
 export function ChatPane({ state }: { state: ChatState }) {
-  const { chats, agents, chat, agentTitle, items, status, failed } = state;
+  const { chats, agents, items, status, failed, agentTitle } = state;
   const busy = status === "working" || status === "waiting";
-  if (chats === undefined) return failed ? <p className="text-[13px] text-danger">{failed}</p> : null;
-  if (!agents.length) return <p className="py-6 text-center text-[13px] text-fg-2">No coding agent here. Install Claude Code or Codex, then reload.</p>;
+  const body = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  useLayoutEffect(() => {
+    if (following.current && body.current) body.current.scrollTop = body.current.scrollHeight;
+  });
+  const groups = useMemo(() => group(items.filter((item) => item.kind !== "confirm" || item.answer)), [items]);
+  const waiting = items.find((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer);
 
+  if (chats === undefined) return failed ? <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} /> : null;
+  if (!agents.length) return <Empty fill title={t("chat.noAgent")} description={t("chat.noAgentHint")} />;
   return (
-    <div className="flex min-h-0 flex-1 flex-col p-3">
-      <div className="mb-1 flex items-center gap-1 text-[13px]">
-        <DropdownMenu
-          items={agents.map((option) => ({ label: option.title, checked: option.name === state.agent, radio: true, onSelect: () => state.chooseAgent(option.name) }))}
-          trigger={(props) => (
-            <UiButton {...props} variant="ghost" size="sm" disabled={Boolean(chat)} title={chat ? "Each chat keeps its agent" : undefined}>
-              {agentTitle}
-            </UiButton>
+    <section className="agent-pane" aria-label={t("panels.chat")}>
+      <div
+        ref={body}
+        className="agent-body scroll-on-hover"
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+        }}
+      >
+        <div className="timeline" aria-live="polite">
+          {!items.length ? (
+            <div className="chat-start">
+              <Empty fill title={t("chat.startTitle")} description={t("chat.startDescription", { agent: agentTitle })} />
+            </div>
+          ) : (
+            groups.map((entry, index) =>
+              Array.isArray(entry) ? (
+                <Steps key={entry[0]!.id} steps={entry} />
+              ) : entry.kind === "user" ? (
+                <div key={entry.id} className="user-input">
+                  <div className="user-message">{entry.text}</div>
+                </div>
+              ) : entry.kind === "agent" ? (
+                // The answer that ends a turn is spaced from the next one, as OhMyGame's final response.
+                <div key={entry.id} className={endsTurn(groups, index) ? "assistant-response" : undefined}>
+                  <div className="assistant-message">
+                    <Markdown text={entry.text} />
+                  </div>
+                </div>
+              ) : entry.kind === "confirm" ? (
+                <Event key={entry.id} icon={Terminal} muted={entry.answer === "no"} text={t(entry.answer === "no" ? "chat.denied" : entry.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: entry.title })} />
+              ) : entry.kind === "note" ? (
+                <Event key={entry.id} icon={InfoCircle} text={entry.text} />
+              ) : null,
+            )
           )}
-        />
+          {busy && !waiting && <Working since={items.findLast((item) => item.kind === "user")?.at} />}
+          {failed && <Event icon={DangerCircle} error text={failed} />}
+        </div>
+        <div className="chat-input">
+          {waiting && <Question item={waiting} agentTitle={agentTitle} onAnswer={state.answer} />}
+          <Composer state={state} busy={busy} />
+        </div>
       </div>
-      <Log items={items} agentTitle={agentTitle} onAnswer={state.answer} />
-      {failed && <p className="pb-2 text-[12.5px] text-danger">{failed}</p>}
-      {busy && <Working status={status} since={items.findLast((item) => item.kind === "user")?.at} />}
-      <Composer placeholder={`Ask ${agentTitle}…`} busy={busy} onSend={state.send} onStop={state.stop} />
-    </div>
+    </section>
   );
 }
 
-/** What the chat says, newest at the bottom; it follows new lines unless scrolled up. */
-function Log({ items, agentTitle, onAnswer }: { items: ChatItem[]; agentTitle: string; onAnswer: (question: string, answer: ChatAnswer) => void }) {
-  const box = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
-  useLayoutEffect(() => {
-    if (following.current && box.current) box.current.scrollTop = box.current.scrollHeight;
-  });
-  const groups = useMemo(() => group(items), [items]);
+function endsTurn(groups: ReturnType<typeof group>, index: number): boolean {
+  const next = groups[index + 1];
+  return !next || (!Array.isArray(next) && next.kind === "user");
+}
+
+/** One line in the conversation: an answered question, a note from the engine, an error. */
+function Event({ icon: Icon, text, muted = false, error = false }: { icon: IconComponent; text: string; muted?: boolean; error?: boolean }) {
   return (
-    <div
-      ref={box}
-      onScroll={(event) => {
-        const element = event.currentTarget;
-        following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
-      }}
-      className="-mx-1 flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-1 pt-1 pb-3 text-[13.5px]"
-    >
-      {!items.length && <p className="m-auto max-w-60 text-center text-[13px] text-fg-2">Tell {agentTitle} what to make or change. It works on this game's folder.</p>}
-      {groups.map((entry) =>
-        Array.isArray(entry) ? (
-          <Steps key={entry[0]!.id} steps={entry} />
-        ) : entry.kind === "user" ? (
-          <div key={entry.id} className="max-w-[85%] self-end rounded-[10px] bg-fill px-3 py-1.5 whitespace-pre-wrap">
-            {entry.text}
-          </div>
-        ) : entry.kind === "agent" ? (
-          <Markdown key={entry.id} text={entry.text} />
-        ) : entry.kind === "confirm" ? (
-          <Question key={entry.id} item={entry} onAnswer={onAnswer} />
-        ) : entry.kind === "note" ? (
-          <p key={entry.id} className="text-center text-[12.5px] text-fg-2">
-            {entry.text}
-          </p>
-        ) : null,
-      )}
+    <div className={`timeline-event${muted ? " timeline-event-muted" : ""}${error ? " timeline-event-error" : ""}`} title={text}>
+      <Icon size="sm" aria-hidden="true" />
+      <span className="approval-outcome">{text}</span>
     </div>
   );
 }
 
 type Tool = ChatItem & { kind: "tool" };
 
-/** Tool calls in a row, as one line: how many, and the last one; open it for each. */
+/** A tool's icon, from the verb its title starts with. */
+function toolIcon(title: string): IconComponent {
+  const verb = title.split(" ", 1)[0]!.toLowerCase();
+  if (verb === "ran") return Terminal;
+  if (verb === "read" || verb === "listed") return FileText;
+  if (verb === "edited" || verb === "wrote" || verb === "created") return Pencil;
+  if (verb === "searched" || verb === "found") return Search;
+  if (/^(generat|spend)/.test(verb)) return WandSparkles;
+  return Toolbox;
+}
+
+/** Tool calls in a row, folded into one line as OhMyGame does: the one running, or how many there were. */
 function Steps({ steps }: { steps: Tool[] }) {
-  const last = steps.at(-1)!;
-  const running = steps.find((step) => step.status === "running");
+  const running = steps.findLast((step) => step.status === "running");
   const failures = steps.filter((step) => step.status === "failed").length;
+  const shown = running ?? steps.at(-1)!;
+  const Icon = toolIcon(shown.title);
+  const label = steps.length > 1 && !running ? `${t("chat.steps", { count: steps.length })} · ${shown.title}` : shown.title;
   return (
-    <details className="group text-[12.5px] text-fg-2">
-      <summary className="flex cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
-        <span className="inline-block w-2.5 transition-none group-open:rotate-90">›</span>
-        {running && <Spinner className="size-3" />}
-        <span className="min-w-0 truncate">
-          {steps.length > 1 ? `${steps.length} steps · ` : ""}
-          {(running ?? last).title}
+    <details className="tool-activity-group">
+      <summary className="tool-group-summary">
+        <Icon size={13} aria-hidden="true" />
+        <span className={`tool-label${running ? " activity-shimmer" : ""}`} title={label}>
+          {label}
         </span>
-        {failures > 0 && <span className="shrink-0 text-danger">{failures === 1 ? "1 failed" : `${failures} failed`}</span>}
+        {failures > 0 && <span className="tool-group-failed">{t("chat.failed", { count: failures })}</span>}
+        <ChevronRight className="tool-group-chevron" size="sm" aria-hidden="true" />
       </summary>
-      <ul className="mt-1 ml-4 grid gap-0.5">
-        {steps.map((step) => (
-          <li key={step.id} className={step.status === "failed" ? "text-danger" : undefined}>
-            <div className="truncate" title={step.title}>
-              {step.title}
+      <div className="tool-group-items">
+        {steps.map((step) => {
+          const StepIcon = toolIcon(step.title);
+          const row = (
+            <div className={`tool-activity tool-row timeline-activity tool-${step.status === "done" ? "completed" : step.status === "running" ? "inProgress" : "failed"}${step.detail ? " tool-row-expandable" : ""}`}>
+              <StepIcon size={13} aria-hidden="true" />
+              <span className="tool-label" title={step.title}>
+                {step.title}
+              </span>
+              {step.detail ? <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" /> : null}
+              <span className="tool-result" aria-label={step.status}>
+                {step.status === "failed" ? <X size="xs" /> : null}
+              </span>
             </div>
-            {step.detail && <pre className="mt-0.5 mb-1 max-h-32 overflow-auto rounded-md bg-fill px-2 py-1 font-mono text-[11.5px] whitespace-pre-wrap text-fg-2">{step.detail}</pre>}
-          </li>
-        ))}
-      </ul>
+          );
+          return step.detail ? (
+            <details key={step.id} className="tool-activity-details">
+              <summary>{row}</summary>
+              <div className="tool-details">
+                <pre className="tool-shell-output">{step.detail}</pre>
+              </div>
+            </details>
+          ) : (
+            <div key={step.id}>{row}</div>
+          );
+        })}
+      </div>
     </details>
   );
 }
 
-function Question({ item, onAnswer }: { item: ChatItem & { kind: "confirm" }; onAnswer: (question: string, answer: ChatAnswer) => void }) {
-  if (item.answer)
-    return (
-      <p className="flex min-w-0 gap-1 text-[12.5px] text-fg-2">
-        <span className="min-w-0 truncate" title={item.title}>
-          {item.title}
-        </span>{" "}
-        <span className={`shrink-0 ${item.answer === "no" ? "text-danger" : ""}`}>· {item.answer === "no" ? "No" : item.answer === "always" ? "Always" : "Yes"}</span>
-      </p>
-    );
+/** OhMyGame's approval card, above the composer while it waits. */
+function Question({ item, agentTitle, onAnswer }: { item: ChatItem & { kind: "confirm" }; agentTitle: string; onAnswer: (question: string, answer: ChatAnswer) => void }) {
   return (
-    <div className="rounded-[10px] border border-hairline px-3 py-2.5">
-      <div className="font-medium break-words">{item.title}</div>
-      {item.detail && <div className="mt-0.5 text-[12.5px] whitespace-pre-wrap text-fg-2">{item.detail}</div>}
-      <div className="mt-2.5 flex justify-end gap-1.5">
-        <Button variant="ghost" size="sm" onClick={() => onAnswer(item.id, "no")}>
-          No
+    <section className="questionnaire-card approval-card" aria-label={t("chat.approval")}>
+      <header>
+        <Terminal size="sm" aria-hidden="true" />
+        <strong>{t("chat.asks", { agent: agentTitle })}</strong>
+      </header>
+      <pre className="approval-card-detail">
+        <code>{item.title}</code>
+      </pre>
+      {item.detail && <p className="approval-card-reason">{item.detail}</p>}
+      <footer>
+        <Button size="sm" variant="primary" onClick={() => onAnswer(item.id, "yes")}>
+          {t("chat.allow")}
         </Button>
         {item.always && (
-          <Button variant="secondary" size="sm" onClick={() => onAnswer(item.id, "always")}>
-            Always
+          <Button size="sm" onClick={() => onAnswer(item.id, "always")}>
+            {t("chat.alwaysAllow")}
           </Button>
         )}
-        <Button variant="primary" size="sm" onClick={() => onAnswer(item.id, "yes")}>
-          Yes
+        <Button size="sm" variant="ghost" className="approval-card-deny" onClick={() => onAnswer(item.id, "no")}>
+          {t("chat.deny")}
         </Button>
-      </div>
-    </div>
+      </footer>
+    </section>
   );
 }
 
-function Working({ status, since }: { status: ChatStatus; since?: string }) {
+/** "Working for 12s", as OhMyGame's turn summary while the agent works. */
+function Working({ since }: { since?: string }) {
   const now = useNow(true);
   const seconds = since ? Math.max(0, Math.floor((now - Date.parse(since)) / 1000)) : 0;
+  const duration = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   return (
-    <div className="flex items-center gap-2 pb-2 text-[12.5px] text-fg-2">
-      <Spinner className="size-3.5" />
-      {status === "waiting" ? "Waiting for your answer" : "Working"} · {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
-    </div>
+    <section className="work-activity work-activity-active">
+      <div className="work-summary work-summary-active">
+        <span className="activity-shimmer">{t("chat.workingFor", { duration })}</span>
+      </div>
+    </section>
   );
 }
 
-function Composer({ placeholder, busy, onSend, onStop }: { placeholder: string; busy: boolean; onSend: (text: string) => Promise<void>; onStop: () => void }) {
+/** OhMyGame's prompt box: the text, then the agent in the model selector's place, then send or stop. */
+function Composer({ state, busy }: { state: ChatState; busy: boolean }) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
-  // Grows with what is written, up to six lines.
+  // Grows with what is written; the editor's own max-height caps it.
   useLayoutEffect(() => {
     const element = field.current;
     if (!element) return;
     element.style.height = "auto";
-    element.style.height = `${Math.min(element.scrollHeight, 6 * 20 + 8)}px`;
+    element.style.height = `${element.scrollHeight}px`;
   }, [text]);
-  const submit = async () => {
+  const submit = async (event?: FormEvent) => {
+    event?.preventDefault();
     const message = text.trim();
     if (!message || busy || sending) return;
     setSending(true);
     try {
-      await onSend(message);
+      await state.send(message);
       setText("");
     } catch {
-      // Said above the field; the text stays to try again.
+      // Said in the timeline; the text stays to try again.
     }
     setSending(false);
   };
@@ -343,42 +387,58 @@ function Composer({ placeholder, busy, onSend, onStop }: { placeholder: string; 
       void submit();
     }
   };
+  // Each chat keeps the agent it started with; a new one can pick.
+  const agentChoice = state.chat ? undefined : state.agents.length > 1;
   return (
-    <div className="field flex items-end gap-1.5 rounded-[10px] py-1.5 pr-1.5 pl-3">
-      <textarea
-        ref={field}
-        rows={1}
-        value={text}
-        placeholder={placeholder}
-        aria-label="Message"
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={onKeyDown}
-        className="min-h-[28px] flex-1 resize-none bg-transparent py-1 text-[13.5px] leading-5 outline-none placeholder:text-fg-3 max-[700px]:text-[16px]"
-      />
-      {busy ? (
-        <button type="button" onClick={onStop} aria-label="Stop" title="Stop" className="grid size-[30px] shrink-0 place-items-center rounded-lg bg-fg text-bg">
-          <svg viewBox="0 0 10 10" className="size-2.5" aria-hidden="true">
-            <rect width="10" height="10" rx="1.5" fill="currentColor" />
-          </svg>
-        </button>
-      ) : (
-        <button
-          type="button"
-          onClick={() => void submit()}
-          disabled={!text.trim() || sending}
-          aria-label="Send"
-          title="Send"
-          className="grid size-[30px] shrink-0 place-items-center rounded-lg bg-accent text-on-accent disabled:bg-fill disabled:text-fg-3"
-        >
-          {sending ? (
-            <Spinner className="size-3.5" />
-          ) : (
-            <svg viewBox="0 0 16 16" className="size-4" aria-hidden="true">
-              <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          )}
-        </button>
-      )}
+    <div className="composer">
+      <form className="prompt-box prompt-box-project" onSubmit={submit}>
+        <div className="prompt-box-input">
+          <div className="prompt-box-editor">
+            <textarea
+              ref={field}
+              rows={1}
+              value={text}
+              className="prompt-editor"
+              placeholder={t("chat.placeholder", { agent: state.agentTitle })}
+              aria-label={t("chat.message")}
+              onChange={(event) => setText(event.target.value)}
+              onKeyDown={onKeyDown}
+            />
+          </div>
+        </div>
+        <div className="prompt-box-toolbar">
+          <div className="prompt-box-leading" />
+          <div className="prompt-box-actions">
+            <div className="model-selector">
+              {agentChoice ? (
+                <DropdownMenu
+                  placement="top-start"
+                  items={state.agents.map((option) => ({ label: option.title, checked: option.name === state.agent, radio: true, onSelect: () => state.chooseAgent(option.name) }))}
+                  trigger={(props) => (
+                    <button {...props} type="button" className="model-selector-trigger" aria-label={t("chat.agent")}>
+                      <span className="model-selector-name">{state.agentTitle}</span>
+                      <ChevronDown className="model-selector-caret" aria-hidden="true" size="sm" />
+                    </button>
+                  )}
+                />
+              ) : (
+                <button type="button" className="model-selector-trigger" disabled title={state.chat ? t("chat.keepsAgent") : undefined}>
+                  <span className="model-selector-name">{state.agentTitle}</span>
+                </button>
+              )}
+            </div>
+            {busy ? (
+              <button className="icon-button stop-button" type="button" onClick={state.stop} title={t("chat.stop")} aria-label={t("chat.stop")}>
+                <Stop size="sm" />
+              </button>
+            ) : (
+              <button className="icon-button send-button" type="submit" disabled={!text.trim() || sending} title={t("chat.send")} aria-label={t("chat.send")}>
+                {sending ? <Spinner size="sm" /> : <ArrowUp size="sm" />}
+              </button>
+            )}
+          </div>
+        </div>
+      </form>
     </div>
   );
 }
