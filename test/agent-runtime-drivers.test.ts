@@ -4147,13 +4147,13 @@ describe("Codex tasks", () => {
     return { answers, requests, notify, ask, turns: () => turns };
   }
 
-  async function start(overrides: Partial<DriverContext> = {}) {
+  async function start(overrides: Partial<DriverContext> = {}, signal = new AbortController().signal) {
     const published: Array<NativeActivity | undefined> = [];
     const ctx = await context({ onNativeActivity: (activity) => published.push(activity), ...overrides });
     const driver = new CodexDriver(ctx);
     cleanup.push(() => driver.dispose());
     const recorded = recordingSink();
-    const turn = driver.runTurn({ text: "make the level", images: [], readOnly: false }, recorded.sink, new AbortController().signal);
+    const turn = driver.runTurn({ text: "make the level", images: [], readOnly: false }, recorded.sink, signal);
     return { ctx, driver, recorded, turn, published };
   }
 
@@ -4294,13 +4294,20 @@ describe("Codex tasks", () => {
     expect(held.calls.indexOf("toolResult:serve:false")).toBeGreaterThan(held.calls.findIndex((call) => call.startsWith("toolCall:serve:")));
   });
 
-  it("settles a stopped turn's call whose command keeps running", async () => {
+  it("settles a stopped turn's calls whose commands keep running, a subagent's included", async () => {
     const server = codexServer();
-    const { turn, recorded } = await start();
+    const stop = new AbortController();
+    const { turn, recorded } = await start({}, stop.signal);
     await vi.waitFor(() => expect(server.turns()).toBe(1));
+    server.notify("item/started", { ...root, item: { type: "subAgentActivity", id: "spawn-1", kind: "started", agentThreadId: "child-1", agentPath: "/root/runner" } });
+    server.notify("turn/started", { threadId: "child-1", turn: { id: "child-turn-1", rootTurnId: "turn-1", status: "inProgress" } });
+    server.notify("item/started", { ...child, item: { type: "commandExecution", id: "watch", command: "npm run watch", status: "inProgress", processId: "40" } });
     server.notify("item/started", { ...root, item: { type: "commandExecution", id: "dev", command: "npm run dev", status: "inProgress", processId: "41" } });
+    stop.abort();
+    server.notify("turn/completed", { threadId: "child-1", turn: { id: "child-turn-1", status: "interrupted" } });
     server.notify("turn/completed", { threadId: "thread-1", turn: { id: "turn-1", status: "interrupted" } });
     expect(await turn).toMatchObject({ status: "aborted" });
+    expect(recorded.calls).toContain("toolResult:child-1:watch:false");
     expect(recorded.calls).toContain("toolResult:dev:false");
   });
 

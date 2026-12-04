@@ -55,7 +55,7 @@ export interface StoredNativeSession {
 
 /** What the agent is told when it continues after the person stopped its turn. */
 const INTERRUPTED_NOTICE =
-  "The user stopped the previous turn on purpose. A tool may have stopped partway, so check the affected files before relying on them, and do not resume the stopped work unless this message asks for it.";
+  "The user stopped the previous turn on purpose. A tool may have stopped partway, or a command may still be running in the background, so check the affected files and processes before relying on them, and do not resume the stopped work unless this message asks for it.";
 
 /** A native context was removed; the shared session must rebuild it from the current branch. */
 export class NativeSessionExpiredError extends Error {}

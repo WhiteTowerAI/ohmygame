@@ -719,11 +719,13 @@ export class CodexDriver implements NativeDriver {
   #childEvent(child: CodexChild, method: string, params: Record<string, unknown>): void {
     if (method !== "item/started" && method !== "item/completed" && method !== "turn/completed") return;
     const turn = this.#turn;
-    if (!turn || turn.pending || turn.finishing || turn.signal.aborted || !turn.turnId || child.rootTurnId !== turn.turnId) return;
+    if (!turn || turn.pending || turn.finishing || !turn.turnId || child.rootTurnId !== turn.turnId) return;
+    // Stopping the turn leaves the subagent's commands running too.
     if (method === "turn/completed") {
       this.#settleBackground(turn.sink, params, child.threadId, (itemId) => childItemId(child.threadId, itemId));
       return;
     }
+    if (turn.signal.aborted) return;
     const item = record(params.item);
     if (typeof item?.id !== "string" || !CHILD_ITEMS.has(String(item.type))) return;
     // Item IDs are the subagent's own, so they are scoped to its thread.
