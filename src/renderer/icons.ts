@@ -60,6 +60,7 @@ import {
   FolderIcon,
   FolderOpenIcon,
   FolderWithFilesIcon,
+  ForbiddenCircleIcon,
   GalleryIcon,
   GalleryWideIcon,
   GamepadIcon,
@@ -277,6 +278,8 @@ export const CircleHelp = icon(QuestionCircleIcon);
 export const CirclePlus = icon(AddCircleIcon);
 export const CircleStop = icon(StopCircleIcon);
 export const CircleX = icon(CloseCircleIcon);
+/** Off: a choice not to use something. */
+export const Ban = icon(ForbiddenCircleIcon);
 export const Clipboard = icon(ClipboardIcon);
 export const ClipboardList = icon(ClipboardListIcon);
 export const Clock = icon(ClockCircleIcon);

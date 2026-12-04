@@ -20,7 +20,6 @@
 .custom-model-usage-badges > small { padding: 2px 5px; border-radius: 4px; background: var(--control-surface); color: var(--color-text-secondary); font-size: var(--text-xs); }
 .media-default-audio-label { padding: var(--space-2) var(--space-4) var(--space-1); color: var(--color-text-tertiary); font-size: var(--text-xs); }
 .project-media-defaults .media-default-audio-label { padding-left: var(--space-2); }
-.media-default-hint { margin: var(--space-2) 0 0; padding: 0 var(--space-2); color: var(--color-text-tertiary); font-size: var(--text-xs); line-height: 1.4; }
 .media-default-field { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 16px; color: var(--color-text-secondary); font-size: var(--text-sm); }
 .media-default-field > span { flex: 0 0 auto; }
 /* The project's models, over its canvas: a popover in the app's design. */
@@ -788,3 +787,5 @@ button.project-skill:hover strong,
     background: var(--color-border);
   }
 }
+/* Off sits in the logos' column, quieter than them. */
+.media-default-off-mark { color: var(--color-text-tertiary); }
