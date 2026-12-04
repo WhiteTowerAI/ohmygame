@@ -3370,6 +3370,8 @@ const zhCN: typeof en = {
     untitledBoard: "未命名画板",
     newBoard: "新建画板",
     boardOptions: "画板选项：{{name}}",
+    newEditor: "新编辑器（预览）",
+    notInNewEditor: "新编辑器暂不支持",
     assetCanvasWorkspace: "素材画布工作区",
     designWorkspace: "设计工作区",
     actionFailed: "无法完成这个操作。",

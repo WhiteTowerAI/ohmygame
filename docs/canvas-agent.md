@@ -1,6 +1,6 @@
 # Canvas And The Agent
 
-Design and Asset Canvas share a project directory the agent edits with its ordinary file tools.
+Design and Asset Canvas keep their files in the project's `canvas/` directory; the agent reads and changes boards with `canvas_read` and `canvas_edit` (below).
 The canvas renders those files and autosaves user edits into the same sources.
 A workspace or board GET accepts an optional `knownRevision` from its previous
 response. When disk contents match, the daemon returns HTTP 204. A changed
@@ -16,7 +16,13 @@ naming a node or edge the board doesn't have, or already has, with 409; neither
 writes. The reply gives the revision before and after, and `/canvas/events`
 sends the operations with both revisions and the `batch` to every window. Its
 other messages remain lists of what to read again. The editor still saves
-whole boards with PUT.
+whole boards with PUT; the new editor (canvas plan, PR 8) sends operations
+instead. In development builds a board's options menu turns it on for a
+project. Its store (`src/renderer/canvas-board-store.ts`) shows each change at
+once, sends one batch at a time, applies the events in revision order, reads
+the board again after a gap or a file edit, and undoes by sending the reverse
+operations. `PUT .../boards/:boardId/view` keeps where this computer shows a
+board, apart from the board and its revision.
 
 The agent can initialize a canvas when design or asset work needs it, without
 requiring the user to open Design first.

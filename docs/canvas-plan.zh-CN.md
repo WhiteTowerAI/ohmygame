@@ -206,6 +206,8 @@
 3. **8c 文档、表格、文件和插件节点**；文档和表格也改走操作同步。
 4. **8d 其余功能**：剪贴板、导入、按住 Option 复制、组运行、从这里重新生成、多图运行、封面。
 
+**8a 实现**（`feat/canvas-editor-v2`）：开关在开发版的画板菜单里，按项目记在本机。`CanvasBoardStore` 存 daemon 确认过的画板和本窗口还没确认的改动；React Flow 摆放节点，节点主体按 ID 拿到自己的节点对象，没变就不重画。编辑器的改动先用原来的分组、拖放规则算出新画板，再用 `canvasDiffOps` 算出操作；连线和删除的引用规则和 `canvas_edit` 共用 `src/shared/canvas-core/references.ts`。视口走 `PUT .../boards/:boardId/view`。
+
 **测试**：按功能把现有的组件测试搬到新编辑器上（`test/canvas-*.test.tsx`、`test/editor-canvas*.test.tsx`），旧编辑器的测试在 PR 9 删掉。
 
 **完成**：每一步在渲染出来的页面里截图；8d 后 `bench-canvas` 不比 `dev` 差；开关打开时旧编辑器的功能都在。

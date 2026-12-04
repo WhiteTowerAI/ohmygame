@@ -135,6 +135,11 @@ export function registerCanvasRoutes(app: FastifyInstance, options: {
     if (!Check(CANVAS_OPS_SCHEMA, request.body.ops)) return reply.code(400).send({ error: "Invalid canvas operations" });
     try { const { from, revision } = await store.applyOps(request.params.projectId, request.params.boardId, request.body.ops, request.body.batch); return { from, revision }; } catch (cause) { return failure(cause, reply); }
   });
+  app.put<{ Params: { projectId: string; boardId: string }; Body: { x: number; y: number; zoom: number } }>(`${boardRoute}/view`, {
+    schema: { body: { type: "object", additionalProperties: false, required: ["x", "y", "zoom"], properties: { x: { type: "number" }, y: { type: "number" }, zoom: { type: "number", exclusiveMinimum: 0, maximum: 10 } } } },
+  }, async (request, reply) => {
+    try { await store.saveView(request.params.projectId, request.params.boardId, request.body); return reply.code(204).send(); } catch (cause) { return failure(cause, reply); }
+  });
   app.patch<{ Params: { projectId: string; boardId: string }; Body: { name?: string; direction?: number } }>(boardRoute, {
     schema: { body: { type: "object", additionalProperties: false, properties: { name: { type: "string", minLength: 1, maxLength: 120 }, direction: { enum: [-1, 1] } }, oneOf: [{ required: ["name"] }, { required: ["direction"] }] } },
   }, async (request, reply) => {

@@ -3418,6 +3418,8 @@ const en = {
     untitledBoard: "Untitled",
     newBoard: "New board",
     boardOptions: "Board options: {{name}}",
+    newEditor: "New editor (preview)",
+    notInNewEditor: "Not in the new editor yet",
     assetCanvasWorkspace: "Asset Canvas workspace",
     designWorkspace: "Design workspace",
     actionFailed: "Could not complete this action.",
