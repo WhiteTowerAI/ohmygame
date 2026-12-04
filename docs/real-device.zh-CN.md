@@ -56,6 +56,7 @@ cd "$(mktemp -d)" && omg new real-test && cd real-test
 ### 收尾
 
 ```sh
+omg shares               # 列出分享过的，带链接和项目
 omg unshare --yes        # 链接失效
 omg logout              # 也删掉钥匙串里那一项
 omg unpair iPhone; omg unpair "iPhone 2"

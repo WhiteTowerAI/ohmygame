@@ -76,6 +76,8 @@ export interface FakeGame {
   /** Each uploaded zip, oldest first. */
   deployments: Buffer[];
   listed?: boolean;
+  /** When its last version went up. */
+  updatedAt?: string;
 }
 
 export interface FakeCloud {
@@ -106,6 +108,15 @@ export async function fakeCloud(): Promise<FakeCloud> {
       currentDeploymentId: game.deployments.length ? `deployment-${game.deployments.length}` : null,
     });
     const [, , what, id, sub] = url.pathname.split("/");
+    // The account's shared games: the ones with a version, as the community knows them.
+    if (request.method === "GET" && what === "me" && id === "games" && !sub)
+      return json(200, {
+        author: { id: FAKE_USER.id, displayName: FAKE_USER.name },
+        totalLikes: 0,
+        games: [...fake.games.values()]
+          .filter((game) => game.deployments.length)
+          .map((game) => ({ ...shown(game), deploymentId: `deployment-${game.deployments.length}`, description: "", name: game.id, listingStatus: game.listed ? "listed" : "unlisted", publishedAt: game.updatedAt, updatedAt: game.updatedAt })),
+      });
     if (what !== "games") return json(404, { error: { code: "not_found", message: "No route" } });
     if (request.method === "POST" && !id) {
       if (!request.headers["idempotency-key"]) return json(400, { error: { code: "validation_failed", message: "Idempotency-Key header is required" } });
@@ -133,6 +144,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
       if (artifact.type !== "application/zip" || createHash("sha256").update(zip).digest("hex") !== metadata.artifactSha256 || zip.length !== metadata.artifactBytes)
         return json(400, { error: { code: "validation_failed", message: "Artifact digest or byte length does not match metadata" } });
       game.deployments.push(zip);
+      game.updatedAt = new Date(Date.now() + game.deployments.length).toISOString();
       return json(201, { game: shown(game), deployment: { id: `deployment-${game.deployments.length}`, gameId: game.id, publishedAt: new Date().toISOString() } });
     }
     json(404, { error: { code: "not_found", message: "No route" } });

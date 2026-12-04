@@ -4,15 +4,17 @@
 // page) and where the OhMyGame app is (`legacy.root`). The rest of `omg config` (sign-in and cloud addresses) is for
 // development and stays on the command line. On a paired phone, keys and the app's folder only show: neither belongs
 // on the network. "This computer" is `omg doctor`: what Next needs here, how to fix what's missing, and the
-// diagnostics zip to send with a problem report.
+// diagnostics zip to send with a problem report. "Account" is who is signed in and the games they've shared
+// (`omg shares`), with each one's link and a way to take it down (`omg unshare --game`).
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, isLocal } from "../engine.ts";
+import { ago, engine, isLocal } from "../engine.ts";
 import { type AppearanceChoice, appearanceChoice, setAppearance } from "../appearance.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
 import { PageFrame } from "../shell.tsx";
-import { CircleCheck, CircleX, TriangleAlert } from "../icons.ts";
-import { Alert, Button, Input, SegmentedControl, Select } from "../ui/index.ts";
+import { CircleCheck, CircleX, Copy, TriangleAlert } from "../icons.ts";
+import { Alert, Button, IconButton, Input, SegmentedControl, Select, useConfirm, useToast } from "../ui/index.ts";
+import { openSignIn, signOut, useUser } from "./account.tsx";
 import { CopyCommand } from "./parts.tsx";
 
 const MEDIA = ["image", "video", "3d", "audio"] as const;
@@ -150,6 +152,7 @@ export function Settings() {
             />
           ) : null}
         </Group>
+        <Account />
         <Computer local={local} />
         <Group title={t("settings.models")} description={t("settings.modelsHint")}>
           {MEDIA.map((media) => {
@@ -202,6 +205,100 @@ export function Settings() {
         </Group>
       </div>
     </PageFrame>
+  );
+}
+
+interface Share {
+  id: string;
+  title: string;
+  url: string;
+  listed: boolean;
+  updatedAt: string;
+  /** The project here it came from. */
+  project?: string;
+}
+
+/** Who is signed in, and the games they've shared, as OhMyGame's account page lists them. */
+function Account() {
+  const user = useUser();
+  const [shares, setShares] = useState<Share[]>();
+  const [failed, setFailed] = useState<string>();
+  const [confirm, confirmDialog] = useConfirm();
+  const toast = useToast();
+  const load = useCallback(async () => {
+    try {
+      setShares(((await engine.run("shares", {})).data as { shares: Share[] }).shares);
+      setFailed(undefined);
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  }, []);
+  useEffect(() => {
+    if (user) void load();
+    else setShares(undefined);
+  }, [user, load]);
+  if (user === undefined) return null;
+  const takeDown = async (share: Share) => {
+    if (!(await confirm({ title: t("settings.takeDownTitle", { title: share.title }), description: t("settings.takeDownDescription"), confirmLabel: t("settings.takeDown"), danger: true }))) return;
+    try {
+      await engine.run("unshare", { game: share.id }, { yes: true });
+      await load();
+    } catch (cause) {
+      toast({ title: t("settings.takeDownFailed"), description: failure(cause), tone: "danger" });
+    }
+  };
+  const copy = async (share: Share) => {
+    await navigator.clipboard.writeText(share.url);
+    toast({ title: t("settings.linkCopied") });
+  };
+  // The project it came from, unless that's just the title again.
+  const where = (share: Share) => {
+    if (!share.project) return [t("settings.notHere")];
+    const folder = share.project.slice(share.project.lastIndexOf("/") + 1);
+    return folder === share.title ? [] : [folder];
+  };
+  const name = user ? (user.name ?? user.email ?? t("account.you")) : undefined;
+  return (
+    <>
+      <Group title={t("settings.account")}>
+        {user ? (
+          <Row title={name} description={user.email && user.email !== name ? user.email : undefined}>
+            <Button variant="ghost" onClick={() => void signOut()}>
+              {t("account.signOut")}
+            </Button>
+          </Row>
+        ) : (
+          <Row title={t("settings.signedOut")} description={t("settings.signedOutHint")}>
+            <Button onClick={openSignIn}>{t("sidebar.signIn")}</Button>
+          </Row>
+        )}
+      </Group>
+      {user ? (
+        <Group title={t("settings.shared")} description={t("settings.sharedHint")}>
+          {failed ? <Row title={t("settings.sharesFailed")} description={failed} /> : null}
+          {shares && !shares.length && !failed ? <Row title={t("settings.noShares")} description={t("settings.noSharesHint")} /> : null}
+          {shares?.map((share) => (
+            <Row
+              key={share.id}
+              title={
+                <a className="settings-share-link" href={share.url} target="_blank" rel="noreferrer">
+                  {share.title}
+                </a>
+              }
+              description={[share.listed ? t("settings.listed") : t("settings.unlisted"), ...where(share), ago(share.updatedAt)].join(" · ")}
+            >
+              <IconButton size="sm" label={t("settings.copyLink", { title: share.title })} onClick={() => void copy(share)}>
+                <Copy size="sm" />
+              </IconButton>
+              <Button size="sm" variant="ghost" onClick={() => void takeDown(share)}>
+                {t("settings.takeDown")}
+              </Button>
+            </Row>
+          ))}
+        </Group>
+      ) : null}
+      {confirmDialog}
+    </>
   );
 }
 

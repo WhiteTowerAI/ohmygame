@@ -866,3 +866,13 @@ button.project-name > svg {
     grid-column: 1 / -1;
   }
 }
+
+/* A shared game's title opens its page; it reads as the row's title until pointed at. */
+.settings-share-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.settings-share-link:hover {
+  text-decoration: underline;
+}

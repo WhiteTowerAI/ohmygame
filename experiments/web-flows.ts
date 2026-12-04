@@ -490,6 +490,28 @@ try {
   if (versions !== 2) throw new Error(`Sharing again made ${versions} versions, not 2`);
   step("Share signs in where it is, previews, shares with a link and QR code, and shares a new version (dark and light)");
 
+  // Settings list what was shared, from here and elsewhere, and take one down.
+  cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
+  await page.goto(new URL("/settings", page.url()).href);
+  await page.waitForSelector(".settings-share-link:text-is('Elsewhere')");
+  await page.waitForSelector("section[aria-label='Shared games'] .settings-row:has-text('Link only · Just now')");
+  await page.locator("section[aria-label='Account']").scrollIntoViewIfNeeded();
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `settings-account-${scheme}.png`) });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("section[aria-label='Shared games']").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "settings-account-phone.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.click("section[aria-label='Shared games'] .settings-row:has-text('Elsewhere') button:has-text('Unpublish')");
+  await page.click(".ui-dialog button:has-text('Unpublish')");
+  await page.waitForSelector(".settings-share-link:text-is('Elsewhere')", { state: "detached" });
+  if (cloud.games.has("game-9") || !cloud.games.has("game-1")) throw new Error("Unpublish took down the wrong game");
+  step("Settings: the account and its shared games, from here and elsewhere; Unpublish takes one down (dark, light, phone)");
+
   if (flags.includes("--lan")) {
     // The phone signs in itself when the computer isn't.
     omg(["logout"]);

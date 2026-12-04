@@ -223,6 +223,31 @@ describe("omg share", () => {
     await expect(client().run("unshare", {})).rejects.toMatchObject({ body: { code: "not_found", next: "omg share" } });
   });
 
+  test("omg shares lists the account's games with their projects here; unshare --game takes one down from anywhere", async () => {
+    write("index.html", "<title>Moon Hop</title>");
+    write("ohmygame.json", "{}");
+    await client().run("share", {}, { yes: true });
+    // One shared from another computer.
+    cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: "2026-01-01T00:00:00.000Z" });
+    const listed = await client(home).run("shares", {});
+    expect(listed.data).toEqual({
+      shares: [
+        { id: "game-1", title: "Moon Hop", url: "https://ohmygame.example/g/game-1", listed: false, updatedAt: expect.any(String), project: game },
+        { id: "game-9", title: "Elsewhere", url: "https://ohmygame.example/g/game-9", listed: true, updatedAt: "2026-01-01T00:00:00.000Z" },
+      ],
+    });
+    expect(listed.text).toBe(`game-1  Moon Hop  unlisted  https://ohmygame.example/g/game-1  game\ngame-9  Elsewhere  listed  https://ohmygame.example/g/game-9  (not from a project here)`);
+
+    await expect(client(home).run("unshare", { game: "game-9" })).rejects.toMatchObject({ confirm: { text: `Deletes "Elsewhere" from OhMyGame: https://ohmygame.example/g/game-9 stops working.` } });
+    await client(home).run("unshare", { game: "game-9" }, { yes: true });
+    // The project's own game, from outside it: its folder forgets it too.
+    expect((await client(home).run("unshare", { game: "game-1" }, { yes: true })).text).toBe(`Deleted "Moon Hop". https://ohmygame.example/g/game-1 no longer works.`);
+    expect(existsSync(path.join(game, ".ohmygame", "share.json"))).toBe(false);
+    expect(cloud.games.size).toBe(0);
+    await expect(client(home).run("unshare", { game: "game-1" })).rejects.toMatchObject({ body: { code: "not_found", next: "omg shares" } });
+    expect((await client(home).run("shares", {})).text).toBe("You haven't shared a game yet. `omg share` in a project shares it.");
+  });
+
   test("publish uploads this version and lists it; sharing again keeps it listed; unpublish keeps the link", async () => {
     write("index.html", "<title>Moon Hop</title>");
     write("ohmygame.json", "{}");

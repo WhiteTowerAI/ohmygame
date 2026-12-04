@@ -180,7 +180,11 @@ Newest first. Each entry: the decision, why, and what it replaces.
   deleted in the cloud, is made anew. `omg unshare` deletes it (also
   `public`). The cloud's address is the `cloud.url` setting
   (`OMG_CLOUD_URL`), like the sign-in service's. Renaming a shared game is
-  left for when someone asks.
+  left for when someone asks. `omg shares` (M15) lists the account's games
+  from the cloud (`GET /v1/me/games`, which OhMyGame's account page uses),
+  matched to projects here by their `share.json`; `omg unshare --game <id>`
+  takes one down from anywhere, so a game shared from another computer can go
+  too. Settings show both.
 
 - **Sharing packs games by OhMyGame's rules, in a zip the engine writes
   itself.** A static game shares its folder; a game with package.json runs

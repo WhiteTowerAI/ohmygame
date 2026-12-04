@@ -73,13 +73,15 @@ export function SignInHost() {
   return open ? <SignInDialog onClose={closeSignIn} /> : null;
 }
 
+/** Signs out here, and everywhere the page shows who is signed in. */
+export async function signOut(): Promise<void> {
+  await engine.run("account_logout", {}).catch(() => {});
+  await refresh();
+}
+
 export function AccountMenu({ avatarSize }: { avatarSize: number }) {
   const user = useUser();
   const name = user ? (user.name ?? user.email ?? t("account.you")) : user === undefined ? t("sidebar.loadingAccount") : t("sidebar.signIn");
-  const signOut = async () => {
-    await engine.run("account_logout", {}).catch(() => {});
-    await refresh();
-  };
   const face = (
     <>
       {user ? (

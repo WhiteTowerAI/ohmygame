@@ -25,6 +25,18 @@ export interface CloudDeployment {
   publishedAt: string;
 }
 
+/** One of the account's shared games, as `GET /v1/me/games` lists it (the cloud's ManagedCommunityGame). */
+export interface MyGame {
+  id: string;
+  title: string;
+  playUrl: string;
+  pageUrl?: string;
+  coverUrl?: string;
+  listingStatus: "listed" | "unlisted";
+  publishedAt?: string;
+  updatedAt: string;
+}
+
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 
 export class Cloud {
@@ -55,6 +67,12 @@ export class Cloud {
       if (cause instanceof CloudError && (cause.status === 404 || cause.status === 403)) return undefined;
       throw cause;
     }
+  }
+
+  /** Every game this account has shared, listed or not. */
+  async myGames(signal?: AbortSignal): Promise<MyGame[]> {
+    const profile = await this.#request<{ games?: MyGame[] } | undefined>("/v1/me/games", { signal });
+    return profile?.games ?? [];
   }
 
   createGame(title: string, signal?: AbortSignal): Promise<CloudGame> {

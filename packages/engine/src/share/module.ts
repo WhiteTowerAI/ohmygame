@@ -11,8 +11,9 @@ import { defineEntry, type CallContext } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/paths.ts";
+import { ProjectRegistry } from "../project/registry.ts";
 import { ensureWebBuild, webBuildOf } from "../project/web.ts";
-import { Cloud, CloudError } from "./cloud.ts";
+import { Cloud, CloudError, type MyGame } from "./cloud.ts";
 import { buildGame, formatBytes, gameContents, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
 import { gameSdkSetup, gameService, sharedManifest } from "./sdk.ts";
 
@@ -160,6 +161,39 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       return { root, before };
     };
 
+    /** The projects on this computer that shared from this account, by game. */
+    const sharedProjects = async (publisherId: string, url: string): Promise<Map<string, { root: string; shared: Shared }>> => {
+      const found = new Map<string, { root: string; shared: Shared }>();
+      for (const project of await ProjectRegistry.for(home).list()) {
+        if (project.missing) continue;
+        const shared = await earlier(project.root, publisherId, url);
+        if (shared) found.set(shared.gameId, { root: project.root, shared });
+      }
+      return found;
+    };
+
+    const myGames = async (signal: AbortSignal | undefined): Promise<MyGame[]> => {
+      try {
+        return await cloud.myGames(signal);
+      } catch (cause) {
+        throw cloudFailure(cause);
+      }
+    };
+
+    /** The game `unshare` takes down: named by its id from anywhere, else this project's. */
+    const unshareTarget = async (game: string | undefined, cwd: string | undefined, signal: AbortSignal | undefined): Promise<{ root?: string; gameId: string; title: string; url: string }> => {
+      if (!game) {
+        const { root, before } = await sharedGame(cwd);
+        return { root, gameId: before.gameId, title: before.title, url: before.url };
+      }
+      const { url, user } = cloud.ready();
+      const local = (await sharedProjects(user.id, url)).get(game);
+      if (local) return { root: local.root, gameId: game, title: local.shared.title, url: local.shared.url };
+      const listed = (await myGames(signal)).find((each) => each.id === game);
+      if (!listed) throw new EngineError("not_found", `You have no shared game ${game}.`, { next: "omg shares" });
+      return { gameId: game, title: listed.title, url: listed.pageUrl ?? listed.playUrl };
+    };
+
     catalog.register(gameSdkSetup);
     catalog.register(
       defineEntry({
@@ -228,23 +262,51 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         name: "unshare",
         command: ["unshare"],
         summary: "Take a shared game down",
-        description: "Deletes the game this project shared from OhMyGame: its link stops working. The project itself is untouched. Without --yes it only says what would go.",
+        description: "Deletes the game this project shared from OhMyGame (or the one --game names, from anywhere; `omg shares` lists them): its link stops working. The project itself is untouched. Without --yes it only says what would go.",
         risk: "public",
         scope: "project",
-        input: Type.Object({}),
-        async preview(_input, context) {
-          const { before } = await sharedGame(context.cwd);
-          return { text: `Deletes "${before.title}" from OhMyGame: ${before.url} stops working.`, data: { gameId: before.gameId, url: before.url } };
+        input: Type.Object({ game: Type.Optional(Type.String({ minLength: 1, description: "A shared game's id, as `omg shares` lists it; this project's by default" })) }),
+        async preview(input, context) {
+          const target = await unshareTarget(input.game, context.cwd, context.signal);
+          return { text: `Deletes "${target.title}" from OhMyGame: ${target.url} stops working.`, data: { gameId: target.gameId, url: target.url } };
         },
-        async run(_input, context) {
-          const { root, before } = await sharedGame(context.cwd);
+        async run(input, context) {
+          const target = await unshareTarget(input.game, context.cwd, context.signal);
           try {
-            if (await cloud.game(before.gameId, context.signal)) await cloud.deleteGame(before.gameId, context.signal);
+            if (await cloud.game(target.gameId, context.signal)) await cloud.deleteGame(target.gameId, context.signal);
           } catch (cause) {
             throw cloudFailure(cause);
           }
-          await rm(stateFile(root), { force: true });
-          return { text: `Deleted "${before.title}". ${before.url} no longer works.`, data: { gameId: before.gameId } };
+          if (target.root) await rm(stateFile(target.root), { force: true });
+          return { text: `Deleted "${target.title}". ${target.url} no longer works.`, data: { gameId: target.gameId } };
+        },
+      }),
+      defineEntry({
+        name: "shares",
+        command: ["shares"],
+        summary: "List the games you've shared, with their links and the projects they came from",
+        description: "Every game this account has shared, listed in the community or not, newest change first, and which project on this computer it came from. `omg unshare --game <id>` takes one down.",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({}),
+        async run(_input, context) {
+          const { url, user } = cloud.ready();
+          const [games, local] = await Promise.all([myGames(context.signal), sharedProjects(user.id, url)]);
+          const shares = games
+            .map((game) => ({
+              id: game.id,
+              title: game.title,
+              url: game.pageUrl ?? game.playUrl,
+              listed: game.listingStatus === "listed",
+              updatedAt: game.updatedAt,
+              ...(game.coverUrl ? { coverUrl: game.coverUrl } : {}),
+              ...(local.has(game.id) ? { project: local.get(game.id)!.root } : {}),
+            }))
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          const text = shares.length
+            ? shares.map((share) => `${share.id}  ${share.title}  ${share.listed ? "listed" : "unlisted"}  ${share.url}  ${share.project ? path.basename(share.project) : "(not from a project here)"}`).join("\n")
+            : "You haven't shared a game yet. `omg share` in a project shares it.";
+          return { text, data: { shares } };
         },
       }),
     );

@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { writePicture, writeZip } from "../packages/engine/src/index.ts";
 import { unzip } from "../packages/engine/src/zip.ts";
 import { packageName } from "../packages/engine/src/update.ts";
-import { fakeExamples, fakeProxy } from "./fakes.ts";
+import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const binary = path.join(root, "crates/omg/target/debug/omg");
@@ -85,6 +85,25 @@ describe("before the engine runs", () => {
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await examples.close();
+      rmSync(other, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("omg shares lists the account's shared games; omg unshare --game takes one down from anywhere", async () => {
+    const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-shares-")));
+    const cloud = await fakeCloud();
+    try {
+      const env = { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key" };
+      const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
+      writeFileSync(path.join(other, "account.json"), JSON.stringify(account), { mode: 0o600 });
+      cloud.games.set("game-7", { id: "game-7", title: "Moon Hop", deployments: [Buffer.from("x")], updatedAt: "2026-01-01T00:00:00.000Z" });
+      expect(await runAsync({ home: other, env }, ["shares"])).toMatchObject({ code: 0, stdout: "game-7  Moon Hop  unlisted  https://ohmygame.example/g/game-7  (not from a project here)" });
+      expect(await runAsync({ home: other, env }, ["unshare", "--game", "game-7"])).toMatchObject({ code: 7, stdout: expect.stringContaining('Deletes "Moon Hop" from OhMyGame') });
+      expect(await runAsync({ home: other, env }, ["unshare", "--game", "game-7", "--yes"])).toMatchObject({ code: 0, stdout: 'Deleted "Moon Hop". https://ohmygame.example/g/game-7 no longer works.' });
+      expect(cloud.games.size).toBe(0);
+    } finally {
+      run({ home: other }, ["stop", "--no-start"]);
+      await cloud.close();
       rmSync(other, { recursive: true, force: true });
     }
   }, 60_000);
