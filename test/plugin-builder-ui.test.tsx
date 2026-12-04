@@ -300,9 +300,8 @@ describe("Plugin Builder layout", () => {
     expect(shell.props?.projectId).toBe("project");
     expect(shell.props?.workspace.placeholder).toBe("Describe what your plugin should do…");
     expect(container.querySelector(".project-name")?.textContent).toBe("New plugin");
-    await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".plugin-builder-starters button")].find(item => item.textContent === "Panel")!.click());
-    expect(shell.asked).toEqual(["Make a panel in the project workspace that shows "]);
-    expect([...container.querySelectorAll(".plugin-builder-starters button")].map((item) => item.textContent)).not.toContain("Skill");
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".plugin-builder-starters button")].find(item => item.textContent === "Skill")!.click());
+    expect(shell.asked).toEqual(["Make a Skill that teaches the agent to "]);
   });
 
   it("says the draft is being written while the agent works", async () => {

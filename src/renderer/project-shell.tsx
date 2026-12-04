@@ -186,6 +186,7 @@ import type { IconComponent } from "./icons.js";
 import { BrowserPanel, type BrowserOpenRequest } from "./browser-panel.js";
 import type { AppNavigationTarget } from "./routes.js";
 import { language, t } from "./i18n.js";
+import { SKILLS_ENTRY_VISIBLE } from "./skills-entry.js";
 
 /** How long a plugin panel gets to draw after it is shown, before an agent's capture of it. */
 const PANEL_CAPTURE_SETTLE_MS = 600;
@@ -1576,7 +1577,7 @@ export function ProjectShell({
   const workspaceSettingsTab = project && coding && project.pluginType?.preview !== "native" && isWebRuntimeProjectType(project.type) ? t("projectSettings.tab.preview") : undefined;
   const projectMenu: MenuEntry[] = [
     { label: t("projectShell.settings"), icon: <Settings size="sm" />, disabled: !project, onSelect: () => setSettingsTab("general") },
-    { label: t("projectPlugins.menu"), icon: <Plug size="sm" />, disabled: !project, onSelect: () => setPluginsOpen(true) },
+    { label: t(SKILLS_ENTRY_VISIBLE ? "projectPlugins.menu" : "projectPlugins.pluginsTab"), icon: <Plug size="sm" />, disabled: !project, onSelect: () => setPluginsOpen(true) },
     "separator",
     ...(openProjectFile && project ? [{ label: t("projectCard.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => {
       void openProjectFile(project.id, ".", "default").catch((cause: unknown) => dispatch({ type: "notice", message: errorMessage(cause) }));
@@ -1943,7 +1944,7 @@ export function ProjectShell({
       onScheduleMessage={(prompt, at) => conversationAction((projectId, conversationId) => scheduleMessage(projectId, conversationId, { prompt, at }))}
       onRemoveScheduled={(id) => conversationAction((projectId, conversationId) => removeScheduledMessage(projectId, conversationId, id))}
       // A plugin workspace makes plugins; a Skill is made in a project or on the Skills page.
-      canSaveSkill={!workspace}
+      canSaveSkill={SKILLS_ENTRY_VISIBLE && !workspace}
       canPublish={Boolean(project && isWebRuntimeProjectType(project.type) && !publishing && !agentBusy)}
       onPublish={project ? () => setPublishDialog({ projectId: project.id, status: "open" }) : undefined}
       pluginCommands={{ slash: slashCommands(plugins.commands, plugins.when), add: commandsForSlot(plugins.commands, "composer.add", plugins.when) }}
@@ -2144,7 +2145,7 @@ export function ProjectShell({
           onAskAgent={requestPrompt}
           onDesignSaveReady={registerDesignSave}
           onDesignContextChange={setDesignContext}
-          onSaveStyleSkill={() => requestSkill("style")}
+          onSaveStyleSkill={SKILLS_ENTRY_VISIBLE ? () => requestSkill("style") : undefined}
           onProjectUpdated={(updated) => dispatch({ type: "project-updated", project: updated })}
           onGameRenamed={(renamed) => dispatch({ type: "game-renamed", projectId: project.id, renamed })}
           referencedDocument={referencedDocument}
@@ -2169,7 +2170,7 @@ export function ProjectShell({
         onProjectUpdated={(updated) => dispatch({ type: "project-updated", project: updated })}
         onSaveReady={registerDesignSave}
         onContextChange={setDesignContext}
-        onSaveStyleSkill={() => requestSkill("style")}
+        onSaveStyleSkill={SKILLS_ENTRY_VISIBLE ? () => requestSkill("style") : undefined}
         headerActionsTarget={nodes.canvas.toolbar}
       /></Suspense></ErrorBoundary>, nodes.canvas.body) : null}
       {project && browserOpenedIn === project.id && window.ohMyGameDesktop?.browser ? createPortal(<ErrorBoundary label={panelTitle("browser")} resetKey={project.id}>
