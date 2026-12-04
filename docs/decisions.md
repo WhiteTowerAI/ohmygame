@@ -390,3 +390,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
 ## 2026-12-05 网络代理：一个设置，引擎自己的请求和它起的程序都走
 
 `omg config set network.proxy http://主机:端口`（可带 `用户:密码@`；只认 http/https 代理，不做 SOCKS）。引擎往外的请求（插件的 `host.fetch`、云端、登录、更新、示例和插件下载）都经 `netFetch`（network.ts）：Node 上用 undici 的 `ProxyAgent`（http 直接转发，https 走 CONNECT），开发时引擎跑在 Bun 上就用 Bun fetch 的 `proxy`。本机地址（localhost、127.0.0.1、::1）不走代理。设置一变就写进引擎进程的 `HTTP(S)_PROXY`、`NO_PROXY`（本机地址加上原来的），所以之后起的 Agent、插件程序、游戏构建都继承；清掉就恢复引擎启动时的值。插件的 Node 子进程环境是空的，它的请求本来就走 `host.fetch`。密码不出现在输出、设置页和诊断包里（`config` 的 `show`）。不读系统代理设置：要读就得按平台分别实现，先看有没有人需要。
+
+## 2026-12-05 外观：记在浏览器里，桌面壳的标题栏跟着
+
+设置页「外观」三选一：跟随系统、浅色、深色，存在这个浏览器的 localStorage（`omg.appearance`），不进引擎设置：手机和电脑可以各用各的。index.html 第一段脚本在画第一帧前读它，所以打开页面不会先闪另一种；切换时那一帧关掉过渡，颜色不渐变。桌面壳加载完页面给它标上 `data-shell`，页面就用一次被取消的导航（`omg-appearance:<选择>`）告诉壳，壳用 `set_theme` 让窗口标题栏一致；`bun run check:desktop` 查页面确实告诉了壳。不做旧版的配色（中性、暖调、高对比）和插件主题。

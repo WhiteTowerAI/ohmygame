@@ -5,8 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>OhMyGame</title>
     <script>
-      // Before first paint, so a dark system never flashes light.
-      var dark = matchMedia("(prefers-color-scheme: dark)").matches;
+      // Before first paint, so the page never flashes the other appearance: the one picked in Settings
+      // (src/appearance.ts), else the system's.
+      var kept = null;
+      try {
+        kept = localStorage.getItem("omg.appearance");
+      } catch (error) {}
+      var dark = kept === "dark" || (kept !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
       document.documentElement.dataset.appearance = dark ? "dark" : "light";
     </script>
   </head>

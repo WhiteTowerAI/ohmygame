@@ -1,0 +1,54 @@
+// Light or dark: the system's (as it changes), or one picked in Settings and kept in this browser. index.html applies
+// the kept choice before the first paint, so a page never flashes the other one; OhMyGame's tokens read
+// data-appearance. In the desktop shell the window's own title bar follows too (apps/desktop: omg-appearance:).
+
+export type AppearanceChoice = "system" | "light" | "dark";
+
+/** Also read by index.html's first script. */
+const KEY = "omg.appearance";
+const scheme = matchMedia("(prefers-color-scheme: dark)");
+
+export function appearanceChoice(): AppearanceChoice {
+  const kept = localStorage.getItem(KEY);
+  return kept === "light" || kept === "dark" ? kept : "system";
+}
+
+/** The page drawn in `dark` or not, at once: no colour fades through the switch. */
+function apply(): void {
+  const choice = appearanceChoice();
+  const appearance = choice === "dark" || (choice === "system" && scheme.matches) ? "dark" : "light";
+  const root = document.documentElement;
+  if (root.dataset.appearance !== appearance) {
+    const still = document.createElement("style");
+    still.textContent = "*,*::before,*::after{transition:none!important}";
+    document.head.append(still);
+    root.dataset.appearance = appearance;
+    // Once the new colours are computed, transitions are back.
+    void getComputedStyle(root).color;
+    requestAnimationFrame(() => still.remove());
+  }
+  tellShell(choice);
+}
+
+/** The desktop shell marks the page (data-shell) and hears the choice as a navigation it cancels. */
+function tellShell(choice: AppearanceChoice): void {
+  if (document.documentElement.dataset.shell !== "desktop") return;
+  const link = document.createElement("a");
+  link.href = `omg-appearance:${choice}`;
+  link.click();
+}
+
+export function setAppearance(choice: AppearanceChoice): void {
+  if (choice === "system") localStorage.removeItem(KEY);
+  else localStorage.setItem(KEY, choice);
+  apply();
+}
+
+/** Follows the system while that's the choice, and the shell once it says it's there. */
+export function followAppearance(): void {
+  scheme.addEventListener("change", apply);
+  addEventListener("omg-shell", () => tellShell(appearanceChoice()));
+  // Another tab of the page changed it.
+  addEventListener("storage", (event) => event.key === KEY && apply());
+  apply();
+}

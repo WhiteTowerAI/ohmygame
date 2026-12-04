@@ -159,6 +159,8 @@ export default {
     set: "Set",
     app: "OhMyGame app",
     appHint: "While it is set, its models and projects work here too.",
+    appearance: "Appearance",
+    appearances: { system: "System", light: "Light", dark: "Dark" },
     proxy: "Network proxy",
     proxyNone: "None. Set one if this network reaches the internet only through a proxy.",
     appFolder: "Its folder",

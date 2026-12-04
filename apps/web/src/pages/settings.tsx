@@ -8,10 +8,11 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal } from "../engine.ts";
+import { type AppearanceChoice, appearanceChoice, setAppearance } from "../appearance.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
 import { PageFrame } from "../shell.tsx";
 import { CircleCheck, CircleX, TriangleAlert } from "../icons.ts";
-import { Alert, Button, Input, Select } from "../ui/index.ts";
+import { Alert, Button, Input, SegmentedControl, Select } from "../ui/index.ts";
 import { CopyCommand } from "./parts.tsx";
 
 const MEDIA = ["image", "video", "3d", "audio"] as const;
@@ -103,6 +104,7 @@ export function Settings() {
   };
 
   const [language, chooseLanguage] = useState<LanguageChoice>(languageChoice);
+  const [appearance, chooseAppearance] = useState<AppearanceChoice>(appearanceChoice);
   const languages: { value: LanguageChoice; label: string }[] = [
     { value: "system", label: t("account.system") },
     { value: "en", label: LANGUAGE_NAMES.en },
@@ -123,6 +125,18 @@ export function Settings() {
               onChange={(next) => {
                 chooseLanguage(next);
                 setLanguage(next);
+              }}
+            />
+          </Row>
+          <Row title={t("settings.appearance")} compact>
+            <SegmentedControl
+              size="sm"
+              label={t("settings.appearance")}
+              value={appearance}
+              options={(["system", "light", "dark"] as const).map((value) => ({ value, label: t(`settings.appearances.${value}`) }))}
+              onChange={(next) => {
+                chooseAppearance(next);
+                setAppearance(next);
               }}
             />
           </Row>

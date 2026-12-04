@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { launchBrowser } from "../packages/engine/src/preview/browser.ts";
 
 let home: string;
 let engine: RunningEngine;
@@ -55,6 +56,27 @@ describe("web UI", () => {
     const plain = await fetch(`${engine.url}/assets/index-abc.js`, { headers: { "accept-encoding": "identity" } });
     expect(plain.headers.get("content-encoding")).toBeNull();
     expect((await fetch(`${engine.url}/v1/catalog`)).status).toBe(401);
+  });
+
+  test("an appearance picked in Settings is the first one drawn: no flash of the system's", async () => {
+    // The real index.html: its first script picks the appearance before anything paints.
+    writeFileSync(path.join(home, "app", "index.html"), readFileSync(path.join(import.meta.dirname, "../apps/web/index.html"), "utf8"));
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage({ colorScheme: "light" });
+      // Every value data-appearance takes, from before the page's own scripts. (Strings: these tests have no DOM types.)
+      await page.addInitScript({
+        content: `window.seen = []; new MutationObserver(() => window.seen.push(document.documentElement.dataset.appearance)).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-appearance"] });`,
+      });
+      const seen = () => page.evaluate("window.seen") as Promise<string[]>;
+      await page.goto(`${engine.url}/login`);
+      expect(await seen()).toEqual(["light"]);
+      await page.evaluate(`localStorage.setItem("omg.appearance", "dark")`);
+      await page.reload();
+      expect(await seen()).toEqual(["dark"]);
+    } finally {
+      await browser.close();
+    }
   });
 
   test("a one-time code becomes a cookie that works once", async () => {

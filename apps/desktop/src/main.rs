@@ -16,7 +16,7 @@ use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, Theme, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const MAIN: &str = "main";
 static WINDOWS: AtomicUsize = AtomicUsize::new(0);
@@ -120,6 +120,18 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
     let opener = app.clone();
     WebviewWindowBuilder::new(app, label, url)
         .on_navigation(move |url| {
+            // The page's appearance (Settings), so the title bar matches it: omg-appearance:system|light|dark.
+            if url.scheme() == "omg-appearance" {
+                if smoke() {
+                    println!("appearance {}", url.path());
+                }
+                retry.set_theme(match url.path() {
+                    "light" => Some(Theme::Light),
+                    "dark" => Some(Theme::Dark),
+                    _ => None,
+                });
+                return false;
+            }
             if url.scheme() == "retry" {
                 if let Some(window) = retry.get_webview_window(MAIN) {
                     let _ = window.destroy();
@@ -153,6 +165,10 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
             }
         })
         .on_page_load(|window, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                // The page tells the shell its appearance once it knows the shell is there (appearance.ts).
+                let _ = window.eval("document.documentElement.dataset.shell = 'desktop'; dispatchEvent(new Event('omg-shell'));");
+            }
             if smoke() && matches!(payload.event(), PageLoadEvent::Finished) {
                 println!("loaded {}", payload.url());
                 let app = window.app_handle().clone();

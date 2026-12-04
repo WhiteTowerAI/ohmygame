@@ -37,21 +37,26 @@ const env = {
   OMG_DESKTOP_SMOKE: "1",
 };
 
-/** The first page the shell loaded. */
-function firstPage(extra: Record<string, string>): string {
+/** The first page the shell loaded, and the appearance the page told it (Settings → Appearance), if it did. */
+function firstPage(extra: Record<string, string>): { page: string; appearance?: string } {
   const result = spawnSync(shell, [], { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000 });
-  const line = result.stdout.split("\n").find((text) => text.startsWith("loaded "));
+  const lines = result.stdout.split("\n");
+  const line = lines.find((text) => text.startsWith("loaded "));
   if (!line) throw new Error(`The shell loaded nothing (${result.status ?? result.signal}):\n${result.stdout}${result.stderr}`);
-  return line.slice("loaded ".length);
+  const appearance = lines.find((text) => text.startsWith("appearance "))?.slice("appearance ".length);
+  return { page: line.slice("loaded ".length), ...(appearance ? { appearance } : {}) };
 }
 
 try {
-  const page = firstPage({ OMG_BIN: omgBinary });
+  const { page, appearance } = firstPage({ OMG_BIN: omgBinary });
   if (!/^http:\/\/127\.0\.0\.1:\d+\/login$/.test(page.replace(/#.*/, ""))) throw new Error(`Expected the engine's sign-in page, got ${page}`);
   if (spawnSync(omgBinary, ["status", "--no-start"], { env }).status !== 0) throw new Error("The engine the shell started isn't running.");
   step(`  started the engine and loaded ${page.replace(/#.*/, "#…")}`);
+  // The window's title bar follows the page's appearance: the page says which once the shell marks it.
+  if (appearance !== "system") throw new Error(`Expected the page to tell the shell its appearance ("system"), got ${appearance ?? "nothing"}`);
+  step("  the page told the shell its appearance");
 
-  const missing = firstPage({ OMG_BIN: path.join(temp, "no-omg") });
+  const missing = firstPage({ OMG_BIN: path.join(temp, "no-omg") }).page;
   if (!missing.includes("index.html?error=Could+not+run")) throw new Error(`Expected the shell's own error page, got ${missing}`);
   step("  without omg: its own page says so");
 } finally {
