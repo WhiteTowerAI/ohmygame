@@ -246,6 +246,7 @@ describe("the Godot plugin", () => {
     process.env.PATH = PATH;
     delete process.env.FAKE_GODOT_LOG;
     delete process.env.FAKE_GODOT_NO_TEMPLATES;
+    delete process.env.FAKE_GODOT_VERSION;
     delete process.env.OMG_SOMETHING;
   });
   const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
@@ -262,7 +263,7 @@ describe("the Godot plugin", () => {
     expect(["project.godot", "main.gd", "main.tscn", "export_presets.cfg", "AGENTS.md", "ohmygame.json"].every((file) => existsSync(path.join(folder, file)))).toBe(true);
     expect(existsSync(path.join(folder, "template.json"))).toBe(false);
 
-    expect((await client(folder).run("godot_status", {})).text).toBe(`Godot 4.6.1.stable: ${path.join(home, "bin", "godot")}\nWeb templates: Godot's own if it has them; \`omg godot templates\` gets them otherwise.`);
+    expect((await client(folder).run("godot_status", {})).text).toBe(`Godot 4.6.1.stable: ${path.join(home, "bin", "godot")}\nWeb templates: Godot's own if it has them; the export downloads them otherwise.`);
     const ran = await client(folder).run("godot_run", { args: ["--level", "2"] });
     expect(ran.text).toBe("Ran 60 frames with no errors (exit 0).\nOutput:\nGame started\nargs: --level 2\nframes: 60, OMG_ variables: 0");
     writeFileSync(path.join(folder, "main.gd"), "extends Node2D\n\nBUG\n");
@@ -273,7 +274,7 @@ describe("the Godot plugin", () => {
     expect(existsSync(path.join(folder, "editor-opened"))).toBe(true);
   });
 
-  test("the preview plays the web export, made again only when the project changed; missing templates say what to do", async () => {
+  test("the preview plays the web export, made again only when the project changed", async () => {
     engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule()] });
     await client().run("plugin_add", { source: path.resolve("plugins/godot") }, { yes: true });
     const folder = path.join(home, "space");
@@ -290,13 +291,37 @@ describe("the Godot plugin", () => {
     await client(folder).run("preview", {});
     expect(exports()).toBe(2);
 
+    // Without web templates the export gets them; a build with no official ones says how to install them.
     process.env.FAKE_GODOT_NO_TEMPLATES = "1";
-    await expect(client(folder).run("godot_export", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("`omg godot templates` downloads the 18 MB") } });
+    process.env.FAKE_GODOT_VERSION = "4.6.1.stable.custom_build";
+    await expect(client(folder).run("godot_export", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("isn't an official Godot build") } });
+    delete process.env.FAKE_GODOT_VERSION;
     // A project without the Web preset gets one; the others stay.
     delete process.env.FAKE_GODOT_NO_TEMPLATES;
     writeFileSync(path.join(folder, "export_presets.cfg"), '[preset.0]\n\nname="Linux"\nplatform="Linux"\n');
     await client(folder).run("godot_export", {});
     expect(readFileSync(path.join(folder, "export_presets.cfg"), "utf8")).toMatch(/name="Linux"[\s\S]*\[preset\.1\]\n\nname="Web"/);
+  });
+  test("an export without web templates downloads them from Godot's release and exports again", async () => {
+    const module = (await import(path.resolve("plugins/godot/entries.mjs"))) as { default: { name: string; run(input: unknown, host: unknown): Promise<unknown> }[] };
+    const fetched: string[] = [];
+    const host = {
+      data: path.join(home, "plugin-data"),
+      signal: new AbortController().signal,
+      progress() {},
+      which: async () => "/Applications/Godot.app/Contents/MacOS/Godot",
+      read: async () => new TextEncoder().encode('[preset.0]\n\nname="Web"\n'),
+      write: async () => {},
+      run: async (_program: string, args: string[]) =>
+        args.includes("--version") ? { exitCode: 0, output: "4.6.1.stable.official.abc\n" } : args.includes("--export-release") ? { exitCode: 1, output: "No export template found at the expected path" } : { exitCode: 0, output: "" },
+      fetch: async (url: string) => {
+        fetched.push(url);
+        throw new Error("offline");
+      },
+    };
+    const exported = module.default.find((entry) => entry.name === "export")!.run({}, host);
+    await expect(exported).rejects.toThrow("offline");
+    expect(fetched[0]).toBe("https://github.com/godotengine/godot/releases/download/4.6.1-stable/Godot_v4.6.1-stable_export_templates.tpz");
   });
 });
 

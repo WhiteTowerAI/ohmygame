@@ -6,7 +6,7 @@
 //   --quit-after N       runs: "Game started", the game's arguments, how many OMG_ variables it got; a main.gd
 //                        containing BUG fails with a script error
 //   --editor             leaves editor-opened in the project
-// FAKE_GODOT_LOG names a file each call appends its arguments to.
+// FAKE_GODOT_LOG names a file each call appends its arguments to; FAKE_GODOT_VERSION replaces the version.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -15,7 +15,7 @@ if (process.env.FAKE_GODOT_LOG) appendFileSync(process.env.FAKE_GODOT_LOG, `${ar
 const after = (flag: string) => args[args.indexOf(flag) + 1]!;
 
 if (args.includes("--version")) {
-  console.log("4.6.1.stable.official.fake");
+  console.log(process.env.FAKE_GODOT_VERSION ?? "4.6.1.stable.official.fake");
 } else if (args.includes("--import")) {
   console.log("Godot Engine v4.6.1.stable.official.fake - https://godotengine.org");
 } else if (args.includes("--export-release")) {

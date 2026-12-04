@@ -1,9 +1,10 @@
 // The Godot plugin's entries. Godot itself is started by the engine (`host.run`, the "godot" program in
 // omg-plugin.json): headless runs for agents, the web export the preview plays, and the editor for the person.
 //
-// The web export needs Godot's web templates. When Godot has none for its version, `omg godot templates` reads the
-// two files the web build uses (about 18 MB) out of the official release's 1 GB archive with range requests,
-// checks them, and keeps them in this plugin's own folder; the export then runs Godot with its data folder there.
+// The web export needs Godot's web templates. When Godot has none for its version, the export (or `omg godot
+// templates` ahead of time) reads the two files the web build uses (about 18 MB) out of the official release's 1 GB
+// archive with range requests, checks them, and keeps them in this plugin's own folder; the export then runs Godot
+// with its data folder there.
 import { existsSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -144,19 +145,53 @@ async function zipEntry(reader, file) {
   return bytes;
 }
 
+/** Reads the two files the web build uses out of the official release into this plugin's folder. */
+async function downloadTemplates(host, build) {
+  const problem = templatesProblem(build);
+  if (problem) throw new Error(problem);
+  const folder = templatesFolder(host, build);
+  const tag = `${build.number}-${build.status}`;
+  const repository = build.status === "stable" ? "godot" : "godot-builds";
+  const reader = ranges(host, `https://github.com/godotengine/${repository}/releases/download/${tag}/Godot_v${tag}_export_templates.tpz`);
+  host.progress("Reading the templates archive");
+  const files = await zipDirectory(reader);
+  const staging = `${folder}.partial`;
+  await rm(staging, { recursive: true, force: true });
+  await mkdir(staging, { recursive: true });
+  try {
+    for (const [index, name] of TEMPLATE_FILES.entries()) {
+      const file = files.get(`templates/${name}`);
+      if (!file) throw new Error(`The templates archive has no ${name}`);
+      host.progress(`Downloading ${name}`, index / TEMPLATE_FILES.length);
+      await writeFile(path.join(staging, name), await zipEntry(reader, file));
+    }
+    await rm(folder, { recursive: true, force: true });
+    await rename(staging, folder);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+  return folder;
+}
+
 async function exportWeb(host) {
   const { build } = await godot(host);
   await ensurePreset(host);
   // Makes the folder (Godot doesn't), and refuses one that is a link out of the project.
   await host.write(`${WEB_FOLDER}/.gdignore`, "");
+  const run = async (own) => {
+    const env = own ? homeEnvironment(host) : undefined;
+    host.progress("Importing assets");
+    await host.run("godot", ["--headless", "--path", ".", "--import"], { timeoutMs: 300_000, ...(env ? { env } : {}) });
+    host.progress("Exporting the web build");
+    return host.run("godot", ["--headless", "--path", ".", "--export-release", PRESET, `${WEB_FOLDER}/index.html`], { timeoutMs: 600_000, ...(env ? { env } : {}) });
+  };
   const own = ownTemplates(host, build);
-  const env = own ? homeEnvironment(host) : undefined;
-  host.progress("Importing assets");
-  await host.run("godot", ["--headless", "--path", ".", "--import"], { timeoutMs: 300_000, ...(env ? { env } : {}) });
-  host.progress("Exporting the web build");
-  const result = await host.run("godot", ["--headless", "--path", ".", "--export-release", PRESET, `${WEB_FOLDER}/index.html`], { timeoutMs: 600_000, ...(env ? { env } : {}) });
-  if (!own && MISSING_TEMPLATES.test(result.output))
-    throw new Error(`Godot ${build.version} has no web export templates. \`omg godot templates\` downloads the 18 MB the web build needs into this plugin's folder; or install them in Godot: Editor › Manage Export Templates.`);
+  let result = await run(own);
+  // Godot has no web templates of its own: get them (once, about 18 MB) instead of sending the person to a terminal.
+  if (!own && MISSING_TEMPLATES.test(result.output)) {
+    await downloadTemplates(host, build);
+    result = await run(true);
+  }
   if (result.exitCode !== 0) throw new Error(`The web export failed (exit ${result.exitCode}):\n${errorLines(result.output).join("\n") || result.output.slice(-3000)}`);
   return build;
 }
@@ -171,7 +206,7 @@ export default [
       if (!executable) return { text: "Godot isn't on this computer. Install Godot 4.3 or later from godotengine.org (on a Mac, into Applications).", data: { found: false } };
       const { build } = await godot(host);
       const problem = templatesProblem(build);
-      const templates = ownTemplates(host, build) ? "Web templates: in this plugin's folder." : problem ?? "Web templates: Godot's own if it has them; `omg godot templates` gets them otherwise.";
+      const templates = ownTemplates(host, build) ? "Web templates: in this plugin's folder." : problem ?? "Web templates: Godot's own if it has them; the export downloads them otherwise.";
       return { text: `Godot ${build.version}: ${executable}\n${templates}`, data: { found: true, executable, version: build.version, ownTemplates: ownTemplates(host, build), ...(problem ? { problem } : {}) } };
     },
   },
@@ -213,34 +248,12 @@ export default [
   {
     name: "templates",
     summary: "Download the web export templates for this Godot (about 18 MB)",
-    description: "Reads the two files the web build uses out of the official Godot release (godotengine/godot on GitHub) and keeps them in this plugin's folder; Godot's own folder isn't touched. Only needed when Godot has no web templates of its own.",
+    description: "Reads the two files the web build uses out of the official Godot release (godotengine/godot on GitHub) and keeps them in this plugin's folder; Godot's own folder isn't touched. The export does this itself when Godot has no web templates; this gets them ahead of time.",
     risk: "write",
     async run(_input, host) {
       const { build } = await godot(host);
-      const problem = templatesProblem(build);
-      if (problem) throw new Error(problem);
-      const folder = templatesFolder(host, build);
-      if (ownTemplates(host, build)) return { text: `The web templates for Godot ${build.version} are already here.`, data: { folder } };
-      const tag = `${build.number}-${build.status}`;
-      const repository = build.status === "stable" ? "godot" : "godot-builds";
-      const reader = ranges(host, `https://github.com/godotengine/${repository}/releases/download/${tag}/Godot_v${tag}_export_templates.tpz`);
-      host.progress("Reading the templates archive");
-      const files = await zipDirectory(reader);
-      const staging = `${folder}.partial`;
-      await rm(staging, { recursive: true, force: true });
-      await mkdir(staging, { recursive: true });
-      try {
-        for (const [index, name] of TEMPLATE_FILES.entries()) {
-          const file = files.get(`templates/${name}`);
-          if (!file) throw new Error(`The templates archive has no ${name}`);
-          host.progress(`Downloading ${name}`, index / TEMPLATE_FILES.length);
-          await writeFile(path.join(staging, name), await zipEntry(reader, file));
-        }
-        await rm(folder, { recursive: true, force: true });
-        await rename(staging, folder);
-      } finally {
-        await rm(staging, { recursive: true, force: true });
-      }
+      if (ownTemplates(host, build)) return { text: `The web templates for Godot ${build.version} are already here.`, data: { folder: templatesFolder(host, build) } };
+      const folder = await downloadTemplates(host, build);
       return { text: `Downloaded the web templates for Godot ${build.version}; the web export uses them now.`, data: { folder } };
     },
   },
