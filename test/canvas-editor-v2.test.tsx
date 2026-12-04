@@ -12,10 +12,12 @@ import type { CanvasAssetCatalogEntry } from "../src/shared/canvas-assets.js";
 import type { ProjectCanvasNode } from "../src/shared/plugins.js";
 import type { CanvasDocuments } from "../src/renderer/canvas-document-node.js";
 import type { CanvasTables } from "../src/renderer/canvas-table-node.js";
+import type { CanvasMediaRequest, CanvasMediaResult } from "../src/renderer/canvas-api.js";
 
 type CanvasProps = Parameters<typeof EditorCanvas<Node>>[0];
 type Interactions = NonNullable<React.ContextType<typeof import("../src/renderer/canvas-node-interactions.js")["CanvasInteractions"]>>;
-const captured = { props: undefined as CanvasProps | undefined, interactions: undefined as Interactions | undefined };
+type MediaToolbar = Parameters<typeof import("../src/renderer/canvas-media-tools.js")["MediaCanvasToolbarOverlay"]>[0];
+const captured = { props: undefined as CanvasProps | undefined, interactions: undefined as Interactions | undefined, media: undefined as MediaToolbar | undefined };
 const { CanvasInteractions } = await import("../src/renderer/canvas-node-interactions.js");
 vi.doMock(path.resolve("src/renderer/editor-canvas.tsx"), async (original) => ({
   ...(await original<typeof import("../src/renderer/editor-canvas.js")>()),
@@ -27,14 +29,19 @@ vi.doMock(path.resolve("src/renderer/editor-canvas.tsx"), async (original) => ({
     return <ReactFlowProvider><div className="react-flow">{props.nodes.map((node) => {
       const Body = props.nodeTypes![node.type!] as ComponentType<{ id: string; data: unknown; selected: boolean }>;
       return <div key={node.id} data-id={node.id}><Body id={node.id} data={node.data} selected={Boolean(node.selected)} /></div>;
-    })}</div></ReactFlowProvider>;
+    })}{props.children}</div></ReactFlowProvider>;
   },
+}));
+vi.doMock(path.resolve("src/renderer/canvas-media-tools.tsx"), async (original) => ({
+  ...(await original<typeof import("../src/renderer/canvas-media-tools.js")>()),
+  // What the selected file's toolbar offers, and what it calls.
+  MediaCanvasToolbarOverlay: (props: MediaToolbar) => { captured.media = props; return null; },
 }));
 const plugin: ProjectCanvasNode = { id: "studio/pixel:pixelate", plugin: "studio/pixel", pluginName: "Pixel", title: "Pixelate", inputs: [{ id: "image", title: "Image", accepts: "image" }], params: [], output: "image" };
 const model: ImageModel = { provider: "studio", providerName: "Studio", id: "painter", name: "Painter", protocol: "openai-images", sizes: [], generationOptions: [{ resolution: "1K", aspectRatio: "1:1" }], supportsReferenceImage: false, maxOutputs: 1 };
 vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   ...(await original<typeof import("../src/renderer/api.js")>()),
-  listImageModelCatalog: async () => ({ models: [model], providers: [], defaultModel: { provider: "studio", id: "painter" } }),
+  listImageModelCatalog: async () => ({ models: [model], providers: [], defaultModel: { provider: "studio", id: "painter" }, backgroundRemovalModels: [{ provider: "studio", id: "cutout", name: "Cutout", providerName: "Studio" }] }),
   listVideoModelCatalog: async () => ({ models: [], providers: [] }),
   listAudioModelCatalog: async () => ({ models: [], providers: [] }),
   listModel3DCatalog: async () => ({ models: [], providers: [] }),
@@ -57,8 +64,14 @@ vi.doMock(path.resolve("src/renderer/canvas-api.ts"), async (original) => ({
   saveCanvasBoardView: async () => {},
   listCanvasJobs: async () => jobs,
   getCanvasBoardVersions: async () => versions,
+  runCanvasMedia: async (_project: string, input: CanvasMediaRequest): Promise<CanvasMediaResult> => {
+    mediaRuns.push(input);
+    if (input.operation === "transcribe-audio") return { kind: "text", text: "Hold the bridge." };
+    return { kind: "assets", assets: ["left", "right"].map((id) => ({ ...assets[0]!, id, name: `${id}.png` })) };
+  },
   generateCanvasMedia: async (_project: string, boardId: string, nodeId: string) => { started.push({ nodeId, sent: sent.length }); return job(nodeId, "running"); },
 }));
+const mediaRuns: CanvasMediaRequest[] = [];
 let jobs: ToolJob[] = [];
 let versions: Record<string, CanvasNodeVersion[]> = {};
 const started: Array<{ nodeId: string; sent: number }> = [];
@@ -99,7 +112,7 @@ const flush = async () => { await act(async () => { await vi.advanceTimersByTime
 describe("the new canvas editor", () => {
   beforeEach(async () => {
     vi.useFakeTimers();
-    sent.length = 0; started.length = 0; selections.length = 0; jobs = []; versions = {};
+    sent.length = 0; started.length = 0; mediaRuns.length = 0; captured.media = undefined; selections.length = 0; jobs = []; versions = {};
     detail = { revision: "1", board: { id: "main", version: 2, viewport: { width: 1280, height: 720 }, nodes: structuredClone(nodes), edges: [], editorLayout: { version: 1, nodes: {}, viewport: { x: 0, y: 0, zoom: 1 }, view: "canvas" } } };
     container = document.createElement("div");
     document.body.append(container);
@@ -326,6 +339,39 @@ describe("the new canvas editor", () => {
     act(() => captured.props!.onOpenMenu?.({ kind: "node", nodeId: "brief", screenPosition: { x: 10, y: 10 }, flowPosition: { x: 0, y: 0 } }));
     expect(menuItem("View")).toBeUndefined();
     expect(menuItem("Download")).toBeUndefined();
+  });
+
+  it("runs a selected file's media tools, putting what they make beside it", async () => {
+    act(() => event({ boardId: "main", from: "1", revision: "2", ops: [
+      { op: "add-node", node: { id: "pic", type: "asset", position: { x: 0, y: 1400 }, data: { assetId: "first", mediaType: "image" } } },
+      { op: "add-node", node: { id: "voice", type: "asset", position: { x: 0, y: 2400 }, data: { assetId: "speech", mediaType: "audio" } } },
+    ] }));
+    detail = { ...detail, revision: "2" };
+    await flush();
+    expect(captured.media).toBeUndefined();
+    select("pic");
+    expect(captured.media).toMatchObject({ mediaType: "image", imageCount: 1, isGif: false, canRemoveBackground: true, formOpen: false });
+    // Removing the background adds a node that reads the picture, with the only model that can.
+    act(() => captured.media!.onOpen("remove-image-background"));
+    await flush();
+    expect(sent[0]).toEqual([{ op: "add-node", node: expect.objectContaining({ type: "image", data: expect.objectContaining({ backgroundRemoval: true, prompt: "", model: { provider: "studio", id: "cutout" }, images: [{ type: "node", nodeId: "pic" }] }) }) }]);
+    // A grid's pieces land as one change, side by side in open space beside the picture.
+    const cutout = sent[0]![0]!.op === "add-node" ? sent[0]![0]!.node.id : "";
+    act(() => captured.props!.onNodesChange?.([{ type: "select", id: cutout, selected: false }, { type: "select", id: "pic", selected: true }]));
+    await act(async () => captured.media!.onOpen("split-image-grid", { columns: 2, rows: 1 }));
+    await flush();
+    expect(mediaRuns).toEqual([{ boardId: "main", operation: "split-image-grid", assetIds: ["first"], options: { columns: 2, rows: 1, format: "png" } }]);
+    const [left, right] = sent[1]!.map((op) => op.op === "add-node" ? op.node : undefined);
+    expect([left?.data, right?.data]).toEqual([{ assetId: "left", mediaType: "image" }, { assetId: "right", mediaType: "image" }]);
+    expect(left!.position.x).toBeGreaterThan(440);
+    expect(right!.position).toEqual({ x: left!.position.x + 480, y: left!.position.y });
+    // An audio file's transcript goes in a text node.
+    act(() => captured.props!.onNodesChange?.([...flowNodes().filter((node) => node.selected).map((node) => ({ type: "select" as const, id: node.id, selected: false })), { type: "select", id: "voice", selected: true }]));
+    expect(captured.media).toMatchObject({ mediaType: "audio" });
+    await act(async () => captured.media!.onOpen("transcribe-audio"));
+    await flush();
+    expect(mediaRuns.at(-1)).toMatchObject({ operation: "transcribe-audio", assetIds: ["speech"] });
+    expect(sent[2]).toEqual([{ op: "add-node", node: expect.objectContaining({ type: "text", data: expect.objectContaining({ text: "Hold the bridge." }) }) }]);
   });
 
   it("leaves a copy where Option-dragged nodes started, only when they moved", async () => {

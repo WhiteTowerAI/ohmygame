@@ -19,8 +19,11 @@ import { CANVAS_EDITOR_NODE_TYPES, CanvasNodeActionsContext, type CanvasEditorFl
 import { CanvasContextMenu, EditorCanvas, isTextEntry, undoShortcut, type CanvasContextMenuState } from "./editor-canvas.js";
 import { CanvasInteractions, CANVAS_CONNECTION_DRAG_THRESHOLD, CANVAS_REFERENCE_EDGE_TYPES, type CanvasPortType } from "./canvas-node-interactions.js";
 import { placeInOpenSpace, snapCanvasPosition } from "./canvas-alignment.js";
-import { canvasAbsolutePosition, canvasDescendantIds, canvasDropGroup, canvasSelectionRoots, expandCanvasGroups, orderedCanvasNodes, reparentCanvasNode } from "./canvas-groups.js";
-import { getCanvasBoard, saveCanvasBoardView, sendCanvasOps } from "./canvas-api.js";
+import { canvasAbsolutePosition, canvasDescendantIds, canvasDropGroup, canvasSelectionRoots, expandCanvasGroups, findCanvasFreeArea, orderedCanvasNodes, reparentCanvasNode } from "./canvas-groups.js";
+import { getCanvasBoard, runCanvasMedia, saveCanvasBoardView, sendCanvasOps } from "./canvas-api.js";
+import { MediaCanvasToolbarOverlay, MediaToolDialog, type DialogMediaOperation, type MediaGridSize } from "./canvas-media-tools.js";
+import { CanvasImageCrop } from "./canvas-image-crop.js";
+import { isMultiImageOperation, type CanvasMediaOperation, type CanvasMediaToolbarAction } from "../shared/media-tools.js";
 import { addCanvasMedia, addCanvasMediaFromProject, getWorkspaceAsset } from "./api.js";
 import { CanvasAssetViewer, useAutoCover, viewableCanvasAsset, type ViewableCanvasAsset } from "./canvas-media-viewer.js";
 import { SendToProjectDialog } from "./send-to-project-dialog.js";
@@ -31,7 +34,7 @@ import { AssetCanvasAddControl, AssetCanvasContextMenu, canvasCreationGroups, ca
 import { importCanvasFiles, type DroppedFolder } from "./canvas-file-import.js";
 import { clipboardFiles, hasTransferredFiles, pasteNativeFiles, transferredFiles, type TransferredFile } from "./file-transfer.js";
 import { FolderImportDialog } from "./asset-canvas-nodes.js";
-import { errorMessage, titleCase } from "./asset-canvas-flow.js";
+import { errorMessage, modelRef, titleCase } from "./asset-canvas-flow.js";
 import type { ProjectMedia } from "./media-picker.js";
 import { canvasClipboardOutside, createCanvasClipboard, duplicateCanvasSelection, lastCanvasClipboard, parseCanvasClipboard, readCanvasClipboard, rememberCanvasClipboard, writeCanvasClipboard, writeImageClipboard, type CanvasClipboard } from "./asset-canvas-clipboard.js";
 import { pngBlob } from "./image-viewer.js";
@@ -202,11 +205,19 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
     const trimmed = trimmedVideoFile(video, assets.find((candidate) => candidate.id === from.assetId)?.name ?? "video");
     const entry = await addCanvasMedia(projectId, trimmed.file, trimmed.mediaType);
     onAssetsAdded?.([entry]);
-    const shown = flowRef.current, source = shown.find((node) => node.id === from.nodeId), at = source ? canvasAbsolutePosition(source, shown) : { x: 0, y: 0 };
-    const position = placeInOpenSpace(snapCanvasPosition({ x: at.x + (source?.measured?.width ?? 440) + 60, y: at.y }), { width: 440, height: 520 },
-      shown.map((node) => ({ ...canvasAbsolutePosition(node, shown), width: node.measured?.width ?? 440, height: node.measured?.height ?? 520 })));
-    addNodes([{ id: crypto.randomUUID(), type: "asset", position, data: { assetId: entry.id, mediaType: entry.mediaType } }]);
+    addNodes([{ id: crypto.randomUUID(), type: "asset", position: besideNode(from.nodeId, { width: 440, height: 520 }), data: { assetId: entry.id, mediaType: entry.mediaType } }]);
     setViewed(undefined);
+  }
+  /** The nearest open place for a block of `size` to the right of node `nodeId`. */
+  function besideNode(nodeId: string | undefined, size: { width: number; height: number }): { x: number; y: number } {
+    const shown = flowRef.current, source = shown.find((node) => node.id === nodeId), at = source ? canvasAbsolutePosition(source, shown) : { x: 0, y: 0 };
+    return snapCanvasPosition(findCanvasFreeArea(shown, size, { x: at.x + (source?.measured?.width ?? 440) + 60, y: at.y }));
+  }
+  /** Brings new nodes in `block` into view: they aren't measured yet, so fitting to them would skip them. */
+  function reveal(block: { x: number; y: number; width: number; height: number }, several: boolean): void {
+    const view = instance.current;
+    if (several) void view?.fitBounds(block, { padding: 0.15, duration: 300 });
+    else void view?.setCenter(block.x + block.width / 2, block.y + block.height / 2, { zoom: Math.min(view.getViewport().zoom, 1), duration: 300 });
   }
   // Out-of-date nodes as one key, so the node bodies draw again only when that set changes.
   const upstream = useSyncExternalStore(generation.jobs.subscribe, generation.jobs.upstream);
@@ -241,6 +252,77 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   const selected = flow.filter((node) => node.selected);
   const canGroup = canvasSelectionRoots(flow, new Set(selected.map((node) => node.id))).length > 1;
   const canUngroup = selected.some((node) => node.type === "group");
+  // The media toolbar works on the selected images, the selected videos, or one selected audio.
+  const selectedMedia = selected.flatMap((node) => { const file = mediaFile(node.data.node); return file ? [{ node, ...file }] : []; });
+  const mediaType = selectedMedia.length && selectedMedia.every((file) => file.mediaType === "image") ? "image"
+    : selectedMedia.length && selectedMedia.every((file) => file.mediaType === "video") ? "video"
+      : selectedMedia.length === 1 && selectedMedia[0]!.mediaType === "audio" ? "audio" : undefined;
+  const isGif = selectedMedia.length === 1 && assets.find((asset) => asset.id === selectedMedia[0]!.assetId)?.contentType === "image/gif";
+  const [cropping, setCropping] = useState<string>();
+  const [toolDialog, setToolDialog] = useState<{ operation: DialogMediaOperation; assetIds: string[] }>();
+  const [toolBusy, setToolBusy] = useState(false);
+  const [toolError, setToolError] = useState<string>();
+  const selectedKey = selected.map((node) => node.id).join("\n");
+  useEffect(() => setCropping(undefined), [selectedKey]);
+  function openTool(operation: CanvasMediaToolbarAction, grid?: MediaGridSize): void {
+    const ids = selectedMedia.map((file) => file.assetId);
+    if (toolBusy || !ids.length || (isMultiImageOperation(operation) && ids.length < 2) || (operation === "extract-gif-frames" && !isGif)) return;
+    setToolError(undefined);
+    if (operation === "remove-image-background") { removeBackground(selectedMedia[0]!.node.id); return; }
+    if (operation === "crop-image") { setCropping(selectedMedia[0]!.node.id); return; }
+    setCropping(undefined);
+    if (operation === "transcribe-audio" || operation === "extract-gif-frames") { void runTool(operation, ids.slice(0, 1), {}); return; }
+    if (operation === "split-image-grid") { void runTool(operation, ids.slice(0, 1), { ...grid, format: "png" }); return; }
+    setToolDialog({ operation, assetIds: isMultiImageOperation(operation) ? ids : ids.slice(0, 1) });
+  }
+  /** Adds a background removal node reading `sourceId`, beside it. */
+  function removeBackground(sourceId: string): void {
+    if (store.state().board.nodes.length >= MAX_ASSET_CANVAS_NODES) { report(t("assetCanvas.nodeLimit")); return; }
+    const { catalogs, text } = generation, models = catalogs.image.backgroundRemovalModels, model = models.length === 1 ? models[0] : undefined;
+    const created = createFlowNode("image", besideNode(sourceId, { width: 440, height: 440 }), [], [], text.defaultModel);
+    addNodes([toAssetCanvasNode({ ...created, data: {
+      ...created.data, backgroundRemoval: true, prompt: "", model: model ? modelRef(model) : undefined, images: [{ type: "node", nodeId: sourceId }],
+    } }, catalogs.model3D.models)]);
+  }
+  /** Runs a media tool on the files `assetIds`; what it makes lands beside their node, or downloads. */
+  async function runTool(operation: CanvasMediaOperation, assetIds: string[], options: Record<string, unknown>): Promise<void> {
+    if (toolBusy) return;
+    const frames = Array.isArray(options.selectedFrames) ? options.selectedFrames.length : undefined;
+    const expected = operation === "split-image-grid" ? frames ?? Number(options.columns ?? 2) * Number(options.rows ?? 2)
+      : operation === "video-frame-strip" ? frames ?? 1 : 1;
+    if (store.state().board.nodes.length + expected > MAX_ASSET_CANVAS_NODES) { setToolError(t("assetCanvas.nodeLimit")); report(t("assetCanvas.nodeLimit")); return; }
+    setToolBusy(true);
+    setToolError(undefined);
+    try {
+      await store.flush();
+      const result = await runCanvasMedia(projectId, { boardId: store.boardId, operation, assetIds, options });
+      const source = store.state().board.nodes.find((node) => { const file = mediaFile(node); return file && assetIds.includes(file.assetId); });
+      if (result.kind === "download") downloadAssetBlob(await getWorkspaceAsset(projectId, result.path), result.name);
+      else if (result.kind === "text") {
+        const size = { width: 440, height: 300 }, position = besideNode(source?.id, size), node = await newNode({ kind: "node", type: "text" }, position);
+        if (node?.type === "text") { addNodes([{ ...node, data: { ...node.data, text: result.text } }]); reveal({ ...position, ...size }, false); }
+      } else {
+        const entries = result.kind === "assets" ? result.assets : [result.asset];
+        if (!entries.length) throw new Error(t("assetCanvas.mediaTools.resultUnavailable"));
+        if (store.state().board.nodes.length + entries.length > MAX_ASSET_CANVAS_NODES) throw new Error(t("assetCanvas.nodeLimit"));
+        onAssetsAdded?.(entries);
+        // The results go as one block, in open space nearest the file they came from.
+        const columns = Math.min(3, entries.length), block = { width: columns * 480 - 40, height: Math.ceil(entries.length / columns) * 560 - 40 };
+        const start = besideNode(source?.id, block);
+        addNodes(entries.map((entry, index) => ({ id: crypto.randomUUID(), type: "asset", position: { x: start.x + (index % columns) * 480, y: start.y + Math.floor(index / columns) * 560 }, data: { assetId: entry.id, mediaType: entry.mediaType } })));
+        reveal({ ...start, ...block }, entries.length > 1);
+      }
+      setToolDialog(undefined);
+      setCropping(undefined);
+    } catch (cause) {
+      const message = errorMessage(cause), detail = message === "Unsupported media operation" ? t("assetCanvas.mediaTools.restartService") : message;
+      setToolError(detail);
+      // These run straight from the toolbar, with no dialog to show the error.
+      if (operation === "split-image-grid" || operation === "extract-gif-frames" || operation === "transcribe-audio") report(detail);
+    } finally {
+      setToolBusy(false);
+    }
+  }
   // Told again only when what is selected, or a selected node, changes.
   const selection = JSON.stringify(selected.map((node) => node.data.node));
   useEffect(() => { onSelectionChange?.(JSON.parse(selection) as AssetCanvasNode[]); }, [selection, onSelectionChange]);
@@ -627,12 +709,21 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
               onInitialFit={saveView}
               {...(view ? { defaultViewport: view } : { fitViewOnLoad: true })}
             >
-              {selected.length > 1 && (canGroup || canUngroup) ? <NodeToolbar nodeId={selected.map((node) => node.id)} isVisible position={Position.Top} offset={10} className="asset-media-toolbar-panel nodrag nopan nowheel">
+              {selected.length > 1 && !mediaType && (canGroup || canUngroup) ? <NodeToolbar nodeId={selected.map((node) => node.id)} isVisible position={Position.Top} offset={10} className="asset-media-toolbar-panel nodrag nopan nowheel">
                 <div className="asset-media-toolbar">
                   {canGroup ? <button className="asset-media-toolbar-button" type="button" onClick={group}><Layers3 size="md" /><span>{t("assetCanvas.createGroup")}</span></button> : null}
                   {canUngroup ? <button className="asset-media-toolbar-button" type="button" onClick={ungroup}><Layers3 size="md" /><span>{t("assetCanvas.ungroup")}</span></button> : null}
                 </div>
               </NodeToolbar> : null}
+              {mediaType && !cropping ? <MediaCanvasToolbarOverlay node={selectedMedia[0]!.node} nodes={flow}
+                // Only a generation node has a form, which shows while it is selected.
+                formOpen={selectedMedia[0]!.node.type !== "asset"}
+                canvasElement={surface} mediaType={mediaType} isGif={isGif} canRemoveBackground={generation.catalogs.image.backgroundRemovalModels.length > 0}
+                imageCount={mediaType === "image" ? selectedMedia.length : 0} busy={toolBusy} onOpen={openTool}
+                onGroup={canGroup ? group : undefined} onUngroup={canUngroup ? ungroup : undefined} /> : null}
+              {cropping && selectedMedia[0]?.node.id === cropping ? <CanvasImageCrop key={cropping} nodeId={cropping} busy={toolBusy} error={toolError}
+                onClose={() => { if (!toolBusy) setCropping(undefined); }}
+                onSubmit={(crop) => void runTool("crop-image", [selectedMedia[0]!.assetId], { ...crop, format: "png" })} /> : null}
             </EditorCanvas>
           </div>
         </div>
@@ -673,6 +764,9 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
           onSendToProject={(name) => sendToProject(viewed.assetId, name)}
           onClose={() => setViewed(undefined)}
           {...(viewed.mediaType === "video" ? { trimmer: { loadSource: () => assetBlob(viewed.assetId), onSave: (video: Blob) => saveTrimmed(viewed, video) } } : {})} /> : null}
+        {toolDialog ? <MediaToolDialog key={toolDialog.operation} operation={toolDialog.operation} assetIds={toolDialog.assetIds} busy={toolBusy} error={toolError}
+          onClose={() => { if (!toolBusy) setToolDialog(undefined); }}
+          onSubmit={(options, ordered) => void runTool(toolDialog.operation, ordered, options)} /> : null}
         {sent ? <SendToProjectDialog from={sent.from} name={sent.name} onClose={() => setSent(undefined)} /> : null}
         {folderPrompt ? createPortal(<FolderImportDialog folders={folderPrompt.folders} onAnswer={folderPrompt.answer} />, window.document.body) : null}
         {expanded && expandedDocument ? <div className="design-expanded-document" role="dialog" aria-modal="true" aria-label={expanded.title}>
@@ -684,6 +778,12 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
       </section>
     </CanvasNodeActionsContext.Provider></CanvasGenerationContext.Provider>
   </CanvasInteractions.Provider>;
+}
+
+/** A node's image, video or audio file, which the media tools can work on. */
+function mediaFile(node: AssetCanvasNode): { assetId: string; mediaType: "image" | "video" | "audio" } | undefined {
+  const assetId = "assetId" in node.data ? node.data.assetId : undefined, mediaType = node.type === "asset" ? node.data.mediaType : node.type;
+  return assetId && (mediaType === "image" || mediaType === "video" || mediaType === "audio") ? { assetId, mediaType } : undefined;
 }
 
 function within(target: EventTarget | null, selector: string): boolean {
