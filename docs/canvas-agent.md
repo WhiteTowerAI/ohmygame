@@ -15,47 +15,48 @@ checked once. A list that leaves the board invalid is refused with 400, one
 naming a node or edge the board doesn't have, or already has, with 409; neither
 writes. The reply gives the revision before and after, and `/canvas/events`
 sends the operations with both revisions and the `batch` to every window. Its
-other messages remain lists of what to read again. The editor still saves
-whole boards with PUT; the new editor (canvas plan, PR 8) sends operations
-instead. In development builds a board's options menu turns it on for a
-project. Its store (`src/renderer/canvas-board-store.ts`) shows each change at
-once, sends one batch at a time, applies the events in revision order, reads
-the board again after a gap or a file edit, and undoes by sending the reverse
-operations. `PUT .../boards/:boardId/view` keeps where this computer shows a
-board, apart from the board and its revision. Its generation nodes use the same
-forms as the editor (`src/renderer/canvas-generation-nodes.tsx`) and start their
-runs with the same generate route once the store has sent what was typed; a
-node's latest job shows on it, waiting and failed runs in its header.
+other messages remain lists of what to read again. The editor changes boards
+only through operations. Its store (`src/renderer/canvas-board-store.ts`) shows
+each change at once, sends one batch at a time, applies the events in revision
+order, reads the board again after a gap or a file edit, and undoes by sending
+the reverse operations. A change the daemon refuses is dropped and reported.
+While a board's file can't be read, the last board read stays on screen and
+the workspace says it can't read the latest changes until a retry or a later
+edit reads it.
+`PUT .../boards/:boardId/view` keeps where this computer shows a board, apart
+from the board and its revision. Generation nodes
+(`src/renderer/canvas-generation-nodes.tsx`) start their runs with the generate
+route once the store has sent what was typed; a node's latest job shows on it,
+waiting and failed runs in its header.
 `GET .../boards/:boardId/versions` lists every file each node's runs made,
 oldest first, whatever the length of the job list. A node with more than one
 steps through them in its header; showing another only changes its `assetId`,
 so it undoes like any edit. A job the agent started through its tools records
 `by: "agent"` (older jobs don't say), and a node showing such a file says
 **Agent**.
-Document, table, file and plugin nodes use the editor's components too
-(`src/renderer/canvas-content-nodes.tsx`). Documents and tables still save as
-their own files, as in the old editor; a node body follows only the document it
-shows (`src/renderer/canvas-content.ts`), so typing in one doesn't draw the rest.
-It shares the editor's add and context menus (`src/renderer/canvas-menus.tsx`)
-and its clipboard format, so nodes copied in one editor paste in the other;
-pasted, duplicated and Option-dragged copies each arrive as one batch.
+Document, table, file and plugin nodes are in
+`src/renderer/canvas-content-nodes.tsx`. Documents and tables save as their own
+files; a node body follows only the document it shows
+(`src/renderer/canvas-content.ts`), so typing in one doesn't draw the rest.
+The add and context menus are in `src/renderer/canvas-menus.tsx`; pasted,
+duplicated and Option-dragged copies each arrive as one batch.
 Files dropped, pasted or uploaded go through the same import
 (`src/renderer/canvas-file-import.ts`), and each import arrives as one batch.
 A port adds a node that reads, or is read by, its node in one batch, and an
 input port picks references by clicking nodes. A plugin node's lines go to
 the input that reads each node.
-A node's file opens full size, downloads or goes to another project the same
-way in both editors (`src/renderer/canvas-media-viewer.tsx`), and an Asset
+A node's file opens full size, downloads or goes to another project through
+`src/renderer/canvas-media-viewer.tsx`, and an Asset
 Canvas project's automatic cover follows the board's runs.
 The media toolbar over selected images, videos or audio, and the dialogs its
-tools open, are shared too (`src/renderer/canvas-media-tools.tsx`): what a tool
+tools open, are in `src/renderer/canvas-media-tools.tsx`: what a tool
 makes lands beside its file as one batch, and background removal adds a node
 that reads the picture.
 A selected group runs its nodes, each after what it reads and a few at a time.
 An out-of-date node runs its chain again once confirmed, and an image can run
-the chain after it once per picked image, each copy in its own group. Both
-editors share the group run and these checks and dialogs
-(`src/renderer/canvas-chain-runs.tsx`); the daemon runs a chain.
+the chain after it once per picked image, each copy in its own group. The group
+run and these checks and dialogs are in `src/renderer/canvas-chain-runs.tsx`;
+the daemon runs a chain.
 
 The agent can initialize a canvas when design or asset work needs it, without
 requiring the user to open Design first.
@@ -311,13 +312,10 @@ sending the asset to another project still uses its file name.
 
 The editor supplies the current board path and selected node IDs as a
 removable chat context. The agent reads current files before making changes.
-Concurrent edits to different fields merge; competing edits require the user
-to choose a version. A node type change is adopted as a whole when the other
-version of that node is unchanged; competing edits during a type change require
-a version choice. If combined edits create invalid node references, the editor
-also requires a version choice and preserves the local recovery draft.
-Invalid external edits leave the last valid canvas
-visible with diagnostics. External node changes enter the canvas undo history.
+What the agent and other windows change arrives as operations on top of this
+window's own changes; undo reverses only this window's changes and keeps what
+others changed since. Edits the editor kept in the browser before beta.6.1,
+when it saved whole boards, go onto the board once where they still apply.
 
 Asset Canvas has **Canvas**, **Code** and **Assets** panels. Code shows the workspace
 files and stays accessible when canvas loading or saving fails. Assets lists the
