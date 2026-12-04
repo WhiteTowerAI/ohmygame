@@ -2,15 +2,17 @@ import { createContext, useEffect, useMemo, useRef, useState, useSyncExternalSto
 import type { AgentModelRef, AssetCanvasNode, AssetCanvasNodeType, AssetCanvasReference, BackgroundRemovalModel, ImageModel, ImageModelRef, LibraryUploadMediaType, MediaProviderStatus, Model3DModel, ModelRef, ProjectState, TextEffort, ToolJob, VideoModel } from "../shared/contracts.js";
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
 import type { CanvasNodeVersion } from "../shared/canvas-workspace.js";
+import type { ProjectCanvasNode } from "../shared/plugins.js";
 import { canvasDiffOps, type CanvasOp } from "../shared/canvas-core/ops.js";
 import { MODEL_3D_MAX_REFERENCE_IMAGES } from "../shared/generation-config.js";
 import { videoReferenceLimit } from "../shared/video-references.js";
 import { AUDIO_KINDS, type AudioKind, type AudioModel, type AudioProviderCatalogStatus } from "../shared/audio.js";
 import { sameJson } from "../shared/same-json.js";
-import { addCanvasMedia, addCanvasMediaFromProject, listAudioModelCatalog, listImageModelCatalog, listModel3DCatalog, listModel3DOperations, listVideoModelCatalog, MODELS_CHANGED_EVENT } from "./api.js";
+import { addCanvasMedia, addCanvasMediaFromProject, getProjectPluginCanvas, listAudioModelCatalog, listImageModelCatalog, listModel3DCatalog, listModel3DOperations, listVideoModelCatalog, MODELS_CHANGED_EVENT } from "./api.js";
 import { useTextModels, type AgentModelCatalogState } from "./agent-model-catalog.js";
 import { errorMessage, nodeModel3D, type AssetCanvasFlowData } from "./asset-canvas-flow.js";
 import type { CanvasBoardStore } from "./canvas-board-store.js";
+import type { CanvasContent } from "./canvas-content.js";
 import { cancelCanvasJob, generateCanvasMedia, generateCanvasText, getCanvasBoardVersions, listCanvasJobs } from "./canvas-api.js";
 import { checkReferenceImage, imageReferenceLimit, nodeGenerationSettings, selectedVideoModel, toAssetCanvasNode, toFlowNode, type RememberedSettings } from "./canvas-node-flow.js";
 import { followCanvasChanges } from "./canvas-sync.js";
@@ -19,6 +21,8 @@ import { canvasMedia, type CanvasMedia } from "./media-assets.js";
 import type { ProjectMedia } from "./media-picker.js";
 import { prepareVideoReferenceFile } from "./video-reference-files.js";
 import { workspaceVersion } from "./workspace-version.js";
+import { useProjectPluginsRevision } from "./project-plugin-contributions.js";
+import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { t } from "./i18n.js";
 
 /** The models each kind of generation node offers, with the project's defaults for new nodes. */
@@ -167,6 +171,9 @@ export interface CanvasGeneration {
   text: AgentModelCatalogState;
   jobs: CanvasJobs;
   media: CanvasMedia[];
+  content: CanvasContent;
+  /** The canvas nodes of the project's active plugins. */
+  plugins: readonly ProjectCanvasNode[];
   generate(nodeId: string): void;
   cancel(nodeId: string): void;
   write(nodeId: string, model: AgentModelRef, effort: TextEffort): void;
@@ -201,14 +208,15 @@ const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
  * Runs the board's generation nodes through the daemon: starts and cancels their jobs, writes text nodes, and
  * adds reference files. What it changes on the board goes through `apply`, so it shows at once and undoes.
  */
-export function useCanvasGeneration({ project, store, assets, apply, onAssetsAdded }: {
+export function useCanvasGeneration({ project, store, content, assets, apply, onAssetsAdded }: {
   project: Pick<ProjectState, "id" | "mediaModelDefaults">;
   store: CanvasBoardStore;
+  content: CanvasContent;
   assets: readonly CanvasAssetCatalogEntry[];
   apply: (ops: CanvasOp[]) => void;
   onAssetsAdded?: (entries: CanvasAssetCatalogEntry[]) => void;
 }): CanvasGeneration {
-  const catalogs = useCanvasModelCatalogs(project), text = useTextModels();
+  const catalogs = useCanvasModelCatalogs(project), text = useTextModels(), plugins = useCanvasPluginNodes(project.id);
   const [jobs] = useState(() => new CanvasJobs());
   const remembered = useRef<RememberedSettings>({});
   const projectId = project.id, boardId = store.boardId;
@@ -239,7 +247,7 @@ export function useCanvasGeneration({ project, store, assets, apply, onAssetsAdd
       edit(id, (data) => ({ ...data, [field]: [...(data[field] ?? []), ...entries.map((entry): AssetCanvasReference => ({ type: "library", assetId: entry.id }))] }));
     };
     return {
-      projectId, store, catalogs, text, jobs, media,
+      projectId, store, catalogs, text, jobs, media, content, plugins,
       generate: async (id) => {
         const run = jobs.run(id);
         if (run.starting || run.job?.status === "running") return;
@@ -299,5 +307,17 @@ export function useCanvasGeneration({ project, store, assets, apply, onAssetsAdd
       },
       remembered: () => remembered.current,
     } satisfies CanvasGeneration;
-  }, [projectId, boardId, store, catalogs, text, jobs, media, apply]);
+  }, [projectId, boardId, store, catalogs, text, jobs, media, content, plugins, apply]);
+}
+
+/** The canvas nodes of the project's active plugins, read again when its plugins or the runtime change. A failed read offers none. */
+function useCanvasPluginNodes(projectId: string): readonly ProjectCanvasNode[] {
+  const [nodes, setNodes] = useState<readonly ProjectCanvasNode[]>([]);
+  const runtime = useReadyRuntimeGeneration(), revision = useProjectPluginsRevision();
+  useEffect(() => {
+    let active = true;
+    void getProjectPluginCanvas(projectId).then((canvas) => canvas.nodes, () => []).then((loaded) => { if (active) setNodes(loaded); });
+    return () => { active = false; };
+  }, [projectId, runtime, revision]);
+  return nodes;
 }

@@ -2,14 +2,12 @@ import { createContext, memo, useContext, type ComponentType } from "react";
 import type { Node, NodeProps } from "@xyflow/react";
 import type { AssetCanvasNode, AssetCanvasNodeType } from "../shared/contracts.js";
 import type { CanvasAssetCatalogEntry } from "../shared/canvas-assets.js";
-import { OUTPUT_HANDLE } from "./asset-canvas-flow.js";
-import { CanvasPort } from "./canvas-node-interactions.js";
 import { AssetNode, CanvasGroupNode, mediaAspectRatio } from "./asset-canvas-nodes.js";
-import { MediaBody, TextBody } from "./canvas-generation-nodes.js";
-import { CanvasNodeLabel, type CanvasNodeDetails } from "./canvas-node-label.js";
+import { MediaBody, PluginBody, TextBody } from "./canvas-generation-nodes.js";
+import { DocumentBody, FileBody, TableBody } from "./canvas-content-nodes.js";
+import type { CanvasNodeDetails } from "./canvas-node-label.js";
 import type { CanvasNodeResizeRuntime } from "./canvas-node-resizer.js";
 import { useCanvasAssetSources } from "./use-workspace-asset-url.js";
-import { Layers3 } from "./icons.js";
 import { t } from "./i18n.js";
 
 /** What a node's body may do to the board, given by the editor. */
@@ -21,6 +19,8 @@ export interface CanvasNodeActions {
   details(node: AssetCanvasNode): CanvasNodeDetails;
   resize(node: AssetCanvasNode): CanvasNodeResizeRuntime | undefined;
   assets: ReadonlyMap<string, CanvasAssetCatalogEntry>;
+  /** Says why something a body did failed. */
+  report(message: string): void;
 }
 export const CanvasNodeActionsContext = createContext<CanvasNodeActions | undefined>(undefined);
 
@@ -46,30 +46,9 @@ function AssetBody({ node, selected, actions }: BodyProps) {
   }} />;
 }
 
-function pendingLabel(node: AssetCanvasNode): string {
-  if (node.type === "file") return t("assetCanvas.file");
-  if (node.type === "plugin") return node.data.node;
-  if (node.type === "document" || node.type === "table") return t(`assetCanvas.node.${node.type}`);
-  return node.type;
-}
-
-/** A node the new editor doesn't edit yet: its name and type, so the board stays whole. */
-function PendingBody({ node, actions }: BodyProps) {
-  return <div className="canvas-node canvas-media-node canvas-pending-node">
-    <CanvasNodeLabel icon={Layers3} label={node.title || pendingLabel(node)} details={actions.details(node)} />
-    <div data-alignment-frame className="canvas-media-stage"><div className="canvas-media-empty"><span>{t("canvas.notInNewEditor")}</span></div></div>
-    {/* Its lines still show, to and from what it reads and what reads it. */}
-    <CanvasPort className="canvas-media-input-handle" type="target" />
-    <CanvasPort className="canvas-media-output-handle" id={OUTPUT_HANDLE} type="source" />
-  </div>;
-}
-
-/**
- * What each node type brings to the new editor. Documents, tables, files and plugin nodes come in 8c; until
- * then they show as `PendingBody`.
- */
-const BODIES: Partial<Record<AssetCanvasNodeType, ComponentType<BodyProps>>> = {
-  text: TextBody, group: GroupBody, asset: AssetBody,
+/** What each node type brings to the new editor. */
+const BODIES: Record<AssetCanvasNodeType, ComponentType<BodyProps>> = {
+  text: TextBody, group: GroupBody, asset: AssetBody, document: DocumentBody, table: TableBody, file: FileBody, plugin: PluginBody,
   image: MediaBody, video: MediaBody, audio: MediaBody, "model-3d": MediaBody, "animate-3d": MediaBody,
 };
 
@@ -77,11 +56,11 @@ const BODIES: Partial<Record<AssetCanvasNodeType, ComponentType<BodyProps>>> = {
 const CanvasEditorNode = memo(function CanvasEditorNode({ data, selected }: NodeProps<CanvasEditorFlowNode>) {
   const actions = useContext(CanvasNodeActionsContext), { node } = data;
   if (!actions) return null;
-  const Body = BODIES[node.type] ?? PendingBody;
+  const Body = BODIES[node.type];
   return <Body node={node} selected={selected} actions={actions} />;
 }, (before, after) => before.data === after.data && before.selected === after.selected);
 
 /** React Flow's node types: every type draws through `CanvasEditorNode`, which picks its body. */
 export const CANVAS_EDITOR_NODE_TYPES = Object.fromEntries(
-  (["text", "image", "video", "audio", "model-3d", "animate-3d", "asset", "file", "document", "table", "group", "plugin"] as const).map((type) => [type, CanvasEditorNode]),
+  Object.keys(BODIES).map((type) => [type, CanvasEditorNode]),
 );

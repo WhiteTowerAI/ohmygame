@@ -32,6 +32,10 @@ steps through them in its header; showing another only changes its `assetId`,
 so it undoes like any edit. A job the agent started through its tools records
 `by: "agent"` (older jobs don't say), and a node showing such a file says
 **Agent**.
+Document, table, file and plugin nodes use the editor's components too
+(`src/renderer/canvas-content-nodes.tsx`). Documents and tables still save as
+their own files, as in the old editor; a node body follows only the document it
+shows (`src/renderer/canvas-content.ts`), so typing in one doesn't draw the rest.
 
 The agent can initialize a canvas when design or asset work needs it, without
 requiring the user to open Design first.

@@ -1,44 +1,75 @@
-import { useContext, useMemo, useRef, useSyncExternalStore } from "react";
-import type { AssetCanvasNode } from "../shared/contracts.js";
+import { useContext, useMemo } from "react";
+import type { AssetCanvasNode, AssetCanvasTextReference } from "../shared/contracts.js";
 import { canvasNodeSourceIds } from "../shared/canvas-chains.js";
 import { canvasNodeTitle } from "../shared/canvas-assets.js";
 import { MODEL_3D_MAX_REFERENCE_IMAGES } from "../shared/generation-config.js";
 import { videoReferenceLimit } from "../shared/video-references.js";
-import { errorMessage, nodeModel3D, type AssetCanvasFlowData, type AssetCanvasFlowNode, type MediaNodeRuntime, type ReferenceMediaNodeRuntime, type TextNodeRuntime } from "./asset-canvas-flow.js";
+import { errorMessage, nodeModel3D, type AssetCanvasFlowData, type AssetCanvasFlowNode, type MediaNodeRuntime, type PluginNodeRuntime, type ReferenceMediaNodeRuntime, type TextNodeRuntime } from "./asset-canvas-flow.js";
 import { Animate3DNode, AudioNode, ImageNode, Model3DNode, TextNode, VideoNode, mediaAspectRatio } from "./asset-canvas-nodes.js";
 import { imageReferenceLimit, imageReferenceViews, model3DViewLabels, modelReferenceViews, resolveLinkedPrompt, selectedVideoModel, toFlowNode, videoReferenceViews } from "./canvas-node-flow.js";
 import { CanvasGenerationContext, canvasFormPatch, useCanvasNodeRun, type CanvasGeneration, type CanvasNodeRun } from "./canvas-generation.js";
 import type { CanvasBoardStore } from "./canvas-board-store.js";
 import type { BodyProps, CanvasNodeActions } from "./canvas-node-registry.js";
 import type { CanvasNodeDetails } from "./canvas-node-label.js";
+import type { CanvasNodeReferencesRuntime } from "./canvas-node-references.js";
+import type { CanvasTextModels } from "./canvas-text-composer.js";
+import { PluginNode } from "./canvas-plugin-node.js";
+import { useItems, useSourceDocuments, type CanvasDocument } from "./canvas-content.js";
 import { t } from "./i18n.js";
 
-function useGeneration(): CanvasGeneration {
+export function useGeneration(): CanvasGeneration {
   const generation = useContext(CanvasGenerationContext);
   if (!generation) throw new Error("Generation nodes need CanvasGenerationContext");
   return generation;
 }
 
-/** The board nodes `node` reads, the same array while none of them changes. */
+/** The board nodes `node` reads. */
 function useSourceNodes(store: CanvasBoardStore, node: AssetCanvasNode): readonly AssetCanvasNode[] {
-  const last = useRef<readonly AssetCanvasNode[]>([]);
   const ids = canvasNodeSourceIds(node);
-  return useSyncExternalStore(store.subscribe, () => {
+  return useItems(store.subscribe, () => {
     const nodes = store.state().board.nodes;
-    const found = ids.flatMap((id) => { const source = nodes.find((candidate) => candidate.id === id); return source ? [source] : []; });
-    if (found.length !== last.current.length || found.some((source, index) => source !== last.current[index])) last.current = found;
-    return last.current;
+    return ids.flatMap((id) => { const source = nodes.find((candidate) => candidate.id === id); return source ? [source] : []; });
   });
 }
 
-/** The node as the old editor's forms take it, with what it reads beside it. */
-function useFormNodes(generation: CanvasGeneration, node: AssetCanvasNode): { flow: AssetCanvasFlowNode; nodes: AssetCanvasFlowNode[]; sources: readonly AssetCanvasNode[] } {
-  const sources = useSourceNodes(generation.store, node), { catalogs } = generation;
+/** The node as the old editor's forms take it, with what it reads beside it and the documents among those. */
+export function useFormNodes(generation: CanvasGeneration, node: AssetCanvasNode): { flow: AssetCanvasFlowNode; nodes: AssetCanvasFlowNode[]; sources: readonly AssetCanvasNode[]; documents: readonly CanvasDocument[] } {
+  const sources = useSourceNodes(generation.store, node), documents = useSourceDocuments(generation.content, sources), { catalogs } = generation;
   return useMemo(() => {
     const convert = (source: AssetCanvasNode) => toFlowNode(source, catalogs.image.models, catalogs.video.models);
     const flow = convert(node);
-    return { flow, nodes: [flow, ...sources.map(convert)], sources };
-  }, [node, sources, catalogs]);
+    return { flow, nodes: [flow, ...sources.map(convert)], sources, documents };
+  }, [node, sources, documents, catalogs]);
+}
+
+/** The text models a node writes with, and the defaults it starts from. */
+export function textModels({ text }: CanvasGeneration): CanvasTextModels {
+  return {
+    models: text.models, modelStatus: text.status, defaultReasoningLevel: text.defaultReasoningLevel,
+    ...(text.defaultModel ? { defaultModel: text.defaultModel } : {}),
+    ...(text.defaultNativeReasoningLevel ? { defaultNativeReasoningLevel: text.defaultNativeReasoningLevel } : {}),
+  };
+}
+
+/** What a text or document node reads, shown above its form. */
+export function nodeReferences(node: AssetCanvasNode, { sources, documents }: { sources: readonly AssetCanvasNode[]; documents: readonly CanvasDocument[] }, actions: CanvasNodeActions): CanvasNodeReferencesRuntime {
+  const references: AssetCanvasTextReference[] = node.type === "text" || node.type === "document" ? node.data.references ?? [] : [];
+  return {
+    references: references.flatMap((reference) => {
+      if (reference.type !== "node") return [];
+      const source = sources.find((candidate) => candidate.id === reference.nodeId);
+      const doc = source?.type === "document" ? documents.find((candidate) => candidate.id === source.data.documentId) : undefined;
+      const text = source?.type === "text" ? source.data.text : doc?.markdown;
+      return [{
+        nodeId: reference.nodeId,
+        name: source ? canvasNodeTitle(source, documents, actions.assets) : t("assetCanvas.missingNode"),
+        type: source?.type === "text" ? "text" as const : source?.type === "document" ? "document" as const : "image" as const,
+        ...(text !== undefined ? { text } : {}),
+        ...(source && "assetId" in source.data && source.data.assetId ? { assetId: source.data.assetId } : {}),
+      }];
+    }),
+    onRemoveReference: (index) => actions.change(node.id, { data: { references: references.filter((_, position) => position !== index) } }),
+  };
 }
 
 /** Sends what a form changed; typing in a row undoes as one change. */
@@ -77,10 +108,10 @@ function runError(run: CanvasNodeRun): string | undefined {
 /** Image, video, audio, 3D and animation nodes: the old editor's node and form, run through the daemon. */
 export function MediaBody({ node, selected, actions }: BodyProps) {
   const generation = useGeneration(), run = useCanvasNodeRun(generation.jobs, node.id);
-  const { flow, nodes } = useFormNodes(generation, node), change = useFormChange(generation, node, actions, run);
+  const { flow, nodes, documents } = useFormNodes(generation, node), change = useFormChange(generation, node, actions, run);
   const { catalogs, media } = generation;
   const generating = run.job?.status === "running", error = runError(run);
-  const linkedPrompt = resolveLinkedPrompt(flow, nodes, () => undefined);
+  const linkedPrompt = resolveLinkedPrompt(flow, nodes, (id) => documents.find((doc) => doc.id === id)?.markdown);
   const base: MediaNodeRuntime = {
     generating,
     busy: generating || Boolean(run.starting || run.uploading),
@@ -128,32 +159,44 @@ export function MediaBody({ node, selected, actions }: BodyProps) {
 /** A text node: its text, and the form below it that writes it with a model from what it reads. */
 export function TextBody({ node, selected, actions }: BodyProps) {
   const generation = useGeneration(), run = useCanvasNodeRun(generation.jobs, node.id);
-  const { flow, sources } = useFormNodes(generation, node), change = useFormChange(generation, node, actions, run);
+  const read = useFormNodes(generation, node), change = useFormChange(generation, node, actions, run);
   if (node.type !== "text") return null;
-  const { text } = generation, writing = Boolean(run.starting);
+  const writing = Boolean(run.starting);
   const runtime: TextNodeRuntime = {
-    references: (node.data.references ?? []).flatMap((reference) => {
-      if (reference.type !== "node") return [];
-      const source = sources.find((candidate) => candidate.id === reference.nodeId);
-      return [{
-        nodeId: reference.nodeId,
-        name: source ? canvasNodeTitle(source, [], actions.assets) : t("assetCanvas.missingNode"),
-        type: source?.type === "text" ? "text" as const : source?.type === "document" ? "document" as const : "image" as const,
-        ...(source?.type === "text" ? { text: source.data.text } : {}),
-        ...(source && "assetId" in source.data && source.data.assetId ? { assetId: source.data.assetId } : {}),
-      }];
-    }),
-    onRemoveReference: (index) => change({ ...flow.data, references: (flow.data.references ?? []).filter((_, position) => position !== index) }),
-    models: text.models, modelStatus: text.status,
-    ...(text.defaultModel ? { defaultModel: text.defaultModel } : {}),
-    defaultReasoningLevel: text.defaultReasoningLevel,
-    ...(text.defaultNativeReasoningLevel ? { defaultNativeReasoningLevel: text.defaultNativeReasoningLevel } : {}),
+    ...nodeReferences(node, read, actions),
+    ...textModels(generation),
     generating: writing, busy: writing,
     ...(run.error ? { error: run.error } : {}),
     onChange: change,
     onGenerate: (model, effort) => generation.write(node.id, model, effort),
   };
   return <div onBlur={actions.settle}>
-    <TextNode selected={selected} data={{ ...flow.data, panelOpen: selected, textRuntime: runtime, resizeRuntime: actions.resize(node), nodeDetails: actions.details(node) }} />
+    <TextNode selected={selected} data={{ ...read.flow.data, panelOpen: selected, textRuntime: runtime, resizeRuntime: actions.resize(node), nodeDetails: actions.details(node) }} />
   </div>;
+}
+
+/** A plugin's node: its settings form, run through the daemon like the others. */
+export function PluginBody({ node, selected, actions }: BodyProps) {
+  const generation = useGeneration(), run = useCanvasNodeRun(generation.jobs, node.id);
+  const read = useFormNodes(generation, node), change = useFormChange(generation, node, actions, run);
+  if (node.type !== "plugin") return null;
+  const definitions = generation.plugins, generating = run.job?.status === "running", error = runError(run);
+  const asset = node.data.assetId ? actions.assets.get(node.data.assetId) : undefined;
+  const runtime: PluginNodeRuntime = {
+    definition: definitions.find((candidate) => candidate.id === node.data.node),
+    output: asset?.mediaType,
+    sources: Object.fromEntries(Object.entries(node.data.inputs ?? {}).map(([input, references]) => [input, references.map((reference) => {
+      if (reference.type === "library") return { name: actions.assets.get(reference.assetId)?.name ?? t("assetCanvas.missingAsset") };
+      const source = read.sources.find((candidate) => candidate.id === reference.nodeId);
+      const name = source?.type === "plugin" ? source.title?.trim() || definitions.find((candidate) => candidate.id === source.data.node)?.title : undefined;
+      return { nodeId: reference.nodeId, name: name ?? (source ? canvasNodeTitle(source, read.documents, actions.assets) : t("assetCanvas.missingNode")) };
+    })])),
+    generating, busy: generating || Boolean(run.starting),
+    ...(error ? { error } : {}),
+    onCancel: generating ? () => generation.cancel(node.id) : undefined,
+    onChange: (params) => change({ ...read.flow.data, params }),
+    onRemoveInput: (input, index) => change({ ...read.flow.data, inputs: { ...node.data.inputs, [input]: (node.data.inputs?.[input] ?? []).filter((_, position) => position !== index) } }),
+    onGenerate: () => generation.generate(node.id),
+  };
+  return <PluginNode selected={selected} data={{ ...read.flow.data, panelOpen: selected, pluginRuntime: runtime, nodeDetails: runDetails(versionDetails(actions.details(node), run, node.data.assetId, actions, node.id), run), assetAspectRatio: mediaAspectRatio(asset) }} />;
 }
