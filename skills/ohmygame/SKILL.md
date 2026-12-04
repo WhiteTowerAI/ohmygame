@@ -1,0 +1,60 @@
+---
+name: ohmygame
+description: Make games with OhMyGame from the command line. Generates images, sprites, video, 3D models and audio with the person's own configured models, and keeps them in the game project. Use when asked to make a game or game assets, or when the working folder is an OhMyGame project (has ohmygame.json).
+---
+
+# OhMyGame
+
+`omg` is OhMyGame's command line. It starts its engine by itself; never start
+it in the background yourself.
+
+If you have `ohmygame` MCP tools (sandboxed agents such as Codex do), use
+them instead of running `omg`: each command below is a tool named by its
+words joined with `_` (`omg gen image` is `gen_image`, `omg job wait` is
+`job_wait`), taking the same arguments by their full names.
+
+## Start
+
+1. `omg status` shows the engine and the folder you are in.
+2. In the game's folder, run `omg init` once. It is harmless when the folder
+   is already a project.
+3. `omg --help` lists every command; `omg <command> --help` gives a
+   command's arguments, defaults and risk. Read it before the first use of a
+   command instead of guessing flags.
+
+## Make assets
+
+- See what will be used: `omg models image` (also `audio`, `video`, `3d`,
+  `animation`). Pick a different model only when the person asks or the
+  default can't do the job.
+- Generate: `omg gen image "pixel-art spaceship, side view, transparent background" --aspect-ratio 1:1`.
+  Also `omg gen audio`, `omg gen video`, `omg gen 3d`, `omg gen animate`,
+  `omg image remove-bg <file>`.
+- The output names the saved file (under `.ohmygame/media/generated/`). Use
+  that path in the game; move or rename it in the project as the code needs.
+- Objects (for example a specific model) go in as JSON:
+  `--input '{"imageModel":{"provider":"…","id":"…"}}'`.
+
+Generation spends the person's credits or quota and takes from seconds to
+minutes. Write one good prompt, generate once, look at the result, and only
+then decide on another. Never run the same generation twice to "make sure".
+
+## Long work, results and errors
+
+- Commands wait up to 45 seconds. If work takes longer, `omg` exits 5 and
+  prints a job id: run `omg job wait <id>` (repeat while it exits 5). Do not
+  start the command again.
+- Exit codes: 0 done, 1 failed, 2 wrong arguments, 3 engine unavailable,
+  4 sign-in needed, 5 still running, 6 outcome unknown (check `omg jobs`
+  before retrying), 7 needs `--yes`.
+- Errors end with `next:`, a command that fixes or explains the problem. Run
+  it or tell the person.
+- Add `--json` when you need to parse a result.
+
+## Rules
+
+- Anything public (publishing, sharing) only previews without `--yes`. Show
+  the person the preview and get their go-ahead before adding `--yes`.
+- Never print or ask for API keys; the person sets providers up in OhMyGame.
+- `omg dev import-settings` copies the person's OhMyGame app settings; run
+  it only when they ask or when `omg models` shows no usable model.

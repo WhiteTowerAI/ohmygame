@@ -9,6 +9,7 @@ mod help;
 mod mcp;
 mod output;
 mod protocol;
+mod setup;
 
 use client::{Client, Reply};
 use output::{CliError, Exit, Output};
@@ -109,6 +110,7 @@ fn dispatch(out: &Output, globals: &Globals, rest: Vec<String>) -> Result<Exit, 
             Ok(Exit::Ok)
         }
         "serve" => serve(&home, &rest[1..]),
+        "setup" => setup::run(out, &rest[1..]),
         "mcp" => Ok(if mcp::serve(&home) == 0 { Exit::Ok } else { Exit::Failed }),
         "schema" => schema(out, globals, &home, &rest[1..]),
         "call" => {
@@ -200,7 +202,7 @@ fn run_command(out: &Output, globals: &Globals, home: &Path, words: &[String]) -
             })
         }
         Match::None => {
-            let words_known = catalog.entries.iter().map(|entry| entry.command[0].as_str()).chain(["call", "schema", "job", "serve", "mcp", "completion", "help"]);
+            let words_known = catalog.entries.iter().map(|entry| entry.command[0].as_str()).chain(["call", "schema", "job", "serve", "mcp", "setup", "completion", "help"]);
             let error = CliError::usage(format!("Unknown command {}", words[0]));
             Err(match args::closest(&words[0], words_known) {
                 Some(suggestion) => error.next(format!("did you mean `omg {suggestion}`?")),

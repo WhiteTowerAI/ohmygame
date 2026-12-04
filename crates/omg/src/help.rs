@@ -17,6 +17,7 @@ const BUILTINS: &str = "Built in:
   schema <command>       Print an entry's descriptor and input schema
   job wait|get|cancel <id>
   serve                  Run the engine in this terminal
+  setup claude|codex     Teach an agent to use omg (installs a Skill; Codex also gets MCP)
   mcp                    Serve the commands as MCP tools over stdio (for Codex)
   completion zsh|bash|fish
   help [command]";

@@ -40,6 +40,18 @@ describe("before the engine runs", () => {
     expect(existsSync(path.join(home, "run/endpoint.json"))).toBe(false);
   });
 
+  test("setup installs the Skill and registers omg mcp for Codex", () => {
+    const user = path.join(home, "user");
+    const env = { HOME: user, CODEX_HOME: path.join(user, ".codex") };
+    expect(run({ home, env }, ["setup", "claude"]).code).toBe(0);
+    expect(run({ home, env }, ["setup", "codex"]).code).toBe(0);
+    const skill = readFileSync(path.join(root, "skills/ohmygame/SKILL.md"), "utf8");
+    expect(readFileSync(path.join(user, ".claude/skills/ohmygame/SKILL.md"), "utf8")).toBe(skill);
+    expect(readFileSync(path.join(user, ".agents/skills/ohmygame/SKILL.md"), "utf8")).toBe(skill);
+    expect(readFileSync(path.join(user, ".codex/config.toml"), "utf8")).toContain(`command = "${realpathSync(binary)}"\nargs = ["mcp"]`);
+    expect(run({ home, env }, ["setup", "cursor"]).code).toBe(2);
+  });
+
   test("--no-start fails as unavailable", () => {
     const result = omg("status", "--no-start");
     expect(result.code).toBe(3);
