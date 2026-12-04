@@ -124,6 +124,8 @@ export class PluginSources {
           const listed = listing?.plugins.find((plugin) => plugin.id === entry.id);
           const repository = listed?.repository?.replace(/^https:\/\/github\.com\//, "");
           if (!listed || !repository || !releaseJoins(origin, repository) || !isNewerPluginVersion(listed.version, entry.version) || this.services.index.get(entry.id, listed.version)) return undefined;
+          // No newer version runs on this app: it would be refused for needing a newer OhMyGame.
+          if (listed.needsApp === listed.version) return undefined;
           // A version the market blocked or turned away would only be refused when added.
           if (!(await this.market!.release(entry.id, listed.version))) return undefined;
           return { id: entry.id, version: listed.version, source: { type: "market", id: entry.id, version: listed.version } };

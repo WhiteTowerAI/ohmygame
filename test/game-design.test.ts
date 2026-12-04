@@ -63,17 +63,33 @@ async function waitForJob(store: CanvasStore, projectId: string) {
 describe("Markdown design workspace", () => {
   it("notifies both windows and follows atomic writes after replacing the canvas directory", async () => {
     const workspace = await temp(), folder = path.join(workspace, "canvas");
+    const assets = path.join(workspace, "assets");
     const watch = createCanvasWatches(), first = vi.fn(), second = vi.fn();
     const closeFirst = watch(workspace, first), closeSecond = watch(workspace, second);
     try {
-      expect(first).toHaveBeenCalledWith(["workspace", "board", "jobs"]);
+      const canvasScopes = ["workspace", "board", "jobs"];
+      expect(first).toHaveBeenCalledWith(canvasScopes);
+      expect(second).toHaveBeenCalledWith(canvasScopes);
+
+      // The initial snapshot is synchronous. Wait for a native event before the one-shot canvas creation.
+      await expect.poll(async () => {
+        if (second.mock.calls.some(([scopes]) => scopes.length === 1 && scopes[0] === "workspace")) return true;
+        await mkdir(assets);
+        await rm(assets, { recursive: true });
+        return false;
+      }).toBe(true);
+      first.mockClear();
+      second.mockClear();
+
       await mkdir(folder);
-      await expect.poll(() => second.mock.calls.length).toBeGreaterThan(1);
+      await expect.poll(() => first.mock.calls.flat(2)).toEqual(expect.arrayContaining(canvasScopes));
+      await expect.poll(() => second.mock.calls.flat(2)).toEqual(expect.arrayContaining(canvasScopes));
       closeFirst();
       const received = first.mock.calls.length;
+      second.mockClear();
       await rename(folder, path.join(workspace, "previous"));
       await mkdir(folder);
-      await expect.poll(() => second.mock.calls.length).toBeGreaterThan(2);
+      await expect.poll(() => second.mock.calls.flat(2)).toEqual(expect.arrayContaining(canvasScopes));
       second.mockClear();
       await mkdir(path.join(folder, "boards"));
       await writeFile(path.join(folder, "board.tmp"), "{}");
@@ -233,6 +249,10 @@ describe("Markdown design workspace", () => {
       expect(events[3]!.from).toBe(events[2]!.revision);
       expect(events[3]!.revision).toBe(board.revision);
       expect(third.json()).toEqual({ from: events[2]!.from, revision: events[2]!.revision });
+      // The view is this computer's, kept apart from the board, and doesn't change its revision.
+      expect((await app.inject({ method: "PUT", url: `${url}/view`, payload: { x: 12, y: -4, zoom: 0.5 } })).statusCode).toBe(204);
+      expect((await app.inject(url)).json()).toMatchObject({ revision: board.revision, board: { editorLayout: { viewport: { x: 12, y: -4, zoom: 0.5 } } } });
+      expect((await app.inject({ method: "PUT", url: `${base}/boards/missing/view`, payload: { x: 0, y: 0, zoom: 1 } })).statusCode).toBe(404);
     } finally { streaming.abort(); }
   });
   it("keeps imported files beside the project's media and reports file nodes whose file is gone", async () => {
@@ -294,14 +314,14 @@ describe("Markdown design workspace", () => {
     expect(workspace.boards[0]!.name).toBe("Untitled");
     expect((await store.board(other.id, workspace.boards[0]!.id)).board.nodes).toEqual([]);
   });
-  it.each(["managed", "external"])("initializes a %s agent canvas on demand and preserves subsequent edits", async (location) => {
+  it.each(["managed", "external"])("makes a %s agent's canvas with its first edit and preserves subsequent edits", async (location) => {
     const { store, projects, tools } = await runtime();
     const project = await projects.create("New game", "web-game", location === "external" ? await temp() : undefined);
     await writeFile(path.join(project.workspacePath, "README.md"), "Existing project notes");
     await expect(lstat(path.join(project.workspacePath, "canvas"))).rejects.toMatchObject({ code: "ENOENT" });
-    const initialize = createAgentTools(project, tools, projects, undefined, undefined, undefined, undefined, store)
-      .find((tool) => tool.name === "canvas_initialize")!;
-    await initialize.execute("initialize", {}, undefined, undefined, {} as never);
+    const registered = createAgentTools(project, tools, projects, undefined, undefined, undefined, undefined, store);
+    const edit = (id: string) => registered.find((tool) => tool.name === "canvas_edit")!.execute(id, { edits: [{ op: "add", type: "text", id, data: { text: id } }] }, undefined, undefined, {} as never);
+    await edit("first");
     expect((await checkCanvasWorkspace(project.workspacePath)).ok).toBe(true);
     expect(await readFile(path.join(project.workspacePath, "canvas/schemas/board.schema.json"), "utf8")).toContain("documentId");
 
@@ -309,7 +329,7 @@ describe("Markdown design workspace", () => {
     await store.save(project.id, { ...document.document, markdown: "# Keep these rules" }, document.revision, document.document.id);
     const index = await readFile(path.join(project.workspacePath, "canvas/index.json"), "utf8");
     await writeFile(path.join(project.workspacePath, "canvas/AGENTS.md"), "Custom canvas instructions");
-    await initialize.execute("initialize-again", {}, undefined, undefined, {} as never);
+    await edit("second");
     expect(await readFile(path.join(project.workspacePath, "canvas/index.json"), "utf8")).toBe(index);
     expect((await store.read(project.id))!.document.markdown).toBe("# Keep these rules");
     expect(await readFile(path.join(project.workspacePath, "canvas/AGENTS.md"), "utf8")).toBe("Custom canvas instructions");
@@ -441,11 +461,11 @@ describe("Markdown design workspace", () => {
       { file: `canvas/boards/${boardId}.json`, message: "Node boat: settings saved at the top of data. They open in data.params; save them there." },
       { file: `canvas/boards/${boardId}.json`, message: expect.stringContaining("Node boat: image nodes size to their content") },
     ]);
-    // The generated lines about layout files and top-level node settings are replaced; the project's own lines stay.
+    // The generated lines about layout files, layout and groups, top-level node settings and writing the files by hand are replaced or dropped; the project's own lines stay.
     const agents = path.join(canvas, "AGENTS.md");
-    await writeFile(agents, "# Mine\n- editor/<board-id>.json stores positions, zoom, and width/height for text, document, table, and group nodes only; media and generation nodes size to their content. fitView requests a one-time fit when a remixed board is first opened; the editor clears it after saving the new viewport. New nodes are placed automatically; layout edits are only needed when the user asks to arrange the canvas.\n- Keep my rule.\n- A model-3d node makes a GLB. data.operation is image (from data.images), text (from the prompt), retexture or remesh (of data.source, a model). targetPolycount, texture and pbr must fit the model; inspect_media_models with media 3d gives its range. An animate-3d node rigs data.source, a model-3d node or GLB asset, and bakes the moves in data.actionIds; they belong to the provider and rig version, and inspect_media_models with media animation lists them.\n");
+    await writeFile(agents, "# Mine\nCanvas files are the source of truth in both Design and Asset Canvas. Use normal read, edit, and write tools to create and change boards, nodes, documents, and references.\n- Read README.md and schemas/ before changing a contract. Run canvas_check after editing.\n- editor/<board-id>.json stores positions, zoom, and width/height for text, document, table, and group nodes only; media and generation nodes size to their content. fitView requests a one-time fit when a remixed board is first opened; the editor clears it after saving the new viewport. New nodes are placed automatically; layout edits are only needed when the user asks to arrange the canvas.\n- Keep my rule.\n- Group nodes have data.name and a required width/height. A node may have parentId pointing at a group; its position is relative to that group. Parents must exist and cannot form cycles. Removing a group in the editor removes its descendants; ungrouping preserves them.\n- A model-3d node makes a GLB. data.operation is image (from data.images), text (from the prompt), retexture or remesh (of data.source, a model). targetPolycount, texture and pbr must fit the model; inspect_media_models with media 3d gives its range. An animate-3d node rigs data.source, a model-3d node or GLB asset, and bakes the moves in data.actionIds; they belong to the provider and rig version, and inspect_media_models with media animation lists them.\n");
     await store.workspace(project.id);
-    expect(await readFile(agents, "utf8")).toMatch(/^# Mine\n- Each node in boards\/<id>\.json has its position[^\n]*\n- Keep my rule\.\n- A model-3d node makes a GLB\.[^\n]*Its data\.params targetPolycount[^\n]*\n$/);
+    expect(await readFile(agents, "utf8")).toMatch(/^# Mine\nThese files are the project's Design and Asset Canvas\. Read the canvas with canvas_read and change boards with canvas_edit[^\n]*\n- Keep my rule\.\n- A model-3d node makes a GLB\.[^\n]*Its data\.params targetPolycount[^\n]*\n$/);
     const { board } = await store.board(project.id, boardId);
     expect(board.nodes[0]).not.toHaveProperty("width");
     expect(board.editorLayout.nodes.boat).toEqual({ x: 40, y: 50 });
@@ -559,8 +579,8 @@ describe("Markdown design workspace", () => {
     await store.saveBoard(project.id, detail.board, detail.revision);
     expect(generate).not.toHaveBeenCalled();
     const registered = createAgentTools(project, tools, projects, undefined, undefined, undefined, undefined, store);
-    const check = await registered.find((tool) => tool.name === "canvas_check")!.execute("check", {}, undefined, undefined, {} as never);
-    expect(check.details).toMatchObject({ canvasCheck: { ok: true } });
+    const read = await registered.find((tool) => tool.name === "canvas_read")!.execute("read", {}, undefined, undefined, {} as never);
+    expect((read.content[0] as { text: string }).text).not.toContain("Problems:");
     const result = await registered.find((tool) => tool.name === "generate_canvas_media")!.execute("generate", { boardId, nodeIds: [node.id] }, undefined, undefined, {} as never);
     expect(result.details).toMatchObject({ canvasGenerations: [{ status: "succeeded", context: { boardId, nodeId: node.id } }] });
     expect(generate).toHaveBeenCalledTimes(1);
@@ -629,9 +649,18 @@ describe("Markdown design workspace", () => {
     expect(text).toContain(`- ${gardener.id} image: default model: A gardener`);
     expect(text).toContain('- knight image "Knight" in hero: default model: Full body, front view reads shield, brief');
     expect(text).toContain("- shield asset: image asset → art/shield.png");
+    // A document node can bring its new document, written only with edits that apply.
+    await expect(edit([{ op: "add", type: "document", title: "Lost", markdown: "Gone" }, { op: "connect", from: "knight", to: "missing" }])).rejects.toThrow("The board has no node missing");
+    const noted = await edit([{ op: "add", type: "document", id: "lore", title: "Knight lore", markdown: "# Sir Ash\nSworn to the tower." }, { op: "connect", from: "lore", to: "knight" }]);
+    expect(noted.details).toMatchObject({ added: ["lore"] });
+    const lore = (await board()).nodes.find((candidate) => candidate.id === "lore")!, documentId = (lore.data as { documentId: string }).documentId;
+    expect((await store.read(project.id, documentId))?.document).toMatchObject({ title: "Knight lore", markdown: "# Sir Ash\nSworn to the tower." });
+    expect((await store.workspace(project.id)).documents.map((document) => document.title)).toEqual(["Knight lore"]);
+    expect(await read()).toContain(`- lore document "Knight lore": document ${documentId} "Knight lore"`);
+    await edit([{ op: "remove", id: "lore" }]);
     expect(await read({ nodeIds: ["knight", "gone"] })).toMatch(/- knight image[^\n]*\n {2}\{"id":"knight".*\nNot on this board: gone/);
     // A list that fails anywhere changes nothing, and says what to fix.
-    const before = JSON.stringify(nodes);
+    const before = JSON.stringify(await board());
     await expect(edit([{ op: "add", type: "text", id: "note" }, { op: "connect", from: "note", to: "missing" }])).rejects.toThrow("No edit was applied: The board has no node missing. Fix that edit and send the whole list again.");
     await expect(edit([{ op: "add", type: "image", id: "bad", data: { params: { resolution: "8K" } } }])).rejects.toThrow(/No edit was applied: Node bad \/data\/params\/resolution/);
     await expect(edit([{ op: "connect", from: "knight", to: "brief" }, { op: "connect", from: "brief", to: "shield" }])).rejects.toThrow("A asset node can't read a text node");

@@ -232,7 +232,7 @@ function userText(content: unknown): string {
     .trim();
 }
 
-function filePath(args: unknown): string | undefined {
+export function filePath(args: unknown): string | undefined {
   if (!args || typeof args !== "object") return undefined;
   const values = args as Record<string, unknown>;
   const value = values.path ?? values.file_path ?? values.filePath;

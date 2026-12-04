@@ -1028,11 +1028,10 @@ export class CodexDriver implements NativeDriver {
       case "commandExecution":
         sink.toolResult(
           id,
-          textResult(
-            typeof item.aggregatedOutput === "string"
-              ? item.aggregatedOutput
-              : "",
-          ),
+          {
+            ...textResult(typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : ""),
+            ...(typeof item.exitCode === "number" ? { details: { exitCode: item.exitCode } } : {}),
+          },
           item.status === "failed" ||
             (typeof item.exitCode === "number" && item.exitCode !== 0) ||
             item.status === "declined",

@@ -195,6 +195,8 @@
 
 **完成**：评测任务里 Agent 没有手写画布 JSON；画布 JSON 的调用错误为零。
 
+**拆分**：分两步合并。7a `feat/canvas-agent-tools` 加上两个工具（#1355）；7b `refactor/canvas-tools-only` 删掉 `canvas_check`、`canvas_initialize`，系统提示词、`canvas/AGENTS.md` 和 `ohmygame-studio` Skill 改为只教这两个工具，`canvas_edit` 能新建文档，并跑评测。文档正文仍是 Agent 直接读写的 Markdown 文件。
+
 ### PR 8 · `feat/canvas-editor-v2`：新编辑器（决策 9、10、11）
 
 分几步合进 `dev`，都在项目级开关后面：
@@ -203,6 +205,8 @@
 2. **8b 生成节点**：节点下方的输入框，修掉遮挡；状态（排队、生成中、失败、已过期）；版本条（切换当前版本）；Agent 生成的节点标注来源。
 3. **8c 文档、表格、文件和插件节点**；文档和表格也改走操作同步。
 4. **8d 其余功能**：剪贴板、导入、按住 Option 复制、组运行、从这里重新生成、多图运行、封面。
+
+**8a 实现**（`feat/canvas-editor-v2`）：开关在开发版的画板菜单里，按项目记在本机。`CanvasBoardStore` 存 daemon 确认过的画板和本窗口还没确认的改动；React Flow 摆放节点，节点主体按 ID 拿到自己的节点对象，没变就不重画。编辑器的改动先用原来的分组、拖放规则算出新画板，再用 `canvasDiffOps` 算出操作；连线和删除的引用规则和 `canvas_edit` 共用 `src/shared/canvas-core/references.ts`。视口走 `PUT .../boards/:boardId/view`。
 
 **测试**：按功能把现有的组件测试搬到新编辑器上（`test/canvas-*.test.tsx`、`test/editor-canvas*.test.tsx`），旧编辑器的测试在 PR 9 删掉。
 

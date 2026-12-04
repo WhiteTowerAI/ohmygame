@@ -75,12 +75,12 @@ describe("agent tools", () => {
       [],
       ["read", "generate_image", "web_search"],
     )).toEqual(["read", "write", "edit", "bash", "web_fetch", "web_search", "questionnaire", "update_plan", "install_plugin", "fork_plugin"]);
-    expect(projectPiToolNames("planning", ["generate-image"], ["canvas_check", "generate_canvas_media"])).toContain("canvas_check");
-    expect(projectPiToolNames("planning", ["generate-image"], ["canvas_check", "generate_canvas_media"])).not.toContain("generate_canvas_media");
-    expect(activePiToolNames(["generate-image"], ["canvas_check", "generate_canvas_media"])).toContain("generate_canvas_media");
-    expect(activePiToolNames([], ["canvas_check", "generate_canvas_media"])).not.toContain("generate_canvas_media");
-    expect(activePiToolNames([], ["canvas_initialize"])).toContain("canvas_initialize");
-    expect(projectPiToolNames("planning", [], ["canvas_initialize"])).not.toContain("canvas_initialize");
+    expect(projectPiToolNames("planning", ["generate-image"], ["canvas_read", "generate_canvas_media"])).toContain("canvas_read");
+    expect(projectPiToolNames("planning", ["generate-image"], ["canvas_read", "generate_canvas_media"])).not.toContain("generate_canvas_media");
+    expect(activePiToolNames(["generate-image"], ["canvas_read", "generate_canvas_media"])).toContain("generate_canvas_media");
+    expect(activePiToolNames([], ["canvas_read", "generate_canvas_media"])).not.toContain("generate_canvas_media");
+    expect(activePiToolNames([], ["canvas_edit"])).toContain("canvas_edit");
+    expect(projectPiToolNames("planning", [], ["canvas_edit"])).not.toContain("canvas_edit");
     // Searching asset sources helps plan, as reading the web does.
     expect(projectPiToolNames("planning", [], ["asset_search"])).toContain("asset_search");
   });

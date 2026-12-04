@@ -160,18 +160,34 @@ function StoreTile({ plugin, large = false }: { plugin: StorePlugin; large?: boo
  * repository (or OhMyGame's own from npm): from anywhere else it couldn't
  * join. One added from a GitHub branch updates from that branch.
  */
-export function marketUpdate(plugin: StorePlugin, market: PluginMarketListing | undefined): MarketPlugin | undefined {
+/** What the market lists for a plugin installed from it, by the same repository. */
+function marketListing(plugin: StorePlugin, market: PluginMarketListing | undefined): MarketPlugin | undefined {
   const origin = plugin.origin;
   if (origin?.type !== "npm" && (origin?.type !== "github" || origin.release === undefined)) return undefined;
   const listed = market?.plugins.find((item) => item.id === plugin.id);
   const repository = listed?.repository?.replace(/^https:\/\/github\.com\//, "");
-  return listed && repository && releaseJoins(origin, repository) && isNewerPluginVersion(listed.version, plugin.version) ? listed : undefined;
+  return listed && repository && releaseJoins(origin, repository) ? listed : undefined;
+}
+
+/** A newer version on the market that this app can run. */
+export function marketUpdate(plugin: StorePlugin, market: PluginMarketListing | undefined): MarketPlugin | undefined {
+  const listed = marketListing(plugin, market);
+  // Its only newer version needs a newer OhMyGame, so updating would be refused.
+  return listed && listed.needsApp !== listed.version && isNewerPluginVersion(listed.version, plugin.version) ? listed : undefined;
+}
+
+/** A newer version on the market that needs a newer OhMyGame than this one. */
+export function marketNeedsApp(plugin: StorePlugin, market: PluginMarketListing | undefined): string | undefined {
+  const needsApp = marketListing(plugin, market)?.needsApp;
+  return needsApp && isNewerPluginVersion(needsApp, plugin.version) ? needsApp : undefined;
 }
 
 /** A newer package where it came from, when the market doesn't offer one: it updates through the same review. */
 export function sourceUpdate(plugin: StorePlugin, market: PluginMarketListing | undefined, updates: readonly PluginSourceUpdate[] | undefined): PluginSourceUpdate | undefined {
   if (marketUpdate(plugin, market)) return undefined;
   const update = updates?.find((item) => item.id === plugin.id);
+  // Found before the market said that version needs a newer OhMyGame.
+  if (update?.version && update.source.type === "market" && update.version === marketListing(plugin, market)?.needsApp) return undefined;
   // Checked before it was updated: until the next check, one already installed isn't offered.
   if (update?.version) return isNewerPluginVersion(update.version, plugin.version) ? update : undefined;
   return update?.commit && plugin.origin?.type === "github" && update.commit === plugin.origin.commit ? undefined : update;
@@ -336,6 +352,7 @@ export function StorePluginDetail({ group, openOn, market, updates, onUpdate, on
   const enabled = storePluginEnabled(plugin);
   const update = marketUpdate(plugin, market);
   const fromSource = sourceUpdate(plugin, market, updates);
+  const needsApp = marketNeedsApp(plugin, market);
   const blocks = marketBlocks(versions, market);
   const local = !plugin.origin && !plugin.bundled && !plugin.preinstalled && !personal;
   const tryIt = useStorePluginTry(plugin, onTry);
@@ -496,6 +513,7 @@ export function StorePluginDetail({ group, openOn, market, updates, onUpdate, on
                 </Button> : null}
               </li>)}
             </ul> : <span className="plugins-mono">v{plugin.version}</span>}
+            {needsApp ? <span className="plugins-note plugin-version-note">{t("pluginCatalog.needsApp", { version: needsApp })}</span> : null}
           </dd>
         </dl>
         {/* Nothing is released on npm any more; OhMyGame's own update from its GitHub releases instead. */}

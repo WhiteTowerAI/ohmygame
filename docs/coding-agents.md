@@ -369,12 +369,10 @@ plan mode, cancellation, errors and events are the same code.
   message carries a summary built from the stored record: recent turns and the
   files the earlier agent worked on, the structured plan, and restore notices.
   It asks no model, and private context such
-  as file references is left out. Moving back to Pi needs no summary; Pi reads
-  the stored messages. A native turn reaches Pi as text: what the agent said,
-  the tools it used with their arguments, and bounded results. Its tool calls
-  are the CLI's own (Skill, subagents, Codex's path-only `edit`), so replayed
-  as calls they would read as examples of Pi's tools; its reasoning is left
-  out because no other model can verify it.
+  as file references is left out. When you switch back to Pi, it reads recent
+  native replies and tool activity as
+  [historical context](agent-runtimes.md#shared-transcript-and-native-context).
+  Pi can look up older decisions and tool details in this conversation as needed.
 
 Terminal approval decisions and native compaction results are custom entries
 in the same session file. OhMyGame keeps no permission grants: an agent's
@@ -443,7 +441,9 @@ Each stdin stays open for the session. A CLI that no message has used for ten mi
 injection is excluded because concurrent file writes cannot provide an
 independent checkpoint before delivery. Processes run in their
 own process group, are registered with the desktop app for crash cleanup, and
-are stopped when the daemon closes.
+are stopped when the daemon closes. On macOS and Linux, forcing a stop also
+kills descendants that lead a group of their own, such as Codex background
+terminals.
 
 The timeline shows retries reported by the CLI, with attempt counts when
 available. Retry notices are live activity. Codex terminal error notifications

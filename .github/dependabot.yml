@@ -1,0 +1,58 @@
+# GitHub reads this file from the default branch only. Pull requests target `dev`.
+# Both run on the 1st and 15th: Dependabot has no two-week interval.
+version: 2
+updates:
+  - package-ecosystem: bun
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: cron
+      cronjob: "0 6 1,15 * *"
+    # Wait a week after a release, so a bad release is withdrawn before it gets here.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - "type: chore"
+    groups:
+      # Packages released together move together, major updates included.
+      react:
+        patterns: [react, react-dom, "@types/react", "@types/react-dom"]
+      lexical:
+        patterns: [lexical, "@lexical/*"]
+      gltf-transform:
+        patterns: ["@gltf-transform/*"]
+      colyseus:
+        patterns: ["@colyseus/*"]
+      minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # Patched in `patches/` by exact version; a new version needs a new patch.
+      - dependency-name: "@earendil-works/pi-ai"
+      - dependency-name: electron-updater
+      - dependency-name: pi-mcp-adapter
+      - dependency-name: prismjs
+      # Brings in the patched app-builder-lib.
+      - dependency-name: electron-builder
+      # Kept at the same version as pi-ai; see docs/desktop-releases.md.
+      - dependency-name: "@earendil-works/pi-coding-agent"
+      - dependency-name: typebox
+
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    target-branch: dev
+    schedule:
+      interval: cron
+      cronjob: "0 6 1,15 * *"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore(ci)
+    labels:
+      - "type: chore"
+    groups:
+      actions:
+        patterns: ["*"]

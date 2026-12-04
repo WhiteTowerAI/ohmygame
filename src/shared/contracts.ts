@@ -998,6 +998,8 @@ export type ThreadItem = (
       lineChanges?: LineChanges;
       /** Bounded preview of this tool's actual file mutation, independent of turn checkpoints. */
       fileDiff?: { hunks: DiffHunk[]; truncated?: boolean };
+      /** Process exit status when the runtime recorded one. */
+      exitCode?: number;
     }
   | {
       id: string;

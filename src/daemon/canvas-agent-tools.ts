@@ -5,7 +5,8 @@ import type { AssetCanvasNode, ProjectState, ToolJob } from "../shared/contracts
 import { canvasNodeSourceIds, staleCanvasNodes } from "../shared/canvas-chains.js";
 import { checkCanvasWorkspace } from "./canvas-check.js";
 import { CANVAS_EDIT_SCHEMA, CanvasEditError, canvasEditOps } from "./canvas-edit.js";
-import { CanvasError, readCanvasIndex, type CanvasStore } from "./canvas-workspace.js";
+import { CanvasError, readCanvasIndex, writeCanvasDocument, type CanvasStore } from "./canvas-workspace.js";
+import { applyCanvasOps, CanvasOpError } from "../shared/canvas-core/ops.js";
 import { readProjectAssets, registerProjectAsset } from "./project-assets.js";
 import { getWorkspaceMedia } from "./workspace.js";
 
@@ -88,7 +89,7 @@ export function createCanvasTools(project: ProjectState, store: CanvasStore): Pi
     label: "Edit Canvas",
     description: [
       "Change a board with a list of edits, applied together: all of them or, when one fails, none. Makes the canvas when there is none. Returns the IDs of nodes it added.",
-      "- add: a node of a type, with the data fields you set; the rest get their defaults, and a node without a position goes beside the others. text: data.text, or data.instruction for a model to write it. image, video, audio, model-3d: data.prompt, data.model {provider,id} and data.params (inspect_media_models lists a model's settings); animate-3d: data.actionIds and data.params.heightMeters. asset and file: path, a project file. document: data.documentId; table: data.tableId; group: title or data.name; plugin: data.node (publisher/name:node), data.params.",
+      "- add: a node of a type, with the data fields you set; the rest get their defaults, and a node without a position goes beside the others. text: data.text, or data.instruction for a model to write it. image, video, audio, model-3d: data.prompt, data.model {provider,id} and data.params (inspect_media_models lists a model's settings); for background removal, an image node with data.backgroundRemoval true, an empty prompt, one image and a model from list_background_removal_models. animate-3d: data.actionIds and data.params.heightMeters. asset and file: path, a project file. document: data.documentId, or title and markdown for a new document; table: data.tableId; group: title or data.name; plugin: data.node (publisher/name:node), data.params.",
       "- update: title, description, position, width/height (text, document, table and group only), parentId, or data as a JSON Merge Patch (objects merge, null removes a key, lists are replaced).",
       "- remove: a node, with what other nodes read from it and its lines; what was in a removed group stays.",
       "- group: put nodes in a new group sized around them. connect / disconnect: make node `to` read node `from`, as its prompt text, reference image, source model or a plugin input (input).",
@@ -109,7 +110,16 @@ export function createCanvasTools(project: ProjectState, store: CanvasStore): Pi
       };
       let added: string[] = [];
       try {
-        const { board } = await store.applyOps(project.id, boardId, async (content) => { const result = await canvasEditOps(content, input.edits, media); added = result.added; return result.ops; });
+        const { board } = await store.applyOps(project.id, boardId, async (content) => {
+          const result = await canvasEditOps(content, input.edits, media);
+          // New documents are written only once the operations that show them are known to apply.
+          if (result.documents.length) {
+            try { applyCanvasOps(content, result.ops); } catch (cause) { throw cause instanceof CanvasOpError ? new CanvasEditError(cause.message) : cause; }
+            for (const document of result.documents) await writeCanvasDocument(workspace, document, project.type !== "asset-canvas");
+          }
+          added = result.added;
+          return result.ops;
+        });
         const nodes = new Map(board.nodes.map((node) => [node.id, node]));
         const lines = [`Board ${boardId}: ${input.edits.length} edit${input.edits.length === 1 ? "" : "s"} applied.`, ...added.map((nodeId) => `Added ${nodeId} (${nodes.get(nodeId)?.type}${nodes.get(nodeId)?.title ? ` "${nodes.get(nodeId)!.title}"` : ""})`)];
         return { content: [{ type: "text", text: lines.join("\n") }], details: { boardId, added } };
