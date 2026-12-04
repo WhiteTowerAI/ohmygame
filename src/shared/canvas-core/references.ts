@@ -28,9 +28,16 @@ export function withCanvasSource(to: AssetCanvasNode, from: AssetCanvasNode, inp
   return key ? { inputs: { [key]: [...list, reference] } } : { [field]: [...list, reference] };
 }
 
-/** The data patch that drops what a node reads from `nodeId`, or undefined when it reads nothing from it. */
-export function withoutCanvasSource(node: AssetCanvasNode, nodeId: string): Record<string, unknown> | undefined {
+/**
+ * The data patch that drops what a node reads from `nodeId`, or undefined when it reads nothing from it. With
+ * `input`, only that input of a plugin node.
+ */
+export function withoutCanvasSource(node: AssetCanvasNode, nodeId: string, input?: string): Record<string, unknown> | undefined {
   const data = node.data as Record<string, unknown>, patch: Record<string, unknown> = {};
+  if (input !== undefined) {
+    const list = (data.inputs as Record<string, unknown> | undefined)?.[input];
+    return Array.isArray(list) && list.some((reference) => sameNode(reference, nodeId)) ? { inputs: { [input]: list.filter((reference) => !sameNode(reference, nodeId)) } } : undefined;
+  }
   for (const key of ["promptSource", "source"]) if (sameNode(data[key], nodeId)) patch[key] = null;
   for (const key of ["images", "references"]) {
     const list = data[key];

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import path from "node:path";
-import { act, type ComponentType } from "react";
+import { act, useContext, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReactFlowProvider, type Edge, type Node } from "@xyflow/react";
@@ -14,12 +14,16 @@ import type { CanvasDocuments } from "../src/renderer/canvas-document-node.js";
 import type { CanvasTables } from "../src/renderer/canvas-table-node.js";
 
 type CanvasProps = Parameters<typeof EditorCanvas<Node>>[0];
-const captured = { props: undefined as CanvasProps | undefined };
+type Interactions = NonNullable<React.ContextType<typeof import("../src/renderer/canvas-node-interactions.js")["CanvasInteractions"]>>;
+const captured = { props: undefined as CanvasProps | undefined, interactions: undefined as Interactions | undefined };
+const { CanvasInteractions } = await import("../src/renderer/canvas-node-interactions.js");
 vi.doMock(path.resolve("src/renderer/editor-canvas.tsx"), async (original) => ({
   ...(await original<typeof import("../src/renderer/editor-canvas.js")>()),
   // Draws each node's body, as React Flow would, without laying them out.
   EditorCanvas: (props: CanvasProps) => {
     captured.props = props;
+    // What a node's ports call.
+    captured.interactions = useContext(CanvasInteractions);
     return <ReactFlowProvider><div className="react-flow">{props.nodes.map((node) => {
       const Body = props.nodeTypes![node.type!] as ComponentType<{ id: string; data: unknown; selected: boolean }>;
       return <div key={node.id} data-id={node.id}><Body id={node.id} data={node.data} selected={Boolean(node.selected)} /></div>;
@@ -262,6 +266,48 @@ describe("the new canvas editor", () => {
     expect(drop.defaultPrevented).toBe(true);
     expect(documents.update).toHaveBeenCalledWith("new-doc", { title: "Notes", markdown: "more" });
     expect(sent[1]).toEqual([{ op: "add-node", node: expect.objectContaining({ type: "document" }) }]);
+  });
+
+  it("adds a node from a port, reading the port's node or read by it, as one change", async () => {
+    act(() => captured.interactions!.openPort("brief", "source", { x: 10, y: 10 }));
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(expect.arrayContaining(["Text", "Document", "Image", "Video", "Audio"]));
+    await act(async () => menuItem("Image").click());
+    await flush();
+    expect(sent[0]).toEqual([{ op: "add-node", node: expect.objectContaining({ type: "image", data: expect.objectContaining({ promptSource: { type: "node", nodeId: "brief" } }) }) }]);
+    const added = sent[0]![0]!.op === "add-node" ? sent[0]![0]!.node : undefined;
+    expect(added!.position.x).toBeGreaterThan(300);
+    expect(flowNodes().filter((node) => node.selected).map((node) => node.id)).toEqual([added!.id]);
+    // From an input port, the new node is what the port's node reads.
+    act(() => captured.interactions!.openPort("notes", "target", { x: 10, y: 10 }));
+    expect(menuItem("Pick from canvas")).toBeTruthy();
+    await act(async () => menuItem("Text").click());
+    await flush();
+    const [node, change] = sent[1]!;
+    expect(node).toEqual({ op: "add-node", node: expect.objectContaining({ type: "text" }) });
+    expect(change).toEqual({ op: "update-node", id: "notes", patch: { data: { references: [{ type: "node", nodeId: "brief" }, { type: "node", nodeId: node!.op === "add-node" ? node!.node.id : "" }] } } });
+  });
+
+  it("picks references by clicking nodes, and draws a plugin input's line to its port", async () => {
+    act(() => captured.interactions!.pickReferences("render"));
+    expect(container.querySelector(".canvas-reference-mode")?.textContent).toContain("1 linked");
+    const shown = () => Object.fromEntries(flowNodes().map((node) => [node.id, node.className]));
+    expect(shown()).toMatchObject({ render: "canvas-reference-target", brief: "canvas-reference-selected", notes: "canvas-reference-candidate", hero: "canvas-reference-unavailable" });
+    act(() => captured.props!.onNodeClick!({} as React.MouseEvent, flowNodes().find((node) => node.id === "notes")!));
+    await flush();
+    expect(sent[0]).toEqual([{ op: "update-node", id: "render", patch: { data: { promptSource: { type: "node", nodeId: "notes" } } } }]);
+    // Escape ends it; the nodes look as before.
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(container.querySelector(".canvas-reference-mode")).toBeNull();
+    expect(flowNodes().every((node) => node.className === undefined)).toBe(true);
+    // A plugin node's input reads through its own port.
+    act(() => event({ boardId: "main", from: detail.revision, revision: "9", ops: [{ op: "add-node", node: { id: "pixel", type: "plugin", position: { x: 0, y: 1400 }, data: { node: plugin.id, params: {}, inputs: {} } } }] }));
+    detail = { ...detail, revision: "9" };
+    await flush();
+    expect(captured.props!.isValidConnection!({ source: "render", target: "pixel", sourceHandle: null, targetHandle: "image" })).toBe(true);
+    act(() => captured.props!.onConnect!({ source: "render", target: "pixel", sourceHandle: null, targetHandle: "image" }));
+    await flush();
+    expect(sent[1]).toEqual([{ op: "update-node", id: "pixel", patch: { data: { inputs: { image: [{ type: "node", nodeId: "render" }] } } } }]);
+    expect(captured.props!.edges!.find((edge: Edge) => edge.target === "pixel")).toMatchObject({ source: "render", targetHandle: "image" });
   });
 
   it("leaves a copy where Option-dragged nodes started, only when they moved", async () => {
