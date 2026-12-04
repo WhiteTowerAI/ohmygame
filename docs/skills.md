@@ -220,7 +220,11 @@ removed, or moved into a project, doesn't come back.
 
 Moving over from the plugins (compat, until beta.9 and 2027-03-01): the first
 start installs a plugin's Skills unless the person had removed the plugin, or
-turned it off for every project and on in none, then removes the plugin. A project whose
+turned it off for every project and on in none, then removes the plugin. If
+it was off for every project but on in some, the other projects get the
+plugin's `false` written in their `ohmygame.json` first, so they keep it off;
+a project that carries its own copy of the plugin, or whose file the app
+can't read, is left alone. A project whose
 `ohmygame.json` turned the plugin off (`"plugins": { "ohmygame/web-game-studio":
 false }`) has its Skills off; turning one on there writes `"skills": { "<name>":
 true }`, which outlasts that switch.

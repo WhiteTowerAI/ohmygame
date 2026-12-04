@@ -570,13 +570,35 @@ describe("Community card interactions", () => {
     await act(async () => window.dispatchEvent(new Event("focus")));
   }
 
-  it("leads the header with search and My games, and has no refresh button", async () => {
+  it("starts with one row of filters, search and My games, under a heading only screen readers read", async () => {
     await renderGames();
-    const head = container.querySelector(".community-page-head")!;
-    expect([...head.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["My games"]);
-    expect(head.querySelector('[aria-label="Refresh"]')).toBeNull();
+    expect(container.querySelector(".community-page-head")).toBeNull();
+    expect(container.querySelector("h1")?.className).toBe("visually-hidden");
+    const row = container.querySelector(".community-list .community-section-head")!;
+    expect([...row.querySelectorAll("button")].at(-1)?.textContent).toBe("My games");
+    expect(row.querySelector('[aria-label="Refresh"]')).toBeNull();
     // The community searches games and creators; a profile, only its games.
-    expect(head.querySelector("input")?.placeholder).toBe("Games or creators");
+    expect(row.querySelector("input")?.placeholder).toBe("Games or creators");
+  });
+
+  it("offers a next step from an empty community and from filters that match nothing", async () => {
+    const onNavigate = vi.fn();
+    mocks.games.mockResolvedValueOnce([]);
+    await act(async () => root.render(<GamesPage onNavigate={onNavigate} onOhMyGame={() => undefined} />));
+    const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>(".community-state button")].find((item) => item.textContent === label);
+    await act(async () => button("Publish from Projects")!.click());
+    expect(onNavigate).toHaveBeenCalledWith("projects");
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await renderGames();
+    const search = container.querySelector<HTMLInputElement>(".community-list .community-section-head input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "nothing like this");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(displayedGames()).toHaveLength(0);
+    await act(async () => button("Clear filters")!.click());
+    expect(displayedGames()).toHaveLength(2);
   });
 
   it("reloads the list when the window comes back after a minute, not sooner", async () => {

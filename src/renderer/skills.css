@@ -7,6 +7,10 @@
   min-width: 0;
 }
 
+.skills-page .sidebar-page-header {
+  padding-bottom: 0;
+}
+
 .skills-toolbar {
   position: relative;
   display: flex;
