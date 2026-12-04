@@ -79,8 +79,10 @@ values onto tokens, run `bun run lint:styles --update` to lock in the lower
 counts. If a value truly has no token, add one to `tokens.css` with a comment
 saying what it is for.
 
-`styles.css` keeps a few shared component values at its top (the chat column,
-menus, settings rows); everything else reads the tokens.
+`styles.css` imports the shared styles in `styles/`, one file per area, in the
+order they cascade; keep that order when moving rules. `styles/shell.css` keeps
+a few shared component values at its top (the chat column, menus, settings
+rows); everything else reads the tokens.
 
 ## Components
 

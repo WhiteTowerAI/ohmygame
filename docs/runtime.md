@@ -931,8 +931,7 @@ page at `#/settings/agents/<id>`, and Back returns to the list. Appearance
 also sets the grey palette (Neutral, Warm, High contrast) and a serif chat
 font; both are stored in the renderer and applied as `data-palette` and
 `data-chat-font` on the root before the first render. The palette reaches every
-screen: the older colour variables at the top of `styles.css` point at the
-design tokens in `ui/tokens.css`. In the desktop app, Appearance also sets the
+screen: every stylesheet reads the design tokens in `ui/tokens.css`. In the desktop app, Appearance also sets the
 window's zoom. It is the same zoom as View › Zoom In and Zoom Out,
 so a zoom set either way is kept and set again at launch.
 
@@ -1374,7 +1373,7 @@ background. The project ID selects a stable combination, so sorting, filtering,
 refreshing or renaming never changes the placeholder. The same renderer is used
 on Home and Projects. These placeholders are not
 saved as images or used for publishing. Both themes share the palette centralized
-in the `--project-cover-*` variables in `src/renderer/styles.css`.
+in the `--project-cover-*` variables in `src/renderer/styles/shell.css`.
 
 ![Stable default project covers](assets/project-placeholders.webp)
 

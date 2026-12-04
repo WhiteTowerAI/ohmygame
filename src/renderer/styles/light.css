@@ -1,0 +1,129 @@
+/* Light appearance */
+:root[data-appearance="light"] :is(body, #root) {
+  background: var(--color-stage);
+}
+
+:root[data-appearance="light"] .settings-provider-mark {
+  background: var(--color-hover);
+}
+
+:root[data-appearance="light"] .settings-provider-mark.is-brand img {
+  filter: brightness(0) saturate(100%);
+}
+
+:root[data-appearance="light"] .settings-provider-mark.is-monochrome {
+  background: #2d2d2d;
+}
+
+:root[data-appearance="light"] .home-whats-new-icon {
+  background: #ececec;
+  color: var(--color-ink);
+}
+
+:root[data-appearance="light"] .library-dialog {
+  background: var(--color-surface-raised);
+}
+
+:root[data-appearance="light"] .library-dialog-preview {
+  background: var(--color-hover);
+}
+
+:root[data-appearance="light"] :is(.pane-header-action, .design-header-actions > .icon-button) {
+  color: var(--color-text-secondary);
+}
+
+:root[data-appearance="light"] :is(.pane-header-action, .design-header-actions > .icon-button):hover:not(:disabled),
+:root[data-appearance="light"] .pane-header-action[aria-expanded="true"],
+:root[data-appearance="light"] .pane-header-action.is-active {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+:root[data-appearance="light"] .project-switcher-search {
+  border-color: #d7d9d6;
+  background: #f7f7f7;
+  color: var(--color-text-secondary);
+}
+
+:root[data-appearance="light"] .user-message-editor {
+  border-color: #d2d4d1;
+  background: #f5f5f5;
+  color: var(--color-text);
+}
+
+:root[data-appearance="light"] .user-message-editor textarea,
+:root[data-appearance="light"] .assistant-message,
+:root[data-appearance="light"] .markdown-content :is(h1, h2, h3, h4) {
+  color: var(--color-text);
+}
+
+:root[data-appearance="light"] .markdown-content a {
+  color: #2869b5;
+}
+
+:root[data-appearance="light"] .markdown-content code {
+  background: #eeeeee;
+  color: #363636;
+}
+
+:root[data-appearance="light"] .markdown-code-block {
+  background: #f7f7f7;
+}
+
+:root[data-appearance="light"] .markdown-code-header {
+  background: #eeeeee;
+}
+
+:root[data-appearance="light"] .markdown-code-block pre {
+  background: #f7f7f7;
+}
+
+:root[data-appearance="light"] .markdown-code-block pre code {
+  background: transparent;
+  color: #343434;
+}
+
+:root[data-appearance="light"] .workspace-code {
+  color: #343434;
+}
+
+:root[data-appearance="light"]
+  :is(
+    .preview-location-trigger,
+    .preview-location-option,
+    .file-tree-node
+  ) {
+  color: var(--color-text-secondary);
+}
+
+/* With nothing to send it sits back in the box, in either appearance. */
+.prompt-box-home .send-button:disabled,
+.prompt-box-project .send-button:disabled {
+  background: var(--color-hover);
+  color: var(--color-text-tertiary);
+  opacity: 1;
+}
+
+:root[data-appearance="light"] .composer-image button {
+  border-color: var(--color-border);
+  background: var(--color-hover);
+}
+
+:root[data-appearance="light"] .viewer-stage {
+  border-color: var(--color-border);
+}
+
+:is(
+  .project-switcher-popover,
+  .conversation-popover,
+  .project-settings-dialog,
+  .library-dialog
+) {
+  border: 1px solid color-mix(in srgb, var(--color-border) 72%, transparent);
+}
+
+.canvas-project-menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--color-border);
+}

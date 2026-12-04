@@ -1,0 +1,272 @@
+:root {
+  color: var(--color-text);
+  background: var(--color-stage);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  /* Component values shared across these styles. Colours, type, radii and
+     shadows come from ui/tokens.css; see docs/design.md. */
+  --scrollbar-thumb: rgb(255 255 255 / 8%);
+  --scrollbar-thumb-hover: rgb(255 255 255 / 14%);
+  --search-border: rgb(255 255 255 / 8%);
+  --diff-added: #65c690;
+  --diff-removed: #ef817d;
+  /* The chat column: one left line for messages, cards and the composer, and
+     the corner its bubble and composer share. */
+  --chat-inset: var(--space-6);
+  /* between turns, where the speaker changes */
+  --chat-turn-gap: 32px;
+  --chat-radius: calc(var(--radius-lg) + var(--space-1) / 2);
+  --composer-accent: var(--color-ink);
+  --composer-accent-hover: var(--color-ink-hover);
+  --composer-border: var(--color-border);
+  --composer-surface: var(--color-surface-raised);
+  --menu-border: var(--composer-border);
+  --menu-hover: rgb(255 255 255 / 5%);
+  --menu-shadow: 0 2px 5px rgb(0 0 0 / 5%);
+  --menu-surface: var(--color-surface-raised);
+  --settings-row-surface: rgb(255 255 255 / 2%);
+  --settings-row-surface-emphasis: rgb(255 255 255 / 4%);
+  --settings-switch-accent: var(--color-accent);
+  --control-surface: color-mix(in srgb, var(--color-text) 4%, var(--color-surface));
+  --control-selected: color-mix(in srgb, var(--color-text) 8%, var(--color-surface));
+  --content-column-width: 820px;
+  --segmented-control-motion: 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --project-cover-bg-0: #637fad;
+  --project-cover-bg-1: #6c9587;
+  --project-cover-bg-2: #8a7ead;
+  --project-cover-bg-3: #ad8777;
+  --project-cover-ink: rgb(255 255 255 / 72%);
+}
+
+:root[data-appearance="light"] {
+  color-scheme: light;
+  --scrollbar-thumb: rgb(0 0 0 / 10%);
+  --scrollbar-thumb-hover: rgb(0 0 0 / 16%);
+  --search-border: rgb(0 0 0 / 7%);
+  --diff-added: #20834b;
+  --diff-removed: #cb4444;
+  --menu-hover: rgb(0 0 0 / 6%);
+  --settings-row-surface: rgb(0 0 0 / 3%);
+  --settings-row-surface-emphasis: rgb(0 0 0 / 5%);
+}
+
+:root[data-appearance="dark"] {
+  color-scheme: dark;
+}
+
+:root[data-appearance="light"] .page-frame {
+  --home-sidebar-hover: rgb(0 0 0 / 5%);
+  --home-surface: #ffffff;
+}
+
+@font-face {
+  font-family: "Jersey 20";
+  src: url("../assets/home/jersey-20.woff2") format("woff2");
+  font-style: normal;
+  font-weight: var(--weight-regular);
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Inter;
+  src: url("../assets/sidebar/inter-500.woff2") format("woff2");
+  font-style: normal;
+  font-weight: var(--weight-medium);
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Inter;
+  src: url("../assets/sidebar/inter-600.woff2") format("woff2");
+  font-style: normal;
+  font-weight: var(--weight-semibold);
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Inter;
+  src: url("../assets/sidebar/inter-700.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--scrollbar-thumb);
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  min-width: 320px;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.desktop-window-frame {
+  --window-button-width: 46px;
+  --window-controls-width: calc(3 * var(--window-button-width));
+  display: flex;
+  height: 100dvh;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--color-stage);
+}
+
+/* The window's controls, over the content's top right corner: they take no
+   space, so each page's own top row reaches the window's edge. */
+.desktop-window-controls {
+  position: fixed;
+  z-index: var(--z-window-controls);
+  top: 0;
+  right: 0;
+  display: flex;
+  color: var(--color-text-secondary);
+  app-region: no-drag;
+}
+
+.desktop-window-controls button {
+  display: grid;
+  width: var(--window-button-width);
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  place-items: center;
+  cursor: default;
+}
+
+.desktop-window-controls button:hover:not(:disabled),
+.desktop-window-controls button:focus-visible {
+  background: var(--color-hover);
+  outline: 0;
+}
+
+.desktop-window-glyph {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+}
+
+.desktop-window-controls .desktop-window-close:hover:not(:disabled),
+.desktop-window-controls .desktop-window-close:focus-visible {
+  background: #c42b1c;
+  color: #ffffff;
+}
+
+.desktop-window-content {
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.desktop-window-content > * {
+  height: 100% !important;
+  min-height: 0 !important;
+}
+
+/* Windows: the page sheet's own top inset holds the window's controls, so the
+   page and its scrollbar begin below them instead of under them. */
+.desktop-window-frame .page-sheet {
+  padding-top: 32px;
+}
+
+/* Windows: each page reaches the window's top, so its top row drags the
+   window, stopping short of the controls. Project views drag by their top bar. */
+.desktop-window-frame .page-sheet .window-drag-region,
+.desktop-window-frame .onboarding .window-drag-region,
+.desktop-window-frame .route-loading .window-drag-region {
+  position: fixed;
+  z-index: 2;
+  top: 0;
+  right: var(--window-controls-width);
+  height: 32px;
+  app-region: drag;
+  user-select: none;
+}
+
+.desktop-window-frame .page-sheet .window-drag-region {
+  left: var(--sidebar-width, 232px);
+}
+
+.desktop-window-frame .onboarding .window-drag-region,
+.desktop-window-frame .route-loading .window-drag-region {
+  left: 0;
+}
+
+.desktop-window-frame .sidebar-head,
+.desktop-window-frame .project-top {
+  app-region: drag;
+}
+
+.desktop-window-frame .sidebar-head :is(a, button, input, label, select, textarea),
+.desktop-window-frame .project-top :is(a, button, input, label, select, textarea, [draggable="true"]) {
+  app-region: no-drag;
+}
+
+/* The project's actions end the title bar, short of the window's controls. */
+.desktop-window-frame .project-title-end {
+  padding-right: calc(var(--window-controls-width) + 4px);
+}
+
+/* As tall as the project's title bar (project-frame.css), so its actions and
+   the window's controls share a row. */
+.desktop-window-frame:has(.project-frame) .desktop-window-controls button {
+  height: 42px;
+}
+
+/* The window's controls share a sheet's top corner: keep the sheet's own
+   surface behind them and start its header below, rather than lifting the
+   whole sheet off the window edge. Sheets render in a portal. */
+:root:has(.desktop-window-frame) .ui-sheet {
+  padding-top: 32px;
+}
+
+.desktop-macos,
+.desktop-macos body,
+.desktop-macos #root {
+  background: transparent;
+}
+
+/* Page content still reads these; app-sidebar.css lays out the frame. */
+.page-frame {
+  --home-accent: var(--composer-accent);
+  --home-accent-hover: var(--composer-accent-hover);
+  --home-border: var(--composer-border);
+  --home-canvas: var(--color-stage);
+  --home-sidebar-hover: rgb(255 255 255 / 5%);
+  --home-surface: var(--composer-surface);
+}
