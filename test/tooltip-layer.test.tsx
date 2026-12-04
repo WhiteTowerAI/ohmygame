@@ -127,3 +127,31 @@ it("keeps a title-named control's name while its tip shows, and leaves frames' t
   expect(tip()).toBeNull();
   expect(frame.getAttribute("title")).toBe("Example game");
 });
+
+it("shows a title that repeats the control's text only while that text is cut off", async () => {
+  vi.useFakeTimers();
+  await act(async () => root.render(<>
+    <button type="button" title="Projects"><span style={{ overflow: "hidden" }}>Projects</span></button>
+    <TooltipLayer />
+  </>));
+  const item = container.querySelector("button")!;
+  const label = item.querySelector("span")!;
+  const tip = () => document.querySelector('[role="tooltip"]');
+  const hover = async () => {
+    await act(async () => { item.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+    await act(async () => { vi.advanceTimersByTime(450); });
+  };
+  const leave = () => act(async () => { item.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: document.body })); });
+  await hover();
+  expect(tip()).toBeNull();
+  // Still held, so the browser's tip doesn't say it either.
+  expect(item.getAttribute("title")).toBe("");
+  await leave();
+  expect(item.getAttribute("title")).toBe("Projects");
+  // A narrow sidebar cuts the name off: now the tip shows it in full.
+  Object.defineProperty(label, "scrollWidth", { configurable: true, value: 120 });
+  Object.defineProperty(label, "clientWidth", { configurable: true, value: 60 });
+  await act(async () => { vi.advanceTimersByTime(1000); });
+  await hover();
+  expect(tip()?.textContent).toBe("Projects");
+});
