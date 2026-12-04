@@ -385,7 +385,7 @@ describe("with the engine", () => {
   test("plugins that come with Next: omg plugin list --all, omg plugin add <name>", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "godot", "openai", "pixel-sprites", "tiled"]);
+    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "openai", "pixel-sprites", "tiled"]);
     expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [] });
     // Whether Tiled is on this computer differs; that it's needed doesn't.
     expect(available.find((plugin) => plugin.name === "tiled")).toMatchObject({ programs: [{ name: "tiled", about: expect.stringContaining("Tiled") }], templates: [{ name: "tiled/phaser" }] });

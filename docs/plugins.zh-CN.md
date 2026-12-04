@@ -1,6 +1,6 @@
 # 插件
 
-一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](../experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)（模型商，要密钥）、[`plugins/fal/`](../plugins/fal/)（图片、视频、3D、音效，走 fal.ai 的队列）、[`plugins/openai/`](../plugins/openai/)（GPT Image）、[`plugins/pixel-sprites/`](../plugins/pixel-sprites/)（素材来源，下载数据到 `host.data`，带面板）、[`plugins/godot/`](../plugins/godot/)（引擎类：起 Godot、模板、网页导出）、[`plugins/aseprite/`](../plugins/aseprite/)（工具类：起 Aseprite 导出精灵表、跑 Lua 脚本）、[`plugins/tiled/`](../plugins/tiled/)（工具类加模板：Tiled 地图和读它的 Phaser 游戏）、[`plugins/blender/`](../plugins/blender/)（工具类加模板：`.blend` 导出 glTF，three.js 游戏）。
+一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](../experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)（模型商，要密钥）、[`plugins/fal/`](../plugins/fal/)（图片、视频、3D、音效，走 fal.ai 的队列）、[`plugins/openai/`](../plugins/openai/)（GPT Image）、[`plugins/gemini/`](../plugins/gemini/)（Nano Banana，走 generateContent）、[`plugins/pixel-sprites/`](../plugins/pixel-sprites/)（素材来源，下载数据到 `host.data`，带面板）、[`plugins/godot/`](../plugins/godot/)（引擎类：起 Godot、模板、网页导出）、[`plugins/aseprite/`](../plugins/aseprite/)（工具类：起 Aseprite 导出精灵表、跑 Lua 脚本）、[`plugins/tiled/`](../plugins/tiled/)（工具类加模板：Tiled 地图和读它的 Phaser 游戏）、[`plugins/blender/`](../plugins/blender/)（工具类加模板：`.blend` 导出 glTF，three.js 游戏）。
 
 ## omg-plugin.json
 

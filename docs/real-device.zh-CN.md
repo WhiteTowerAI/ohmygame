@@ -211,6 +211,7 @@ omg open
 | 10 | 项目里 `omg export`，再在新建对话框「ZIP 或文件夹」里拖进这个 ZIP | 新项目和原来的一样，没有 `node_modules`；对话和画布也在（M12） |
 | 11 | 在要代理才能上外网的网络里：设置页「网络代理」填代理地址；「Plugins」→「Add plugin」点 fal（或 OpenAI），填 key，在对话里生成一张图 | 列表里是没装的自带插件；装好不用开终端；生成经代理出去（M13） |
 | 12 | 桌面壳里设置页「外观」切到深色、浅色、跟随系统 | 页面和窗口标题栏一起变，不闪；关掉再开还是选的那个（M13） |
+| 13 | 「Add plugin」装 Gemini，填 Google AI Studio 的 key，`omg gemini image "一艘像素风飞船" --aspect-ratio 16:9`，再带一张参考图来一次 | 两次都存进生成的素材，比例对；key 错时说「Gemini turned the API key down」（M14） |
 
 ### 记下来
 

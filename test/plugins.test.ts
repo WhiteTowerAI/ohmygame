@@ -471,12 +471,14 @@ describe("the Blender plugin", () => {
   });
 });
 
-describe("the fal and OpenAI plugins", () => {
+describe("the fal, OpenAI and Gemini plugins", () => {
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();
     expect((await client().run("plugin_add", { source: path.resolve("plugins/fal") }, { yes: true })).text).toContain("Installed fal 0.1.0: 4 entries");
     expect((await client().run("plugin_add", { source: path.resolve("plugins/openai") }, { yes: true })).text).toContain("Installed openai 0.1.0: 1 entry");
-    expect(await commands()).toEqual(expect.arrayContaining(["fal image", "fal video", "fal 3d", "fal sound", "openai image"]));
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.0: 1 entry");
+    expect(await commands()).toEqual(expect.arrayContaining(["fal image", "fal video", "fal 3d", "fal sound", "openai image", "gemini image"]));
+    await expect(client().run("gemini_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config gemini apiKey <value>" } });
     await expect(client().run("fal_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fal apiKey <value>" } });
     await expect(client().run("openai_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openai apiKey <value>" } });
   });
@@ -554,5 +556,25 @@ describe("the fal and OpenAI plugins", () => {
     expect(edit.requests[0]).toMatchObject({ url: "https://api.openai.com/v1/images/edits", body: { model: 1, "image[]": 2 } });
     expect((await sent("openai", "image", { prompt: "a ship", model: "gpt-image-1", aspectRatio: "16:9" }, () => json({}))).failed).toBe("gpt-image-1 takes 1:1, 2:3, 3:2");
     expect((await sent("openai", "image", { prompt: "a ship", model: "gpt-image-2" }, () => new Response(JSON.stringify({ error: { message: "bad key" } }), { status: 401 }))).failed).toContain("OpenAI turned the API key down");
+  });
+
+  test("Gemini sends the prompt and pictures in one message and keeps the last picture that isn't a draft", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+    const answer = { candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/jpeg", data: "ZHJhZnQ=" }, thought: true }, { text: "Here it is." }, { inlineData: { mimeType: "image/png", data: png } }] }, finishReason: "STOP" }] };
+    const made = await sent("gemini", "image", { prompt: "a ship", model: "gemini-nano-banana-2.1", aspectRatio: "16:9", resolution: "2K", images: ["a.png"] }, () => json(answer));
+    expect(made.requests[0]).toEqual({
+      url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-2.1:generateContent",
+      method: "POST",
+      body: {
+        contents: [{ role: "user", parts: [{ text: "a ship" }, { inlineData: { mimeType: "image/png", data: png } }] }],
+        generationConfig: { responseModalities: ["TEXT", "IMAGE"], imageConfig: { aspectRatio: "16:9", imageSize: "2K" } },
+      },
+    });
+    expect(made.saved[0]).toMatch(/^gemini-nano-banana-2\.1-\d+\.png$/);
+    // No size for the model that takes none; nothing asked when nothing is chosen.
+    expect((await sent("gemini", "image", { prompt: "a ship", model: "gemini-2.5-flash-image" }, () => json(answer))).requests[0]!.body).toMatchObject({ generationConfig: { responseModalities: ["TEXT", "IMAGE"] } });
+    expect((await sent("gemini", "image", { prompt: "a ship", model: "gemini-3-pro-image", aspectRatio: "8:1" }, () => json(answer))).failed).toBe("gemini-3-pro-image doesn't take 8:1; gemini-nano-banana-2.1 and gemini-3.1-flash-image do");
+    expect((await sent("gemini", "image", { prompt: "a ship", model: "gemini-3-pro-image" }, () => json({ promptFeedback: { blockReason: "SAFETY" } }))).failed).toBe("Gemini made no picture (SAFETY)");
+    expect((await sent("gemini", "image", { prompt: "a ship", model: "gemini-3-pro-image" }, () => new Response(JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }), { status: 400 }))).failed).toContain("Gemini turned the API key down");
   });
 });
