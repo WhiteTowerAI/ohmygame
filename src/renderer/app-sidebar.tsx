@@ -47,6 +47,7 @@ import { attentionLabel, ProjectAttentionMark, useProjectAttention } from "./pro
 import { moveSidebarProject, PROJECT_COUNTS, PROJECTS_CHANGED_EVENT, publishSidebarProjects, setVisibleProjects, shownProjects, useSidebarProjectList, type VisibleProjects } from "./sidebar-projects.js";
 import type { ConversationSummary, ProjectState } from "../shared/contracts.js";
 import { t } from "./i18n.js";
+import { SKILLS_ENTRY_VISIBLE } from "./skills-entry.js";
 import { openCommandMenu, shortcut } from "./command-menu.js";
 import "./app-sidebar.css";
 
@@ -317,7 +318,7 @@ const SECTIONS: { page: SidebarPage; label: () => string; icon: IconComponent; a
   { page: "home", label: () => t("sidebar.home"), icon: House, activeIcon: HouseBold },
   { page: "projects", label: () => t("sidebar.projects"), icon: FolderWithFiles, activeIcon: FolderWithFilesBold },
   { page: "community", label: () => t("sidebar.community"), icon: UsersGroupRounded, activeIcon: UsersGroupRoundedBold },
-  { page: "skills", label: () => t("sidebar.skills"), icon: Skill, activeIcon: SkillBold },
+  ...(SKILLS_ENTRY_VISIBLE ? [{ page: "skills" as const, label: () => t("sidebar.skills"), icon: Skill, activeIcon: SkillBold }] : []),
   { page: "plugins", label: () => t("sidebar.plugins"), icon: Plug, activeIcon: PlugBold },
 ];
 
