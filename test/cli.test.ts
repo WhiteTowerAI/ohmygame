@@ -1,6 +1,6 @@
 // The real `omg` binary against a real engine it starts itself, in a temp home.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -120,6 +120,14 @@ describe("with the engine", () => {
     expect(omg("test", "fail", "--code", "auth_required")).toMatchObject({ code: 4, stderr: expect.stringContaining("next: omg login") });
     expect(omg("test", "fail", "--code", "unavailable").code).toBe(3);
     expect(omg("test", "fail", "--code", "failed").code).toBe(1);
+  });
+
+  test("omg preview prints an address that serves the folder", async () => {
+    writeFileSync(path.join(home, "index.html"), "<p>preview</p>");
+    const preview = omg("preview");
+    expect(preview.code).toBe(0);
+    expect(preview.stdout).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
+    expect(await (await fetch(preview.stdout)).text()).toBe("<p>preview</p>");
   });
 
   test("a stopped engine starts again on the next command", () => {

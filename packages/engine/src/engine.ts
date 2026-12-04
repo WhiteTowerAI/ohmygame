@@ -97,7 +97,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const url = `http://127.0.0.1:${port}`;
   const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
   const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
-  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading }));
+  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, activity: () => touch() }));
   writeCatalog();
   catalog.onChange = () => {
     writeCatalog();

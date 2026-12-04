@@ -10,6 +10,8 @@ export interface ModuleContext {
   log(message: string): void;
   /** Marks entries still loading; `GET /v1/catalog?settle=ms` waits for them. */
   loading(work: Promise<unknown>): void;
+  /** Counts as use, so the engine doesn't stop for being idle (e.g. a preview being played). */
+  activity(): void;
 }
 
 /** A part of the engine that adds entries and may own processes, such as the legacy bridge. */
