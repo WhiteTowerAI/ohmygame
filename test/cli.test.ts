@@ -257,6 +257,25 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test("the Aseprite plugin exports a sprite by its positional file", () => {
+    // Its own engine, whose PATH has a fake aseprite first.
+    const asepriteHome = path.join(home, "aseprite-home");
+    const bin = path.join(asepriteHome, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(path.join(bin, "aseprite"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-aseprite.ts"))} "$@"\n`, { mode: 0o755 });
+    const there = (cwd: string, ...args: string[]) => run({ home: asepriteHome, cwd, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
+    try {
+      expect(there(asepriteHome, "plugin", "add", path.join(root, "plugins/aseprite"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed aseprite 0.1.0: 4 entries") });
+      expect(there(asepriteHome, "new", "sprites").code).toBe(0);
+      const game = path.join(asepriteHome, "sprites");
+      writeFileSync(path.join(game, "hero.aseprite"), "ASE");
+      expect(there(game, "aseprite", "export", "hero.aseprite", "--grid")).toMatchObject({ code: 0, stdout: expect.stringContaining("Exported hero.aseprite: assets/hero.png (64×16, 4 frames of 16×16) and assets/hero.json.") });
+      expect(JSON.parse(readFileSync(path.join(game, "assets/hero.json"), "utf8")).meta.frameTags.map((tag: { name: string }) => tag.name)).toEqual(["idle", "run"]);
+    } finally {
+      run({ home: asepriteHome }, ["stop", "--no-start"]);
+    }
+  }, 60_000);
+
   test("omg chat sends a message and shows the chat", () => {
     const game = path.join(home, "chat-game");
     mkdirSync(game);

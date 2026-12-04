@@ -325,6 +325,56 @@ describe("the Godot plugin", () => {
   });
 });
 
+describe("the Aseprite plugin", () => {
+  const PATH = process.env.PATH;
+  let log: string;
+  beforeEach(() => {
+    // A fake aseprite first on the PATH, where the plugin looks for it.
+    const bin = path.join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "aseprite"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-aseprite.ts"))} "$@"\n`, { mode: 0o755 });
+    log = path.join(home, "aseprite.log");
+    process.env.PATH = `${bin}${path.delimiter}${PATH}`;
+    process.env.FAKE_ASEPRITE_LOG = log;
+  });
+  afterEach(() => {
+    process.env.PATH = PATH;
+    delete process.env.FAKE_ASEPRITE_LOG;
+    delete process.env.FAKE_ASEPRITE_BAD_TAG;
+  });
+  const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+
+  test("exports a sprite sheet and its frame data into assets/, checks them, and runs Lua scripts", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    const preview = ((await client().run("plugin_add", { source: path.resolve("plugins/aseprite") }).catch((cause: unknown) => cause)) as ConfirmRequired).confirm;
+    expect(preview.text).toContain("Runs: aseprite (Aseprite 1.3 or later, from aseprite.org or Steam), in the project's folder");
+    await client().run("plugin_add", { source: path.resolve("plugins/aseprite") }, { yes: true });
+    const folder = path.join(home, "space");
+    await client(home).run("project_new", { folder });
+    mkdirSync(path.join(folder, "art"));
+    writeFileSync(path.join(folder, "art/hero.aseprite"), "ASE");
+
+    expect((await client(folder).run("aseprite_status", {})).text).toBe(`Aseprite 1.3.9.2-fake: ${path.join(home, "bin", "aseprite")}`);
+    const exported = await client(path.join(folder, "art")).run("aseprite_export", { file: "art/hero.aseprite" });
+    expect(exported.text).toBe("Exported art/hero.aseprite: assets/hero.png (32×32, 4 frames of 16×16) and assets/hero.json.\nTags: idle (0–1, forward), run (2–3, pingpong).\nSlices: hitbox.");
+    expect(exported.files).toEqual([path.join(folder, "assets/hero.png"), path.join(folder, "assets/hero.json")]);
+    expect(calls().at(-1)).toBe("--batch art/hero.aseprite --sheet assets/hero.png --data assets/hero.json --format json-hash --filename-format {frame} --sheet-type packed --list-tags --list-slices");
+    // Rows of equal cells, scaled: --scale after the file it scales.
+    const grid = await client(folder).run("aseprite_export", { file: "art/hero.aseprite", grid: true, scale: 2, to: "sprites", name: "hero-2x" });
+    expect(grid.data).toMatchObject({ sheet: "sprites/hero-2x.png", width: 128, height: 32, frames: 4, frameWidth: 32, frameHeight: 32 });
+    expect(calls().at(-1)).toContain("--batch art/hero.aseprite --scale 2 --sheet sprites/hero-2x.png");
+
+    await expect(client(folder).run("aseprite_export", { file: "art/missing.aseprite" })).rejects.toMatchObject({ body: { message: "There is no art/missing.aseprite in this project." } });
+    await expect(client(folder).run("aseprite_export", { file: "../outside.aseprite" })).rejects.toMatchObject({ body: { message: expect.stringContaining("must be a path inside the project") } });
+    await expect(client(folder).run("aseprite_export", { file: "art/hero.aseprite", grid: true, trim: true })).rejects.toMatchObject({ body: { message: expect.stringContaining("can't be trimmed") } });
+    process.env.FAKE_ASEPRITE_BAD_TAG = "1";
+    await expect(client(folder).run("aseprite_export", { file: "art/hero.aseprite" })).rejects.toMatchObject({ body: { message: "The export of art/hero.aseprite looks wrong:\ntag jump names frames 4–6, but there are 4" } });
+
+    writeFileSync(path.join(folder, "make.lua"), "print('hi')");
+    expect((await client(folder).run("aseprite_script", { script: "make.lua", file: "art/hero.aseprite", param: ["size=32"] })).text).toBe("Ran make.lua. It printed:\nran make.lua with art/hero.aseprite size=32");
+  });
+});
+
 describe("the fal and OpenAI plugins", () => {
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();

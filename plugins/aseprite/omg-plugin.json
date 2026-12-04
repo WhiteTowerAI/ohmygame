@@ -1,0 +1,21 @@
+{
+  "name": "aseprite",
+  "version": "0.1.0",
+  "description": "Pixel art with Aseprite: export .aseprite files as sprite sheets with frame and tag data, and edit them with Lua scripts",
+  "programs": {
+    "aseprite": {
+      "about": "Aseprite 1.3 or later, from aseprite.org or Steam",
+      "find": [
+        "aseprite",
+        "/Applications/Aseprite.app/Contents/MacOS/aseprite",
+        "~/Applications/Aseprite.app/Contents/MacOS/aseprite",
+        "~/Library/Application Support/Steam/steamapps/common/Aseprite/Aseprite.app/Contents/MacOS/aseprite",
+        "~/.steam/steam/steamapps/common/Aseprite/aseprite",
+        "~/.local/share/Steam/steamapps/common/Aseprite/aseprite",
+        "/usr/bin/aseprite",
+        "/usr/local/bin/aseprite"
+      ]
+    }
+  },
+  "entries": "./entries.mjs"
+}
