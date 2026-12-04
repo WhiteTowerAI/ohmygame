@@ -184,7 +184,7 @@ export function AssetSourceBrowser({ source, query, search, projectId, added, on
       ]} /> : null}
       <span className="library-filter-spacer" />
       {search}
-      <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" />} disabled={phase === "loading"} onClick={searchAgain}>{t("common.refresh")}</Button>
+      <Button variant="ghost" icon={<RefreshCw size="sm" />} disabled={phase === "loading"} onClick={searchAgain}>{t("common.refresh")}</Button>
     </div>
     {source.description ? <p className="library-source-description">{source.description} · {t("assetSources.sourceBy", { plugin: source.pluginName })}</p> : null}
     {phase === "loading" ? <div className="library-tiles" aria-busy="true" aria-label={t("assetSources.loading")}>{Array.from({ length: 8 }, (_, index) => <span className="library-skeleton" key={index}><Skeleton height="auto" radius={12} /><Skeleton width="60%" /></span>)}</div>
