@@ -5,7 +5,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
 ## 2026-12-04
 
 - **H1 round one holds; M2 starts with headless playtest.** All three arms
-  made a playable game in 4–5 minutes with exactly the three generations
+  made a playable game in 3.5–4.5 minutes with exactly the three generations
   needed. Every arm wanted to playtest and couldn't, so the bridge hides the
   desktop-only tools (`game_use`, `panel_screenshot`, `browser_use`) and M2's
   first task is Next's own headless playtest.

@@ -178,7 +178,7 @@ docs/              本计划、decisions.md（记决定和原因）
 | --- | --- |
 | M0 | 完成（2026-12-04）：协议、引擎、Rust 命令行、TS 客户端、31 个测试、CI；H3 第一组数据见 [experiments/H3](../experiments/H3/RESULT.md) |
 | M1 | 完成（2026-12-04）：旧版桥接、`omg mcp`、Skill、H1 第一轮成立 |
-| M2 | 下一步：项目和试玩（任务见下） |
+| M2 | 进行中：项目和试玩（任务见下） |
 
 每次开工先看这里：做完一项就勾上，并在同一个提交里更新。下一项永远是第一个没勾的。
 
@@ -193,3 +193,16 @@ docs/              本计划、decisions.md（记决定和原因）
 - [x] **7. 真机验证**：在临时目录里做一次真生成（图片）。2026-12-04 完成：全新数据目录默认用 Codex Image（本机 Codex CLI），不用导入设置；冷启动到 `omg projects` 2.6 s，生图 2 分 13 秒。
 - [x] **8. H1 第一轮**：Claude Code 走命令行、Codex 走 MCP，各做同一个小游戏，记下花费、步数、卡住的地方；写 `experiments/H1/RESULT.md`。2026-12-04 三组都做出能玩的游戏，见 [结果](../experiments/H1/RESULT.md)。
 - [x] **9. 回顾**：写进 `docs/retros.zh-CN.md`。
+
+### M2 任务
+
+H1 里所有 Agent 都想试玩，所以先做试玩。
+
+- [ ] **1. 预览服务**：引擎给项目开一个本机静态预览（`omg preview`，打印地址；项目里有 `ohmygame.json` 的开发命令时再说），引擎停时一起停。
+- [ ] **2. 无头试玩**：`omg play` 用无头 Chromium 打开预览，按给定的按键序列操作（`--press`、`--hold`、等待），返回截图文件、控制台错误、页面报错；Agent 看截图、看错误。先定浏览器从哪来（系统 Chrome、Playwright 下载的、或者引擎自带），记进 decisions。
+- [ ] **3. 试玩钩子**：游戏可以在 `window.__OHMYGAME_PLAYTEST__` 上暴露状态（分数、生命等），`omg play` 读出来放进结果；Skill 里教 Agent 加这个钩子。
+- [ ] **4. H5**：拿旧版的示例游戏和 H1 做出来的三个游戏跑 `omg play`，看截图、输入、报错够不够用；写 `experiments/H5/RESULT.md`。
+- [ ] **5. 生成到指定路径**：`omg gen ... --save-as assets/player.png`，生成完复制到项目里的这个路径（H1 里三组都手动复制）。
+- [ ] **6. 引擎自己的项目**：`omg new <name>` 用模板建一个最小网页游戏（`index.html` + `ohmygame.json`）并登记；`init` 不再依赖旧版就能用（旧版需要时再同步登记）。
+- [ ] **7. H1 第二轮**：带上试玩重跑三组，每组 3 次，看 Agent 会不会自己试玩、发现并修 bug。
+- [ ] **8. 回顾**。
