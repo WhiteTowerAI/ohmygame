@@ -106,7 +106,7 @@ vi.doMock(path.resolve("src/renderer/asset-canvas-clipboard.ts"), async (origina
 });
 const selections: string[][] = [];
 
-const { CanvasBoardEditorV2, formOffset } = await import("../src/renderer/canvas-editor-v2.js");
+const { CanvasBoardEditor, formOffset } = await import("../src/renderer/canvas-board-editor.js");
 const { ToastProvider } = await import("../src/renderer/ui/index.js");
 const { CanvasTableStorage } = await import("../src/renderer/canvas-table-storage.js");
 
@@ -122,7 +122,7 @@ const assets: CanvasAssetCatalogEntry[] = ["first", "second"].map((id) => ({ id,
 let root: ReturnType<typeof createRoot>, container: HTMLDivElement;
 const doc = (markdown: string) => ({ id: "lore", title: "Lore", markdown, revision: "1", source: "canvas/documents/lore.md", main: false });
 let documents: CanvasDocuments, tables: CanvasTables;
-const editor = () => <ToastProvider><CanvasBoardEditorV2 project={project} boardId="main" documents={documents} tables={tables} assets={assets} onSelectionChange={(nodes) => selections.push(nodes.map((node) => node.id))} onSaveStyleSkill={saveStyle} onSaveReady={(save) => { saveBoard = save; }} /></ToastProvider>;
+const editor = () => <ToastProvider><CanvasBoardEditor project={project} boardId="main" documents={documents} tables={tables} assets={assets} onSelectionChange={(nodes) => selections.push(nodes.map((node) => node.id))} onSaveStyleSkill={saveStyle} onSaveReady={(save) => { saveBoard = save; }} /></ToastProvider>;
 const flowNodes = () => captured.props!.nodes as Node<{ node: AssetCanvasNode }>[];
 const saveStyle = vi.fn();
 /** Where the board was moved to, as written, and how the workspace saves the board. */
@@ -130,7 +130,7 @@ const views: { x: number; y: number; zoom: number }[] = [];
 let saveBoard: (() => Promise<void>) | undefined;
 const flush = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(1_000); }); };
 
-describe("the new canvas editor", () => {
+describe("the canvas board editor", () => {
   beforeEach(async () => {
     vi.useFakeTimers();
     sent.length = 0; started.length = 0; mediaRuns.length = 0; regenerated.length = 0; written.length = 0; captured.media = undefined; captured.batch = undefined; captured.group = undefined; selections.length = 0; jobs = []; versions = {}; views.length = 0; startAnswer = undefined;

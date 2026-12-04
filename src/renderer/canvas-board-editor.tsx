@@ -62,7 +62,7 @@ const readsEdgeId = (target: string, source: string) => `${EDGE_PREFIX}${target}
 /** A board that couldn't be read again: why, and a way to try again that rejects while it still can't be. */
 export interface CanvasSyncPause { error: string; retry(): Promise<void> }
 
-export function CanvasBoardEditorV2({ project, boardId, documents, tables, assets, expandedDocument, overlay, onSaveReady, onSyncPaused, onAssetsAdded, onSelectionChange, onSaveStyleSkill }: {
+export function CanvasBoardEditor({ project, boardId, documents, tables, assets, expandedDocument, overlay, onSaveReady, onSyncPaused, onAssetsAdded, onSelectionChange, onSaveStyleSkill }: {
   project: ProjectState;
   boardId: string;
   /** The workspace's documents and tables, which document and table nodes show and edit. */

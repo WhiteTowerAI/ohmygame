@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { CanvasBoardEditorV2 } from "benchmark-source/src/renderer/canvas-editor-v2";
+import { CanvasBoardEditor } from "benchmark-source/src/renderer/canvas-board-editor";
 import { CanvasTableStorage } from "benchmark-source/src/renderer/canvas-table-storage";
 import { t } from "benchmark-source/src/renderer/i18n";
 import { applyCanvasOps } from "benchmark-source/src/shared/canvas-core/ops";
@@ -112,7 +112,7 @@ function Fixture() {
     missingAsset: t("assetCanvas.missingAsset"),
   });
   return (
-    <CanvasBoardEditorV2
+    <CanvasBoardEditor
       project={{ id: "p", type: "asset-canvas" }}
       boardId="b"
       documents={{ projectId: "p", documents: [] }}

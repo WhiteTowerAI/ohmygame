@@ -91,14 +91,14 @@ vi.doMock(path.resolve("src/renderer/canvas-api.ts"), async (original) => ({
 
 // The documents the workspace gives the board, which a document node edits.
 let editorDocuments: CanvasDocuments | undefined;
-vi.doMock(path.resolve("src/renderer/canvas-editor-v2.tsx"), async (original) => {
-  const actual = await original<typeof import("../src/renderer/canvas-editor-v2.js")>();
-  return { ...actual, CanvasBoardEditorV2: (props: Parameters<typeof actual.CanvasBoardEditorV2>[0]) => { editorDocuments = props.documents; return <actual.CanvasBoardEditorV2 {...props} />; } };
+vi.doMock(path.resolve("src/renderer/canvas-board-editor.tsx"), async (original) => {
+  const actual = await original<typeof import("../src/renderer/canvas-board-editor.js")>();
+  return { ...actual, CanvasBoardEditor: (props: Parameters<typeof actual.CanvasBoardEditor>[0]) => { editorDocuments = props.documents; return <actual.CanvasBoardEditor {...props} />; } };
 });
 const { CanvasTableStorage } =
   await import("../src/renderer/canvas-table-storage.js");
-const { CanvasBoardEditorV2 } =
-  await import("../src/renderer/canvas-editor-v2.js");
+const { CanvasBoardEditor } =
+  await import("../src/renderer/canvas-board-editor.js");
 const { CanvasWorkspace } = await import("../src/renderer/canvas-workspace.js");
 const { ToastProvider } = await import("../src/renderer/ui/index.js");
 const { useCanvasDocuments } = await import("../src/renderer/use-canvas-documents.js");
@@ -520,7 +520,7 @@ it("reloads moves for connection and rig changes, ignores stale results and keep
 async function openCanvas(type: "web-game" | "asset-canvas") {
   await act(async () =>
     root.render(
-      <ToastProvider><CanvasBoardEditorV2
+      <ToastProvider><CanvasBoardEditor
         project={{ id: "p", type } as ProjectState}
         boardId="b"
         documents={{ documents: [] } as unknown as CanvasDocuments}
