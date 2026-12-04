@@ -8,7 +8,7 @@ import { nodeReferences, textModels, useFormNodes, useGeneration } from "./canva
 import type { BodyProps } from "./canvas-node-registry.js";
 
 /** A document node: its Markdown file, edited in place, and the form below it that drafts it with a model. */
-export function DocumentBody({ node, selected, actions }: BodyProps) {
+export function DocumentBody({ node, selected, formOpen, actions }: BodyProps) {
   const generation = useGeneration(), { content } = generation, read = useFormNodes(generation, node);
   const id = node.type === "document" ? node.data.documentId : undefined;
   // Draws again when its document, the model's draft of it, or why it can't be read changes.
@@ -19,11 +19,11 @@ export function DocumentBody({ node, selected, actions }: BodyProps) {
     ...textModels(generation),
     design: content.documents, document: content.document(id), referenceSource: { boardId: generation.store.boardId, nodeId: node.id },
   };
-  return <CanvasDocumentNode selected={selected} data={{ documentId: id, documentRuntime: runtime, nodeDetails: actions.details(node), resizeRuntime: actions.resize(node), panelOpen: selected }} />;
+  return <CanvasDocumentNode selected={selected} data={{ documentId: id, documentRuntime: runtime, nodeDetails: actions.details(node), resizeRuntime: actions.resize(node), panelOpen: formOpen }} />;
 }
 
 /** A table node: its table file, with the form below it that fills it with a model. */
-export function TableBody({ node, selected, actions }: BodyProps) {
+export function TableBody({ node, selected, formOpen, actions }: BodyProps) {
   const generation = useGeneration(), { content } = generation, storage = content.tables.storage;
   const id = node.type === "table" ? node.data.tableId : undefined;
   const subscribe = useCallback((listener: () => void) => {
@@ -36,7 +36,7 @@ export function TableBody({ node, selected, actions }: BodyProps) {
   useItems<unknown>(subscribe, () => { const current = id ? storage.sessions.get(id) : undefined; return [current?.local, current?.issue, content.tables.issues, id ? storage.generation(id) : undefined]; });
   if (node.type !== "table") return null;
   return <CanvasTableNode selected={selected} data={{
-    tableId: id, nodeDetails: actions.details(node), resizeRuntime: actions.resize(node), panelOpen: selected,
+    tableId: id, nodeDetails: actions.details(node), resizeRuntime: actions.resize(node), panelOpen: formOpen,
     tableRuntime: { tables: content.tables, ...(table ? { table } : {}), ...(issue ? { issue } : {}), ...textModels(generation) },
   }} />;
 }

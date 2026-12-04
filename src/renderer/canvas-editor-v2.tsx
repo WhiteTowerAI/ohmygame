@@ -6,7 +6,7 @@ import { canvasNodeTitle, type CanvasAssetCatalogEntry } from "../shared/canvas-
 import { canvasDiffOps, mergePatch, type CanvasBoardContent, type CanvasOp } from "../shared/canvas-core/ops.js";
 import { canvasReadsAs, withCanvasSource, withoutCanvasSource } from "../shared/canvas-core/references.js";
 import { canRegenerateFrom, canRunWithImages, canvasNodeRuns, canvasNodeSourceIds, staleCanvasNodes } from "../shared/canvas-chains.js";
-import { textEffort } from "./canvas-text-composer.js";
+import { CanvasTextarea, textEffort } from "./canvas-text-composer.js";
 import { BatchImagePicker, GroupCanvasToolbarOverlay, RegenerateDialog, runCanvasGroup } from "./canvas-chain-runs.js";
 import { RESIZABLE_CANVAS_NODE_SIZES, isResizableCanvasNodeType } from "../shared/canvas-node-layout.js";
 import { MAX_ASSET_CANVAS_NODES } from "../shared/asset-canvas-schema.js";
@@ -44,7 +44,7 @@ import { followCanvasChanges, followCanvasOps } from "./canvas-sync.js";
 import { workspaceVersion } from "./workspace-version.js";
 import { NodeToolbar, Position } from "@xyflow/react";
 import { Empty, Loading, Button, useToast } from "./ui/index.js";
-import { Layers3, MousePointer2, Spinner, TriangleAlert, Upload, X } from "./icons.js";
+import { Layers3, MousePointer2, Spinner, TriangleAlert, Type, Upload, X } from "./icons.js";
 import { t } from "./i18n.js";
 
 const EDGE_PREFIX = "reads:";
@@ -57,7 +57,7 @@ const readsEdgeId = (target: string, source: string) => `${EDGE_PREFIX}${target}
  * another window changes arrives the same way. React Flow places the nodes; each node's body draws again only
  * when its own node changes.
  */
-export function CanvasBoardEditorV2({ project, boardId, documents, tables, assets, expandedDocument, overlay, onSaveReady, onAssetsAdded, onSelectionChange }: {
+export function CanvasBoardEditorV2({ project, boardId, documents, tables, assets, expandedDocument, overlay, onSaveReady, onAssetsAdded, onSelectionChange, onSaveStyleSkill }: {
   project: ProjectState;
   boardId: string;
   /** The workspace's documents and tables, which document and table nodes show and edit. */
@@ -69,6 +69,8 @@ export function CanvasBoardEditorV2({ project, boardId, documents, tables, asset
   onAssetsAdded?: (entries: CanvasAssetCatalogEntry[]) => void;
   overlay?: ReactNode;
   onSaveReady?: (save: (() => Promise<void>) | undefined) => void;
+  /** Asks the agent to save the selected images' look as a Skill. */
+  onSaveStyleSkill?: () => void;
   /** The selected nodes, which chat tells the agent about. */
   onSelectionChange?: (nodes: AssetCanvasNode[]) => void;
 }) {
@@ -107,10 +109,10 @@ export function CanvasBoardEditorV2({ project, boardId, documents, tables, asset
   if (!opened) return <section className="viewer-pane canvas-pane"><div className="canvas-state"><Loading label={t("assetCanvas.loading")} /></div></section>;
   if ("error" in opened) return <section className="viewer-pane canvas-pane"><div className="canvas-state"><Empty fill tone="error" icon={<TriangleAlert size="md" />} title={t("assetCanvas.loadFailed", { error: opened.error })}
     action={<Button variant="primary" onClick={() => setAttempt((value) => value + 1)}>{t("assetCanvas.reload")}</Button>} /></div></section>;
-  return <BoardCanvas key={opened.store.boardId} project={project} store={opened.store} view={opened.view} documents={documents} tables={tables} assets={assets} expandedDocument={expandedDocument} overlay={overlay} report={report} onSaveReady={onSaveReady} onAssetsAdded={onAssetsAdded} onSelectionChange={onSelectionChange} />;
+  return <BoardCanvas key={opened.store.boardId} project={project} store={opened.store} view={opened.view} documents={documents} tables={tables} assets={assets} expandedDocument={expandedDocument} overlay={overlay} report={report} onSaveReady={onSaveReady} onAssetsAdded={onAssetsAdded} onSelectionChange={onSelectionChange} onSaveStyleSkill={onSaveStyleSkill} />;
 }
 
-function BoardCanvas({ project, store, view, documents, tables, assets, expandedDocument, overlay, report, onSaveReady, onAssetsAdded, onSelectionChange }: {
+function BoardCanvas({ project, store, view, documents, tables, assets, expandedDocument, overlay, report, onSaveReady, onAssetsAdded, onSelectionChange, onSaveStyleSkill }: {
   project: ProjectState;
   store: CanvasBoardStore;
   view?: { x: number; y: number; zoom: number };
@@ -122,6 +124,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   report: (message: string) => void;
   onSaveReady?: (save: (() => Promise<void>) | undefined) => void;
   onAssetsAdded?: (entries: CanvasAssetCatalogEntry[]) => void;
+  onSaveStyleSkill?: () => void;
   onSelectionChange?: (nodes: AssetCanvasNode[]) => void;
 }) {
   const projectId = project.id, toast = useToast();
@@ -132,6 +135,8 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   const dragging = useRef(new Set<string>());
   const instance = useRef<ReactFlowInstance<CanvasEditorFlowNode, Edge>>(null);
   const [renaming, setRenaming] = useState<string>();
+  /** The text node open full size. */
+  const [expandedText, setExpandedText] = useState<string>();
   const [menu, setMenu] = useState<CanvasContextMenuState>();
   /** Nodes this window just added, which become the selection once they show. */
   const selectNext = useRef<ReadonlySet<string>>(undefined);
@@ -250,7 +255,10 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
       resize: (node) => {
         if (!isResizableCanvasNodeType(node.type)) return undefined;
         const size = RESIZABLE_CANVAS_NODE_SIZES[node.type];
-        return { end: () => commit({ nodes: placed(flowRef.current), edges: store.state().board.edges }), reset: () => actions.change(node.id, { ...size }) };
+        return {
+          end: () => commit({ nodes: placed(flowRef.current), edges: store.state().board.edges }), reset: () => actions.change(node.id, { ...size }),
+          ...(node.type === "text" ? { open: () => setExpandedText(node.id) } : {}),
+        };
       },
     };
   }, [assets, store, apply, report, renaming, commit, placed, staleKey, regenerableKey]);
@@ -617,10 +625,13 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
   }) : [];
   // While picking, each node says whether clicking it links, unlinks, or can't.
   const pickedCount = pickTarget ? board.nodes.filter((node) => withoutCanvasSource(pickTarget, node.id, picking?.handle)).length : 0;
+  const several = selected.length > 1;
   const shownFlow = useMemo(() => {
-    if (!pickTarget) return flow;
+    // A node selected with others keeps its form closed.
+    const marked = several ? flow.map((node) => node.selected ? { ...node, data: selectedWithOthers(node.data) } : node) : flow;
+    if (!pickTarget) return marked;
     const byId = new Map(board.nodes.map((node) => [node.id, node]));
-    return flow.map((shown) => {
+    return marked.map((shown) => {
       const node = byId.get(shown.id);
       if (!node) return shown;
       const name = canvasNodeTitle(node, content.documents.documents, actions.assets);
@@ -629,7 +640,8 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
       return { ...shown, className: linked ? "canvas-reference-selected" : eligible ? "canvas-reference-candidate" : "canvas-reference-unavailable",
         ariaLabel: t(linked ? "canvasInteraction.removeReference" : eligible ? "canvasInteraction.selectReference" : "canvasInteraction.unavailableReference", { name }) };
     });
-  }, [flow, board.nodes, pickTarget, picking?.handle, content, actions.assets]);
+  }, [flow, several, board.nodes, pickTarget, picking?.handle, content, actions.assets]);
+  const expandedTextNode = expandedText ? board.nodes.find((node) => node.id === expandedText) : undefined;
   const menuNode = menu?.kind === "node" ? board.nodes.find((node) => node.id === menu.nodeId) : undefined;
   const menuAssetId = menuNode && "assetId" in menuNode.data && typeof menuNode.data.assetId === "string" ? menuNode.data.assetId : undefined;
   const expanded = expandedDocument ? content.document(expandedDocument.id) : undefined;
@@ -679,6 +691,10 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
             onPointerMoveCapture={(event) => { pointer.current = { x: event.clientX, y: event.clientY }; }}
             onKeyDown={(event) => {
               if (isTextEntry(event.target) || within(event.target, ".nokey")) return;
+              // React Flow's keyboard activation sends no node click, so a focused node is picked here.
+              if (picking && (event.key === "Enter" || event.key === " ") && event.target instanceof HTMLElement && event.target.matches(".react-flow__node") && event.target.dataset.id) {
+                event.preventDefault(); event.stopPropagation(); pick(event.target.dataset.id); return;
+              }
               const undo = undoShortcut(event.nativeEvent);
               if (undo) { event.preventDefault(); if (undo === "undo") store.undo(); else store.redo(); return; }
               pasteNativeFiles(event, (files) => importFiles(files, pastePosition()), (cause) => report(errorMessage(cause)));
@@ -775,8 +791,8 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
               {selectedGroup ? <GroupCanvasToolbarOverlay node={selectedGroup} nodes={flow} canExecute={groupNodes.length > 0 && !groupRunning}
                 onExecute={() => void runGroup(groupNodes)} onUngroup={ungroup} /> : null}
               {mediaType && !cropping ? <MediaCanvasToolbarOverlay node={selectedMedia[0]!.node} nodes={flow}
-                // Only a generation node has a form, which shows while it is selected.
-                formOpen={selectedMedia[0]!.node.type !== "asset"}
+                // Only a generation node has a form, which shows while it is the only node selected.
+                formOpen={!several && selectedMedia[0]!.node.type !== "asset"}
                 canvasElement={surface} mediaType={mediaType} isGif={isGif} canRemoveBackground={generation.catalogs.image.backgroundRemovalModels.length > 0}
                 imageCount={mediaType === "image" ? selectedMedia.length : 0} busy={toolBusy} onOpen={openTool}
                 onGroup={canGroup ? group : undefined} onUngroup={canUngroup ? ungroup : undefined} /> : null}
@@ -803,6 +819,7 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
           onBatch={menuNode && canRunWithImages(board.nodes, menuNode.id) ? () => setBatchSource(menuNode.id) : undefined}
           onDownload={() => { if (menuNode && menuAssetId) download(menuAssetId, downloadName(menuAssetId, menuNode.id)); }}
           onSendToProject={() => { if (menuNode && menuAssetId) sendToProject(menuAssetId, titleCase(menuNode.type)); }}
+          onSaveStyleSkill={onSaveStyleSkill && menuAssetId && (menuNode?.type === "image" || (menuNode?.type === "asset" && menuNode.data.mediaType === "image")) ? onSaveStyleSkill : undefined}
           nodeActionsDisabled={false} importing={importing}
           onUpload={(files) => importFiles(files.map((file) => ({ file })), menu.flowPosition)}
           onClose={() => setMenu(undefined)}
@@ -835,6 +852,12 @@ function BoardCanvas({ project, store, view, documents, tables, assets, expanded
         }} /> : null}
         {sent ? <SendToProjectDialog from={sent.from} name={sent.name} onClose={() => setSent(undefined)} /> : null}
         {folderPrompt ? createPortal(<FolderImportDialog folders={folderPrompt.folders} onAnswer={folderPrompt.answer} />, window.document.body) : null}
+        {expandedTextNode?.type === "text" ? <div className="design-expanded-document" role="dialog" aria-modal="true" aria-label={t("assetCanvas.expandedText")}>
+          <header className="design-expanded-toolbar"><Type size="md" /><strong>{t("assetCanvas.node.text")}</strong></header>
+          <div className="design-expanded-body"><CanvasTextarea autoFocus aria-label={t("assetCanvas.expandedText")} value={expandedTextNode.data.text}
+            onChange={(text) => actions.change(expandedTextNode.id, { data: { text } }, `text:${expandedTextNode.id}`)} /></div>
+          <button type="button" className="design-expanded-close" title={t("canvas.backToCanvas")} aria-label={t("canvas.backToCanvas")} onClick={() => setExpandedText(undefined)}><X size="md" /></button>
+        </div> : null}
         {expanded && expandedDocument ? <div className="design-expanded-document" role="dialog" aria-modal="true" aria-label={expanded.title}>
           <ExpandedCanvasDocument design={documents} document={expanded}
             references={expandedNode ? nodeReferences(expandedNode, { sources: expandedSources(board.nodes, expandedNode), documents: documents.documents }, actions) : undefined}
@@ -851,6 +874,14 @@ function groupRunNodes(nodes: readonly AssetCanvasNode[], groupId: string, defau
   const inside = canvasDescendantIds(nodes, new Set([groupId]));
   return orderedCanvasNodes(nodes).filter((node) => inside.has(node.id)
     && (node.type === "text" ? Boolean(node.data.instruction.trim() && (node.data.model ?? defaultTextModel)) : canvasNodeRuns(node)));
+}
+
+/** One marked copy per node data, so a node selected with others draws again only when its node or the count changes. */
+const markedData = new WeakMap<CanvasEditorFlowNode["data"], CanvasEditorFlowNode["data"]>();
+function selectedWithOthers(data: CanvasEditorFlowNode["data"]): CanvasEditorFlowNode["data"] {
+  let marked = markedData.get(data);
+  if (!marked) markedData.set(data, marked = { ...data, several: true });
+  return marked;
 }
 
 /** A node's image, video or audio file, which the media tools can work on. */

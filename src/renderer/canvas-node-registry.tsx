@@ -24,10 +24,13 @@ export interface CanvasNodeActions {
 }
 export const CanvasNodeActionsContext = createContext<CanvasNodeActions | undefined>(undefined);
 
-/** The flow node of the new editor: React Flow places it; `data.node` is the board's node, the same object until it changes. */
-export type CanvasEditorFlowNode = Node<{ node: AssetCanvasNode }, AssetCanvasNodeType>;
-/** What each node type's body gets. */
-export type BodyProps = { node: AssetCanvasNode; selected: boolean; actions: CanvasNodeActions };
+/**
+ * The flow node of the new editor: React Flow places it; `data.node` is the board's node, the same object until it changes.
+ * `several` marks a node selected with others, whose form stays closed.
+ */
+export type CanvasEditorFlowNode = Node<{ node: AssetCanvasNode; several?: true }, AssetCanvasNodeType>;
+/** What each node type's body gets: `formOpen` when it is the only node selected. */
+export type BodyProps = { node: AssetCanvasNode; selected: boolean; formOpen: boolean; actions: CanvasNodeActions };
 
 function GroupBody({ node, selected, actions }: BodyProps) {
   if (node.type !== "group") return null;
@@ -57,7 +60,7 @@ const CanvasEditorNode = memo(function CanvasEditorNode({ data, selected }: Node
   const actions = useContext(CanvasNodeActionsContext), { node } = data;
   if (!actions) return null;
   const Body = BODIES[node.type];
-  return <Body node={node} selected={selected} actions={actions} />;
+  return <Body node={node} selected={selected} formOpen={selected && !data.several} actions={actions} />;
 }, (before, after) => before.data === after.data && before.selected === after.selected);
 
 /** React Flow's node types: every type draws through `CanvasEditorNode`, which picks its body. */

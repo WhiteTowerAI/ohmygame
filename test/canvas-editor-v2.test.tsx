@@ -30,7 +30,7 @@ vi.doMock(path.resolve("src/renderer/editor-canvas.tsx"), async (original) => ({
     captured.interactions = useContext(CanvasInteractions);
     return <ReactFlowProvider><div className="react-flow">{props.nodes.map((node) => {
       const Body = props.nodeTypes![node.type!] as ComponentType<{ id: string; data: unknown; selected: boolean }>;
-      return <div key={node.id} data-id={node.id}><Body id={node.id} data={node.data} selected={Boolean(node.selected)} /></div>;
+      return <div key={node.id} className="react-flow__node" tabIndex={0} data-id={node.id}><Body id={node.id} data={node.data} selected={Boolean(node.selected)} /></div>;
     })}{props.children}</div></ReactFlowProvider>;
   },
 }));
@@ -119,8 +119,9 @@ const assets: CanvasAssetCatalogEntry[] = ["first", "second"].map((id) => ({ id,
 let root: ReturnType<typeof createRoot>, container: HTMLDivElement;
 const doc = (markdown: string) => ({ id: "lore", title: "Lore", markdown, revision: "1", source: "canvas/documents/lore.md", main: false });
 let documents: CanvasDocuments, tables: CanvasTables;
-const editor = () => <ToastProvider><CanvasBoardEditorV2 project={project} boardId="main" documents={documents} tables={tables} assets={assets} onSelectionChange={(nodes) => selections.push(nodes.map((node) => node.id))} /></ToastProvider>;
+const editor = () => <ToastProvider><CanvasBoardEditorV2 project={project} boardId="main" documents={documents} tables={tables} assets={assets} onSelectionChange={(nodes) => selections.push(nodes.map((node) => node.id))} onSaveStyleSkill={saveStyle} /></ToastProvider>;
 const flowNodes = () => captured.props!.nodes;
+const saveStyle = vi.fn();
 const flush = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(1_000); }); };
 
 describe("the new canvas editor", () => {
@@ -195,6 +196,22 @@ describe("the new canvas editor", () => {
     const status = node("render").querySelector(".canvas-node-status")!;
     expect([status.textContent, status.getAttribute("title")]).toEqual(["Failed", "The provider refused the prompt"]);
     expect(node("render").querySelector(".canvas-media-generation")).toBeNull();
+  });
+
+  it("opens a node's form only while it is the only node selected", async () => {
+    act(() => event({ boardId: "main", from: "1", revision: "2", ops: [{ op: "update-node", id: "render", patch: { data: { assetId: "first" } } }] }));
+    detail = { ...detail, revision: "2" };
+    await flush();
+    const forms = () => ["brief", "render"].filter((id) => node(id).querySelector(".canvas-node-auxiliary"));
+    select("render");
+    expect(forms()).toEqual(["render"]);
+    expect(captured.media).toMatchObject({ mediaType: "image", formOpen: true });
+    select("brief");
+    expect(forms()).toEqual([]);
+    // The picture's toolbar sits where its form would be, so it knows the form is closed.
+    expect(captured.media).toMatchObject({ mediaType: "image", formOpen: false });
+    act(() => captured.props!.onNodesChange?.([{ type: "select", id: "render", selected: false }]));
+    expect(forms()).toEqual(["brief"]);
   });
 
   it("marks a node out of date when what it read has changed since its run", async () => {
@@ -387,6 +404,10 @@ describe("the new canvas editor", () => {
     act(() => captured.props!.onNodeClick!({} as React.MouseEvent, flowNodes().find((node) => node.id === "notes")!));
     await flush();
     expect(sent[0]).toEqual([{ op: "update-node", id: "render", patch: { data: { promptSource: { type: "node", nodeId: "notes" } } } }]);
+    // A focused node is picked from the keyboard too: Enter on the linked node unlinks it.
+    act(() => { node("notes").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await flush();
+    expect(sent[1]).toEqual([{ op: "update-node", id: "render", patch: { data: { promptSource: null } } }]);
     // Escape ends it; the nodes look as before.
     act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
     expect(container.querySelector(".canvas-reference-mode")).toBeNull();
@@ -398,7 +419,7 @@ describe("the new canvas editor", () => {
     expect(captured.props!.isValidConnection!({ source: "render", target: "pixel", sourceHandle: null, targetHandle: "image" })).toBe(true);
     act(() => captured.props!.onConnect!({ source: "render", target: "pixel", sourceHandle: null, targetHandle: "image" }));
     await flush();
-    expect(sent[1]).toEqual([{ op: "update-node", id: "pixel", patch: { data: { inputs: { image: [{ type: "node", nodeId: "render" }] } } } }]);
+    expect(sent[2]).toEqual([{ op: "update-node", id: "pixel", patch: { data: { inputs: { image: [{ type: "node", nodeId: "render" }] } } } }]);
     expect(captured.props!.edges!.find((edge: Edge) => edge.target === "pixel")).toMatchObject({ source: "render", targetHandle: "image" });
   });
 
@@ -415,6 +436,23 @@ describe("the new canvas editor", () => {
     act(() => captured.props!.onOpenMenu?.({ kind: "node", nodeId: "brief", screenPosition: { x: 10, y: 10 }, flowPosition: { x: 0, y: 0 } }));
     expect(menuItem("View")).toBeUndefined();
     expect(menuItem("Download")).toBeUndefined();
+    expect(menuItem("Save style as Skill")).toBeUndefined();
+    // An image can have its look saved as a Skill.
+    act(() => captured.props!.onOpenMenu?.({ kind: "node", nodeId: "pic", screenPosition: { x: 10, y: 10 }, flowPosition: { x: 0, y: 0 } }));
+    act(() => menuItem("Save style as Skill").click());
+    expect(saveStyle).toHaveBeenCalledOnce();
+  });
+
+  it("opens a text node full size, where typing edits the node as one change", async () => {
+    act(() => node("brief").querySelector<HTMLButtonElement>('button[aria-label="Expand text"]')!.click());
+    const field = document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!;
+    expect(field.value).toBe("A knight");
+    type(field, "A knight who guards the bridge");
+    type(field, "A knight who guards the bridge.");
+    await flush();
+    expect(sent).toEqual([[{ op: "update-node", id: "brief", patch: { data: { text: "A knight who guards the bridge" } } }, { op: "update-node", id: "brief", patch: { data: { text: "A knight who guards the bridge." } } }]]);
+    act(() => document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Back to canvas"]')!.click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it("runs a selected file's media tools, putting what they make beside it", async () => {
