@@ -474,6 +474,13 @@ describe("with the engine", () => {
     expect(existsSync(path.join(game, "notes.txt"))).toBe(false);
     expect(run({ home, cwd: game }, ["chat", "redo", item]).stdout).toBe("Redid 1 file: notes.txt");
     expect(readFileSync(path.join(game, "notes.txt"), "utf8")).toBe("hi");
+    // What the turn did, line by line: the chat's latest changes by default.
+    expect(run({ home, cwd: game }, ["chat", "send", "write notes.txt one\\ntwo\\n"]).code).toBe(0);
+    expect(run({ home, cwd: game }, ["chat", "diff"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Changes \[\d+\]: 2 lines added, 1 removed in 1 file\n\n--- a\/notes\.txt\n\+\+\+ b\/notes\.txt\n@@ -1,1 \+1,2 @@\n-hi\n\+one\n\+two$/) });
+    expect(run({ home, cwd: game }, ["chat", "diff", item, "notes.txt"]).stdout).toContain("--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1,1 @@\n+hi");
+    expect(run({ home, cwd: game }, ["chat", "diff", item, "other.txt"])).toMatchObject({ code: 1, stderr: expect.stringContaining("This turn didn't change other.txt") });
+    expect(run({ home, cwd: game }, ["chat", "send", "write notes.txt a\\0b"]).code).toBe(0);
+    expect(JSON.parse(run({ home, cwd: game }, ["chat", "diff", "--json"]).stdout).result).toMatchObject({ text: expect.stringContaining("Binary file notes.txt modified: 8 B → 3 B"), data: { files: [{ path: "notes.txt", binary: true, bytes: { before: 8, after: 3 } }] } });
     // What a turn spent, when the agent says: under the turn, and added up under the chat.
     expect(run({ home, cwd: game }, ["chat", "send", "count this"]).stdout).toBe("Fake agent: You said: count this\n  # 12k tokens in (10k from cache), 340 out");
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout.split("\n").at(-1)).toBe("Used 12k tokens in (10k from cache), 340 out, over 1 turn that reported it.");

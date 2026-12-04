@@ -367,7 +367,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-05 对话撤销：两份文件清单，不做版本库
 
-旧版为每轮的撤销写了一个类 git 的存储（`checkpoints*.ts`，约 4,000 行：提交、树、逐行差异、中断恢复）。Next 只留人用到的：每轮开始前、结束后各记一次项目文件（和 `omg project files` 一样排除 .git、node_modules、dist、.vite、.ohmygame）的 SHA-256，内容按哈希存一份在 `.ohmygame/checkpoints/objects/`，保留最近 30 轮。撤销只动「还是这轮留下的样子」的文件；之后又改过的先列出来，人选保留或覆盖，不选就什么都不动。没有逐行差异：要看改了什么，Agent 和编辑器都能做；以后需要再加。代码在 `packages/engine/src/chat/checkpoints.ts`（约 200 行）。
+旧版为每轮的撤销写了一个类 git 的存储（`checkpoints*.ts`，约 4,000 行：提交、树、逐行差异、中断恢复）。Next 只留人用到的：每轮开始前、结束后各记一次项目文件（和 `omg project files` 一样排除 .git、node_modules、dist、.vite、.ohmygame）的 SHA-256，内容按哈希存一份在 `.ohmygame/checkpoints/objects/`，保留最近 30 轮。撤销只动「还是这轮留下的样子」的文件；之后又改过的先列出来，人选保留或覆盖，不选就什么都不动。起初没有逐行差异；M14 加上了（2026-12-05）：前后两份内容本来就存着，比较用旧版的 `line-diff.ts`（Myers，带上限），由引擎算好给网页和 `omg chat diff`，二进制和超过 1 MB 的只说大小。代码在 `packages/engine/src/chat/checkpoints.ts`（约 200 行）。
 
 ## 2026-12-05 游戏 SDK：用 npm 上的包，分享时只改上传的那份
 

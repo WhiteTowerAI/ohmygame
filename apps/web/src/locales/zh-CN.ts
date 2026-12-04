@@ -285,6 +285,12 @@ const zhCN: typeof en = {
     changes: {
       files: "更改了 {{count}} 个文件",
       filesOne: "更改了 1 个文件",
+      loadingFile: "正在加载…",
+      binary: "二进制文件：{{before}} → {{after}}",
+      large: "文件太大，不逐行比较：{{before}} → {{after}}",
+      emptyFile: "空文件",
+      sameLines: "各行内容相同，只有换行符变了。",
+      diffTruncated: "仅显示部分差异。",
       kind: { added: "新增", modified: "修改", removed: "删除" },
       undo: "撤销",
       undoRest: "撤销其余部分",

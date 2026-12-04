@@ -11,7 +11,8 @@ import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule, ModuleContext } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
-import { applyCheckpoint, diff, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
+import { applyCheckpoint, checkpointDiff, diff, type FileDiff, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
+import { unified } from "../line-diff.ts";
 import { type AgentDriver, type AgentInstall, type DriverSession, IMAGE_TYPES } from "./driver.ts";
 import { appendItem, appendMeta, CHATS_FOLDER, chatExists, createChat, listChats, readChat, type ChatMeta } from "./store.ts";
 
@@ -740,6 +741,37 @@ export function chatModule(options: ChatOptions): EngineModule {
           },
         }),
       ),
+      defineEntry({
+        name: "chat_diff",
+        command: ["chat", "diff"],
+        summary: "Show what a chat turn changed in the project's files, line by line",
+        description:
+          "The turn's changes item (`omg chat show` lists it as ~ [<id>]; the chat's latest by default), as a unified diff of each file or of the one named, from the contents kept when the turn ran: what the turn did, not what the files are now. A binary file, or one over 1 MB, is told in sizes only; past 2,000 lines a file's diff is cut short.",
+        risk: "read",
+        scope: "project",
+        experimental: true,
+        positional: ["item", "file"],
+        input: Type.Object({
+          item: Type.Optional(Type.String({ pattern: "^[0-9]+$", description: "The changes item's number; the chat's latest by default" })),
+          file: Type.Optional(Type.String({ minLength: 1, description: "Only this file, as the changes item names it" })),
+          chat: chatInput,
+        }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          const item = input.item ? chat.items.get(input.item) : [...chat.items.values()].findLast((each) => each.kind === "changes");
+          if (item?.kind !== "changes")
+            throw new EngineError("not_found", input.item ? `Chat ${chat.meta.id} has no file changes ${input.item}; \`omg chat show\` lists them.` : `Chat ${chat.meta.id} hasn't changed any files yet.`);
+          const files = await checkpointDiff(chat.project, item.checkpoint, input.file);
+          const size = (bytes: number | undefined) => (bytes === undefined ? "nothing" : bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`);
+          const describe = (file: FileDiff) => {
+            if (file.binary || file.large) return `${file.binary ? "Binary file" : "Large file"} ${file.path} ${file.change}: ${size(file.bytes.before)} → ${size(file.bytes.after)}`;
+            if (!file.hunks?.length) return `${file.path} ${file.change}: ${file.bytes.before === 0 || file.bytes.after === 0 ? "empty" : "only line endings differ"}`;
+            return unified(file.path, file.change, file.hunks) + (file.clipped ? `\n… cut short: ${file.added} lines added and ${file.removed} removed in all` : "");
+          };
+          const head = `Changes [${item.id}]: ${files.reduce((total, file) => total + file.added, 0)} lines added, ${files.reduce((total, file) => total + file.removed, 0)} removed in ${files.length === 1 ? "1 file" : `${files.length} files`}${item.undone ? " (undone since)" : ""}`;
+          return { text: [head, ...files.map(describe)].join("\n\n"), data: { item: item.id, files } };
+        },
+      }),
       defineEntry({
         name: "chat_show",
         command: ["chat", "show"],

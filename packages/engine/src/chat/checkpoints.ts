@@ -10,6 +10,7 @@ import { createReadStream } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../errors.ts";
+import { countLines, type DiffHunk, lineDiff } from "../line-diff.ts";
 import { projectFiles } from "../project/contents.ts";
 
 export const CHECKPOINTS_FOLDER = path.join(".ohmygame", "checkpoints");
@@ -176,4 +177,65 @@ export async function applyCheckpoint(root: string, id: string, direction: "undo
     changed.push(step.path);
   }
   return { changed, kept };
+}
+
+/** Larger than this on either side, a file's change is told in bytes only. */
+const MAX_DIFF_BYTES = 1024 * 1024;
+/** Lines of a file's comparison given at most; the counts are of all of them. */
+const MAX_DIFF_LINES = 2_000;
+
+export interface FileDiff extends FileChange {
+  added: number;
+  removed: number;
+  /** Absent for a binary or large file. */
+  hunks?: DiffHunk[];
+  /** Not text: only the sizes are given. */
+  binary?: true;
+  /** Over 1 MB on a side: only the sizes are given. */
+  large?: true;
+  /** More lines changed than are given. */
+  clipped?: true;
+  /** Sizes in bytes; a side the file wasn't on has none. */
+  bytes: { before?: number; after?: number };
+}
+
+const decoder = new TextDecoder("utf-8", { fatal: true });
+function asText(bytes: Buffer): string | undefined {
+  if (bytes.subarray(0, 8000).includes(0)) return undefined;
+  try {
+    return decoder.decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+/** What a turn did to each file it changed (or to `only`), line by line for text, from the contents kept for it. */
+export async function checkpointDiff(root: string, id: string, only?: string): Promise<FileDiff[]> {
+  const stored = await readCheckpoint(root, id);
+  const changes = diff(stored.before, stored.after).filter((change) => only === undefined || change.path === only);
+  if (only !== undefined && !changes.length) throw new EngineError("not_found", `This turn didn't change ${only}.`);
+  const read = async (sha: string | undefined) => (sha ? await readFile(objectFile(root, sha)) : undefined);
+  const result: FileDiff[] = [];
+  for (const change of changes) {
+    const [before, after] = await Promise.all([read(stored.before[change.path]), read(stored.after[change.path])]);
+    const bytes = { ...(before ? { before: before.length } : {}), ...(after ? { after: after.length } : {}) };
+    if ((before?.length ?? 0) > MAX_DIFF_BYTES || (after?.length ?? 0) > MAX_DIFF_BYTES) {
+      result.push({ ...change, added: 0, removed: 0, large: true, bytes });
+      continue;
+    }
+    const [beforeText, afterText] = [before ? asText(before) : "", after ? asText(after) : ""];
+    if (beforeText === undefined || afterText === undefined) {
+      result.push({ ...change, added: 0, removed: 0, binary: true, bytes });
+      continue;
+    }
+    const all = lineDiff(beforeText, afterText);
+    let given = 0;
+    const hunks = all.map((hunk) => {
+      const shown = hunk.slice(0, Math.max(0, MAX_DIFF_LINES - given));
+      given += hunk.length;
+      return shown;
+    }).filter((hunk) => hunk.length);
+    result.push({ ...change, ...countLines(all), hunks, ...(given > MAX_DIFF_LINES ? { clipped: true as const } : {}), bytes });
+  }
+  return result;
 }

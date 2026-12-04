@@ -21,6 +21,18 @@ interface Agent {
 
 export type ChatState = ReturnType<typeof useChat>;
 
+/** One file of `omg chat diff`: lines for text, sizes only for a binary or large file. */
+interface FileDiff {
+  path: string;
+  added: number;
+  removed: number;
+  hunks?: { kind: "same" | "added" | "removed"; text: string; before?: number; after?: number }[][];
+  binary?: true;
+  large?: true;
+  clipped?: true;
+  bytes: { before?: number; after?: number };
+}
+
 /** One project's chats: the list, the one shown, what it says, and what can be done with it. */
 export function useChat(client: EngineClient, root: string) {
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -180,6 +192,8 @@ export function useChat(client: EngineClient, root: string) {
     /** Undoes or redoes a turn's file changes; the item changes through the event stream. */
     undo: (item: string, direction: "undo" | "redo", conflicts?: "keep" | "overwrite") =>
       client.run(`chat_${direction}`, { item, chat: current, ...(conflicts ? { conflicts } : {}) }).then((result) => result.data as { changed: string[]; kept: string[] }),
+    /** What a turn did to one file, line by line (`omg chat diff`). */
+    diff: (item: string, file: string) => client.run("chat_diff", { item, file, chat: current }).then((result) => (result.data as { files: FileDiff[] }).files[0]!),
   };
 }
 
@@ -281,7 +295,7 @@ export function ChatPane({ state }: { state: ChatState }) {
               ) : entry.kind === "note" ? (
                 <Event key={entry.id} icon={InfoCircle} text={entry.text} />
               ) : entry.kind === "changes" ? (
-                <TurnChanges key={entry.id} item={entry} busy={busy} onUndo={state.undo} />
+                <TurnChanges key={entry.id} item={entry} busy={busy} onUndo={state.undo} onDiff={state.diff} />
               ) : entry.kind === "usage" ? (
                 <p key={entry.id} className="turn-usage">
                   {t("chat.usageTurn", { input: tokenCount(entry.usage.input + entry.usage.cacheRead + entry.usage.cacheWrite), output: tokenCount(entry.usage.output) })}
@@ -338,8 +352,17 @@ function Event({ icon: Icon, text, muted = false, error = false }: { icon: IconC
 type Changes = ChatItem & { kind: "changes" };
 const callFailure = (cause: unknown) => (cause as { body?: { code?: string; message?: string } }).body ?? { message: cause instanceof Error ? cause.message : String(cause) };
 
+/** Scrolls the chat so `element`, opened at the bottom, isn't left under the composer. */
+function revealAboveComposer(element: Element | null | undefined) {
+  const body = element?.closest(".agent-body");
+  const composer = body?.querySelector(".chat-input");
+  if (!element || !body || !composer) return;
+  const hidden = element.getBoundingClientRect().bottom - composer.getBoundingClientRect().top + 8;
+  if (hidden > 0) body.scrollTop += hidden;
+}
+
 /** What a turn changed in the project's files, under its answer, with Undo and Reapply (OhMyGame's turn changes). */
-function TurnChanges({ item, busy, onUndo }: { item: Changes; busy: boolean; onUndo: ChatState["undo"] }) {
+function TurnChanges({ item, busy, onUndo, onDiff }: { item: Changes; busy: boolean; onUndo: ChatState["undo"]; onDiff: ChatState["diff"] }) {
   const [open, setOpen] = useState(false);
   const [working, setWorking] = useState(false);
   const [result, setResult] = useState<string>();
@@ -348,14 +371,7 @@ function TurnChanges({ item, busy, onUndo }: { item: Changes; busy: boolean; onU
   const [conflict, setConflict] = useState<{ direction: "undo" | "redo"; message: string }>();
   // The choice opens below the list; it is scrolled up from under the composer, as it waits for an answer.
   const panel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const element = panel.current;
-    const body = element?.closest(".agent-body");
-    const composer = body?.querySelector(".chat-input");
-    if (!element || !body || !composer) return;
-    const hidden = element.getBoundingClientRect().bottom - composer.getBoundingClientRect().top + 8;
-    if (hidden > 0) body.scrollTop += hidden;
-  }, [conflict]);
+  useEffect(() => revealAboveComposer(panel.current), [conflict]);
   const one = (key: string, count: number) => t(`chat.changes.${key}${count === 1 ? "One" : ""}`, { count });
 
   const run = async (direction: "undo" | "redo", conflicts?: "keep" | "overwrite") => {
@@ -386,13 +402,7 @@ function TurnChanges({ item, busy, onUndo }: { item: Changes; busy: boolean; onU
         <div>
           <ul className="turn-changes-list">
             {item.files.map((file) => (
-              <li key={file.path} className="turn-change-row" title={file.path}>
-                <span className="turn-change-path">
-                  <Pencil size="xs" aria-hidden="true" />
-                  <span>{file.path}</span>
-                </span>
-                <span className="turn-change-kind">{t(`chat.changes.kind.${file.change}`)}</span>
-              </li>
+              <ChangedFile key={file.path} item={item.id} path={file.path} change={file.change} load={onDiff} />
             ))}
             {item.count > item.files.length ? <li className="turn-changes-note">{t("chat.changes.andMore", { count: item.count - item.files.length })}</li> : null}
           </ul>
@@ -436,6 +446,74 @@ function TurnChanges({ item, busy, onUndo }: { item: Changes; busy: boolean; onU
         </div>
       ) : null}
     </div>
+  );
+}
+
+const SIGNS = { same: " ", added: "+", removed: "-" } as const;
+const sizeOf = (bytes: number | undefined) => (bytes === undefined ? "—" : bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`);
+
+/** A file the turn changed; opening it shows what the turn did to it, line by line, as OhMyGame's. */
+function ChangedFile({ item, path, change, load }: { item: string; path: string; change: string; load: ChatState["diff"] }) {
+  const [open, setOpen] = useState(false);
+  const [diff, setDiff] = useState<FileDiff | { failed: string }>();
+  useEffect(() => {
+    if (!open || diff) return;
+    load(item, path).then(setDiff, (cause: unknown) => setDiff({ failed: callFailure(cause).message ?? String(cause) }));
+  }, [open, diff, item, path, load]);
+  const row = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (open) revealAboveComposer(row.current);
+  }, [open, diff]);
+  const body = () => {
+    if (!diff) return <p className="turn-changes-note">{t("chat.changes.loadingFile")}</p>;
+    if ("failed" in diff)
+      return (
+        <p className="turn-changes-error" role="alert">
+          {diff.failed}
+        </p>
+      );
+    if (diff.binary || diff.large) return <p className="turn-changes-note">{t(diff.binary ? "chat.changes.binary" : "chat.changes.large", { before: sizeOf(diff.bytes.before), after: sizeOf(diff.bytes.after) })}</p>;
+    if (!diff.hunks?.length) return <p className="turn-changes-note">{t(diff.bytes.before && diff.bytes.after ? "chat.changes.sameLines" : "chat.changes.emptyFile")}</p>;
+    return (
+      <>
+        <div className="turn-change-diff">
+          {diff.hunks.map((hunk, index) => (
+            <div key={index}>
+              {index > 0 ? <hr className="turn-change-gap" /> : null}
+              {hunk.map((line, row) => (
+                <div key={row} className={`turn-change-line turn-change-line-${line.kind}`}>
+                  <span className="turn-change-line-number">{line.before}</span>
+                  <span className="turn-change-line-number">{line.after}</span>
+                  <span className="turn-change-line-sign">{SIGNS[line.kind]}</span>
+                  <span className="turn-change-line-text">{line.text}</span>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+        {diff.clipped ? <p className="turn-changes-note">{t("chat.changes.diffTruncated")}</p> : null}
+      </>
+    );
+  };
+  return (
+    <li ref={row} className="turn-change">
+      <button className="turn-change-row" type="button" title={path} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="turn-change-path">
+          <Pencil size="xs" aria-hidden="true" />
+          <span>{path}</span>
+        </span>
+        {diff && !("failed" in diff) && diff.hunks ? (
+          <span className="change-counts">
+            <span className={`change-count-added${diff.added ? "" : " is-zero"}`}>+{diff.added}</span>
+            <span className={`change-count-removed${diff.removed ? "" : " is-zero"}`}>−{diff.removed}</span>
+          </span>
+        ) : (
+          <span className="turn-change-kind">{t(`chat.changes.kind.${change}`)}</span>
+        )}
+        <ChevronRight className={`turn-change-chevron${open ? " is-open" : ""}`} size="xs" aria-hidden="true" />
+      </button>
+      {open ? body() : null}
+    </li>
   );
 }
 

@@ -5,7 +5,7 @@
 //   slow   writes a line every 20 ms, up to 500, until stopped
 //   crash  quits mid-turn
 //   which model  says the model it is on
-//   write <file> <text>  writes the file in the project (once per message); delete <file> removes it
+//   write <file> <text>  writes the file in the project (once per message; \\n and \\0 in the text are a newline and a NUL); delete <file> removes it
 //   count  reports what the turn spent: 12,000 tokens in (10,000 from cache) and 340 out
 // Anything else: it replies "You said: <message>", and how many pictures came with it. A resumed session says so
 // in its first reply. Its models: Fake Small (the default) and Fake Large.
@@ -63,7 +63,7 @@ export const fakeDriver: AgentDriver = {
       const write = /\bwrite (\S+) (.+)$/.exec(text);
       if (write) {
         mkdirSync(path.dirname(path.join(options.cwd, write[1]!)), { recursive: true });
-        writeFileSync(path.join(options.cwd, write[1]!), write[2]!);
+        writeFileSync(path.join(options.cwd, write[1]!), write[2]!.replace(/\\n/g, "\n").replace(/\\0/g, "\0"));
       }
       const remove = /\bdelete (\S+)/.exec(text);
       if (remove) rmSync(path.join(options.cwd, remove[1]!), { force: true });

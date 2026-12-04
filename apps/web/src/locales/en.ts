@@ -284,6 +284,12 @@ export default {
     changes: {
       files: "{{count}} files changed",
       filesOne: "1 file changed",
+      loadingFile: "Loading…",
+      binary: "Binary file: {{before}} → {{after}}",
+      large: "Too large to compare: {{before}} → {{after}}",
+      emptyFile: "Empty file",
+      sameLines: "The lines are the same. Only line endings changed.",
+      diffTruncated: "Only part of this diff is shown.",
       kind: { added: "Added", modified: "Modified", removed: "Removed" },
       undo: "Undo",
       undoRest: "Undo the rest",

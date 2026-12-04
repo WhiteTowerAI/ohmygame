@@ -162,6 +162,30 @@ try {
   await page.screenshot({ path: path.join(out, "chat-undo.png") });
   step("Chat: a turn's file changes are listed under it; Undo asks before overwriting a later edit, Reapply puts them back");
 
+  await page.fill(field, "write notes/todo.txt buy oat milk\\nbuy eggs\\n");
+  await page.press(field, "Enter");
+  // The second turn's changes, once they're in.
+  await page.locator(".turn-changes-toggle").nth(1).click();
+  await page.locator(".turn-change-row:has-text('notes/todo.txt')").last().click();
+  await page.waitForSelector(".turn-change-row .change-counts:has-text('+2−1')");
+  await page.waitForSelector(".turn-change-line-removed:has-text('buy milk')");
+  await page.waitForSelector(".turn-change-line-added:has-text('buy eggs')");
+  await page.screenshot({ path: path.join(out, "chat-diff.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(out, "chat-diff-dark.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click('text="Chat" >> visible=true');
+  // The phone's chat tab is drawn again, closed.
+  await page.locator(".turn-changes-toggle").nth(1).click();
+  await page.locator(".turn-change-row:has-text('notes/todo.txt')").last().click();
+  await page.waitForSelector(".turn-change-line-added:visible");
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(out, "chat-diff-phone-dark.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ colorScheme: "light" });
+  step("Chat: a changed file opens to what the turn did to it, line by line (light, dark, phone)");
+
   omg(["chat", "send", "from the terminal"], path.join(work, "second"));
   await page.waitForSelector("text=You said: from the terminal");
   step("Chat: a message sent with omg chat shows up live");
