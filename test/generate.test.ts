@@ -167,7 +167,7 @@ describe("on the canvas", () => {
     expect(ran.text.split("\n")).toEqual([
       "hero: .ohmygame/media/plugins/pics/drawing.png",
       "odd: failed: No image model acme/x. Models: codex/codex-image, pics/sketch, pics/paint.",
-      "later: failed: Node later reads a node with nothing made yet. Generate that one first.",
+      "later: skipped: odd failed",
       expect.stringMatching(/^wide: \.ohmygame\/media\/codex\/codex-.+\.png$/),
     ]);
     const hero = boardFile().nodes.find((node) => node.id === "hero")!;
@@ -176,6 +176,33 @@ describe("on the canvas", () => {
     expect(json(".ohmygame/assets.json").assets[hero.data.assetId].prompt).toBe("A red ship.\n\npixel art");
     await expect(client().run("canvas_gen", { nodes: ["odd"] })).rejects.toMatchObject({ body: { code: "failed" } });
     await expect(client().run("canvas_gen", { nodes: ["note"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("makes nothing to run") } });
+  });
+
+  test("canvas gen runs a node after the ones it reads, and asks once for them all", async () => {
+    await start();
+    await client().run("canvas_edit", {
+      edits: [
+        { op: "add", type: "image", id: "hero", data: { prompt: "a hero", model: { provider: "pics", id: "sketch" } } },
+        { op: "add", type: "image", id: "pose", data: { prompt: "the hero jumping", model: { provider: "pics", id: "sketch" } } },
+        { op: "add", type: "image", id: "sky", data: { prompt: "a sky", model: { provider: "pics", id: "paint" } } },
+        { op: "connect", from: "hero", to: "pose" },
+      ],
+    });
+    const cost = await engine!.catalog.get("canvas_gen")!.cost!({ nodes: ["pose", "hero", "sky"] }, context());
+    expect(cost).toMatchObject({ model: "3 runs on pics/sketch, pics/paint", free: false });
+    // Named first, pose still waits for hero's picture, and reads it.
+    const ran = await client().run("canvas_gen", { nodes: ["pose", "hero", "sky"] });
+    expect(ran.text.split("\n")).toEqual(["pose: .ohmygame/media/plugins/pics/drawing.png", "hero: .ohmygame/media/plugins/pics/drawing.png", "sky: .ohmygame/media/plugins/pics/drawing.png"]);
+    const nodes = boardFile().nodes;
+    const hero = nodes.find((node) => node.id === "hero")!;
+    const pose = nodes.find((node) => node.id === "pose")!;
+    expect(pose.data.images).toEqual([{ type: "node", nodeId: "hero" }]);
+    // Run before hero had a picture, pose would have failed for reading nothing.
+    expect(hero.data.assetId).toBeTruthy();
+    expect(pose.data.assetId).toBeTruthy();
+    // Nodes that read each other can't run.
+    await client().run("canvas_edit", { edits: [{ op: "connect", from: "pose", to: "hero" }] });
+    await expect(client().run("canvas_gen", { nodes: ["hero", "pose"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("read each other") } });
   });
 });
 

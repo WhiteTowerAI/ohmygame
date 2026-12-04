@@ -683,9 +683,13 @@ describe("with the legacy bridge", () => {
       { op: "add", type: "text", id: "brief", data: { text: "A red ship." } },
       { op: "add", type: "image", id: "ship", data: { prompt: "pixel art", model: { provider: "codex-cli", id: "codex-image" } } },
       { op: "connect", from: "brief", to: "ship" },
+      { op: "add", type: "image", id: "wreck", data: { prompt: "the ship, wrecked", model: { provider: "codex-cli", id: "codex-image" } } },
+      { op: "connect", from: "ship", to: "wreck" },
     ];
     expect(withCodex("canvas", "edit", "--input", JSON.stringify({ edits })).code).toBe(0);
     expect(withCodex("canvas", "gen", "ship", "--yes").stdout).toMatch(/^ship: \.ohmygame\/media\/codex\/codex-.+\.png$/);
+    // Several at once: wreck waits for ship's new picture.
+    expect(withCodex("canvas", "gen", "wreck", "ship", "--yes").stdout).toMatch(/^wreck: \.ohmygame\/media\/codex\/codex-.+\.png\nship: \.ohmygame\/media\/codex\/codex-.+\.png$/);
     const read = withCodex("canvas", "read").stdout;
     expect(read).toContain("ship");
     expect(read).toContain("brief");

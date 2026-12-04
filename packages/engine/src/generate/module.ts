@@ -280,8 +280,43 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
 const NODE_MEDIA: Record<string, GenMedia> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
 const LEGACY_CANVAS = "legacy_generate_canvas_media";
 
-/** A canvas node's run, as `gen` takes it: its prompt with the text it reads, its pictures, model and settings. */
-async function nodeRequest(root: string, board: Board, node: Json, assets: Record<string, Asset>): Promise<GenInput> {
+/** The nodes a node reads (its text, its pictures) and the ones drawn into it with a line, each once. */
+function upstream(board: Board, id: string): string[] {
+  const node = board.nodes.find((candidate) => candidate.id === id);
+  const data = (node?.data ?? {}) as Json;
+  const references = [data.promptSource, ...[data.images, data.references].flatMap((list) => (Array.isArray(list) ? list : []))] as (Json | undefined)[];
+  const read = references.flatMap((reference) => (reference?.type === "node" && typeof reference.nodeId === "string" ? [reference.nodeId as string] : []));
+  const drawn = (board.edges as Json[]).flatMap((edge) => (edge.target === id && typeof edge.source === "string" ? [edge.source as string] : []));
+  return [...new Set([...read, ...drawn])].filter((source) => source !== id);
+}
+
+/** The chosen nodes each chosen node waits for; refuses nodes that wait for each other. */
+function runOrder(board: Board, ids: string[]): Map<string, string[]> {
+  const chosen = new Set(ids);
+  const waits = new Map(ids.map((id) => [id, upstream(board, id).filter((source) => chosen.has(source))]));
+  const state = new Map<string, "visiting" | "done">();
+  const visit = (id: string, path: string[]) => {
+    if (state.get(id) === "done") return;
+    if (state.get(id) === "visiting") throw new EngineError("invalid_input", `Nodes ${path.slice(path.indexOf(id)).join(", ")} read each other, so none can run first. Remove one of their lines.`);
+    state.set(id, "visiting");
+    for (const source of waits.get(id)!) visit(source, [...path, id]);
+    state.set(id, "done");
+  };
+  for (const id of ids) visit(id, []);
+  return waits;
+}
+
+/** At most this many of a batch's nodes run at once; models take few calls together. */
+const AT_ONCE = 3;
+
+/** A node not run because one it reads failed. */
+class Skipped extends Error {}
+
+/**
+ * A canvas node's run, as `gen` takes it: its prompt with the text it reads, its pictures, model and settings.
+ * `lenient` leaves out pictures not made yet, for telling the cost before what makes them has run.
+ */
+async function nodeRequest(root: string, board: Board, node: Json, assets: Record<string, Asset>, lenient = false): Promise<GenInput> {
   const data = (node.data ?? {}) as Json;
   const byId = new Map(board.nodes.map((candidate) => [candidate.id as string, candidate]));
   let linked: string | undefined;
@@ -293,11 +328,12 @@ async function nodeRequest(root: string, board: Board, node: Json, assets: Recor
   }
   const prompt = [linked, typeof data.prompt === "string" ? data.prompt : ""].map((part) => part?.trim()).filter(Boolean).join("\n\n");
   const references = (node.type === "video" ? data.references : data.images) as Json[] | undefined;
-  const images = (references ?? []).map((reference) => {
+  const images = (references ?? []).flatMap((reference) => {
     const assetId = reference.type === "library" ? reference.assetId : byId.get(reference.nodeId)?.data?.assetId;
     const asset = typeof assetId === "string" ? assets[assetId] : undefined;
-    if (!asset) throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
-    return asset.path;
+    if (asset) return [asset.path];
+    if (lenient) return [];
+    throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
   });
   const params = (data.params ?? {}) as Json;
   const model = data.model as { provider?: string; id?: string } | undefined;
@@ -380,24 +416,41 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         command: ["canvas", "gen"],
         summary: "Run canvas nodes: each makes a new version of its file with its prompt, model and inputs",
         description:
-          "Runs image, video, audio and 3D nodes as they are on the board, together; each node's file becomes its new version and the canvas shows them generating. Change a node's prompt or model with `omg canvas edit` first. Nodes set to one of the OhMyGame app's models run in the app.",
+          "Runs image, video, audio and 3D nodes as they are on the board; each node's file becomes its new version and the canvas shows them generating. A node that reads another of them (its text, its pictures, a line into it) runs once that one has made its file; the rest run together, a few at a time. Change a node's prompt or model with `omg canvas edit` first. Nodes set to one of the OhMyGame app's models run in the app.",
         risk: "paid",
         scope: "project",
         positional: ["nodes"],
         input: Type.Object({
-          nodes: Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { minItems: 1, maxItems: 8, uniqueItems: true, description: "The nodes to run" }),
+          nodes: Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { minItems: 1, maxItems: 24, uniqueItems: true, description: "The nodes to run" }),
           board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Their board; the first when left out" })),
         }),
+        // Asked once for the whole batch: how many runs, on which models.
         async cost(value, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
           const index = await readIndex(root);
           if (!index) return undefined;
           const board = await readBoard(root, chooseBoard(index, value.board));
-          const node = board.nodes.find((candidate) => candidate.id === value.nodes[0]);
-          const media = node && NODE_MEDIA[node.type];
-          if (!media) return undefined;
-          const request = await nodeRequest(root, board, node, await readAssets(root)).catch(() => undefined);
-          return request ? catalog.get(`gen_${media}`)?.cost?.(request, context).catch(() => undefined) : undefined;
+          const assets = await readAssets(root);
+          const costs = await Promise.all(
+            value.nodes.map(async (id) => {
+              const node = board.nodes.find((candidate) => candidate.id === id);
+              const media = node && NODE_MEDIA[node.type];
+              if (!media) return undefined;
+              try {
+                const request = await nodeRequest(root, board, node, assets, true);
+                // As the run sends it: without the settings its model has no place for.
+                return await catalog.get(`gen_${media}`)?.cost?.(fitted(choose(catalog, config, media, request.model, codex), request), context);
+              } catch {
+                return undefined;
+              }
+            }),
+          );
+          const known = costs.filter((cost): cost is Cost => !!cost);
+          if (!known.length) return undefined;
+          if (value.nodes.length === 1) return known[0];
+          const models = [...new Set(known.map((cost) => cost.model))];
+          const notes = [...new Set(known.map((cost) => cost.note))];
+          return { model: `${value.nodes.length} runs on ${models.join(", ")}`, free: known.length === value.nodes.length && known.every((cost) => cost.free), note: notes.join(" ") } satisfies Cost;
         },
         async run(value, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
@@ -405,33 +458,59 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           if (!index) throw new EngineError("not_found", "This project has no canvas yet.", { next: "omg canvas edit" });
           const boardId = chooseBoard(index, value.board);
           const board = await readBoard(root, boardId);
-          const assets = await readAssets(root);
-          const forApp: string[] = [];
-          const runs = value.nodes.map(async (id): Promise<string> => {
+          for (const id of value.nodes) {
             const node = board.nodes.find((candidate) => candidate.id === id);
             if (!node) throw new EngineError("not_found", `Board ${boardId} has no node ${id}.`);
-            const media = NODE_MEDIA[node.type];
-            if (!media) throw new EngineError("invalid_input", `Node ${id} is a ${node.type} node, which makes nothing to run.`);
-            const request = await nodeRequest(root, board, node, assets);
-            const choice = choose(catalog, config, media, request.model, codex);
-            if (choice.via === "legacy") {
-              forApp.push(id);
-              return "";
-            }
-            const asked = { ...fitted(choice, request), board: boardId, node: id };
-            const call = entryInput(choice, asked);
-            catalog.validate(choice.entry, call);
-            const done = await onCanvas(media, choice, call, asked, { ...context, cwd: root }, { keep: true });
-            return `${id}: ${(done.files ?? []).map((file) => path.relative(root, file)).join(", ") || done.text}`;
-          });
-          const settled = await Promise.allSettled(runs);
-          const lines = settled.flatMap((outcome, at) => (outcome.status === "fulfilled" ? (outcome.value ? [outcome.value] : []) : [`${value.nodes[at]}: failed: ${message(outcome.reason)}`]));
-          if (forApp.length) {
-            const legacy = catalog.get(LEGACY_CANVAS);
-            if (!legacy) lines.push(...forApp.map((id) => `${id}: failed: its model is one of the OhMyGame app's, which isn't set up here. Choose another model for it.`));
-            else lines.push((await legacy.run({ boardId, nodeIds: forApp }, { ...context, cwd: root })).text);
+            if (!NODE_MEDIA[node.type]) throw new EngineError("invalid_input", `Node ${id} is a ${node.type} node, which makes nothing to run.`);
           }
-          if (settled.every((outcome) => outcome.status === "rejected") && !forApp.length) throw new EngineError("failed", lines.join("\n"));
+          const waits = runOrder(board, value.nodes);
+          const legacy = catalog.get(LEGACY_CANVAS);
+          let free = AT_ONCE;
+          const queue: (() => void)[] = [];
+          const slot = async <T>(work: () => Promise<T>): Promise<T> => {
+            if (free > 0) free--;
+            else await new Promise<void>((resolve) => queue.push(resolve));
+            try {
+              return await work();
+            } finally {
+              const next = queue.shift();
+              if (next) next();
+              else free++;
+            }
+          };
+          const runs = new Map<string, Promise<string>>();
+          const runNode = (id: string): Promise<string> => {
+            const started = runs.get(id);
+            if (started) return started;
+            const work = (async () => {
+              const before = waits.get(id)!;
+              const settled = await Promise.allSettled(before.map(runNode));
+              const failed = before.filter((_, at) => settled[at]!.status === "rejected");
+              if (failed.length) throw new Skipped(`skipped: ${failed.join(", ")} failed`);
+              return slot(async () => {
+                // What ran first changed the board and the files it reads.
+                const now = before.length ? await readBoard(root, boardId) : board;
+                const node = now.nodes.find((candidate) => candidate.id === id)!;
+                const media = NODE_MEDIA[node.type]!;
+                const request = await nodeRequest(root, now, node, await readAssets(root));
+                const choice = choose(catalog, config, media, request.model, codex);
+                if (choice.via === "legacy") {
+                  if (!legacy) throw new EngineError("failed", "its model is one of the OhMyGame app's, which isn't set up here. Choose another model for it.");
+                  return (await legacy.run({ boardId, nodeIds: [id] }, { ...context, cwd: root })).text;
+                }
+                const asked = { ...fitted(choice, request), board: boardId, node: id };
+                const call = entryInput(choice, asked);
+                catalog.validate(choice.entry, call);
+                const done = await onCanvas(media, choice, call, asked, { ...context, cwd: root }, { keep: true });
+                return (done.files ?? []).map((file) => path.relative(root, file)).join(", ") || done.text;
+              });
+            })();
+            runs.set(id, work);
+            return work;
+          };
+          const settled = await Promise.allSettled(value.nodes.map(runNode));
+          const lines = settled.map((outcome, at) => `${value.nodes[at]}: ${outcome.status === "fulfilled" ? outcome.value : outcome.reason instanceof Skipped ? outcome.reason.message : `failed: ${message(outcome.reason)}`}`);
+          if (settled.every((outcome) => outcome.status === "rejected")) throw new EngineError("failed", lines.join("\n"));
           return { text: lines.join("\n"), data: { board: boardId } };
         },
       }),

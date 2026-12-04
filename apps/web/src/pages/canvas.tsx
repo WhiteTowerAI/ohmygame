@@ -13,6 +13,7 @@ import {
   MarkerType,
   type Node,
   type NodeProps,
+  NodeToolbar,
   Panel,
   Position,
   ReactFlow,
@@ -25,8 +26,8 @@ import {
 import { createContext, type CSSProperties, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, onEvents, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, FileText, Film, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Plus, Type, Undo2 } from "../icons.ts";
-import { DropdownMenu, type MenuEntry, Spinner } from "../ui/index.ts";
+import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, FileText, Film, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Play, Plus, Type, Undo2 } from "../icons.ts";
+import { DropdownMenu, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { ModelView, viewable } from "./model-view.tsx";
 
 /** What a drawn node needs; the canvas's own node stays as the file has it. */
@@ -251,6 +252,21 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
     [client, current, say],
   );
 
+  // Several nodes selected, or a group: the ones in it that make something run together, each after what it reads.
+  const [confirm, confirmDialog] = useConfirm();
+  const picked = new Set(nodes.filter((node) => node.selected).map((node) => node.id));
+  const batch = nodes.filter((node) => GEN_MEDIA[node.data.node.type] && (picked.has(node.id) || (node.parentId !== undefined && picked.has(node.parentId))));
+  const offerBatch = !phone && (batch.length > 1 || (batch.length === 1 && !picked.has(batch[0]!.id)));
+  const runBatch = async () => {
+    if (!current || !(await confirm({ title: t("canvas.runSelectedTitle", { count: batch.length }), description: t("canvas.runSelectedDescription"), confirmLabel: t("canvas.run") }))) return;
+    setFailed(undefined);
+    try {
+      await client.call("canvas_gen", { board: current, nodes: batch.map((node) => node.id) }, { wait: 0, yes: true });
+    } catch (cause) {
+      say(cause);
+    }
+  };
+
   const add = async (type: "image" | "text") => {
     const box = surface.current?.getBoundingClientRect();
     const center = flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 2, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 });
@@ -324,6 +340,14 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
               <span>{t(phone ? "canvas.emptyHintPhone" : "canvas.emptyHint")}</span>
             </div>
           )}
+          {offerBatch && (
+            <NodeToolbar nodeId={[...picked]} isVisible position={Position.Top} offset={10} className="canvas-batch-toolbar nodrag nopan nowheel">
+              <button type="button" className="canvas-batch-button" disabled={batch.some((node) => node.data.run?.status === "running")} onClick={() => void runBatch()}>
+                <Play size="md" aria-hidden="true" />
+                <span>{t("canvas.runSelected", { count: batch.length })}</span>
+              </button>
+            </NodeToolbar>
+          )}
           <Panel className="canvas-toolbar" position="bottom-center">
             {!phone && (
               <>
@@ -367,6 +391,7 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
             />
           </div>
         )}
+        {confirmDialog}
         {(failed || data?.issues.length) && (
           <div className="canvas-issues" role="status">
             {failed && <p className="is-error">{failed}</p>}

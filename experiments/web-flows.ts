@@ -288,8 +288,26 @@ try {
   await note.waitFor();
   for (let tries = 0; tries < 50 && !reads(); tries++) await page.waitForTimeout(100);
   if (boardOf().board!.nodes.length !== 2 || !reads()) throw new Error("Undo didn't bring the note and its line back");
-  await page.click("[role=tab]:has-text('Game')");
   step("Canvas: removing a node removes it and its line from the file; Undo puts both back");
+
+  // Run selected: a second image reads the first; picked together, the first runs, then the second with its picture.
+  const slime = boardOf().board!.nodes.find((node) => node.data.assetId)!;
+  omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "image", id: "squashed", title: "Squashed", position: { x: slime.position.x + 320, y: slime.position.y }, data: { prompt: "the slime, squashed", model: { provider: "codex-cli", id: "codex-image" } } }, { op: "connect", from: slime.id, to: "squashed" }] })], second);
+  const squashed = page.locator(".react-flow__node").filter({ hasText: "Squashed" });
+  await squashed.waitFor();
+  await page.locator(".react-flow__pane").click({ position: { x: 20, y: 20 } });
+  await image.locator(".canvas-media-node-label").click();
+  await squashed.locator(".canvas-media-node-label").click({ modifiers: ["ControlOrMeta"] });
+  await page.locator(".canvas-batch-button:has-text('Run 2')").waitFor();
+  await page.screenshot({ path: path.join(out, "canvas-batch.png") });
+  await page.click(".canvas-batch-button");
+  await page.locator("[role=dialog]:has-text('Run 2 nodes?')").waitFor();
+  await page.click("[role=dialog] button:has-text('Run')");
+  await squashed.locator("img").waitFor({ timeout: 20_000 });
+  // A third version (the fake Codex draws the same picture again, so it shows as the second's file).
+  await image.locator(".canvas-node-versions small:has-text('/3')").waitFor({ timeout: 20_000 });
+  await page.click("[role=tab]:has-text('Game')");
+  step("Canvas: Run selected asks once for both, then runs the image and the one reading it");
 
   // A plugin with a panel: it calls its own entry through the page, and nothing else.
   const notes = path.join(work, "notes-plugin");

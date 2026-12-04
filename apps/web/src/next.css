@@ -876,3 +876,38 @@ button.project-name > svg {
 .settings-share-link:hover {
   text-decoration: underline;
 }
+
+/* Run selected: over the nodes picked together, as OhMyGame's group toolbar. */
+.canvas-batch-toolbar {
+  display: flex;
+  padding: var(--space-1);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-float);
+}
+
+.canvas-batch-button {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.canvas-batch-button:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.canvas-batch-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

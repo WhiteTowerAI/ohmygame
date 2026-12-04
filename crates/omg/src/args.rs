@@ -234,14 +234,28 @@ pub fn parse(entry: &Entry, args: &[String], source: &dyn Source) -> Result<Valu
 
     let usage = format!("omg {} --help", entry.path());
     let open: Vec<&String> = entry.positional.iter().filter(|name| !input.contains_key(*name)).collect();
-    let mut slots = open.into_iter();
+    let mut slots = open.into_iter().peekable();
+    // A list that is the last positional takes every value left: `omg canvas gen a b c`.
+    let mut rest: Option<&String> = None;
     for value in positionals {
+        if let Some(name) = rest {
+            let item = convert(&Kind::of(&properties[name]), &flag_name(name), &value)?;
+            if let Some(Value::Array(list)) = input.get_mut(name) {
+                list.push(item);
+            }
+            continue;
+        }
         let Some(name) = slots.next() else {
             return Err(CliError::usage(format!("Unexpected argument {value:?}")).next(usage));
         };
         let kind = Kind::of(&properties[name]);
         let converted = match &kind {
-            Kind::Array(_) => Value::Array(vec![convert(&kind, &flag_name(name), &value)?]),
+            Kind::Array(_) => {
+                if slots.peek().is_none() {
+                    rest = Some(name);
+                }
+                Value::Array(vec![convert(&kind, &flag_name(name), &value)?])
+            }
             _ => convert(&kind, &flag_name(name), &value)?,
         };
         input.insert(name.clone(), converted);
@@ -355,6 +369,18 @@ mod tests {
         assert!(run(&["x", "y"]).unwrap_err().message.contains("Unexpected argument"));
         let unknown = run(&["x", "--tims", "2"]).unwrap_err();
         assert_eq!(unknown.next.as_deref(), Some("did you mean --times?"));
+    }
+
+    #[test]
+    fn a_last_list_takes_the_rest() {
+        let entry: Entry = serde_json::from_value(json!({
+            "name": "canvas_gen", "command": ["canvas", "gen"], "summary": "", "risk": "paid", "scope": "project",
+            "positional": ["nodes"],
+            "input": { "type": "object", "required": ["nodes"], "properties": { "nodes": { "type": "array", "items": { "type": "string" } } } }
+        }))
+        .unwrap();
+        let input = parse(&entry, &["a", "b", "c"].iter().map(|arg| arg.to_string()).collect::<Vec<_>>(), &Fake).unwrap();
+        assert_eq!(input, json!({ "nodes": ["a", "b", "c"] }));
     }
 
     #[test]
