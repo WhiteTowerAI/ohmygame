@@ -12,7 +12,7 @@ import { WindowDragRegion } from "./window-drag-region.js";
 import type { PluginMention, ProjectState, PromptAttachment, PromptImage, PromptMode } from "../shared/contracts.js";
 import type { PluginTryTarget } from "./plugin-try.js";
 import { pluginMentionToken } from "../shared/plugins.js";
-import { t } from "./i18n.js";
+import { reloadIfLanguageChanged, t } from "./i18n.js";
 import { createConversation, createProject, getProject, listPluginThemes, MODELS_CHANGED_EVENT, turnOnProjectPlugin } from "./api.js";
 import { syncPluginTheme } from "./appearance.js";
 import type { ComposerDraft } from "./composer.js";
@@ -76,9 +76,9 @@ function AppRoute({ navigation }: { navigation: ReturnType<typeof useAppNavigati
   if ((route.page === "home" || onboarding.replaying) && onboarding.state?.status === "pending") {
     return <Onboarding step={onboarding.state.step}
       replaying={onboarding.replaying}
-      onClose={onboarding.replaying ? onboarding.close : undefined}
-      onStepChange={(step) => onboarding.save({ status: "pending", step })}
-      onFinish={async (status) => { await onboarding.save({ status, step: onboarding.state?.step ?? "connect" }); navigate("#/"); }} />;
+      onClose={onboarding.replaying ? () => { onboarding.close(); reloadIfLanguageChanged(); } : undefined}
+      onStepChange={onboarding.changeStep}
+      onFinish={async (status) => { await onboarding.save({ status, step: onboarding.state?.step ?? "connect" }); navigate("#/"); reloadIfLanguageChanged(); }} />;
   }
   if (route.page === "home" && !onboarding.state) {
     return onboarding.error

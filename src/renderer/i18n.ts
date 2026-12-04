@@ -70,6 +70,16 @@ export let language: UiLanguage = resolveLanguage(
   readLanguagePreference(),
   systemLanguages(),
 );
+const loadedLanguage = language;
+
+/**
+ * Setup switches the language in place, but some labels are read once when
+ * their module loads (the settings sections, for one). Leaving setup in a new
+ * language reloads, so every screen speaks it.
+ */
+export function reloadIfLanguageChanged(): void {
+  if (language !== loadedLanguage) window.location.reload();
+}
 
 void i18next.init({
   lng: language,
