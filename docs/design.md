@@ -55,22 +55,24 @@ such as the pixel pup on first run.
 `--gray-*` ramp and `--hue-*`), semantic roles (`--color-*`, `--shadow-*`), and
 component values. Styles read semantic roles only. Dark is the default;
 `data-appearance="light"` and `data-palette` (neutral, warm, contrast) switch
-them. A plugin theme sets the primitives listed in `THEME_TOKENS`
+them. An element with its own `data-appearance`, such as a theme preview,
+resolves the roles again from its own primitives; give it `data-palette` too.
+A plugin theme sets the primitives listed in `THEME_TOKENS`
 (`src/shared/plugin-manifest.ts`).
 
-| Role      | Tokens                                                                                                                                                                    |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Surfaces  | `--color-app` (the window), `--color-stage` (behind a game or canvas), `--color-surface` (cards), `--color-surface-raised` (menus, popovers)                              |
-| States    | `--color-hover`, `--color-selected`, `--color-focus`                                                                                                                      |
-| Lines     | `--color-hairline` (between rows), `--color-border`, `--color-border-strong`                                                                                              |
-| Text      | `--color-text`, `--color-text-secondary`, `--color-text-tertiary`                                                                                                         |
-| Emphasis  | `--color-ink`, `--color-on-ink`, `--color-ink-hover`, `--color-accent`, `--color-on-accent`                                                                               |
-| Status    | `--color-success`, `--color-danger`, `--color-warning`                                                                                                                    |
-| Elevation | `--shadow-edge` (a card's 0.5px edge), `--shadow-raised` (the composer, project cards), `--shadow-float` (menus, popovers), `--shadow-overlay` (dialogs)                  |
-| Type      | `--text-xs` 11 · `--text-sm` 12 · `--text-md` 13 (body) · `--text-lg` 15 · `--text-title` 17 · `--text-xl` 20; `--weight-regular`, `--weight-medium`, `--weight-semibold` |
-| Shape     | `--radius-sm` 6 · `--radius-md` 8 · `--radius-lg` 12 · `--radius-pill`. A nested corner is the outer radius minus the padding between them.                               |
-| Motion    | `--ease-pk` (fades, presses), `--ease-spring` (things that move into place); `--duration-fast` 120ms, `--duration-reveal` 150ms, `--duration-base` 200ms                  |
-| Layers    | `--z-*`                                                                                                                                                                   |
+| Role      | Tokens                                                                                                                                                                                                                                                                                                                                  |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Surfaces  | `--color-app` (the window), `--color-stage` (behind a game or canvas), `--color-surface` (cards), `--color-surface-raised` (menus, popovers), `--color-fill` (a well inside a card, such as a tray or a pick list)                                                                                                                      |
+| States    | `--color-hover`, `--color-selected`, `--color-focus`                                                                                                                                                                                                                                                                                    |
+| Lines     | `--color-hairline` (between rows), `--color-border`, `--color-border-strong`                                                                                                                                                                                                                                                            |
+| Text      | `--color-text`, `--color-text-secondary`, `--color-text-tertiary`                                                                                                                                                                                                                                                                       |
+| Emphasis  | `--color-ink`, `--color-on-ink`, `--color-ink-hover`, `--color-accent`, `--color-on-accent`, `--color-accent-soft` (the tint behind a chosen tile or row)                                                                                                                                                                               |
+| Status    | `--color-success`, `--color-danger`, `--color-warning`                                                                                                                                                                                                                                                                                  |
+| Elevation | `--shadow-edge` (a card's 0.5px edge), `--shadow-raised` (the composer, project cards), `--shadow-float` (menus, popovers), `--shadow-overlay` (dialogs), `--shadow-surface` (first run only: its cards stand alone on the window, and theme previews draw a window)                                                                    |
+| Type      | `--text-xs` 11 · `--text-sm` 12 · `--text-md` 13 (body) · `--text-lg` 15 · `--text-title` 17 · `--text-xl` 20 · `--text-2xl` 24 (first run's titles); `--weight-regular`, `--weight-medium`, `--weight-semibold`                                                                                                                        |
+| Shape     | `--radius-sm` 6 · `--radius-md` 8 · `--radius-lg` 12 · `--radius-xl` 18 (first run's cards) · `--radius-pill`. A nested corner is the outer radius minus the padding between them.                                                                                                                                                      |
+| Motion    | `--ease-pk` (fades, presses), `--ease-spring` (things that move into place); `--duration-fast` 120ms, `--duration-reveal` 150ms, `--duration-base` 200ms                                                                                                                                                                                |
+| Layers    | `--z-*`, lowest first: `--z-dialog`, `--z-popover` (above dialogs, so a dialog's menu shows), `--z-picker`, `--z-app-overlay`, `--z-canvas-menu`, `--z-workspace-tool`, `--z-app-notice`, `--z-window-controls`, `--z-viewer`, `--z-toast`, `--z-tooltip`, `--z-runtime-notice`. Inside a component, small numbers order its own parts. |
 
 `bun run lint` fails when a stylesheet writes out a colour, font size, weight,
 radius, shadow or z-index beyond
