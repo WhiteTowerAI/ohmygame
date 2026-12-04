@@ -54,6 +54,27 @@ describe("before the engine runs", () => {
     expect(run({ home, env }, ["setup", "cursor"]).code).toBe(2);
   });
 
+  test("without Claude Code it says how to install it, and once it is there it works without a restart", () => {
+    const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-agent-")));
+    try {
+      const claude = path.join(other, "bin", "claude");
+      const env = { HOME: path.join(other, "user"), OMG_CLAUDE: claude, OMG_CODEX: path.join(other, "bin", "codex"), OMG_TEST_ENTRIES: "" };
+      expect(run({ home: other, env }, ["setup", "claude"]).stderr).toContain("Claude Code isn't on this computer yet; the Skill is ready for when it is. Install it with `curl -fsSL https://claude.ai/install.sh | bash`");
+      const game = path.join(other, "game");
+      expect(run({ home: other, env }, ["new", game]).code).toBe(0);
+      expect(run({ home: other, cwd: game, env }, ["chats"]).stdout).toContain("No coding agent is installed. Claude Code: curl -fsSL https://claude.ai/install.sh | bash; Codex: npm install -g @openai/codex.");
+      expect(run({ home: other, cwd: game, env }, ["chat", "send", "hi"])).toMatchObject({ code: 3, stderr: expect.stringContaining("Claude Code isn't installed on this computer. Install it with `curl -fsSL https://claude.ai/install.sh | bash`") });
+      // The person installs it; the engine that is already running finds it.
+      mkdirSync(path.dirname(claude), { recursive: true });
+      writeFileSync(claude, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-claude.ts"))} "$@"\n`, { mode: 0o755 });
+      expect(run({ home: other, env }, ["setup", "claude"]).stderr).not.toContain("isn't on this computer");
+      expect(run({ home: other, cwd: game, env }, ["chat", "send", "hi"])).toMatchObject({ code: 0, stdout: expect.stringContaining("You said: hi") });
+    } finally {
+      run({ home: other }, ["stop", "--no-start"]);
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
   test("--no-start fails as unavailable", () => {
     const result = omg("status", "--no-start");
     expect(result.code).toBe(3);

@@ -12,10 +12,10 @@ import { EngineError } from "../errors.ts";
 import type { EngineModule, ModuleContext } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
 import { applyCheckpoint, diff, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
-import { type AgentDriver, type DriverSession, IMAGE_TYPES } from "./driver.ts";
+import { type AgentDriver, type AgentInstall, type DriverSession, IMAGE_TYPES } from "./driver.ts";
 import { appendItem, appendMeta, CHATS_FOLDER, chatExists, createChat, listChats, readChat, type ChatMeta } from "./store.ts";
 
-export type { AgentDriver, DriverSession, DriverSink, StartOptions, UserMessage } from "./driver.ts";
+export type { AgentDriver, AgentInstall, DriverSession, DriverSink, StartOptions, UserMessage } from "./driver.ts";
 
 /** Without a message, an agent process stops after this long. */
 const IDLE_MS = 10 * 60_000;
@@ -88,6 +88,27 @@ export class Chats {
     return Object.keys(this.#drivers);
   }
 
+  /** Whether an agent's program is on this computer now. */
+  installed(agent: string): boolean {
+    return this.#drivers[agent]?.installed?.() ?? true;
+  }
+
+  /** The first agent that is installed, else the first. */
+  get defaultAgent(): string | undefined {
+    return this.agents.find((agent) => this.installed(agent)) ?? this.agents[0];
+  }
+
+  /** What to do about an agent that isn't installed: its official install command, then signing in. */
+  #notInstalled(agent: string): EngineError {
+    const driver = this.#drivers[agent]!;
+    const install = driver.install;
+    return new EngineError(
+      "unavailable",
+      `${driver.title} isn't installed on this computer.${install ? ` Install it with \`${install.command}\` (${install.url}), sign in with \`${install.signIn}\`, then try again.` : ""}`,
+      install ? { next: install.command } : {},
+    );
+  }
+
   list(project: string): ChatSummary[] {
     const stored = listChats(project).map((chat) => this.#chats.get(key(project, chat.meta.id))?.summary() ?? summaryOf(project, chat.meta, chat.updatedAt));
     return stored.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -124,11 +145,12 @@ export class Chats {
   #driver(agent: string | undefined): AgentDriver {
     if (!agent || !this.#drivers[agent])
       throw new EngineError("invalid_input", this.agents.length ? `No agent ${agent}; choose ${this.agents.join(" or ")}.` : "No coding agent can be used for chats yet.");
+    if (!this.installed(agent)) throw this.#notInstalled(agent);
     return this.#drivers[agent];
   }
 
   /** Makes a chat and starts its agent, so the first message doesn't wait for the agent to start. */
-  start(project: string, agent = this.agents[0], title = "", model?: string): Chat {
+  start(project: string, agent = this.defaultAgent, title = "", model?: string): Chat {
     this.#driver(agent);
     const id = randomBytes(4).toString("hex");
     const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}) });
@@ -267,6 +289,7 @@ export class Chats {
     if (chat.agent) return chat.agent;
     const driver = this.#drivers[chat.meta.agent];
     if (!driver) throw new EngineError("unavailable", `This chat's agent, ${chat.meta.agent}, can't be used here.`);
+    if (!this.installed(chat.meta.agent)) throw this.#notInstalled(chat.meta.agent);
     const ids = new Map<string, string>();
     const handle = { session: undefined as unknown as DriverSession, ids };
     // Reports from a process that has since been replaced are dropped. Drivers may report while starting.
@@ -509,7 +532,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       if (!chat) throw new EngineError("not_found", "This project has no chats yet.", { next: 'omg chat send "<message>"' });
       return chat;
     };
-    const agentInput = Type.Optional(Type.String({ description: `Which agent: ${chats.agents.join(", ") || "none yet"}; ${chats.agents[0] ?? "none"} by default` }));
+    const agentInput = Type.Optional(Type.String({ description: `Which agent: ${chats.agents.join(", ") || "none yet"}; the first installed one by default` }));
     const titleOf = (agent: string) => options.drivers[agent]?.title ?? agent;
     const modelInput = Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The agent's model, by its id (see `omg chat models`); kept for the chat's later messages" }));
 
@@ -527,7 +550,13 @@ export function chatModule(options: ChatOptions): EngineModule {
           const text = list.length
             ? list.map((chat) => `${chat.id}  ${chat.agent.padEnd(8)}  ${chat.status.padEnd(7)}  ${localTime(chat.updatedAt)}  ${chat.title || "(no messages)"}`).join("\n")
             : 'No chats yet. Start one with omg chat send "<message>".';
-          return { text, data: { chats: list, agents: chats.agents.map((name) => ({ name, title: titleOf(name) })) } };
+          const agents = chats.agents.map((name) => {
+            const install: AgentInstall | undefined = options.drivers[name]?.install;
+            return { name, title: titleOf(name), installed: chats.installed(name), ...(install ? { install } : {}) };
+          });
+          const missing = agents.filter((agent) => !agent.installed);
+          const notes = !missing.length ? "" : missing.length === agents.length ? `\n\nNo coding agent is installed. ${missing.map((agent) => `${agent.title}: ${agent.install?.command ?? "not installed"}`).join("; ")}.` : "";
+          return { text: text + notes, data: { chats: list, agents } };
         },
       }),
       defineEntry({
@@ -540,7 +569,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         experimental: true,
         input: Type.Object({ agent: agentInput }),
         async run(input) {
-          const agent = input.agent ?? chats.agents[0] ?? "";
+          const agent = input.agent ?? chats.defaultAgent ?? "";
           let models: ChatModel[];
           try {
             models = await chats.models(agent);

@@ -7,7 +7,7 @@
 // playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, and a chat with the test entries' fake agent:
 // an earlier turn written into its record, then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole; with OMG_SHOTS_GODOT=1 there is
-// also space-rocks, a Godot project whose web build fails.
+// also space-rocks, a Godot project whose web build fails; with OMG_SHOTS_NO_AGENT=1 no agent is installed.
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -29,7 +29,9 @@ const work = mkdtempSync(path.join(os.tmpdir(), "omg-web-shots-"));
 const bin = path.join(work, "bin");
 mkdirSync(bin);
 writeFileSync(path.join(bin, "godot"), `#!/bin/sh\nFAKE_GODOT_VERSION=4.6.1.stable.custom_build FAKE_GODOT_NO_TEMPLATES=1 exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-godot.ts"))} "$@"\n`, { mode: 0o755 });
-const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1" };
+const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1",
+  // Neither Claude Code nor Codex on this computer, for the chat's install help.
+  ...(process.env.OMG_SHOTS_NO_AGENT === "1" ? { OMG_TEST_ENTRIES: "", OMG_CLAUDE: path.join(work, "no-claude"), OMG_CODEX: path.join(work, "no-codex") } : {}) };
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();
 
 try {

@@ -7,7 +7,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { ChatModel } from "@omg/protocol";
-import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote } from "./driver.ts";
+import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound } from "./driver.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =
@@ -80,9 +80,14 @@ async function listModels(program: string, first: string[], start: Omit<StartOpt
   }
 }
 
+/** From github.com/openai/codex: npm works wherever Node does (Homebrew: `brew install --cask codex`). */
+export const CODEX_INSTALL: AgentInstall = { command: "npm install -g @openai/codex", url: "https://github.com/openai/codex", signIn: "codex login" };
+
 export function codexDriver(options: CodexOptions = {}): AgentDriver {
   return {
     title: "Codex",
+    install: CODEX_INSTALL,
+    installed: () => Boolean(options.command) || isFound(codexPath()),
     models(start) {
       const [program, ...first] = options.command ?? [codexPath()];
       return listModels(program!, first, start);

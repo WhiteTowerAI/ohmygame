@@ -6,13 +6,16 @@ import type { ChatAnswer, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatModel, Ch
 import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ago, fileUrl, onEvents, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, ChevronDown, ChevronRight, DangerCircle, FileText, History, type IconComponent, InfoCircle, Pencil, Plus, Search, Spinner, Stop, Terminal, Toolbox, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, DangerCircle, ExternalLink, FileText, History, type IconComponent, InfoCircle, Pencil, Plus, Search, Spinner, Stop, Terminal, Toolbox, WandSparkles, X } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
 import { Button, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
 
 interface Agent {
   name: string;
   title: string;
+  /** Whether its program is on this computer; the engine looks each time it lists chats. */
+  installed: boolean;
+  install?: { command: string; url: string; signIn: string };
 }
 
 export type ChatState = ReturnType<typeof useChat>;
@@ -48,6 +51,15 @@ export function useChat(client: EngineClient, root: string) {
   useEffect(() => {
     loadList().then((data) => setCurrent((chosen) => chosen ?? data.chats[0]?.id), fail);
   }, [loadList, fail]);
+
+  // Without an agent, the person is likely installing one in a terminal: look again when they come back.
+  const ready = useMemo(() => agents.filter((candidate) => candidate.installed), [agents]);
+  const checkAgain = useCallback(() => void loadList().catch(fail), [loadList, fail]);
+  useEffect(() => {
+    if (!agents.length || ready.length) return;
+    addEventListener("focus", checkAgain);
+    return () => removeEventListener("focus", checkAgain);
+  }, [agents.length, ready.length, checkAgain]);
 
   // The chosen chat: what it holds now, then what changes.
   useEffect(() => {
@@ -102,7 +114,7 @@ export function useChat(client: EngineClient, root: string) {
   );
 
   const chat = chats?.find((candidate) => candidate.id === current);
-  const agent = chat?.agent ?? newAgent ?? agents[0]?.name;
+  const agent = chat?.agent ?? newAgent ?? ready[0]?.name ?? agents[0]?.name;
   const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
   const model = picked && picked.chat === current ? picked.model : chat?.model;
 
@@ -139,6 +151,8 @@ export function useChat(client: EngineClient, root: string) {
   };
   return {
     agents,
+    ready,
+    checkAgain,
     chats,
     chat,
     current,
@@ -217,7 +231,7 @@ export function ChatPane({ state }: { state: ChatState }) {
   const waiting = items.find((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer);
 
   if (chats === undefined) return failed ? <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} /> : null;
-  if (!agents.length) return <Empty fill title={t("chat.noAgent")} description={t("chat.noAgentHint")} />;
+  if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
   return (
     <section className="agent-pane" aria-label={t("panels.chat")}>
       <div
@@ -457,6 +471,49 @@ function Steps({ steps }: { steps: Tool[] }) {
 }
 
 /** OhMyGame's approval card, above the composer while it waits. */
+/** Neither Claude Code nor Codex is on this computer: how to get one, from their own install commands. */
+function NoAgent({ agents, onCheck }: { agents: Agent[]; onCheck: () => void }) {
+  return (
+    <Empty
+      fill
+      title={t("chat.noAgent")}
+      description={t("chat.noAgentHint")}
+      action={
+        <div className="agent-install">
+          {agents.flatMap((agent) => (agent.install ? [<InstallRow key={agent.name} title={agent.title} install={agent.install} />] : []))}
+          <Button onClick={onCheck}>{t("chat.checkAgain")}</Button>
+        </div>
+      }
+    />
+  );
+}
+
+function InstallRow({ title, install }: { title: string; install: NonNullable<Agent["install"]> }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    await navigator.clipboard.writeText(install.command).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+  return (
+    <div className="agent-install-row">
+      <div className="agent-install-head">
+        <strong>{title}</strong>
+        <a href={install.url} target="_blank" rel="noreferrer">
+          {t("chat.installGuide")}
+          <ExternalLink size="sm" />
+        </a>
+      </div>
+      <div className="agent-install-command">
+        <code>{install.command}</code>
+        <IconButton size="sm" label={copied ? t("common.copied") : t("common.copy")} onClick={() => void copy()}>
+          {copied ? <Check size="md" /> : <Copy size="md" />}
+        </IconButton>
+      </div>
+    </div>
+  );
+}
+
 function Question({ item, agentTitle, onAnswer }: { item: ChatItem & { kind: "confirm" }; agentTitle: string; onAnswer: (question: string, answer: ChatAnswer) => void }) {
   return (
     <section className="questionnaire-card approval-card" aria-label={t("chat.approval")}>
@@ -694,10 +751,10 @@ function ModelSelector({ state }: { state: ChatState }) {
   const current = list.find((option) => option.id === model) ?? (model ? undefined : list.find((option) => option.default));
   const name = current?.title ?? model ?? t("chat.defaultModel");
   const items: MenuEntry[] = [];
-  if (!state.chat && state.agents.length > 1)
+  if (!state.chat && state.ready.length > 1)
     items.push(
       { heading: t("chat.agent") },
-      ...state.agents.map((option) => ({ label: option.title, checked: option.name === state.agent, radio: true, onSelect: () => state.chooseAgent(option.name) })),
+      ...state.ready.map((option) => ({ label: option.title, checked: option.name === state.agent, radio: true, onSelect: () => state.chooseAgent(option.name) })),
       "separator",
     );
   items.push({ heading: t("chat.modelOf", { agent: state.agentTitle }) });

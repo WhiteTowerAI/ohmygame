@@ -41,7 +41,33 @@ pub fn run(out: &Output, args: &[String]) -> Result<Exit, CliError> {
             exe.parent().map(Path::display).map(|dir| dir.to_string()).unwrap_or_default()
         ));
     }
+    if !agent_installed(agent, &home) {
+        let (title, command, url, sign_in) = if agent == "claude" {
+            let command = if cfg!(windows) { "irm https://claude.ai/install.ps1 | iex" } else { "curl -fsSL https://claude.ai/install.sh | bash" };
+            ("Claude Code", command, "https://code.claude.com/docs/en/setup", "claude")
+        } else {
+            ("Codex", "npm install -g @openai/codex", "https://github.com/openai/codex", "codex login")
+        };
+        out.note(&format!("{title} isn't on this computer yet; the Skill is ready for when it is. Install it with `{command}` ({url}), then sign in with `{sign_in}`."));
+    }
     Ok(Exit::Ok)
+}
+
+/// Whether the agent's program is where the engine looks for it (`findProgram` in the engine's chat/driver.ts):
+/// its OMG_ setting, the PATH, then the folders installers use.
+fn agent_installed(agent: &str, home: &Path) -> bool {
+    let name = if agent == "claude" { "claude" } else { "codex" };
+    if let Some(chosen) = std::env::var_os(if agent == "claude" { "OMG_CLAUDE" } else { "OMG_CODEX" }) {
+        return Path::new(&chosen).is_file();
+    }
+    let mut folders: Vec<PathBuf> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+    folders.push(home.join(".local/bin"));
+    if agent == "claude" {
+        folders.push(home.join(".claude/local"));
+    }
+    folders.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    let names: &[String] = &if cfg!(windows) { vec![format!("{name}.exe"), format!("{name}.cmd"), name.to_owned()] } else { vec![name.to_owned()] };
+    folders.iter().any(|folder| names.iter().any(|file| folder.join(file).is_file()))
 }
 
 fn home_dir() -> Result<PathBuf, CliError> {

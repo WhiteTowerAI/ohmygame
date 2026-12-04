@@ -58,7 +58,20 @@ export interface AgentDriver {
   start(options: StartOptions, sink: DriverSink): DriverSession;
   /** The models the agent offers this person, asked without a model request (so without cost). */
   models(options: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]>;
+  /** Whether its program is on this computer; asked each time, so installing one needs no restart. Absent: always. */
+  installed?(): boolean;
+  /** How a person gets it: the official install command, the page that explains it, and how to sign in after. */
+  install?: AgentInstall;
 }
+
+export interface AgentInstall {
+  command: string;
+  url: string;
+  signIn: string;
+}
+
+/** Whether `findProgram` found the program rather than falling back to its bare name. */
+export const isFound = (program: string): boolean => path.isAbsolute(program) && existsSync(program);
 
 /**
  * An agent's program: `override` (an `OMG_…` setting), else the PATH, else where installers usually put it, since

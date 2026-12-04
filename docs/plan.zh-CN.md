@@ -337,7 +337,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 - [x] **1. 代用一轮**：在系统临时目录里，只用网页（截图看）和真 Claude Code、Codex 各做一个游戏：一个 Phaser、一个 Godot；生成用 Codex Image。把每一处卡住、绕路、看不懂的记进 `experiments/M10-dogfood/RESULT.md`，按影响排序。2026-12-05 两组都做出能玩的游戏（226 s、273 s）；最大的问题是「Game」不跟着文件变、Godot 模板要在终端装、Claude Code 问了 9 次，见 [结果](../experiments/M10-dogfood/RESULT.md)。
 - [x] **2. 修代用的问题**：第 1 项里排在前面的，一项一个提交；改完重走对应的那一步。2026-12-05 完成：「Game」跟着文件刷新（新事件 `preview.changed`，Agent 干活时等这一轮完），启动不了的原因显示在游戏面板里、带「重试」；Godot 导出缺模板时自己下；试玩不算页面自己取消的请求；文件列表和每轮改动跳过 `.godot`；Claude Code 的说明让 `omg` 单独跑、用编辑工具改文件，加 `omg image cutout --max-size`。重走两组：问人 9 → 1、1 → 1，Codex + Godot 273 → 211 秒，两边「Game」都是新游戏（[结果](../experiments/M10-dogfood/RESULT.md#修完重走同一天)）。顺手修了 `omg new ~/…` 不跟测试的 HOME、在真家目录建了 `~/tilde`（已删）。
-- [ ] **3. 没装 Agent 的引导**：本机没有 Claude Code、Codex 时，对话页和 `omg setup` 说怎么装（官方的安装命令和链接，不替人装），装好以后不用重启引擎就能用。
+- [x] **3. 没装 Agent 的引导**：本机没有 Claude Code、Codex 时，对话页和 `omg setup` 说怎么装（官方的安装命令和链接，不替人装），装好以后不用重启引擎就能用。 2026-12-05 完成：驱动带 `installed()`（每次现查，和找程序同一套位置）和官方安装命令（Claude Code 的原生安装脚本、Codex 的 npm，各带说明页和登录命令）；`omg chats` 列出谁装了，没装时说怎么装；用没装的 Agent 发消息报 `unavailable` 并给出安装命令；默认 Agent 是第一个装了的。对话页没有 Agent 时列出两条安装命令（可复制）、说明链接和「重新检查」，窗口回到前台时自己再查；`omg setup` 装 Skill 时 Agent 不在就提示怎么装。`cli.test.ts` 走一遍：没装 → 提示 → 放上程序 → 同一个引擎直接能用。亮暗、手机看过。
 - [ ] **4. 示例游戏**：`omg new --example <名字>` 和新建对话框里的「示例」，从 ohmygame-examples 的发布下载（校验 SHA-256），和模板并列；不联网时说清楚。
 - [ ] **5. Aseprite 插件**：按 Godot 的路：`programs` 起 Aseprite，把 `.aseprite` 导出成精灵表和 JSON 放进 `assets/`；和旧版的 Skill 比。
 - [ ] **6. Tiled 插件**：模板（一张地图 + Phaser 读它）、`omg tiled export` 把 `.tmx` 导出成 JSON；没装 Tiled 时说清楚。
