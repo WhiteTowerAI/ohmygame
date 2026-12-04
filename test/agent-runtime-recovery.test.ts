@@ -23,6 +23,7 @@ import {
 import { stageSkills } from "../src/daemon/agent-runtimes/skills.js";
 import { loadProjectSkills } from "../src/daemon/agent-runtimes/project-skills.js";
 import {
+  descendantGroups,
   signalProcessTree,
   terminateProjectProcess,
 } from "../src/daemon/process-lifecycle.js";
@@ -188,6 +189,104 @@ it.skipIf(process.platform !== "win32")(
     }
   },
 );
+
+describe.skipIf(process.platform === "win32")("force-stopping a process tree", () => {
+  /** A parent whose child leads a process group of its own, as a PTY terminal does. */
+  async function parentOfDetachedChild(parentOnTerm = "") {
+    const parent = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const { spawn } = require("node:child_process");
+        const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+        ${parentOnTerm}
+        console.log(child.pid);
+        setInterval(() => {}, 1000);`,
+      ],
+      { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    const [line] = await once(parent.stdout!, "data");
+    const child = Number(String(line).trim());
+    cleanup.push(async () => {
+      for (const pid of [parent.pid!, child]) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+    });
+    return { parent, child };
+  }
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it("kills descendants that lead their own process group", async () => {
+    const { parent, child } = await parentOfDetachedChild();
+    expect(alive(child)).toBe(true);
+    await signalProcessTree(parent.pid!, true);
+    await vi.waitFor(() => expect(alive(child)).toBe(false));
+  });
+
+  it("leaves a process's descendants alone unless it still leads its own group", async () => {
+    // Not detached, so like a reused PID it leads no group.
+    const parent = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+        console.log(child.pid);
+        setInterval(() => {}, 1000);`,
+      ],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    const [line] = await once(parent.stdout!, "data");
+    const child = Number(String(line).trim());
+    cleanup.push(async () => {
+      for (const pid of [parent.pid!, child]) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+    });
+    await signalProcessTree(parent.pid!, true);
+    expect(alive(child)).toBe(true);
+  });
+
+  it("kills a group found earlier only while the same process is still in it", async () => {
+    const { parent, child } = await parentOfDetachedChild();
+    const earlier = await descendantGroups(parent.pid!);
+    expect([...earlier.keys()]).toEqual([child]);
+    const reused = new Map([[child, [{ pid: child, start: "an earlier process" }]]]);
+    await signalProcessTree(parent.pid!, true, { earlier: reused, leaderRunning: false });
+    expect(alive(child)).toBe(true);
+    await signalProcessTree(parent.pid!, true, { earlier, leaderRunning: false });
+    await vi.waitFor(() => expect(alive(child)).toBe(false));
+  });
+
+  it("still stops the process when the process list cannot be read", async () => {
+    const { parent } = await parentOfDetachedChild();
+    vi.mocked(execFile).mockImplementation(() => {
+      throw Object.assign(new Error("spawn EAGAIN"), { code: "EAGAIN" });
+    });
+    const closed = once(parent, "close");
+    await terminateProjectProcess(parent);
+    await closed;
+  });
+
+  it("kills them when the parent exits on its own while stopping", async () => {
+    const { parent, child } = await parentOfDetachedChild(
+      `process.on("SIGTERM", () => process.exit(0));`,
+    );
+    await terminateProjectProcess(parent);
+    expect(parent.exitCode).toBe(0);
+    await vi.waitFor(() => expect(alive(child)).toBe(false));
+  });
+});
 
 it("reclaims a verified orphan, preserving a live daemon and unrelated PID identities", async () => {
   const root = await folder();

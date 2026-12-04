@@ -302,9 +302,15 @@ startup races. Ignore late callbacks/results after settlement.
 Register children with desktop lifecycle management and persist verified
 owner/child process identities for standalone orphan recovery. Reclaim only
 verified orphans; preserve other live daemons' processes and directories.
-Delete generated configuration and Skills after the child stops. Process-group
-cleanup cannot reclaim unidentifiable processes or children that escape the
-group; it is not an OS-wide process supervisor or resource scheduler.
+Delete generated configuration and Skills after the child stops. On macOS and
+Linux a forced stop also kills the process groups of the child's descendants,
+such as Codex background terminals, which run on a PTY in a group of their own.
+A graceful stop signals only the child's group so the CLI can end them itself;
+the descendants' groups are noted before it, because once the child exits they
+belong to init and can no longer be found from it. Cleanup still cannot reclaim
+unidentifiable processes, or descendants orphaned before anything stopped them,
+for example when the app and daemon die and the CLI dies before them; it is not
+an OS-wide process supervisor or resource scheduler.
 
 ### User input lifecycle
 

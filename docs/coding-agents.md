@@ -394,7 +394,9 @@ Each stdin stays open for the session. A CLI that no message has used for ten mi
 injection is excluded because concurrent file writes cannot provide an
 independent checkpoint before delivery. Processes run in their
 own process group, are registered with the desktop app for crash cleanup, and
-are stopped when the daemon closes.
+are stopped when the daemon closes. On macOS and Linux, forcing a stop also
+kills descendants that lead a group of their own, such as Codex background
+terminals.
 
 The timeline shows retries reported by the CLI, with attempt counts when
 available. Retry notices are live activity. Codex terminal error notifications
