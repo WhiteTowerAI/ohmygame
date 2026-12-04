@@ -35,6 +35,16 @@ Newest first. Each entry: the decision, why, and what it replaces.
   for calls made from a chat (`OMG_CHAT`, forwarded by `omg` as a header),
   the `paid`/`public` entries' previews: there `--yes` doesn't count and the
   person decides. A UX rule, not a security boundary.
+- **`--wait 0` exits 0 when the work started; exit 5 stays "waited and it's
+  still running".** Asking not to wait and getting a job is success; in a
+  chat a non-zero exit shows as a failed step (H9 comparison). `omg job
+  wait|get|cancel` take several ids with one shared wait, so waiting for
+  three images is one `omg` command an agent's allow rule covers.
+- **A paid entry may say what it runs on (`cost`): model, whether it is free
+  for the person, and who pays.** The chat card for a free one says
+  "Generate" instead of "Spend credits". Bridged generations ask the old
+  app's `inspect_media_models`; it knows no prices, so a paid model's card
+  says which account pays and that the price isn't known.
 - **Paid asks in a chat can be answered "Always"; public ones can't.**
   "Always" allows that entry for the rest of the chat (kept in memory while
   the engine runs) and answers the chat's other open asks for it, so three

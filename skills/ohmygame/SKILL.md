@@ -38,7 +38,7 @@ words joined with `_` (`omg gen image` is `gen_image`, `omg job wait` is
   `omg gen image "…" --save-as assets/ship.png`. The output names both files;
   the extension follows the real file type, so use the name it prints.
 - Several assets: start each with `--wait 0` (each prints a job id at once),
-  then `omg job wait <id>` for each. They generate side by side.
+  then one `omg job wait <id> <id> …` for all of them. They generate side by side.
 - Objects (for example a specific model) go in as JSON:
   `--input '{"imageModel":{"provider":"…","id":"…"}}'`.
 

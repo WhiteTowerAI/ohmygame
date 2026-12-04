@@ -33,7 +33,8 @@ export function describeTool(name: string, input: Message, cwd: string): string 
   };
   switch (name) {
     case "Bash":
-      return `Ran ${line(input.command)}`;
+      // A command over several lines (`\` continuations, a script in quotes) reads as one.
+      return `Ran ${line(String(input.command ?? "").replace(/\\\n/g, " ").replace(/\s+/g, " "))}`;
     case "Write":
       return `Wrote ${file(input.file_path)}`;
     case "Edit":

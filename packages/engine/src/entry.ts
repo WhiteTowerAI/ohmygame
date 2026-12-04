@@ -29,9 +29,20 @@ interface EntrySpecBase<S extends TObject> {
   run(input: Static<S>, context: CallContext): Promise<CallResult>;
 }
 
-/** A public entry must say what it would do before it does it. */
+/** What a paid call would run on, for the person asked to say yes to it. */
+export interface Cost {
+  /** The model, as people know it. */
+  model: string;
+  /** True when it costs nothing beyond what the person already pays for (an agent CLI's plan, a free quota). */
+  free: boolean;
+  /** One sentence on who pays and how much, as far as it is known. */
+  note: string;
+}
+
+/** A public entry must say what it would do before it does it; a paid one may say what it would cost. */
 export type EntrySpec<S extends TObject> =
-  | (EntrySpecBase<S> & { risk: Exclude<Risk, "public">; preview?: undefined })
+  | (EntrySpecBase<S> & { risk: "paid"; preview?: undefined; cost?(input: Static<S>, context: CallContext): Promise<Cost | undefined> })
+  | (EntrySpecBase<S> & { risk: Exclude<Risk, "public" | "paid">; preview?: undefined })
   | (EntrySpecBase<S> & { risk: "public"; preview(input: Static<S>, context: CallContext): Promise<ConfirmBody> });
 
 export interface Entry {
@@ -39,6 +50,7 @@ export interface Entry {
   schema: TObject;
   run(input: unknown, context: CallContext): Promise<CallResult>;
   preview?(input: unknown, context: CallContext): Promise<ConfirmBody>;
+  cost?(input: unknown, context: CallContext): Promise<Cost | undefined>;
 }
 
 export function defineEntry<S extends TObject>(spec: EntrySpec<S>): Entry {
@@ -60,5 +72,6 @@ export function defineEntry<S extends TObject>(spec: EntrySpec<S>): Entry {
     ...(spec.risk === "public"
       ? { preview: (input: unknown, context: CallContext) => spec.preview(input as Static<S>, context) }
       : {}),
+    ...(spec.risk === "paid" && spec.cost ? { cost: (input: unknown, context: CallContext) => spec.cost!(input as Static<S>, context) } : {}),
   };
 }

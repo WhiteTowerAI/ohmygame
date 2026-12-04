@@ -35,6 +35,10 @@ export function testEntries(): Entry[] {
       scope: "global",
       positional: ["ms"],
       input: Type.Object({ ms: Type.Integer({ minimum: 0, maximum: 60_000, description: "How long to take" }) }),
+      // A paid entry that can say what it runs on, as generations do; 0 ms is free.
+      async cost(input) {
+        return input.ms === 0 ? { model: "Test model", free: true, note: "Free: it does nothing." } : { model: "Test model", free: false, note: "It spends nothing real." };
+      },
       async run(input, context) {
         const steps = 4;
         for (let step = 1; step <= steps; step++) {

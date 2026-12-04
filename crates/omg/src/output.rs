@@ -176,7 +176,7 @@ impl Output {
             self.json_line(&value);
         } else {
             let progress = job["progress"]["message"].as_str().map(|message| format!(" ({message})")).unwrap_or_default();
-            self.data(&format!("Still running: job {id}{progress}"));
+            self.data(&format!("Running as job {id}{progress}"));
             self.note(&format!("{} omg job wait {id}", self.paint("2", "next:")));
         }
         Exit::Running

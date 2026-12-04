@@ -182,8 +182,10 @@
 
 ## 接下来
 
-- `omg job wait` 一次收多个任务号，让「等几张图」是一条 `omg` 命令（第 3 条）。
-- 定 `--wait 0` 的退出码在对话里怎么显示（第 4 条）。
-- 生成卡片写明模型和价钱，不花钱的不说「Spend credits」（第 5 条）。
+- `omg job wait` 一次收多个任务号，让「等几张图」是一条 `omg` 命令（第 3 条）。M7 任务 2 做了。
+- 定 `--wait 0` 的退出码在对话里怎么显示（第 4 条）。M7 任务 2：起了任务就退出 0。
+- 生成卡片写明模型和价钱，不花钱的不说「Spend credits」（第 5 条）。M7 任务 2：写模型和谁付钱；旧版没有价钱。
+
+M7 任务 2 改完后用 Claude Code 再跑一次（`compare.ts claude`，2026-12-04）：175 s，14 步，没有一步显示失败（以前每个 `--wait 0` 一步红）；三张图用一条 `omg job wait <id> <id> <id>` 等；生成卡片写「Generate」和「Codex Image. No extra cost: it runs on your own agent sign-in.」，点一次「Always」答掉三张。问了 5 次，比上次的 3 次多：4 次是 Claude Code 问自己的命令（多行起三张图、`rm game.js && omg job wait …`、`python3` 查透明、`sed` 改大小），每次跑法不同，这和 `omg` 无关。还发现多行命令的卡片标题只剩 `Run \`，当场改成把命令接成一行。
 - 选模型、拖图片进来：按 H9 任务 1 的表，用户要了再做。
 

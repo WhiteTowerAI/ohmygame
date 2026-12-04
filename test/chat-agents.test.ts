@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 
 import { type AgentDriver, chatModule, claudeDriver, codexDriver, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
+import { describeTool } from "../packages/engine/src/chat/claude.ts";
 import type { ChatItem, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -182,7 +183,7 @@ describe.each(AGENTS)("$title", (agent) => {
   // Calls an agent makes from a chat.
   test("spending from a chat waits for the person there, whatever the agent passes", async () => {
     const yes = await sendAndAsk("spend some money");
-    expect(yes.question).toMatchObject({ title: "Spend credits: omg test slow", always: true });
+    expect(yes.question).toMatchObject({ title: "Spend credits: omg test slow", detail: "Test model. It spends nothing real.", always: true });
     await client.run("chat_answer", { question: yes.question.id, answer: "yes" });
     expect(await yes.finish()).toMatch(agent.spent);
 
@@ -205,23 +206,32 @@ describe.each(AGENTS)("$title", (agent) => {
     // An agent starts several generations at once (H9): each asks, and one "always" covers them all.
     const turn = await client.call("chat_send", { text: "slow" }, { wait: 0 });
     const { id } = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0]!;
-    const spend = () =>
+    const spend = (ms = 10) =>
       fetch(`${engine.url}/v1/call/test_slow`, {
         method: "POST",
         headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(project), "x-omg-chat": id },
-        body: JSON.stringify({ ms: 10 }),
+        body: JSON.stringify({ ms }),
       }).then((response) => response.json());
-    const both = Promise.all([spend(), spend()]);
+    const openQuestions = async () => ((await client.run("chat_show")).data as { items: ChatItem[] }).items.filter((item) => item.kind === "confirm" && !item.answer);
+    // A call that costs nothing beyond what the person has says so, and names its model.
+    const free = spend(0);
     let open: ChatItem[] = [];
+    for (let tries = 0; tries < 500 && !open.length; tries++) open = await openQuestions();
+    expect(open[0]).toMatchObject({ title: "Generate: omg test slow", detail: "Test model. Free: it does nothing." });
+    await client.run("chat_answer", { question: open[0]!.id, answer: "yes" });
+    expect(await free).toMatchObject({ ok: true });
+
+    const both = Promise.all([spend(), spend()]);
+    open = [];
     for (let tries = 0; tries < 500 && open.length < 2; tries++) {
       await new Promise((resolve) => setTimeout(resolve, 10));
-      open = ((await client.run("chat_show")).data as { items: ChatItem[] }).items.filter((item) => item.kind === "confirm" && !item.answer);
+      open = await openQuestions();
     }
     expect(open).toHaveLength(2);
     await client.run("chat_answer", { question: open[0]!.id, answer: "always" });
     expect(await both).toMatchObject([{ ok: true }, { ok: true }]);
     const { items } = (await client.run("chat_show")).data as { items: ChatItem[] };
-    expect(items.filter((item) => item.kind === "confirm").map((item) => item.kind === "confirm" && item.answer)).toEqual(["always", "always"]);
+    expect(items.filter((item) => item.kind === "confirm").map((item) => item.kind === "confirm" && item.answer)).toEqual(["yes", "always", "always"]);
     await client.run("chat_stop");
     if ("job" in turn) await client.job(turn.job.id, 10_000);
   });
@@ -241,4 +251,10 @@ describe.each(AGENTS)("$title", (agent) => {
     // Without the header, --yes still works as before.
     expect((await client.run("test_publish", { title: "x" }, { yes: true })).text).toBe("Published “x”.");
   });
+});
+
+test("a Claude Code command over several lines is named on one line", () => {
+  // H9 (M7): a card read only `Run \` for three generations started on continued lines.
+  expect(describeTool("Bash", { command: 'omg gen image "a ship" --wait 0 && \\\n  omg gen image "a foe" --wait 0' }, "/game")).toBe('Ran omg gen image "a ship" --wait 0 && omg gen image "a foe" --wait 0');
+  expect(describeTool("Bash", { command: 'python3 -I -c "\nfrom PIL import Image\nprint(1)"' }, "/game")).toBe('Ran python3 -I -c " from PIL import Image print(1)"');
 });

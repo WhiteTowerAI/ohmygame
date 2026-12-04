@@ -29,6 +29,7 @@ const note = (line: string) => appendFileSync(calls, `${line}\n`);
 const TOOLS = [
   { name: "list_projects", description: "List OhMyGame projects.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "list_background_removal_models", description: "List available background removal models.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+  { name: "generate_audio", description: "Generate a sound.", inputSchema: { type: "object", properties: { prompt: { type: "string" }, kind: { type: "string" } }, additionalProperties: false } },
   { name: "generate_3d_asset", description: "Generate a 3D model.", inputSchema: { type: "object", properties: { prompt: { type: "string" } }, additionalProperties: false } },
   { name: "get_job", description: "Report a job.", inputSchema: { type: "object", properties: { jobId: { type: "string" } }, required: ["jobId"] } },
   { name: "wait_job", description: "Wait for a job.", inputSchema: { type: "object", properties: { jobId: { type: "string" }, timeoutSeconds: { type: "integer" } }, required: ["jobId"] } },
@@ -47,6 +48,7 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  { name: "inspect_media_models", description: "Inspect the effective generation model.", inputSchema: { type: "object", properties: { media: { type: "string" }, kind: { type: "string" }, model: { type: "object" } }, required: ["media"] } },
   { name: "asset_search", description: "Search asset sources.", inputSchema: { type: "object", properties: { query: { type: "string" } } } },
   { name: "game_use", description: "Play the game in the desktop app.", inputSchema: { type: "object", properties: {} } },
   { name: "mystery_tool", description: "Something new in the old app. Works like generate_image.", inputSchema: { type: "object", properties: {} } },
@@ -101,6 +103,17 @@ async function call(session: { projectId?: string }, name: string, args: Record<
   if (name === "canvas_edit" || name === "generate_canvas_media") {
     const done = name === "canvas_edit" ? canvasEdit(project.workspacePath, args) : await generateCanvasMedia(project.workspacePath, args);
     return text(done.text, done.isError);
+  }
+  if (name === "inspect_media_models") {
+    // Images run on Codex Image (the local Codex CLI), audio on a paid provider; one account model is free.
+    const models = [
+      { provider: "codex-cli", id: "codex-image", name: "Codex Image" },
+      { provider: "elevenlabs", id: "sound-effects", name: "Sound Effects" },
+      { provider: "ohmygame", id: "flux", name: "Flux · Free" },
+    ];
+    const effective = models[args.media === "audio" ? 1 : 0];
+    const asked = args.model as { provider: string; id: string } | undefined;
+    return text(JSON.stringify({ effective, ...(asked ? { model: models.find((model) => model.provider === asked.provider && model.id === asked.id) ?? null } : {}) }));
   }
   if (name === "asset_search") return text(`Tool asset_search is not available for project ${project.name} (web-game).`, true);
   if (name === "generate_image") {

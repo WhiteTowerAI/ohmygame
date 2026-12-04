@@ -54,6 +54,23 @@ describe("legacy bridge", () => {
     expect((await client().run("legacy_list_background_removal_models", {})).text).toContain("`omg image cutout <file>`");
   });
 
+  test("a generation says which model it would use and who pays, for the card in a chat", async () => {
+    await commands();
+    await client().run("project_init", {});
+    const cost = (name: string, input: Record<string, unknown>) =>
+      engine.catalog.get(name)!.cost!(input, { cwd: game, home, signal: new AbortController().signal, progress: () => {} });
+    expect(await cost("legacy_generate_image", { prompt: "a ship" })).toEqual({ model: "Codex Image", free: true, note: "No extra cost: it runs on your own agent sign-in." });
+    expect(await cost("legacy_generate_image", { prompt: "a ship", imageModel: { provider: "ohmygame", id: "flux" } })).toMatchObject({ model: "Flux · Free", free: true });
+    expect(await cost("legacy_generate_audio", { prompt: "a jump" })).toEqual({
+      model: "Sound Effects (elevenlabs)",
+      free: false,
+      note: "Your elevenlabs account pays for it; OhMyGame doesn't know the price.",
+    });
+    // A model the old app doesn't know is still named; nothing is said to be free.
+    expect(await cost("legacy_generate_image", { prompt: "a ship", imageModel: { provider: "acme", id: "x" } })).toMatchObject({ model: "x (acme)", free: false });
+    expect(engine.catalog.get("legacy_canvas_edit")!.cost).toBeUndefined();
+  });
+
   test("--save-as copies a generation into the project, keeping its extension", async () => {
     await commands();
     await client().run("project_init", {});

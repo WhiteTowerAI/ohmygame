@@ -1,6 +1,6 @@
 export { EntryCatalog, flagName } from "./catalog.ts";
 export { ENGINE_VERSION, EngineRunningError, startEngine, type EngineOptions, type RunningEngine } from "./engine.ts";
-export { defineEntry, type CallContext, type Entry, type EntrySpec } from "./entry.ts";
+export { defineEntry, type CallContext, type Cost, type Entry, type EntrySpec } from "./entry.ts";
 export { EngineError, errorBody } from "./errors.ts";
 export { EventLog } from "./events.ts";
 export { Jobs } from "./jobs.ts";

@@ -5,7 +5,7 @@ import path from "node:path";
 import type { CallResult, Risk, Scope } from "@omg/protocol";
 import { Type } from "typebox";
 import type { Config } from "../config.ts";
-import { defineEntry, type CallContext, type Entry } from "../entry.ts";
+import { defineEntry, type CallContext, type Cost, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { LegacyDaemon, sourceCommand, type LegacyRunning } from "./daemon.ts";
@@ -27,6 +27,8 @@ interface Mapping {
   transparent?: boolean;
   /** What to say instead of an empty JSON list. */
   empty?: string;
+  /** The kind `inspect_media_models` takes, to tell the person in a chat which model a generation uses. */
+  media?: "image" | "video" | "audio" | "3d" | "animation";
 }
 
 /** How each old tool appears in Next. Tools not listed here appear under `omg legacy`. */
@@ -35,11 +37,11 @@ const MAPPINGS: Record<string, Mapping | "hidden"> = {
   get_project: { command: ["project", "show"], risk: "read" },
   project_guide: { command: ["project", "guide"], risk: "read", positional: ["topic"] },
   inspect_media_models: { command: ["models"], risk: "read", positional: ["media"] },
-  generate_image: { command: ["gen", "image"], risk: "paid", positional: ["prompt"], saves: true, transparent: true },
-  generate_video: { command: ["gen", "video"], risk: "paid", positional: ["prompt"], saves: true },
-  generate_3d_asset: { command: ["gen", "3d"], risk: "paid", positional: ["prompt"], saves: true },
-  animate_3d_asset: { command: ["gen", "animate"], risk: "paid", positional: ["modelPath"], saves: true },
-  generate_audio: { command: ["gen", "audio"], risk: "paid", positional: ["prompt"], saves: true },
+  generate_image: { command: ["gen", "image"], risk: "paid", positional: ["prompt"], saves: true, transparent: true, media: "image" },
+  generate_video: { command: ["gen", "video"], risk: "paid", positional: ["prompt"], saves: true, media: "video" },
+  generate_3d_asset: { command: ["gen", "3d"], risk: "paid", positional: ["prompt"], saves: true, media: "3d" },
+  animate_3d_asset: { command: ["gen", "animate"], risk: "paid", positional: ["modelPath"], saves: true, media: "animation" },
+  generate_audio: { command: ["gen", "audio"], risk: "paid", positional: ["prompt"], saves: true, media: "audio" },
   remove_image_background: { command: ["image", "remove-bg"], risk: "paid", positional: ["sourcePath"], saves: true },
   list_background_removal_models: {
     command: ["image", "bg-models"],
@@ -202,6 +204,7 @@ function toolEntry(tool: McpTool, client: LegacyMcpClient, register: Register): 
     positional: (known.positional ?? []).filter((name) => name in properties) as never[],
     input: { type: "object", ...schema } as unknown as ReturnType<typeof Type.Object>,
     ...(known.experimental ? { experimental: true } : {}),
+    ...(known.media && known.risk === "paid" ? { cost: (input: Record<string, unknown>, context: CallContext) => costOf(client, register, known.media!, input, context) } : {}),
     run: async (input, context) => {
       const { [SAVE_AS]: saveAs, [TRANSPARENT]: transparent, ...rest } = input as Record<string, unknown>;
       if (transparent === true && typeof rest.prompt === "string") rest.prompt = `${rest.prompt.trim().replace(/[.\s]*$/, ".")} ${ON_MAGENTA}`;
@@ -211,6 +214,32 @@ function toolEntry(tool: McpTool, client: LegacyMcpClient, register: Register): 
     },
   });
   return entry;
+}
+
+/**
+ * The model a generation would use, as the old app picks it: the one the input names, or the project's default.
+ * The old app knows no prices, so the note says who pays.
+ */
+async function costOf(client: LegacyMcpClient, register: Register, media: NonNullable<Mapping["media"]>, input: Record<string, unknown>, context: CallContext): Promise<Cost | undefined> {
+  const named = Object.values(input).find((value): value is { provider: string; id: string } => {
+    const ref = value as { provider?: unknown; id?: unknown } | null;
+    return typeof ref === "object" && ref !== null && typeof ref.provider === "string" && typeof ref.id === "string";
+  });
+  const query = { media, ...(media === "audio" && typeof input.kind === "string" ? { kind: input.kind } : {}), ...(named ? { model: { provider: named.provider, id: named.id } } : {}) };
+  const details = JSON.parse((await callTool(client, register, "inspect_media_models", query, context, false)).text) as { effective?: ModelInfo | null; model?: ModelInfo | null };
+  const model = named ? (details.model ?? { ...named, name: named.id }) : details.effective;
+  return model ? describeCost(model) : undefined;
+}
+
+type ModelInfo = { provider: string; id: string; name?: string };
+
+export function describeCost(model: ModelInfo): Cost {
+  const name = model.name ?? model.id;
+  // The old app runs these through an agent CLI the person signed in to (Codex Image is `codex-cli`).
+  if (model.provider.endsWith("-cli")) return { model: name, free: true, note: "No extra cost: it runs on your own agent sign-in." };
+  // Account models come with a free quota, and the old app names them so.
+  if (/·\s*Free$/.test(name)) return { model: name, free: true, note: "Free within your OhMyGame account's quota." };
+  return { model: `${name} (${model.provider})`, free: false, note: `Your ${model.provider} account pays for it; OhMyGame doesn't know the price.` };
 }
 
 /**

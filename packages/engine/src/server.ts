@@ -151,10 +151,15 @@ export function createEngineServer(options: ServerOptions): Server {
       name,
       async (signal, progress, jobId) => {
         if (askFirst) {
-          const preview = entry.preview ? await entry.preview(input, { ...base, signal, progress: () => {} }) : undefined;
-          const title = `${entry.descriptor.risk === "paid" ? "Spend credits" : "Make public"}: omg ${entry.descriptor.command.join(" ")}${subject ? ` "${subject.length > 80 ? `${subject.slice(0, 79)}…` : subject}"` : ""}`;
+          const context = { ...base, signal, progress: () => {} };
+          const preview = entry.preview ? await entry.preview(input, context) : undefined;
+          // What it runs on, when the entry can tell; a card without it still asks, as for spending.
+          const cost = entry.cost ? await entry.cost(input, context).catch(() => undefined) : undefined;
+          const verb = entry.descriptor.risk === "public" ? "Make public" : cost?.free ? "Generate" : "Spend credits";
+          const title = `${verb}: omg ${entry.descriptor.command.join(" ")}${subject ? ` "${subject.length > 80 ? `${subject.slice(0, 79)}…` : subject}"` : ""}`;
+          const detail = preview?.text ?? (cost ? `${cost.model}. ${cost.note}` : undefined);
           progress("Waiting for the person to answer in the chat");
-          const yes = await askFirst({ chat: chat!, cwd, entry: entry.descriptor, title, ...(preview ? { detail: preview.text } : {}), signal });
+          const yes = await askFirst({ chat: chat!, cwd, entry: entry.descriptor, title, ...(detail ? { detail } : {}), signal });
           if (!yes) throw new EngineError("failed", "The person said no in the chat. Don't try this again unless they ask for it.");
         }
         return entry.run(input, { ...base, signal, progress, jobId });

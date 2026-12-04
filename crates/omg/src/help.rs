@@ -15,7 +15,7 @@ pub const GLOBAL_FLAGS: &str = "Flags for every command:
 const BUILTINS: &str = "Built in:
   call <entry> [flags]   Call an entry by name
   schema <command>       Print an entry's descriptor and input schema
-  job wait|get|cancel <id>
+  job wait|get|cancel <id>...  Wait for, show or cancel jobs (one shared wait)
   serve                  Run the engine in this terminal
   setup claude|codex     Teach an agent to use omg (installs a Skill; Codex also gets MCP)
   mcp                    Serve the commands as MCP tools over stdio (for Codex)

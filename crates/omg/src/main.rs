@@ -16,7 +16,7 @@ use output::{CliError, Exit, Output};
 use protocol::{Catalog, Entry, CATALOG_FILE, PROTOCOL_VERSION};
 use serde_json::Value;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{env, fs};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -232,7 +232,9 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
         client.set_endpoint(engine::reconnect(home)?);
         reply = client.call(&entry.name, &input, globals.yes, globals.wait);
     }
-    answer(out, reply, &entry.risk)
+    // `--wait 0` asks to start the work and go on: a job still running is what was asked for.
+    let exit = answer(out, reply, &entry.risk)?;
+    Ok(if exit == Exit::Running && globals.wait.is_zero() { Exit::Ok } else { exit })
 }
 
 fn answer(out: &Output, reply: Reply, risk: &str) -> Result<Exit, CliError> {
@@ -258,20 +260,26 @@ fn answer(out: &Output, reply: Reply, risk: &str) -> Result<Exit, CliError> {
 }
 
 fn job(out: &Output, globals: &Globals, home: &Path, rest: &[String]) -> Result<Exit, CliError> {
-    let usage = || CliError::usage("Usage: omg job wait|get|cancel <id>");
-    let (action, id) = match rest {
-        [action, id] => (action.as_str(), id),
+    let usage = || CliError::usage("Usage: omg job wait|get|cancel <id>...");
+    let (action, ids) = match rest {
+        [action, ids @ ..] if !ids.is_empty() && ["wait", "get", "cancel"].contains(&action.as_str()) => (action.as_str(), ids),
         _ => return Err(usage()),
     };
     let endpoint = engine::connect(home, false).map_err(|error| CliError { message: format!("{} Jobs end when the engine stops.", error.message), ..error })?;
     let client = Client::new(endpoint, globals.wait);
-    let reply = match action {
-        "wait" => client.job(id, globals.wait),
-        "get" => client.job(id, Duration::ZERO),
-        "cancel" => client.cancel(id),
-        _ => return Err(usage()),
-    };
-    answer(out, reply, "read")
+    // Several jobs share one wait: they run side by side, so waiting for each in turn costs the longest.
+    let deadline = Instant::now() + globals.wait;
+    let mut exits = Vec::new();
+    for id in ids {
+        let reply = match action {
+            "wait" => client.job(id, deadline.saturating_duration_since(Instant::now())),
+            "get" => client.job(id, Duration::ZERO),
+            _ => client.cancel(id),
+        };
+        exits.push(answer(out, reply, "read")?);
+    }
+    // A failure says the most, then a job still running.
+    Ok(exits.iter().copied().find(|exit| !matches!(exit, Exit::Ok | Exit::Running)).or_else(|| exits.iter().copied().find(|exit| *exit == Exit::Running)).unwrap_or(Exit::Ok))
 }
 
 fn schema(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Result<Exit, CliError> {

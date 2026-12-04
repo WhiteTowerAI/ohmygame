@@ -118,6 +118,17 @@ describe("with the engine", () => {
     expect(omg("job", "wait", job.id)).toMatchObject({ code: 0, stdout: "Done after 800 ms" });
   });
 
+  test("--wait 0 starts work and exits 0; one job wait takes several jobs", () => {
+    const ids = ["600", "900"].map((ms) => {
+      const started = omg("test", "slow", "--ms", ms, "--wait", "0");
+      expect(started).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Running as job \S+/) });
+      return /job (\S+)/.exec(started.stdout)![1]!;
+    });
+    expect(omg("job", "get", ...ids).code).toBe(5);
+    expect(omg("job", "wait", ...ids)).toMatchObject({ code: 0, stdout: "Done after 600 ms\nDone after 900 ms" });
+    expect(omg("job", "get", ids[0]!, "missing").code).toBe(1);
+  });
+
   test("engine error codes become exit codes", () => {
     expect(omg("test", "fail", "--code", "auth_required")).toMatchObject({ code: 4, stderr: expect.stringContaining("next: omg login") });
     expect(omg("test", "fail", "--code", "unavailable").code).toBe(3);
