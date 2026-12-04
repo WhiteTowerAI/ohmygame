@@ -58,6 +58,8 @@
   --color-text-tertiary: var(--gray-8);
   --color-ink: var(--gray-12);
   --color-on-ink: var(--gray-0);
+  /* ink under the pointer: the solid button's hover */
+  --color-ink-hover: #ffffff;
   --color-grid-dot: #333333;
   /* the keyboard focus ring: neutral, so it reads as "here", not as a state */
   --color-focus: color-mix(in srgb, var(--gray-12) 70%, transparent);
@@ -192,6 +194,7 @@
   --color-grid-dot: #dedede;
   --color-focus: color-mix(in srgb, var(--gray-12) 70%, transparent);
   --color-control-thumb: #ffffff;
+  --color-ink-hover: #111111;
   --color-segment: var(--gray-2);
   --shadow-segment: 0 1px 2px rgb(0 0 0 / 8%), 0 0 0 0.5px rgb(0 0 0 / 6%);
   --shadow-ring: rgb(0 0 0 / 12%);
