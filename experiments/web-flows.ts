@@ -7,7 +7,8 @@
 // Always: New game, then Playtest, then chatting with the test entries' fake
 // agent (streaming, a question, tool steps, stop, a message from `omg chat`, a
 // second chat), then the canvas (Next's own, with a fake Codex and the fake old daemon's models), then a paid job shows as generating, then signing in by
-// emailed code (against a fake sign-in service) and out again.
+// emailed code (against a fake sign-in service) and out again, then a project card's menu (rename, duplicate,
+// remove from the list), then sharing.
 // --lan: also pairs a phone-sized browser over this computer's real network
 // address (by QR link and by typed code), plays through it, unpairs. The
 // listener is gone when the script ends.
@@ -409,6 +410,31 @@ try {
   await chinese.screenshot({ path: path.join(out, "zh-phone.png") });
   await chinese.close();
   step("Chinese: Settings switch the language and back to the system's; a browser in Chinese starts in it (dark, light, phone)");
+
+  // A project's menu: rename it, duplicate it, take the copy off the list (its folder stays).
+  omg(["new", path.join(work, "third")]);
+  await page.goto(new URL("/", page.url()).href);
+  const menuOf = async (name: string) => {
+    await page.hover(`.project-card:has([aria-label='${name} actions'])`);
+    await page.click(`[aria-label='${name} actions']`);
+  };
+  await menuOf("third");
+  await page.click("[role=menuitem]:has-text('Rename')");
+  await page.fill(".ui-dialog input", "renamed");
+  await page.click(".ui-dialog button:has-text('Rename')");
+  await page.waitForSelector(".project-card-name:text-is('renamed')");
+  if (existsSync(path.join(work, "third")) || !existsSync(path.join(work, "renamed", "ohmygame.json"))) throw new Error("Rename didn't move the folder");
+  await menuOf("renamed");
+  await page.click("[role=menuitem]:has-text('Duplicate')");
+  await page.waitForURL(/\/p\/renamed%20copy$/);
+  if (!existsSync(path.join(work, "renamed copy", "index.html"))) throw new Error("Duplicate made no copy");
+  await page.goto(new URL("/", page.url()).href);
+  await menuOf("renamed copy");
+  await page.click("[role=menuitem]:has-text('Remove from list')");
+  await page.click(".ui-dialog button:has-text('Remove from list')");
+  await page.waitForSelector(".project-card-name:text-is('renamed copy')", { state: "detached" });
+  if (!existsSync(path.join(work, "renamed copy", "index.html"))) throw new Error("Removing from the list touched the folder");
+  step("Projects: rename, duplicate and remove from the list from a card's menu");
 
   // Share asks to sign in first, right there.
   await page.goto(new URL("/p/second", page.url()).href);

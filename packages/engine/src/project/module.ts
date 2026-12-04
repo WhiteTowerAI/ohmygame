@@ -1,8 +1,8 @@
 // Projects: a folder with ohmygame.json. `omg init` marks one, `omg new` makes
 // a small playable start. The engine owns both; the old app learns of a
 // project when a bridged command first needs it.
-import { createReadStream } from "node:fs";
-import { mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream, existsSync } from "node:fs";
+import { mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -21,7 +21,7 @@ import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
 export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
 
 export function projectModule(): EngineModule {
-  return ({ home, catalog, config, log, onCall, route }) => {
+  return ({ home, catalog, config, log, onCall, route, releaseProject }) => {
     const registry = ProjectRegistry.for(home);
     // Uploads a page left behind (a dialog closed before starting the project).
     void forgetUploads(path.join(home, UPLOADS), DAY_MS);
@@ -277,6 +277,54 @@ export function projectModule(): EngineModule {
           ];
           const text = projects.length ? [...lines, ...notes].join("\n") : ["No projects yet. `omg new <folder>` makes one; `omg init` makes this folder one.", ...notes].join("\n");
           return { text, data: { projects } };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_rename",
+        command: ["project", "rename"],
+        summary: "Rename this project's folder",
+        description:
+          "Renames the folder in place (same parent folder) and keeps it on the projects list; its chats, canvas, media and share link go with it. A running preview stops, and idle agents in its chats are closed; it can't be renamed while an agent is working in it. The game's own title isn't changed.",
+        risk: "write",
+        scope: "project",
+        positional: ["name"],
+        input: Type.Object({ name: Type.String({ minLength: 1, description: "The folder's new name, without slashes" }) }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const name = input.name.trim();
+          if (!name || name === "." || name === ".." || /[/\\\0]/.test(name)) throw new EngineError("invalid_input", `${input.name} can't be a folder's name; give a name without slashes.`);
+          if (name === path.basename(root)) return { text: `${root} is already called ${name}.`, data: { root, from: root } };
+          const target = path.join(path.dirname(root), name);
+          // Not over anything, not even a folder that differs only in case on a case-insensitive disk.
+          if (existsSync(target) && (await realpath(target)) !== (await realpath(root))) throw new EngineError("conflict", `${target} is already there; give another name.`);
+          await releaseProject(root);
+          await rename(root, target);
+          const moved = await realpath(target);
+          await registry.move(root, moved);
+          const inside = context.cwd && (context.cwd === root || context.cwd.startsWith(`${root}${path.sep}`));
+          return { text: `Renamed ${path.basename(root)} to ${name}: ${moved}${inside ? `\nThis shell is still in the old folder: cd ${JSON.stringify(moved)}` : ""}`, data: { root: moved, from: root } };
+        },
+      }),
+      defineEntry({
+        name: "project_forget",
+        command: ["project", "forget"],
+        summary: "Take a project off the projects list, leaving its folder as it is",
+        description: "Only the list changes: the folder and its files stay, and working in it again (or `omg init` there) puts it back. Its preview stops and its chats' idle agents close; not while an agent is working in it.",
+        risk: "write",
+        scope: "global",
+        positional: ["folder"],
+        input: Type.Object({ folder: Type.Optional(Type.String({ minLength: 1, description: "The project's folder; the one you are in by default" })) }),
+        async run(input, context) {
+          const cwd = context.cwd ?? process.cwd();
+          const given = input.folder ? path.resolve(cwd, input.folder.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir())) : ((await findProject(cwd)) ?? cwd);
+          // The list holds real paths; a moved-away folder can only be named as it was.
+          const root = (await realpath(given).catch(() => given));
+          if (!(await registry.has(root))) throw new EngineError("not_found", `${root} isn't on the projects list.`, { next: "omg projects" });
+          await releaseProject(root);
+          await registry.forget(root);
+          return { text: `Took ${path.basename(root)} off the list; ${root} is as it was.`, data: { root } };
         },
       }),
     );

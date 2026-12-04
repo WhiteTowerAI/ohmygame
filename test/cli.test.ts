@@ -303,6 +303,33 @@ describe("with the engine", () => {
     expect(omg("plugin", "remove", "kit", "--yes").code).toBe(0);
   });
 
+  test("omg project rename keeps the project on the list and stops its preview; omg project forget only takes it off", () => {
+    expect(omg("new", "first-name").code).toBe(0);
+    const before = path.join(home, "first-name");
+    const inGame = (...args: string[]) => run({ home, cwd: before }, args);
+    expect(inGame("preview").code).toBe(0);
+    expect(omg("new", "taken").code).toBe(0);
+    expect(inGame("project", "rename", "taken")).toMatchObject({ code: 1, stderr: expect.stringContaining("taken is already there") });
+    expect(inGame("project", "rename", "a/b")).toMatchObject({ code: 2, stderr: expect.stringContaining("without slashes") });
+    const renamed = inGame("project", "rename", "second-name", "--json");
+    expect(renamed.code).toBe(0);
+    const after = path.join(home, "second-name");
+    expect(JSON.parse(renamed.stdout).result.data).toEqual({ root: after, from: before });
+    expect(JSON.parse(renamed.stdout).result.text).toContain(`This shell is still in the old folder: cd "${after}"`);
+    expect([existsSync(before), existsSync(path.join(after, "ohmygame.json"))]).toEqual([false, true]);
+    const listed = omg("projects").stdout;
+    expect(listed).toContain(after);
+    expect(listed).not.toContain(before);
+    // The old preview stopped; one starts at the new folder.
+    expect(JSON.parse(run({ home, cwd: after }, ["preview", "--json"]).stdout).result.data.root).toBe(after);
+
+    expect(omg("project", "forget", "second-name")).toMatchObject({ code: 0, stdout: `Took second-name off the list; ${after} is as it was.` });
+    expect(omg("projects").stdout).not.toContain(after);
+    expect(existsSync(path.join(after, "index.html"))).toBe(true);
+    expect(omg("project", "forget", "second-name")).toMatchObject({ code: 1, stderr: expect.stringContaining("isn't on the projects list") });
+    run({ home, cwd: after }, ["preview", "--stop"]);
+  });
+
   test("omg config set network.proxy: requests out go through it, its password stays out of output", async () => {
     const proxy = await fakeProxy({ [`/omg/${packageName()}.version`]: "99.0.0\n" });
     try {

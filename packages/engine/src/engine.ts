@@ -17,6 +17,7 @@ import { Jobs } from "./jobs.ts";
 import { Devices, Lan, lanAddress, lanEntries } from "./lan.ts";
 import type { Check, EngineModule } from "./module.ts";
 import { useProxy } from "./network.ts";
+import { EngineError } from "./errors.ts";
 import { createEngineServer, type AskInChat, type RouteHandler } from "./server.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./web.ts";
 
@@ -148,7 +149,33 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const { port } = server.address() as AddressInfo;
   url = `http://127.0.0.1:${port}`;
   const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
-  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, publish: (type, data) => void events.publish(type, data), activity: () => touch(), onCall: (listener) => void callListeners.push(listener), route: (name, handler) => void routes.set(name, handler), askInChat: (handler) => void (asker = handler), lan, account, check: (source) => void checks.push(source) }));
+  // Before a project's folder is renamed or the project forgotten: each module lets go of it, or says why it can't.
+  const holders: ((root: string) => Promise<string | undefined> | string | undefined)[] = [];
+  const releaseProject = async (root: string) => {
+    for (const holder of holders) {
+      const reason = await holder(root);
+      if (reason) throw new EngineError("conflict", `${path.basename(root)} is in use: ${reason}.`);
+    }
+  };
+  const modules = (options.modules ?? []).map((module) =>
+    module({
+      home,
+      catalog,
+      config,
+      log,
+      loading,
+      publish: (type, data) => void events.publish(type, data),
+      activity: () => touch(),
+      onCall: (listener) => void callListeners.push(listener),
+      route: (name, handler) => void routes.set(name, handler),
+      askInChat: (handler) => void (asker = handler),
+      lan,
+      account,
+      check: (source) => void checks.push(source),
+      onRelease: (holder) => void holders.push(holder),
+      releaseProject,
+    }),
+  );
   checks.push(async () => {
     const address = (options.lanAddress ?? lanAddress)();
     const user = account.user();

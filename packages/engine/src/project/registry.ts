@@ -119,6 +119,26 @@ export class ProjectRegistry {
     );
   }
 
+  /** Whether `root` is on the list. */
+  async has(root: string): Promise<boolean> {
+    return (await this.#load()).has(root);
+  }
+
+  /** Takes `root` off the list; its folder isn't touched. */
+  async forget(root: string): Promise<void> {
+    const records = await this.#load();
+    if (records.delete(root)) await this.#save(records);
+  }
+
+  /** The project's folder is now `to`: same project, used now. */
+  async move(from: string, to: string): Promise<void> {
+    const records = await this.#load();
+    const known = records.get(from);
+    records.delete(from);
+    records.set(to, { root: to, addedAt: known?.addedAt ?? new Date().toISOString(), lastUsedAt: new Date().toISOString() });
+    await this.#save(records);
+  }
+
   /** Forgets the projects whose folders are gone; returns how many. */
   async forgetMissing(): Promise<number> {
     const records = await this.#load();

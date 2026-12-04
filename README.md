@@ -31,6 +31,8 @@ bun run omg config set legacy.root ~/Git/ohmygame
 cd some/game && bun run omg init && bun run omg gen image "a pixel spaceship"
 bun run omg export game.zip   # in a project: the files that move with it, without node_modules, .git or .env
 bun run omg new copy --from game.zip   # or a game's folder; the new-project dialog takes a drop
+bun run omg project rename space-game   # in a project: renames its folder; chats and canvas go with it
+bun run omg project forget some/old-game   # off the projects list; the folder stays
 ```
 
 The engine keeps its state in `~/.ohmygame-next` (or `OMG_HOME`) and stops

@@ -270,6 +270,18 @@ export class Chats {
     await Promise.allSettled([...this.#chats.values()].map((chat) => this.#closeAgent(chat)));
   }
 
+  /**
+   * Before the project's folder moves: not while a turn is running; otherwise its idle agents stop and its chats are
+   * forgotten here, to be read again from wherever the project is next.
+   */
+  async release(project: string): Promise<string | undefined> {
+    const held = [...this.#chats.values()].filter((chat) => chat.project === project);
+    if (held.some((chat) => chat.turn)) return "an agent is working in it; stop its chat first";
+    await Promise.allSettled(held.map((chat) => this.#closeAgent(chat)));
+    for (const chat of held) this.#chats.delete(key(project, chat.meta.id));
+    return undefined;
+  }
+
   #answer(chat: Chat, id: string, answer: ChatAnswer, resolve: (answer: ChatAnswer) => void): ChatItem {
     chat.confirms.delete(id);
     const group = chat.groups.get(id);
@@ -544,6 +556,7 @@ const chatInput = Type.Optional(Type.String({ pattern: "^[a-z0-9]+$", descriptio
 export function chatModule(options: ChatOptions): EngineModule {
   return (context) => {
     const chats = new Chats(options, context);
+    context.onRelease((root) => chats.release(root));
     // omg doctor: which agents are here, asked fresh as the chat page does.
     context.check(() => {
       const agents = Object.entries(options.drivers).map(([id, driver]) => ({ id, driver, here: driver.installed?.() ?? true }));

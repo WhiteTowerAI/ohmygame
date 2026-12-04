@@ -154,7 +154,7 @@ function stop({ server }: Listening): Promise<void> {
 }
 
 export function previewModule(): EngineModule {
-  return ({ home, catalog, activity, lan, publish, check }) => {
+  return ({ home, catalog, activity, lan, publish, check, onRelease }) => {
     // omg doctor: playtests need a Chromium.
     check(() => {
       const found = findBrowser();
@@ -163,6 +163,11 @@ export function previewModule(): EngineModule {
       return [{ name: "Playtests", status: "ok", detail: `the browser at ${found.path}` }];
     });
     const previews = new Previews(activity, lan, (project, files) => publish("preview.changed", { project, files } satisfies PreviewChangedEvent));
+    // A project being renamed: its preview stops, and starts again at the new folder when asked.
+    onRelease(async (root) => {
+      await previews.close(root);
+      return undefined;
+    });
     catalog.register(
       defineEntry({
         name: "preview",

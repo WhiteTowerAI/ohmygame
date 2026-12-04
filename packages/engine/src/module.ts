@@ -41,6 +41,13 @@ export interface ModuleContext {
   account: AccountAccess;
   /** Adds checks to `omg doctor`, run each time it is asked. */
   check(source: () => Check[] | Promise<Check[]>): void;
+  /**
+   * Called before a project's folder is renamed or the project forgotten: let go of what this module holds for it
+   * (a preview server, an idle agent), or return why it can't now ("an agent is working in it").
+   */
+  onRelease(holder: (root: string) => Promise<string | undefined> | string | undefined): void;
+  /** Asks every module to let go of the project; a conflict error says why one can't. */
+  releaseProject(root: string): Promise<void>;
 }
 
 /** A part of the engine that adds entries and may own processes, such as the legacy bridge. */

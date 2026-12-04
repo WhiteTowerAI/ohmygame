@@ -23,7 +23,8 @@ import {
   X,
   type IconComponent,
 } from "../icons.ts";
-import { follow, PageFrame, ProjectCover, projectMenu, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
+import { follow, PageFrame, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
+import { useProjectMenu } from "./project-menu.tsx";
 import { Button, DropdownMenu, Empty, IconButton, MediaTile } from "../ui/index.ts";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
@@ -100,6 +101,7 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
 
 function Workspace({ project, projects, paid }: { project: ProjectInfo; projects: ProjectInfo[]; paid: Set<string> }) {
   const client = useMemo(() => projectClient(project.root), [project.root]);
+  const projectMenu = useProjectMenu(project);
   const { narrow } = useSidebarLayout();
   // A phone has no room for the rail: hidden until the title bar's button shows it.
   const [railHidden, setRailHidden] = useState(() => localStorage.getItem(RAIL_HIDDEN_KEY) === "1" || matchMedia("(max-width: 720px)").matches);
@@ -335,7 +337,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             </div>
             <div className="project-title-name">
               <DropdownMenu
-                items={projectMenu(project)}
+                items={projectMenu.menu}
                 trigger={(props) => (
                   <button {...props} type="button" className="project-name" title={project.root}>
                     <span>{project.name}</span>
@@ -372,6 +374,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           </div>
         </div>
       </header>
+      {projectMenu.dialogs}
       <div className="project-body">
         {narrow ? (
           <div className="dock" style={{ gridTemplateColumns: "minmax(0, 1fr)", gridTemplateRows: "minmax(0, 1fr)" }}>

@@ -11,8 +11,6 @@ import {
   Book,
   Cat,
   Compass,
-  Copy,
-  Download,
   FolderWithFiles,
   FolderWithFilesBold,
   Gamepad2,
@@ -26,7 +24,7 @@ import {
   Rocket,
 } from "./icons.ts";
 import { AccountMenu } from "./pages/account.tsx";
-import { IconButton, type MenuEntry } from "./ui/index.ts";
+import { IconButton } from "./ui/index.ts";
 
 const NARROW = "(max-width: 720px)";
 const COLLAPSED_KEY = "ohmygame:sidebar-collapsed";
@@ -191,26 +189,6 @@ export function PageHeader({ title, lead, actions }: { title: string; lead?: Rea
       {actions}
     </header>
   );
-}
-
-/**
- * What every project offers wherever it shows (its card, its page's title): the project as a ZIP, as `omg export`
- * packs it (the engine packs it, then the browser saves it), and its folder's path.
- */
-export function projectMenu(project: Project): MenuEntry[] {
-  return [
-    {
-      label: t("projectMenu.export"),
-      icon: <Download size="sm" />,
-      onSelect: () => {
-        const link = document.createElement("a");
-        link.href = `/v1/project-export?${new URLSearchParams({ root: project.root })}`;
-        link.download = `${project.name}.zip`;
-        link.click();
-      },
-    },
-    { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void navigator.clipboard?.writeText(project.root) },
-  ];
 }
 
 const SYMBOLS: IconComponent[] = [Planet, Leaf, GhostSmile, Compass, Cat, Rocket, Gamepad2, Balloon, Book];

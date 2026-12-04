@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { chatModule, fakeDriver, previewModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { chatModule, fakeDriver, previewModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import type { ChatItem, ChatSummary, EngineEvent, JobState } from "../packages/protocol/src/index.ts";
 
@@ -14,7 +14,7 @@ let engine: RunningEngine;
 let client: EngineClient;
 
 async function start(idleMs = 60_000) {
-  engine = await startEngine({ home: path.join(temp, "home"), modules: [previewModule(), chatModule({ drivers: { fake: fakeDriver }, idleMs })] });
+  engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), previewModule(), chatModule({ drivers: { fake: fakeDriver }, idleMs })] });
   client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
 }
 
@@ -162,6 +162,21 @@ describe("chats", () => {
     await client.run("chat_stop");
     expect((await finished(asking)).text).toMatch(/^ {2}\? \[\d+\] Write notes\.txt \(notes\.txt in the project\): no\n {2}— Stopped\.$/);
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: false });
+  });
+
+  test("a project can't be renamed while its agent works; after, its chats go with it", async () => {
+    const asking = await sendLater("ask me");
+    await eventsUntil(itemOf("confirm"));
+    expect(await failure(client.run("project_rename", { name: "renamed" }))).toMatchObject({ code: "conflict", message: "game is in use: an agent is working in it; stop its chat first." });
+    await client.run("chat_stop");
+    await finished(asking);
+    await idle();
+    expect((await client.run("project_rename", { name: "renamed" })).data).toMatchObject({ root: path.join(temp, "renamed") });
+    // Its chat is read from the new folder, with its agent closed (it started in the old one).
+    const moved = new EngineClient({ url: engine.url, token: engine.token, cwd: path.join(temp, "renamed") });
+    const { chats } = (await moved.run("chats")).data as { chats: ChatSummary[] };
+    expect(chats).toMatchObject([{ project: path.join(temp, "renamed"), status: "off" }]);
+    expect(texts(((await moved.run("chat_send", { text: "still here?" })).data as Turn).items).at(-1)).toBe("agent:You said: still here?");
   });
 
   test("an agent that quits is started again on the next message, resuming its session", async () => {
