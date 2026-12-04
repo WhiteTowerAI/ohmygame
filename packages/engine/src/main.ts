@@ -7,6 +7,7 @@ import { legacyModule } from "./legacy/bridge.ts";
 import { imageModule } from "./image/module.ts";
 import { previewModule } from "./preview/module.ts";
 import { projectModule } from "./project/module.ts";
+import { shareModule } from "./share/module.ts";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -31,7 +32,7 @@ try {
     port: Number(values.port ?? 0),
     idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
     testEntries: process.env.OMG_TEST_ENTRIES === "1",
-    modules: [projectModule(), legacyModule(), previewModule(), imageModule()],
+    modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule()],
   });
   process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void engine.close());

@@ -4,6 +4,19 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **Sharing packs games by OhMyGame's rules, in a zip the engine writes
+  itself.** A static game shares its folder; a game with package.json runs
+  its build script (npm, or bun, pnpm or yarn by lockfile) and shares dist/,
+  build/ or out/. Left out: every dotfile and dot folder (so `.ohmygame/`,
+  `.git`, `.env`), node_modules, symlinks, and at the root ohmygame.json,
+  AGENTS.md and CLAUDE.md. Unlike OhMyGame, the engine doesn't install
+  dependencies itself (that is the network and the agent's job; the error
+  says which command), and doesn't yet shrink media or rewrite manifest.json
+  (cloud saves, multiplayer): none of Next's games use the SDK yet. The zip
+  is ~100 lines on `zlib.crc32` instead of a dependency, with fixed
+  timestamps so the same files give the same zip; up to 100 MB, as the cloud
+  takes.
+
 - **The sign-in service's address and public key are settings
   (`auth.url`, `auth.key`, or `OMG_AUTH_URL`, `OMG_AUTH_KEY`), not in the
   source.** OhMyGame keeps them out of its repository too (GitHub variables,

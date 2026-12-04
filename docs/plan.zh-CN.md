@@ -231,7 +231,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 - [x] **1. 手机能玩模板游戏**：`omg new` 的模板加触屏操作（拖动或虚拟摇杆），手机配对后能直接玩；H4 的「试玩」要它。2026-12-04：按住屏幕任意处，玩家朝手指走；`experiments/web-flows.ts --lan` 用真触摸事件在手机视口里验证。
 - [x] **2. H7 调研**：三种登录方式在引擎里可不可行——邮箱验证码（旧版在用）、浏览器回调（OAuth PKCE 回到 `127.0.0.1`，旧版在用）、设备码（Supabase 没有，要云端支持）；查旧版和云端用的 Supabase 项目允许哪些回调地址；手机上怎么登录（手机是配对设备，回调回不到电脑）。写 `experiments/H7/RESULT.md` 和决定，不碰真账号。2026-12-04：浏览器回调（电脑）加邮箱验证码（哪里都能用），不做设备码；手机用电脑上的会话，见 [H7](../experiments/H7/RESULT.md)。
 - [x] **3. 引擎持有会话**：`omg login`、`omg logout`、`omg whoami`；会话存在 `<home>/account.json`（只有本人可读），自动续期；令牌永远不出现在输出、日志和 `--json` 里；网页右上角显示登录状态，能登录。2026-12-04：`omg login github|google|<邮箱> [--code]`，浏览器回调到引擎的 `/auth/callback/<随机>`；登录服务的地址和公开 key 是设置（`auth.url`、`auth.key`），M5 打包时给默认值；只用假的登录服务测过（`test/account.test.ts`、`web-flows.ts`）。
-- [ ] **4. 打包**：照旧版的规则打包一个游戏（静态 `index.html`，或 `package.json` 的构建产物；不带 `.ohmygame/`）；`omg share --dry-run` 列出要上传的文件和大小，不联网。
+- [x] **4. 打包**：照旧版的规则打包一个游戏（静态 `index.html`，或 `package.json` 的构建产物；不带 `.ohmygame/`）；`omg share --dry-run` 列出要上传的文件和大小，不联网。2026-12-04：`packages/engine/src/share/pack.ts`（规则、构建、自己写的 zip）；`omg share --dry-run` 不构建、不联网，有构建脚本的游戏列上一次构建；不替用户装依赖；媒体压缩和 manifest 改写等用上 SDK 再做。`omg share` 现在是什么风险等级留给第 5 项定。
 - [ ] **5. `omg share`**：建游戏、上传一次部署、返回能玩的链接，不上架；游戏 id 记在项目里，再分享就是新部署；用假云端测试，真云端只分享一个测试游戏，验证后删掉。
 - [ ] **6. `omg publish`**：上架是 `public` 风险，先预览再确认；只用假云端测，真云端不上架任何测试游戏。
 - [ ] **7. 网页和手机**：项目页加「Share」，显示链接和二维码；手机配对后也能登录和分享（H7）。
