@@ -84,6 +84,10 @@ export interface JobState {
   id: string;
   entry: string;
   status: JobStatus;
+  /** The folder it was called from, for project entries. */
+  cwd?: string;
+  /** What it is about, shortly: the first argument, e.g. a prompt. */
+  subject?: string;
   startedAt: string;
   finishedAt?: string;
   progress?: { message?: string; fraction?: number };

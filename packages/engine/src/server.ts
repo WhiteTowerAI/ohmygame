@@ -112,7 +112,11 @@ export function createEngineServer(options: ServerOptions): Server {
       return send(response, HTTP_STATUS.confirm, { ok: false, confirm } satisfies CallResponse);
     }
     options.onCall?.(entry.descriptor, cwd);
-    const state = options.jobs.start(name, (signal, progress, jobId) => entry.run(input, { ...base, signal, progress, jobId }));
+    const first = entry.descriptor.positional?.[0];
+    const value = first === undefined ? undefined : (input as Record<string, unknown>)[first];
+    const subject = typeof value === "string" ? (value.length > 200 ? `${value.slice(0, 199)}…` : value) : undefined;
+    const about = { ...(cwd && entry.descriptor.scope === "project" ? { cwd } : {}), ...(subject ? { subject } : {}) };
+    const state = options.jobs.start(name, (signal, progress, jobId) => entry.run(input, { ...base, signal, progress, jobId }), about);
     return sendJob(response, await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS)));
   }
 

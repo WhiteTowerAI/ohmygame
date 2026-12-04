@@ -121,6 +121,10 @@ describe("play", () => {
     if (!("job" in started)) throw new Error("expected a job");
     const cancelled = await client().cancel(started.job.id);
     expect(cancelled).toMatchObject({ ok: false, error: { code: "cancelled" } });
+    // A cancelled playtest keeps no report.
+    const [latest, before] = ((await client().run("playtest_list", { limit: 2 })).data as { playtests: { incomplete?: boolean; title?: string }[] }).playtests;
+    expect(latest).toMatchObject({ incomplete: true });
+    expect(before).toMatchObject({ title: "Clean", errors: [] });
   }, 60_000);
 });
 
@@ -170,6 +174,31 @@ describe("projects", () => {
     // The latest playtest's last screenshot is the project's cover.
     const listed = (await client(home).run("project_list", {})).data as { projects: { name: string; cover?: string }[] };
     expect(listed.projects.find((project) => project.name === "my game")?.cover).toBe((result.data as { screenshots: string[] }).screenshots.at(-1));
+    // The playtest is kept, report and all.
+    const kept = await client(path.join(home, "my game")).run("playtest_list", { limit: 1 });
+    expect(kept.text).toContain("No errors.");
+    expect((kept.data as { playtests: unknown[] }).playtests).toEqual([
+      expect.objectContaining({ title: "New game", screenshots: (result.data as { screenshots: string[] }).screenshots, state: data.state, at: expect.stringMatching(/Z$/) }),
+    ]);
     await expect(client(home).run("project_new", { folder: "game" })).rejects.toMatchObject({ body: { code: "conflict" } });
   }, 60_000);
+
+  test("files and assets: the game's, and generated media apart", async () => {
+    const root = path.join(home, "stocked");
+    await client(home).run("project_new", { folder: "stocked" });
+    for (const file of ["assets/hero.png", "sounds/jump.ogg", "node_modules/x/index.js", ".ohmygame/media/generated/slime.png", ".ohmygame/playtest/run/1.png"]) {
+      mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      writeFileSync(path.join(root, file), "x");
+    }
+    const files = (await client(path.join(root, "assets")).run("project_files", {})).data as { files: { path: string }[]; truncated: boolean };
+    expect(files.files.map((file) => file.path).sort()).toEqual([".gitignore", "assets/hero.png", "game.js", "index.html", "ohmygame.json", "sounds/jump.ogg"]);
+    const assets = await client(root).run("project_assets", {});
+    expect((assets.data as { assets: { path: string; kind: string; inGame: boolean }[] }).assets.map(({ path, kind, inGame }) => ({ path, kind, inGame }))).toEqual([
+      expect.objectContaining({ inGame: true }),
+      expect.objectContaining({ inGame: true }),
+      { path: ".ohmygame/media/generated/slime.png", kind: "image", inGame: false },
+    ]);
+    expect(assets.text).toContain("In the game (2):");
+    expect(assets.text).toContain("Generated (1):");
+  });
 });

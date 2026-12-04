@@ -27,10 +27,14 @@ export class Jobs {
     this.now = now;
   }
 
-  start(entry: string, work: (signal: AbortSignal, progress: (message: string, fraction?: number) => void, id: string) => Promise<CallResult>): JobState {
+  start(
+    entry: string,
+    work: (signal: AbortSignal, progress: (message: string, fraction?: number) => void, id: string) => Promise<CallResult>,
+    about: Pick<JobState, "cwd" | "subject"> = {},
+  ): JobState {
     this.#prune();
     const controller = new AbortController();
-    const state: JobState = { id: randomUUID(), entry, status: "running", startedAt: new Date(this.now()).toISOString() };
+    const state: JobState = { id: randomUUID(), entry, status: "running", ...about, startedAt: new Date(this.now()).toISOString() };
     const progress = (message: string, fraction?: number) => {
       if (state.status !== "running") return;
       state.progress = { message, ...(fraction === undefined ? {} : { fraction: Math.max(0, Math.min(1, fraction)) }) };
@@ -38,7 +42,7 @@ export class Jobs {
     };
     const job: Job = { state, controller, done: Promise.resolve() };
     this.#jobs.set(state.id, job);
-    this.events.publish("job.started", { id: state.id, entry });
+    this.events.publish("job.started", { id: state.id, entry, ...about });
     job.done = (async () => {
       try {
         const result = await work(controller.signal, progress, state.id);

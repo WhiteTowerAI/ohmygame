@@ -1,6 +1,6 @@
 // `omg play`: open a project's preview in headless Chromium, act like a player,
 // and report what happened: screenshots, errors, failed loads, the game's state.
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright-core";
 import { EngineError } from "../errors.ts";
@@ -10,6 +10,7 @@ export const STEP_HELP =
   "Steps: `wait <ms>`, `press <key>`, `hold <key>[+<key>] <ms>`, `click <x> <y>` or `click <css selector>`, `type <text>`, `shot`. Keys are browser key names (Enter, Space, ArrowLeft, KeyA) or left, right, up, down, space, enter, esc.";
 const MAX_STEP_WAIT_MS = 60_000;
 const KEEP_RUNS = 10;
+const REPORT = "report.json";
 const ALIASES: Record<string, string> = { left: "ArrowLeft", right: "ArrowRight", up: "ArrowUp", down: "ArrowDown", space: "Space", enter: "Enter", esc: "Escape", escape: "Escape", tab: "Tab" };
 
 type Step =
@@ -153,6 +154,7 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
         report.errors.push(`__OHMYGAME_PLAYTEST__ could not be read: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`);
         return undefined;
       });
+    await writeFile(path.join(folder, REPORT), `${JSON.stringify({ version: 1, ...report, screenshots: report.screenshots.map((file) => path.basename(file)) }, null, 2)}\n`);
     return report;
   } catch (cause) {
     if (options.signal.aborted) throw new EngineError("cancelled", "Playtest cancelled");
@@ -209,3 +211,36 @@ async function prune(runs: string): Promise<void> {
   const names = (await readdir(runs).catch(() => [] as string[])).sort();
   for (const name of names.slice(0, Math.max(0, names.length - KEEP_RUNS))) await rm(path.join(runs, name), { recursive: true, force: true });
 }
+
+export interface Playtest extends Partial<PlayReport> {
+  /** When it started. */
+  at: string;
+  folder: string;
+  screenshots: string[];
+  /** No report: cancelled, still running, or from before reports were kept. */
+  incomplete?: boolean;
+}
+
+/** The kept playtests of a project, newest first. */
+export async function listPlaytests(root: string, limit = KEEP_RUNS): Promise<Playtest[]> {
+  const runs = path.join(root, ".ohmygame", "playtest");
+  const names = (await readdir(runs).catch(() => [] as string[])).filter((name) => FOLDER.test(name)).sort().reverse().slice(0, limit);
+  return Promise.all(
+    names.map(async (name): Promise<Playtest> => {
+      const folder = path.join(runs, name);
+      const at = name.replace(FOLDER, "$1:$2:$3.$4Z");
+      const saved = await readFile(path.join(folder, REPORT), "utf8")
+        .then((text) => JSON.parse(text) as PlayReport & { version?: number })
+        .catch(() => undefined);
+      if (saved?.version === 1) {
+        const { version: _version, ...report } = saved;
+        return { ...report, at, folder, screenshots: report.screenshots.map((file) => path.join(folder, file)) };
+      }
+      const shots = (await readdir(folder).catch(() => [] as string[])).filter((file) => /^\d+\.png$/.test(file)).sort((a, b) => Number.parseInt(a) - Number.parseInt(b));
+      return { at, folder, screenshots: shots.map((file) => path.join(folder, file)), incomplete: true };
+    }),
+  );
+}
+
+/** Run folders are named by their start time, with the time's colons and dot made dashes. */
+const FOLDER = /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/;

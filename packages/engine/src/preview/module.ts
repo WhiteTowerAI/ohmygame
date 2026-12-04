@@ -7,7 +7,7 @@ import { defineEntry } from "../entry.ts";
 import { serveFile } from "../files.ts";
 import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
-import { parseSteps, play, STEP_HELP } from "./play.ts";
+import { listPlaytests, parseSteps, play, type PlayReport, STEP_HELP } from "./play.ts";
 
 export interface Preview {
   url: string;
@@ -116,21 +116,57 @@ export function previewModule(): EngineModule {
             signal: context.signal,
             progress: (message) => context.progress(message),
           });
-          const section = (title: string, lines: string[]) => (lines.length ? [`${title} (${lines.length}):`, ...lines.map((line) => `  ${line}`)] : []);
-          const clean = !report.stoppedAt && !report.errors.length && !report.failedRequests.length && !report.console.some((line) => line.startsWith("error"));
           const text = [
             `Played ${report.title ? `"${report.title}"` : preview.url} with ${steps.length} step${steps.length === 1 ? "" : "s"}; ${report.screenshots.length} screenshot${report.screenshots.length === 1 ? "" : "s"}.`,
-            ...(clean ? ["No errors."] : []),
-            ...(report.stoppedAt ? [`Stopped at ${report.stoppedAt}. The last screenshot shows where.`] : []),
-            ...section("Page errors", report.errors),
-            ...section("Failed loads", report.failedRequests),
-            ...section("Console", report.console),
-            ...(report.state === undefined ? [] : [`Game state: ${JSON.stringify(report.state)}`]),
+            ...describeReport(report),
           ].join("\n");
           return { text, data: { url: preview.url, ...report }, files: report.screenshots };
         },
       }),
     );
+    catalog.register(
+      defineEntry({
+        name: "playtest_list",
+        command: ["playtests"],
+        summary: "Show this project's recent playtests, newest first",
+        description: "The playtests `omg play` kept (the last ten), newest first, each with its screenshots, errors and game state as `omg play` reported them. --limit 1 gives only the latest.",
+        risk: "read",
+        scope: "project",
+        input: Type.Object({
+          limit: Type.Integer({ minimum: 1, maximum: 10, default: 10, description: "How many to show" }),
+        }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const playtests = await listPlaytests(root, input.limit);
+          const text = playtests.length
+            ? playtests
+                .map((playtest) =>
+                  [
+                    `${playtest.at}${playtest.title ? `  "${playtest.title}"` : ""}  ${playtest.screenshots.length} screenshot${playtest.screenshots.length === 1 ? "" : "s"}`,
+                    ...(playtest.incomplete ? ["Did not finish."] : describeReport(playtest as PlayReport)),
+                    ...(playtest.screenshots.length ? [`Last screenshot: ${playtest.screenshots.at(-1)}`] : []),
+                  ].join("\n"),
+                )
+                .join("\n\n")
+            : "No playtests yet. `omg play` runs one.";
+          return { text, data: { root, playtests } };
+        },
+      }),
+    );
     return { stop: () => previews.closeAll() };
   };
+}
+
+/** Errors, where it stopped and the game's state, as lines. */
+function describeReport(report: PlayReport): string[] {
+  const section = (title: string, lines: string[]) => (lines.length ? [`${title} (${lines.length}):`, ...lines.map((line) => `  ${line}`)] : []);
+  const clean = !report.stoppedAt && !report.errors.length && !report.failedRequests.length && !report.console.some((line) => line.startsWith("error"));
+  return [
+    ...(clean ? ["No errors."] : []),
+    ...(report.stoppedAt ? [`Stopped at ${report.stoppedAt}. The last screenshot shows where.`] : []),
+    ...section("Page errors", report.errors),
+    ...section("Failed loads", report.failedRequests),
+    ...section("Console", report.console),
+    ...(report.state === undefined ? [] : [`Game state: ${JSON.stringify(report.state)}`]),
+  ];
 }

@@ -67,9 +67,9 @@ export function coreEntries(options: CoreOptions): Entry[] {
           .list()
           .filter((job) => !input.running || job.status === "running")
           .slice(0, input.limit)
-          .map(({ id, entry, status, startedAt, finishedAt, progress }) => ({ id, entry, status, startedAt, ...(finishedAt ? { finishedAt } : {}), ...(progress ? { progress } : {}) }));
+          .map(({ result: _result, error: _error, ...summary }) => summary);
         const text = jobs.length
-          ? jobs.map((job) => `${job.id}  ${job.status.padEnd(9)}  ${job.entry}${job.progress?.message ? `  ${job.progress.message}` : ""}`).join("\n")
+          ? jobs.map((job) => `${job.id}  ${job.status.padEnd(9)}  ${job.entry}${job.subject ? `  "${job.subject}"` : ""}${job.progress?.message ? `  ${job.progress.message}` : ""}`).join("\n")
           : input.running ? "No jobs running." : "No jobs yet.";
         return { text, data: { jobs } };
       },

@@ -121,7 +121,7 @@ describe("jobs", () => {
   test("jobs list through the catalog", async () => {
     await call("test_echo", { message: "x" });
     const { body } = await call("jobs_list", {});
-    expect(body).toMatchObject({ ok: true, result: { data: { jobs: expect.arrayContaining([expect.objectContaining({ entry: "test_echo", status: "succeeded" })]) } } });
+    expect(body).toMatchObject({ ok: true, result: { data: { jobs: expect.arrayContaining([expect.objectContaining({ entry: "test_echo", status: "succeeded", subject: "x" })]) } } });
   });
 });
 

@@ -131,7 +131,7 @@ describe("with the engine", () => {
     expect(await (await fetch(preview.stdout)).text()).toBe("<p>preview</p>");
   });
 
-  test("omg new makes a project, and omg image cutout works in it", async () => {
+  test("omg new makes a project; image cutout, project assets and playtests work in it", async () => {
     expect(omg("new", "my-game")).toMatchObject({ code: 0, stdout: expect.stringContaining("Next: cd my-game && omg play") });
     const game = path.join(home, "my-game");
     const data = new Uint8Array(16 * 16 * 4);
@@ -140,6 +140,8 @@ describe("with the engine", () => {
     const cut = run({ home, cwd: game }, ["image", "cutout", "ship.png", "--trim"]);
     expect(cut).toMatchObject({ code: 0, stdout: expect.stringContaining("Removed the #ff00ff background") });
     expect(cut.stdout).toContain("ship-cutout.png, 8×8.");
+    expect(run({ home, cwd: game }, ["project", "assets"]).stdout).toMatch(/In the game \(2\):\n {2}ship-cutout\.png {2}image/);
+    expect(run({ home, cwd: game }, ["playtests"]).stdout).toBe("No playtests yet. `omg play` runs one.");
   });
 
   test("a stopped engine starts again on the next command", () => {

@@ -63,6 +63,7 @@ and the report says why; the last screenshot shows where it stopped. A heavy
 game may need more than the default second to load: `--settle 3000`. Mouse
 look in pointer-lock first-person games can't be playtested yet.
 `omg preview` prints an address to open the game in a normal browser.
+`omg playtests` shows the last ten playtests, to compare with earlier runs.
 
 Let the game report its own state, so a playtest can check more than
 pixels. In the game's code:

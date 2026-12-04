@@ -8,7 +8,8 @@ import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import { serveFile } from "../files.ts";
 import type { EngineModule } from "../module.ts";
-import { findProject, PROJECT_FILE, PROJECT_FILE_TEXT } from "./paths.ts";
+import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
+import { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
 import { ProjectRegistry } from "./registry.ts";
 
 export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
@@ -119,6 +120,52 @@ export function projectModule(): EngineModule {
         },
       }),
     );
+    catalog.register(
+      defineEntry({
+        name: "project_files",
+        command: ["project", "files"],
+        summary: "List the project's files",
+        description: `The files of the project, folder by folder, with sizes. Leaves out .git, node_modules, dist, .vite and .ohmygame (the engine's own work); at most ${MAX_FILES}.`,
+        risk: "read",
+        scope: "project",
+        input: Type.Object({}),
+        async run(_input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const { files, truncated } = await projectFiles(root);
+          const shown = files.slice(0, 300).map((file) => `${file.path}  ${size(file.size)}`);
+          const more = files.length - shown.length;
+          const text = files.length
+            ? [...shown, ...(more ? [`… and ${more} more`] : []), ...(truncated ? [`Stopped at ${MAX_FILES} files.`] : [])].join("\n")
+            : "No files yet.";
+          return { text, data: { root, files, truncated } };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_assets",
+        command: ["project", "assets"],
+        summary: "List the project's pictures, sounds, videos and models",
+        description: "Media in the game's folders (inGame), then media generated into .ohmygame/media/ that the game doesn't use yet, newest first in each. Paths are relative to the project.",
+        risk: "read",
+        scope: "project",
+        input: Type.Object({}),
+        async run(_input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const assets = await projectAssets(root);
+          const group = (title: string, inGame: boolean) => {
+            const lines = assets.filter((asset) => asset.inGame === inGame).map((asset) => `  ${asset.path}  ${asset.kind}  ${size(asset.size)}`);
+            return lines.length ? [`${title} (${lines.length}):`, ...lines] : [];
+          };
+          const text = assets.length ? [...group("In the game", true), ...group("Generated", false)].join("\n") : "No pictures, sounds, videos or models yet.";
+          return { text, data: { root, assets } };
+        },
+      }),
+    );
     return { stop: async () => {} };
   };
+}
+
+function size(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
