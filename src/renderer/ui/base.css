@@ -33,14 +33,21 @@
 }
 
 /* With reduced motion asked for, every part of the app arrives in its end
-   state: animations run once, at once, and transitions jump. A component that
-   should still move a little sets its own rule in the same query. */
+   state: animations run once, at once, and transitions jump. Spinners and the
+   browser's loading bar keep moving, as they show the app is still working. A
+   component that should still move a little sets its own rule in the same
+   query. */
 @media (prefers-reduced-motion: reduce) {
+  *:not(.spin, .markdown-file-preview-loading),
+  *::before,
+  *:not(.browser-progress)::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
   *,
   *::before,
   *::after {
-    animation-duration: 1ms !important;
-    animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
     scroll-behavior: auto !important;
   }

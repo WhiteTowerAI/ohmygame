@@ -1567,7 +1567,7 @@ select.settings-search-input {
 .example-player-backdrop {
   position: fixed;
   inset: 0;
-  z-index: var(--z-dialog);
+  z-index: var(--z-popover);
   display: grid;
   place-items: center;
   padding: 32px;
@@ -4830,7 +4830,7 @@ button {
 
 .canvas-video-picker-backdrop {
   position: fixed;
-  z-index: var(--z-dialog);
+  z-index: var(--z-popover);
   inset: 0;
   display: grid;
   place-items: center;
