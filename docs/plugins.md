@@ -67,7 +67,7 @@ page says whose it is under **Source** or **Publisher**.
   the id it runs as: what it adds so far, **Keep making**, which opens its
   workspace, and ⋯ or right-click to delete it after asking. A package added
   from a folder or file is someone's release, so it's only in Installed. A row is
-  marked as Discover's are: its name with, quietly at the end of its line,
+  marked: its name with, quietly at the end of its line,
   **On everywhere** when it is on in every project or **Disabled**, and a red
   badge when it's stopped or blocked; then
   **Community** and the publisher for one not OhMyGame's or the person's own,
