@@ -6,14 +6,6 @@ import { canvasNodeLayout, withoutContentNodeSize } from "../shared/canvas-node-
 import { canvasDownstream } from "../shared/canvas-chains.js";
 import { canvasAbsolutePosition, findCanvasFreeArea } from "./canvas-groups.js";
 
-export function duplicateAssetCanvasNode(
-  node: AssetCanvasNode,
-  position: { x: number; y: number },
-  id: string = crypto.randomUUID(),
-): AssetCanvasNode {
-  return duplicateCanvasSelection([node], [], position, () => id).nodes[0]!;
-}
-
 export interface CanvasClipboard {
   format: "ohmygame/canvas-nodes";
   version: 1;

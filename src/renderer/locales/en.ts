@@ -3444,7 +3444,6 @@ const en = {
     untitledBoard: "Untitled",
     newBoard: "New board",
     boardOptions: "Board options: {{name}}",
-    newEditor: "New editor (preview)",
     assetCanvasWorkspace: "Asset Canvas workspace",
     designWorkspace: "Design workspace",
     actionFailed: "Could not complete this action.",
@@ -3459,8 +3458,6 @@ const en = {
     useDisk: "Use disk version",
     keepMine: "Keep my version",
     tablesSaveFailed: "Could not save tables. Your drafts are kept.",
-    boardConflict:
-      "The board changed elsewhere. Your draft is kept; choose a version to resume saving.",
     moveUp: "Move up",
     moveDown: "Move down",
     deleteBoard: "Delete board",
@@ -3474,10 +3471,6 @@ const en = {
     documentNotFound: "Document not found",
     document: "Document",
     selectDocument: "Select document",
-    boardEditedElsewhere:
-      "The board was edited elsewhere. Choose a version before saving.",
-    reloadBeforeSaving:
-      "Reload the canvas before saving. Your edits are kept in this session.",
     timeout: "The local canvas service took too long to respond. Try again.",
   },
   canvasDocs: {
@@ -3810,7 +3803,6 @@ const en = {
     emptyHint: "Double-click to add something, or drop in images, audio or models.",
     loadFailed: "Could not load canvas. {{error}}",
     reload: "Reload canvas",
-    saveFailed: "Could not save canvas. Your draft is kept.",
     transferFailed: "Could not import or paste some items.",
     copyNodeId: "Copy node ID",
     groupTooLarge: "The selected nodes exceed the maximum group size (4096 × 4096). Move them closer together.",

@@ -1,3 +1,4 @@
+import type { Node, NodeChange } from "@xyflow/react";
 import type { AssetCanvasNode } from "../shared/contracts.js";
 import { isResizableCanvasNodeType, RESIZABLE_CANVAS_NODE_SIZES } from "../shared/canvas-node-layout.js";
 
@@ -112,6 +113,43 @@ export function findCanvasFreeArea(
     }
   }
   return best ?? { x: Math.max(preferred.x, ...obstacles.map((box) => box.right + gap)), y: preferred.y };
+}
+
+/**
+ * React Flow's changes, with each group being resized kept around what it holds. A group's children keep their
+ * place on the board when its top or left edge moves.
+ */
+export function clampCanvasGroupResizeChanges<N extends Node & Groupable>(changes: readonly NodeChange<N>[], nodes: readonly N[]): NodeChange<N>[] {
+  const resized = new Map<string, ReturnType<typeof clampCanvasGroupResize>>();
+  for (const change of changes) {
+    if (change.type !== "dimensions" || !change.resizing) continue;
+    const group = nodes.find((node) => node.id === change.id);
+    if (group?.type !== "group") continue;
+    const position = changes.find((candidate) => candidate.type === "position" && candidate.id === group.id);
+    const proposed = position?.type === "position" ? position.position ?? group.position : group.position;
+    resized.set(group.id, clampCanvasGroupResize(group, nodes, {
+      x: proposed.x, y: proposed.y,
+      width: change.dimensions?.width ?? group.width ?? group.measured?.width ?? 500,
+      height: change.dimensions?.height ?? group.height ?? group.measured?.height ?? 400,
+    }));
+  }
+  return changes.map((change) => {
+    if (change.type === "dimensions") {
+      const group = nodes.find((node) => node.id === change.id);
+      if (group?.type !== "group") return change;
+      // The resize ends at the size it was last clamped to.
+      if (change.resizing === false && group.resizing) return { ...change, dimensions: { width: group.width ?? group.measured?.width ?? 500, height: group.height ?? group.measured?.height ?? 400 } };
+      const bounds = change.resizing ? resized.get(change.id) : undefined;
+      return bounds ? { ...change, dimensions: { width: bounds.width, height: bounds.height } } : change;
+    }
+    if (change.type !== "position") return change;
+    const groupBounds = resized.get(change.id);
+    if (groupBounds) return { ...change, position: { x: groupBounds.x, y: groupBounds.y } };
+    const node = nodes.find((candidate) => candidate.id === change.id);
+    const parent = node?.parentId ? nodes.find((candidate) => candidate.id === node.parentId) : undefined;
+    const bounds = parent && resized.get(parent.id);
+    return bounds && node ? { ...change, position: { x: node.position.x + parent.position.x - bounds.x, y: node.position.y + parent.position.y - bounds.y } } : change;
+  });
 }
 
 /** Clamp only edges moving inward; existing overflow must not block expansion. */

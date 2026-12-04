@@ -12,6 +12,7 @@ import { LIBRARY_UPLOAD_MAX_BYTES } from "../src/shared/media-files.js";
 import type { CanvasBoardDetail } from "../src/shared/canvas-workspace.js";
 import type { ProjectState, WorkspaceFile } from "../src/shared/contracts.js";
 import type { ProjectAsset } from "../src/shared/project-assets.js";
+import { sendBoard } from "./canvas-generation.js";
 
 const record = (workspace: string, file: string, fields: Partial<ProjectAsset>) => registerProjectAsset(workspace, { name: path.posix.basename(file), path: file, ...fields });
 const recorded = async (workspace: string) => Object.values((await readProjectAssets(workspace)).assets);
@@ -290,8 +291,7 @@ describe("project file management", () => {
     const boardUrl = `${canvas}/boards/${workspace.boards[0].id}`;
     const board = (await app.inject({ method: "GET", url: boardUrl })).json<CanvasBoardDetail>();
     board.board.nodes.push({ id: "portrait", type: "asset", position: { x: 0, y: 0 }, data: { assetId: asset.id, mediaType: "image" } });
-    board.board.editorLayout.nodes.portrait = { x: 0, y: 0 };
-    expect((await app.inject({ method: "PUT", url: boardUrl, payload: board })).statusCode).toBe(200);
+    expect((await sendBoard(app, canvas, board.board)).statusCode).toBe(200);
     expect((await app.inject({ method: "PATCH", url: `${base}?path=ref.png`, payload: { name: "portrait.png" } })).statusCode).toBe(200);
     expect((await app.inject({ method: "GET", url: `${canvas}/workspace` })).json().assets[0].path).toBe("portrait.png");
     expect((await app.inject({ method: "DELETE", url: `${base}?path=portrait.png` })).statusCode).toBe(204);
@@ -359,8 +359,7 @@ describe("project file management", () => {
     const boardUrl = `${canvas}/boards/${workspace.boards[0].id}`;
     const detail = (await app.inject({ method: "GET", url: boardUrl })).json<CanvasBoardDetail>();
     detail.board.nodes = ["hero", "background"].map((assetId) => ({ id: assetId, type: "asset", position: { x: 0, y: 0 }, data: { assetId, mediaType: "image" } }));
-    detail.board.editorLayout.nodes = Object.fromEntries(detail.board.nodes.map((node) => [node.id, node.position]));
-    expect((await app.inject({ method: "PUT", url: boardUrl, payload: detail })).statusCode).toBe(200);
+    expect((await sendBoard(app, canvas, detail.board)).statusCode).toBe(200);
     const boards = (await app.inject({ method: "POST", url: `${canvas}/boards`, payload: { name: "Unrelated" } })).json();
     const unrelatedPath = path.join(project.workspacePath, "canvas", "boards", `${boards.boards[1].id}.json`);
     const before = await stat(unrelatedPath, { bigint: true });

@@ -19,9 +19,10 @@ import { ImageGenerationError, type ImageGenerator } from "../src/daemon/openai-
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createCanvasDocument, canvasDocumentPath, mergeCanvasDocumentContent, mergeCanvasLines } from "../src/shared/canvas-document.js";
 import { createAssetGenerationNode } from "../src/shared/asset-canvas.js";
-import { fitCanvasLayout, mergeCanvasDocument } from "../src/shared/canvas-workspace.js";
+import { fitCanvasLayout } from "../src/shared/canvas-workspace.js";
 import { isCanvasDocument } from "../src/shared/canvas-document-schema.js";
 import type { AssetCanvasNode, ProjectType, ToolRun, RunToolRequest } from "../src/shared/contracts.js";
+import { writeBoard, sendBoard } from "./canvas-generation.js";
 
 const directories: string[] = [], stores: CanvasStore[] = [], apps: ReturnType<typeof createApp>[] = [];
 afterEach(async () => {
@@ -51,7 +52,7 @@ async function runtime(generator: ImageGenerator = fakeGenerator, projectType: P
   const detail = await store.board(project.id, boardId), node = createAssetGenerationNode("image", { x: 96, y: 96 });
   if (node.type === "image") node.data.prompt = "A gardener";
   detail.board.nodes.push(node); detail.board.editorLayout.nodes[node.id] = node.position;
-  await store.saveBoard(project.id, detail.board, detail.revision);
+  await writeBoard(store, project.id, detail.board, detail.revision);
   // Media put on the canvas, as an upload or a file picked for it is.
   const assets = { add: async (name: string, bytes: Uint8Array) => ({ id: (await store.addAsset(project.id, name, { bytes })).id }) };
   return { directory, assets, projects, tools, project, store, boardId, node };
@@ -127,24 +128,19 @@ describe("Markdown design workspace", () => {
     expect(info).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectId: project.id, toolId: "generate-image" }), "Generation succeeded");
     expect(warn).toHaveBeenCalledOnce();
   });
-  it("persists node sizes in the board file and merges resizing with content edits", async () => {
+  it("persists node sizes in the board file", async () => {
     const { store, project, boardId } = await runtime();
     const detail = await store.board(project.id, boardId);
     const node: AssetCanvasNode = { id: "notes", type: "text", position: { x: 10, y: 20 }, width: 700, height: 500, data: { text: "Rules", instruction: "" } };
     detail.board.nodes.push(node); detail.board.editorLayout.nodes.notes = { ...node.position, width: node.width, height: node.height };
-    const saved = await store.saveBoard(project.id, detail.board, detail.revision);
+    const saved = await writeBoard(store, project.id, detail.board, detail.revision);
     expect(saved.board.nodes.find((node) => node.id === "notes")).toMatchObject({ width: 700, height: 500 });
     const file = JSON.parse(await readFile(path.join(project.workspacePath, `canvas/boards/${boardId}.json`), "utf8"));
     expect(file.nodes.find((node: AssetCanvasNode) => node.id === "notes")).toMatchObject({ position: { x: 10, y: 20 }, width: 700, height: 500 });
-    const local = structuredClone(saved.board), remote = structuredClone(saved.board);
-    local.nodes.at(-1)!.width = 900;
-    if (remote.nodes.at(-1)!.type === "text") (remote.nodes.at(-1)!.data as { text: string }).text = "Edited elsewhere";
-    const merged = mergeCanvasDocument(saved.board, local, remote)!;
-    expect(merged.nodes.at(-1)).toMatchObject({ width: 900, data: { text: "Edited elsewhere" } });
-    expect(merged.editorLayout.nodes.notes).toMatchObject({ width: 900, height: 500 });
+    const local = structuredClone(saved.board);
     delete local.nodes.at(-1)!.width; delete local.nodes.at(-1)!.height;
     local.editorLayout.nodes.notes = node.position;
-    const reset = await store.saveBoard(project.id, local, saved.revision);
+    const reset = await writeBoard(store, project.id, local, saved.revision);
     expect(reset.board.nodes.at(-1)).not.toHaveProperty("width");
     // A group an agent sized but didn't place keeps its size.
     const boardFile = path.join(project.workspacePath, `canvas/boards/${boardId}.json`), raw = JSON.parse(await readFile(boardFile, "utf8"));
@@ -160,7 +156,7 @@ describe("Markdown design workspace", () => {
       const detail = await store.board(project.id, id);
       detail.board.nodes.push({ id: "items", type: "table", position: { x: 0, y: 0 }, data: { tableId: created.table.id } });
       detail.board.editorLayout.nodes.items = { x: 0, y: 0 };
-      await store.saveBoard(project.id, detail.board, detail.revision);
+      await writeBoard(store, project.id, detail.board, detail.revision);
     }
     const updated = structuredClone(created.table);
     updated.columns[1]!.type = "number"; updated.rows[0]!.cells[updated.columns[1]!.id] = 15;
@@ -201,7 +197,7 @@ describe("Markdown design workspace", () => {
     const board = (await app.inject(`${base}/boards/${workspace.boards[0].id}`)).json();
     expect((await app.inject(`${base}/boards/${board.board.id}?knownRevision=${board.revision}`)).statusCode).toBe(204);
     board.board.nodes.push({ id: "missing", type: "table", position: { x: 0, y: 0 }, data: { tableId: "unknown" } }); board.board.editorLayout.nodes.missing = { x: 0, y: 0 };
-    expect((await app.inject({ method: "PUT", url: `${base}/boards/${board.board.id}`, payload: board })).statusCode).toBe(404);
+    expect((await sendBoard(app, base, board.board)).statusCode).toBe(404);
   });
   it("applies two clients' board operations and an edit of the file in turn, and streams the operations", async () => {
     const app = createApp({ dataDirectory: await temp() }); apps.push(app);
@@ -273,7 +269,7 @@ describe("Markdown design workspace", () => {
 
     const board = (await app.inject(`${base}/boards/${workspace.boards[0].id}`)).json();
     board.board.nodes.push({ id: "hero", type: "file", position: { x: 0, y: 0 }, data: { path: ".ohmygame/media/files/Hero.psd" } }); board.board.editorLayout.nodes.hero = { x: 0, y: 0 };
-    expect((await app.inject({ method: "PUT", url: `${base}/boards/${board.board.id}`, payload: board })).statusCode).toBe(200);
+    expect((await sendBoard(app, base, board.board)).statusCode).toBe(200);
     expect((await checkCanvasWorkspace(project.workspacePath)).ok).toBe(true);
     const folder = (name: string) => app.inject({ method: "POST", url: `${base}/folders`, payload: { name } });
     expect((await folder("pack")).json()).toEqual({ path: ".ohmygame/media/files/pack" });
@@ -445,7 +441,7 @@ describe("Markdown design workspace", () => {
     action.data.images = [{ type: "node", nodeId: source.id }];
     actionBoard.board.nodes = [...actionBoard.board.nodes, source, action];
     actionBoard.board.editorLayout.nodes = { ...actionBoard.board.editorLayout.nodes, [source.id]: source.position, [action.id]: action.position };
-    await store.saveBoard(project.id, actionBoard.board, actionBoard.revision);
+    await writeBoard(store, project.id, actionBoard.board, actionBoard.revision);
     await store.generateNode(project.id, boardId, action.id);
     await waitForJob(store, project.id);
     expect(generate.mock.calls[1]?.[0].images).toEqual([{ mediaType: "image/png", data: Buffer.from("image").toString("base64") }]);
@@ -482,7 +478,7 @@ describe("Markdown design workspace", () => {
     await mkdir(path.dirname(layoutFile)); await writeFile(layoutFile, "x".repeat(5 * 1024 * 1024));
     expect((await checkCanvasWorkspace(project.workspacePath)).issues).toEqual([{ file: `canvas/editor/${boardId}.json`, message: expect.stringContaining("No longer read") }]);
     const opened = await store.board(project.id, boardId);
-    await store.saveBoard(project.id, opened.board, opened.revision);
+    await writeBoard(store, project.id, opened.board, opened.revision);
     expect((await readFile(layoutFile)).byteLength).toBe(5 * 1024 * 1024);
   });
   it("keeps Markdown canonical and rejects stale saves after disk edits", async () => {
@@ -503,7 +499,7 @@ describe("Markdown design workspace", () => {
       const detail = await store.board(project.id, entry.id);
       const node = { id: `doc-${entry.id}`, type: "document" as const, position: { x: 0, y: 0 }, data: { documentId: doc.document.id } };
       detail.board.nodes.push(node); detail.board.editorLayout.nodes[node.id] = node.position;
-      await store.saveBoard(project.id, detail.board, detail.revision);
+      await writeBoard(store, project.id, detail.board, detail.revision);
     }
     await store.changeBoards(project.id, { type: "delete", boardId });
     expect((await store.workspace(project.id)).documents[0]!.id).toBe(doc.document.id);
@@ -526,7 +522,7 @@ describe("Markdown design workspace", () => {
     await expect(readFile(path.join(project.workspacePath, `canvas/editor/${boardId}.json`))).rejects.toMatchObject({ code: "ENOENT" });
     const detail = await store.board(project.id, boardId);
     detail.board.nodes.push({ id: "missing", type: "document", position: { x: 0, y: 0 }, data: { documentId: "missing" } }); detail.board.editorLayout.nodes.missing = { x: 0, y: 0 };
-    await expect(store.saveBoard(project.id, detail.board, detail.revision)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(writeBoard(store, project.id, detail.board, detail.revision)).rejects.toMatchObject({ statusCode: 404 });
   });
   it("copies Library images into the project with Markdown-relative paths", async () => {
     const { store, project, assets } = await runtime();
@@ -578,7 +574,7 @@ describe("Markdown design workspace", () => {
     image.data.images = [{ type: "library", assetId: "gardener" }];
     detail.board.nodes.push({ id: "direction", type: "document", position: { x: 0, y: 0 }, data: { documentId: doc.document.id } });
     detail.board.editorLayout.nodes.direction = { x: 0, y: 0 };
-    await store.saveBoard(project.id, detail.board, detail.revision);
+    await writeBoard(store, project.id, detail.board, detail.revision);
     expect(generate).not.toHaveBeenCalled();
     const registered = createAgentTools(project, tools, projects, undefined, undefined, undefined, undefined, store);
     const read = await registered.find((tool) => tool.name === "canvas_read")!.execute("read", {}, undefined, undefined, {} as never);
@@ -785,7 +781,7 @@ describe("Markdown design workspace", () => {
     const detail = await store.board(project.id, boardId), image = detail.board.nodes.find((candidate) => candidate.id === node.id)!;
     if (image.type !== "image") throw new Error("Expected image node");
     image.data.prompt = "A tired gardener";
-    await store.saveBoard(project.id, detail.board, detail.revision);
+    await writeBoard(store, project.id, detail.board, detail.revision);
     await tool.execute("changed", { boardId, nodeIds: [node.id] }, undefined, undefined, {} as never);
     expect(generate).toHaveBeenCalledTimes(2);
     await tool.execute("variation", { boardId, nodeIds: [node.id], regenerate: true }, undefined, undefined, {} as never);
@@ -798,7 +794,7 @@ describe("Markdown design workspace", () => {
     if (after.type !== "image") throw new Error("Expected image node");
     Object.assign(after, { id: "after" }); after.data.prompt = "Later"; after.data.images = [{ type: "node", nodeId: node.id }];
     waiting.board.nodes.push(after); waiting.board.editorLayout.nodes.after = after.position;
-    await store.saveBoard(project.id, waiting.board, waiting.revision);
+    await writeBoard(store, project.id, waiting.board, waiting.revision);
     const owned = new AbortController();
     const ownRun = tool.execute("owned", { boardId, nodeIds: [node.id, "after"], regenerate: true }, owned.signal, undefined, {} as never);
     await expect.poll(() => generate.mock.calls.length).toBe(4);
@@ -840,7 +836,7 @@ describe("Markdown design workspace", () => {
     added("holding", "The gardener holding it", [{ type: "node", nodeId: node.id }]);
     added("cracked", "A cracked pot");
     added("planted", "Planted in the pot", [{ type: "node", nodeId: "cracked" }]);
-    await store.saveBoard(project.id, detail.board, detail.revision);
+    await writeBoard(store, project.id, detail.board, detail.revision);
     const tool = createAgentTools(project, tools, projects, undefined, undefined, undefined, undefined, store).find((tool) => tool.name === "generate_canvas_media")!;
     const batch = tool.execute("batch", { boardId, nodeIds: ["holding", node.id, "seed"] }, undefined, undefined, {} as never);
     // The two independent nodes run together; the one using the gardener's output waits for it.
@@ -866,7 +862,7 @@ describe("Markdown design workspace", () => {
     const seedNode = kept.board.nodes.find((candidate) => candidate.id === "seed")!;
     if (seedNode.type !== "image") throw new Error("Expected image node");
     seedNode.data.promptSource = { type: "node", nodeId: "note" };
-    await store.saveBoard(project.id, kept.board, kept.revision);
+    await writeBoard(store, project.id, kept.board, kept.revision);
     const unordered = await tool.execute("unordered", { boardId, nodeIds: ["note", "cracked", "seed", "clip"], regenerate: true }, undefined, undefined, {} as never);
     expect(unordered.content[0]).toMatchObject({ text: expect.stringContaining("Generated media for node seed.") });
     expect(unordered.content[0]).not.toMatchObject({ text: expect.stringContaining("Not generated, because") });
@@ -877,7 +873,7 @@ describe("Markdown design workspace", () => {
     const holding = looped.board.nodes.find((candidate) => candidate.id === "holding")!;
     if (holding.type !== "image") throw new Error("Expected image node");
     holding.data.images = [{ type: "node", nodeId: "seed" }];
-    await store.saveBoard(project.id, looped.board, looped.revision);
+    await writeBoard(store, project.id, looped.board, looped.revision);
     await expect(tool.execute("loop", { boardId, nodeIds: ["seed", "holding"] }, undefined, undefined, {} as never)).rejects.toThrow("use each other's output");
   });
   it("sends a video's references to the tool as the project files they are", async () => {
@@ -889,7 +885,7 @@ describe("Markdown design workspace", () => {
     if (video.type !== "video") throw new Error("Expected video node");
     video.data.prompt = "Walk"; video.data.references = [{ type: "library", assetId: "localImage" }];
     detail.board.nodes.push(video); detail.board.editorLayout.nodes[video.id] = video.position;
-    await store.saveBoard(project.id, detail.board, detail.revision);
+    await writeBoard(store, project.id, detail.board, detail.revision);
     const run = stubRun(tools, { id: "video-run", toolId: "generate-video", files: [{ name: "output.mp4", mediaType: "video/mp4" }] }, true);
     await store.generateNode(project.id, boardId, video.id);
     expect((await waitForJob(store, project.id)).status).toBe("succeeded");
@@ -901,7 +897,7 @@ describe("Markdown design workspace", () => {
     const doc = await store.createDocument(project.id, "Rules"), model = await assets.add("reference.glb", Buffer.from("model"));
     const detail = await store.board(project.id, boardId);
     if (detail.board.nodes[0]!.type === "image") detail.board.nodes[0]!.data.images = [{ type: "library", assetId: model.id }];
-    await store.saveBoard(project.id, detail.board, detail.revision);
+    await writeBoard(store, project.id, detail.board, detail.revision);
     await rm(path.join(project.workspacePath, canvasDocumentPath(doc.document.id)));
     const result = await checkCanvasWorkspace(project.workspacePath);
     expect(result.ok).toBe(false);
@@ -919,13 +915,13 @@ describe("Markdown design workspace", () => {
     expect(workspace.unavailableAssets).toEqual([{ id: "missing", name: "Deleted image", path: "assets/deleted.png", status: "missing", message: "File not found" }]);
     const board = await store.board(project.id, boardId);
     board.board.nodes[0]!.title = "Still editable";
-    await expect(store.saveBoard(project.id, board.board, board.revision)).resolves.toMatchObject({ board: { nodes: [expect.objectContaining({ title: "Still editable" })] } });
+    await expect(writeBoard(store, project.id, board.board, board.revision)).resolves.toMatchObject({ board: { nodes: [expect.objectContaining({ title: "Still editable" })] } });
     expect(await readFile(path.join(project.workspacePath, ".ohmygame/assets.json"), "utf8")).toBe(manifest);
     // Only a missing file a board uses is a problem with the canvas.
     expect((await checkCanvasWorkspace(project.workspacePath)).ok).toBe(true);
     const saved = await store.board(project.id, boardId);
     if (saved.board.nodes[0]!.type === "image") saved.board.nodes[0]!.data.images = [{ type: "library", assetId: "missing" }];
-    await store.saveBoard(project.id, saved.board, saved.revision);
+    await writeBoard(store, project.id, saved.board, saved.revision);
     expect((await checkCanvasWorkspace(project.workspacePath)).issues).toContainEqual(expect.objectContaining({ message: expect.stringContaining("File not found") }));
     await mkdir(path.join(project.workspacePath, "assets"), { recursive: true });
     await writeFile(path.join(project.workspacePath, "assets/deleted.png"), "restored");
@@ -943,13 +939,13 @@ describe("Markdown design workspace", () => {
     let board = await store.board(project.id, boardId);
     board.board.nodes.push({ id: "reference", type: "asset", position: { x: 0, y: 0 }, data: { assetId: "image", mediaType: "image" } });
     board.board.editorLayout.nodes.reference = { x: 0, y: 0 };
-    await store.saveBoard(project.id, board.board, board.revision);
+    await writeBoard(store, project.id, board.board, board.revision);
     await rm(file);
     board = await store.board(project.id, boardId);
-    await store.saveBoard(project.id, board.board, board.revision);
+    await writeBoard(store, project.id, board.board, board.revision);
     board = await store.board(project.id, boardId);
     board.board.nodes = []; board.board.editorLayout.nodes = {};
-    await store.saveBoard(project.id, board.board, board.revision);
+    await writeBoard(store, project.id, board.board, board.revision);
     expect((await store.board(project.id, boardId)).board.nodes).toEqual([]);
     expect((await store.workspace(project.id)).unavailableAssets).toHaveLength(1);
   });
@@ -962,10 +958,10 @@ describe("Markdown design workspace", () => {
     await writeFile(file, JSON.stringify(content));
     let board = await store.board(project.id, boardId);
     board.board.nodes[0]!.title = "Keep missing output";
-    await store.saveBoard(project.id, board.board, board.revision);
+    await writeBoard(store, project.id, board.board, board.revision);
     board = await store.board(project.id, boardId);
     if (board.board.nodes[0]!.type === "image") board.board.nodes[0]!.data.images = [{ type: "library", assetId: "new-unknown" }];
-    await expect(store.saveBoard(project.id, board.board, board.revision)).rejects.toThrow("new-unknown is not recorded in .ohmygame/assets.json");
+    await expect(writeBoard(store, project.id, board.board, board.revision)).rejects.toThrow("new-unknown is not recorded in .ohmygame/assets.json");
   });
 
   it("loads healthy documents and assets when one document file is missing", async () => {
@@ -976,7 +972,7 @@ describe("Markdown design workspace", () => {
     expect(workspace.documents.map((document) => document.id)).toEqual([healthy.document.id]);
     expect(workspace.documentIssues).toEqual([expect.objectContaining({ id: missing.document.id, title: "Missing", source: canvasDocumentPath(missing.document.id) })]);
     const board = await store.board(project.id, boardId);
-    await store.saveBoard(project.id, board.board, board.revision);
+    await writeBoard(store, project.id, board.board, board.revision);
     await writeFile(path.join(project.workspacePath, canvasDocumentPath(missing.document.id)), "Restored document");
     expect((await store.workspace(project.id)).documentIssues).toEqual([]);
   });
@@ -1000,7 +996,7 @@ describe("Markdown design workspace", () => {
     if (video.type !== "video") throw new Error("Expected video node");
     video.data.prompt = "A garden";
     board.board.nodes.push(video); board.board.editorLayout.nodes[video.id] = video.position;
-    await store.saveBoard(project.id, board.board, board.revision);
+    await writeBoard(store, project.id, board.board, board.revision);
     stubRun(tools, { id: "video-run", toolId: "generate-video", files: [{ name: "output.mp4", mediaType: "video/mp4" }] });
     await store.generateNode(project.id, boardId, video.id);
     expect((await waitForJob(store, project.id)).status).toBe("succeeded");
@@ -1012,7 +1008,7 @@ describe("Markdown design workspace", () => {
     expect(layout.nodes.__proto__).toMatchObject({ x: expect.any(Number), y: expect.any(Number) });
     const detail = await store.board(project.id, boardId);
     if (detail.board.nodes[0]!.type === "image") detail.board.nodes[0]!.data.images = [{ type: "library", assetId: "constructor" }];
-    await expect(store.saveBoard(project.id, detail.board, detail.revision)).rejects.toThrow("Asset constructor is not recorded in .ohmygame/assets.json");
+    await expect(writeBoard(store, project.id, detail.board, detail.revision)).rejects.toThrow("Asset constructor is not recorded in .ohmygame/assets.json");
     await writeFile(path.join(project.workspacePath, ".ohmygame/assets.json"), JSON.stringify({ version: 2, assets: { invalid: { name: "Outside", path: "../outside.png" } } }));
     const result = await checkCanvasWorkspace(project.workspacePath);
     expect(result.ok).toBe(false); expect(result.issues[0]!.message).toContain("/assets/invalid/path");
@@ -1033,7 +1029,7 @@ describe("Markdown design workspace", () => {
     await store.changeBoards(project.id, { type: "create", name: "Other board" });
     const edited = await store.board(project.id, boardId), image = edited.board.nodes.find((candidate) => candidate.type === "image")!;
     image.data.prompt = "New prompt"; image.position = { x: 480, y: 192 }; edited.board.editorLayout.nodes[image.id] = image.position;
-    await store.saveBoard(project.id, edited.board, edited.revision);
+    await writeBoard(store, project.id, edited.board, edited.revision);
     finish({ bytes: Buffer.from("image"), mediaType: "image/png" });
     const job = await waitForJob(store, project.id), saved = (await store.board(project.id, boardId)).board.nodes[0]!;
     expect(job.status).toBe("succeeded"); expect(saved).toMatchObject({ position: image.position, data: { prompt: "New prompt", assetId: job.run!.files[0]!.assetId } });
@@ -1076,7 +1072,7 @@ describe("Markdown design workspace", () => {
     const { store, project, boardId, node } = await runtime({ generate: async () => new Promise((resolve) => { finish = resolve; }) });
     await store.start(project.id, boardId, node.id, "generate-image", { prompt: "Garden" }); await expect.poll(() => Boolean(finish)).toBe(true);
     if (remove === "board") { await store.changeBoards(project.id, { type: "create", name: "Other" }); await store.changeBoards(project.id, { type: "delete", boardId }); }
-    else { const board = await store.board(project.id, boardId); board.board.nodes = []; board.board.editorLayout.nodes = {}; await store.saveBoard(project.id, board.board, board.revision); }
+    else { const board = await store.board(project.id, boardId); board.board.nodes = []; board.board.editorLayout.nodes = {}; await writeBoard(store, project.id, board.board, board.revision); }
     finish({ bytes: Buffer.from("image"), mediaType: "image/png" });
     const job = await waitForJob(store, project.id); expect(job.status).toBe("succeeded"); expect((await readProjectAssets(project.workspacePath)).assets[job.run!.files[0]!.assetId!]).toBeDefined();
   });
@@ -1184,7 +1180,7 @@ describe("Markdown design workspace", () => {
     const node: AssetCanvasNode = toolId === "animate-3d"
       ? { id: "animation", type: "animate-3d", position: { x: 0, y: 0 }, data: { params: { heightMeters: 1.7 }, actionIds: [] } }
       : createAssetGenerationNode(toolId === "generate-video" ? "video" : "model-3d", { x: 0, y: 0 });
-    board.board.nodes.push(node); board.board.editorLayout.nodes[node.id] = node.position; await store.saveBoard(project.id, board.board, board.revision);
+    board.board.nodes.push(node); board.board.editorLayout.nodes[node.id] = node.position; await writeBoard(store, project.id, board.board, board.revision);
     stubRun(tools, { id: "run", toolId, files: [{ name: toolId === "generate-video" ? "output.mp4" : "model.glb", mediaType: toolId === "generate-video" ? "video/mp4" : "model/gltf-binary" }] });
     await store.start(project.id, boardId, node.id, toolId, {} as RunToolRequest);
     expect((await waitForJob(store, project.id)).status).toBe("succeeded"); expect((await store.board(project.id, boardId)).board.nodes.find((candidate) => candidate.id === node.id)!.data).toHaveProperty("assetId", expect.any(String));
@@ -1206,7 +1202,7 @@ describe("Markdown design workspace", () => {
     );
     detail.board.editorLayout.nodes.script = { x: 0, y: 0 };
     detail.board.editorLayout.nodes.narration = { x: 320, y: 0 };
-    await store.saveBoard(project.id, detail.board, detail.revision);
+    await writeBoard(store, project.id, detail.board, detail.revision);
 
     await store.generateNode(project.id, boardId, "narration");
     expect((await waitForJob(store, project.id)).status).toBe("succeeded");
@@ -1241,7 +1237,7 @@ describe("Markdown design workspace", () => {
     detail.board.editorLayout.nodes.brief = { x: 0, y: 0 };
     detail.board.editorLayout.nodes.rain = { x: 320, y: 0 };
     detail.board.editorLayout.nodes.theme = { x: 320, y: 240 };
-    await store.saveBoard(project.id, detail.board, detail.revision);
+    await writeBoard(store, project.id, detail.board, detail.revision);
 
     await store.generateNode(project.id, boardId, "rain");
     expect((await waitForJob(store, project.id)).status).toBe("succeeded");
@@ -1265,7 +1261,7 @@ describe("Markdown design workspace", () => {
     const animation: AssetCanvasNode = { id: "animation", type: "animate-3d", position: { x: 400, y: 0 }, data: { source: { type: "node", nodeId: model.id }, params: { heightMeters: 1.7 }, actionIds: [0] } };
     board.board.nodes.push(model, animation);
     for (const node of [model, animation]) board.board.editorLayout.nodes[node.id] = node.position;
-    await store.saveBoard(project.id, board.board, board.revision);
+    await writeBoard(store, project.id, board.board, board.revision);
     expect((await checkCanvasWorkspace(project.workspacePath)).ok).toBe(true);
     const run = stubRun(tools, { id: "animation-run", toolId: "animate-3d", files: [{ name: "model.glb", mediaType: "model/gltf-binary" }] });
     await store.generateNode(project.id, boardId, animation.id);
@@ -1285,7 +1281,7 @@ describe("Markdown design workspace", () => {
     if (model.type !== "model-3d") throw new Error("Expected 3D model node");
     model.data.images = [{ type: "library", assetId: reference.id }];
     board.board.nodes.push(model); board.board.editorLayout.nodes[model.id] = model.position;
-    await store.saveBoard(project.id, board.board, board.revision);
+    await writeBoard(store, project.id, board.board, board.revision);
     expect((await checkCanvasWorkspace(project.workspacePath)).ok).toBe(true);
     const run = stubRun(tools, { id: "3d-run", toolId: "image-to-3d", files: [{ name: "model.glb", mediaType: "model/gltf-binary" }] });
     await store.generateNode(project.id, boardId, model.id);
@@ -1304,7 +1300,7 @@ describe("Markdown design workspace", () => {
     if (model.type !== "model-3d") throw new Error("Expected 3D model node");
     model.data.images = [{ type: "library", assetId: reference.id }];
     board.board.nodes.push(model); board.board.editorLayout.nodes[model.id] = model.position;
-    await store.saveBoard(project.id, board.board, board.revision);
+    await writeBoard(store, project.id, board.board, board.revision);
     const run = vi.spyOn(tools, "runPrepared");
     await expect(store.generateNode(project.id, boardId, model.id)).rejects.toThrow("Could not convert the WebP");
     expect(run).not.toHaveBeenCalled();
@@ -1313,7 +1309,7 @@ describe("Markdown design workspace", () => {
   it("clears board references to a removed asset", async () => {
     const { store, project, boardId, node, assets } = await runtime(), asset = await assets.add("garden.png", Buffer.from("image")), board = await store.board(project.id, boardId);
     const image = board.board.nodes[0]!; if (image.type === "image") { image.data.assetId = asset.id; image.data.images = [{ type: "library", assetId: asset.id }]; }
-    await store.saveBoard(project.id, board.board, board.revision); expect(await boardNames(store, project.id, boardId, asset.id)).toBe(true);
+    await writeBoard(store, project.id, board.board, board.revision); expect(await boardNames(store, project.id, boardId, asset.id)).toBe(true);
     await removeCanvasAssetReferences(project.workspacePath, canvasViewStorage(project), asset.id); expect(await boardNames(store, project.id, boardId, asset.id)).toBe(false);
     expect((await store.board(project.id, boardId)).board.nodes[0]!.id).toBe(node.id);
     // A version 1 board that the removal rewrites before it is opened keeps its layout and view.
@@ -1331,7 +1327,7 @@ describe("Markdown design workspace", () => {
     const { store, project, boardId, assets } = await runtime(), asset = await assets.add("character.glb", Buffer.from("model")), board = await store.board(project.id, boardId);
     board.board.nodes.push({ id: "animation", type: "animate-3d", position: { x: 0, y: 0 }, data: { source: { type: "library", assetId: asset.id }, params: { heightMeters: 1.7 }, actionIds: [] } });
     board.board.editorLayout.nodes.animation = { x: 0, y: 0 };
-    await store.saveBoard(project.id, board.board, board.revision);
+    await writeBoard(store, project.id, board.board, board.revision);
     expect(await boardNames(store, project.id, boardId, asset.id)).toBe(true);
     await removeCanvasAssetReferences(project.workspacePath, canvasViewStorage(project), asset.id);
     expect(await boardNames(store, project.id, boardId, asset.id)).toBe(false);
@@ -1355,7 +1351,7 @@ describe("Markdown design workspace", () => {
     node.data.promptSource = { type: "node", nodeId: "brief" };
     detail.board.nodes.push({ id: "brief", type: "document", position: { x: 600, y: 0 }, data: { documentId: doc.document.id } });
     detail.board.editorLayout.nodes.brief = { x: 600, y: 0 };
-    expect((await app.inject({ method: "PUT", url: `${base}/boards/${boardId}`, payload: detail })).statusCode).toBe(200);
+    expect((await sendBoard(app, base, detail.board)).statusCode).toBe(200);
     const job = await app.inject({ method: "POST", url: `${base}/boards/${boardId}/nodes/${node.id}/generate` }); expect(job.statusCode).toBe(202);
     await expect.poll(async () => (await app.inject(`${base}/jobs`)).json()[0]?.status).toBe("succeeded");
     expect(generate).toHaveBeenCalledTimes(1);
@@ -1369,7 +1365,7 @@ describe("Markdown design workspace", () => {
     if (node.type !== "image") throw new Error("Expected image node");
     node.data.prompt = "Garden";
     detail.board.nodes.push(node); detail.board.editorLayout.nodes[node.id] = node.position;
-    expect((await app.inject({ method: "PUT", url: `${base}/boards/${boardId}`, payload: detail })).statusCode).toBe(200);
+    expect((await sendBoard(app, base, detail.board)).statusCode).toBe(200);
     expect((await app.inject({ method: "POST", url: `${base}/boards/${boardId}/nodes/${node.id}/generate` })).statusCode).toBe(202);
     await expect.poll(async () => (await app.inject(`${base}/jobs`)).json()[0]?.status).toBe("succeeded");
 
@@ -1395,7 +1391,7 @@ describe("Markdown design workspace", () => {
     if (node.type !== "image") throw new Error("Expected image node");
     node.data.prompt = "Garden";
     detail.board.nodes.push(node); detail.board.editorLayout.nodes[node.id] = node.position;
-    await app.inject({ method: "PUT", url: `${base}/boards/${boardId}`, payload: detail });
+    await sendBoard(app, base, detail.board);
     await app.inject({ method: "POST", url: `${base}/boards/${boardId}/nodes/${node.id}/generate` });
     await generating;
 
@@ -1464,15 +1460,7 @@ describe("Markdown design workspace", () => {
     expect((await app.inject(`${base}/tables/${saved.table.id}`)).json()).toEqual(saved);
   });
 });
-describe("design merge and validation", () => {
-  it("merges independent node metadata and content edits and detects conflicting names", async () => {
-    const { store, project, boardId } = await runtime(), base = (await store.board(project.id, boardId)).board;
-    const local = structuredClone(base), remote = structuredClone(base);
-    local.nodes[0]!.title = "Gardener"; remote.nodes[0]!.description = "Player character";
-    expect(mergeCanvasDocument(base, local, remote)!.nodes[0]).toMatchObject({ title: "Gardener", description: "Player character" });
-    remote.nodes[0]!.title = "Enemy";
-    expect(mergeCanvasDocument(base, local, remote)).toBeUndefined();
-  });
+describe("document merge and validation", () => {
   it("merges independent title/prose edits and reports competing prose edits", () => {
     const base = createCanvasDocument("Rules");
     expect(mergeCanvasDocumentContent(base, { ...base, title: "Garden" }, { ...base, markdown: "Plant seeds" })).toMatchObject({ title: "Garden", markdown: "Plant seeds" });
@@ -1488,29 +1476,6 @@ describe("design merge and validation", () => {
     expect(mergeCanvasLines("a\nb\nc\nd", "a\nB\nc\nd", "a\nb\nC\nd")).toBeUndefined();
     expect(isCanvasDocument({ ...base, content: {} })).toBe(false);
   });
-  it("merges prompt/layout edits with generated output and preserves node deletions", async () => {
-    const { store, project, boardId } = await runtime(), base = (await store.board(project.id, boardId)).board;
-    const local = structuredClone(base), remote = structuredClone(base);
-    local.nodes[0]!.position = { x: 288, y: 192 }; if (local.nodes[0]!.type === "image") local.nodes[0]!.data.prompt = "New prompt";
-    if (remote.nodes[0]!.type === "image") remote.nodes[0]!.data.assetId = "output";
-    expect(mergeCanvasDocument(base, local, remote)!.nodes[0]).toMatchObject({ position: { x: 288, y: 192 }, data: { prompt: "New prompt", assetId: "output" } });
-    local.nodes = []; local.editorLayout.nodes = {}; expect(mergeCanvasDocument(base, local, remote)!.nodes).toEqual([]);
-  });
-  it("removes dangling model references and edges while merging independent animation edits", async () => {
-    const { store, project, boardId } = await runtime(), base = (await store.board(project.id, boardId)).board;
-    const model = createAssetGenerationNode("model-3d", { x: 0, y: 0 });
-    base.nodes = [model, { id: "animation", type: "animate-3d", position: { x: 400, y: 0 }, data: { source: { type: "node", nodeId: model.id }, params: { heightMeters: 1.7 }, actionIds: [] } }];
-    base.editorLayout.nodes = Object.fromEntries(base.nodes.map((node) => [node.id, node.position]));
-    base.edges = [{ id: "model-link", source: model.id, target: "animation" }];
-    const local = structuredClone(base), remote = structuredClone(base);
-    local.nodes = local.nodes.filter((node) => node.id !== model.id);
-    if (remote.nodes[1]!.type === "animate-3d") remote.nodes[1]!.data.actionIds = [1];
-    const merged = mergeCanvasDocument(base, local, remote)!;
-    expect(merged.nodes).toHaveLength(1);
-    expect(merged.nodes[0]!.data).toMatchObject({ actionIds: [1] });
-    expect(merged.nodes[0]!.data).not.toHaveProperty("source");
-    expect(merged.edges).toEqual([]);
-  });
 });
 
 it("sends an audio node's settings and keeps no subtitles a provider returns", async () => {
@@ -1521,7 +1486,7 @@ it("sends an audio node's settings and keeps no subtitles a provider returns", a
   const detail = await store.board(project.id, boardId);
   detail.board.nodes.push({ id: "scene", type: "audio", position: { x: 300, y: 0 }, data: { prompt: "Use @Audio1 behind a welcoming voice", model, params: { pitch: -3, volume: 10, output: { format: "wav", sampleRate: 48000 } } } });
   detail.board.editorLayout.nodes.scene = { x: 300, y: 0 };
-  await store.saveBoard(project.id, detail.board, detail.revision);
+  await writeBoard(store, project.id, detail.board, detail.revision);
   await store.generateNode(project.id, boardId, "scene");
   const job = await waitForJob(store, project.id);
   expect(job.status).toBe("succeeded");
@@ -1552,7 +1517,7 @@ describe("prepared 3D canvas model migration", () => {
     detail.board.nodes.push(generation, animation);
     detail.board.editorLayout.nodes[generation.id] = generation.position;
     detail.board.editorLayout.nodes[animation.id] = animation.position;
-    const before = await state.store.saveBoard(state.project.id, detail.board, detail.revision);
+    const before = await writeBoard(state.store, state.project.id, detail.board, detail.revision);
     const migrating = new CanvasStore(state.projects, state.tools, undefined, { model3D: [{
       source: "meshy", target: "plugin.ohmygame.meshy.meshy", models: [{ id: "custom-version", operations: ["text", "image"] }],
       processing: { id: "connection", operations: ["remesh", "retexture", "animate"] },
@@ -1581,13 +1546,13 @@ describe("prepared 3D canvas model migration", () => {
     const after = await readFile(file, "utf8");
     expect((await migrating.board(project.id, boardId)).revision).toBe(first.revision);
     expect(await readFile(file, "utf8")).toBe(after);
-    await expect(migrating.saveBoard(project.id, before.board, before.revision)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(writeBoard(migrating, project.id, before.board, before.revision)).rejects.toMatchObject({ statusCode: 409 });
     // A client can still send an old provider reference with a current revision.
     const editing = first.board.nodes.find(node => node.id === generation.id)!;
     if (editing.type !== "model-3d") throw new Error("Expected 3D node");
     editing.data.model = { provider: "meshy", id: "custom-version" };
     editing.data.prompt = "A changed creative direction";
-    const saved = await migrating.saveBoard(project.id, first.board, first.revision);
+    const saved = await writeBoard(migrating, project.id, first.board, first.revision);
     expect(saved.board.nodes.find(node => node.id === generation.id)).toMatchObject({ data: { model: { provider: "plugin.ohmygame.meshy.meshy", id: "custom-version" }, prompt: "A changed creative direction" } });
   });
   it.each(["future-version", "unknown-data", "malformed"])("refuses %s without replacing saved data", async (kind) => {
@@ -1617,11 +1582,13 @@ describe("MiniMax canvas model migration", () => {
     expect(response.json().board.nodes[0].data.model.provider).toBe(expected);
     expect(JSON.parse(await readFile(file, "utf8")).nodes[0].data.model.provider).toBe(expected);
     if (!committed) expect(await readFile(file, "utf8")).toBe(bytes);
+    // Saving the old selection after migration follows the same mapping.
+    if (!committed) return;
     const editing = response.json();
     editing.board.nodes[0].data.model.provider = "minimax-video-global";
-    const saved = await app.inject({ method: "PUT", url: `${base}/boards/${boardId}`, payload: editing });
+    const saved = await sendBoard(app, base, editing.board);
     expect(saved.statusCode, saved.body).toBe(200);
-    expect(saved.json().board.nodes[0].data.model.provider).toBe(expected);
+    expect((await app.inject(`${base}/boards/${boardId}`)).json().board.nodes[0].data.model.provider).toBe(expected);
   });
 
   async function fixture() {
@@ -1642,7 +1609,7 @@ describe("MiniMax canvas model migration", () => {
       detail.board.nodes.push(node);
       detail.board.editorLayout.nodes[node.id] = node.position;
     }
-    const before = await state.store.saveBoard(state.project.id, detail.board, detail.revision);
+    const before = await writeBoard(state.store, state.project.id, detail.board, detail.revision);
     const migrating = new CanvasStore(state.projects, state.tools, undefined, { minimax: true });
     stores.push(migrating);
     const folder = path.join(state.project.workspacePath, "canvas");
@@ -1669,9 +1636,9 @@ describe("MiniMax canvas model migration", () => {
     const bytes = await readFile(file, "utf8");
     expect((await migrating.board(project.id, boardId)).revision).toBe(first.revision);
     expect(await readFile(file, "utf8")).toBe(bytes);
-    await expect(migrating.saveBoard(project.id, before.board, before.revision)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(writeBoard(migrating, project.id, before.board, before.revision)).rejects.toMatchObject({ statusCode: 409 });
     first.board.nodes[0]!.title = "A new edit after migration";
-    const saved = await migrating.saveBoard(project.id, first.board, first.revision);
+    const saved = await writeBoard(migrating, project.id, first.board, first.revision);
     expect(saved.board.nodes[0]!.title).toBe("A new edit after migration");
   });
 
@@ -1710,7 +1677,7 @@ describe("Seedance canvas model migration", () => {
       : kind === "ark-video" ? { provider: "volcengine-ark", id: "doubao-seedance-2-5-260628" }
         : { provider: "byteplus-modelark", id: "dreamina-seedance-2-0-260128" };
     detail.board.nodes.push(node); detail.board.editorLayout.nodes[node.id] = node.position;
-    await state.store.saveBoard(state.project.id, detail.board, detail.revision);
+    await writeBoard(state.store, state.project.id, detail.board, detail.revision);
     const run = vi.spyOn(state.tools, "runPrepared").mockRejectedValue(new Error("Original provider error"));
     await state.store.generateNode(state.project.id, state.boardId, node.id);
     expect((await waitForJob(state.store, state.project.id)).status).toBe("failed");
@@ -1749,13 +1716,15 @@ describe("Seedance canvas model migration", () => {
     const again = await app.inject(`${base}/boards/${boardId}`);
     expect(again.json().revision).toBe(response.json().revision);
     expect(await readFile(file, "utf8")).toBe(after);
-    // Saving an old selection after migration follows the same mapping.
-    const editing = response.json();
-    editing.board.nodes[0].data.model = { provider: "volcengine-ark", id: "doubao-seedream-5-0-pro-260628" };
-    const saved = await app.inject({ method: "PUT", url: `${base}/boards/${boardId}`, payload: editing });
-    expect(saved.statusCode, saved.body).toBe(200);
-    expect(saved.json().board.nodes[0].data.model.provider).toBe(committed ? "plugin.ohmygame.seedance.ark" : "volcengine-ark");
-    expect(await readFile(historyFile, "utf8")).toBe(history);
+    // Saving an old selection after migration follows the same mapping; unmigrated, the board already has it.
+    if (committed) {
+      const editing = response.json();
+      editing.board.nodes[0].data.model = { provider: "volcengine-ark", id: "doubao-seedream-5-0-pro-260628" };
+      const saved = await sendBoard(app, base, editing.board);
+      expect(saved.statusCode, saved.body).toBe(200);
+      expect((await app.inject(`${base}/boards/${boardId}`)).json().board.nodes[0].data.model.provider).toBe("plugin.ohmygame.seedance.ark");
+      expect(await readFile(historyFile, "utf8")).toBe(history);
+    }
     const unreadable = JSON.parse(await readFile(file, "utf8"));
     unreadable.nodes[0].data.future = { preserve: true };
     const unreadableBytes = JSON.stringify(unreadable); await writeFile(file, unreadableBytes);

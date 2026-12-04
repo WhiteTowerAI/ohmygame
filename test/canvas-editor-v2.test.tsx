@@ -13,6 +13,7 @@ import type { ProjectCanvasNode } from "../src/shared/plugins.js";
 import type { CanvasDocuments } from "../src/renderer/canvas-document-node.js";
 import type { CanvasTables } from "../src/renderer/canvas-table-node.js";
 import type { CanvasMediaRequest, CanvasMediaResult } from "../src/renderer/canvas-api.js";
+import { MAX_ASSET_CANVAS_NODES } from "../src/shared/asset-canvas-schema.js";
 
 type CanvasProps = Parameters<typeof EditorCanvas<Node>>[0];
 type Interactions = NonNullable<React.ContextType<typeof import("../src/renderer/canvas-node-interactions.js")["CanvasInteractions"]>>;
@@ -70,7 +71,7 @@ vi.doMock(path.resolve("src/renderer/canvas-api.ts"), async (original) => ({
   ...(await original<typeof import("../src/renderer/canvas-api.js")>()),
   getCanvasBoard: async (_project: string, _board: string, known?: string) => known === detail.revision ? undefined : structuredClone(detail),
   sendCanvasOps: async (_project: string, _board: string, ops: CanvasOp[]) => { sent.push(ops); const from = detail.revision; detail = { ...detail, revision: String(Number(from) + 1) }; return { from, revision: detail.revision }; },
-  saveCanvasBoardView: async () => {},
+  saveCanvasBoardView: async (_project: string, _board: string, view: { x: number; y: number; zoom: number }) => { views.push(view); },
   listCanvasJobs: async () => jobs,
   getCanvasBoardVersions: async () => versions,
   runCanvasMedia: async (_project: string, input: CanvasMediaRequest): Promise<CanvasMediaResult> => {
@@ -80,7 +81,7 @@ vi.doMock(path.resolve("src/renderer/canvas-api.ts"), async (original) => ({
   },
   generateCanvasText: async (_project: string, instruction: string, model: { provider: string; id: string }) => { written.push({ instruction, sent: sent.length }); return { text: "Sir Aldric", model }; },
   regenerateCanvasFrom: async (_project: string, _board: string, nodeId: string) => { regenerated.push({ nodeId, sent: sent.length }); return { nodes: [nodeId], job: job(nodeId, "running") }; },
-  generateCanvasMedia: async (_project: string, boardId: string, nodeId: string) => { started.push({ nodeId, sent: sent.length }); return job(nodeId, "running"); },
+  generateCanvasMedia: async (_project: string, boardId: string, nodeId: string) => { started.push({ nodeId, sent: sent.length }); await startAnswer; return job(nodeId, "running", { id: `${nodeId}-job` }); },
 }));
 const mediaRuns: CanvasMediaRequest[] = [];
 const regenerated: Array<{ nodeId: string; sent: number }> = [];
@@ -88,6 +89,8 @@ const written: Array<{ instruction: string; sent: number }> = [];
 let jobs: ToolJob[] = [];
 let versions: Record<string, CanvasNodeVersion[]> = {};
 const started: Array<{ nodeId: string; sent: number }> = [];
+/** Holds the daemon's answer to a request to start a run. */
+let startAnswer: Promise<void> | undefined;
 const job = (nodeId: string, status: ToolJob["status"], more: Partial<ToolJob> = {}): ToolJob => ({ id: `${nodeId}-${status}`, toolId: "generate-image", createdAt: "2026-12-04T00:00:00Z", status, title: "Knight", context: { projectId: "p1", boardId: "main", nodeId }, ...more });
 let event: (event: CanvasOpsEvent) => void = () => {};
 let jobsChanged: () => void = () => {};
@@ -119,20 +122,23 @@ const assets: CanvasAssetCatalogEntry[] = ["first", "second"].map((id) => ({ id,
 let root: ReturnType<typeof createRoot>, container: HTMLDivElement;
 const doc = (markdown: string) => ({ id: "lore", title: "Lore", markdown, revision: "1", source: "canvas/documents/lore.md", main: false });
 let documents: CanvasDocuments, tables: CanvasTables;
-const editor = () => <ToastProvider><CanvasBoardEditorV2 project={project} boardId="main" documents={documents} tables={tables} assets={assets} onSelectionChange={(nodes) => selections.push(nodes.map((node) => node.id))} onSaveStyleSkill={saveStyle} /></ToastProvider>;
-const flowNodes = () => captured.props!.nodes;
+const editor = () => <ToastProvider><CanvasBoardEditorV2 project={project} boardId="main" documents={documents} tables={tables} assets={assets} onSelectionChange={(nodes) => selections.push(nodes.map((node) => node.id))} onSaveStyleSkill={saveStyle} onSaveReady={(save) => { saveBoard = save; }} /></ToastProvider>;
+const flowNodes = () => captured.props!.nodes as Node<{ node: AssetCanvasNode }>[];
 const saveStyle = vi.fn();
+/** Where the board was moved to, as written, and how the workspace saves the board. */
+const views: { x: number; y: number; zoom: number }[] = [];
+let saveBoard: (() => Promise<void>) | undefined;
 const flush = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(1_000); }); };
 
 describe("the new canvas editor", () => {
   beforeEach(async () => {
     vi.useFakeTimers();
-    sent.length = 0; started.length = 0; mediaRuns.length = 0; regenerated.length = 0; written.length = 0; captured.media = undefined; captured.batch = undefined; captured.group = undefined; selections.length = 0; jobs = []; versions = {};
+    sent.length = 0; started.length = 0; mediaRuns.length = 0; regenerated.length = 0; written.length = 0; captured.media = undefined; captured.batch = undefined; captured.group = undefined; selections.length = 0; jobs = []; versions = {}; views.length = 0; startAnswer = undefined;
     detail = { revision: "1", board: { id: "main", version: 2, viewport: { width: 1280, height: 720 }, nodes: structuredClone(nodes), edges: [], editorLayout: { version: 1, nodes: {}, viewport: { x: 0, y: 0, zoom: 1 }, view: "canvas" } } };
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    documents = { projectId: "p1", documents: [doc("A knight who guards the bridge.")], generations: {}, update: vi.fn(), add: vi.fn(async () => "new-doc"), changeGeneration: vi.fn() } as unknown as CanvasDocuments;
+    documents = { projectId: "p1", documents: [doc("A knight who guards the bridge.")], generations: {}, update: vi.fn(), add: vi.fn(async () => "new-doc"), changeGeneration: vi.fn(), flush: vi.fn(async () => undefined) } as unknown as CanvasDocuments;
     const storage = new CanvasTableStorage("p1");
     await storage.sync({ tables: [{ version: 1, id: "stats", title: "Stats", columns: [{ id: "hp", title: "HP", type: "number" }], rows: [], revision: "1", source: "canvas/tables/stats.json" }] });
     tables = { storage, open: vi.fn(), add: vi.fn(async () => "new-table") };
@@ -174,8 +180,14 @@ describe("the new canvas editor", () => {
   });
 
   it("shows what the agent or another window changes as it happens", async () => {
-    act(() => event({ boardId: "main", from: "1", revision: "2", ops: [{ op: "add-node", node: { id: "idea", type: "text", position: { x: 0, y: 900 }, data: { text: "From the agent", instruction: "" } } }] }));
+    // React Flow has measured the brief; a change to it from elsewhere keeps that, so its ports stay in place.
+    act(() => captured.props!.onNodesChange?.([{ type: "dimensions", id: "brief", dimensions: { width: 300, height: 190 } }]));
+    act(() => event({ boardId: "main", from: "1", revision: "2", ops: [
+      { op: "add-node", node: { id: "idea", type: "text", position: { x: 0, y: 900 }, data: { text: "From the agent", instruction: "" } } },
+      { op: "update-node", id: "brief", patch: { width: 320, data: { text: "A knight, from the agent" } } },
+    ] }));
     expect(flowNodes().map((node) => node.id)).toContain("idea");
+    expect(flowNodes().find((node) => node.id === "brief")).toMatchObject({ width: 320, measured: { width: 300, height: 190 } });
     expect(sent).toEqual([]);
   });
 
@@ -196,6 +208,12 @@ describe("the new canvas editor", () => {
     const status = node("render").querySelector(".canvas-node-status")!;
     expect([status.textContent, status.getAttribute("title")]).toEqual(["Failed", "The provider refused the prompt"]);
     expect(node("render").querySelector(".canvas-media-generation")).toBeNull();
+    // A run waits for the documents it may read; one that can't be saved stops it.
+    vi.mocked(documents.flush).mockRejectedValueOnce(new Error("The document couldn't be saved"));
+    act(() => node("render").querySelector<HTMLButtonElement>('button[aria-label="Generate image"]')!.click());
+    await flush();
+    expect(started).toHaveLength(1);
+    expect(node("render").textContent).toContain("The document couldn't be saved");
   });
 
   it("opens a node's form only while it is the only node selected", async () => {
@@ -283,6 +301,70 @@ describe("the new canvas editor", () => {
     await flush();
     expect(document.body.textContent).toContain("Portrait: Out of credit");
     expect(captured.group).toMatchObject({ canExecute: true });
+  });
+
+  it("groups the selected nodes as one change, and deletes a group with what it holds", async () => {
+    const surface = () => container.querySelector<HTMLElement>(".canvas-surface")!;
+    const parents = () => Object.fromEntries(flowNodes().map((node) => [node.id, node.data.node.parentId]));
+    act(() => captured.props!.onNodesChange?.(["brief", "notes"].map((id) => ({ type: "select" as const, id, selected: true }))));
+    act(() => { surface().dispatchEvent(new KeyboardEvent("keydown", { key: "g", metaKey: true, ctrlKey: true, bubbles: true })); });
+    await flush();
+    expect(sent).toHaveLength(1);
+    const added = sent[0]!.find((op) => op.op === "add-node"), group = added?.op === "add-node" ? added.node.id : "";
+    expect(added).toMatchObject({ node: { type: "group" } });
+    expect(parents()).toMatchObject({ brief: group, notes: group });
+    // Deleting the group takes what it holds; one undo brings it all back.
+    act(() => captured.props!.onDelete!({ nodes: [flowNodes().find((node) => node.id === group)!], edges: [] }));
+    await flush();
+    expect(flowNodes().map((node) => node.id)).toEqual(["hero", "render"]);
+    act(() => { surface().dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, ctrlKey: true, bubbles: true })); });
+    expect(parents()).toMatchObject({ brief: group, notes: group });
+    expect(flowNodes().find((node) => node.id === "render")!.data.node.data).toMatchObject({ promptSource: { type: "node", nodeId: "brief" } });
+  });
+
+  /** A group of two images, the second reading the first. */
+  async function addBatch() {
+    const image = (id: string, images: { type: "node"; nodeId: string }[], x: number): AssetCanvasNode => ({ id, type: "image", parentId: "batch", position: { x, y: 60 }, data: { prompt: "Knight", model: { provider: "studio", id: "painter" }, params: { resolution: "1K", aspectRatio: "1:1" }, images } });
+    act(() => event({ boardId: "main", from: "1", revision: "2", ops: [
+      { op: "add-node", node: { id: "batch", type: "group", position: { x: 0, y: 2000 }, width: 1200, height: 600, data: { name: "Batch" } } },
+      { op: "add-node", node: image("first", [], 20) },
+      { op: "add-node", node: image("second", [{ type: "node", nodeId: "first" }], 500) },
+    ] }));
+    detail = { ...detail, revision: "2" };
+    await flush();
+  }
+  const finishFirst = async () => {
+    jobs = [job("first", "succeeded", { id: "first-job" })];
+    await act(async () => { jobsChanged(); });
+  };
+
+  it("goes on with a group once a job ends, even before the request that started it answers", async () => {
+    await addBatch();
+    let answer!: () => void;
+    startAnswer = new Promise((resolve) => { answer = resolve; });
+    select("batch");
+    await act(async () => captured.group!.onExecute());
+    await flush();
+    expect(started.map((run) => run.nodeId)).toEqual(["first"]);
+    // The daemon's list says the job ended before its answer to the request arrives.
+    await finishFirst();
+    startAnswer = undefined;
+    await act(async () => { answer(); });
+    await flush();
+    expect(started.map((run) => run.nodeId)).toEqual(["first", "second"]);
+  });
+
+  it("waits in a group for a node already running, without starting it again", async () => {
+    await addBatch();
+    jobs = [job("first", "running", { id: "first-job" })];
+    await act(async () => { jobsChanged(); });
+    select("batch");
+    await act(async () => captured.group!.onExecute());
+    await flush();
+    expect(started).toEqual([]);
+    await finishFirst();
+    await flush();
+    expect(started.map((run) => run.nodeId)).toEqual(["second"]);
   });
 
   it("steps through a node's versions still in the project, and marks the ones the agent made", async () => {
@@ -394,6 +476,10 @@ describe("the new canvas editor", () => {
     const [node, change] = sent[1]!;
     expect(node).toEqual({ op: "add-node", node: expect.objectContaining({ type: "text" }) });
     expect(change).toEqual({ op: "update-node", id: "notes", patch: { data: { references: [{ type: "node", nodeId: "brief" }, { type: "node", nodeId: node!.op === "add-node" ? node!.node.id : "" }] } } });
+    // One undo takes back the node and the reference together.
+    act(() => { container.querySelector<HTMLElement>(".canvas-surface")!.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, ctrlKey: true, bubbles: true })); });
+    expect(flowNodes().find((flow) => flow.id === (node!.op === "add-node" ? node!.node.id : ""))).toBeUndefined();
+    expect(flowNodes().find((flow) => flow.id === "notes")!.data.node.data).toMatchObject({ references: [{ type: "node", nodeId: "brief" }] });
   });
 
   it("picks references by clicking nodes, and draws a plugin input's line to its port", async () => {
@@ -408,6 +494,15 @@ describe("the new canvas editor", () => {
     act(() => { node("notes").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     await flush();
     expect(sent[1]).toEqual([{ op: "update-node", id: "render", patch: { data: { promptSource: null } } }]);
+    // Parked behind another panel, the board leaves Escape to that panel.
+    const parent = container.parentElement!, parked = document.createElement("div");
+    parked.className = "dock-parking";
+    parent.append(parked);
+    parked.append(container);
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(container.querySelector(".canvas-reference-mode")).not.toBeNull();
+    parent.append(container);
+    parked.remove();
     // Escape ends it; the nodes look as before.
     act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
     expect(container.querySelector(".canvas-reference-mode")).toBeNull();
@@ -421,6 +516,13 @@ describe("the new canvas editor", () => {
     await flush();
     expect(sent[2]).toEqual([{ op: "update-node", id: "pixel", patch: { data: { inputs: { image: [{ type: "node", nodeId: "render" }] } } } }]);
     expect(captured.props!.edges!.find((edge: Edge) => edge.target === "pixel")).toMatchObject({ source: "render", targetHandle: "image" });
+    // An input takes only its own kind of file, and a single input only one.
+    expect(captured.props!.isValidConnection!({ source: "brief", target: "pixel", sourceHandle: null, targetHandle: "image" })).toBe(false);
+    act(() => event({ boardId: "main", from: detail.revision, revision: "10", ops: [{ op: "add-node", node: { id: "pic", type: "asset", position: { x: 0, y: 2400 }, data: { assetId: "first", mediaType: "image" } } }] }));
+    detail = { ...detail, revision: "10" };
+    await flush();
+    expect(flowNodes().map((node) => node.id)).toContain("pic");
+    expect(captured.props!.isValidConnection!({ source: "pic", target: "pixel", sourceHandle: null, targetHandle: "image" })).toBe(false);
   });
 
   it("views a node's file full size from its menu or its picture", async () => {
@@ -509,6 +611,69 @@ describe("the new canvas editor", () => {
       expect.objectContaining({ op: "add-node", node: expect.objectContaining({ type: "text", position: { x: 0, y: 0 }, data: { text: "A knight", instruction: "" } }) }),
     ]));
     expect(sent[0]).toHaveLength(2);
+    // A copy reads nothing outside what was dragged; the original keeps what it reads.
+    const render = () => flowNodes().find((node) => node.id === "render")!;
+    act(() => captured.props!.onNodeDragStart?.({ altKey: true } as never, render(), [render()]));
+    act(() => captured.props!.onNodesChange?.([{ type: "position", id: "render", position: { x: 1100, y: 900 }, dragging: true }]));
+    act(() => captured.props!.onNodeDragStop?.({} as never, render(), [render()]));
+    await flush();
+    const left = sent[1]!.find((op) => op.op === "add-node");
+    expect(left).toMatchObject({ node: { type: "image", position: { x: 1100, y: 0 }, data: { prompt: "Knight" } } });
+    expect(left?.op === "add-node" && left.node.data).not.toHaveProperty("promptSource");
+    expect(render().data.node.data).toMatchObject({ promptSource: { type: "node", nodeId: "brief" } });
+    // One undo takes the drag back: the copy goes and the original returns.
+    act(() => { container.querySelector<HTMLElement>(".canvas-surface")!.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, ctrlKey: true, bubbles: true })); });
+    expect(flowNodes()).toHaveLength(5);
+    expect(render().position).toEqual({ x: 1100, y: 0 });
+  });
+
+  it("waits for a drag's drop before undoing, unless the dragged node is deleted", async () => {
+    const shown = (id: string) => flowNodes().find((node) => node.id === id);
+    const undo = () => act(() => { container.querySelector<HTMLElement>(".canvas-surface")!.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, ctrlKey: true, bubbles: true })); });
+    // An earlier change, to undo.
+    act(() => captured.props!.onNodesChange?.([{ type: "position", id: "notes", position: { x: 700, y: 300 }, dragging: true }]));
+    act(() => captured.props!.onNodeDragStop?.({} as never, shown("notes")!, [shown("notes")!]));
+    await flush();
+    act(() => captured.props!.onNodeDragStart?.({ altKey: false } as never, shown("brief")!, [shown("brief")!]));
+    act(() => captured.props!.onNodesChange?.([{ type: "position", id: "brief", position: { x: 0, y: -300 }, dragging: true }]));
+    undo();
+    expect(shown("notes")!.position).toEqual({ x: 700, y: 300 });
+    // Deleting the dragged node ends its drag, with no drop.
+    act(() => captured.props!.onDelete!({ nodes: [shown("brief")!], edges: [] }));
+    await flush();
+    expect(shown("brief")).toBeUndefined();
+    undo();
+    expect(shown("brief")!.position).toEqual({ x: 0, y: 0 });
+    undo();
+    expect(shown("notes")!.position).toEqual({ x: 700, y: 0 });
+  });
+
+  it("puts Option-dragged nodes back when the board has no room for their copies", async () => {
+    const ops: CanvasOp[] = Array.from({ length: MAX_ASSET_CANVAS_NODES - nodes.length }, (_, index) => ({ op: "add-node", node: { id: `extra-${index}`, type: "text", position: { x: 0, y: 3000 }, data: { text: "", instruction: "" } } }));
+    act(() => event({ boardId: "main", from: detail.revision, revision: "9", ops }));
+    detail = { ...detail, revision: "9" };
+    await flush();
+    const brief = () => flowNodes().find((node) => node.id === "brief")!;
+    act(() => captured.props!.onNodeDragStart?.({ altKey: true } as never, brief(), [brief()]));
+    act(() => captured.props!.onNodesChange?.([{ type: "position", id: "brief", position: { x: 0, y: -300 }, dragging: true }]));
+    act(() => captured.props!.onNodeDragStop?.({} as never, brief(), [brief()]));
+    await flush();
+    expect(sent).toEqual([]);
+    expect(brief().position).toEqual({ x: 0, y: 0 });
+    expect(flowNodes()).toHaveLength(MAX_ASSET_CANVAS_NODES);
+    expect(document.body.textContent).toContain("A canvas can contain at most 2,000 nodes.");
+  });
+
+  it("writes where the board was moved to once it stops, or at once when the board is saved", async () => {
+    act(() => captured.props!.onMoveEnd!(new MouseEvent("mouseup"), { x: 10, y: 20, zoom: 1 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(views).toEqual([{ x: 10, y: 20, zoom: 1 }]);
+    // Closing the window saves at once, without waiting for the moment after the board stops.
+    act(() => captured.props!.onMoveEnd!(new MouseEvent("mouseup"), { x: 30, y: 40, zoom: 0.5 }));
+    await act(async () => saveBoard!());
+    expect(views).toEqual([{ x: 10, y: 20, zoom: 1 }, { x: 30, y: 40, zoom: 0.5 }]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(views).toHaveLength(2);
   });
 
   it("adds a generation node with the default model", async () => {

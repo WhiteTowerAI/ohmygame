@@ -26,8 +26,7 @@ import {
 } from "./canvas-alignment.js";
 import { ChevronDown, Hand, Maximize, Minus, MousePointer2, Plus } from "./icons.js";
 import { DropdownMenu } from "./ui/index.js";
-// React Flow's own layout rules, loaded with the one canvas both editors use,
-// since either editor may be the first to load.
+// React Flow's own layout rules, loaded with the canvas that uses them.
 import "@xyflow/react/dist/style.css";
 import { t } from "./i18n.js";
 
@@ -71,9 +70,9 @@ type EditorCanvasProps<N extends Node> = Omit<ReactFlowProps<N, Edge>, "onPaneCo
 };
 
 /**
- * The canvas both editors share: pan and zoom, pointer and pan modes, grid
- * snapping, alignment guides while dragging, the zoom controls, and the tool
- * bar. Nodes, edges, and what they mean belong to each editor.
+ * The board's canvas: pan and zoom, pointer and pan modes, grid snapping,
+ * alignment guides while dragging, the zoom controls, and the tool bar. Nodes,
+ * edges, and what they mean belong to the editor.
  */
 export function EditorCanvas<N extends Node>({
   nodes,
@@ -413,7 +412,7 @@ let lastCanvas: Element | undefined;
 if (typeof document !== "undefined") {
   const track = (event: Event) => {
     if (!(event.target instanceof Element)) return;
-    // Within a canvas, or within the area both editors put around it, which the asset canvas focuses.
+    // Within a canvas, or within the area the editor puts around it, which the asset canvas focuses.
     const canvas = event.target.closest(".react-flow") ?? event.target.closest(".canvas-surface")?.querySelector(".react-flow");
     if (canvas) lastCanvas = canvas;
   };

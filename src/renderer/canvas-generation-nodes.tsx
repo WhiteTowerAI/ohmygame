@@ -32,7 +32,7 @@ function useSourceNodes(store: CanvasBoardStore, node: AssetCanvasNode): readonl
   });
 }
 
-/** The node as the old editor's forms take it, with what it reads beside it and the documents among those. */
+/** The node as the forms take it, with what it reads beside it and the documents among those. */
 export function useFormNodes(generation: CanvasGeneration, node: AssetCanvasNode): { flow: AssetCanvasFlowNode; nodes: AssetCanvasFlowNode[]; sources: readonly AssetCanvasNode[]; documents: readonly CanvasDocument[] } {
   const sources = useSourceNodes(generation.store, node), documents = useSourceDocuments(generation.content, sources), { catalogs } = generation;
   return useMemo(() => {
@@ -105,7 +105,7 @@ function runError(run: CanvasNodeRun): string | undefined {
   return (run.job?.status === "failed" || run.job?.status === "cancelled") && run.job.error ? errorMessage(run.job.error) : undefined;
 }
 
-/** Image, video, audio, 3D and animation nodes: the old editor's node and form, run through the daemon. */
+/** Image, video, audio, 3D and animation nodes: the node and its form, run through the daemon. */
 export function MediaBody({ node, selected, formOpen, actions }: BodyProps) {
   const generation = useGeneration(), run = useCanvasNodeRun(generation.jobs, node.id);
   const { flow, nodes, documents } = useFormNodes(generation, node), change = useFormChange(generation, node, actions, run);

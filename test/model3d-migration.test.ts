@@ -42,7 +42,7 @@ import { migratedMediaBoard, migratedMediaModel, type MediaMigrationState } from
 import { createCanvasBoard } from "../src/shared/canvas-workspace.js";
 import { createHash } from "node:crypto";
 import { model3DTransactionFiles, model3DSettingsTransaction, proposeModel3DTransaction } from "../src/daemon/model3d-settings-transaction.js";
-import { canvasReference, generateOnCanvas } from "./canvas-generation.js";
+import { canvasReference, generateOnCanvas, writeBoard } from "./canvas-generation.js";
 
 describe("prepared 3D model reference migration", () => {
   const state: MediaMigrationState = { model3D: [{ source: "meshy", target: "plugin.ohmygame.meshy.meshy", models: [{ id: "custom-version", operations: ["text", "image"] }], processing: { id: "connection", operations: ["remesh", "retexture", "animate"] } }] };
@@ -369,7 +369,7 @@ describe.each(MODEL3D_MIGRATION_PACKAGES)(
         const board = await oldCanvas.board(project.id, boardId);
         board.board.nodes.push({ id: "future", type: "model-3d", position: { x: 0, y: 0 }, data: { model: legacy, operation: "text", prompt: "Future tower", images: [], params: { targetPolycount: 4000, texture: true, pbr: false } } });
         board.board.editorLayout.nodes.future = { x: 0, y: 0 };
-        await oldCanvas.saveBoard(project.id, board.board, board.revision);
+        await writeBoard(oldCanvas, project.id, board.board, board.revision);
         await oldCanvas.close();
         const runtime = await ModelRuntime.create({ authPath: path.join(directory, "auth.json"), modelsPath: path.join(directory, "models.json"), modelsStorePath: path.join(directory, "catalog.json"), allowModelNetwork: false });
         const request = vi.fn<typeof fetch>(async () => { throw new Error("Unexpected provider request"); });

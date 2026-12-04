@@ -6,14 +6,15 @@ import type { Node } from "@xyflow/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MODELS_CHANGED_EVENT } from "../src/renderer/model-settings-events.js";
 import type { EditorCanvas } from "../src/renderer/editor-canvas.js";
-import type { CanvasBoardStorage } from "../src/renderer/canvas-board-storage.js";
 import type { CanvasDocuments } from "../src/renderer/canvas-document-node.js";
-import type { ImageModel, ProjectState, ToolJob } from "../src/shared/contracts.js";
+import type { AssetCanvasNode, ImageModel, ProjectState, ToolJob } from "../src/shared/contracts.js";
 import { createAssetCanvasDocument } from "../src/shared/asset-canvas.js";
-import type { ImageNodeRuntime } from "../src/renderer/asset-canvas-flow.js";
+import { applyCanvasOps, type CanvasOp } from "../src/shared/canvas-core/ops.js";
+import type { CanvasBoardDetail, CanvasOpsEvent } from "../src/shared/canvas-workspace.js";
 
+type FlowNode = Node<{ node: AssetCanvasNode; several?: true }>;
 const captured = {
-  props: undefined as Parameters<typeof EditorCanvas<Node>>[0] | undefined,
+  props: undefined as Parameters<typeof EditorCanvas<FlowNode>>[0] | undefined,
 };
 const viewport = { x: 0, y: 100, zoom: 1 };
 let composerHeight = 260;
@@ -21,20 +22,18 @@ let renderForms = true;
 const resizeCallbacks = new Map<Element, () => void>();
 const setCenter = vi.fn();
 const runMedia = vi.fn();
-const upload = vi.fn(async (_projectId: string, file: File) => ({ id: "materialized", name: file.name, path: file.name, size: file.size, mediaType: "image" as const, contentType: file.type, createdAt: "2026-01-01T00:00:00.000Z" }));
-const save = vi.fn(async (value) => value);
 const imageModels: ImageModel[] = [];
-vi.doMock(path.resolve("src/renderer/canvas-sync.ts"), () => ({ followCanvasChanges: () => () => {} }));
 const backgroundRemovalModels: import("../src/shared/contracts.js").BackgroundRemovalModel[] = [];
 const audioCatalog = vi.fn(async (): Promise<import("../src/shared/audio.js").AudioModelCatalog> => ({ models: [], providers: [] }));
 const project = { id: "p", type: "asset-canvas" } as ProjectState;
 const generate = vi.fn(async (): Promise<ToolJob> => ({ id: "generated-job", toolId: "generate-image", createdAt: new Date().toISOString(), status: "running", title: "Actions" }));
 vi.doMock(path.resolve("src/renderer/editor-canvas.tsx"), async (original) => ({
   ...(await original<typeof import("../src/renderer/editor-canvas.js")>()),
-  EditorCanvas: (props: Parameters<typeof EditorCanvas<Node>>[0]) => {
+  // Each node, with its form while it is the only node selected, as the node bodies draw it.
+  EditorCanvas: (props: Parameters<typeof EditorCanvas<FlowNode>>[0]) => {
     captured.props = props;
     return <div>{props.nodes.map((node) => <div className="react-flow__node" data-id={node.id} key={node.id}>
-      {renderForms && node.type !== "asset" && node.data.panelOpen ? <div className="canvas-node-auxiliary" /> : null}
+      {renderForms && node.type !== "asset" && node.selected && !node.data.several ? <div className="canvas-node-auxiliary" /> : null}
     </div>)}{props.children}</div>;
   },
 }));
@@ -61,9 +60,28 @@ vi.doMock("@xyflow/react", async (original) => ({
     </div>
   ),
 }));
+// The board as the daemon has it; what the editor sends changes it.
+let board: CanvasBoardDetail;
+const sent: CanvasOp[][] = [];
+let event: (event: CanvasOpsEvent) => void = () => {};
 vi.doMock(path.resolve("src/renderer/canvas-api.ts"), async (original) => ({
   ...(await original<typeof import("../src/renderer/canvas-api.js")>()),
+  getCanvasBoard: async (_project: string, _board: string, known?: string) => known === board.revision ? undefined : structuredClone(board),
+  sendCanvasOps: async (_project: string, _board: string, ops: CanvasOp[]) => {
+    sent.push(ops);
+    const from = board.revision, { editorLayout, ...content } = board.board;
+    board = { board: { ...applyCanvasOps(content, ops).board, editorLayout }, revision: String(Number(from) + 1) };
+    return { from, revision: board.revision };
+  },
+  saveCanvasBoardView: async () => undefined,
+  getCanvasBoardVersions: async () => ({}),
+  listCanvasJobs: async () => [],
+  generateCanvasMedia: generate,
   runCanvasMedia: runMedia,
+}));
+vi.doMock(path.resolve("src/renderer/canvas-sync.ts"), () => ({
+  followCanvasOps: (_project: string, listener: typeof event) => { event = listener; return () => {}; },
+  followCanvasChanges: () => () => {},
 }));
 vi.doMock(
   path.resolve("src/renderer/model-selector.tsx"),
@@ -74,20 +92,24 @@ vi.doMock(
 );
 vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   ...(await original<typeof import("../src/renderer/api.js")>()),
-  listImageModelCatalog: async () => ({ models: imageModels, providers: [], backgroundRemovalModels }),
+  listImageModelCatalog: async () => ({ models: [...imageModels], providers: [], backgroundRemovalModels: [...backgroundRemovalModels] }),
   listVideoModelCatalog: async () => ({ models: [], providers: [] }),
   listAudioModelCatalog: audioCatalog,
-  getProjectCover: async () => new Blob(),
   listModel3DCatalog: async () => ({ models: [], providers: [] }),
   listModel3DOperations: async () => [],
-  addCanvasMedia: upload,
+  getProjectPluginCanvas: async () => ({ nodes: [] }),
+  // The project has a cover, so the board doesn't make one.
+  getProjectCover: async () => new Blob(["cover"]),
+  getProjectCoverState: async () => ({ mode: "manual" }),
   getWorkspaceAsset: async () => new Blob(),
 }));
 const { CanvasAssetProvider, canvasAssetSources } = await import("../src/renderer/use-workspace-asset-url.js");
-// A video the canvas has, for the tools that preview it.
-const VIDEO = { id: "video", name: "clip.mp4", path: "clip.mp4", size: 1, mediaType: "video" as const, contentType: "video/mp4", createdAt: "2026-01-01T00:00:00.000Z" };
-const { CanvasBoardEditor } =
-  await import("../src/renderer/asset-canvas-workspace.js");
+const { ToastProvider } = await import("../src/renderer/ui/index.js");
+// The files the board's nodes show: two images, a video and a GIF.
+const file = (id: string, name: string, mediaType: "image" | "video", contentType: string) => ({ id, name, path: name, size: 1, mediaType, contentType, createdAt: "2026-01-01T00:00:00.000Z" });
+const ASSETS = [file("first", "first.png", "image", "image/png"), file("second", "second.png", "image", "image/png"), file("video", "clip.mp4", "video", "video/mp4"), file("gif", "loop.gif", "image", "image/gif")];
+const { CanvasBoardEditorV2 } =
+  await import("../src/renderer/canvas-editor-v2.js");
 const { CanvasTableStorage } =
   await import("../src/renderer/canvas-table-storage.js");
 let root: ReturnType<typeof createRoot>;
@@ -98,6 +120,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   composerHeight = 260;
   renderForms = true;
+  sent.length = 0;
   resizeCallbacks.clear();
   vi.stubGlobal("ResizeObserver", class {
     private observed = new Set<Element>();
@@ -124,37 +147,23 @@ beforeEach(async () => {
     { id: "first", type: "asset" as const, position: { x: 0, y: 0 }, data: { assetId: "first", mediaType: "image" as const } },
     { id: "second", type: "image" as const, position: { x: 600, y: 300 }, data: { assetId: "second", prompt: "Snow tiles. Use no more than 16 colors across all artwork.", params: { resolution: "1K" as const, aspectRatio: "1:1" as const }, images: [] } },
   ];
-  canvas.editorLayout.nodes = Object.fromEntries(
-    canvas.nodes.map((node) => [node.id, node.position]),
-  );
-  const storage: CanvasBoardStorage = {
-    key: "p:b",
-    boardId: "b",
-    load: async () => structuredClone(canvas),
-    save,
-    refresh: async () => undefined,
-    reconcile: (_submitted, current) => current,
-    resolveConflict: async (_version, value) => value,
-    jobs: async () => [],
-    generate,
-    cancel: vi.fn(),
-  };
+  board = { board: { ...canvas, id: "b" }, revision: "1" };
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
   await act(async () =>
     root.render(
-      <CanvasAssetProvider assets={canvasAssetSources("p", [VIDEO])}><CanvasBoardEditor
+      <ToastProvider><CanvasAssetProvider assets={canvasAssetSources("p", ASSETS)}><CanvasBoardEditorV2
         project={project}
-        storage={storage}
+        boardId="b"
         documents={{ documents: [] } as unknown as CanvasDocuments}
         tables={{
           storage: new CanvasTableStorage("p"),
           open: vi.fn(),
           add: vi.fn(),
         }}
-        assets={[VIDEO]}
-      /></CanvasAssetProvider>,
+        assets={ASSETS}
+      /></CanvasAssetProvider></ToastProvider>,
     ),
   );
   await act(async () =>
@@ -171,6 +180,15 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+/** Changes the board as the agent or another window does. */
+async function remote(ops: CanvasOp[]) {
+  const from = board.revision, { editorLayout, ...content } = board.board;
+  board = { board: { ...applyCanvasOps(content, ops).board, editorLayout }, revision: String(Number(from) + 1) };
+  await act(async () => event({ boardId: "b", from, revision: board.revision, ops }));
+}
+const add = (...nodes: AssetCanvasNode[]) => remote(nodes.map((node) => ({ op: "add-node", node })));
+/** The board's nodes as the editor shows them. */
+const shown = () => captured.props!.nodes.map((node) => node.data.node);
 async function select(id: string) {
   await act(async () =>
     captured.props!.onNodesChange!(
@@ -236,10 +254,9 @@ it("moves a bottom toolbar after the form as it grows and removes the extra offs
   composerHeight = 420;
   await act(async () => resizeCallbacks.get(form)!());
   expect(toolbar().getAttribute("data-offset")).toBe("430");
-  await act(async () => captured.props!.onSelectionStart!({} as never));
+  await act(async () => captured.props!.onNodesChange!([{ type: "select", id: "first", selected: true }]));
   expect(container.querySelector(".canvas-node-auxiliary")).toBeNull();
-  expect(toolbar().getAttribute("data-offset")).toBe("10");
-  await act(async () => captured.props!.onSelectionEnd!({} as never));
+  expect(container.querySelector("[data-toolbar-node]")?.getAttribute("data-offset")).toBe("10");
 });
 
 it("keeps the form offset out of a top toolbar and recalculates it when zoom changes", async () => {
@@ -273,11 +290,11 @@ it("reserves form space when React Flow mounts the input panel after the toolbar
 });
 
 it("uses the canvas position of a nested media node to choose the toolbar side", async () => {
-  await act(async () => captured.props!.onNodesChange!([
-    { type: "add", item: { id: "outer", type: "group", position: { x: 0, y: 500 }, width: 1200, height: 800, data: { name: "Outer" } } },
-    { type: "add", item: { id: "inner", type: "group", parentId: "outer", position: { x: 0, y: 50 }, width: 800, height: 600, data: { name: "Inner" } } },
-    { type: "replace", id: "second", item: { ...captured.props!.nodes.find((node) => node.id === "second")!, parentId: "inner", position: { x: 20, y: 5 } } },
-  ]));
+  await add(
+    { id: "outer", type: "group", position: { x: 0, y: 500 }, width: 1200, height: 800, data: { name: "Outer" } },
+    { id: "inner", type: "group", parentId: "outer", position: { x: 0, y: 50 }, width: 800, height: 600, data: { name: "Inner" } },
+  );
+  await remote([{ op: "update-node", id: "second", patch: { parentId: "inner", position: { x: 20, y: 5 } } }]);
   await select("second");
   const toolbar = container.querySelector('[data-toolbar-node="second"]')!;
   expect(toolbar.getAttribute("data-position")).toBe("top");
@@ -308,7 +325,7 @@ it("shows a direct media processing error", async () => {
   runMedia.mockRejectedValue(new Error("Grid split failed"));
   await select("first");
   await chooseTool("Grid split", "4 cells (2 × 2)");
-  await vi.waitFor(() => expect(container.textContent).toContain("Grid split failed"));
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Grid split failed"));
 });
 
 it("opens categories on hover and disables every multi-image tool for one image", async () => {
@@ -331,10 +348,7 @@ it("opens categories on hover and disables every multi-image tool for one image"
 });
 
 it("shows only the frame-strip button for a selected video", async () => {
-  await act(async () => captured.props!.onNodesChange!([{
-    type: "add",
-    item: { id: "video", type: "asset", position: { x: 0, y: 600 }, data: { assetId: "video", mediaType: "video" } },
-  }]));
+  await add({ id: "video", type: "asset", position: { x: 0, y: 600 }, data: { assetId: "video", mediaType: "video" } });
   await select("video");
   expect(container.querySelectorAll(".asset-media-toolbar-button")).toHaveLength(1);
   const button = container.querySelector<HTMLButtonElement>(".asset-media-toolbar-button")!;
@@ -354,14 +368,11 @@ it("runs a grid preset immediately without a confirmation dialog", async () => {
     operation: "split-image-grid", assetIds: ["first"],
     options: { columns: 2, rows: 2, format: "png" },
   });
-  expect(container.textContent).toContain("Split failed");
+  expect(document.body.textContent).toContain("Split failed");
 });
 
 it("selects video frames while previewing the source video", async () => {
-  await act(async () => captured.props!.onNodesChange!([{
-    type: "add",
-    item: { id: "video", type: "asset", position: { x: 0, y: 600 }, data: { assetId: "video", mediaType: "video" } },
-  }]));
+  await add({ id: "video", type: "asset", position: { x: 0, y: 600 }, data: { assetId: "video", mediaType: "video" } });
   await select("video");
   await act(async () => container.querySelector<HTMLButtonElement>(".asset-media-toolbar-button")!.click());
   expect(container.querySelector(".asset-media-tool-input-count")).toBeNull();
@@ -386,10 +397,7 @@ it("selects video frames while previewing the source video", async () => {
 });
 
 it("extracts the full range when the browser cannot preview a video", async () => {
-  await act(async () => captured.props!.onNodesChange!([{
-    type: "add",
-    item: { id: "video", type: "asset", position: { x: 0, y: 600 }, data: { assetId: "video", mediaType: "video" } },
-  }]));
+  await add({ id: "video", type: "asset", position: { x: 0, y: 600 }, data: { assetId: "video", mediaType: "video" } });
   await select("video");
   await act(async () => container.querySelector<HTMLButtonElement>(".asset-media-toolbar-button")!.click());
   await act(async () => container.querySelector<HTMLVideoElement>(".asset-video-frame-editor video")!.dispatchEvent(new Event("error")));
@@ -420,7 +428,7 @@ it("disables Remove background and says why when no provider removes backgrounds
   expect(item.disabled).toBe(true);
   expect(item.title).toContain("Settings → Providers");
   backgroundRemovalModels.push({ provider: "plugin.fal", id: "birefnet", name: "BiRefNet", providerName: "fal" });
-  await act(async () => window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)));
+  await act(async () => { window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)); await vi.advanceTimersByTimeAsync(0); });
   const enabled = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === "Remove background")!;
   expect(enabled.disabled).toBe(false);
   expect(enabled.title).toBe("");
@@ -441,13 +449,13 @@ it.each([
 });
 
 it("runs GIF extraction immediately for a single GIF node", async () => {
-  await act(async () => captured.props!.onNodesChange!([{ type: "add", item: { id: "gif", type: "asset", position: { x: 0, y: 600 }, data: { assetId: "gif", mediaType: "image", contentType: "image/gif" } } }]));
+  await add({ id: "gif", type: "asset", position: { x: 0, y: 600 }, data: { assetId: "gif", mediaType: "image" } });
   await select("gif");
   runMedia.mockRejectedValue(new Error("GIF extraction failed"));
   await chooseTool("Frame Animation", "Extract GIF frames");
   expect(container.querySelector('[role="dialog"]')).toBeNull();
   expect(runMedia).toHaveBeenCalledWith("p", { boardId: "b", operation: "extract-gif-frames", assetIds: ["gif"], options: {} });
-  expect(container.textContent).toContain("GIF extraction failed");
+  expect(document.body.textContent).toContain("GIF extraction failed");
 });
 
 it.each([2, 3, 4, 5])("runs the %i by %i grid preset on selection", async (side) => {
@@ -570,32 +578,32 @@ it("cancels the inline crop when another node is selected", async () => {
   expect(container.querySelector('[data-toolbar-node="second"]')).not.toBeNull();
 });
 
-it("publishes each audio default to nodes, with project overrides and catalog refresh preserving selections", async () => {
+it("puts the project's audio defaults over the app's, and keeps them when the catalogs are read again", async () => {
+  const { useCanvasModelCatalogs } = await import("../src/renderer/canvas-generation.js");
+  let catalogs: ReturnType<typeof useCanvasModelCatalogs> | undefined;
+  function Catalogs() { catalogs = useCanvasModelCatalogs(project); return null; }
   const speech = { provider: "global", id: "speech" }, effect = { provider: "global", id: "effect" }, music = { provider: "project", id: "music" };
   project.mediaModelDefaults = { music };
   audioCatalog.mockResolvedValue({ models: [], providers: [], defaultModels: { speech, "sound-effect": effect, music: { provider: "global", id: "music" } } });
-  await act(async () => {
-    window.dispatchEvent(new Event(MODELS_CHANGED_EVENT));
-    captured.props!.onNodesChange!([{ type: "add", item: { id: "audio", type: "audio", position: { x: 0, y: 500 }, data: { audioKind: "music", audioModel: { provider: "manual", id: "chosen" }, prompt: "theme" } } }]);
-  });
-  await vi.waitFor(() => expect((captured.props!.nodes.find((node) => node.id === "audio")!.data.audioRuntime as import("../src/renderer/asset-canvas-flow.js").AudioNodeRuntime).defaultModels).toEqual({ speech, "sound-effect": effect, music }));
-  expect(captured.props!.nodes.find((node) => node.id === "audio")!.data).toMatchObject({ audioKind: "music", audioModel: { provider: "manual", id: "chosen" } });
+  const host = createRoot(document.createElement("div"));
+  await act(async () => host.render(<Catalogs />));
+  expect(catalogs!.audio.defaultModels).toEqual({ speech, "sound-effect": effect, music });
+  await act(async () => { window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)); await vi.advanceTimersByTimeAsync(0); });
+  expect(catalogs!.audio.defaultModels).toEqual({ speech, "sound-effect": effect, music });
+  await act(async () => host.unmount());
 });
 
-
-it("creates a dedicated cutout without charging, preserves selection across refresh and saves its operation", async () => {
+it("adds a cutout without running it, keeps its model when the catalogs change, and saves it", async () => {
   backgroundRemovalModels.push({ provider: "plugin.fal", id: "birefnet", name: "BiRefNet", providerName: "fal" });
-  await act(async () => window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)));
+  await act(async () => { window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)); await vi.advanceTimersByTimeAsync(0); });
   await select("first");
   await chooseTool("Image tools", "Remove background");
-  const node = captured.props!.nodes.find((candidate) => candidate.data.backgroundRemoval);
-  expect(node).toMatchObject({ selected: true, data: { backgroundRemoval: true, prompt: "", model: { provider: "plugin.fal", id: "birefnet" }, images: [{ type: "node", nodeId: "first" }] } });
+  const node = shown().find((candidate) => candidate.type === "image" && candidate.data.backgroundRemoval)!;
+  expect(node).toMatchObject({ data: { backgroundRemoval: true, prompt: "", model: { provider: "plugin.fal", id: "birefnet" }, images: [{ type: "node", nodeId: "first" }] } });
   expect(generate).not.toHaveBeenCalled();
   expect(runMedia).not.toHaveBeenCalled();
   backgroundRemovalModels.length = 0;
-  await act(async () => { window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)); await vi.advanceTimersByTimeAsync(350); });
-  const restored = captured.props!.nodes.find((candidate) => candidate.id === node!.id)!;
-  expect(restored.data.model).toEqual({ provider: "plugin.fal", id: "birefnet" });
-  expect((restored.data.imageRuntime as ImageNodeRuntime).backgroundRemovalModels).toEqual([]);
-  expect(save.mock.calls.at(-1)?.[0].nodes.find((candidate: Node) => candidate.id === node!.id).data).toMatchObject({ backgroundRemoval: true, model: { provider: "plugin.fal", id: "birefnet" } });
+  await act(async () => { window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)); await vi.advanceTimersByTimeAsync(1000); });
+  expect(shown().find((candidate) => candidate.id === node.id)!.data).toMatchObject({ model: { provider: "plugin.fal", id: "birefnet" } });
+  expect(board.board.nodes.find((candidate) => candidate.id === node.id)!.data).toMatchObject({ backgroundRemoval: true, model: { provider: "plugin.fal", id: "birefnet" } });
 });

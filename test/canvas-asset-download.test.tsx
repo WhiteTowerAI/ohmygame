@@ -5,10 +5,11 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Node } from "@xyflow/react";
 import type { EditorCanvas } from "../src/renderer/editor-canvas.js";
-import type { CanvasBoardStorage } from "../src/renderer/canvas-board-storage.js";
 import type { CanvasDocuments } from "../src/renderer/canvas-document-node.js";
 import type { PluginSlots } from "../src/renderer/project-plugin-contributions.js";
-import type { ProjectState } from "../src/shared/contracts.js";
+import type { AssetCanvasNode, ProjectState } from "../src/shared/contracts.js";
+import { applyCanvasOps, type CanvasOp } from "../src/shared/canvas-core/ops.js";
+import type { CanvasBoardDetail, CanvasOpsEvent } from "../src/shared/canvas-workspace.js";
 import type { CanvasAssetCatalogEntry } from "../src/shared/canvas-assets.js";
 import {
   createAssetCanvasDocument,
@@ -26,7 +27,7 @@ class OnScreen {
   disconnect() {}
 }
 
-type CanvasProps = Parameters<typeof EditorCanvas<Node>>[0];
+type CanvasProps = Parameters<typeof EditorCanvas<Node<{ node: AssetCanvasNode }>>>[0];
 let props: CanvasProps;
 let saveStyleSkill: () => void;
 const getWorkspaceAsset = vi.fn(
@@ -37,10 +38,34 @@ const getWorkspaceAsset = vi.fn(
 );
 vi.doMock(path.resolve("src/renderer/editor-canvas.tsx"), async (original) => ({
   ...(await original<typeof import("../src/renderer/editor-canvas.js")>()),
+  // Draws the image nodes' bodies, which rename in their label, as React Flow would.
   EditorCanvas: (value: CanvasProps) => {
     props = value;
-    return <div />;
+    return <ReactFlowProvider>{value.nodes.filter((node) => node.type === "image").map((node) => {
+      const Body = value.nodeTypes![node.type!] as React.ComponentType<{ id: string; data: unknown; selected: boolean }>;
+      return <div key={node.id} className="react-flow__node" data-id={node.id}><Body id={node.id} data={node.data} selected={Boolean(node.selected)} /></div>;
+    })}</ReactFlowProvider>;
   },
+}));
+// The board as the daemon has it; what the editor sends changes it.
+let detail: CanvasBoardDetail;
+let event: (event: CanvasOpsEvent) => void = () => {};
+const apply = (ops: CanvasOp[]) => {
+  const from = detail.revision, { editorLayout, ...content } = detail.board;
+  detail = { board: { ...applyCanvasOps(content, ops).board, editorLayout }, revision: String(Number(from) + 1) };
+  return { from, revision: detail.revision };
+};
+vi.doMock(path.resolve("src/renderer/canvas-api.ts"), async (original) => ({
+  ...(await original<typeof import("../src/renderer/canvas-api.js")>()),
+  getCanvasBoard: async (_project: string, _board: string, known?: string) => known === detail.revision ? undefined : structuredClone(detail),
+  sendCanvasOps: async (_project: string, _board: string, ops: CanvasOp[]) => apply(ops),
+  saveCanvasBoardView: async () => undefined,
+  getCanvasBoardVersions: async () => ({}),
+  listCanvasJobs: async () => [],
+}));
+vi.doMock(path.resolve("src/renderer/canvas-sync.ts"), () => ({
+  followCanvasOps: (_project: string, listener: typeof event) => { event = listener; return () => {}; },
+  followCanvasChanges: () => () => {},
 }));
 // Viewers need WebGL; these tests only follow the files.
 vi.doMock(path.resolve("src/renderer/model-preview.tsx"), () => ({
@@ -60,10 +85,18 @@ vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   listAudioModelCatalog: async () => ({ models: [], providers: [] }),
   listModel3DCatalog: async () => ({ models: [], providers: [] }),
   listModel3DOperations: async () => [],
+  getProjectPluginCanvas: async () => ({ nodes: [] }),
+  // The project has a cover, so the board doesn't make one.
+  getProjectCover: async () => new Blob(["cover"]),
+  getProjectCoverState: async () => ({ mode: "manual" }),
   getWorkspaceAsset,
 }));
-const { CanvasBoardEditor } =
-  await import("../src/renderer/asset-canvas-workspace.js");
+const { ReactFlowProvider } = await import("@xyflow/react");
+const { CanvasBoardEditorV2 } =
+  await import("../src/renderer/canvas-editor-v2.js");
+const { ToastProvider } = await import("../src/renderer/ui/index.js");
+const { AssetNode } = await import("../src/renderer/asset-canvas-nodes.js");
+const { PluginNode } = await import("../src/renderer/canvas-plugin-node.js");
 const { CanvasTableStorage } =
   await import("../src/renderer/canvas-table-storage.js");
 const { CanvasAssetProvider, canvasAssetSources } =
@@ -168,32 +201,18 @@ beforeEach(async () => {
       data: { assetId: "audio-output", mediaType: "audio" },
     },
   ];
-  board.editorLayout.nodes = Object.fromEntries(
-    board.nodes.map((node) => [node.id, position]),
-  );
-  const storage: CanvasBoardStorage = {
-    key: "download:b",
-    boardId: "b",
-    load: async () => structuredClone(board),
-    save: async (value) => value,
-    refresh: async () => undefined,
-    reconcile: (_submitted, current) => current,
-    resolveConflict: async (_version, value) => value,
-    jobs: async () => [],
-    generate: vi.fn(),
-    cancel: vi.fn(),
-  };
+  detail = { board: { ...board, id: "b" }, revision: "1" };
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
   saveStyleSkill = vi.fn();
   await act(async () =>
     root.render(
-      <PluginSlotsContext value={pluginSlots}>
+      <ToastProvider><PluginSlotsContext value={pluginSlots}>
         <CanvasAssetProvider assets={canvasAssetSources("download", assets)}>
-          <CanvasBoardEditor
+          <CanvasBoardEditorV2
             project={{ id: "download", type: "web-game" } as ProjectState}
-            storage={storage}
+            boardId="b"
             documents={{ documents: [] } as unknown as CanvasDocuments}
             tables={{
               storage: new CanvasTableStorage("download"),
@@ -204,9 +223,11 @@ beforeEach(async () => {
             onSaveStyleSkill={saveStyleSkill}
           />
         </CanvasAssetProvider>
-      </PluginSlotsContext>,
+      </PluginSlotsContext></ToastProvider>,
     ),
   );
+  // What the nodes on the board loaded as they were drawn.
+  getWorkspaceAsset.mockClear();
 });
 
 afterEach(async () => {
@@ -285,16 +306,9 @@ it("uses the audio node title when downloading from its context menu", async () 
 
 it("keeps the viewed output extension when a node receives a new asset", async () => {
   await openViewer("image-0");
-  const node = props.nodes.find((item) => item.id === "image-0")!;
-  await act(async () =>
-    props.onNodesChange!([
-      {
-        type: "replace",
-        id: node.id,
-        item: { ...node, data: { ...node.data, assetId: "new-image" } },
-      },
-    ]),
-  );
+  const ops: CanvasOp[] = [{ op: "update-node", id: "image-0", patch: { data: { assetId: "new-image" } } }];
+  const { from, revision } = apply(ops);
+  await act(async () => event({ boardId: "b", from, revision, ops }));
   const filename = "小猫照片.webp";
   expect(
     document.getElementById("canvas-asset-viewer-title")?.textContent,
@@ -317,8 +331,7 @@ it("downloads the current title after renaming a node and falls back when cleare
     ["", "output.webp"],
   ]) {
     await clickNodeAction("image-0", t("common.rename"));
-    const node = await renderNode("image-0");
-    const input = node.host.querySelector<HTMLInputElement>(".canvas-node-rename")!;
+    const input = renameInput("image-0")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
@@ -329,7 +342,6 @@ it("downloads the current title after renaming a node and falls back when cleare
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
-    await node.unmount();
     await openViewer("image-0");
     expect(
       document.getElementById("canvas-asset-viewer-title")?.textContent,
@@ -350,11 +362,10 @@ it("downloads the current title after renaming a node and falls back when cleare
 });
 
 it("keeps the name when renaming is cancelled and copies the node ID", async () => {
-  const title = () => (props.nodes.find((item) => item.id === "image-0") as { title?: string }).title;
+  const title = () => props.nodes.find((item) => item.id === "image-0")!.data.node.title;
   const before = title();
   await clickNodeAction("image-0", t("common.rename"));
-  const node = await renderNode("image-0");
-  const input = node.host.querySelector<HTMLInputElement>(".canvas-node-rename")!;
+  const input = renameInput("image-0")!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Discarded");
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -362,9 +373,8 @@ it("keeps the name when renaming is cancelled and copies the node ID", async () 
   await act(async () => {
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   });
-  await node.unmount();
   expect(title()).toBe(before);
-  expect((props.nodes.find((item) => item.id === "image-0")!.data as { nodeDetails?: { rename?: unknown } }).nodeDetails?.rename).toBeUndefined();
+  expect(renameInput("image-0")).toBeNull();
 
   const writeText = vi.fn(async () => {});
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
@@ -400,17 +410,16 @@ it("uses the visible header and leaves a name updated by another editor untouche
   expect(finish).toHaveBeenLastCalledWith("图".repeat(199) + "😀");
 });
 
-async function renderNode(nodeId: string, catalog = assets, data?: Record<string, unknown>, type?: string) {
-  const { ReactFlowProvider } = await import("@xyflow/react");
-  const node = props.nodes.find((item) => item.id === nodeId)!;
-  const Component = props.nodeTypes![type ?? node.type!] as unknown as (value: { data: unknown; selected: boolean }) => React.ReactNode;
+const renameInput = (nodeId: string) => container.querySelector<HTMLInputElement>(`.react-flow__node[data-id="${nodeId}"] .canvas-node-rename`);
+/** Draws one node's body on its own, with the files it can show. */
+async function renderNode(Component: typeof AssetNode | typeof PluginNode, data: Record<string, unknown>, catalog = assets) {
   const host = document.createElement("div");
   document.body.append(host);
   const nodeRoot = createRoot(host);
   await act(async () => nodeRoot.render(
     <ReactFlowProvider>
       <CanvasAssetProvider assets={canvasAssetSources("download", catalog)}>
-        <Component data={{ ...node.data, ...data }} selected={false} />
+        <Component data={data as never} selected={false} />
       </CanvasAssetProvider>
     </ReactFlowProvider>,
   ));
@@ -424,7 +433,7 @@ it("downloads a node's file only once the node comes near the screen", async () 
     observe() {}
     disconnect() {}
   });
-  const node = await renderNode("image-0");
+  const node = await renderNode(AssetNode, { assetId: "image-output", mediaType: "image" });
   expect(getWorkspaceAsset).not.toHaveBeenCalled();
   await act(async () => observers.at(-1)!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
   expect(getWorkspaceAsset).toHaveBeenCalledExactlyOnceWith("download", "assets/imported/output.webp", expect.any(AbortSignal));
@@ -437,7 +446,7 @@ it("downloads a node's file only once the node comes near the screen", async () 
 it("waits for the person before it downloads a large 3D file", async () => {
   const large = assets.map((asset) => asset.id === "model-output" ? { ...asset, size: 100 * 1024 * 1024 } : asset);
   // An imported model is an asset node.
-  const node = await renderNode("audio", large, { assetId: "model-output", mediaType: "model" });
+  const node = await renderNode(AssetNode, { assetId: "model-output", mediaType: "model" }, large);
   expect(getWorkspaceAsset).not.toHaveBeenCalled();
   expect(node.host.textContent).toContain(t("assetCanvas.largeModel", { size: "100.0 MB" }));
   const load = [...node.host.querySelectorAll("button")].find((button) => button.textContent === t("assetCanvas.loadModel"))!;
@@ -448,7 +457,7 @@ it("waits for the person before it downloads a large 3D file", async () => {
 
 it("waits for the person while a 3D file's size isn't known yet", async () => {
   // Just added: not in the canvas's assets yet.
-  const node = await renderNode("audio", assets, { assetId: "new-model", mediaType: "model", assetSize: undefined });
+  const node = await renderNode(AssetNode, { assetId: "new-model", mediaType: "model" });
   expect([...node.host.querySelectorAll("button")].map((button) => button.textContent)).toContain(t("assetCanvas.loadModel"));
   expect(getWorkspaceAsset).not.toHaveBeenCalled();
   await node.unmount();
@@ -456,7 +465,7 @@ it("waits for the person while a 3D file's size isn't known yet", async () => {
 
 it("keeps a plugin node's large 3D output waiting for the person", async () => {
   const large = assets.map((asset) => asset.id === "model-output" ? { ...asset, size: 100 * 1024 * 1024 } : asset);
-  const node = await renderNode("model", large, { assetId: "model-output", pluginRuntime: { output: "model", sources: {} } }, "plugin");
+  const node = await renderNode(PluginNode, { assetId: "model-output", pluginRuntime: { output: "model", sources: {} } }, large);
   expect(getWorkspaceAsset).not.toHaveBeenCalled();
   const load = [...node.host.querySelectorAll("button")].find((button) => button.textContent === t("assetCanvas.loadModel"))!;
   await act(async () => load.click());

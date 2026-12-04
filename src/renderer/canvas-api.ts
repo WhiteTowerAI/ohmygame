@@ -22,7 +22,6 @@ export function getCanvasBoard(id: string, boardId: string, knownRevision: strin
 export function getCanvasBoard(id: string, boardId: string, knownRevision?: string): Promise<CanvasBoardDetail | undefined> {
   return canvasRequest(`${base(id)}/boards/${encodeURIComponent(boardId)}` + (knownRevision ? `?knownRevision=${encodeURIComponent(knownRevision)}` : ""));
 }
-export const saveCanvasBoard = (id: string, detail: CanvasBoardDetail, version?: string): Promise<CanvasBoardDetail> => canvasRequest(`${base(id)}/boards/${encodeURIComponent(detail.board.id)}`, { method: "PUT", body: JSON.stringify(detail), workspaceVersion: version });
 /** Applies operations to a board; `batch` names them in the events, so their sender can tell them apart. */
 export const sendCanvasOps = (id: string, boardId: string, ops: readonly CanvasOp[], batch: string, version?: string): Promise<{ from: string; revision: string }> => canvasRequest(`${base(id)}/boards/${encodeURIComponent(boardId)}/ops`, { method: "POST", body: JSON.stringify({ ops, batch }), workspaceVersion: version });
 export const saveCanvasBoardView = (id: string, boardId: string, view: { x: number; y: number; zoom: number }): Promise<void> => canvasRequest(`${base(id)}/boards/${encodeURIComponent(boardId)}/view`, { method: "PUT", body: JSON.stringify(view) });

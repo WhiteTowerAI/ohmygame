@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createAssetCanvasDocument, isAssetCanvasDocument, validateAssetCanvasDocument, withoutContentNodeSizes } from "../src/shared/asset-canvas.js";
-import { canvasHistoryKey } from "../src/renderer/asset-canvas-workspace.js";
-import { model3DViewLabels, toAssetCanvasNode } from "../src/renderer/canvas-node-flow.js";
+import { model3DViewLabels, toAssetCanvasNode, toFlowNode } from "../src/renderer/canvas-node-flow.js";
+import { canvasCanLink } from "../src/renderer/canvas-links.js";
+import { withoutCanvasSource } from "../src/shared/canvas-core/references.js";
 import type { Model3DModel } from "../src/shared/contracts.js";
 import { model3DModel } from "../src/shared/custom-models.js";
 import { MODEL_3D_PRESETS } from "../src/shared/model3d-presets.js";
@@ -62,13 +63,13 @@ describe("Asset Canvas node serialization", () => {
     canvas.editorLayout.nodes.effect = node.position;
     expect(isAssetCanvasDocument(canvas)).toBe(true);
   });
-  it("keeps resize history and serialization while rejecting invalid node dimensions", () => {
+  it("keeps a resized node's size while rejecting invalid node dimensions", () => {
     const canvas = createAssetCanvasDocument();
     const node = toAssetCanvasNode({ id: "notes", type: "text", position: { x: 0, y: 0 }, width: 600, height: 400, data: { text: "Notes" } });
     canvas.nodes = [node]; canvas.editorLayout.nodes.notes = { x: 0, y: 0, width: 600, height: 400 };
     expect(isAssetCanvasDocument(canvas)).toBe(true);
     const resized = structuredClone(canvas); resized.nodes[0]!.width = 800;
-    expect(canvasHistoryKey(resized)).not.toBe(canvasHistoryKey(canvas));
+    expect(isAssetCanvasDocument(resized)).toBe(true);
     resized.nodes[0]!.width = Infinity; expect(isAssetCanvasDocument(resized)).toBe(false);
   });
   it("rejects fixed sizes on nodes that size to their content", () => {
@@ -102,16 +103,6 @@ describe("Asset Canvas node serialization", () => {
       model3DConfig: { model: { provider: "disabled-studio", id: "props" }, targetPolycount: 4_000, texture: true, pbr: false }, images: [],
     } }, [model]);
     expect(unavailable.data).toMatchObject({ model: { provider: "disabled-studio", id: "props" }, params: { targetPolycount: 4_000 } });
-  });
-  it("records node changes in history independently of viewport movement and JSON key order", () => {
-    const canvas = createAssetCanvasDocument();
-    canvas.nodes = [{ id: "rules", type: "text", position: { x: 0, y: 0 }, data: { text: "Rules", instruction: "" } }];
-    const movedView = structuredClone(canvas); movedView.editorLayout.viewport = { x: 900, y: 600, zoom: 0.5 };
-    expect(canvasHistoryKey(movedView)).toBe(canvasHistoryKey(canvas));
-    movedView.nodes[0]!.data = { instruction: "", text: "Rules" };
-    expect(canvasHistoryKey(movedView)).toBe(canvasHistoryKey(canvas));
-    movedView.nodes[0]!.position.x = 200;
-    expect(canvasHistoryKey(movedView)).not.toBe(canvasHistoryKey(canvas));
   });
   it("stores only provider and id for a catalog text model", () => {
     const catalogModel = { provider: "anthropic", id: "claude-3-haiku", name: "Claude 3 Haiku", providerName: "Anthropic", reasoningLevels: [] };
@@ -179,15 +170,15 @@ describe("Asset Canvas node serialization", () => {
     board.editorLayout.nodes = { music: { x: 10, y: 20 } };
     expect(isAssetCanvasDocument(board)).toBe(true);
   });
-  it("connects text and document nodes to an audio node as its prompt source", async () => {
-    const { connectionRelation } = await import("../src/renderer/asset-canvas-workspace.js");
-    const text = { id: "script", type: "text", position: { x: 0, y: 0 }, data: { text: "Welcome", instruction: "" } } as Parameters<typeof connectionRelation>[0];
-    const target = { id: "audio", type: "audio", position: { x: 200, y: 0 }, data: { prompt: "" } } as Parameters<typeof connectionRelation>[1];
-    expect(connectionRelation(text, target, undefined, [], [], [])).toBe("prompt");
+  it("connects text and document nodes to an audio node as its prompt source", () => {
+    const canLink = (from: Parameters<typeof canvasCanLink>[0], to: Parameters<typeof canvasCanLink>[1]) => canvasCanLink(from, to, undefined, { nodes: [], media: [], imageModels: [], model3DModels: [], pluginNodes: [] });
+    const text = toFlowNode({ id: "script", type: "text", position: { x: 0, y: 0 }, data: { text: "Welcome", instruction: "" } }, [], []);
+    const target = toFlowNode({ id: "audio", type: "audio", position: { x: 200, y: 0 }, data: { prompt: "" } }, [], []);
+    expect(canLink(text, target)).toBe(true);
     target.data.promptSource = { type: "node", nodeId: "script" };
-    expect(connectionRelation(text, target, undefined, [], [], [])).toBeUndefined();
-    const image = { id: "art", type: "image", position: { x: 0, y: 100 }, data: { prompt: "", resolution: "1K", aspectRatio: "1:1", images: [] } } as Parameters<typeof connectionRelation>[0];
-    expect(connectionRelation(image, target, undefined, [], [], [])).toBeUndefined();
+    expect(canLink(text, target)).toBe(false);
+    const image = toFlowNode({ id: "art", type: "image", position: { x: 0, y: 100 }, data: { prompt: "", params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } }, [], []);
+    expect(canLink(image, target)).toBe(false);
   });
 });
 
@@ -248,10 +239,9 @@ describe("3D processing node serialization", () => {
     const legacy = toAssetCanvasNode({ id: "legacy", type: "animate-3d", position: { x: 0, y: 0 }, data: { actionIds: [0, 30] } });
     expect(legacy.data).not.toHaveProperty("model"); expect(legacy.data).toMatchObject({ actionIds: [0, 30] });
   });
-  it("removes processing model connections when the source node is deleted", async () => {
-    const { removeNodesAndReferences } = await import("../src/renderer/asset-canvas-workspace.js");
-    const result = removeNodesAndReferences([{ id: "texture", type: "model-3d", position: { x: 0, y: 0 }, data: { model3DSource: { type: "node", nodeId: "source" }, model3DOperation: "retexture" } }], new Set(["source"]));
-    expect(result[0]!.data.model3DSource).toBeUndefined();
+  it("removes processing model connections when the source node is deleted", () => {
+    const texture = toAssetCanvasNode({ id: "texture", type: "model-3d", position: { x: 0, y: 0 }, data: { model3DSource: { type: "node", nodeId: "source" }, model3DOperation: "retexture", images: [] } });
+    expect(withoutCanvasSource(texture, "source")).toEqual({ source: null });
   });
 });
 

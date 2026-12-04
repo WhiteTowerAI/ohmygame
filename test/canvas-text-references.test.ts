@@ -11,6 +11,7 @@ import { TextModels } from "../src/daemon/text-models.js";
 import { resolveCanvasTextReferences } from "../src/daemon/canvas-text-references.js";
 import type { RuntimeModel } from "../src/daemon/agent.js";
 import type { CanvasBoardDetail } from "../src/shared/canvas-workspace.js";
+import { sendBoard } from "./canvas-generation.js";
 
 const fixtures: Array<{ app: ReturnType<typeof createApp>; directory: string }> = [];
 afterEach(async () => {
@@ -47,10 +48,9 @@ async function fixture(piModels: RuntimeModel[] = [model]) {
     { id: "summary", type: "text", position, data: { text: "", instruction: "Summarize", references } },
     { id: "rules", type: "document", position, data: { documentId: output.document.id, references } },
   ];
-  detail.board.editorLayout.nodes = Object.fromEntries(detail.board.nodes.map((node) => [node.id, position]));
-  const saved = await app.inject({ method: "PUT", url: `${base}/boards/${boardId}`, payload: detail });
+  const saved = await sendBoard(app, base, detail.board);
   expect(saved.statusCode, saved.body).toBe(200);
-  return { app, base, project, boardId, output, detail: saved.json<CanvasBoardDetail>(), completeSimple, streamSimple };
+  return { app, base, project, boardId, output, detail: (await app.inject({ method: "GET", url: `${base}/boards/${boardId}` })).json<CanvasBoardDetail>(), completeSimple, streamSimple };
 }
 
 describe("canvas generation reference resolution", () => {
@@ -143,7 +143,7 @@ describe("canvas generation reference resolution", () => {
     expect(mismatch.statusCode).toBe(400);
     const image = detail.board.nodes.find((node) => node.id === "image")!;
     if (image.type === "image") delete image.data.assetId;
-    expect((await app.inject({ method: "PUT", url: `${base}/boards/${boardId}`, payload: detail })).statusCode).toBe(200);
+    expect((await sendBoard(app, base, detail.board)).statusCode).toBe(200);
     await expect(resolveCanvasTextReferences(project.workspacePath, { boardId, nodeId: "summary" })).rejects.toThrow("no saved output");
     expect(completeSimple).not.toHaveBeenCalled();
   });

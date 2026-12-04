@@ -142,10 +142,8 @@ describe("examples", () => {
       await expect(readFile(path.join(project.workspacePath, `canvas/editor/${id}.json`))).rejects.toMatchObject({ code: "ENOENT" });
       expect(JSON.parse(await readFile(path.join(canvas, `editor/${id}.json`), "utf8"))).toEqual(layout);
       // As the editor does once the fitted view is shown, or the person moves it.
-      delete detail.board.editorLayout.fitView;
-      detail.board.editorLayout.viewport = { x: 64, y: 32, zoom: 0.3 };
-      const saved = await app.inject({ method: "PUT", url, payload: detail });
-      expect(saved.statusCode).toBe(200);
+      const saved = await app.inject({ method: "PUT", url: `${url}/view`, payload: { x: 64, y: 32, zoom: 0.3 } });
+      expect(saved.statusCode).toBe(204);
       const reopened = (await app.inject({ method: "GET", url })).json();
       expect(reopened.board.editorLayout.fitView).toBeUndefined();
       expect(reopened.board.editorLayout.viewport).toEqual({ x: 64, y: 32, zoom: 0.3 });

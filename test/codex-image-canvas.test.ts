@@ -16,6 +16,7 @@ import type {
   CanvasBoardDetail,
   CanvasWorkspaceDetail,
 } from "../src/shared/canvas-workspace.js";
+import { sendBoard } from "./canvas-generation.js";
 
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -127,8 +128,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
     node.data.params.aspectRatio = "16:9";
   }
   board.board.nodes.push(node);
-  board.board.editorLayout.nodes[node.id] = node.position;
-  expect((await call("PUT", boardUrl, board)).statusCode).toBe(200);
+  expect((await sendBoard(app, base, board.board)).statusCode).toBe(200);
   const generated = await call("POST", `${boardUrl}/nodes/${node.id}/generate`);
   expect(generated.statusCode, generated.body).toBe(202);
   expect(generated.json<ToolJob>().model).toEqual(ref);

@@ -24,7 +24,7 @@ import { PluginIndex } from "../src/daemon/plugin-index.js";
 import { capabilityGrants } from "../src/daemon/project-plugins.js";
 import { ELEVENLABS_RETIRED_PROVIDER } from "../src/shared/media-migration-errors.js";
 import { mp3Fixture } from "./audio-fixtures.js";
-import { generateOnCanvas } from "./canvas-generation.js";
+import { generateOnCanvas, writeBoard } from "./canvas-generation.js";
 
 const state = { elevenlabs: true };
 const target = "plugin.ohmygame.elevenlabs.elevenlabs";
@@ -222,7 +222,7 @@ describe("prepared ElevenLabs references", () => {
         data: savedSelection,
       });
       detail.board.editorLayout.nodes.audio = { x: 10, y: 20 };
-      await before.saveBoard(project.id, detail.board, detail.revision);
+      await writeBoard(before, project.id, detail.board, detail.revision);
       await before.close();
       const projects = new ProjectManager(directory, undefined, state);
       await projects.load();
@@ -269,7 +269,7 @@ describe("prepared ElevenLabs references", () => {
           },
         });
         mapped.board.editorLayout.nodes.another = { x: 0, y: 0 };
-        await canvas.saveBoard(project.id, mapped.board, mapped.revision);
+        await writeBoard(canvas, project.id, mapped.board, mapped.revision);
         expect(
           (await canvas.board(project.id, boardId)).board.nodes.find(
             (node) => node.id === "another",
@@ -455,8 +455,7 @@ describe("prepared ElevenLabs application ownership", () => {
         },
       });
       originalBoard.board.editorLayout.nodes.voice = { x: 0, y: 0 };
-      await oldCanvas.saveBoard(
-        project.id,
+      await writeBoard(oldCanvas, project.id,
         originalBoard.board,
         originalBoard.revision,
       );

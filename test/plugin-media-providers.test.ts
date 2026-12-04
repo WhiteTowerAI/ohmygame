@@ -32,6 +32,7 @@ import { readProjectAssets } from "../src/daemon/project-assets.js";
 import { projectMedia } from "./project-media.js";
 import { ToolRunner } from "../src/daemon/tools.js";
 import { ProviderModels3D } from "../src/daemon/provider-models3d.js";
+import { writeBoard } from "./canvas-generation.js";
 
 const PNG = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(16)]);
 const MP4 = Buffer.concat([Buffer.from("00000018", "hex"), Buffer.from("ftypisom"), Buffer.alloc(16)]);
@@ -559,7 +560,7 @@ describe("opted-in image recovery", () => {
       Object.assign(first.data, { prompt: "walk", model, params: { resolution: "1K", aspectRatio: "1:1" } });
       Object.assign(second.data, { prompt: "run", model, params: { resolution: "1K", aspectRatio: "1:1" }, images: [{ type: "node", nodeId: first.id }] });
       for (const node of [first, second]) { detail.board.nodes.push(node); detail.board.editorLayout.nodes[node.id] = node.position; }
-      await store.saveBoard(project.id, detail.board, detail.revision);
+      await writeBoard(store, project.id, detail.board, detail.revision);
       await store.generateNode(project.id, boardId, first.id);
       await expect.poll(async () => (await store.jobs(project.id))[0]?.status).toBe("succeeded");
       const { assets } = await readProjectAssets(project.workspacePath);

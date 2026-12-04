@@ -573,17 +573,6 @@ export class CanvasStore {
     await writeAtomic(workspace, name, next);
     return readCanvasBoard(workspace, boardId);
   }
-  async saveBoard(id: string, board: CanvasBoard, expected: string) {
-    return withCanvasLock(this.#project(id).workspacePath, async () => {
-      const current = await this.#board(id, board.id);
-      if (current.revision !== expected) throw new CanvasError("The board changed. Reload the latest board before saving.", 409);
-      if (!isCanvasBoard(board)) throw new CanvasError("Invalid canvas board");
-      const detail = await this.#writeBoard(id, current, board);
-      // The view stays on this computer, once the editor has fitted a board it hadn't shown.
-      if (!board.editorLayout.fitView) await saveCanvasView(canvasViewStorage(this.#project(id)), board.id, board.editorLayout.viewport);
-      return this.#withView(id, detail);
-    });
-  }
   /** Keeps where this computer shows a board, which isn't part of the board. */
   async saveView(id: string, boardId: string, view: CanvasView): Promise<void> {
     await withCanvasLock(this.#project(id).workspacePath, async () => {
