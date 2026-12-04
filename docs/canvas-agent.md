@@ -36,6 +36,9 @@ Document, table, file and plugin nodes use the editor's components too
 (`src/renderer/canvas-content-nodes.tsx`). Documents and tables still save as
 their own files, as in the old editor; a node body follows only the document it
 shows (`src/renderer/canvas-content.ts`), so typing in one doesn't draw the rest.
+It shares the editor's add and context menus (`src/renderer/canvas-menus.tsx`)
+and its clipboard format, so nodes copied in one editor paste in the other;
+pasted, duplicated and Option-dragged copies each arrive as one batch.
 
 The agent can initialize a canvas when design or asset work needs it, without
 requiring the user to open Design first.

@@ -63,6 +63,13 @@ vi.doMock(path.resolve("src/renderer/canvas-sync.ts"), () => ({
   followCanvasChanges: (_project: string, scope: string, listener: () => void) => { if (scope === "jobs") jobsChanged = listener; return () => {}; },
 }));
 
+vi.doMock(path.resolve("src/renderer/asset-canvas-clipboard.ts"), async (original) => {
+  const actual = await original<typeof import("../src/renderer/asset-canvas-clipboard.js")>();
+  // The system clipboard holds what was last copied here.
+  return { ...actual, writeCanvasClipboard: async () => true, readCanvasClipboard: async () => actual.lastCanvasClipboard() };
+});
+const selections: string[][] = [];
+
 const { CanvasBoardEditorV2, formOffset } = await import("../src/renderer/canvas-editor-v2.js");
 const { CanvasTableStorage } = await import("../src/renderer/canvas-table-storage.js");
 
@@ -78,14 +85,14 @@ const assets: CanvasAssetCatalogEntry[] = ["first", "second"].map((id) => ({ id,
 let root: ReturnType<typeof createRoot>, container: HTMLDivElement;
 const doc = (markdown: string) => ({ id: "lore", title: "Lore", markdown, revision: "1", source: "canvas/documents/lore.md", main: false });
 let documents: CanvasDocuments, tables: CanvasTables;
-const editor = () => <CanvasBoardEditorV2 project={project} boardId="main" documents={documents} tables={tables} assets={assets} />;
+const editor = () => <CanvasBoardEditorV2 project={project} boardId="main" documents={documents} tables={tables} assets={assets} onSelectionChange={(nodes) => selections.push(nodes.map((node) => node.id))} />;
 const flowNodes = () => captured.props!.nodes;
 const flush = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(1_000); }); };
 
 describe("the new canvas editor", () => {
   beforeEach(async () => {
     vi.useFakeTimers();
-    sent.length = 0; started.length = 0; jobs = []; versions = {};
+    sent.length = 0; started.length = 0; selections.length = 0; jobs = []; versions = {};
     detail = { revision: "1", board: { id: "main", version: 2, viewport: { width: 1280, height: 720 }, nodes: structuredClone(nodes), edges: [], editorLayout: { version: 1, nodes: {}, viewport: { x: 0, y: 0, zoom: 1 }, view: "canvas" } } };
     container = document.createElement("div");
     document.body.append(container);
@@ -218,6 +225,49 @@ describe("the new canvas editor", () => {
     expect(sent[1]).toEqual([{ op: "add-node", node: expect.objectContaining({ type: "plugin", data: { node: plugin.id, params: {}, inputs: {} } }) }]);
   });
 
+  it("copies and pastes nodes, which become the selection, and tells chat what is selected", async () => {
+    select("brief");
+    expect(selections.at(-1)).toEqual(["brief"]);
+    act(() => captured.props!.onOpenMenu?.({ kind: "node", nodeId: "brief", screenPosition: { x: 10, y: 10 }, flowPosition: { x: 0, y: 0 } }));
+    act(() => menuItem("Copy").click());
+    act(() => captured.props!.onOpenMenu?.({ kind: "pane", screenPosition: { x: 10, y: 10 }, flowPosition: { x: 400, y: 1600 } }));
+    act(() => menuItem("Paste").click());
+    await flush();
+    const [pasted] = sent[0]!;
+    expect(pasted).toEqual({ op: "add-node", node: expect.objectContaining({ type: "text", position: { x: 400, y: 1600 }, data: { text: "A knight", instruction: "" } }) });
+    const copyId = pasted!.op === "add-node" ? pasted!.node.id : "";
+    expect(copyId).not.toBe("brief");
+    expect(flowNodes().filter((node) => node.selected).map((node) => node.id)).toEqual([copyId]);
+    expect(selections.at(-1)).toEqual([copyId]);
+    // Duplicating puts a copy a little below and right.
+    act(() => { container.querySelector<HTMLElement>(".canvas-surface")!.dispatchEvent(new KeyboardEvent("keydown", { key: "d", metaKey: true, ctrlKey: true, bubbles: true })); });
+    await flush();
+    expect(sent[1]).toEqual([{ op: "add-node", node: expect.objectContaining({ type: "text", position: { x: 440, y: 1640 } }) }]);
+  });
+
+  it("leaves a copy where Option-dragged nodes started, only when they moved", async () => {
+    const drag = (to: { x: number; y: number }) => {
+      const brief = flowNodes().find((candidate) => candidate.id === "brief")!;
+      act(() => captured.props!.onNodeDragStart?.({ altKey: true } as never, brief, [brief]));
+      expect(flowNodes()).toHaveLength(5);
+      act(() => captured.props!.onNodesChange?.([{ type: "position", id: "brief", position: to, dragging: true }]));
+      act(() => captured.props!.onNodeDragStop?.({} as never, brief, [flowNodes().find((candidate) => candidate.id === "brief")!]));
+    };
+    drag({ x: 0, y: 0 });
+    await flush();
+    expect(sent).toEqual([]);
+    expect(flowNodes()).toHaveLength(4);
+    drag({ x: 0, y: -300 });
+    await flush();
+    // One change: the original moved, and a copy where it was.
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toEqual(expect.arrayContaining([
+      { op: "update-node", id: "brief", patch: { position: { y: -300 } } },
+      expect.objectContaining({ op: "add-node", node: expect.objectContaining({ type: "text", position: { x: 0, y: 0 }, data: { text: "A knight", instruction: "" } }) }),
+    ]));
+    expect(sent[0]).toHaveLength(2);
+  });
+
   it("adds a generation node with the default model", async () => {
     act(() => captured.props!.onOpenMenu?.({ kind: "add", screenPosition: { x: 10, y: 10 }, flowPosition: { x: 40, y: 1200 } }));
     act(() => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent === "Image")!.click());
@@ -242,6 +292,10 @@ describe("a node's form opening", () => {
 
 function node(id: string): HTMLElement {
   return container.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+}
+
+function menuItem(label: string): HTMLButtonElement {
+  return [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.startsWith(label))!;
 }
 
 function select(id: string): void {

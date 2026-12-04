@@ -1,7 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { AssetCanvasNodeType, ProjectState } from "../shared/contracts.js";
 import type { ProjectPluginCanvas } from "../shared/plugins.js";
-import type { AssetCanvasFlowNode } from "./asset-canvas-flow.js";
 import { isMac, shortcut } from "./command-menu.js";
 import { CanvasContextMenu, useCanvasCenter, type CanvasContextMenuState } from "./editor-canvas.js";
 import { MediaPicker, type ProjectMedia } from "./media-picker.js";
@@ -10,7 +9,7 @@ import { Box, ChevronRight, Clipboard, Copy, Database, Download, Duplicate, File
 import { t } from "./i18n.js";
 
 /** The old and new board editors' add menus and context menu, and what plugins' canvas commands get. */
-export type CanvasNodeCreationAction = { kind: "node"; type: Exclude<AssetCanvasNodeType, "asset" | "plugin"> } | { kind: "plugin"; node: string };
+export type CanvasNodeCreationAction = { kind: "node"; type: Exclude<AssetCanvasNodeType, "asset" | "plugin" | "group" | "file"> } | { kind: "plugin"; node: string };
 export interface CanvasNodeCreationLeaf {
   label: string;
   /** Shown on hover; only plugin nodes, whose names can't explain themselves, have one. */
@@ -70,8 +69,8 @@ export function canvasBoardTarget(boardId: string): PluginCommandTarget {
 }
 
 /** A node, for a plugin's `canvas.node` command. */
-export function canvasNodeTarget(boardId: string, node: AssetCanvasFlowNode): PluginCommandTarget {
-  const assetId = node.data.assetId;
+export function canvasNodeTarget(boardId: string, node: { id: string; type?: string; data: object }): PluginCommandTarget {
+  const assetId = "assetId" in node.data && typeof node.data.assetId === "string" ? node.data.assetId : undefined;
   return { input: { boardId, nodeId: node.id, nodeType: node.type ?? "asset", ...(assetId ? { assetId } : {}) } };
 }
 
@@ -236,7 +235,8 @@ export function AssetCanvasContextMenu({
   onRedo: () => unknown;
   onPaste: () => void;
   onAdd: (item: CanvasNodeCreationLeaf) => void;
-  onUpload: (files: File[]) => void;
+  /** Absent where the editor can't import files yet. */
+  onUpload?: (files: File[]) => void;
   onView: () => void;
   onDownload: () => void;
   onSendToProject: () => void;
@@ -335,19 +335,21 @@ export function AssetCanvasContextMenu({
             {creationBranch}
           </div> : null}
         </div>
-        <button type="button" role="menuitem" disabled={importing} onClick={() => uploadInput.current?.click()}><Upload size="sm" /><span>{importing ? t("assetCanvas.uploading") : t("assetCanvas.upload")}</span></button>
-        <input
-          ref={uploadInput}
-          hidden
-          type="file"
-          multiple
-          onChange={(event) => {
-            const files = [...(event.target.files ?? [])];
-            event.target.value = "";
-            if (files.length) onUpload(files);
-            onClose();
-          }}
-        />
+        {onUpload ? <>
+          <button type="button" role="menuitem" disabled={importing} onClick={() => uploadInput.current?.click()}><Upload size="sm" /><span>{importing ? t("assetCanvas.uploading") : t("assetCanvas.upload")}</span></button>
+          <input
+            ref={uploadInput}
+            hidden
+            type="file"
+            multiple
+            onChange={(event) => {
+              const files = [...(event.target.files ?? [])];
+              event.target.value = "";
+              if (files.length) onUpload(files);
+              onClose();
+            }}
+          />
+        </> : null}
         <div className="canvas-project-menu-separator" role="separator" />
         <button type="button" role="menuitem" disabled={!canUndo} onClick={() => run(onUndo)}><Undo2 size="sm" /><span>{t("assetCanvas.undo")}</span></button>
         <button type="button" role="menuitem" disabled={!canRedo} onClick={() => run(onRedo)}><Redo2 size="sm" /><span>{t("assetCanvas.redo")}</span></button>
