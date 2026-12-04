@@ -53,7 +53,7 @@ export function pluginPublisherName(id: string): string {
  * through the daemon from beside the index, as addresses an `img` can show:
  * undefined while reading, null for one that can't be read.
  */
-function useMarketImages(role: "icon" | "screenshot", source: string | undefined, paths: readonly (string | undefined)[]): (string | null | undefined)[] {
+export function useMarketImages(role: "icon" | "screenshot", source: string | undefined, paths: readonly (string | undefined)[]): (string | null | undefined)[] {
   const generation = useReadyRuntimeGeneration();
   const [urls, setUrls] = useState<(string | null | undefined)[]>([]);
   const key = [role, source ?? "", ...paths].join("\n");
@@ -216,7 +216,6 @@ function marketAddRows(adds: Record<string, number>): PluginAddRow[] {
     skills: t("plugins.skills"),
     themes: t("pluginCatalog.adds.themes"),
     canvasNodes: t("pluginCatalog.adds.canvasNodes"),
-    canvasPresets: t("pluginCatalog.adds.canvasPresets"),
     previewDevices: t("pluginCatalog.adds.previewDevices"),
     previewFilters: t("pluginCatalog.adds.previewFilters"),
     inputMaps: t("pluginCatalog.adds.inputMaps"),

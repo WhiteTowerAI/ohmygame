@@ -168,4 +168,3 @@ it("localizes the model picker's thinking and recent models", async () => {
   await act(async () => all.click());
   expect(document.querySelector(".model-picker-back")?.getAttribute("aria-label")).toBe("返回");
 });
-

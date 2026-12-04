@@ -83,7 +83,6 @@ vi.doMock(path.resolve("src/renderer/api.ts"), async (original) => ({
   addCanvasMedia: upload,
   getWorkspaceAsset: async () => new Blob(),
 }));
-const { setTemplateExampleStore } = await import("../src/renderer/template-example-cache.js");
 const { CanvasAssetProvider, canvasAssetSources } = await import("../src/renderer/use-workspace-asset-url.js");
 // A video the canvas has, for the tools that preview it.
 const VIDEO = { id: "video", name: "clip.mp4", path: "clip.mp4", size: 1, mediaType: "video" as const, contentType: "video/mp4", createdAt: "2026-01-01T00:00:00.000Z" };
@@ -123,7 +122,7 @@ beforeEach(async () => {
   const canvas = createAssetCanvasDocument();
   canvas.nodes = [
     { id: "first", type: "asset" as const, position: { x: 0, y: 0 }, data: { assetId: "first", mediaType: "image" as const } },
-    { id: "second", type: "image" as const, position: { x: 600, y: 300 }, data: { assetId: "second", presetId: "tileset" as const, prompt: "second", resolution: "1K" as const, aspectRatio: "1:1" as const, images: [] } },
+    { id: "second", type: "image" as const, position: { x: 600, y: 300 }, data: { assetId: "second", prompt: "Snow tiles. Use no more than 16 colors across all artwork.", params: { resolution: "1K" as const, aspectRatio: "1:1" as const }, images: [] } },
   ];
   canvas.editorLayout.nodes = Object.fromEntries(
     canvas.nodes.map((node) => [node.id, node.position]),
@@ -182,10 +181,6 @@ async function select(id: string) {
       })),
     ),
   );
-}
-async function openTool() {
-  await select("first");
-  await chooseTool("Image tools", "AI image cutout");
 }
 async function chooseTool(category: string, label: string) {
   await act(async () => container.querySelector<HTMLButtonElement>(`.asset-media-toolbar > .asset-media-toolbar-group > [aria-label="${category}"]`)!.click());
@@ -301,7 +296,7 @@ it("shows only categories until opened, including GIF and frame actions on gener
     "Extract GIF frames", "Compose GIF", "Compose video",
   ]);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Image tools"]')!.click());
-  expect([...container.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Remove background", "AI image cutout", "Crop image", "Fix pixel art", "Check pixel art"]);
+  expect([...container.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Remove background", "Crop image"]);
   await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(container.querySelector('[role="menuitem"]')).toBeNull();
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Frame Animation"]')!.click());
@@ -309,60 +304,11 @@ it("shows only categories until opened, including GIF and frame actions on gener
   expect(container.querySelector('[role="menuitem"]')).toBeNull();
 });
 
-it("runs pixel-art fixing immediately and creates a derived asset", async () => {
-  runMedia.mockResolvedValue({ kind: "asset", asset: {
-    id: "fixed", name: "pixel-art-fixed.png", path: "pixel-art-fixed.png", size: 1,
-    mediaType: "image", contentType: "image/png", createdAt: "2026-01-01T00:00:00.000Z",
-  } });
+it("shows a direct media processing error", async () => {
+  runMedia.mockRejectedValue(new Error("Grid split failed"));
   await select("first");
-  await chooseTool("Image tools", "Fix pixel art");
-  await vi.waitFor(() => expect(runMedia).toHaveBeenCalledWith("p", {
-    boardId: "b", operation: "fix-pixel-art", assetIds: ["first"], options: {},
-  }));
-  // What it made shows on the board, with no notice on top of it.
-  await vi.waitFor(() => expect(captured.props?.nodes.some((node) => node.data.assetId === "fixed")).toBe(true));
-  expect(container.querySelector(".canvas-notice")).toBeNull();
-});
-
-it("checks pixel art without creating nodes and lists failed rules", async () => {
-  runMedia.mockResolvedValue({ kind: "pixel-check", checks: {
-    reports: [{ width: 64, height: 64, scale: 1, passed: false, items: [{ id: "colors", status: "fail", value: "40", expected: "≤ 16" }] }],
-  } });
-  await select("second");
-  await chooseTool("Image tools", "Check pixel art");
-  await vi.waitFor(() => expect(runMedia).toHaveBeenCalledWith("p", {
-    boardId: "b", operation: "check-pixel-art", assetIds: ["second"], options: { colors: 16 },
-  }));
-  const dialog = await vi.waitFor(() => container.querySelector('[role="dialog"][aria-label="Pixel art check"]')!);
-  expect(dialog.textContent).toContain("1 image has failed checks.");
-  expect(dialog.querySelector("tr.is-fail")!.textContent).toContain("Colors");
-  expect(captured.props!.nodes).toHaveLength(2);
-});
-
-it.each([
-  { selected: "first", pixelStyle: undefined, options: {} },
-  { selected: "second", pixelStyle: "coarse" as const, options: { colors: 8 } },
-  { selected: "second", pixelStyle: "detailed" as const, options: { colors: 48 } },
-])("checks $selected with the relevant saved palette $pixelStyle", async ({ selected, pixelStyle, options }) => {
-  if (pixelStyle) {
-    const image = captured.props!.nodes.find((node) => node.id === selected)!;
-    await act(async () => captured.props!.onNodesChange!([
-      { type: "replace", id: selected, item: { ...image, data: { ...image.data, pixelStyle } } },
-    ]));
-  }
-  runMedia.mockResolvedValue({ kind: "pixel-check", checks: { reports: [] } });
-  await select(selected);
-  await chooseTool("Image tools", "Check pixel art");
-  await vi.waitFor(() => expect(runMedia).toHaveBeenCalledWith("p", {
-    boardId: "b", operation: "check-pixel-art", assetIds: [selected], options,
-  }));
-});
-
-it("shows a direct pixel-art processing error", async () => {
-  runMedia.mockRejectedValue(new Error("Pixel-art processing failed"));
-  await select("first");
-  await chooseTool("Image tools", "Fix pixel art");
-  await vi.waitFor(() => expect(container.textContent).toContain("Pixel-art processing failed"));
+  await chooseTool("Grid split", "4 cells (2 × 2)");
+  await vi.waitFor(() => expect(container.textContent).toContain("Grid split failed"));
 });
 
 it("opens categories on hover and disables every multi-image tool for one image", async () => {
@@ -396,92 +342,6 @@ it("shows only the frame-strip button for a selected video", async () => {
   expect(container.textContent).not.toContain("Extract video frames");
   await act(async () => button.click());
   expect(container.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBe("Pull frame strip");
-});
-
-it("turns a template example into the node's output before running a media tool", async () => {
-  const fetchExample = vi.fn(async () => new Response(new Blob(["pixels"], { type: "image/webp" })));
-  vi.stubGlobal("fetch", fetchExample);
-  runMedia.mockRejectedValue(new Error("Split failed"));
-  await act(async () => captured.props!.onNodesChange!([
-    { type: "add", item: { id: "example", type: "image", position: { x: 0, y: 600 }, data: { prompt: "", images: [], exampleImage: "classic/monster" } } },
-    { type: "add", item: { id: "reference", type: "image", position: { x: 600, y: 600 }, data: { prompt: "", images: [], sourceInput: true, exampleImage: "reference/creature" } } },
-  ]));
-  await select("reference");
-  expect(container.querySelector(".asset-media-toolbar")).toBeNull();
-  await select("example");
-  await chooseTool("Grid split", "4 cells (2 × 2)");
-  expect(fetchExample).toHaveBeenCalledTimes(1);
-  expect(upload).toHaveBeenCalledWith("p", expect.objectContaining({ name: "monster.webp" }), "image/webp");
-  expect(captured.props!.nodes.find((node) => node.id === "example")?.data.assetId).toBe("materialized");
-  expect(runMedia).toHaveBeenCalledWith("p", {
-    boardId: "b",
-    operation: "split-image-grid", assetIds: ["materialized"],
-    options: { columns: 2, rows: 2, format: "png" },
-  });
-});
-
-const imageRuntime = (id: string) => captured.props!.nodes.find((node) => node.id === id)!.data.imageRuntime as ImageNodeRuntime & { error?: string };
-
-it("generates from a template reference slot by uploading its example", async () => {
-  const fetchExample = vi.fn(async () => new Response(new Blob(["pixels"], { type: "image/webp" })));
-  vi.stubGlobal("fetch", fetchExample);
-  await act(async () => captured.props!.onNodesChange!([
-    { type: "add", item: { id: "reference", type: "image", position: { x: 0, y: 600 }, data: { prompt: "", images: [], sourceInput: true, exampleImage: "reference/creature" } } },
-    { type: "add", item: { id: "generator", type: "image", position: { x: 600, y: 600 }, data: { prompt: "a slime", model: { provider: "google", id: "image-ref" }, resolution: "1K", aspectRatio: "1:1", images: [{ type: "node", nodeId: "reference" }] } } },
-  ]));
-  const reference = imageRuntime("generator").references[0]!;
-  expect(reference.assetId).toBeUndefined();
-  expect(reference.exampleUrl).toBe("https://assets.ohmygame.ai/template-examples/pixel/reference/creature.webp");
-
-  await act(async () => imageRuntime("generator").onGenerate());
-
-  expect(fetchExample).toHaveBeenCalledWith("https://assets.ohmygame.ai/template-examples/pixel/reference/creature.webp");
-  expect(upload).toHaveBeenCalledWith("p", expect.objectContaining({ name: "creature.webp" }), "image/webp");
-  expect(captured.props!.nodes.find((node) => node.id === "reference")?.data.assetId).toBe("materialized");
-  const saved = save.mock.calls.at(-1)![0] as { nodes: Array<{ id: string; data: { assetId?: string } }> };
-  expect(saved.nodes.find((node) => node.id === "reference")?.data.assetId).toBe("materialized");
-  expect(generate).toHaveBeenCalledWith("generator");
-  expect(save.mock.invocationCallOrder.at(-1)).toBeLessThan(generate.mock.invocationCallOrder.at(-1)!);
-});
-
-it("keeps each example it fetches and generates from that copy while offline", async () => {
-  const saved = new Map<string, Blob>();
-  setTemplateExampleStore({ get: async (url) => saved.get(url), put: async (url, image) => { saved.set(url, image); } });
-  const exampleUrl = "https://assets.ohmygame.ai/template-examples/pixel/reference/creature.webp";
-  const addSlot = (suffix: string) => act(async () => captured.props!.onNodesChange!([
-    { type: "add", item: { id: `reference-${suffix}`, type: "image", position: { x: 0, y: 600 }, data: { prompt: "", images: [], sourceInput: true, exampleImage: "reference/creature" } } },
-    { type: "add", item: { id: `generator-${suffix}`, type: "image", position: { x: 600, y: 600 }, data: { prompt: "a slime", model: { provider: "google", id: "image-ref" }, resolution: "1K", aspectRatio: "1:1", images: [{ type: "node", nodeId: `reference-${suffix}` }] } } },
-  ]));
-  try {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Blob(["pixels"], { type: "image/webp" }))));
-    await addSlot("online");
-    await act(async () => imageRuntime("generator-online").onGenerate());
-    expect(saved.has(exampleUrl)).toBe(true);
-
-    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
-    upload.mockClear();
-    generate.mockClear();
-    await addSlot("offline");
-    await act(async () => imageRuntime("generator-offline").onGenerate());
-    expect(upload).toHaveBeenCalledWith("p", expect.objectContaining({ name: "creature.webp" }), "image/webp");
-    expect(generate).toHaveBeenCalledWith("generator-offline");
-  } finally {
-    setTemplateExampleStore({ get: async () => undefined, put: async () => undefined });
-  }
-});
-
-it("reports an unavailable template example instead of generating", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 404 })));
-  await act(async () => captured.props!.onNodesChange!([
-    { type: "add", item: { id: "reference", type: "image", position: { x: 0, y: 600 }, data: { prompt: "", images: [], sourceInput: true, exampleImage: "reference/creature" } } },
-    { type: "add", item: { id: "generator", type: "image", position: { x: 600, y: 600 }, data: { prompt: "a slime", model: { provider: "google", id: "image-ref" }, resolution: "1K", aspectRatio: "1:1", images: [{ type: "node", nodeId: "reference" }] } } },
-  ]));
-
-  await act(async () => imageRuntime("generator").onGenerate());
-
-  expect(upload).not.toHaveBeenCalled();
-  expect(generate).not.toHaveBeenCalled();
-  expect(imageRuntime("generator").error).toBe("Could not load the example image. Check your network connection and try again.");
 });
 
 it("runs a grid preset immediately without a confirmation dialog", async () => {
@@ -553,23 +413,17 @@ it("omits layer composition when multiple images are selected", async () => {
   expect(items.find((item) => item.textContent === "Compose video")?.disabled).toBe(false);
 });
 
-it("creates and submits an image generation node for AI cutout", async () => {
-  await openTool();
-  const node = captured.props!.nodes.find((candidate) => candidate.type === "image" && (candidate.data as { images?: Array<{ nodeId?: string }> }).images?.[0]?.nodeId === "first");
-  expect(node).toMatchObject({
-    type: "image",
-    selected: true,
-    data: {
-      prompt: expect.stringContaining("Remove the background"),
-      images: [{ type: "node", nodeId: "first" }],
-    },
-  });
-  expect(runMedia).not.toHaveBeenCalled();
-  await act(async () => {
-    await Promise.resolve();
-  });
-  expect(generate).toHaveBeenCalledWith(node!.id);
-  expect(setCenter).toHaveBeenCalledOnce();
+it("disables Remove background and says why when no provider removes backgrounds", async () => {
+  await select("first");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Image tools"]')!.click());
+  const item = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === "Remove background")!;
+  expect(item.disabled).toBe(true);
+  expect(item.title).toContain("Settings → Providers");
+  backgroundRemovalModels.push({ provider: "plugin.fal", id: "birefnet", name: "BiRefNet", providerName: "fal" });
+  await act(async () => window.dispatchEvent(new Event(MODELS_CHANGED_EVENT)));
+  const enabled = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === "Remove background")!;
+  expect(enabled.disabled).toBe(false);
+  expect(enabled.title).toBe("");
 });
 
 it.each([

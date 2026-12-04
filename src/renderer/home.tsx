@@ -11,8 +11,8 @@ import { ExampleShelf, useExamples } from "./examples.js";
 import { PROJECTS_CHANGED_EVENT, publishSidebarProjects } from "./sidebar-projects.js";
 import { PageFrame } from "./page-frame.js";
 import { ProjectCard, useProjectActions } from "./project-card.js";
-import { NEW_GAME_TYPES, NewGameCard, openNewGame } from "./new-game.js";
-import { usePluginProjectTypes } from "./project-type-choices.js";
+import { NewGameCard, openNewGame } from "./new-game.js";
+import { CORE_CREATION_TYPES, usePluginProjectTypes } from "./project-type-choices.js";
 import type { AppNavigationTarget } from "./routes.js";
 import { WindowDragRegion } from "./window-drag-region.js";
 import { useProjectShelfLayout } from "./use-project-shelf-layout.js";
@@ -139,7 +139,7 @@ export function Home({ onNavigate, onOpen, inert = false, start, onStartHandled 
               <span className="home-section-actions">{newGameActions}</span>
             </header>}
             <div className="home-new-grid">
-              {NEW_GAME_TYPES.map((type) => <NewGameCard key={type} type={type} pluginTypes={pluginTypes} />)}
+              {CORE_CREATION_TYPES.map((type) => <NewGameCard key={type} type={type} pluginTypes={pluginTypes} />)}
               {pluginTypes.map((type) => <NewGameCard key={type.id} type={type.id} pluginTypes={pluginTypes} />)}
             </div>
             <div className="home-starts"><PluginStarters /></div>

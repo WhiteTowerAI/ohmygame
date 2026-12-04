@@ -94,13 +94,12 @@ async function godot(version: string, network?: string[]) {
 
 async function gameStudio() {
   const dir = path.join(await temporary(), "game-studio");
-  await cp(path.join(BUNDLED, "game-studio"), dir, { recursive: true });
   await cp(path.join(FIXTURES, "game-studio"), dir, { recursive: true });
   return dir;
 }
 
 /** A plugin with Skills (and, when `native`, code) that says where it's on. */
-async function enginePlugin(id: string, activation: unknown, native = false, command = false) {
+async function enginePlugin(id: string, activation: unknown, native = false, command = false, appliesTo = ["general"]) {
   const dir = path.join(await temporary(), id.replace("/", "-"));
   await mkdir(path.join(dir, ".ohmygame-plugin"), { recursive: true });
   await mkdir(path.join(dir, "skills", "engine"), { recursive: true });
@@ -108,7 +107,7 @@ async function enginePlugin(id: string, activation: unknown, native = false, com
   if (native) await writeFile(path.join(dir, "index.js"), "export function activate() {}");
   await writeFile(path.join(dir, ".ohmygame-plugin", "plugin.json"), JSON.stringify({
     id, version: "1.0.0", engines: { "ohmygame-api": "^2.0.0" }, displayName: id, description: "An engine.",
-    appliesTo: ["general"], activation,
+    appliesTo, activation,
     ...(native ? { entrypoints: { native: "./index.js" }, capabilities: { native: true } } : {}),
     contributes: { skills: "./skills/", ...(command ? { commands: [{ id: "play", title: "Play", run: { prompt: "Play it." } }] } : {}) },
   }));
@@ -465,6 +464,7 @@ describe("project plugins", () => {
     const services = new PluginServices({ directory: await temporary(), bundled: BUNDLED, bundledOff: BUNDLED_PLUGINS_OFF, projectKind: (folder) => kinds.get(folder) });
     try {
       await services.ready();
+      expect((await services.index.add(await enginePlugin("acme/studio", undefined))).ok).toBe(true);
       const general = await temporary();
       kinds.set(await projectFolderKey(general), { type: "general" });
       const on = async (folder: string) => {
@@ -472,15 +472,15 @@ describe("project plugins", () => {
         return resolved.ok ? resolved.plugins.filter((plugin) => plugin.status === "active").map((plugin) => plugin.id) : resolved;
       };
       // A plugin that only adds Skills starts on in every project it suits; one in beta starts off.
-      expect(await on(general)).toContain("ohmygame/game-studio");
+      expect(await on(general)).toContain("acme/studio");
       expect(await on(general)).not.toContain("ohmygame/unity");
       // Off in this project is the only thing its file records.
-      await services.setProjectPlugin(general, "ohmygame/game-studio", false, { initialType: "general" });
+      await services.setProjectPlugin(general, "acme/studio", false, { initialType: "general" });
       let file = await readProjectFile(general);
-      expect(file?.ok && file.file.plugins).toEqual({ "ohmygame/game-studio": false });
-      expect(await on(general)).not.toContain("ohmygame/game-studio");
+      expect(file?.ok && file.file.plugins).toEqual({ "acme/studio": false });
+      expect(await on(general)).not.toContain("acme/studio");
       // On again, it follows every project once more.
-      await services.setProjectPlugin(general, "ohmygame/game-studio", true);
+      await services.setProjectPlugin(general, "acme/studio", true);
       file = await readProjectFile(general);
       expect(file?.ok && file.file.plugins).toBeUndefined();
       // One that is off everywhere is turned on here at its newest version.
@@ -527,14 +527,16 @@ describe("project plugins", () => {
     const services = new PluginServices({ directory: await temporary(), bundled: BUNDLED, bundledOff: BUNDLED_PLUGINS_OFF, projectKind: (folder) => kinds.get(folder) });
     try {
       await services.ready();
+      expect((await services.index.add(await enginePlugin("acme/studio", undefined))).ok).toBe(true);
+      expect((await services.index.add(await enginePlugin("acme/web-studio", undefined, false, false, ["web-game"]))).ok).toBe(true);
       // A Web game's file says general, like any other project's.
       const web = await temporary();
       await writeProjectFile(web, (file) => file, { type: "general" });
       kinds.set(await projectFolderKey(web), { type: "web-game" });
       const resolved = await services.resolve(web);
       const on = resolved.ok ? resolved.plugins.map((plugin) => plugin.id) : [];
-      expect(on).toContain("ohmygame/web-game-studio");
-      expect(on).not.toContain("ohmygame/game-studio");
+      expect(on).toContain("acme/web-studio");
+      expect(on).not.toContain("acme/studio");
       await expect(services.setProjectPlugin(web, UNREAL_PLUGIN, true)).rejects.toThrow("doesn't work in web-game projects");
     } finally {
       await services.close();

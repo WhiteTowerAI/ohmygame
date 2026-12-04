@@ -64,12 +64,15 @@ export function registerMediaRoutes(app: FastifyInstance, { projects, sources, a
     }
   });
 
-  // Plugins' sources, shown as tabs in a project's Assets: their searches, and adding a result to the project.
-  app.get<{ Querystring: { locale?: string } }>("/asset-sources", async (request) => (
-    sources.list(request.query.locale === "zh-CN" ? "zh-CN" : "en")
-  ));
+  // The sources of the plugins on in a project, shown as tabs in its Assets:
+  // their searches, and adding a result to the project.
+  app.get<{ Params: { projectId: string }; Querystring: { locale?: string } }>("/projects/:projectId/asset-sources", async (request, reply) => {
+    const project = projects.get(request.params.projectId);
+    if (!project) return reply.code(404).send({ error: "Project not found" });
+    return sources.list(project.workspacePath, request.query.locale === "zh-CN" ? "zh-CN" : "en");
+  });
 
-  app.post<{ Body: LibrarySourceSearchRequest }>("/asset-sources/search", {
+  app.post<{ Params: { projectId: string }; Body: LibrarySourceSearchRequest }>("/projects/:projectId/asset-sources/search", {
     schema: {
       body: {
         type: "object",
@@ -84,7 +87,11 @@ export function registerMediaRoutes(app: FastifyInstance, { projects, sources, a
         },
       },
     },
-  }, async (request, reply) => sourceCall(reply, (signal) => sources.search(request.body, signal)));
+  }, async (request, reply) => {
+    const project = projects.get(request.params.projectId);
+    if (!project) return reply.code(404).send({ error: "Project not found" });
+    return sourceCall(reply, (signal) => sources.search(project.workspacePath, request.body, signal));
+  });
 
   app.post<{ Params: { projectId: string }; Body: { source: string; id: string; mediaType: MediaAsset["mediaType"]; author?: string; license?: string; url?: string } }>("/projects/:projectId/assets/source", {
     schema: {

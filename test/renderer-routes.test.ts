@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { communityProfileHash, communityHash, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginHash, pluginBuilderHash, pluginsSectionHash, pluginsTabHash, projectHash, projectsHash, providersHash, settingsHash, sidebarHash } from "../src/renderer/routes.js";
+import { communityProfileHash, communityHash, conversationHash, DEFAULT_SETTINGS_SECTION, gameHash, parseAppRoute, pluginHash, pluginBuilderHash, pluginsSectionHash, pluginsTabHash, projectHash, projectsHash, providersHash, settingsHash, sidebarHash, skillsHash } from "../src/renderer/routes.js";
 
 describe("renderer routes", () => {
   it("uses Home as the default route", () => {
@@ -44,6 +44,18 @@ describe("renderer routes", () => {
     expect(parseAppRoute("#/projects?q=&sort=updated")).toEqual({ page: "projects" });
   });
 
+  it("opens Skills and an installed Skill's page", () => {
+    expect(sidebarHash("skills")).toBe("#/skills");
+    expect(parseAppRoute("#/skills")).toEqual({ page: "skills" });
+    expect(parseAppRoute(skillsHash({ scope: "global", name: "hit-feel" }))).toEqual({ page: "skills", skill: { scope: "global", name: "hit-feel" } });
+    const inProject = { scope: "project" as const, name: "pixel-16", project: "a b" };
+    expect(skillsHash(inProject)).toBe("#/skills/project/pixel-16?project=a%20b");
+    expect(parseAppRoute(skillsHash(inProject))).toEqual({ page: "skills", skill: inProject });
+    // A project's Skill needs its project; a name that isn't a Skill's opens the list.
+    expect(parseAppRoute("#/skills/project/pixel-16")).toEqual({ page: "skills" });
+    expect(parseAppRoute("#/skills/global/Bad_Name")).toEqual({ page: "home" });
+  });
+
   it("opens plugins from the main navigation and keeps Settings links working", () => {
     expect(pluginHash()).toBe("#/plugins");
     expect(sidebarHash("plugins")).toBe("#/plugins");
@@ -53,13 +65,16 @@ describe("renderer routes", () => {
     expect(parseAppRoute("#/plugins/personal%3Agame%20tools")).toEqual({ page: "plugins", pluginId: "personal:game tools" });
     expect(parseAppRoute("#/plugins")).toEqual({ page: "plugins" });
     expect(parseAppRoute("#/settings/plugins")).toEqual({ page: "plugins" });
-    // Discover can open at one of its sections; an old link to project types opens Engines.
+    // Discover can open at a group or a section; old links open where what they named went.
     expect(parseAppRoute(pluginsSectionHash("agent"))).toEqual({ page: "plugins", section: "agent" });
+    expect(parseAppRoute(pluginsSectionHash("models-image"))).toEqual({ page: "plugins", section: "models-image" });
+    expect(parseAppRoute("#/plugins?section=image")).toEqual({ page: "plugins", section: "models-image" });
     expect(parseAppRoute("#/plugins?section=unknown")).toEqual({ page: "home" });
     expect(parseAppRoute("#/plugins?adds=projectType")).toEqual({ page: "plugins", section: "engine" });
     expect(parseAppRoute(pluginsTabHash("installed"))).toEqual({ page: "plugins", tab: "installed" });
-    // Mine became Installed's Made by you group, so an old link opens Installed.
-    expect(parseAppRoute("#/plugins?tab=mine")).toEqual({ page: "plugins", tab: "installed" });
+    // Mine holds the person's own plugins and drafts.
+    expect(parseAppRoute("#/plugins?tab=mine")).toEqual({ page: "plugins", tab: "mine" });
+    expect(parseAppRoute(pluginHash("personal:notes", "mine"))).toEqual({ page: "plugins", pluginId: "personal:notes", tab: "mine" });
     expect(parseAppRoute("#/plugins?tab=skills")).toEqual({ page: "home" });
     expect(parseAppRoute("#/settings/plugins/personal%3Agame%20tools")).toEqual({ page: "plugins", pluginId: "personal:game tools" });
     expect(parseAppRoute("#/plugins/%")).toEqual({ page: "plugins" });

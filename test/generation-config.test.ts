@@ -25,10 +25,9 @@ describe("shared generation config", () => {
     expect(normalizeModel3DConfig({ targetPolycount: 99 })).toEqual(DEFAULT_MODEL_3D_CONFIG);
   });
 
-  it("builds an image-only tool request", () => {
-    const image = { mediaType: "image/png" as const, data: "base64" };
-    expect(buildModel3DToolRequest({ targetPolycount: 8_000, texture: true, pbr: true }, [image])).toEqual({
-      images: [image], targetPolycount: 8_000, texture: true, pbr: true,
+  it("builds a tool request's settings", () => {
+    expect(buildModel3DToolRequest({ targetPolycount: 8_000, texture: true, pbr: true })).toEqual({
+      targetPolycount: 8_000, texture: true, pbr: true,
     });
   });
 
@@ -40,10 +39,9 @@ describe("shared generation config", () => {
   });
 
   it("preserves Tripo V3.1 high-poly settings when building a request and bounds P1 separately", () => {
-    const image = { mediaType: "image/png" as const, data: "base64" };
     const model = { provider: "tripo", id: "v3.1-20260211" };
     const config = normalizeModel3DConfig({ model, targetPolycount: 1_200_000 });
-    expect(buildModel3DToolRequest(JSON.parse(JSON.stringify(config)), [image])).toMatchObject({ model, targetPolycount: 1_200_000 });
+    expect(buildModel3DToolRequest(JSON.parse(JSON.stringify(config)))).toMatchObject({ model, targetPolycount: 1_200_000 });
     expect(normalizeModel3DConfig({ model: { provider: "tripo", id: "P1-20260311" }, targetPolycount: 30_000 })).toMatchObject({ targetPolycount: 4_000 });
   });
 
@@ -52,7 +50,7 @@ describe("shared generation config", () => {
     for (const targetPolycount of [48, 50, 99, 2_000_000]) {
       const config = normalizeModel3DConfig({ model, targetPolycount });
       expect(config.targetPolycount).toBe(targetPolycount);
-      expect(buildModel3DToolRequest(JSON.parse(JSON.stringify(config)), []).targetPolycount).toBe(targetPolycount);
+      expect(buildModel3DToolRequest(JSON.parse(JSON.stringify(config))).targetPolycount).toBe(targetPolycount);
     }
     for (const targetPolycount of [47, 48.5, 2_000_001]) {
       expect(normalizeModel3DConfig({ model, targetPolycount }).targetPolycount).toBe(DEFAULT_MODEL_3D_CONFIG.targetPolycount);
@@ -69,9 +67,8 @@ describe("shared generation config", () => {
   });
 
   it("carries the selected 3D model into the tool request", () => {
-    const image = { mediaType: "image/png" as const, data: "base64" };
     const model = { provider: "meshy", id: "meshy-t2" };
     expect(normalizeModel3DConfig({ model })).toEqual({ ...DEFAULT_MODEL_3D_CONFIG, model });
-    expect(buildModel3DToolRequest({ model }, [image])).toEqual({ images: [image], model, ...DEFAULT_MODEL_3D_CONFIG });
+    expect(buildModel3DToolRequest({ model })).toEqual({ model, ...DEFAULT_MODEL_3D_CONFIG });
   });
 });

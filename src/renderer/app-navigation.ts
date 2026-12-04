@@ -4,6 +4,7 @@ import {
   pluginHash,
   pluginsTabHash,
   projectsHash,
+  settingsHash,
   type AppRoute,
 } from "./routes.js";
 import { t } from "./i18n.js";
@@ -56,12 +57,13 @@ function returnHash(hash: unknown): string | undefined {
     return;
   if (route.page === "home" && hash !== "#/" && hash !== "#/home") return;
   if (route.page === "plugins") return pluginsPageHash(route);
+  if (route.page === "settings") return settingsHash(route.section, route.agent);
   return hash;
 }
 
 /** A Plugins page link without what it only says once, such as `section`; its tab stays. */
 function pluginsPageHash(route: Extract<AppRoute, { page: "plugins" }>): string {
-  if (route.pluginId) return pluginHash(route.pluginId, route.tab === "installed" ? route.tab : undefined);
+  if (route.pluginId) return pluginHash(route.pluginId, route.tab === "discover" ? undefined : route.tab);
   return route.tab ? pluginsTabHash(route.tab) : pluginHash();
 }
 
@@ -83,10 +85,10 @@ function entryHash(location: NavigationLocation): string {
 
 function readLocation(previous: NavigationLocation): NavigationLocation {
   let hash = window.location.hash;
-  // A hash change fires popstate and then hashchange. On Plugins the first has
-  // already trimmed what a link says once, such as `section`, so the second keeps
-  // what the first read.
-  if (previous.read && previous.route.page === "plugins" && hash === previous.hash) return { ...previous, state: historyState() };
+  // A hash change fires popstate and then hashchange. On Plugins and Settings
+  // the first has already trimmed what a link says once (`section` or `kind`),
+  // so the second keeps what the first read.
+  if (previous.read && (previous.route.page === "plugins" || previous.route.page === "settings") && hash === previous.hash) return { ...previous, state: historyState() };
   const route = parseAppRoute(hash);
   let state = historyState();
   if (
@@ -94,6 +96,9 @@ function readLocation(previous: NavigationLocation): NavigationLocation {
     hash !== pluginsPageHash(route)
   ) {
     hash = pluginsPageHash(route);
+    window.history.replaceState(state, "", hash);
+  } else if (route.page === "settings" && route.kind) {
+    hash = settingsHash(route.section, route.agent);
     window.history.replaceState(state, "", hash);
   }
   if (route.page === "project" && !returnHash(state.projectReturnTo)) {
@@ -134,6 +139,8 @@ function returnPageLabel(hash: string): string {
       return t("sidebar.community");
     case "game":
       return t("community.game");
+    case "skills":
+      return t("sidebar.skills");
     case "plugins":
       return t("sidebar.plugins");
     case "settings":
@@ -145,7 +152,7 @@ function returnPageLabel(hash: string): string {
 
 /** Keeps a project's entry page on each history entry, including hash links. */
 export function useAppNavigation() {
-  const [location, setLocation] = useState(() => ({
+  const [location, setLocation] = useState<NavigationLocation>(() => ({
     hash: window.location.hash,
     route: parseAppRoute(window.location.hash),
     state: historyState(),
@@ -177,6 +184,7 @@ export function useAppNavigation() {
         "",
         hash,
       );
+      current.current = { hash: current.current.hash, route: current.current.route, state: current.current.state };
       syncLocation();
     },
     [syncLocation],

@@ -13,6 +13,7 @@ import { updatesWithoutAsking } from "../src/daemon/project-plugins.js";
 import type { MarketRelease } from "../src/daemon/plugin-market.js";
 import { PluginSources } from "../src/daemon/plugin-sources.js";
 import { prepareNpmPlugin, isLockedNpmPlugin } from "../scripts/preinstalled-npm.js";
+import { downloadWithRetry } from "../scripts/runtime-directory.js";
 import { create as createTar } from "tar";
 import { unpackPlugin } from "../src/daemon/plugin-pack.js";
 import { PluginServices } from "../src/daemon/plugin-services.js";
@@ -534,6 +535,45 @@ describe("npm preinstalled migration", () => {
     expect(await listed(second)).toBeUndefined();
   });
 
+  it.each([{ npm: true }, { signed: true }])("reuses a checked seed for an unchanged package from %o", async (kind) => {
+    const data = await temporary("preinstalled-repeat-");
+    const prepared = await preparedPlugin(kind);
+    const directory = path.join(data, "plugin-store");
+    const services = new PluginServices({ directory });
+    const sources = new PluginSources(services, path.join(directory, "origins.json"));
+    const seed = () => new PreinstalledPluginManager(prepared.directory, data).seed(services, sources);
+    const install = vi.spyOn(sources, "installPreinstalled");
+    try {
+      expect(await seed()).toEqual([]);
+      expect(await seed()).toEqual([]);
+      expect(install).toHaveBeenCalledTimes(1);
+
+      // An older receipt is filled in after its archive has been unpacked once.
+      const file = path.join(data, "plugins", "preinstalled-plugins.json");
+      const previous = JSON.parse(await readFile(file, "utf8"));
+      delete previous.plugins[prepared.pluginId].artifactSha256;
+      previous.plugins[prepared.pluginId].future = true;
+      await writeFile(file, JSON.stringify(previous));
+      expect(await seed()).toEqual([]);
+      expect(await seed()).toEqual([]);
+      expect(install).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(await readFile(file, "utf8")).plugins[prepared.pluginId])
+        .toMatchObject({ artifactSha256: prepared.artifactSha256, future: true });
+
+      const skill = path.join(services.index.get(ID)!.root, "skills", "reference", "SKILL.md");
+      await writeFile(skill, "local changes");
+      expect(await seed()).toEqual([]);
+      expect(install).toHaveBeenCalledTimes(3);
+      expect(await readFile(skill, "utf8")).toBe("local changes");
+
+      // A damaged shipped archive is reported even when the installed copy is intact.
+      await writeFile(skill, prepared.skillContent);
+      await writeFile(path.join(prepared.directory, prepared.releaseId + ".zip"), "damaged");
+      expect(await seed()).toEqual([expect.stringContaining("archive failed integrity verification")]);
+      expect(install).toHaveBeenCalledTimes(3);
+    } finally { await services.close(); }
+  });
+
   it("refuses mismatched archive identity without touching an installed plugin", async () => {
     const data = await temporary("npm-wrong-identity-");
     const prepared = await preparedPlugin({ npm: true });
@@ -822,8 +862,12 @@ describe("shipped npm preinstalls", () => {
       expect(icon.statusCode, entry.id).toBe(200);
       expect(icon.rawPayload.length, entry.id).toBeGreaterThan(0);
     }
-    expect(entries.filter((entry) => entry.everyProject).map((entry) => entry.id).sort())
-      .toEqual(["ohmygame/game-studio", "ohmygame/web-game-studio"]);
+    // Each says where it's on, or asks first: none is on in every project by itself.
+    expect(entries.filter((entry) => entry.everyProject).map((entry) => entry.id)).toEqual([]);
+    // The preinstalled Skills are installed for every project instead.
+    const skills = JSON.parse(await readFile("config/preinstalled-skills.json", "utf8")) as { skills: { release: { name: string } }[] };
+    const installed = (await app.inject({ url: "/skills" })).json<{ global: { name: string }[] }>().global.map((skill) => skill.name);
+    expect(installed.sort()).toEqual(skills.skills.map((entry) => entry.release.name).sort());
   });
 
   it("relocates an old profile, keeps settings, grants and project pins, and remembers removal", async () => {
@@ -833,7 +877,7 @@ describe("shipped npm preinstalls", () => {
     await old.ready();
     const configuration = "/plugin-store/ohmygame/godot/configuration";
     expect((await old.inject({ method: "PUT", url: configuration, payload: { godotPath: "/keep/my-godot" } })).statusCode).toBe(200);
-    expect((await old.inject({ method: "PUT", url: "/plugin-store/ohmygame/game-studio/every-project", payload: { on: false } })).statusCode).toBe(204);
+    expect((await old.inject({ method: "PUT", url: "/plugin-store/ohmygame/tiled/every-project", payload: { on: true } })).statusCode).toBe(204);
     const project = (await old.inject({ method: "POST", url: "/projects", payload: { type: "general" } })).json();
     const enabled = await old.inject({ method: "PUT", url: `/projects/${project.id}/plugins/ohmygame/godot`, payload: { on: true } });
     expect(enabled.statusCode, enabled.body).toBe(204);
@@ -859,8 +903,8 @@ describe("shipped npm preinstalls", () => {
     }
     expect((await upgraded.inject({ url: configuration })).json()).toEqual(settings);
     expect(await readFile(projectFile, "utf8")).toBe(projectBefore);
-    const removedVersion = after.find((entry) => entry.id === "ohmygame/web-game-studio")!.version;
-    expect((await upgraded.inject({ method: "DELETE", url: `/plugin-store/ohmygame/web-game-studio/${removedVersion}` })).statusCode).toBe(204);
+    const removedVersion = after.find((entry) => entry.id === "ohmygame/blender")!.version;
+    expect((await upgraded.inject({ method: "DELETE", url: `/plugin-store/ohmygame/blender/${removedVersion}` })).statusCode).toBe(204);
     await upgraded.close();
     apps.splice(apps.indexOf(upgraded), 1);
 
@@ -869,9 +913,82 @@ describe("shipped npm preinstalls", () => {
     await restarted.ready();
     const final = await catalog(restarted);
     expect(final).toHaveLength(lock.plugins.length - 1);
-    expect(final.some((entry) => entry.id === "ohmygame/web-game-studio")).toBe(false);
-    expect(final.find((entry) => entry.id === "ohmygame/game-studio")?.everyProject).toBe(false);
+    expect(final.some((entry) => entry.id === "ohmygame/blender")).toBe(false);
+    expect(final.find((entry) => entry.id === "ohmygame/tiled")?.everyProject).toBe(true);
     expect((await restarted.inject({ url: configuration })).json()).toEqual(settings);
     expect(await readFile(projectFile, "utf8")).toBe(projectBefore);
+  });
+});
+
+describe("prepare script downloads", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each<[number, number, HeadersInit?]>([
+    [403, 1], [404, 1], [501, 1],
+    [403, 4, { "retry-after": "1" }], [403, 4, { "x-ratelimit-remaining": "0" }],
+    [408, 4], [425, 4], [429, 4], [503, 4], [618, 4],
+  ])("handles HTTP %i in %i attempt(s) when preparing a package", async (status, attempts, headers) => {
+    const file = path.join(await temporary("download-status-"), "release.zip");
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue({ ok: false, status, headers: new Headers(headers) } as Response);
+    const pause = vi.fn(async () => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(downloadWithRetry("https://example.test/release.zip", file, 10, undefined, { pause }))
+      .rejects.toThrow(`The download failed (${status})`);
+    expect(fetch).toHaveBeenCalledTimes(attempts);
+    expect(pause).toHaveBeenCalledTimes(attempts - 1);
+  });
+
+  it("tries a refused download again, without the partial file", async () => {
+    const file = path.join(await temporary("download-retry-"), "release.zip");
+    const url = "https://example.test/release.zip";
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      const refused = fetch.mock.calls.length < 3;
+      const body = refused ? new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(new TextEncoder().encode("partial")); },
+        pull(controller) { controller.error(new Error("connection interrupted")); },
+      }) : "whole";
+      const response = new Response(body);
+      Object.defineProperty(response, "url", { value: url });
+      return response;
+    });
+    const pause = vi.fn(async () => {
+      await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await downloadWithRetry(url, file, 10, undefined, { pause });
+    expect(await readFile(file, "utf8")).toBe("whole");
+    expect(pause.mock.calls).toEqual([[2_000], [4_000]]);
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects an existing destination before fetching or retrying", async () => {
+    const file = path.join(await temporary("download-existing-"), "release.zip");
+    await writeFile(file, "original");
+    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected download"));
+    const pause = vi.fn(async () => {});
+    await expect(downloadWithRetry("https://example.test/release.zip", file, 100, undefined, { pause }))
+      .rejects.toMatchObject({ code: "EEXIST" });
+    expect(await readFile(file, "utf8")).toBe("original");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
+  });
+
+  it("stops during backoff without retrying a cancelled download", async () => {
+    const file = path.join(await temporary("download-abort-"), "release.zip");
+    const controller = new AbortController();
+    const download = vi.fn(async () => { throw new Error("connection lost"); });
+    vi.spyOn(console, "warn").mockImplementation(() => queueMicrotask(() => controller.abort()));
+    const pending = downloadWithRetry("https://example.test/release.zip", file, 10, controller.signal, { download });
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(download).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up after four attempts with the last error", async () => {
+    const file = path.join(await temporary("download-retry-"), "release.zip");
+    const download = vi.fn(async () => { throw new Error(`refused ${download.mock.calls.length}`); });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(downloadWithRetry("https://example.test/release.zip", file, 10, undefined, { download, pause: async () => {} }))
+      .rejects.toThrow("refused 4");
+    expect(download).toHaveBeenCalledTimes(4);
   });
 });

@@ -10,7 +10,7 @@
 
 当前仓库的渲染器通过 HTTP 和 SSE 与本地 Fastify daemon 通信，daemon 负责项目、预览、资源和发布；它默认监听本机回环地址，不是面向玩家的多人游戏服务器（见 [docs/README.md](README.md) 和 [src/daemon/server.ts](../src/daemon/server.ts)）。
 
-发布流程只上传静态构建产物，发布后的玩家从 `manifest.json` 加载游戏定义和资源；当前玩家状态保存在浏览器本地，没有房间 ID、玩家身份、服务器权威状态或游戏 WebSocket（见 [runtime.md](runtime.md#publishing) 和 [published-player.tsx](../src/renderer/published-player.tsx)）。
+引入多人游戏前，发布流程只上传静态构建产物。发布后的玩家从 `manifest.json` 加载游戏定义和资源，玩家状态保存在浏览器本地，没有房间 ID、玩家身份、服务器权威状态或游戏 WebSocket（见 [当时的发布流程](https://github.com/WhiteTowerAI/ohmygame/blob/a68ea482eeb84743be80c4ed58f0fc7d9dc8d10f/docs/runtime.md#publishing) 和 [播放器实现](https://github.com/WhiteTowerAI/ohmygame/blob/a68ea482eeb84743be80c4ed58f0fc7d9dc8d10f/src/renderer/published-player.tsx)）。
 
 因此，多人能力应作为发布协议的可选扩展和独立服务实现：单人游戏继续只依赖静态资源，多人游戏才连接游戏服务。
 

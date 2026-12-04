@@ -2,7 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import type { AssetCanvasTextGenerationSource } from "../shared/contracts.js";
 import { canvasNodeTitle } from "../shared/canvas-assets.js";
 import { resolveAssetCanvasImageAssetId } from "../shared/asset-canvas.js";
-import { readCanvasAssets } from "./canvas-assets.js";
+import { readProjectAssets } from "./project-assets.js";
 import { CanvasError, readCanvasBoard, readCanvasDocument } from "./canvas-workspace.js";
 import { getWorkspaceMedia } from "./workspace.js";
 import type { TextGenerationReference } from "./text-generation.js";
@@ -18,7 +18,7 @@ export async function resolveCanvasTextReferences(workspace: string, source: Ass
   const references = node.data.references ?? [];
   if (!references.length) return [];
   const nodes = detail!.board.nodes;
-  const manifest = await readCanvasAssets(workspace);
+  const { assets } = await readProjectAssets(workspace);
   return Promise.all(references.map(async (reference): Promise<TextGenerationReference> => {
     const linked = nodes.find((candidate) => candidate.id === reference.nodeId)!;
     if (linked.type === "text") return { type: "text", label: canvasNodeTitle(linked), text: linked.data.text };
@@ -28,7 +28,7 @@ export async function resolveCanvasTextReferences(workspace: string, source: Ass
       return { type: "text", label: canvasNodeTitle(linked, [document.document]), text: document.document.markdown };
     }
     const assetId = resolveAssetCanvasImageAssetId(nodes, reference);
-    const asset = assetId ? manifest.assets[assetId] : undefined;
+    const asset = assetId ? assets[assetId] : undefined;
     if (!asset) throw new CanvasError("A referenced image node has no saved output. Generate it first.");
     const file = await getWorkspaceMedia(workspace, asset.path);
     if (file.contentType !== "image/png" && file.contentType !== "image/jpeg" && file.contentType !== "image/webp" && file.contentType !== "image/gif") {

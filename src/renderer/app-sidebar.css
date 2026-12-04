@@ -462,14 +462,7 @@
   gap: var(--space-3);
 }
 
-.sidebar-item-shortcut {
-  display: inline-flex;
-  flex: none;
-  gap: 2px;
-}
-
 .is-sidebar-collapsed .sidebar-brand span,
-.is-sidebar-collapsed .sidebar-item-shortcut,
 .is-sidebar-collapsed .sidebar-item-label {
   display: none;
 }
@@ -656,6 +649,13 @@
 .page-frame.is-bare > .page-sheet {
   margin: 6px;
   box-shadow: var(--shadow-raised);
+}
+
+/* Settings owns the full window and should not look like a floating card. */
+.page-frame.is-bare > .page-sheet:has(.settings-scroll) {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 /* The page grid: at most --page-width (1056) and centred, a 256 column

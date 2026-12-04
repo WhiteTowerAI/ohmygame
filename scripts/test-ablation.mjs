@@ -36,6 +36,7 @@ const explicitTestGroups = {
   "blender-export.test.ts": "daemon",
   "desktop-typebox.test.ts": "desktop",
   "readme-translations.test.ts": "shared",
+  "doc-references.test.ts": "shared",
   "desktop-release-notes.test.ts": "desktop",
   "electron-updater-patch.test.ts": "desktop",
   "release-notes.test.ts": "desktop",

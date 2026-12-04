@@ -107,9 +107,7 @@ export function CodingAgentsGroup({
   actions?: ReactNode;
 }) {
   const [agents, setAgents] = useState<AgentRuntimeStatus[]>();
-  const [turningOn, setTurningOn] = useState<AgentRuntimeStatus>();
   const [error, setError] = useState<string>();
-  const [pending, setPending] = useState<Set<AgentRuntimeId>>(new Set());
   useEffect(() => {
     let active = true;
     const load = () =>
@@ -132,40 +130,12 @@ export function CodingAgentsGroup({
       window.removeEventListener("focus", load);
     };
   }, [models]);
-  async function toggle(
-    agent: AgentRuntimeStatus,
-    enabled: boolean,
-  ): Promise<void> {
-    setPending((current) => new Set(current).add(agent.id));
-    setAgents((current) =>
-      current?.map((item) =>
-        item.id === agent.id ? { ...item, enabled } : item,
-      ),
-    );
-    try {
-      const saved = await updateAgentRuntime(agent.id, { enabled });
-      setAgents((current) =>
-        current?.map((item) => (item.id === agent.id ? saved : item)),
-      );
-      notifyAgentModelsChanged();
-    } catch (cause) {
-      setAgents((current) =>
-        current?.map((item) => (item.id === agent.id ? agent : item)),
-      );
-      setError(errorMessage(cause));
-    } finally {
-      setPending((current) => {
-        const next = new Set(current);
-        next.delete(agent.id);
-        return next;
-      });
-    }
-  }
+  const saved = (agent: AgentRuntimeStatus) =>
+    setAgents((current) => current?.map((item) => (item.id === agent.id ? agent : item)));
   return (
     <SettingsGroup
       className="coding-agents-group"
       title={t("codingAgents.title")}
-      description={t("settings.agents.codingHint")}
       actions={actions}
     >
       {!agents && !error ? (
@@ -174,7 +144,6 @@ export function CodingAgentsGroup({
           {t("codingAgents.checking")}
         </div>
       ) : null}
-      {turningOn ? <PluginAgentTurnOn agent={turningOn} onClose={() => setTurningOn(undefined)} onConfirm={() => { setTurningOn(undefined); void toggle(turningOn, true); }} /> : null}
       {(agents ?? []).map((agent) => {
         const action = agent.installed
           ? t("codingAgents.manage", { name: agent.name })
@@ -204,15 +173,7 @@ export function CodingAgentsGroup({
               <AgentUsageInline limits={agent.limits} compact />
             ) : null}
             {agent.installed ? (
-              <Switch
-                label={t("codingAgents.enable", { name: agent.name })}
-                checked={agent.enabled}
-                disabled={pending.has(agent.id)}
-                onChange={(enabled) => {
-                  if (enabled && agent.plugin) setTurningOn(agent);
-                  else void toggle(agent, enabled);
-                }}
-              />
+              <AgentSwitch agent={agent} onSaved={saved} onError={setError} />
             ) : (
               <Button size="sm" icon={<ExternalLink size="sm" />} onClick={() => onOpen(agent.id)}>
                 {t("codingAgents.installGuide")}
@@ -476,6 +437,45 @@ export function CodingAgentDetail({
 }
 
 /** Turning on a plugin's agent starts what the plugin wrote, so the person reads it first. */
+/**
+ * An agent's on switch, wherever agents are listed. Turning on a plugin's
+ * agent first shows the command it starts with.
+ */
+export function AgentSwitch({ agent, onSaved, onError }: {
+  agent: AgentRuntimeStatus;
+  onSaved: (saved: AgentRuntimeStatus) => void;
+  onError: (message: string) => void;
+}) {
+  // The value being saved shows until the list has the saved agent.
+  const [saving, setSaving] = useState<boolean>();
+  const [confirming, setConfirming] = useState(false);
+  async function save(enabled: boolean): Promise<void> {
+    setSaving(enabled);
+    try {
+      onSaved(await updateAgentRuntime(agent.id, { enabled }));
+      notifyAgentModelsChanged();
+    } catch (cause) {
+      onError(errorMessage(cause));
+    } finally {
+      setSaving(undefined);
+    }
+  }
+  return (
+    <>
+      {confirming ? <PluginAgentTurnOn agent={agent} onClose={() => setConfirming(false)} onConfirm={() => { setConfirming(false); void save(true); }} /> : null}
+      <Switch
+        label={t("codingAgents.enable", { name: agent.name })}
+        checked={saving ?? agent.enabled}
+        disabled={saving !== undefined}
+        onChange={(enabled) => {
+          if (enabled && agent.plugin) setConfirming(true);
+          else void save(enabled);
+        }}
+      />
+    </>
+  );
+}
+
 function PluginAgentTurnOn({ agent, onClose, onConfirm }: { agent: AgentRuntimeStatus; onClose: () => void; onConfirm: () => void }) {
   return (
     <Dialog
@@ -590,7 +590,7 @@ function olderThanTested(agent: AgentRuntimeStatus): boolean {
   return false;
 }
 
-function agentSummary(agent: AgentRuntimeStatus): string {
+export function agentSummary(agent: AgentRuntimeStatus): string {
   if (!agent.installed)
     return t(
       agent.diagnostics.some((item) => item.code === "invalid-executable")

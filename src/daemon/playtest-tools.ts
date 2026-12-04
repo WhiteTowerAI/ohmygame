@@ -1,6 +1,6 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
-import { Check } from "typebox/value";
+import { Check, Convert, Errors } from "typebox/value";
 import {
   ACT_TOGETHER_MAX_PLAYERS,
   ACT_TOGETHER_MAX_SAMPLE_MS,
@@ -112,7 +112,8 @@ function gameUseParameters(
     ...(operations.includes("actTogether") ? {
       players: Type.Optional(Type.Array(Type.Object({
         sessionId: Type.String({ minLength: 1, maxLength: 100 }),
-        actions: Type.Array(action, { minItems: 1, maxItems: 20 }),
+        // The action schema appears once, under actions: repeating it here nearly doubled the definition every request carries. execute checks these.
+        actions: Type.Array(Type.Object({ type: Type.String() }), { minItems: 1, maxItems: 20, description: "Actions in the same shapes as actions" }),
       }, { additionalProperties: false }), {
         minItems: ACT_TOGETHER_MIN_PLAYERS,
         maxItems: ACT_TOGETHER_MAX_PLAYERS,
@@ -243,7 +244,16 @@ export function createGameUseTool(
         return { content: [{ type: "text", text: `Closed game session ${sessionId}` }], details: undefined };
       }
       if (input.operation === "actTogether") {
-        const players = requiredPlayers(input.players).map((player) => ({ sessionId: player.sessionId, actions: supportedActions(driver, requiredActions(player.actions)) }));
+        // Only the web runtime offers actTogether, so its players take the web runtime's actions.
+        const players = requiredPlayers(input.players).map((player, index) => {
+          // Pi converts arguments by the tool's schema, such as "100" to 100; do the same for the actions it does not list.
+          const actions = Convert(actionsSchema, requiredActions(player.actions)) as PlaytestAction[];
+          if (!Check(actionsSchema, actions)) {
+            const problems = [...Errors(actionsSchema, actions)].slice(0, 5).map((error) => `/players/${index}/actions${error.instancePath} ${error.message}`).join("; ");
+            throw new Error(`Invalid actions for player ${player.sessionId}: ${problems}`);
+          }
+          return { sessionId: player.sessionId, actions: supportedActions(driver, actions) };
+        });
         const result = await driver.request({ operation: "actTogether", players, ...(input.samples?.length ? { samples: input.samples } : {}) }, signal);
         if (result.operation !== "actTogether") throw new Error("Unexpected game use response");
         return playersResult(result.snapshots, result.timing, result.samples);

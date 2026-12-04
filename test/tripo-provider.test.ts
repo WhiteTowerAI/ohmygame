@@ -188,7 +188,7 @@ describe("Tripo connection and custom models", () => {
     const request = service(), { app } = await appFixture(request);
     await app.inject({ method: "PUT", url: "/settings/models/providers/tripo", payload: { apiKey: "tripo-key" } });
     const ref = { provider: "tripo", id };
-    const submit = async (count: number) => generateOnCanvas(app, "model-3d", async (projectId) => ({ images: [await canvasReference(app, projectId)], model: ref, targetPolycount: count }));
+    const submit = async (count: number) => generateOnCanvas(app, "model-3d", async (projectId) => ({ images: [await canvasReference(app, projectId)], model: ref, params: { targetPolycount: count } }));
     expect(await (await submit(targetPolycount)).finished()).toMatchObject({ status: "succeeded", model: ref });
     const generation = request.mock.calls.find(([url]) => String(url).includes("/generation/"))!;
     expect(JSON.parse(String(generation[1]?.body))).toMatchObject({ model: ref.id, face_limit: targetPolycount });

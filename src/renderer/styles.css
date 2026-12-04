@@ -1435,20 +1435,6 @@ select.settings-search-input {
   text-decoration: underline;
 }
 
-.asset-template-guide-content { padding-bottom: 12px; }
-.canvas-text-node.asset-template-guide-node { width: 100%; height: auto; }
-.asset-template-guide-node .canvas-text-output { display: flex; flex-direction: column; }
-/* Preset guides are read with the canvas zoomed out to see a whole workflow, so they use the large size and full text color. */
-.asset-template-guide-instruction { margin: 0; padding: 9px 15px 0; color: var(--text); font-size: var(--text-lg); line-height: 1.5; white-space: pre-line; }
-.pixel-template-guide-uses { display: grid; gap: 10px; margin: 12px 15px 4px; font-size: var(--text-lg); line-height: 1.5; }
-.pixel-template-guide-uses > div { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 12px; }
-.pixel-template-guide-uses dt { font-weight: var(--weight-semibold); color: var(--text); }
-.pixel-template-guide-uses dd { margin: 0; color: var(--text); }
-
-.asset-template-source-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0; }
-.asset-template-source-actions button { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); cursor: pointer; font: inherit; font-size: var(--text-xs); }
-.asset-template-source-actions button:disabled { opacity: .55; cursor: wait; }
-
 .home-whats-new-item {
   display: flex;
   flex-direction: column;
@@ -3758,14 +3744,6 @@ button {
     opacity 140ms ease,
     filter 140ms ease;
 }
-.canvas-media-preview-example {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  opacity: 1;
-  pointer-events: none;
-  border-radius: 4px;
-}
 .canvas-inline-video-controls {
   position: absolute;
   z-index: 3;
@@ -4106,24 +4084,6 @@ button {
 
 .canvas-media-node:hover .canvas-media-stage {
   border-color: var(--color-border-strong);
-}
-
-.asset-example-prompt {
-  display: grid;
-  gap: 6px;
-  padding: 10px 12px 12px;
-  border-top: 1px solid var(--border);
-}
-
-.asset-example-prompt label {
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-semibold);
-}
-
-.asset-example-prompt textarea {
-  min-height: 150px;
-  resize: vertical;
 }
 
 .canvas-media-view-button {
@@ -5503,7 +5463,7 @@ button {
 .asset-grid-picker { padding: 6px; }
 .asset-grid-picker > span { display: block; margin-top: 8px; text-align: center; color: var(--text-secondary); font-size: var(--text-sm); }
 .asset-grid-picker-cells { display: grid; grid-template-columns: repeat(8, 18px); gap: 3px; }
-.asset-grid-picker-cells button { width: 18px; height: 18px; padding: 0; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); }
+.asset-grid-picker-cells button { width: 18px; height: 18px; min-height: 0; padding: 0; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); }
 .asset-grid-picker-cells button.is-active { border-color: var(--theme-accent); background: color-mix(in srgb, var(--theme-accent) 24%, transparent); }
 .asset-grid-picker-cells button:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 1px; }
 
@@ -5728,24 +5688,6 @@ button {
 .asset-media-tool-segmented label.is-active { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px color-mix(in srgb, var(--text) 12%, transparent); }
 .asset-media-tool-segmented input { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 .asset-media-tool-segmented label:has(input:focus-visible) { outline: 2px solid color-mix(in srgb, var(--theme-accent) 55%, transparent); outline-offset: 1px; }
-.asset-pixel-check-summary { margin: 0 0 12px; color: var(--success, var(--text)); font-size: var(--text-md); font-weight: var(--weight-semibold); }
-.asset-pixel-check-summary.is-failed { color: var(--danger); }
-.asset-pixel-check-shared { display: grid; gap: 4px; margin: 0 0 14px; padding: 0; list-style: none; color: var(--text-secondary); font-size: var(--text-sm); }
-.asset-pixel-check-shared li { display: flex; align-items: center; gap: 6px; }
-.asset-pixel-check-report { margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
-.asset-pixel-check-report.is-failed { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
-.asset-pixel-check-report h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--text); font-size: var(--text-sm); font-weight: 650; }
-.asset-pixel-check-report h3 span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.asset-pixel-check-report h3 small { margin-left: auto; color: var(--text-muted); font-size: var(--text-xs); font-weight: var(--weight-medium); white-space: nowrap; }
-.asset-pixel-check-report table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
-.asset-pixel-check-report th, .asset-pixel-check-report td { padding: 4px 6px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); text-align: left; }
-.asset-pixel-check-report thead th { border-top: 0; color: var(--text-muted); font-size: var(--text-xs); font-weight: 550; }
-.asset-pixel-check-report tbody th { color: var(--text-secondary); font-weight: var(--weight-medium); }
-.asset-pixel-check-report td:last-child { width: 24px; }
-.asset-pixel-check-report .is-pass svg, .asset-pixel-check-shared svg[aria-label] { color: var(--text-muted); }
-.asset-pixel-check-report .is-fail, .asset-pixel-check-report .is-fail th { color: var(--danger); }
-.asset-pixel-check-report h3 svg, .asset-pixel-check-report .is-pass td:last-child svg { color: var(--success, var(--theme-accent)); }
-.asset-pixel-check-report.is-failed h3 svg { color: var(--danger); }
 .asset-media-tool-frame-mode { margin-top: 10px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 72%, transparent); }
 .asset-video-frame-actions, .asset-video-frame-pages { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin: 8px 0; }
 .asset-video-frame-actions span { margin-right: auto; color: var(--text-secondary); font-size: var(--text-sm); }
@@ -5983,128 +5925,6 @@ button {
 .canvas-add-node-menu > .canvas-add-node-menu-label:first-child {
   margin-top: 0;
   border-top: 0;
-}
-
-/* Asset presets: the shared dialog, wider for its grid, with the pack switch and search kept in view. */
-.canvas-preset-dialog.ui-dialog {
-  max-width: 900px;
-}
-
-.canvas-preset-dialog .ui-dialog-body {
-  gap: 0;
-  padding-top: 0;
-}
-
-.canvas-preset-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-1) 0 var(--space-3);
-  background: var(--color-surface);
-}
-
-.canvas-preset-search {
-  flex: 1;
-  min-width: 0;
-}
-
-.canvas-preset-search .ui-input {
-  width: 100%;
-}
-
-.canvas-preset-results {
-  min-width: 0;
-  padding-bottom: var(--space-2);
-}
-
-.canvas-preset-results:focus-visible {
-  outline: 2px solid var(--color-focus);
-  outline-offset: 2px;
-}
-
-.canvas-preset-results > section + section {
-  margin-top: var(--space-6);
-}
-
-.canvas-preset-results h3 {
-  margin: 0 0 var(--space-2);
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-semibold);
-}
-
-.canvas-preset-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr));
-  gap: var(--space-4) var(--space-3);
-}
-
-/* A card is its cover and one line under it: the name, and what it adds in muted text. */
-.canvas-preset-grid > button {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--color-text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.canvas-preset-grid > button:focus-visible {
-  outline: 2px solid var(--color-focus);
-  outline-offset: 2px;
-}
-
-.canvas-preset-card-thumbnail {
-  position: relative;
-  display: grid;
-  overflow: hidden;
-  aspect-ratio: 16 / 9;
-  place-items: center;
-  border-radius: var(--radius-md);
-  background: var(--canvas-editor-stage);
-  color: var(--color-text-tertiary);
-  transition: filter var(--duration-fast) ease;
-}
-
-.canvas-preset-grid > button:hover .canvas-preset-card-thumbnail { filter: brightness(1.06); }
-
-/* Absolute so the image never sizes the box; covers fill it. */
-.canvas-preset-card-thumbnail > img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-/* A plugin's preview may be small pixel art, so it stays whole with a little room around it. */
-.canvas-preset-card-thumbnail.is-square { aspect-ratio: 1; }
-.canvas-preset-card-thumbnail.is-square > img { inset: 6px; width: calc(100% - 12px); height: calc(100% - 12px); object-fit: contain; }
-
-.canvas-preset-card-body {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  gap: var(--space-2);
-  padding: 0 2px;
-}
-
-.canvas-preset-card-body > strong { min-width: 0; flex: 1; overflow: hidden; font-size: var(--text-md); font-weight: var(--weight-medium); text-overflow: ellipsis; white-space: nowrap; }
-.canvas-preset-card-body > small { flex: 0 0 auto; color: var(--color-text-tertiary); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
-
-.canvas-preset-empty { margin: var(--space-6) 0; color: var(--color-text-secondary); font-size: var(--text-sm); text-align: center; }
-
-@media (max-width: 640px) {
-  .canvas-preset-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 175px), 1fr)); }
 }
 
 .file-explorer-resizer {
@@ -9493,6 +9313,7 @@ summary.work-summary:hover {
 .prompt-box-input {
   display: flex;
   min-width: 0;
+  min-height: 64px;
   align-items: flex-start;
 }
 
@@ -9615,6 +9436,17 @@ summary.work-summary:hover {
 
 .prompt-box-actions {
   margin-left: auto;
+  max-width: 100%;
+}
+
+.prompt-box-actions .model-selector {
+  max-width: min(100%, 280px);
+}
+
+@container prompt-toolbar (max-width: 430px) {
+  .prompt-box-actions .model-selector {
+    max-width: 180px;
+  }
 }
 
 /* the kit's small icon button, as the type and model buttons beside it */
@@ -11202,14 +11034,11 @@ summary.work-summary:hover {
 .custom-model-use-settings { display: grid; min-width: 0; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
 .custom-model-usage-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .custom-model-usage-badges > small { padding: 2px 5px; border-radius: 4px; background: var(--control-surface); color: var(--text-muted); font-size: var(--text-xs); }
-/* Default model controls reuse the provider rows and Canvas model picker. */
-.settings-generation-defaults .media-default-field { min-height: 38px; padding: 5px 10px; border-radius: var(--radius); background: color-mix(in srgb, var(--settings-row-surface) 70%, transparent); }
-.settings-generation-defaults .canvas-chip { max-width: 240px; }
 .media-default-audio-label { padding: var(--space-2) var(--space-4) var(--space-1); color: var(--color-text-tertiary); font-size: var(--text-xs); }
 .project-media-defaults .media-default-audio-label { padding-left: var(--space-2); }
+.media-default-hint { margin: var(--space-2) 0 0; padding: 0 var(--space-2); color: var(--color-text-tertiary); font-size: var(--text-xs); line-height: 1.4; }
 .media-default-field { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 16px; color: var(--text-secondary); font-size: var(--text-sm); }
 .media-default-field > span { flex: 0 0 auto; }
-.settings-generation-defaults > .settings-error { margin: 0; }
 /* The project's models, over its canvas: a popover in the app's design. */
 .project-media-defaults { width: min(320px, calc(100vw - 16px)); max-width: none; gap: 2px; padding: var(--space-1); overflow: visible; border-radius: var(--radius-lg); background: var(--color-surface-raised); box-shadow: var(--shadow-float); }
 .project-media-defaults > .canvas-chip-menu-heading { display: flex; align-items: center; justify-content: space-between; padding: 6px var(--space-2) 2px; color: var(--color-text-tertiary); font-size: var(--text-xs); font-weight: var(--weight-regular); }
@@ -11617,6 +11446,72 @@ summary.work-summary:hover {
   padding: var(--space-2) 0;
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
+}
+
+/* Plugins & Skills: two tabs above a group for what's on, then what isn't. */
+.project-plugins-tabs {
+  margin-bottom: var(--space-4);
+}
+
+.project-plugins-heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-1);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.project-plugins-heading span {
+  color: var(--color-text-tertiary);
+  font-weight: var(--weight-regular);
+}
+
+/* The footer's left side: Change history, or how many Skills the agent gets. */
+.project-plugins-footer-start {
+  margin-inline-end: auto;
+}
+
+.project-skills-count {
+  align-self: center;
+  margin-inline-end: auto;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.project-skill {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+button.project-skill,
+.project-skill-open {
+  cursor: pointer;
+}
+
+.project-skill-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+button.project-skill:hover strong,
+.project-skill-open:hover strong {
+  text-decoration: underline;
 }
 
 .project-plugin {

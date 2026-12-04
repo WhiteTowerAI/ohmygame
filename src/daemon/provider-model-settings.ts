@@ -41,6 +41,7 @@ export class ProviderModelSettingsStore {
   #customProviders: CustomProviderRegistry = {};
   #nativeModels3D: Partial<Record<Native3DProviderId, Model3DDefinition[]>> = {};
   #defaults: MediaModelDefaults = {};
+  #off: MediaModelUsage[] = [];
   #stored: JsonObject = { version: 1, hidden: {} };
   #unreadable = false;
 
@@ -95,6 +96,9 @@ export class ProviderModelSettingsStore {
     this.#customProviders = customProviders;
     this.#nativeModels3D = nativeModels3D;
     this.#defaults = defaults;
+    // Kinds the agent doesn't generate. Unknown entries, as a newer version might write, are skipped and kept on disk.
+    const off = (stored as { mediaGenerationOff?: unknown }).mediaGenerationOff;
+    this.#off = MEDIA_MODEL_USAGES.filter((usage) => Array.isArray(off) && off.includes(usage));
     this.#stored = stored;
     this.#unreadable = false;
   }
@@ -168,15 +172,41 @@ export class ProviderModelSettingsStore {
   defaultVideoModel(): ModelRef | undefined { return this.#defaults.video; }
   defaultModel3D(): ModelRef | undefined { return this.#defaults["3d"]; }
 
+  /** Kinds of media the agent doesn't generate unless a project sets a model for them. */
+  mediaGenerationOff(): MediaModelUsage[] { return [...this.#off]; }
+
+  /** Sets a kind's default model, or with none, back to automatic; either turns the kind back on. */
   setDefaultMediaModel(usage: MediaModelUsage, model?: ModelRef): Promise<void> {
     const selected = model ? { provider: model.provider, id: model.id } : undefined;
     return this.#enqueue(async () => {
       const defaults = { ...this.#defaults };
       if (selected) defaults[usage] = selected;
       else delete defaults[usage];
-      await this.#writePreferences(defaultFields(defaults));
+      const off = this.#off.filter((item) => item !== usage);
+      await this.#writePreferences({ ...defaultFields(defaults), ...this.#offField(off) });
       this.#defaults = defaults;
+      this.#off = off;
     });
+  }
+
+  /** Turns a kind off for the agent, clearing its default model. */
+  setMediaGenerationOff(usage: MediaModelUsage): Promise<void> {
+    return this.#enqueue(async () => {
+      const defaults = { ...this.#defaults };
+      delete defaults[usage];
+      const off = MEDIA_MODEL_USAGES.filter((item) => item === usage || this.#off.includes(item));
+      await this.#writePreferences({ ...defaultFields(defaults), ...this.#offField(off) });
+      this.#defaults = defaults;
+      this.#off = off;
+    });
+  }
+
+  /** The stored list, keeping entries this version doesn't know. */
+  #offField(off: readonly MediaModelUsage[]): JsonObject {
+    const stored = (this.#stored as { mediaGenerationOff?: unknown }).mediaGenerationOff;
+    const unknown = Array.isArray(stored) ? stored.filter((item) => !(MEDIA_MODEL_USAGES as readonly unknown[]).includes(item)) : [];
+    const next = [...off, ...unknown];
+    return { mediaGenerationOff: next.length ? next : undefined };
   }
 
   setDefaultImageModel(model?: ModelRef): Promise<void> {

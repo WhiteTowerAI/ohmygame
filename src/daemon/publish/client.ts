@@ -1,10 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import path from "node:path";
+import type { GameArchive } from "./archive.js";
+import { openAsBlob } from "node:fs";
 import { getGlobalDispatcher, type Dispatcher } from "undici/index.js";
 import type { CommunityGame, ProjectState, PublishResult } from "../../shared/contracts.js";
 import type {
   CommunityCommentPage,
+  CommunityAuthor,
   CommunityGameStats,
   CommunityGamesQuery,
   CreateCommunityCommentResult,
@@ -15,6 +15,12 @@ import type {
   PublishDeployment,
   PublishGame,
 } from "../../shared/publish-v1.js";
+
+/** How the Cloud's account routes (/api/…) answer an error. */
+interface AccountApiError {
+  error: string;
+  message?: string;
+}
 
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 // Preserve the current proxy dispatcher while allowing slow large uploads.
@@ -31,7 +37,6 @@ const uploadDispatcher: Pick<Dispatcher, "dispatch"> = {
 export interface RemotePublisherOptions {
   apiUrl: string;
   fetch?: typeof fetch;
-  visitorTokenFile?: string;
 }
 
 export class RemotePublishError extends Error {
@@ -43,17 +48,10 @@ export class RemotePublishError extends Error {
 export class RemotePublisher {
   readonly #apiUrl: string;
   readonly #fetch: typeof fetch;
-  readonly #visitorTokenFile?: string;
-  #visitorToken?: string;
-  #visitorLoaded?: Promise<void>;
-  #visitorCreating?: Promise<string>;
-  #visitorClearing?: Promise<void>;
-  #visitorMerging?: { visitor: string; accessToken: string; promise: Promise<void> };
 
   constructor(options: RemotePublisherOptions) {
     this.#apiUrl = options.apiUrl.replace(/\/$/, "");
     this.#fetch = options.fetch ?? globalThis.fetch;
-    this.#visitorTokenFile = options.visitorTokenFile;
   }
 
   /**
@@ -64,14 +62,13 @@ export class RemotePublisher {
    */
   async publish(
     project: ProjectState,
-    artifact: Buffer | ((gameId: string) => Promise<Buffer>),
+    artifact: GameArchive | ((gameId: string) => Promise<GameArchive>),
     accessToken: string,
     metadata: { title: string; description?: string },
   ): Promise<PublishResult> {
     const game = await this.#game(project, metadata, accessToken);
     if (typeof artifact === "function") artifact = await artifact(game.id);
-    const artifactSha256 = createHash("sha256").update(artifact).digest("hex");
-    const created = await this.#createDeployment(project, game.id, artifact, artifactSha256, accessToken);
+    const created = await this.#createDeployment(project, game.id, artifact, accessToken);
     if (!project.publication || project.publication.gameId !== game.id) await this.#listGame(game.id, accessToken);
     return publishResult(created.game, created.deployment);
   }
@@ -81,12 +78,12 @@ export class RemotePublisher {
     if (metrics) query.set("metrics", "true");
     if (options.limit !== undefined) query.set("limit", String(options.limit));
     if (options.excludeGameId) query.set("excludeGameId", options.excludeGameId);
-    return metrics ? this.#communityRequest(`/v1/community/games?${query}`, {}, accessToken)
+    return metrics ? this.#request(`/v1/community/games?${query}`, {}, accessToken)
       : this.#request(`/v1/community/games${query.size ? `?${query}` : ""}`, {}, accessToken);
   }
 
   async communityGame(gameId: string, metrics = false, accessToken?: string): Promise<CommunityGame> {
-    return metrics ? this.#communityRequest(`/v1/community/games/${encodeURIComponent(gameId)}?metrics=true`, {}, accessToken)
+    return metrics ? this.#request(`/v1/community/games/${encodeURIComponent(gameId)}?metrics=true`, {}, accessToken)
       : this.#request(`/v1/community/games/${encodeURIComponent(gameId)}`, {}, accessToken);
   }
 
@@ -99,11 +96,11 @@ export class RemotePublisher {
   }
 
   profile(authorId: string, accessToken?: string): Promise<CommunityProfile> {
-    return this.#communityRequest(`/v1/community/authors/${encodeURIComponent(authorId)}`, {}, accessToken);
+    return this.#request(`/v1/community/authors/${encodeURIComponent(authorId)}`, {}, accessToken);
   }
 
   myGames(accessToken: string): Promise<CommunityProfile> {
-    return this.#communityRequest("/v1/me/games", {}, accessToken);
+    return this.#request("/v1/me/games", {}, accessToken);
   }
 
   async updateCommunityGame(gameId: string, accessToken: string, metadata: { title: string; description?: string }): Promise<void> {
@@ -119,7 +116,7 @@ export class RemotePublisher {
     return this.#request(`/v1/game-names/${encodeURIComponent(name)}?${new URLSearchParams({ gameId })}`, {}, accessToken);
   }
 
-  /** Comments are public; reading them sends no account or visitor. */
+  /** Comments are public; reading them sends no account. */
   comments(gameId: string, cursor?: string): Promise<CommunityCommentPage> {
     const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
     return this.#request(`/v1/community/games/${encodeURIComponent(gameId)}/comments${query}`);
@@ -135,8 +132,18 @@ export class RemotePublisher {
     await this.#request(`/v1/community/comments/${encodeURIComponent(commentId)}`, { method: "DELETE" }, accessToken);
   }
 
+  /** The account's name and picture, which the Cloud keeps; see docs/runtime.md. */
+  async accountProfile(accessToken: string): Promise<CommunityAuthor> {
+    return (await this.#request<{ data: CommunityAuthor }>("/api/profile", {}, accessToken)).data;
+  }
+
+  async renameAccount(accessToken: string, displayName: string): Promise<CommunityAuthor> {
+    return (await this.#request<{ data: CommunityAuthor }>("/api/profile", { method: "PATCH", body: JSON.stringify({ displayName }) }, accessToken)).data;
+  }
+
   setLike(gameId: string, accessToken: string | undefined, liked: boolean): Promise<CommunityGameStats> {
-    return this.#communityRequest(`/v1/community/games/${encodeURIComponent(gameId)}/like`, {
+    if (!accessToken) return Promise.reject(new RemotePublishError("Sign in to like games.", 401, "authentication_required"));
+    return this.#request(`/v1/community/games/${encodeURIComponent(gameId)}/like`, {
       method: "PUT", body: JSON.stringify({ liked }),
     }, accessToken);
   }
@@ -164,24 +171,23 @@ export class RemotePublisher {
     }, accessToken);
   }
 
-  #createDeployment(
+  async #createDeployment(
     project: Pick<ProjectState, "id" | "publication">,
     gameId: string,
-    artifact: Buffer,
-    artifactSha256: string,
+    artifact: GameArchive,
     accessToken: string,
   ): Promise<CreatePublishDeploymentResult> {
     const metadata = {
-      artifactSha256,
-      artifactBytes: artifact.length,
+      artifactSha256: artifact.sha256,
+      artifactBytes: artifact.byteLength,
     };
     const form = new FormData();
     form.set("metadata", JSON.stringify(metadata));
-    form.set("artifact", new Blob([new Uint8Array(artifact)], { type: "application/zip" }), "game.zip");
+    form.set("artifact", await openAsBlob(artifact.file, { type: "application/zip" }), "game.zip");
     const init: RequestInit & { dispatcher: Pick<Dispatcher, "dispatch"> } = {
       method: "POST",
       headers: {
-        "idempotency-key": `publish-${project.id}-${project.publication?.deploymentId ?? "initial"}-${artifactSha256}`,
+        "idempotency-key": `publish-${project.id}-${project.publication?.deploymentId ?? "initial"}-${artifact.sha256}`,
       },
       body: form,
       dispatcher: uploadDispatcher,
@@ -198,96 +204,6 @@ export class RemotePublisher {
       method: "PUT",
       body: JSON.stringify({ status: "listed" }),
     }, accessToken);
-  }
-
-  async #loadVisitor(): Promise<void> {
-    this.#visitorLoaded ??= (async () => {
-      if (!this.#visitorTokenFile) return;
-      try {
-        const saved = JSON.parse(await readFile(this.#visitorTokenFile, "utf8")) as { apiUrl?: string; visitorToken?: string };
-        if (saved.apiUrl === this.#apiUrl && typeof saved.visitorToken === "string" && saved.visitorToken.length <= 200) this.#visitorToken = saved.visitorToken;
-      } catch (cause) {
-        if (!(cause instanceof SyntaxError) && (cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
-      }
-    })();
-    return this.#visitorLoaded;
-  }
-
-  async #ensureVisitor(): Promise<string> {
-    await this.#visitorClearing;
-    if (this.#visitorToken) return this.#visitorToken;
-    if (!this.#visitorCreating) {
-      this.#visitorCreating = (async () => {
-        const session = await this.#request<{ visitorToken: string }>("/v1/community/visitor", { method: "POST" });
-        if (typeof session.visitorToken !== "string" || !session.visitorToken || session.visitorToken.length > 200) throw new RemotePublishError("Invalid Community visitor response");
-        if (this.#visitorTokenFile) {
-          await mkdir(path.dirname(this.#visitorTokenFile), { recursive: true });
-          const temporary = `${this.#visitorTokenFile}.${randomUUID()}.tmp`;
-          try {
-            await writeFile(temporary, JSON.stringify({ apiUrl: this.#apiUrl, visitorToken: session.visitorToken }), { mode: 0o600, flag: "wx" });
-            await rename(temporary, this.#visitorTokenFile);
-          } finally { await rm(temporary, { force: true }); }
-        }
-        this.#visitorToken = session.visitorToken;
-        return session.visitorToken;
-      })();
-    }
-    try { return await this.#visitorCreating; }
-    finally { this.#visitorCreating = undefined; }
-  }
-
-  #forgetVisitor(visitor: string): Promise<void> {
-    if (this.#visitorToken !== visitor) return Promise.resolve();
-    this.#visitorToken = undefined;
-    this.#visitorClearing = (this.#visitorClearing ?? Promise.resolve()).then(async () => {
-      if (this.#visitorTokenFile) await rm(this.#visitorTokenFile, { force: true });
-    });
-    return this.#visitorClearing;
-  }
-
-  async #mergeVisitor(visitor: string, accessToken: string): Promise<void> {
-    if (this.#visitorMerging?.visitor === visitor && this.#visitorMerging.accessToken === accessToken) return this.#visitorMerging.promise;
-    const promise = (async () => {
-      try {
-        await this.#request("/v1/community/visitor/merge", { method: "POST", headers: { "x-community-visitor": visitor } }, accessToken, 5_000);
-      } catch (cause) {
-        if (!(cause instanceof RemotePublishError) || cause.code !== "visitor_invalid") throw cause;
-      }
-      await this.#forgetVisitor(visitor);
-    })();
-    const pending = { visitor, accessToken, promise };
-    this.#visitorMerging = pending;
-    try { await promise; }
-    finally { if (this.#visitorMerging === pending) this.#visitorMerging = undefined; }
-  }
-
-  async #communityRequest<T>(pathname: string, init: RequestInit, accessToken?: string): Promise<T> {
-    const readOnly = (init.method ?? "GET") === "GET";
-    try { await this.#loadVisitor(); }
-    catch (cause) { if (!readOnly) throw cause; return this.#request(pathname, init, accessToken); }
-    if (accessToken) {
-      if (this.#visitorToken) {
-        try { await this.#mergeVisitor(this.#visitorToken, accessToken); }
-        catch (cause) { if (!readOnly) throw cause; } // Preserve pending likes; reads must remain available.
-      }
-      return this.#request(pathname, init, accessToken);
-    }
-    // Public browsing never creates an identity. Existing credentials restore like state.
-    if (readOnly && !this.#visitorToken) return this.#request(pathname, init);
-    const visitor = await this.#ensureVisitor();
-    const send = (token: string) => {
-      const headers = new Headers(init.headers);
-      headers.set("x-community-visitor", token);
-      return this.#request<T>(pathname, { ...init, headers }, accessToken);
-    };
-    try { return await send(visitor); }
-    catch (cause) {
-      if (!(cause instanceof RemotePublishError) || cause.code !== "visitor_invalid") throw cause;
-      await this.#forgetVisitor(visitor);
-      if (readOnly) return this.#request(pathname, init);
-      // Only a mutation renews an expired visitor.
-      return send(await this.#ensureVisitor());
-    }
   }
 
   async #request<T>(pathname: string, init: RequestInit = {}, accessToken?: string, timeoutMs = 60_000): Promise<T> {
@@ -322,8 +238,10 @@ export class RemotePublisher {
       throw new RemotePublishError(message);
     }
     if (!response.ok) {
-      const body = await response.json().catch(() => undefined) as PublishApiError | undefined;
-      throw new RemotePublishError(body?.error.message ?? `Publish service returned ${response.status}`, response.status, body?.error.code);
+      const body = await response.json().catch(() => undefined) as PublishApiError | AccountApiError | undefined;
+      // Publish routes nest their error; the account routes under /api answer it flat.
+      const error = typeof body?.error === "string" ? { code: body.error, message: (body as AccountApiError).message } : body?.error;
+      throw new RemotePublishError(error?.message ?? `Publish service returned ${response.status}`, response.status, error?.code);
     }
     return response;
   }

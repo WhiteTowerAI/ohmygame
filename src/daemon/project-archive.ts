@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from "node:fs";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -24,6 +24,8 @@ import {
   type ProjectArchiveSettings,
   type ProjectSettings,
 } from "../shared/project-archive.js";
+import { PROJECT_FILE_NAME } from "../shared/project-file.js";
+import { PROJECT_SKILLS_FOLDER, SKILL_STAGING_PREFIX } from "../shared/skills.js";
 import { defaultProjectName } from "../shared/project-names.js";
 import { isProjectType } from "../shared/project-runtime.js";
 import {
@@ -38,13 +40,16 @@ import type { ProjectManager } from "./projects.js";
 import { refreshStoryGuides } from "./story-guides.js";
 import {
   AUTOMATIC_COVER_FILE,
+  MEDIA_JOBS_DIRECTORY,
   PROJECT_BUILD_DIRECTORY,
   PROJECT_LOCAL_DIRECTORY,
   PROJECT_SETTINGS_FILE,
   PROJECT_SETTINGS_VERSION,
 } from "../shared/project-layout.js";
 
-const GRAPH_FILE = "graph.json";
+// Finder adds these to the ZIP files it makes; neither is the project's.
+const MAC_RESOURCE_FOLDER = "__MACOSX";
+const IGNORED_AT_ROOT = new Set([MAC_RESOURCE_FOLDER, ".DS_Store"]);
 
 // Dependencies and version control are left out wherever they are, as are
 // environment files, which usually hold secrets. Build output, caches and
@@ -62,6 +67,8 @@ const EXCLUDED_AT_ROOT = new Set([
   ".ohmygame-install-pending",
   // compat: since beta.5.5, remove from beta.7 and 2026-12-06. Projects kept agent attachments in `.data/`.
   ".data/agent-attachments",
+  MEDIA_JOBS_DIRECTORY,
+  // compat: since beta.5.13, remove from beta.7 and 2027-01-05. The canvas kept its generation history here.
   "canvas/jobs.json",
 ]);
 const SKIPPED_ON_IMPORT_AT_ROOT = new Set([
@@ -79,7 +86,12 @@ const ARCHIVE_IMAGES: ReadonlyArray<readonly [string, number]> = [
 ];
 
 /** What an import found: the first version's manifest, or one made from the folder's settings or an old story. */
-type ArchiveManifest = Omit<ProjectArchiveManifest, "project"> & { project: ProjectSettings | ProjectArchiveSettings; rootIsWorkspace: boolean };
+type ArchiveManifest = Omit<ProjectArchiveManifest, "project"> & {
+  project: ProjectSettings | ProjectArchiveSettings;
+  rootIsWorkspace: boolean;
+  /** Made by something else than OhMyGame, with no settings. */
+  plain?: boolean;
+};
 
 const EXTRACTION_ERRORS: Record<ArchiveExtractionFailure, string> = {
   "invalid-zip": "The file is not a valid ZIP archive.",
@@ -112,7 +124,7 @@ export class ProjectArchiveError extends Error {
 
 /** Whether a workspace-relative path stays out of project archives. */
 export function excludedFromProjectArchive(relativePath: string): boolean {
-  return matchesPath(relativePath, EXCLUDED_AT_ROOT, true);
+  return relativePath.startsWith(`${PROJECT_SKILLS_FOLDER}/${SKILL_STAGING_PREFIX}`) || matchesPath(relativePath, EXCLUDED_AT_ROOT, true);
 }
 
 /**
@@ -311,9 +323,11 @@ export async function importProjectArchive(
   projects: ProjectManager,
   upload: Buffer | AsyncIterable<Buffer | string>,
   options: {
-    /** Names a project from an archive without a manifest, usually after its file. */
+    /** Names a project from an archive without settings, usually after its file. */
     name?: string;
     limits?: ProjectArchiveLimits;
+    /** Gives a plain folder whose `ohmygame.json` is missing the plugin type its files look like, if any. */
+    recognize?: (workspace: string) => Promise<void>;
   } = {},
 ): Promise<ProjectState> {
   const limits = options.limits ?? DEFAULT_LIMITS;
@@ -324,17 +338,18 @@ export async function importProjectArchive(
   try {
     const archivePath = path.join(staging, "upload.zip");
     await writeUpload(upload, archivePath, limits.maxBytes);
-    const root = path.join(staging, "archive");
-    await mkdir(root);
-    await extractArchive(archivePath, root, {
+    const extracted = path.join(staging, "archive");
+    await mkdir(extracted);
+    await extractArchive(archivePath, extracted, {
       ...limits,
       include: (relative) => {
         if (relative === PROJECT_ARCHIVE_MANIFEST) return true;
         if (relative === PROJECT_ARCHIVE_COVER || relative === PROJECT_ARCHIVE_LOGO) return true;
         const [top, ...rest] = relative.split("/");
-        // An archive of the first version holds the workspace below `workspace/`; in others the root is the workspace.
-        const file = top === PROJECT_ARCHIVE_WORKSPACE ? rest.join("/") : relative;
-        return file === AUTOMATIC_COVER_FILE || !skippedOnImport(file);
+        if (top === MAC_RESOURCE_FOLDER) return false;
+        // The workspace is the root, the first version's `workspace/`, or the one folder a zipped folder holds;
+        // which one is known only once it is extracted, so the rules apply at both.
+        return [relative, rest.join("/")].every((file) => file === AUTOMATIC_COVER_FILE || !skippedOnImport(file));
       },
       error: (reason) =>
         new ProjectArchiveError(
@@ -343,15 +358,17 @@ export async function importProjectArchive(
         ),
     });
     await rm(archivePath);
+    const { root, folder } = await archiveRoot(extracted);
     // A folder's own `ohmygame-project.json` is one of its files when it has `.ohmygame/settings.json`.
     const manifest =
       (await readFolderManifest(root)) ??
       (await readManifest(root)) ??
-      (await legacyStoryManifest(root, options.name));
+      plainManifest(folder ?? options.name);
     const workspace = manifest.rootIsWorkspace
       ? root
       : path.join(root, PROJECT_ARCHIVE_WORKSPACE);
     await mkdir(workspace, { recursive: true });
+    if (manifest.plain && !(await exists(path.join(workspace, PROJECT_FILE_NAME)))) await options.recognize?.(workspace);
     for (const [image, maxBytes] of ARCHIVE_IMAGES) {
       const file = path.join(workspace, ...image.split("/"));
       if (!(await readArchiveImage(file, maxBytes))) await rm(file, { force: true });
@@ -391,30 +408,33 @@ export async function importProjectArchive(
   }
 }
 
-// compat: since beta.4.14, kept for archives until a major version (docs/compatibility.md). Archives without a manifest; see also renderer/api.ts.
 /**
- * Earlier versions export only Interactive Stories, as their bare workspace
- * with graph.json at the root of the archive. A story is a web game now.
+ * The folder an archive holds: its root, or the one folder in it, as a ZIP
+ * file made from a folder has. That folder names the project.
  */
-async function legacyStoryManifest(
-  root: string,
-  name: string | undefined,
-): Promise<ArchiveManifest> {
-  try {
-    if (!(await stat(path.join(root, GRAPH_FILE))).isFile()) throw new Error();
-  } catch {
-    throw new ProjectArchiveError(
-      "The file is not an OhMyGame project archive.",
-    );
-  }
+async function archiveRoot(extracted: string): Promise<{ root: string; folder?: string }> {
+  const entries = async (folder: string) => (await readdir(folder, { withFileTypes: true })).filter((entry) => !IGNORED_AT_ROOT.has(entry.name));
+  const top = await entries(extracted);
+  const [only] = top;
+  const unwrapped = top.length === 1 && only!.isDirectory() && !only!.name.startsWith(".") && only!.name !== PROJECT_ARCHIVE_WORKSPACE
+    ? { root: path.join(extracted, only!.name), folder: only!.name } : { root: extracted };
+  if (!(await entries(unwrapped.root)).length) throw new ProjectArchiveError("The ZIP archive is empty.");
+  return unwrapped;
+}
+
+/**
+ * Any other archive holds a project's files as they are: the type its
+ * `ohmygame.json` names, or a web game when it has none.
+ */
+function plainManifest(name: string | undefined): ArchiveManifest {
   return {
     format: PROJECT_ARCHIVE_FORMAT,
     version: PROJECT_ARCHIVE_VERSION,
-    project: {
-      name: name?.trim() || defaultProjectName("web-game"),
-      type: "web-game",
-    },
+    // compat: since beta.4.14, kept for archives until a major version (docs/compatibility.md). An Interactive Story's
+    // project file from earlier versions has no settings, so the renderer passes its name; see also renderer/api.ts.
+    project: { name: name?.trim() || defaultProjectName("web-game") },
     rootIsWorkspace: true,
+    plain: true,
   };
 }
 
@@ -545,6 +565,10 @@ function byteLimit(
       callback(size === 0 ? emptyError?.() : undefined);
     },
   });
+}
+
+async function exists(file: string): Promise<boolean> {
+  return access(file).then(() => true, () => false);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

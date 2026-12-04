@@ -160,6 +160,10 @@
           },
           {
             "type": "string",
+            "const": "gateway"
+          },
+          {
+            "type": "string",
             "const": "art"
           },
           {
@@ -3377,49 +3381,6 @@
                   }
                 },
                 "additionalProperties": false
-              }
-            },
-            "additionalProperties": false
-          },
-          "minItems": 1,
-          "maxItems": 50
-        },
-        "canvasPresets": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "id",
-              "title",
-              "board"
-            ],
-            "properties": {
-              "id": {
-                "type": "string",
-                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
-                "maxLength": 64
-              },
-              "title": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
-              },
-              "description": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 500
-              },
-              "board": {
-                "type": "string",
-                "pattern": "^\\./(?!\\.\\.(?:/|$))(?!.*/\\.\\.(?:/|$))[^\\\\]+\\.json$",
-                "minLength": 3,
-                "maxLength": 500
-              },
-              "preview": {
-                "type": "string",
-                "pattern": "^\\./(?!\\.\\.(?:/|$))(?!.*/\\.\\.(?:/|$))[^\\\\]+\\.(?:png|gif|jpe?g|webp)$",
-                "minLength": 3,
-                "maxLength": 500
               }
             },
             "additionalProperties": false

@@ -6,6 +6,7 @@ import { AUDIO_KINDS, AUDIO_OUTPUT_FORMATS, AUDIO_SAMPLE_RATES, AUDIO_PROMPT_MAX
 import { MODEL_3D_MIN_POLYCOUNT, CUSTOM_MODEL_APIS, IMAGE_ASPECT_RATIOS, IMAGE_RESOLUTIONS, VIDEO_ASPECT_RATIOS, VIDEO_REFERENCE_MODES, VIDEO_RESOLUTIONS } from "./contracts.js";
 import { MAX_CAPTURE_FRAME, PLUGIN_GAME_USE_INPUT, PLUGIN_GAME_USE_OPERATIONS, type PluginGameUseInput, type PluginGameUseOperation, type PluginGameUseSpec } from "./playtest.js";
 import { isNewerPluginVersion, isPluginVersion } from "./plugins.js";
+import { IMAGE_NODE_PARAM_NAMES } from "./canvas-node-params.js";
 import { hasSettingsStatusCommand } from "./plugin-settings.js";
 import { PREVIEW_FILTER_COLOR_SPACES, PREVIEW_FILTER_MAX_COEFFICIENT } from "./preview-filter.js";
 import { GAMEPAD_BUTTONS, GAMEPAD_STICKS, KEY_CODE_PATTERN, STICK_DIRECTIONS } from "./preview-input.js";
@@ -23,7 +24,7 @@ import { panelStateIssue } from "./plugin-panel-state.js";
 export const PLUGIN_MANIFEST_SCHEMA_URL =
   "https://www.ohmygame.ai/schema/plugin-2.json";
 /** The plugin API this host implements; manifests name the range they need. */
-export const PLUGIN_HOST_API_VERSION = "2.38.0";
+export const PLUGIN_HOST_API_VERSION = "2.39.0";
 
 /** `./path` inside the package, without `..` segments or backslashes. */
 const RelativePath = (pattern = "") =>
@@ -84,6 +85,7 @@ export const PLUGIN_CATEGORIES = [
   "templates",
   "agent",
   "provider",
+  "gateway",
   "art",
   "3d",
   "audio",
@@ -538,19 +540,6 @@ const BrowserShortcut = Type.Object(
   { additionalProperties: false },
 );
 
-/** A group of canvas nodes, in a JSON file of the package, to add to a board. */
-const CanvasPreset = Type.Object(
-  {
-    id: Slug,
-    title: Text(),
-    description: Type.Optional(Text(500)),
-    board: RelativePath("\\.json"),
-    /** API 2.38: a PNG, GIF, JPEG or WebP picture of what the preset makes, at most 1 MB, for its card in Asset Presets. */
-    preview: Type.Optional(RelativePath("\\.(?:png|gif|jpe?g|webp)")),
-  },
-  { additionalProperties: false },
-);
-
 const SettingsRow = Type.Union([
   Type.Object({ field: CamelId }, { additionalProperties: false }),
   Type.Object(
@@ -895,8 +884,11 @@ export function mediaModelIssues(kind: PluginMediaKind, model: PluginMediaModel 
       issues.push(["maxReferenceImageDimension", "requires maxReferenceImages greater than zero"]);
     if (image.promptOptionalWithReference && !image.maxReferenceImages)
       issues.push(["promptOptionalWithReference", "requires maxReferenceImages greater than zero"]);
-    if ("params" in image && image.params)
+    if ("params" in image && image.params) {
       for (const [at, message] of pluginParamIssues(image.params)) issues.push([`params${at}`, message]);
+      // A canvas image node keeps these beside the model's own settings.
+      for (const key of IMAGE_NODE_PARAM_NAMES) if (key in image.params) issues.push([`params/${key}`, "is a reserved name for image models"]);
+    }
     if ("referenceImageLabels" in image && image.referenceImageLabels && image.referenceImageLabels.length > (image.maxReferenceImages ?? 0))
       issues.push(["referenceImageLabels", "must not name more pictures than maxReferenceImages"]);
   }
@@ -1353,7 +1345,6 @@ export const PluginManifestV2Schema = Type.Object(
             Type.Array(Literals(PLUGIN_HOOKS), { minItems: 1, uniqueItems: true }),
           ),
           canvasNodes: list(CanvasNode),
-          canvasPresets: list(CanvasPreset),
           assetSources: list(AssetSource),
           browserShortcuts: list(BrowserShortcut),
         },
@@ -1559,7 +1550,6 @@ export function validatePluginManifest(value: unknown, { project = false }: { pr
     "previewFilters",
     "inputMaps",
     "canvasNodes",
-    "canvasPresets",
     "assetSources",
     "browserShortcuts",
   ] as const) {

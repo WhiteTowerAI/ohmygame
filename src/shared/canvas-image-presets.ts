@@ -3,7 +3,7 @@ import {
   continuousActionsPrompt,
 } from "./canvas-character-tools.js";
 import { consistentScenesPrompt, PIXEL_MATERIAL_PROMPTS } from "./canvas-pixel-prompts.js";
-import { pixelPromptWithRequest, withCharacterPixelArtStyle, withGlobalPixelStyle, withPixelArtStyle } from "./canvas-pixel-style.js";
+import { pixelPromptWithRequest, withCharacterPixelArtStyle, withPixelArtStyle } from "./canvas-pixel-style.js";
 
 export const CANVAS_IMAGE_PRESETS = [
   "free",
@@ -27,10 +27,7 @@ export const CANVAS_IMAGE_PRESETS = [
 
 export type CanvasImagePreset = (typeof CANVAS_IMAGE_PRESETS)[number];
 
-export const CANVAS_MATERIAL_STYLES = ["pixel", "general"] as const;
-export type CanvasMaterialStyle = (typeof CANVAS_MATERIAL_STYLES)[number];
-
-export const QUICK_RESKIN_DEFAULT_PROMPT = withGlobalPixelStyle("Put the clothing from the clothing reference image on the person in the person image. Preserve the person's identity, proportions, pose, and composition. Adapt both references to the same selected pixel density and palette.");
+export type CanvasMaterialStyle = "pixel" | "general";
 
 /** Preserve the pixel prompts used by saved material nodes without a style. */
 export function canvasMaterialStyle(preset?: CanvasImagePreset, style?: CanvasMaterialStyle): CanvasMaterialStyle {

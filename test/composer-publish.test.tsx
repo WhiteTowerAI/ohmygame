@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer } from "../src/renderer/composer.js";
 import { composerDrafts } from "../src/renderer/composer-drafts.js";
-import { placeCaret, pressKey, promptChips, promptText, typePrompt } from "./prompt-field.js";
+import { pressKey, promptChips, promptText } from "./prompt-field.js";
 
 let root: ReturnType<typeof createRoot>;
 let container: HTMLDivElement;
@@ -284,51 +284,6 @@ describe("composer mentions", () => {
     expect(props.onSubmit).toHaveBeenCalledWith("$review the @Blender scene with $game-design", [mention], [], "normal", [], [], []);
   });
 
-  it("turns a plugin that is off in the project on before mentioning it, and leaves it out when declined or refused", async () => {
-    const tiles = { id: "acme/tiles", name: "tiles", displayName: "Tiles", description: "Tile maps", marketplaceId: "acme", marketplaceDisplayName: "Acme", off: true as const };
-    let answer!: (on: boolean) => void;
-    const onTurnOnPlugin = vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; }));
-    await render({ capabilities: { plugins: [blender, tiles], skills: [] }, canPublish: false, initialDraft: { prompt: "", mentions: [] }, onTurnOnPlugin });
-    const pick = async () => {
-      // Typed again, as the menu closed on the last pick.
-      await typePrompt("", container);
-      await typePrompt("@Til", container);
-      await placeCaret(4, container);
-      const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.includes("Tiles"))!;
-      await act(async () => option.click());
-    };
-    await pick();
-    expect(onTurnOnPlugin).toHaveBeenCalledWith(tiles);
-    // Nothing goes in until it is on.
-    expect(promptChips(container)).toEqual([]);
-    await act(async () => answer(false));
-    expect(promptChips(container)).toEqual([]);
-
-    onTurnOnPlugin.mockImplementationOnce(async () => { throw new Error("Plugins change after the agent finishes."); });
-    await pick();
-    expect(container.textContent).toContain("Plugins change after the agent finishes.");
-    expect(promptChips(container)).toEqual([]);
-
-    // Text typed while it turns on is kept, without the mention.
-    await pick();
-    await typePrompt("Something else", container);
-    await act(async () => answer(true));
-    expect(promptText(container)).toBe("Something else");
-    expect(promptChips(container)).toEqual([]);
-
-    await pick();
-    await act(async () => answer(true));
-    expect(promptChips(container)).toEqual(["Tiles"]);
-
-    // One on here goes in at once.
-    onTurnOnPlugin.mockClear();
-    await typePrompt("@Blen", container);
-    await placeCaret(5, container);
-    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.includes("Blender"))!.click());
-    expect(onTurnOnPlugin).not.toHaveBeenCalled();
-    expect(promptChips(container)).toEqual(["Blender"]);
-  });
-
   it("brings a Skill and plugin saved in slots before the text back into it", async () => {
     localStorage.setItem("ohmygame:composer-draft:v1:publish-test:chat", JSON.stringify({
       version: 1, prompt: "fix the scene", mentions: [mention], selectedSkill: "review", selectedPlugin: mention, planning: false,
@@ -336,5 +291,44 @@ describe("composer mentions", () => {
     await render({ capabilities, canPublish: false, initialDraft: undefined });
     expect(promptText(container)).toBe("$review @Blender fix the scene");
     expect(promptChips(container)).toEqual(["Review", "Blender"]);
+  });
+});
+
+describe("composer save as Skill command", () => {
+  it("puts the request on the message, which can be sent with no more text", async () => {
+    const props = await render({ initialDraft: { prompt: "/skill", mentions: [] }, canPublish: false, canSaveSkill: true });
+    const command = container.querySelector<HTMLButtonElement>('[role="option"]')!;
+    expect(command.textContent).toContain("Save as Skill");
+    await act(async () => command.click());
+    expect(promptText(container)).toBe("");
+    expect(container.querySelector(".composer-context.is-skill-request")?.textContent).toContain("Save as Skill");
+    await act(async () => container.querySelector<HTMLButtonElement>(".send-button")!.click());
+    expect(props.onSubmit).toHaveBeenCalledWith("", [], [], "normal", [], [], [
+      expect.objectContaining({ kind: "skill-request", label: "Save as Skill", text: expect.stringContaining(".agents/skills/<name>/") }),
+    ]);
+    expect(container.querySelector(".composer-context.is-skill-request")).toBeNull();
+  });
+
+  it("is removed from the message by its chip, and offered only where it can be", async () => {
+    await render({ initialDraft: { prompt: "", mentions: [], skillRequest: "style" }, canPublish: false });
+    expect(container.querySelector(".composer-context.is-skill-request")?.textContent).toContain("Save style as Skill");
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-context.is-skill-request button")!.click());
+    expect(container.querySelector(".composer-context.is-skill-request")).toBeNull();
+    expect(container.querySelector<HTMLButtonElement>(".send-button")!.disabled).toBe(true);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render({ initialDraft: { prompt: "/skill", mentions: [] }, conversationId: "other", canPublish: false });
+    expect(container.querySelector('[role="option"]')).toBeNull();
+  });
+
+  it("queues a request while the agent works, and keeps it when a queued one is edited", async () => {
+    const props = await render({ initialDraft: { prompt: "", mentions: [], skillRequest: "conversation" }, canPublish: false, running: true,
+      pendingPrompts: [{ turnId: "queued", prompt: "", mentions: [], references: [], images: [], attachments: [], contexts: [{ kind: "skill-request", label: "Save style as Skill" }] }] });
+    expect(container.querySelector(".send-button")).not.toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-context.is-skill-request button")!.click());
+    expect(container.querySelector(".message-queue-text")?.textContent).toBe("Save style as Skill");
+    await act(async () => container.querySelector<HTMLButtonElement>(`.message-queue-row button[aria-label="Edit queued message"]`)!.click());
+    expect(props.onEditPending).toHaveBeenCalledOnce();
+    expect(container.querySelector(".composer-context.is-skill-request")?.textContent).toContain("Save style as Skill");
   });
 });

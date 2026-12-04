@@ -1,6 +1,5 @@
 import { isPluginSettingsCommand } from "../shared/plugin-settings.js";
 import { createHash, randomUUID } from "node:crypto";
-import { CANVAS_PRESET_MAX_BYTES, canvasPresetIssue } from "../shared/canvas-plugin-nodes.js";
 import { constants } from "node:fs";
 import {
   mkdir,
@@ -218,6 +217,12 @@ function localizedKeys(manifest: PluginManifestV2): Set<string> {
   return keys;
 }
 
+/** Whether the installed bytes still match, without re-indexing or changing a locally edited package. */
+export async function matchesPluginPackageDigest(root: string, expected: string): Promise<boolean> {
+  const files = await readPackage(root).catch(() => undefined);
+  return !!files && digest(files) === expected;
+}
+
 /** Reads, validates and summarizes one unpacked package; `project` for one a project carries. */
 export async function indexPluginPackage(
   packageRoot: string,
@@ -307,19 +312,6 @@ function checkPackage(
     const bytes = adapter ? files.get(adapter) : undefined;
     if (adapter && !bytes) issue(at, `${adapter} is not in the package`);
     else if (bytes && bytes.length > PLUGIN_MEDIA_ADAPTER_MAX_BYTES) issue(at, `${adapter} is larger than ${PLUGIN_MEDIA_ADAPTER_MAX_BYTES / 1024} KB`);
-  });
-  contributes.canvasPresets?.forEach((preset, index) => {
-    const at = `/contributes/canvasPresets/${index}/board`, bytes = files.get(preset.board);
-    if (!bytes) return issue(at, `${preset.board} is not in the package`);
-    if (bytes.length > CANVAS_PRESET_MAX_BYTES) return issue(at, `${preset.board} is larger than ${CANVAS_PRESET_MAX_BYTES / 1024} KB`);
-    const problem = canvasPresetIssue(parseJson(bytes));
-    if (problem) issue(at, `${preset.board} ${problem}`);
-  });
-  contributes.canvasPresets?.forEach((preset, index) => {
-    if (!preset.preview) return;
-    const at = `/contributes/canvasPresets/${index}/preview`, bytes = files.get(preset.preview);
-    if (!bytes) issue(at, `${preset.preview} is not in the package`);
-    else if (bytes.length > PLUGIN_SCREENSHOT_MAX_BYTES) issue(at, `${preset.preview} is larger than ${PLUGIN_SCREENSHOT_MAX_BYTES / 1024 / 1024} MB`);
   });
   contributes.panels?.forEach((panel, index) => {
     file(`/contributes/panels/${index}/entry`, panel.entry);

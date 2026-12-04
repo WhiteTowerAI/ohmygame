@@ -67,6 +67,24 @@ export function mergeCanvasDocument(base: AssetCanvasDocument, local: AssetCanva
       : item);
   const equal = (a: unknown, b: unknown) => serialize(a) === serialize(b);
   const merge = <T>(a: T, b: T, c: T): T | undefined => equal(b, c) || equal(a, c) ? b : equal(a, b) ? c : undefined;
+  const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+  /** Two edits of a node's data merged field by field, and its params setting by setting; nothing when both changed one differently. */
+  const mergeFields = (before: Record<string, unknown>, ours: Record<string, unknown>, theirs: Record<string, unknown>, nested = false): Record<string, unknown> | undefined => {
+    const merged: Record<string, unknown> = {};
+    for (const key of new Set([...Object.keys(before), ...Object.keys(ours), ...Object.keys(theirs)])) {
+      const a = before[key], b = ours[key], c = theirs[key];
+      if (!nested && key === "params" && isRecord(a) && isRecord(b) && isRecord(c)) {
+        const params = mergeFields(a, b, c, true);
+        if (!params) return undefined;
+        merged[key] = params;
+        continue;
+      }
+      if (!equal(a, b) && !equal(a, c) && !equal(b, c)) return undefined;
+      const value = merge(a, b, c);
+      if (value !== undefined) merged[key] = value;
+    }
+    return merged;
+  };
   const nodes: AssetCanvasNode[] = [];
   const baseNodes = byId(base.nodes);
   const localNodes = byId(local.nodes);
@@ -100,13 +118,8 @@ export function mergeCanvasDocument(base: AssetCanvasDocument, local: AssetCanva
       if (!equal(before[key], ours[key]) && !equal(before[key], theirs[key]) && !equal(ours[key], theirs[key])) return undefined;
       metadata[key] = merge(before[key], ours[key], theirs[key]);
     }
-    const data: Record<string, unknown> = {};
-    for (const key of new Set([...Object.keys(before.data), ...Object.keys(ours.data), ...Object.keys(theirs.data)])) {
-      const a = (before.data as Record<string, unknown>)[key], b = (ours.data as Record<string, unknown>)[key], c = (theirs.data as Record<string, unknown>)[key];
-      if (!equal(a, b) && !equal(a, c) && !equal(b, c)) return undefined;
-      const value = merge(a, b, c);
-      if (value !== undefined) data[key] = value;
-    }
+    const data = mergeFields(before.data, ours.data, theirs.data);
+    if (!data) return undefined;
     const { parentId: _oldParentId, ...withoutParent } = ours;
     nodes.push({ ...withoutParent, ...(parentId ? { parentId } : {}), ...metadata, ...dimensions, position, data } as AssetCanvasNode);
   }

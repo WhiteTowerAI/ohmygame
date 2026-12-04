@@ -1,7 +1,7 @@
 import { isBrowserUrl } from "../shared/browser.js";
 import { QuestionnaireSettingsStore } from "./questionnaire-settings.js";
 import { FILE_HISTORY_AUTO_CLEAR_DAYS, FileHistorySettingsStore } from "./file-history-settings.js";
-import { migratedMediaModel, type MediaMigrationState } from "./media-model-migration.js";
+import { migratedAudioSelection, migratedMediaModel, type MediaMigrationState } from "./media-model-migration.js";
 import { SettingsWrites } from "./settings-writes.js";
 import { PluginSessions } from "./plugin-sessions.js";
 import type { BrowserDriver } from "../shared/browser-use.js";
@@ -18,13 +18,14 @@ import { withCanvasLock } from "./canvas-workspace.js";
 import { validatePreviewSettings } from "../shared/preview-settings.js";
 import { previewPageUrl } from "../shared/preview-page.js";
 import { PANEL_CAPTURE_SCHEMA, PluginSetupManager, registerPluginSetupRoutes } from "./plugin-setup.js";
-import { readPluginIconAsset, readPluginScreenshot, registerPluginIconRoutes, sendImage } from "./plugin-icons.js";
+import { readPluginIconAsset, readPluginScreenshot, registerPluginIconRoutes } from "./plugin-icons.js";
 import { PluginMediaProviders } from "./plugin-media-providers.js";
 import { PluginModelProviders } from "./plugin-model-providers.js";
 import { pluginAgentDefinitions, pluginAgentIconFile } from "./plugin-agents.js";
 import { setPluginAgentDefinitions } from "./agent-runtimes/definitions.js";
 import type { EffectiveMcpConfig, McpGuard } from "./plugin-mcp-host.js";
 import { sniffImageType } from "./image-format.js";
+import { workspaceImageThumbnail } from "./workspace-image-thumbnail.js";
 import { registerModelThumbnailRoutes } from "./model-thumbnail-routes.js";
 import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
@@ -35,7 +36,7 @@ import { OnboardingStore } from "./onboarding.js";
 import type { UpdateOnboardingRequest } from "../shared/onboarding.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, toUSVString } from "node:util";
 import { ModelRuntime, SettingsManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import Fastify, { LogController, type FastifyReply, type FastifyRequest } from "fastify";
 import { daemonLoggerOptions, logFailedRequests } from "./request-log.js";
@@ -46,7 +47,7 @@ import { registerUsageRoutes, UsageIndex } from "./usage-stats.js";
 import { isGamepadKeyMap } from "../shared/preview-input.js";
 import { AGENT_REASONING_LEVELS, IMAGE_MAX_REFERENCE_IMAGES, PLUGIN_PREVIEW_DEVICE_PATTERN, PROJECT_TYPE_IDS, PREVIEW_VIEWPORTS, TOOL_IDS, type BuiltinProjectType, type AgentContextUsage, type AgentModel, type AgentModelRef, type AgentReasoningLevel, type AnswerQuestionnaireRequest, type AssetCanvasTextGenerationRequest, type ConversationAgentSettings, type ConversationCapabilities, type ConversationDetail, type CreateConversationRequest, type CreateProjectRequest, type MediaModelDefaults, type ProjectAppearance, type ProjectRunSettings, type ProjectState, type PromptImage, type PromptRequest, type PublishProjectRequest, type RenameConversationRequest, type ReviseLastPromptRequest, ScheduleMessageRequest, type RunImageToolRequest, type RunVideoToolRequest, type RuntimeEvent, type SetConversationFastModeRequest, type SetConversationModelRequest, type SetConversationReasoningRequest, type UpdateAgentDefaultsRequest } from "../shared/contracts.js";
 import { findAgentModel, preferredAgentModel } from "../shared/agent-models.js";
-import { appWidePluginSuits, buildsWebPreview, isWebRuntimeProjectType, PLUGIN_PROJECT_KINDS, pluginAppliesTo, projectEngaged, supportsWebPreview, webPreviewSettingsChanged } from "../shared/project-runtime.js";
+import { appWidePluginSuits, buildsWebPreview, isWebRuntimeProjectType, PLUGIN_PROJECT_KINDS, pluginAppliesTo, projectEngaged, projectTypeForCreation, supportsWebPreview, webPreviewSettingsChanged } from "../shared/project-runtime.js";
 import { groupThreadItems } from "../shared/turns.js";
 import { RuntimeEventBus } from "../shared/events.js";
 import { ScheduledMessages } from "./scheduled-messages.js";
@@ -65,6 +66,7 @@ import { LimitContinuations } from "./limit-continuation.js";
 import { LIMIT_RESUME_PROMPT } from "../shared/limit-resume.js";
 import { skillFolders } from "./agent-runtimes/skills.js";
 import { loadProjectSkills } from "./agent-runtimes/project-skills.js";
+import { SkillMarket } from "./skill-market.js";
 import { appendSystemPromptForProject } from "./agent-prompts.js";
 import { AgentInstructionsError, AgentInstructionsStore, conversationInstructions } from "./agent-instructions.js";
 import { BrowserSettingsStore, BrowserStoreError, ProjectBrowserStore } from "./browser-store.js";
@@ -97,7 +99,7 @@ import { registerProviderSettingsRoutes } from "./provider-settings-routes.js";
 import { CanvasError } from "./canvas-workspace.js";
 import { projectToolMedia } from "./canvas-assets.js";
 import { gameDesignReference } from "./game-design-context.js";
-import { ArtifactBuilder, assertBuildable, PublishError, publishContents } from "./publish/archive.js";
+import { ArtifactBuilder, assertBuildable, PublishError, publishContents, type GameArchive } from "./publish/archive.js";
 import { gameServiceUrlFor } from "./publish/game-service.js";
 import { isGameAccountConfig, type GameAccountConfig } from "@ohmygame/game-sdk/account-protocol";
 import { isCloudConfig } from "@ohmygame/game-sdk/cloud-protocol";
@@ -119,7 +121,7 @@ import type { NetworkSettings } from "../shared/network-settings.js";
 import { migrateAzureProviderId } from "./azure-provider-migration.js";
 import { ProviderModelSettingsStore } from "./provider-model-settings.js";
 import { customModelCatalog } from "./custom-model-capabilities.js";
-import { CUSTOM_IMAGE_MODEL_APIS, MEDIA_MODEL_USAGES, NO_TEXT_MODEL } from "../shared/contracts.js";
+import { CUSTOM_IMAGE_MODEL_APIS, isMediaGenerationOff, MEDIA_MODEL_USAGES, NO_TEXT_MODEL, type MediaModelUsage } from "../shared/contracts.js";
 import { Model3DGenerationError, type Model3DGenerator } from "./model3d.js";
 import { CloudModelsClient } from "./cloud-models.js";
 import { MeshyProvider } from "./meshy-provider.js";
@@ -148,6 +150,7 @@ import { SeedanceSettingsStore } from "./seedance-settings.js";
 import { MINIMAX_PROVIDER_IDS, MINIMAX_PROVIDERS } from "./minimax-models.js";
 import { MinimaxSettingsStore } from "./minimax-settings.js";
 import { PreinstalledPluginManager } from "./preinstalled-plugins.js";
+import { keepRetiredPluginOff, PreinstalledSkillManager } from "./preinstalled-skills.js";
 import { PluginSkillContentError, pluginSkillFolders, readPluginSkillContent, resolvePluginSkillFile } from "./plugin-runtime.js";
 import { BUNDLED_PLUGINS_OFF, PluginCommandInputError, PluginServices, PluginToolSchemaError, entryCommands, entryPanels, type DraftRunTarget, type ProjectPanel } from "./plugin-services.js";
 import { PluginHooks } from "./plugin-hooks.js";
@@ -194,8 +197,11 @@ import { ConnectionService } from "./connections.js";
 import { PluginConfigurationStore } from "./plugin-configuration.js";
 import { PluginMcpHost } from "./plugin-mcp-host.js";
 import { registerConnectionRoutes } from "./connection-routes.js";
+import { SkillLibrary } from "./skill-library.js";
+import { registerSkillRoutes } from "./skill-routes.js";
 import type { PluginMention } from "../shared/contracts.js";
 import { hasPluginMentionToken, PLUGIN_ARCHIVE_MAX_BYTES, PLUGIN_DOWNLOAD_SOURCES, pluginMentionToken, type PluginAddSource, type PluginDownloadSource, type PluginLogView, type PluginMcpResult, type PluginSourceUpdate, type PluginTheme, type PluginUninstallPreview, type ProjectPluginItem, type ProjectPluginsView, type StorePlugin } from "../shared/plugins.js";
+import { manifestAdds, pluginRoles } from "../shared/plugin-roles.js";
 import { pluginSettingsView } from "../shared/plugin-settings.js";
 import { CORE_PROJECT_TYPES, projectTypePlugin } from "../shared/project-file.js";
 import { getWorkspaceMedia, listWorkspaceFiles, workspaceMediaInfo, locateWorkspaceEntry, readWorkspaceFile, validateWorkspaceFile, WorkspaceError } from "./workspace.js";
@@ -261,6 +267,8 @@ export interface AppOptions {
   pluginReleaseKeys?: PluginReleaseKeys;
   /** The market's `index.json`; without one Browse lists only what's installed. */
   pluginIndexUrl?: string;
+  /** The Skills market's `index.json`; none turns it off. */
+  skillIndexUrl?: string;
   /** Replaces the market's release keys, for tests. */
   pluginMarketKeys?: PluginMarketOptions["keys"];
   /** Replaces the network for adding plugins from the market and GitHub, in tests. */
@@ -439,7 +447,7 @@ const promptSchema = {
           additionalProperties: false,
           required: ["kind", "label", "text"],
           properties: {
-            kind: { enum: ["design-document", "canvas-board", "preview-element", "plugin-panel"] },
+            kind: { enum: ["design-document", "canvas-board", "preview-element", "plugin-panel", "skill-request"] },
             label: { type: "string", minLength: 1, maxLength: 200 },
             text: { type: "string", minLength: 1, maxLength: 16_000 },
           },
@@ -643,6 +651,7 @@ export function createApp(options: AppOptions = {}) {
   // Projects whose web build is being exported; a build and a publish share the build output.
   const building = new Set<string>();
   const artifacts = new ArtifactBuilder({
+    dataDirectory,
     account: publishedGameAccount(process.env.OHMYGAME_ACCOUNT_ISSUER ?? options.publishApiUrl ?? process.env.CLOUD_API_URL ?? process.env.PUBLISH_API_URL),
     gameServiceUrl: publishedGameService(gameServiceUrlFor(process.env, options.publishApiUrl ?? process.env.CLOUD_API_URL ?? process.env.PUBLISH_API_URL)),
   });
@@ -678,8 +687,10 @@ export function createApp(options: AppOptions = {}) {
   const publisher = localPublisher ?? new RemotePublisher({
     apiUrl: options.publishApiUrl ?? process.env.CLOUD_API_URL ?? process.env.PUBLISH_API_URL ?? "http://127.0.0.1:43130",
     fetch: options.publishFetch,
-    visitorTokenFile: path.join(dataDirectory, "community-visitor.json"),
   });
+  // Likes need an account since 2026-12, so the anonymous visitor kept here is unused.
+  // Remove this cleanup in 2027-06, once releases that saved it have updated.
+  void rm(path.join(dataDirectory, "community-visitor.json"), { force: true }).catch(() => undefined);
   // The plugin services are made below; a build only runs once the app is up.
   const gameTuning = new GameTuning({
     push: (project, values) => previews.setTuning(project, values),
@@ -894,6 +905,18 @@ export function createApp(options: AppOptions = {}) {
     mediaRequests,
     options.audioGenerator ? undefined : () => providerAudio.catalog(),
     () => projects.get(projectId)?.mediaModelDefaults,
+    options.model3DGenerator ? undefined : {
+      models: async (operation) => (operation === "image" || operation === "text" ? (await providerModels3D.catalog()).models : await providerModels3D.operationModels())
+        .filter((model) => (model.operations ?? ["image"]).includes(operation)),
+      // With no 3D model connected, there is none to report.
+      resolve: (operation, model) => tools.model3D(operation, model, projectId).catch((cause) => {
+        if (cause instanceof ToolRunError && cause.statusCode === 503) return {};
+        throw cause;
+      }),
+      actions: (model, rig) => tools.animationActions(model, rig),
+    },
+    (usage) => isMediaGenerationOff(usage, projects.get(projectId), providerModelSettings.mediaGenerationOff()),
+    (model, kind) => migratedAudioSelection(model, kind, mediaMigrations),
   );
   const tools = new ToolRunner(
     dataDirectory,
@@ -974,10 +997,10 @@ export function createApp(options: AppOptions = {}) {
     const project = await projectAtFolder(folder);
     return project ? projectKindOf(project) : undefined;
   };
-  const preinstalledPlugins = new PreinstalledPluginManager(
-    options.preinstalledPluginsDirectory ?? (bundledPlugins ? undefined : path.join(repositoryRoot, ".runtime", "preinstalled-plugins")),
-    dataDirectory,
-  );
+  const preinstalledDirectory = options.preinstalledPluginsDirectory ?? (bundledPlugins ? undefined : path.join(repositoryRoot, ".runtime", "preinstalled-plugins"));
+  const preinstalledPlugins = new PreinstalledPluginManager(preinstalledDirectory, dataDirectory);
+  /** Built into the same folder, under `skills/`. */
+  const preinstalledSkills = new PreinstalledSkillManager(preinstalledDirectory && path.join(preinstalledDirectory, "skills"), dataDirectory);
   const pluginServices = new PluginServices({
     settingsWrites,
     directory: path.join(dataDirectory, "plugin-store"),
@@ -1192,8 +1215,8 @@ export function createApp(options: AppOptions = {}) {
   });
   const librarySources = new LibrarySources(pluginServices, projects);
   const assetSearch = new AssetSearch(librarySources);
-  /** Whether a plugin the person turned on offers assets; agents get `asset_search` only then. */
-  const hasAssetSources = async () => (await librarySources.list("en")).length > 0;
+  /** Whether a plugin on in the project offers assets; its agents get `asset_search` only then. */
+  const hasAssetSources = async (project: ProjectState) => (await librarySources.list(project.workspacePath, "en")).length > 0;
   /** Screenshots of a project's plugin panels for its agents, which its open desktop window takes. */
   const panelScreenshots = new PanelScreenshots({
     publish: (projectId, type, data) => events.publish(projectId, type, data),
@@ -1206,7 +1229,7 @@ export function createApp(options: AppOptions = {}) {
   /** OhMyGame's own tools for a conversation, the same for Pi and for a coding agent. */
   const projectAgentTools = async (project: ProjectState, conversation: StoredConversation) => {
     const playtest = await ownedPlaytest(project, `${project.id}:${conversation.summary.id}`);
-    const sources = await hasAssetSources();
+    const sources = await hasAssetSources(project);
     return [...createAgentTools(
       project,
       tools,
@@ -1230,7 +1253,7 @@ export function createApp(options: AppOptions = {}) {
       () => localMultiplayer.gameServices(project.id),
       options.browserDriver,
       mediaModelsFor(project.id),
-      sources ? (input, signal) => assetSearch.search(conversation.summary.id, input, signal) : undefined,
+      sources ? (input, signal) => assetSearch.search(project.workspacePath, conversation.summary.id, input, signal) : undefined,
       sources ? (input, toolCallId, signal) => assetSearch.use(input, {
         conversation: conversation.summary.id,
         projectId: project.id,
@@ -1261,7 +1284,7 @@ export function createApp(options: AppOptions = {}) {
       project, tools, projects, undefined, undefined,
       await ownedPlaytest(project, `${project.id}:external:${sessionId}`),
       undefined, canvasStore, undefined, undefined, options.browserDriver, mediaModelsFor(project.id),
-      await hasAssetSources() ? (input, signal) => assetSearch.search(`external:${sessionId}`, input, signal) : undefined,
+      await hasAssetSources(project) ? (input, signal) => assetSearch.search(project.workspacePath, `external:${sessionId}`, input, signal) : undefined,
       // An outside agent has no OhMyGame conversation to ask the person in, so it can't add a source's result.
       undefined,
       panelScreenshots,
@@ -1283,7 +1306,7 @@ export function createApp(options: AppOptions = {}) {
       // project's own accepts a subset.
       const placeholder: ProjectState = { id: "", name: "", type: "web-game", updatedAt: "", workspacePath: "", preview: { status: "stopped" } };
       return [
-        ...createAgentTools(placeholder, tools, projects, undefined, undefined, undefined, undefined, canvasStore, undefined, undefined, options.browserDriver, mediaModelsFor(placeholder.id), (input, signal) => assetSearch.search("catalog", input, signal), undefined, panelScreenshots, () => Promise.reject(new Error("No project"))),
+        ...createAgentTools(placeholder, tools, projects, undefined, undefined, undefined, undefined, canvasStore, undefined, undefined, options.browserDriver, mediaModelsFor(placeholder.id), (input, signal) => assetSearch.search(placeholder.workspacePath, "catalog", input, signal), undefined, panelScreenshots, () => Promise.reject(new Error("No project"))),
         createGameUseTool(options.playtestDriver ?? UNAVAILABLE_GAME_RUNTIME, () => playtestTarget(placeholder), { catalog: true }),
       ];
     },
@@ -1299,8 +1322,21 @@ export function createApp(options: AppOptions = {}) {
     skillDirectory: options.externalAgentSkillDirectory ?? path.join(repositoryRoot, "integrations", "skills", "ohmygame-studio"),
     recent: externalMcp.recentClients(),
   });
-  /** Skills from the plugins on in the project. */
-  const projectPluginSkills = async (project: ProjectState) => pluginServices.skills(project.workspacePath).catch(() => []);
+  /** The Skills the person installs: for every project in the data folder, for one in its `.agents/skills`. */
+  const skillLibrary = new SkillLibrary(path.join(dataDirectory, "skill-library"), {
+    gitHubCommit: (repository, ref) => pluginSources.gitHubCommit(repository, ref),
+    downloadGitHub: (repository, commit, file, maxBytes) => pluginSources.downloadGitHub(repository, commit, file, maxBytes),
+  });
+  /**
+   * Skills from the plugins on in the project, then those installed for every
+   * project that it hasn't turned off. Claude Code and plugin agents also get
+   * the project's `.agents/skills`, which Pi, Codex and OpenCode discover.
+   */
+  const projectPluginSkills = async (project: ProjectState, runtime?: AgentRuntimeId) => [
+    ...await pluginServices.skills(project.workspacePath).catch(() => []),
+    ...await skillLibrary.sessionSkills(project.workspacePath,
+      runtime !== undefined && (runtime === "claude-code-cli" || !isBuiltInAgentRuntimeId(runtime)), projectKindOf(project)).catch(() => []),
+  ];
   /** The MCP servers a project's sessions start: the person's connections, then its plugins'. */
   const projectMcp = async (project: ProjectState): Promise<EffectiveMcpConfig> => ({
     mcpServers: { ...connections.effective(project.type).mcpServers, ...await pluginServices.mcpServers(project.workspacePath).catch(() => ({})) },
@@ -1325,7 +1361,7 @@ export function createApp(options: AppOptions = {}) {
    * project's own that this agent reads by itself. An agent from a plugin gets
    * what Pi finds, as its project folders are not known.
    */
-  const nativeSkills = async (project: ProjectState, runtime: AgentRuntimeId, resolvePlugins = () => projectPluginSkills(project)) => {
+  const nativeSkills = async (project: ProjectState, runtime: AgentRuntimeId, resolvePlugins = () => projectPluginSkills(project, runtime)) => {
     if (!isBuiltInAgentRuntimeId(runtime))
       return { catalog: await loadPiSkills(project.workspacePath, piAgentDirectory, resolvePlugins), projectSkills: [] };
     const [ohmygame, own] = await Promise.all([
@@ -1341,11 +1377,11 @@ export function createApp(options: AppOptions = {}) {
   };
   /** A conversation run by a coding agent CLI, kept in the same session file and checkpoints as Pi's. */
   const createNativeSession = async (project: ProjectState, conversation: StoredConversation, runtime: AgentRuntimeId, modelId: string) => {
-    const resolvePlugins = () => projectPluginSkills(project);
+    const registrations = projectPluginSkills(project, runtime);
     const [pluginSkills, ownSkills, skills, effectiveMcp, reasoningLevel, fastMode] = await Promise.all([
-      resolvePlugins(),
+      registrations,
       skillFolders(path.join(piAgentDirectory, "skills")),
-      nativeSkills(project, runtime, resolvePlugins).catch(() => ({ catalog: [], projectSkills: [] })),
+      nativeSkills(project, runtime, () => registrations).catch(() => ({ catalog: [], projectSkills: [] })),
       projectMcp(project),
       conversations.nativeReasoningLevel(project, conversation, { provider: runtime, id: modelId }),
       conversations.nativeFastMode(project, conversation, { provider: runtime, id: modelId }),
@@ -1481,17 +1517,26 @@ export function createApp(options: AppOptions = {}) {
       void pluginServices.copiesMayHaveAppeared(project.workspacePath).catch(() => {});
       void pruneCheckpoints(project);
     },
-    onTurnEnded: (project, end) => void pluginHooks.notify(project.workspacePath, "turn.completed", {
-      conversationId: end.conversationId,
-      status: end.status,
-      changes: end.changes.slice(0, HOOK_CHANGES_MAX).map(({ path, kind }) => ({ path, kind })),
-    }),
+    onTurnEnded: (project, end) => {
+      // An agent that wrote the project's own Skills, as when asked to save one: its sessions read them again.
+      if (end.changes.some(({ path }) => path.startsWith(".agents/skills/"))) agents.invalidateProjectSessions(project.id);
+      void pluginHooks.notify(project.workspacePath, "turn.completed", {
+        conversationId: end.conversationId,
+        status: end.status,
+        changes: end.changes.slice(0, HOOK_CHANGES_MAX).map(({ path, kind }) => ({ path, kind })),
+      });
+    },
   });
   const invalidatePluginSessions = () => {
     for (const project of projects.list()) agents.invalidateProjectSessions(project.id);
   };
   // A session's plugin tools are fixed when it starts; a change to them starts fresh sessions.
   pluginServices.onChange(invalidatePluginSessions);
+  // So are its Skills: a change for every project restarts every project's sessions, one for a project its own.
+  skillLibrary.onChange((folder) => {
+    if (!folder) return invalidatePluginSessions();
+    void projectAtFolder(folder).then((project) => project && agents.invalidateProjectSessions(project.id));
+  });
   // Model providers from installed plugins join the model runtime and follow
   // their plugins and keys; a project's file doesn't change them.
   const pluginModelProviders = new PluginModelProviders(pluginServices, options.modelDiscoveryFetch);
@@ -1593,7 +1638,7 @@ export function createApp(options: AppOptions = {}) {
     void pluginHooks.notify(project.workspacePath, "build.started", { purpose });
     let ended = false;
     return {
-      succeeded(artifact: Buffer): Buffer {
+      succeeded(artifact: GameArchive): GameArchive {
         if (!ended) void pluginHooks.notify(project.workspacePath, "build.completed", { purpose, status: "succeeded", bytes: artifact.byteLength });
         ended = true;
         return artifact;
@@ -1604,7 +1649,7 @@ export function createApp(options: AppOptions = {}) {
       },
     };
   };
-  const buildArtifact = async (project: ProjectState, purpose: "export" | "publish", build: () => Promise<Buffer>): Promise<Buffer> => {
+  const buildArtifact = async (project: ProjectState, purpose: "export" | "publish", build: () => Promise<GameArchive>): Promise<GameArchive> => {
     const report = startBuild(project, purpose);
     try {
       return report.succeeded(await build());
@@ -1631,6 +1676,25 @@ export function createApp(options: AppOptions = {}) {
   projectWrites.install(app);
   const canvasStore = registerCanvasRoutes(app, { projects, tools, mediaMigrations, writes: projectWrites, audio: options.audioGenerator ?? providerAudio, plugins: canvasPluginRunner({ native: pluginServices.native, projects }) });
   registerConnectionRoutes(app, { connections, invalidate: invalidatePluginSessions });
+  registerSkillRoutes(app, {
+    library: skillLibrary,
+    leavingEveryProject: (name) => preinstalledSkills.markRemoved(name),
+    market: new SkillMarket({
+      url: options.skillIndexUrl,
+      directory: path.join(dataDirectory, "skill-library"),
+      ...(options.pluginSourceNetwork ? { fetch: options.pluginSourceNetwork.fetch } : {}),
+      ...(options.pluginMarketKeys ? { keys: options.pluginMarketKeys } : {}),
+    }),
+    project: (id) => {
+      const found = projects.get(id);
+      return found && {
+        folder: found.workspacePath,
+        initialType: (CORE_PROJECT_TYPES as readonly string[]).includes(found.type) ? found.type : "general",
+      };
+    },
+    // Plugin Builder drafts are projects too, but not the person's games.
+    projects: () => projects.list().filter((project) => project.type !== "plugin").map((project) => project.id),
+  });
   const pluginSetup = new PluginSetupManager(dataDirectory, piAgentDirectory, pluginMcpHost, pluginServices, invalidatePluginSessions, {
     create: (name, workspacePath) => projects.create(name, "plugin", workspacePath),
     get: (projectId) => projects.get(projectId),
@@ -1792,6 +1856,32 @@ export function createApp(options: AppOptions = {}) {
     void fileHistorySettings.get().then(({ autoClearDays }) => autoClearDays ? pruneAllCheckpoints() : undefined);
     await Promise.all(projects.list().map((project) => syncPluginType(project).catch((err) => app.log.warn({ err, projectId: project.id }, "Could not update the project's plugin type"))));
     for (const error of await preinstalledPlugins.seed(pluginServices, pluginSources)) app.log.warn(error);
+    for (const error of await preinstalledSkills.seed(skillLibrary, {
+      // Removed and not added back, or off everywhere and not turned on in any project.
+      off: async (id) => {
+        if (!pluginServices.index.versions(id).length) return await preinstalledPlugins.wasRemoved(id.split("/")[1]!);
+        if (pluginServices.grants.plugin(id)?.everyProject !== false) return false;
+        for (const project of projects.list()) {
+          const read = await readProjectFile(project.workspacePath).catch(() => undefined);
+          if (read?.ok && read.file.plugins?.[id] !== undefined && read.file.plugins[id] !== false) return false;
+        }
+        return true;
+      },
+      keepOffWhereInherited: async (id) => {
+        if (pluginServices.grants.plugin(id)?.everyProject !== false) return;
+        await keepRetiredPluginOff(id, projects.list().map((project) => {
+          // A plugin's type names its plugin, at the installed version, as `setProjectPlugin` writes it.
+          const owner = project.pluginType ? projectTypePlugin(project.pluginType.id) : undefined;
+          return {
+            folder: project.workspacePath,
+            initial: project.pluginType && owner
+              ? { type: project.pluginType.id, plugins: { [owner]: pluginServices.index.get(owner)?.version ?? true } }
+              : { type: (CORE_PROJECT_TYPES as readonly string[]).includes(project.type) ? project.type : "general" },
+          };
+        }));
+      },
+      uninstall: (id) => pluginServices.uninstall(id),
+    })) app.log.warn(error);
     await moveVendorsToPlugins();
     // Plugins are checked for updates once at startup and when the Plugins page opens. Those from the market
     // that run no code of their own and ask for nothing new update now; the rest wait for the person.
@@ -2139,12 +2229,15 @@ export function createApp(options: AppOptions = {}) {
       if (kind ? !state?.providesType && !appWidePluginSuits(entry.manifest.appliesTo, kind) : entry.manifest.contributes?.projectTypes?.length) return [];
       const missing = missingGrants(capabilityGrants(entry.manifest), grant?.allowed ?? []);
       const on = project ? state?.status === "active" : pluginServices.onInEveryProject(id) && !missing.length;
+      // A project offers what's on in it; Home also offers what a new project would turn on.
+      if (project && !on) return [];
       const text = (value: string) => localizePluginString(entry, value, locale === "zh-CN" ? "zh-CN" : "en");
       const [publisher, name] = id.split("/") as [string, string];
-      const { appliesTo, icon } = entry.manifest;
+      const { appliesTo, icon, categories, contributes } = entry.manifest;
       return [{
         id,
         name,
+        roles: pluginRoles({ adds: manifestAdds(contributes), categories }),
         displayName: text(entry.manifest.displayName),
         description: text(entry.manifest.description),
         marketplaceId: publisher,
@@ -2572,6 +2665,7 @@ export function createApp(options: AppOptions = {}) {
     const copyable = (id: string) => { const installed = pluginServices.index.get(id); return Boolean(installed && !pluginAppOnly(installed.manifest)); };
     const plugins = ids.map((id): ProjectPluginItem => {
       const state = states.find((item) => item.id === id);
+      const skills = state?.status === "active" && state.entry?.skills.length ? { skills: state.entry.skills.map(({ name }) => name) } : {};
       // The project's own copy stands in for the installed plugin, at its one version, with nothing to allow.
       if (state?.status === "off" || state?.status === "invalid" || state?.entry?.source === "project") {
         const entry = state.entry;
@@ -2590,6 +2684,7 @@ export function createApp(options: AppOptions = {}) {
           capabilities: entry ? capabilityGrants(entry.manifest) : [],
           consented: true,
           ...(copyable(id) ? { canCopy: true as const } : {}),
+          ...skills,
         };
       }
       const entry = state?.entry ?? offered.get(id) ?? pluginServices.index.get(id);
@@ -2609,6 +2704,7 @@ export function createApp(options: AppOptions = {}) {
         capabilities: requested,
         consented: missingGrants(requested, grant?.allowed ?? []).length === 0,
         ...(entry?.manifest.icon ? { icon: { type: "asset" as const, path: entry.manifest.icon }, iconRevision: entry.digest } : {}),
+        ...skills,
       };
     });
     return { plugins };
@@ -3340,24 +3436,6 @@ export function createApp(options: AppOptions = {}) {
     if (!project) return reply.code(404).send({ error: "Project not found" });
     return pluginServices.canvas(project.workspacePath, request.query.locale === "zh-CN" ? "zh-CN" : "en");
   });
-  app.get<{ Params: { projectId: string; publisher: string; name: string; preset: string } }>("/projects/:projectId/plugin-canvas/presets/:publisher/:name/:preset", async (request, reply) => {
-    const project = projects.get(request.params.projectId);
-    if (!project) return reply.code(404).send({ error: "Project not found" });
-    const { publisher, name, preset } = request.params;
-    try {
-      const board = await pluginServices.canvasPreset(project.workspacePath, `${publisher}/${name}`, preset);
-      return board ?? reply.code(404).send({ error: "Preset not found" });
-    } catch (error) {
-      return reply.code(422).send({ error: error instanceof Error ? error.message : String(error) });
-    }
-  });
-  app.get<{ Params: { projectId: string; publisher: string; name: string; preset: string } }>("/projects/:projectId/plugin-canvas/presets/:publisher/:name/:preset/preview", async (request, reply) => {
-    const project = projects.get(request.params.projectId);
-    if (!project) return reply.code(404).send({ error: "Project not found" });
-    const { publisher, name, preset } = request.params;
-    const image = await pluginServices.canvasPresetPreview(project.workspacePath, `${publisher}/${name}`, preset).catch(() => undefined);
-    return image ? sendImage(request.headers["if-none-match"], reply, image) : reply.code(404).send({ error: "Preset preview not found" });
-  });
   // A plugin's settings: values for its page, secrets only as set or not.
   app.get<{ Params: { publisher: string; name: string }; Querystring: { locale?: string } }>("/plugin-store/:publisher/:name/settings-status", async (request, reply) => {
     try {
@@ -3605,7 +3683,10 @@ export function createApp(options: AppOptions = {}) {
       loadPiSkillCatalog(
         path.join(dataDirectory, "home-composer"),
         piAgentDirectory,
-        () => pluginServices.everyProjectSkills().catch(() => []),
+        async () => [
+          ...await pluginServices.everyProjectSkills().catch(() => []),
+          ...await skillLibrary.sessionSkills().catch(() => []),
+        ],
       ),
     ]);
     return { plugins, skills } satisfies ConversationCapabilities;
@@ -3686,14 +3767,12 @@ export function createApp(options: AppOptions = {}) {
       // an explicit step in its connection panel.
       const existing = request.body?.workspacePath ? await projects.findByWorkspace(request.body.workspacePath) : undefined;
       if (existing) return reply.code(200).send(existing);
-      // An app kind that a plugin's type took over, as Godot, starts as that type while its plugin is on.
-      const aliased = request.body?.type && !request.body.projectType && Object.hasOwn(PLUGIN_PROJECT_KINDS, request.body.type)
-        ? (await availableProjectTypes(pluginServices)).find((type) => type.plugin && type.id === PLUGIN_PROJECT_KINDS[request.body!.type as keyof typeof PLUGIN_PROJECT_KINDS])
-        : undefined;
-      const projectType = request.body?.projectType ?? aliased?.id;
+      const kindRequested = request.body?.type ?? "web-game";
+      const canonicalType = projectTypeForCreation(kindRequested);
+      const projectType = request.body?.projectType ?? (canonicalType !== kindRequested ? canonicalType : undefined);
       if (projectType) {
         const selected = (await availableProjectTypes(pluginServices)).find((type) => type.id === projectType);
-        if (!selected?.plugin) return reply.code(400).send({ error: `${projectType} is not an installed plugin project type` });
+        if (!selected?.plugin) return reply.code(400).send({ error: `${projectType} is not an available plugin project type` });
         // A chosen folder that already holds files is taken on as it is; an empty one starts from the type.
         const adopting = request.body.workspacePath ? (await readdir(request.body.workspacePath).catch(() => [])).some((item) => item !== ".DS_Store") : false;
         if (adopting) {
@@ -3717,8 +3796,7 @@ export function createApp(options: AppOptions = {}) {
         await projects.storeSettings(project.id);
         return reply.code(201).send(project);
       }
-      const type = request.body?.type ?? "web-game";
-      const project = await projects.create(request.body?.name, type, request.body?.workspacePath);
+      const project = await projects.create(request.body?.name, kindRequested, request.body?.workspacePath);
       return reply.code(201).send(project);
     } catch (cause) {
       if (cause instanceof ProjectWorkspaceError) {
@@ -3961,15 +4039,18 @@ export function createApp(options: AppOptions = {}) {
     },
   );
 
-  app.put<{ Params: { projectId: string }; Body: MediaModelDefaults }>(
+  // Each kind is a model, "off" for the agent not to generate it, or left out to follow the global setting.
+  app.put<{ Params: { projectId: string }; Body: Partial<Record<MediaModelUsage, AgentModelRef | "off">> }>(
     "/projects/:projectId/settings/generation-models",
-    { schema: { body: { type: "object", additionalProperties: true, properties: Object.fromEntries(MEDIA_MODEL_USAGES.map((usage) => [usage, modelRefSchema])) } } },
+    { schema: { body: { type: "object", additionalProperties: true, properties: Object.fromEntries(MEDIA_MODEL_USAGES.map((usage) => [usage, { anyOf: [modelRefSchema, { const: "off" }] }])) } } },
     async (request, reply) => {
       const project = projects.get(request.params.projectId);
       if (!project) return reply.code(404).send({ error: "Project not found" });
       if (Object.keys(request.body).some((key) => !(MEDIA_MODEL_USAGES as readonly string[]).includes(key))) return reply.code(400).send({ error: "Unknown generation model setting" });
+      const off = MEDIA_MODEL_USAGES.filter((usage) => request.body[usage] === "off");
+      const models = Object.fromEntries(Object.entries(request.body).filter(([, value]) => value !== "off")) as MediaModelDefaults;
       for (const [usage, generator] of [["image", providerImages], ["video", providerVideos], ["3d", providerModels3D]] as const) {
-        const ref = request.body[usage];
+        const ref = models[usage];
         const previous = project.mediaModelDefaults?.[usage];
         if (!ref || (ref.provider === previous?.provider && ref.id === previous.id)) continue;
         const catalog = await generator.catalog();
@@ -3978,14 +4059,14 @@ export function createApp(options: AppOptions = {}) {
         }
       }
       for (const kind of AUDIO_KINDS) {
-        const ref = request.body[kind];
+        const ref = models[kind];
         const previous = project.mediaModelDefaults?.[kind];
         if (!ref || (ref.provider === previous?.provider && ref.id === previous.id)) continue;
         if (!(await providerAudio.catalog()).models.some((model) => model.provider === ref.provider && model.id === ref.id && model.capabilities.produces.includes(kind))) {
           return reply.code(400).send({ error: `The selected ${kind.replace("-", " ")} model is not available` });
         }
       }
-      return projects.setMediaModelDefaults(project.id, request.body);
+      return projects.setMediaModelDefaults(project.id, models, off);
     },
   );
 
@@ -3999,7 +4080,17 @@ export function createApp(options: AppOptions = {}) {
         : undefined;
     if (!upload) return reply.code(400).send({ error: "Choose a project archive to import." });
     try {
-      const imported = await importProjectArchive(projects, upload, { name: request.query.name });
+      const imported = await importProjectArchive(projects, upload, {
+        name: request.query.name,
+        // A plain folder takes the one plugin type its files look like, as Import folder starts on it; a project
+        // it can't be sure of stays a web game.
+        recognize: async (workspace) => {
+          const recognized = await recognizeProjectTypes(workspace, pluginServices).catch(() => []);
+          if (recognized.length !== 1) return;
+          await adoptTypedProject({ folder: workspace, type: recognized[0]!.id, services: pluginServices })
+            .catch((err) => app.log.warn({ err }, "Could not take on the imported folder's type"));
+        },
+      });
       // A plugin's type previews as the version its `ohmygame.json` pins says.
       await syncPluginType(imported).catch((err) => app.log.warn({ err, projectId: imported.id }, "Could not update the project's plugin type"));
       return reply.code(201).send(projects.get(imported.id) ?? imported);
@@ -4284,7 +4375,7 @@ export function createApp(options: AppOptions = {}) {
     },
   );
 
-  app.get<{ Params: { projectId: string }; Querystring: { path?: string } }>(
+  app.get<{ Params: { projectId: string }; Querystring: { path?: string; thumbnail?: string } }>(
     "/projects/:projectId/files/raw",
     async (request, reply) => {
       const project = projects.get(request.params.projectId);
@@ -4292,12 +4383,22 @@ export function createApp(options: AppOptions = {}) {
       if (!request.query.path) return reply.code(400).send({ error: "File path is required" });
       try {
         const media = await getWorkspaceMedia(project.workspacePath, request.query.path);
+        let thumbnail: Buffer | undefined;
+        if (request.query.thumbnail === "tile") {
+          if (media.mediaType === "video") {
+            if (media.size <= LIBRARY_UPLOAD_MAX_BYTES) {
+              const { workspaceVideoPoster } = await import("./media-tools.js");
+              thumbnail = await workspaceVideoPoster(media.absolutePath, media.contentType, request.signal);
+            }
+            if (!thumbnail) return reply.code(204).header("cache-control", "no-store").send();
+          } else thumbnail = await workspaceImageThumbnail(media.absolutePath, media.contentType, media.size, request.signal);
+        }
         return reply
-          .type(media.contentType)
-          .header("content-length", media.size)
+          .type(thumbnail ? (media.mediaType === "video" ? "image/jpeg" : "image/webp") : media.contentType)
+          .header("content-length", thumbnail?.length ?? media.size)
           .header("cache-control", "no-store")
           .header("x-content-type-options", "nosniff")
-          .send(createReadStream(media.absolutePath));
+          .send(thumbnail ?? createReadStream(media.absolutePath));
       } catch (cause) {
         if (cause instanceof WorkspaceError) return reply.code(400).send({ error: cause.message });
         throw cause;
@@ -4598,6 +4699,14 @@ export function createApp(options: AppOptions = {}) {
   });
 
   app.get("/audio-models/catalog", async () => providerAudio.catalog());
+  // Kinds the agent doesn't generate. Setting a default model, or automatic, turns a kind back on.
+  app.get("/media-models/off", async () => ({ usages: providerModelSettings.mediaGenerationOff() }));
+  for (const usage of MEDIA_MODEL_USAGES) {
+    app.put(`/media-models/${usage}/off`, async (_request, reply) => {
+      await providerModelSettings.setMediaGenerationOff(usage);
+      return reply.code(204).send();
+    });
+  }
   for (const kind of AUDIO_KINDS) {
     app.put<{ Body: AgentModelRef }>(`/audio-models/${kind}/default`, { schema: { body: modelRefSchema } }, async (request, reply) => {
       const selected = migratedMediaModel(request.body, kind, mediaMigrations);
@@ -5160,7 +5269,9 @@ export function createApp(options: AppOptions = {}) {
       if (!conversation) return reply.code(404).send({ error: "Conversation not found" });
       let selectedModel = await conversations.model(project, conversation);
       if (selectedModel && !modelProviderEnabled(selectedModel.provider)) return reply.code(409).send({ error: "The selected provider is disabled. Enable it in Settings to continue." });
-      if (!request.body?.prompt?.trim() && !request.body?.images?.length && !request.body?.attachments?.length) return reply.code(400).send({ error: "Prompt or attachment is required" });
+      // A request to save a Skill says what to do by itself.
+      if (!request.body?.prompt?.trim() && !request.body?.images?.length && !request.body?.attachments?.length
+        && !request.body?.contexts?.some((context) => context.kind === "skill-request")) return reply.code(400).send({ error: "Prompt or attachment is required" });
       // A conversation started before any model was available runs on the one its picker shows now.
       if (!selectedModel && !agents.sessionRuntime(project.id, conversation.summary.id)) selectedModel = await startConversationOnDefault(project, conversation);
       let mentions;
@@ -5560,12 +5671,20 @@ export function createApp(options: AppOptions = {}) {
         // The game is built and checked first, then packaged once its record exists, so a
         // published build can name the game for cloud saves.
         const prepared = localDebug ? undefined : await artifacts.prepare(project, cover, request.body.multiplayer);
+        let archive: GameArchive | undefined;
         const result = await publisher.publish(
           project,
-          prepared ? async (gameId) => build.succeeded(await prepared.package(gameId, { accessToken: request.body.accessToken })) : build.succeeded(await artifacts.createLocal(project, cover, request.body.multiplayer)),
+          async (gameId) => {
+            archive = prepared
+              ? await prepared.package(gameId, { accessToken: request.body.accessToken })
+              : await artifacts.createLocal(project, cover, request.body.multiplayer);
+            return build.succeeded(archive);
+          },
           request.body.accessToken,
           { title: request.body.title.trim(), description: request.body.description?.trim() },
-        ).finally(() => prepared?.dispose());
+        ).finally(() => Promise.all([archive, prepared].map((resource) =>
+          resource?.dispose().catch((error) => request.log.warn({ err: error }, "Could not remove publish temporary files")),
+        )));
         await projects.setPublication(project.id, publicationOf(result.game));
         events.publish(project.id, "publish.completed", { game: result.game });
         return reply.code(201).send(result);
@@ -5600,11 +5719,24 @@ export function createApp(options: AppOptions = {}) {
     if (building.has(project.id)) return reply.code(409).send({ error: "The web build is already being exported" });
     building.add(project.id);
     try {
+      const disposition = projectZipDisposition(project.name);
       const artifact = await buildArtifact(project, "export", () => artifacts.build(project));
+      const download = createReadStream(artifact.file);
+      const stopDownload = () => download.destroy();
+      reply.raw.once("close", stopDownload);
+      download.once("close", () => {
+        reply.raw.off("close", stopDownload);
+        void artifact.dispose().catch((error) => request.log.warn({ err: error }, "Could not remove game archive"));
+      });
+      if (reply.raw.destroyed) {
+        download.destroy();
+        return reply;
+      }
       return reply
         .header("content-type", "application/zip")
-        .header("content-disposition", `attachment; filename="${encodeURIComponent(project.name)}.zip"`)
-        .send(artifact);
+        .header("content-length", artifact.byteLength)
+        .header("content-disposition", disposition)
+        .send(download);
     } catch (cause) {
       const statusCode = cause instanceof PublishError ? cause.statusCode : 500;
       return reply.code(statusCode).send({ error: cause instanceof Error ? cause.message : String(cause) });
@@ -5627,7 +5759,7 @@ export function createApp(options: AppOptions = {}) {
       const archive = await exportProjectArchive(project);
       return reply
         .header("content-type", "application/zip")
-        .header("content-disposition", `attachment; filename="${encodeURIComponent(project.name)}.zip"`)
+        .header("content-disposition", projectZipDisposition(project.name))
         .send(archive);
     } catch (cause) {
       if (cause instanceof ProjectArchiveError) return reply.code(cause.statusCode).send({ error: cause.message });
@@ -5755,6 +5887,10 @@ function publishedGameService(url: string | undefined): string | undefined {
   return isCloudConfig({ serverUrl: origin, gameId: "check" }) ? origin : undefined;
 }
 
+
+function projectZipDisposition(name: string): string {
+  return `attachment; filename="${encodeURIComponent(toUSVString(name))}.zip"`;
+}
 
 function firstHeader(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;

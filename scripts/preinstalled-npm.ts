@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { indexPluginPackage } from "../src/daemon/plugin-index.js";
 import { unpackPlugin } from "../src/daemon/plugin-pack.js";
-import { downloadRelease } from "../src/daemon/plugin-releases.js";
+import { downloadWithRetry } from "./runtime-directory.js";
 import {
   isPluginVersion,
   npmPackagePluginIds,
@@ -42,7 +42,7 @@ export function isLockedNpmPlugin(value: unknown): value is LockedNpmPlugin {
 export async function prepareNpmPlugin(
   entry: LockedNpmPlugin,
   directory: string,
-  download = downloadRelease,
+  download = downloadWithRetry,
 ): Promise<Buffer> {
   if (!isLockedNpmPlugin(entry)) throw new Error("Invalid pinned npm plugin");
   const name = entry.package.split("/")[1]!;

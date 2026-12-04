@@ -2,19 +2,19 @@ import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type Ref
 import { createPortal } from "react-dom";
 import type { AgentUsageLimit, ConversationCapabilities } from "../shared/contracts.js";
 import { AgentUsageInline } from "./agent-usage.js";
-import { ClipboardList, Clock, FileText, Paperclip, Plug, Plus, Share2, Sparkles, WandSparkles } from "./icons.js";
+import { ClipboardList, Clock, FileText, Paperclip, Plug, Plus, Share2, Skill, Sparkles, WandSparkles } from "./icons.js";
 import { attachmentFiles, type ComposerAttachment } from "./composer-attachments.js";
-import { matchingMentions, mentionQuery, slashCommandQuery, skillDisplayName, type ComposerMention, type ComposerMentionQuery } from "./composer-mentions.js";
+import { isEngineMention, matchingMentions, offersMention, mentionQuery, slashCommandQuery, skillDisplayName, type ComposerMention, type ComposerMentionQuery } from "./composer-mentions.js";
 import { t } from "./i18n.js";
 import { PluginGlyph } from "./plugin-icons.js";
 import { DropdownMenu, Kbd, type MenuEntry } from "./ui/index.js";
 import type { ProjectPluginCommand } from "../shared/plugins.js";
 import type { PromptInput } from "./prompt-editor.js";
 
-type ContextAction = "plan" | "compact" | "publish" | "later";
+type ContextAction = "plan" | "compact" | "publish" | "later" | "skill";
 interface ContextMenuItem {
   id: string;
-  section: "Commands" | "Project" | "Plugins" | "Skills";
+  section: "Commands" | "Project" | "Engines" | "Tools" | "Skills";
   label: string;
   description: string;
   source?: string;
@@ -39,13 +39,14 @@ const slashName = (command: ProjectPluginCommand) => command.slash ?? command.id
  * plugins and skills, "$" the skills. With no query it is the "/" list, as
  * the + menu opens it. Attaching files and the modes live in the + menu.
  */
-export function composerContextItems({ capabilities, query, planning, canTogglePlanning, showCompact = false, showLater = false, contextPercent, canPublish = false, pluginCommands = [] }: {
+export function composerContextItems({ capabilities, query, planning, canTogglePlanning, showCompact = false, showLater = false, showSaveSkill = false, contextPercent, canPublish = false, pluginCommands = [] }: {
   capabilities: ConversationCapabilities;
   query?: ComposerMentionQuery;
   planning: boolean;
   canTogglePlanning: boolean;
   showCompact?: boolean;
   showLater?: boolean;
+  showSaveSkill?: boolean;
   contextPercent?: number;
   canPublish?: boolean;
   pluginCommands?: ProjectPluginCommand[];
@@ -55,6 +56,7 @@ export function composerContextItems({ capabilities, query, planning, canToggleP
     ...(canTogglePlanning ? [{ id: "plan", command: "plan" as const, section: "Commands" as const, label: t("planMode.mode"), description: planning ? t("planMode.turnOff") : t("planMode.turnOn"), action: "plan" as const }] : []),
     ...(showCompact ? [{ id: "compact", command: "compact" as const, section: "Commands" as const, label: t("planMode.compact"), description: `${t("planMode.compactHint")}${contextPercent === undefined ? "" : t("planMode.full", { percent: contextPercent })}`, action: "compact" as const }] : []),
     ...(showLater ? [{ id: "later", command: "later" as const, section: "Commands" as const, label: t("later.command"), description: t("later.command"), action: "later" as const }] : []),
+    ...(showSaveSkill ? [{ id: "skill", command: "skill" as const, section: "Commands" as const, label: t("skillRequest.command"), description: t("skillRequest.commandHint"), action: "skill" as const }] : []),
     ...(canPublish ? [{ id: "publish", command: "publish" as const, section: "Commands" as const, label: t("contextMenu.publish"), description: t("contextMenu.publishHint"), action: "publish" as const }] : []),
     ...pluginCommands.map((command): ContextMenuItem => ({ id: `command:${command.id}`, command: slashName(command), section: "Commands", label: command.title, description: command.title, source: command.plugin, pluginCommand: command })),
   ];
@@ -68,10 +70,10 @@ export function composerContextItems({ capabilities, query, planning, canToggleP
       const skillName = mention.type === "skill" ? mention.value.displayName ?? skillDisplayName(mention.value.name) : undefined;
       return {
         id: mention.type === "plugin" ? `plugin:${mention.value.id}` : `skill:${mention.value.name}`,
-        section: mention.type === "plugin" ? "Plugins" : fromProject(mention) ? "Project" : "Skills",
+        section: mention.type === "plugin" ? isEngineMention(mention.value) ? "Engines" : "Tools" : fromProject(mention) ? "Project" : "Skills",
         label: mention.type === "plugin" ? mention.value.displayName : mention.value.pluginDisplayName ? `${mention.value.pluginDisplayName}: ${skillName}` : skillName!,
         // One that is off here is turned on when picked.
-        description: mention.type === "plugin" && mention.value.off ? t("contextMenu.turnsPluginOn", { description: mention.value.description }) : mention.value.description,
+        description: mention.value.description,
         source: mention.value.marketplaceDisplayName,
         mention,
       };
@@ -79,7 +81,7 @@ export function composerContextItems({ capabilities, query, planning, canToggleP
   ];
 }
 
-export function useComposerContextMenu({ prompt, cursor, input, disabled, capabilities, planning, canTogglePlanning, onFiles, onDesignReference, onTogglePlanning, onCompact, onLater, onPublish, onMention, onChange, onSelectionChange, contextPercent, canPublish, usageLimits, pluginCommands, onPluginCommand }: {
+export function useComposerContextMenu({ prompt, cursor, input, disabled, capabilities, planning, canTogglePlanning, onFiles, onDesignReference, onTogglePlanning, onCompact, onLater, onSaveSkill, onPublish, onMention, onChange, onSelectionChange, contextPercent, canPublish, usageLimits, pluginCommands, onPluginCommand }: {
   prompt: string;
   cursor: number;
   input: RefObject<PromptInput | null>;
@@ -92,6 +94,8 @@ export function useComposerContextMenu({ prompt, cursor, input, disabled, capabi
   onTogglePlanning: () => void;
   onCompact?: () => void;
   onLater?: () => void;
+  /** Asks the agent to save a Skill with the next message. */
+  onSaveSkill?: () => void;
   onPublish?: () => void;
   onMention: (mention: ComposerMention, query?: ComposerMentionQuery) => void;
   onChange: (value: string) => void;
@@ -115,7 +119,7 @@ export function useComposerContextMenu({ prompt, cursor, input, disabled, capabi
   const typed = mentionKey === dismissed ? undefined : candidate;
   const query: ComposerMentionQuery | undefined = typed ?? (openedWith ? { start: cursor, end: cursor, trigger: openedWith, query: "" } : undefined);
   const open = !disabled && Boolean(query);
-  const items = composerContextItems({ capabilities, query, planning, canTogglePlanning, showCompact: Boolean(onCompact), showLater: Boolean(onLater) && !planning, contextPercent, canPublish, pluginCommands: onPluginCommand ? pluginCommands?.slash : undefined });
+  const items = composerContextItems({ capabilities, query, planning, canTogglePlanning, showCompact: Boolean(onCompact), showLater: Boolean(onLater) && !planning, showSaveSkill: Boolean(onSaveSkill) && !planning, contextPercent, canPublish, pluginCommands: onPluginCommand ? pluginCommands?.slash : undefined });
   const selectedIndex = Math.min(selected, Math.max(0, items.length - 1));
 
   useEffect(() => setSelected(0), [query?.start, query?.trigger, query?.query]);
@@ -180,6 +184,7 @@ export function useComposerContextMenu({ prompt, cursor, input, disabled, capabi
     }
     if (item.action === "plan") onTogglePlanning();
     else if (item.action === "publish") onPublish?.();
+    else if (item.action === "skill") onSaveSkill?.();
     else if (item.pluginCommand) onPluginCommand?.(item.pluginCommand);
     input.current?.focus();
   }
@@ -221,7 +226,7 @@ export function useComposerContextMenu({ prompt, cursor, input, disabled, capabi
     "separator",
     ...(canTogglePlanning ? [{ label: t("planMode.mode"), icon: <ClipboardList size="sm" />, checked: planning, onSelect: onTogglePlanning }] : []),
     { label: t("contextMenu.commandsAndSkills"), icon: <Sparkles size="sm" />, shortcut: "/", onSelect: () => openList("/") },
-    ...(capabilities.plugins.length ? [{ label: t("contextMenu.mentionPlugin"), icon: <Plug size="sm" />, shortcut: "@", onSelect: () => openList("@") }] : []),
+    ...(capabilities.plugins.some(offersMention) ? [{ label: t("contextMenu.mentionPlugin"), icon: <Plug size="sm" />, shortcut: "@", onSelect: () => openList("@") }] : []),
   ];
 
   return {
@@ -353,7 +358,7 @@ function ComposerContextMenu({ id, menuRef, trigger, items, selected, onSelect, 
         onMouseEnter={() => onHover(index)}
         onClick={() => onSelect(item)}
       >
-        <span className="composer-context-menu-icon">{item.action === "plan" ? <ClipboardList size="sm" /> : item.action === "compact" ? <FileText size="sm" /> : item.action === "later" ? <Clock size="sm" /> : item.action === "publish" ? <Share2 size="sm" /> : item.mention?.type === "plugin" ? <PluginGlyph plugin={item.mention.value} size={14} /> : item.pluginCommand ? <Plug size="sm" /> : <WandSparkles size="sm" />}</span>
+        <span className="composer-context-menu-icon">{item.action === "plan" ? <ClipboardList size="sm" /> : item.action === "compact" ? <FileText size="sm" /> : item.action === "later" ? <Clock size="sm" /> : item.action === "publish" ? <Share2 size="sm" /> : item.action === "skill" ? <Skill size="sm" /> : item.mention?.type === "plugin" ? <PluginGlyph plugin={item.mention.value} size={14} /> : item.pluginCommand ? <Plug size="sm" /> : <WandSparkles size="sm" />}</span>
         <span className={item.command ? "composer-context-menu-command" : undefined}>{item.command ? `/${item.command}` : item.label}</span>
         <small>{item.command ? item.label : item.description}</small>
       </button>

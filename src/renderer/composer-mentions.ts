@@ -37,14 +37,37 @@ export function skillDisplayName(name: string): string {
   }).join(" ");
 }
 
+/** Words a Skill's folder name can't spell as they're written. */
 const SKILL_DISPLAY_TERMS: Record<string, string> = {
   "2d": "2D",
   "3d": "3D",
   ai: "AI",
   api: "API",
+  cli: "CLI",
+  css: "CSS",
+  fps: "FPS",
   gdscript: "GDScript",
+  glb: "GLB",
+  gltf: "glTF",
+  gpu: "GPU",
+  html: "HTML",
+  hud: "HUD",
+  ios: "iOS",
+  json: "JSON",
   mcp: "MCP",
+  npc: "NPC",
+  pdf: "PDF",
+  qa: "QA",
+  rpg: "RPG",
+  sdk: "SDK",
+  sfx: "SFX",
+  svg: "SVG",
   ui: "UI",
+  url: "URL",
+  ux: "UX",
+  vfx: "VFX",
+  webgl: "WebGL",
+  webgpu: "WebGPU",
 };
 
 export function mentionQuery(value: string, cursor: number): ComposerMentionQuery | undefined {
@@ -68,10 +91,18 @@ export function slashCommandQuery(value: string, cursor: number): ComposerMentio
   return { start: 0, end: cursor, trigger: "/", query: value.slice(1).toLowerCase() };
 }
 
+/** An engine or tools: what a mention helps the agent with. Model services and agents are picked in the model menu. */
+export const offersMention = (plugin: MentionablePlugin): boolean =>
+  !plugin.roles || plugin.roles.includes("engines") || plugin.roles.includes("tools");
+
+/** An engine or platform, which the @ menu lists before tools. */
+export const isEngineMention = (plugin: MentionablePlugin): boolean => Boolean(plugin.roles?.includes("engines"));
+
 export function matchingMentions(capabilities: ConversationCapabilities, query: ComposerMentionQuery): ComposerMention[] {
   const plugins: ComposerMention[] = query.trigger === "@"
     ? capabilities.plugins
-      .filter((plugin) => `${plugin.displayName} ${plugin.id} ${plugin.description}`.toLowerCase().includes(query.query))
+      .filter((plugin) => offersMention(plugin) && `${plugin.displayName} ${plugin.id} ${plugin.description}`.toLowerCase().includes(query.query))
+      .sort((a, b) => Number(isEngineMention(b)) - Number(isEngineMention(a)))
       .map((value) => ({ type: "plugin" as const, value }))
     : [];
   return [...plugins, ...capabilities.skills

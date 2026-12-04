@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -24,7 +24,7 @@ const createPublishApp = existsSync(publishServerModule) && existsSync(publishSe
         dataDirectory: string;
         playOrigin?: string;
         pageOrigin?: string;
-        communityVisitors?: { visitorSecret: string };
+        communityLimits?: { secret: string };
         playMetrics?: { secret: string };
         verifyPublisherToken: (token: string) => Promise<string | undefined>;
       }) => FastifyInstance;
@@ -32,6 +32,60 @@ const createPublishApp = existsSync(publishServerModule) && existsSync(publishSe
   : undefined;
 const describePublishContract = createPublishApp ? describe : describe.skip;
 afterEach(async () => { await Promise.all(apps.splice(0).map((app) => app.close())); });
+
+it("encodes project ZIP filenames even when a name ends with half a surrogate pair", async () => {
+  const daemon = createApp({ dataDirectory: await temporary("ohmygame-build-name-") });
+  apps.push(daemon);
+  const project = await createProject(daemon, "Game 🎮\uD83D");
+  await writeFile(path.join(project.workspacePath, "index.html"), "game");
+  for (const route of ["build", "export"]) {
+    const response = await daemon.inject({ method: "POST", url: `/projects/${project.id}/${route}` });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["content-disposition"]).toBe(`attachment; filename="${encodeURIComponent("Game 🎮�")}.zip"`);
+    expect(response.rawPayload.subarray(0, 2).toString()).toBe("PK");
+  }
+});
+
+it("releases a build ZIP when a response hook replaces its stream", async () => {
+  const dataDirectory = await temporary("ohmygame-build-replace-");
+  const daemon = createApp({ dataDirectory });
+  apps.push(daemon);
+  daemon.addHook("onSend", async (request, reply, payload) => {
+    if (request.routeOptions.url !== "/projects/:projectId/build") return payload;
+    reply.removeHeader("content-length");
+    return "Download unavailable";
+  });
+  const project = await createProject(daemon, "Download");
+  await writeFile(path.join(project.workspacePath, "index.html"), "game");
+  const response = await daemon.inject({ method: "POST", url: `/projects/${project.id}/build` });
+  expect(response.body).toBe("Download unavailable");
+  await vi.waitFor(async () => expect(await readdir(path.join(dataDirectory, "cache", "game-archives"))).toEqual([]));
+});
+
+it("releases the profile's build ZIP when a download disconnects", async () => {
+  const dataDirectory = await temporary("ohmygame-build-disconnect-");
+  const daemon = createApp({ dataDirectory });
+  apps.push(daemon);
+  const url = await daemon.listen({ host: "127.0.0.1", port: 0 });
+  const project = await createProject(daemon, "Download");
+  await writeFile(path.join(project.workspacePath, "index.html"), "game");
+  const media = await open(path.join(project.workspacePath, "clip.mp4"), "wx");
+  try {
+    await media.truncate(16 * 1024 * 1024);
+  } finally {
+    await media.close();
+  }
+  const cache = path.join(dataDirectory, "cache", "game-archives");
+  const download = await fetch(`${url}/projects/${project.id}/build`, { method: "POST" });
+  try {
+    expect(download.status).toBe(200);
+    expect(Number(download.headers.get("content-length"))).toBeGreaterThan(16 * 1024 * 1024);
+    expect(await readdir(cache)).toHaveLength(1);
+  } finally {
+    await download.body?.cancel();
+  }
+  await vi.waitFor(async () => expect(await readdir(cache)).toEqual([]));
+});
 
 describePublishContract("remote publish", () => {
   it("does not expose the removed Plugin marketplace", async () => {
@@ -395,29 +449,26 @@ describePublishContract("remote publish", () => {
     );
   });
 
-  it("likes anonymously through the daemon, restores its credential after restart, and merges at sign-in", async () => {
-    const dataDirectory = await temporary("ohmygame-anonymous-daemon-");
+  it("likes through the daemon only with an account and keeps no anonymous visitor", async () => {
+    const dataDirectory = await temporary("ohmygame-account-likes-daemon-");
+    // A visitor saved by an earlier release is removed at start.
+    await mkdir(dataDirectory, { recursive: true });
+    await writeFile(path.join(dataDirectory, "community-visitor.json"), JSON.stringify({ apiUrl: "https://cloud.example", visitorToken: "old" }));
     const runtime = await testRuntime(dataDirectory);
-    const project = await createProject(runtime.daemon, "Anonymous likes");
+    const project = await createProject(runtime.daemon, "Account likes");
     await writeFile(path.join(project.workspacePath, "index.html"), "Game");
-    const published = (await publishProject(runtime.daemon, project.id)).json();
-    const gameId = published.game.id;
-    const like = (app: FastifyInstance, liked: boolean, accessToken?: string) => app.inject({ method: "PUT", url: `/community/games/${gameId}/like`, payload: { liked, ...(accessToken ? { accessToken } : {}) } });
-    expect((await like(runtime.daemon, true)).json()).toMatchObject({ likeCount: 1, liked: true });
-    expect((await like(runtime.daemon, true)).json()).toMatchObject({ likeCount: 1 });
-    expect((await runtime.daemon.inject({ method: "GET", url: "/community/games?metrics=true" })).json()[0].stats.liked).toBe(true);
-    await runtime.daemon.close();
-    const restarted = createApp({ dataDirectory, publishApiUrl: runtime.apiUrl });
-    apps.push(restarted);
-    expect((await restarted.inject({ method: "GET", url: "/community/games?metrics=true" })).json()[0].stats.liked).toBe(true);
-    expect((await like(restarted, false)).json()).toMatchObject({ likeCount: 0, liked: false });
-    await like(restarted, true);
+    const gameId = (await publishProject(runtime.daemon, project.id)).json().game.id;
+    const like = (liked: boolean, accessToken?: string) => runtime.daemon.inject({ method: "PUT", url: `/community/games/${gameId}/like`, payload: { liked, ...(accessToken ? { accessToken } : {}) } });
+    const signedOut = await like(true);
+    expect(signedOut.statusCode).toBe(401);
+    expect(signedOut.json()).toEqual({ code: "authentication_required", error: "Sign in to like games." });
+    expect((await like(true, token)).json()).toMatchObject({ likeCount: 1, liked: true });
     const headers = { "x-publish-access-token": token };
-    expect((await restarted.inject({ method: "GET", url: "/community/games?metrics=true", headers })).json()[0].stats).toMatchObject({ likeCount: 1, liked: true });
-    expect((await restarted.inject({ method: "GET", url: "/community/games?metrics=true" })).json()[0].stats).toMatchObject({ likeCount: 1 });
-    expect((await restarted.inject({ method: "GET", url: "/community/games?metrics=true" })).json()[0].stats.liked).not.toBe(true);
-    expect((await like(restarted, false)).json()).toMatchObject({ likeCount: 1, liked: false });
-    expect((await like(restarted, false, token)).json()).toMatchObject({ likeCount: 0, liked: false });
+    expect((await runtime.daemon.inject({ method: "GET", url: "/community/games?metrics=true", headers })).json()[0].stats).toMatchObject({ likeCount: 1, liked: true });
+    const publicStats = (await runtime.daemon.inject({ method: "GET", url: "/community/games?metrics=true" })).json()[0].stats;
+    expect(publicStats.likeCount).toBe(1);
+    expect(publicStats.liked).not.toBe(true);
+    expect(existsSync(path.join(dataDirectory, "community-visitor.json"))).toBe(false);
   });
 
   it("unpublishes remote works without deleting local files and can publish the same artifact again", async () => {
@@ -550,13 +601,22 @@ describePublishContract("remote publish", () => {
     const runtime = await testRuntime();
     const project = await createProject(runtime.daemon, "Private token");
     await writeFile(path.join(project.workspacePath, "index.html"), "safe");
+    const workspaceFiles = async () => (await readdir(project.workspacePath, { recursive: true, withFileTypes: true }))
+      .filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)).sort();
+    const expected = new Set(await workspaceFiles());
+    // The first publish saves the deployment in the project settings.
+    expected.add(path.join(project.workspacePath, ".ohmygame", "settings.json"));
     const response = await publishProject(runtime.daemon, project.id);
     const metadata = await readFile(path.join(path.dirname(project.workspacePath), "project.json"), "utf8");
     const artifact = await readFile(path.join(runtime.publishData, "artifacts", response.json().deployment.id, "index.html"), "utf8");
 
     expect(metadata).not.toContain(token);
     expect(artifact).not.toContain(token);
-    expect(await readdir(project.workspacePath)).toEqual(["index.html"]);
+    const after = await workspaceFiles();
+    expect(after).toEqual([...expected].sort());
+    for (const file of after) expect(await readFile(file, "utf8")).not.toContain(token);
+    const shipped = path.join(runtime.publishData, "artifacts", response.json().deployment.id);
+    expect(await readdir(shipped)).toEqual(["index.html"]);
   });
 });
 
@@ -574,7 +634,7 @@ async function testRuntime(dataDirectory = undefined as string | undefined, publ
   const publishData = await temporary("ohmygame-publish-server-");
   const publishServer = createPublishApp!({
     playMetrics: { secret: "test-only-play-metrics-secret-at-least-32" },
-    communityVisitors: { visitorSecret: "test-only-community-secret-at-least-32-characters" },
+    communityLimits: { secret: "test-only-community-secret-at-least-32-characters" },
     dataDirectory: publishData,
     playOrigin: "http://localhost:43130",
     pageOrigin: "https://site.test",

@@ -83,6 +83,8 @@ describe("project return navigation", () => {
   it.each([
     ["#/", "Home"],
     ["#/community/games", "Community"],
+    ["#/skills", "Skills"],
+    ["#/skills/global/hit-feel", "Skills"],
     ["#/plugins", "Plugins"],
     ["#/plugins/plugin", "Plugins"],
   ])(
@@ -173,12 +175,11 @@ describe("project return navigation", () => {
   });
 
   it("keeps the Plugins tab in the address and as the project entry", async () => {
-    // Mine became Installed's Made by you group.
     await mount("#/plugins?tab=mine");
-    expect(window.location.hash).toBe("#/plugins?tab=installed");
-    expect(navigation.route).toEqual({ page: "plugins", tab: "installed" });
+    expect(window.location.hash).toBe("#/plugins?tab=mine");
+    expect(navigation.route).toEqual({ page: "plugins", tab: "mine" });
     await navigate(conversationHash("project", "chat", "design"));
-    expect(navigation.projectReturnTo).toBe("#/plugins?tab=installed");
+    expect(navigation.projectReturnTo).toBe("#/plugins?tab=mine");
   });
 
   it("opens Discover at a link's section once, though the browser reports the change twice", async () => {
@@ -194,11 +195,29 @@ describe("project return navigation", () => {
     expect(navigation.route).toEqual({ page: "plugins", section: "agent" });
   });
 
+  it("opens Providers filtered to a link's kind once, trims the address, and resets on a plain Providers visit", async () => {
+    await mount("#/projects/project");
+    await act(async () => {
+      const changed = new Promise<void>((resolve) => window.addEventListener("hashchange", () => resolve(), { once: true }));
+      window.location.hash = "#/settings/providers?kind=video";
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      await changed;
+    });
+    expect(window.location.hash).toBe("#/settings/providers");
+    expect(navigation.route).toEqual({ page: "settings", section: "providers", kind: "video" });
+    await act(async () => navigation.navigate(settingsHash("providers"), { replace: true, state: historyState() }));
+    expect(navigation.route).toEqual({ page: "settings", section: "providers" });
+  });
+
   it("keeps an installed plugin selected in its canonical address", async () => {
     const hash = "#/plugins/acme%2Fmaker?tab=installed";
     await mount(hash);
     expect(window.location.hash).toBe(hash);
     expect(navigation.route).toEqual({ page: "plugins", pluginId: "acme/maker", tab: "installed" });
+    // One opened from Mine keeps that tab too.
+    await navigate("#/plugins/personal%2Fnotes?tab=mine");
+    expect(window.location.hash).toBe("#/plugins/personal%2Fnotes?tab=mine");
+    await navigate(hash);
     await navigate(projectHash("project"));
     expect(navigation.projectReturnTo).toBe(hash);
   });

@@ -37,7 +37,7 @@ function QueueRow({ item, disabled, prioritizeOnly, onEdit, onSteer, onRemove }:
     <div className="message-queue-row">
       <CornerDownRight className="message-queue-marker" size="xs" aria-hidden="true" />
       <span className="message-queue-text" title={item.prompt}>
-        {item.prompt || `${item.images.length} image${item.images.length === 1 ? "" : "s"}`}
+        {item.prompt || item.contexts?.map((context) => context.label).join(" · ") || `${item.images.length} image${item.images.length === 1 ? "" : "s"}`}
       </span>
       <div className="message-queue-actions">
         <button

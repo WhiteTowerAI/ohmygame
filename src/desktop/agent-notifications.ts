@@ -63,7 +63,12 @@ export class AgentNotifications {
     if (this.#running) return;
     this.#running = true;
     const tick = async () => {
-      await this.poll();
+      try {
+        await this.poll();
+      } catch (cause) {
+        // Whatever a badge or a notification threw, missing the rest would be worse.
+        this.host.log?.(`The notice poll failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
       if (this.#running) this.#timer = setTimeout(() => void tick(), this.pollMs);
     };
     void tick();
@@ -255,15 +260,22 @@ export function waitingDotBitmap(size = 16): Buffer {
 /**
  * A small accent dot over the original icon. Tray icons are too small for a
  * readable number, so the exact count is included in the tray tooltip.
+ *
+ * `width` and `height` are the bitmap's pixel dimensions, which grow with
+ * Windows display scaling (for example 24×24 at 150%). A mismatched bitmap
+ * returns `undefined` so a bad icon costs the badge rather than notifications.
  */
-export function trayBadgeBitmap(base: Buffer, { width, height }: { width: number; height: number }): Buffer {
+export function trayBadgeBitmap(base: Buffer, { width, height }: { width: number; height: number }): Buffer | undefined {
+  if (width <= 0 || height <= 0) return undefined;
   const pixels = Buffer.from(base);
-  if (pixels.length !== width * height * 4) throw new Error("Invalid tray icon bitmap");
-  const centerX = width - 4;
-  const centerY = 4;
-  for (let y = Math.max(0, centerY - 3); y <= Math.min(height - 1, centerY + 3); y += 1) {
-    for (let x = Math.max(0, centerX - 3); x <= Math.min(width - 1, centerX + 3); x += 1) {
-      if (Math.hypot(x + 0.5 - centerX, y + 0.5 - centerY) > 3) continue;
+  if (pixels.length !== width * height * 4) return undefined;
+  const scale = Math.min(width, height) / 16;
+  const centerX = width - 4 * scale;
+  const centerY = 4 * scale;
+  const radius = 3 * scale;
+  for (let y = Math.max(0, Math.floor(centerY - radius)); y <= Math.min(height - 1, Math.ceil(centerY + radius)); y += 1) {
+    for (let x = Math.max(0, Math.floor(centerX - radius)); x <= Math.min(width - 1, Math.ceil(centerX + radius)); x += 1) {
+      if (Math.hypot(x + 0.5 - centerX, y + 0.5 - centerY) > radius) continue;
       const at = (y * width + x) * 4;
       pixels[at] = 0x4d;
       pixels[at + 1] = 0x48;

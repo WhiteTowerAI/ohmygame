@@ -8,6 +8,7 @@ import { pluginMentionToken } from "../src/shared/plugins.js";
 import { PluginServices } from "../src/daemon/plugin-services.js";
 import { releaseMessage } from "../src/daemon/plugin-releases.js";
 import { createPluginArchive } from "../src/daemon/publish/archive.js";
+import { bundledWithStudios } from "./studio-plugins.js";
 
 /** The Godot release the app ships, as pinned in the lock. */
 const GODOT = (JSON.parse(await readFile("config/preinstalled-plugins.json", "utf8")) as { plugins: Array<{ pluginId: string; release: { version: string } }> })
@@ -283,7 +284,7 @@ describe("plugin catalog API", () => {
 
   it("lists a project's plugins and turns one on there, starting its ohmygame.json", async () => {
     const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-project-plugins-api-"));
-    const app = createApp({ dataDirectory });
+    const app = createApp({ dataDirectory, bundledPluginsDirectory: await bundledWithStudios() });
     apps.push(app);
     await app.ready();
     const ids = (view: { plugins: Array<{ id: string }> }) => view.plugins.map((plugin) => plugin.id);
@@ -479,6 +480,16 @@ describe("plugin catalog API", () => {
     apps.push(app);
     await app.ready();
     await addPlugin(app, source);
+    // A plugin that only adds Skills, for general and Godot projects, as Game Studio was.
+    const studio = await mkdtemp(path.join(tmpdir(), "ohmygame-plugin-mention-studio-"));
+    await mkdir(path.join(studio, ".ohmygame-plugin"), { recursive: true });
+    await mkdir(path.join(studio, "skills", "studio-plan"), { recursive: true });
+    await writeFile(path.join(studio, "skills", "studio-plan", "SKILL.md"), "---\nname: studio-plan\ndescription: Plan a game.\n---\n");
+    await writeFile(path.join(studio, ".ohmygame-plugin", "plugin.json"), JSON.stringify({
+      id: "acme/studio", version: "1.0.0", engines: { "ohmygame-api": "^2.0.0" }, displayName: "Studio", description: "Studio",
+      appliesTo: ["general", "godot-game"], contributes: { skills: "./skills/" },
+    }));
+    await addPlugin(app, studio);
     const mentionIds = async (type: string) => {
       const project = (await app.inject({ method: "POST", url: "/projects", payload: { type } })).json();
       const conversation = (await app.inject({ method: "POST", url: `/projects/${project.id}/conversations` })).json();
@@ -491,42 +502,45 @@ describe("plugin catalog API", () => {
 
     expect(await mentionIds("web-game")).toContain("acme/web-only");
     expect(await mentionIds("general")).not.toContain("acme/web-only");
-    expect(await mentionIds("general")).toContain("ohmygame/game-studio");
-    expect(await mentionIds("godot-game")).toContain("ohmygame/game-studio");
-    expect(await mentionIds("web-game")).not.toContain("ohmygame/game-studio");
+    expect(await mentionIds("general")).toContain("acme/studio");
+    expect(await mentionIds("godot-game")).toContain("acme/studio");
+    expect(await mentionIds("web-game")).not.toContain("acme/studio");
     const home = (await app.inject({ method: "GET", url: "/composer/capabilities?locale=zh-CN" })).json();
     expect(home.plugins).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: "acme/web-only", icon: { type: "asset", path: "./icon.svg" }, iconRevision: expect.any(String) }),
-      // Home knows no project yet, so it offers each with what it suits; a mention keeps its old form.
-      expect.objectContaining({ id: "ohmygame/web-game-studio", name: "web-game-studio", marketplaceId: "ohmygame", marketplaceDisplayName: "OhMyGame", projectTypes: ["web-game"] }),
-      expect.objectContaining({ id: "ohmygame/game-studio", projectTypes: ["general", "godot-game"] }),
-      // One off in every project is offered too; preinstalled network access still needs consent.
-      expect.objectContaining({ id: "ohmygame/unity", off: true }),
+      // Home knows no project yet, so it offers each with what it suits.
+      expect.objectContaining({ id: "acme/studio", projectTypes: ["general", "godot-game"] }),
+      // One off in every project is offered too, its mention in the old form; preinstalled network access still needs consent.
+      expect.objectContaining({ id: "ohmygame/unity", name: "unity", marketplaceId: "ohmygame", marketplaceDisplayName: "OhMyGame", off: true }),
       expect.objectContaining({ id: "ohmygame/unreal-engine", off: true }),
     ]));
     expect(home.plugins.find((plugin: { id: string }) => plugin.id === "ohmygame/unreal-engine")).toHaveProperty("asks", ["network:127.0.0.1", "network:localhost"]);
+    // Each says what it is, so the composer offers engines and tools, not model services.
+    const roles = (id: string) => home.plugins.find((plugin: { id: string }) => plugin.id === id)?.roles;
+    expect([roles("ohmygame/unity"), roles("acme/studio"), roles("ohmygame/meshy"), roles("ohmygame/pixellab")])
+      .toEqual([["engines"], ["tools"], ["models"], ["models", "tools"]]);
     // Plugins that add a project type are picked as the type instead.
     expect(home.plugins.map((plugin: { id: string }) => plugin.id)).not.toContain("ohmygame/godot");
     // One turned off in every project is offered as off, and its Skills aren't.
-    expect(home.skills.map((skill: { name: string }) => skill.name)).toContain("game-studio");
-    await app.inject({ method: "PUT", url: "/plugin-store/ohmygame/game-studio/every-project", payload: { on: false } });
+    expect(home.skills.map((skill: { name: string }) => skill.name)).toContain("studio-plan");
+    await app.inject({ method: "PUT", url: "/plugin-store/acme/studio/every-project", payload: { on: false } });
     const off = (await app.inject({ method: "GET", url: "/composer/capabilities" })).json();
-    expect(off.plugins).toEqual(expect.arrayContaining([expect.objectContaining({ id: "ohmygame/game-studio", off: true })]));
-    expect(off.skills.map((skill: { name: string }) => skill.name)).not.toContain("game-studio");
-    // A prompt can't mention one that is off in its project; the composer turns it on first.
+    expect(off.plugins).toEqual(expect.arrayContaining([expect.objectContaining({ id: "acme/studio", off: true })]));
+    expect(off.skills.map((skill: { name: string }) => skill.name)).not.toContain("studio-plan");
+    // A prompt can't mention one that is off in its project.
     const mention = { name: "unity", marketplaceId: "ohmygame", displayName: "Unity" };
     const story = (await app.inject({ method: "POST", url: "/projects", payload: { type: "web-game" } })).json();
     const storyConversation = (await app.inject({ method: "POST", url: `/projects/${story.id}/conversations` })).json();
     const refused = await app.inject({ method: "POST", url: `/projects/${story.id}/conversations/${storyConversation.id}/turns`, payload: { prompt: `${pluginMentionToken(mention)} build`, mentions: [mention] } });
     expect(refused.statusCode).toBe(409);
     expect(refused.json().error).toContain("Turn Unity on in this project first");
-    // In a project, one that is off there is marked so.
-    await app.inject({ method: "PUT", url: "/plugin-store/ohmygame/game-studio/every-project", payload: { on: true } });
+    // A project offers only what's on in it.
+    await app.inject({ method: "PUT", url: "/plugin-store/acme/studio/every-project", payload: { on: true } });
     const general = (await app.inject({ method: "POST", url: "/projects", payload: { type: "general" } })).json();
     const generalConversation = (await app.inject({ method: "POST", url: `/projects/${general.id}/conversations` })).json();
     const offered = (await app.inject({ method: "GET", url: `/projects/${general.id}/conversations/${generalConversation.id}/capabilities` })).json().plugins;
-    expect(offered.find((plugin: { id: string }) => plugin.id === "ohmygame/unity")).toMatchObject({ off: true });
-    expect(offered.find((plugin: { id: string }) => plugin.id === "ohmygame/game-studio").off).toBeUndefined();
+    expect(offered.map((plugin: { id: string }) => plugin.id)).not.toContain("ohmygame/unity");
+    expect(offered.find((plugin: { id: string }) => plugin.id === "acme/studio").off).toBeUndefined();
   });
 
   it("reads only a registered Skill file from an installed plugin", async () => {
@@ -617,7 +631,6 @@ describe("plugin catalog API", () => {
     expect(store.map(fields)).toEqual(expect.arrayContaining([
       { id: "ohmygame/aseprite", everyProject: false, beta: true, categories: ["art"], enabled: true },
       { id: "ohmygame/blender", everyProject: false, beta: true, categories: ["3d"], enabled: true },
-      { id: "ohmygame/game-studio", everyProject: true, beta: true, categories: ["workflow", "design"], enabled: true },
       { id: "ohmygame/unity", everyProject: false, beta: true, categories: ["engine"], enabled: true },
       { id: "ohmygame/godot", everyProject: false, beta: true, categories: ["engine"], enabled: true },
     ]));

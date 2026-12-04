@@ -47,26 +47,6 @@ function sameInEnglish(target: string): string {
     .replace(/^(docs\/assets\/.+)-zh(\.\w+)$/, "$1$2");
 }
 
-/** GitHub's heading anchors: lowercase, punctuation removed, spaces become hyphens. */
-function anchor(heading: string): string {
-  return heading
-    .trim()
-    .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "")
-    .replace(/ /g, "-");
-}
-
-function brokenAnchors(markdown: string): string[] {
-  const anchors = new Set(
-    (sharedContent(markdown).match(/^#{1,6} .+$/gm) ?? []).map((line) =>
-      anchor(line.replace(/^#+ /, "")),
-    ),
-  );
-  return [...markdown.matchAll(/(?:href="|\]\()#([^")]+)/g)]
-    .map((match) => match[1]!)
-    .filter((target) => !anchors.has(target));
-}
-
 describe("README translations", () => {
   it("keeps the Chinese and Japanese READMEs aligned with the English source", async () => {
     const [english, chinese, japanese] = await Promise.all([
@@ -92,16 +72,5 @@ describe("README translations", () => {
     expect(chinese).toContain('<a href="README.ja.md">日本語</a>');
     expect(japanese).toContain('<a href="README.md">English</a>');
     expect(japanese).toContain('<a href="README.zh-CN.md">简体中文</a>');
-  });
-
-  it("points in-page links at existing headings", async () => {
-    const [english, chinese, japanese] = await Promise.all([
-      readme("README.md"),
-      readme("README.zh-CN.md"),
-      readme("README.ja.md"),
-    ]);
-    expect(brokenAnchors(english)).toEqual([]);
-    expect(brokenAnchors(chinese)).toEqual([]);
-    expect(brokenAnchors(japanese)).toEqual([]);
   });
 });

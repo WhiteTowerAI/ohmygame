@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { getWorkspaceMedia, listWorkspaceFiles, readWorkspaceFile } from "../src/daemon/workspace.js";
-import { deleteAssetMetadata, renameAssetMetadata, writeAssetMetadata } from "../src/daemon/asset-metadata.js";
+import { readProjectAssets, registerProjectAsset, removeProjectAssets, renameProjectAssets } from "../src/daemon/project-assets.js";
 
 describe("workspace inspection", () => {
   it("lists immediate children without descending into nonempty or excluded folders", async () => {
@@ -118,25 +118,135 @@ describe("workspace inspection", () => {
     ]);
   });
 
-  it("leaves Asset metadata it can't read unchanged instead of replacing it", async () => {
+  it("leaves asset records it can't read unchanged instead of replacing them", async () => {
     const workspace = await mkdtemp(path.join(tmpdir(), "ohmygame-workspace-"));
     await mkdir(path.join(workspace, "assets"));
-    await mkdir(path.join(workspace, ".data"));
+    await mkdir(path.join(workspace, ".ohmygame"));
     await writeFile(path.join(workspace, "assets", "image.webp"), "image");
-    const file = path.join(workspace, ".data", "assets.json");
+    const file = path.join(workspace, ".ohmygame", "assets.json");
     for (const unreadable of [
-      JSON.stringify({ version: 2, prompts: { "assets/image.webp": "A forest shrine" } }),
-      "{ \"version\": 1, <<<<<<< HEAD",
+      JSON.stringify({ version: 3, assets: {} }),
+      JSON.stringify({ version: 2, assets: { image: { path: "assets/image.webp" } } }),
+      "{ \"version\": 2, <<<<<<< HEAD",
     ]) {
       await writeFile(file, unreadable);
       // Each change still goes through, recording nothing, so nothing around it is left half done.
-      await writeAssetMetadata(workspace, "assets/other.webp", { prompt: "A lake" });
-      await renameAssetMetadata(workspace, "assets/image.webp", "assets/moved.webp");
-      await expect(deleteAssetMetadata(workspace, "assets/image.webp")).resolves.toEqual([]);
+      await expect(registerProjectAsset(workspace, { name: "other.webp", path: "assets/other.webp", prompt: "A lake" }, true)).resolves.toBeUndefined();
+      await renameProjectAssets(workspace, "assets/image.webp", "assets/moved.webp");
+      await expect(removeProjectAssets(workspace, "assets/image.webp")).resolves.toEqual({ ids: [], previews: [] });
+      await expect(readProjectAssets(workspace)).rejects.toThrow(".ohmygame/assets.json");
       expect(await readFile(file, "utf8")).toBe(unreadable);
       // Reading still works; it only knows nothing of the file's records.
       await expect(listWorkspaceFiles(workspace, "assets")).resolves.toEqual([{ path: "assets/image.webp", size: 5, mediaType: "image" }]);
     }
+  });
+
+  it("records a file once, keeping its id and name while newer details replace older ones", async () => {
+    const workspace = await mkdtemp(path.join(tmpdir(), "ohmygame-workspace-"));
+    const first = await registerProjectAsset(workspace, { name: "Hero", path: "art/hero.png", prompt: "A knight", origin: "generated" });
+    const again = await registerProjectAsset(workspace, { name: "hero.png", path: "art/hero.png", prompt: "A knight in red" });
+    expect(again).toEqual({ id: first.id, asset: { name: "Hero", path: "art/hero.png", prompt: "A knight in red", origin: "generated" } });
+    await renameProjectAssets(workspace, "art", "media");
+    expect((await readProjectAssets(workspace)).assets[first.id]).toMatchObject({ name: "Hero", path: "media/hero.png" });
+    // A long new name is cut to fit, and a record left at the destination by a file deleted outside the app goes.
+    const stale = await registerProjectAsset(workspace, { name: "old.glb", path: "media/old.glb", model3d: { forwardAxis: "+X" } });
+    await expect(renameProjectAssets(workspace, "media/hero.png", "media/old.glb")).resolves.toBe(true);
+    await expect(renameProjectAssets(workspace, "media/unrecorded.png", "media/other.png")).resolves.toBe(false);
+    const long = `${"a".repeat(240)}.png`;
+    await registerProjectAsset(workspace, { name: "b.png", path: "media/b.png" });
+    await renameProjectAssets(workspace, "media/b.png", `media/${long}`);
+    const { assets } = await readProjectAssets(workspace);
+    expect(assets[stale.id]).toBeUndefined();
+    expect(Object.values(assets).map((asset) => [...asset.name].length)).toEqual([4, 200]);
+    await renameProjectAssets(workspace, "media/old.glb", "media/hero.png");
+    await removeProjectAssets(workspace, `media/${long}`);
+    await expect(removeProjectAssets(workspace, "media")).resolves.toEqual({ ids: [first.id], previews: [] });
+    expect((await readProjectAssets(workspace)).assets).toEqual({});
+  });
+
+  it("refuses an asset the registry can't hold, leaving the file readable", async () => {
+    const workspace = await mkdtemp(path.join(tmpdir(), "ohmygame-workspace-"));
+    const assets = Object.fromEntries(Array.from({ length: 10_000 }, (_, index) => [`a${index}`, { name: `${index}.png`, path: `media/${index}.png` }]));
+    await mkdir(path.join(workspace, ".ohmygame"));
+    await writeFile(path.join(workspace, ".ohmygame", "assets.json"), JSON.stringify({ version: 2, assets }));
+    await expect(registerProjectAsset(workspace, { name: "one more.png", path: "media/one more.png" })).rejects.toMatchObject({ statusCode: 409 });
+    expect(Object.keys((await readProjectAssets(workspace)).assets)).toHaveLength(10_000);
+  });
+
+  describe("moves version 1 asset records into one registry", () => {
+    const setup = async (files: Record<string, unknown>) => {
+      const workspace = await mkdtemp(path.join(tmpdir(), "ohmygame-workspace-"));
+      for (const [file, value] of Object.entries(files)) {
+        await mkdir(path.dirname(path.join(workspace, file)), { recursive: true });
+        await writeFile(path.join(workspace, file), typeof value === "string" ? value : JSON.stringify(value));
+      }
+      return workspace;
+    };
+    const exists = (file: string) => access(file).then(() => true, () => false);
+
+    it("merges the canvas manifest and the records kept by path, keeping canvas ids", async () => {
+      const workspace = await setup({
+        ".ohmygame/assets.json": {
+          version: 1,
+          prompts: { "art/hero.png": "Old prompt", "art/rock.png": "A rock" },
+          origins: { "art/hero.png": "generated", "art/rock.png": "uploaded" },
+          purposes: { "art/rock.png": "reference" },
+          previews: { "art/hero.png": ".ohmygame/asset-previews/hero.jpg" },
+          axes: { "art/knight.glb": "+X" },
+        },
+        "canvas/assets.json": { version: 1, assets: { hero: { name: "Hero", path: "art/hero.png", prompt: "Canvas prompt", libraryAssetId: "old" } } },
+        "canvas/schemas/assets.schema.json": "{}",
+        "canvas/AGENTS.md": "# Canvas workspace\n\n- assets.json maps asset IDs to names.\n",
+      });
+      const { assets } = await readProjectAssets(workspace);
+      expect(assets.hero).toEqual({ name: "Hero", path: "art/hero.png", prompt: "Canvas prompt", origin: "generated", preview: ".ohmygame/asset-previews/hero.jpg" });
+      expect(Object.values(assets)).toEqual(expect.arrayContaining([
+        { name: "rock.png", path: "art/rock.png", prompt: "A rock", origin: "uploaded", purpose: "reference" },
+        { name: "knight.glb", path: "art/knight.glb", model3d: { forwardAxis: "+X" } },
+      ]));
+      expect(Object.keys(assets)).toHaveLength(3);
+      expect(JSON.parse(await readFile(path.join(workspace, ".ohmygame/assets.json"), "utf8"))).toEqual({ version: 2, assets });
+      expect(await exists(path.join(workspace, "canvas/assets.json"))).toBe(false);
+      expect(await exists(path.join(workspace, "canvas/schemas/assets.schema.json"))).toBe(false);
+      const guide = await readFile(path.join(workspace, "canvas/AGENTS.md"), "utf8");
+      expect(guide).toMatch(/^# Canvas workspace\n\n- assets.json maps asset IDs to names.\n\n## Asset records\n/);
+      expect(guide).toContain(".ohmygame/assets.json");
+    });
+
+    it("moves either file alone and writes nothing for a project with neither", async () => {
+      const recordsOnly = await setup({ ".ohmygame/assets.json": { version: 1, prompts: { "a.png": "A" }, previews: {}, libraryAssets: {} } });
+      expect(Object.values((await readProjectAssets(recordsOnly)).assets)).toEqual([{ name: "a.png", path: "a.png", prompt: "A" }]);
+      const canvasOnly = await setup({ "canvas/assets.json": { version: 1, assets: { a: { name: "A", path: "a.png" } } } });
+      expect((await readProjectAssets(canvasOnly)).assets).toEqual({ a: { name: "A", path: "a.png" } });
+      expect(JSON.parse(await readFile(path.join(canvasOnly, ".ohmygame/assets.json"), "utf8")).version).toBe(2);
+      const empty = await setup({});
+      expect((await readProjectAssets(empty)).assets).toEqual({});
+      expect(await exists(path.join(empty, ".ohmygame/assets.json"))).toBe(false);
+    });
+
+    it("leaves both files as they are when either can't be read", async () => {
+      const records = JSON.stringify({ version: 1, prompts: { "a.png": "A" } });
+      for (const files of [
+        { ".ohmygame/assets.json": records, "canvas/assets.json": "{ <<<<<<< HEAD" },
+        { ".ohmygame/assets.json": records, "canvas/assets.json": JSON.stringify({ version: 2, assets: {} }) },
+        { ".ohmygame/assets.json": JSON.stringify({ version: 1, prompts: { "a.png": 7 } }), "canvas/assets.json": JSON.stringify({ version: 1, assets: {} }) },
+        { ".ohmygame/assets.json": JSON.stringify({ version: 1, prompts: {}, previews: null }) },
+        { "canvas/assets.json": JSON.stringify({ version: 1, assets: {}, notes: "kept by a newer version" }) },
+        { "canvas/assets.json": JSON.stringify({ version: 1, assets: { a: null } }) },
+      ]) {
+        const workspace = await setup(files);
+        await expect(readProjectAssets(workspace)).rejects.toThrow();
+        for (const [file, text] of Object.entries(files)) expect(await readFile(path.join(workspace, file), "utf8")).toBe(text);
+      }
+    });
+
+    it("doesn't follow a canvas folder that links to another project", async () => {
+      const other = await setup({ "canvas/assets.json": { version: 1, assets: { a: { name: "A", path: "a.png" } } } });
+      const workspace = await setup({});
+      await symlink(path.join(other, "canvas"), path.join(workspace, "canvas"), process.platform === "win32" ? "junction" : "dir");
+      await expect(readProjectAssets(workspace)).rejects.toThrow("symbolic links");
+      expect(await exists(path.join(other, "canvas/assets.json"))).toBe(true);
+    });
   });
 
   it("reads bounded text and reports binary files", async () => {

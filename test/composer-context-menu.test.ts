@@ -20,6 +20,14 @@ describe("unified composer context menu", () => {
     expect(composerContextItems(options)).toEqual(composerContextItems({ ...options, query: mentionQuery("/", 1) }));
   });
 
+  it("offers engines, then tools, but not model services or agents, which the model menu picks", () => {
+    const plugin = (name: string, roles: Array<"engines" | "agents" | "models" | "tools">) => ({ id: `local/${name}`, name, displayName: name, description: name, marketplaceId: "local", marketplaceDisplayName: "Local", roles });
+    const capabilities = { plugins: [plugin("art", ["tools"]), plugin("cli", ["agents"]), plugin("engine", ["engines"]), plugin("gateway", ["models"]), plugin("sprites", ["models", "tools"])], skills: [] };
+    expect(composerContextItems({ ...options, capabilities, query: mentionQuery("@", 1) }).map(({ id, section }) => `${section} ${id}`))
+      .toEqual(["Engines plugin:local/engine", "Tools plugin:local/art", "Tools plugin:local/sprites"]);
+    expect(i18next.t("contextMenu.section.Tools")).toBe("Tools");
+  });
+
   it("searches skills alongside plugins", () => {
     expect(composerContextItems({ ...options, query: mentionQuery("@design", 7) }).map((item) => item.id)).toEqual(["skill:game-design"]);
     expect(composerContextItems({ ...options, query: mentionQuery("@unknown", 8) })).toEqual([]);
@@ -41,6 +49,11 @@ describe("unified composer context menu", () => {
     expect(composerContextItems({ ...options, query: mentionQuery("/design", 7), showCompact: true }).map((item) => item.id)).toEqual(["skill:game-design"]);
   });
 
+  it("offers Save as Skill where the composer can, but not while planning", () => {
+    expect(composerContextItems({ ...options, query: mentionQuery("/sk", 3), showSaveSkill: true }).map((item) => item.id)).toEqual(["skill"]);
+    expect(composerContextItems({ ...options, query: mentionQuery("/sk", 3) })).toEqual([]);
+  });
+
   it("matches slash commands by their stable IDs in Chinese", async () => {
     const previousLanguage = i18next.language;
     await i18next.changeLanguage("zh-CN");
@@ -48,6 +61,7 @@ describe("unified composer context menu", () => {
       expect(composerContextItems({ ...options, query: mentionQuery("/plan", 5), showCompact: true }).map((item) => item.id)).toEqual(["plan"]);
       expect(composerContextItems({ ...options, query: mentionQuery("/compact", 8), showCompact: true }).map((item) => item.id)).toEqual(["compact"]);
       expect(composerContextItems({ ...options, query: mentionQuery("/pub", 4), canPublish: true }).map((item) => item.id)).toEqual(["publish"]);
+      expect(composerContextItems({ ...options, query: mentionQuery("/skill", 6), showSaveSkill: true }).map((item) => [item.id, item.label])).toEqual([["skill", "存成技能"]]);
     } finally {
       await i18next.changeLanguage(previousLanguage);
     }
