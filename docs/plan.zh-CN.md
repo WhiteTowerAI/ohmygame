@@ -335,7 +335,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 [评估](evaluation.zh-CN.md#4-我的建议)说可以开始自用。维护者用之前，我先当一回用户把路走一遍，把能修的修掉；再补对一部分人挡路的。旧版照旧只读。
 
-- [ ] **1. 代用一轮**：在系统临时目录里，只用网页（截图看）和真 Claude Code、Codex 各做一个游戏：一个 Phaser、一个 Godot；生成用 Codex Image。把每一处卡住、绕路、看不懂的记进 `experiments/M10-dogfood/RESULT.md`，按影响排序。
+- [x] **1. 代用一轮**：在系统临时目录里，只用网页（截图看）和真 Claude Code、Codex 各做一个游戏：一个 Phaser、一个 Godot；生成用 Codex Image。把每一处卡住、绕路、看不懂的记进 `experiments/M10-dogfood/RESULT.md`，按影响排序。2026-12-05 两组都做出能玩的游戏（226 s、273 s）；最大的问题是「Game」不跟着文件变、Godot 模板要在终端装、Claude Code 问了 9 次，见 [结果](../experiments/M10-dogfood/RESULT.md)。
 - [ ] **2. 修代用的问题**：第 1 项里排在前面的，一项一个提交；改完重走对应的那一步。
 - [ ] **3. 没装 Agent 的引导**：本机没有 Claude Code、Codex 时，对话页和 `omg setup` 说怎么装（官方的安装命令和链接，不替人装），装好以后不用重启引擎就能用。
 - [ ] **4. 示例游戏**：`omg new --example <名字>` 和新建对话框里的「示例」，从 ohmygame-examples 的发布下载（校验 SHA-256），和模板并列；不联网时说清楚。
