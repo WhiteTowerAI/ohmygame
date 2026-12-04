@@ -177,7 +177,8 @@ docs/              本计划、decisions.md（记决定和原因）
 | 里程碑 | 状态 |
 | --- | --- |
 | M0 | 完成（2026-12-04）：协议、引擎、Rust 命令行、TS 客户端、31 个测试、CI；H3 第一组数据见 [experiments/H3](../experiments/H3/RESULT.md) |
-| M1 | 进行中 |
+| M1 | 完成（2026-12-04）：旧版桥接、`omg mcp`、Skill、H1 第一轮成立 |
+| M2 | 下一步：项目和试玩（任务见下） |
 
 每次开工先看这里：做完一项就勾上，并在同一个提交里更新。下一项永远是第一个没勾的。
 
@@ -190,5 +191,5 @@ docs/              本计划、decisions.md（记决定和原因）
 - [x] **5. `omg mcp`**：Rust 写的 stdio MCP 适配，工具来自目录，调用走引擎；给 Codex 用。2026-12-04 用 codex-cli 0.172.0 实测通过；`codex exec` 下要给服务器配 `default_tools_approval_mode = "approve"`，否则非只读工具会被拒。
 - [x] **6. `omg` Skill 和安装**：一个 Skill 教 Agent 用 `omg`；`omg setup claude|codex` 装 Skill（Codex 另配 MCP）。Skill 在 `skills/ohmygame/`，编进二进制；H1 会对比有没有它。
 - [x] **7. 真机验证**：在临时目录里做一次真生成（图片）。2026-12-04 完成：全新数据目录默认用 Codex Image（本机 Codex CLI），不用导入设置；冷启动到 `omg projects` 2.6 s，生图 2 分 13 秒。
-- [ ] **8. H1 第一轮**：Claude Code 走命令行、Codex 走 MCP，各做同一个小游戏，记下花费、步数、卡住的地方；写 `experiments/H1/RESULT.md`。
-- [ ] **9. 回顾**：写进 `docs/retros.zh-CN.md`。
+- [x] **8. H1 第一轮**：Claude Code 走命令行、Codex 走 MCP，各做同一个小游戏，记下花费、步数、卡住的地方；写 `experiments/H1/RESULT.md`。2026-12-04 三组都做出能玩的游戏，见 [结果](../experiments/H1/RESULT.md)。
+- [x] **9. 回顾**：写进 `docs/retros.zh-CN.md`。

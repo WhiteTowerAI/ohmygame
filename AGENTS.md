@@ -35,5 +35,10 @@ before changing anything.
   `test/cli.test.ts`: the Rust CLI and the TS engine only meet there.
 - Bun installs packages in isolation: a package may import only what its own
   `package.json` lists. Entries take `Type` from the engine, not `typebox`.
+- `cargo test` does not rebuild `target/debug/omg`; run `cargo build` before
+  trying the binary by hand. A stale binary can start a stray engine.
+- Try things against real agents and the real old daemon in a folder under
+  the system temp directory, never inside a git repository, and stop the
+  engine and delete the folder afterwards (it may hold copied credentials).
 - On macOS temp folders are symlinks (`/var` → `/private/var`); tests that
   compare paths use `realpathSync` on them.
