@@ -21,7 +21,7 @@ import {
   type SkillsView,
 } from "../shared/skills.js";
 import { extractArchive, extractTarball } from "./archive-extraction.js";
-import { copySkills, PluginConversionError } from "./plugin-conversion.js";
+import { copySkills, frontmatter, PluginConversionError } from "./plugin-conversion.js";
 import { listPluginFiles, openPluginFile } from "./plugin-files.js";
 import type { PluginSkillRegistration } from "./plugin-runtime.js";
 import { appWidePluginSuits } from "../shared/project-runtime.js";
@@ -37,8 +37,11 @@ import { RETIRED_SKILL_PLUGINS } from "./preinstalled-skills.js";
 // See docs/skills.md.
 
 export class SkillLibraryError extends Error {
-  /** `code`: `skill-taken` when a Skill of the name is there, `skill-changed` when an update would replace changed files. */
-  constructor(message: string, readonly statusCode = 400, readonly code?: "skill-taken" | "skill-changed") {
+  /**
+   * `code`: `skill-taken` when a Skill of the name is there, `skill-changed` when an update would replace changed files.
+   * `names`: for `skill-taken`, the names a different Skill has there, which installing beside it would rename.
+   */
+  constructor(message: string, readonly statusCode = 400, readonly code?: "skill-taken" | "skill-changed", readonly names?: string[]) {
     super(message);
   }
 }
@@ -132,14 +135,20 @@ export class SkillLibrary {
 
   /**
    * Skills from the market, each checked against its signed digest already,
-   * recorded at its version with a hash of its files. `replace` names the ones
-   * that may replace a Skill there. `update` replaces only a Skill from the
-   * market, and, unless `confirmed`, only one whose files are as installed.
+   * recorded at its version with a hash of its files. `replace` names the
+   * folders they may replace. `update` replaces only a Skill from the market,
+   * and, unless `confirmed`, only one whose files are as installed. `local`
+   * gives a market Skill's folder here where it isn't its name, for one
+   * installed beside another of its name before; with `rename`, one whose name
+   * a different Skill has here is installed beside it as `<name>-<publisher>`.
+   * Either way the paths the Skills link to each other by follow.
    */
   async installMarket(downloads: readonly { id: string; name: string; version: string; archive: Buffer }[], place: SkillPlace, options: {
     replace?: readonly string[];
     collection?: string;
     update?: { confirmed: boolean };
+    local?: Readonly<Record<string, string>>;
+    rename?: boolean;
   } = {}): Promise<InstallSkillsResult> {
     const folder = await mkdtemp(path.join(tmpdir(), "ohmygame-skill-"));
     const cleanup = () => rm(folder, { recursive: true, force: true });
@@ -168,6 +177,8 @@ export class SkillLibrary {
         names: downloads.map(({ name }) => name),
         ...(options.replace ? { replace: options.replace } : {}),
         ...(options.update ? { update: options.update } : {}),
+        ...(options.local ? { local: options.local } : {}),
+        ...(options.rename ? { rename: true } : {}),
       });
     } finally {
       await cleanup();
@@ -319,11 +330,15 @@ export class SkillLibrary {
     return openPluginFile(await this.#skillFolder(name, place), relative);
   }
 
-  async #installFetched(fetched: Fetched, place: SkillPlace, { names, replace = false, update }: {
+  async #installFetched(fetched: Fetched, place: SkillPlace, { names, replace = false, update, local: given = {}, rename = false }: {
     names?: string[];
     /** Every Skill there may be replaced, or only those named. */
     replace?: boolean | readonly string[];
     update?: { confirmed: boolean };
+    /** Market Skills' folders here, by name, where they differ. */
+    local?: Readonly<Record<string, string>>;
+    /** A market Skill whose name a different Skill has here goes beside it under its publisher's name. */
+    rename?: boolean;
   }): Promise<InstallSkillsResult> {
     try {
       const result = await this.#write(async (records, files) => {
@@ -343,15 +358,45 @@ export class SkillLibrary {
         if (unlisted.length) throw new SkillLibraryError(`The market's download holds Skills it didn't list: ${unlisted.join(", ")}.`, 502);
         const chosen = names ? await withLinked(path.join(staging, "new"), found, names) : found;
         if (!chosen.length) throw new SkillLibraryError("There is no SKILL.md here.");
-        const taken: string[] = [];
-        for (const name of chosen) if (await exists(path.join(root, name))) taken.push(name);
-        const refused = taken.filter((name) => replace !== true && !(Array.isArray(replace) && replace.includes(name)));
+        const current = this.#recordsFor(records, place);
+        // Each Skill's folder here, its name unless the market's Skill has another here or gets one now.
+        const local = new Map(chosen.map((name) => [name, fetched.sources && Object.hasOwn(given, name) ? given[name]! : name]));
+        // There already as this Skill, from the market, rather than another of its name.
+        const same = (name: string) => {
+          const record = current[local.get(name)!];
+          const source = fetched.sources?.[name];
+          return record?.source?.type === "market" && source?.type === "market" && record.source.id === source.id;
+        };
+        const allowed = (name: string) => replace === true || (Array.isArray(replace) && replace.includes(local.get(name)!));
+        const takenNow = async () => {
+          const taken: string[] = [];
+          for (const name of chosen) if (await exists(path.join(root, local.get(name)!))) taken.push(name);
+          return taken;
+        };
+        let taken = await takenNow();
+        if (rename && fetched.sources) {
+          const used = new Set([...local.values()]);
+          for (const name of taken.filter((each) => !allowed(each) && !same(each))) {
+            const source = fetched.sources[name]!;
+            const publisher = source.type === "market" ? source.id.slice(0, source.id.indexOf("/")) : "";
+            const base = `${name}-${publisher}`.slice(0, 64).replace(/-+$/, "");
+            let next = base;
+            // Numbered within the 64 characters a name may have.
+            for (let index = 2; used.has(next) || await exists(path.join(root, next)); index++)
+              next = `${base.slice(0, 63 - String(index).length).replace(/-+$/, "")}-${index}`;
+            used.add(next);
+            local.set(name, next);
+          }
+          taken = await takenNow();
+        }
+        const refused = taken.filter((name) => !allowed(name));
         if (refused.length)
-          throw new SkillLibraryError(`There is already a Skill named ${refused.join(", ")}. Replace it to install this one.`, 409, "skill-taken");
+          throw new SkillLibraryError(`There is already a Skill named ${refused.map((name) => local.get(name)!).join(", ")}. Replace it to install this one.`, 409, "skill-taken",
+            refused.filter((name) => !same(name)).map((name) => local.get(name)!));
+        await renameSkills(path.join(staging, "new"), chosen, new Map([...Object.entries(fetched.sources ? given : {}), ...local]));
         if (update) {
           // Checked again here, where nothing else writes: the page's view of it may be old.
-          const current = this.#recordsFor(records, place);
-          for (const name of taken) {
+          for (const name of taken.map((each) => local.get(each)!)) {
             const record = current[name];
             if (record?.source?.type !== "market")
               throw new SkillLibraryError(`${name} here didn't come from the market; it isn't updated.`, 409);
@@ -360,16 +405,16 @@ export class SkillLibrary {
           }
         }
         await mkdir(path.join(staging, "old"));
-        for (const name of chosen) {
-          if (taken.includes(name)) await files.move(path.join(root, name), path.join(staging, "old", name));
+        for (const name of chosen.map((each) => local.get(each)!)) {
+          if (await exists(path.join(root, name))) await files.move(path.join(root, name), path.join(staging, "old", name));
           await files.move(path.join(staging, "new", name), path.join(root, name));
         }
         const installedAt = new Date().toISOString();
         const collection = fetched.inCollection || found.length > 1 ? fetched.collection : undefined;
         const into = this.#recordsFor(records, place);
         const installed: InstalledSkill[] = [];
-        for (const name of chosen.sort((a, b) => a.localeCompare(b))) {
-          const source = fetched.sources?.[name] ?? fetched.source;
+        for (const [market, name] of [...local].sort(([, a], [, b]) => a.localeCompare(b))) {
+          const source = fetched.sources?.[market] ?? fetched.source;
           into[name] = {
             source,
             ...(collection ? { collection } : {}),
@@ -710,6 +755,36 @@ function recordsFromVersion1(records: Records): Records {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Gives Skills in `folder` the folders `local` names for them, with that name
+ * in their `SKILL.md`, and points the paths their Markdown links to each other
+ * by, `../<name>/`, at the folders `local` gives, theirs or ones there already.
+ */
+async function renameSkills(folder: string, names: readonly string[], local: ReadonlyMap<string, string>): Promise<void> {
+  const moved = [...local].filter(([from, to]) => from !== to);
+  if (!moved.length) return;
+  const to = new Map(moved);
+  const linked = new RegExp(`\\.\\./(${moved.map(([from]) => from).join("|")})/`, "g");
+  for (const name of names) {
+    const target = to.get(name);
+    if (target) {
+      await rename(path.join(folder, name), path.join(folder, target));
+      const file = path.join(folder, target, "SKILL.md");
+      await writeFile(file, frontmatter(await readFile(file, "utf8"), target, undefined));
+    }
+  }
+  for (const name of names) {
+    const root = path.join(folder, to.get(name) ?? name);
+    for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".md")) continue;
+      const file = path.join(entry.parentPath, entry.name);
+      const text = await readFile(file, "utf8");
+      const next = text.replace(linked, (_whole, from: string) => `../${to.get(from)}/`);
+      if (next !== text) await writeFile(file, next);
+    }
+  }
 }
 
 /**

@@ -201,8 +201,10 @@ OhMyGame's own (publisher `ohmygame`), or a release of any public repository
 with the topic `ohmygame-skill`, listed under its owner's name. A market Skill
 or collection is known by its id, `publisher/name`, so two publishers' Skills
 may share a name: installing and updating go by id, and the Skill installs as
-a folder of its name. A collection's id is its repository's, and the Skill of
-the same id is its main Skill.
+a folder of its name, or, beside a different Skill of that name, of
+`<name>-<publisher>` (numbered if that's taken too), renamed in its `SKILL.md`.
+A collection's id is its repository's, and the Skill of the same id is its
+main Skill.
 
 A Skill's version is a hash of its files, so it changes only when they do. A
 release's signature covers
@@ -213,12 +215,17 @@ own host, isn't listed. The index itself
 isn't signed, so archives are downloaded without following redirects, and an
 archive holding a Skill its release doesn't name is refused. Pictures come
 only by a name the index lists for a Skill that is listed, checked against the
-digest in it. Each market address keeps its own saved index.
+digest in it. A publisher's avatar is listed as GitHub's id for them, and
+served only for a publisher the index lists, from GitHub's avatar host. Each
+market address keeps its own saved index.
 
 **Discover** shows the market as one grid of cards, with a filter for each
 category that has Skills: a card for each collection, with how many Skills it
 holds, then one for each Skill that isn't in a collection, whose moving preview
-plays on hover. A card without a cover shows the Skill mark. A collection shows
+plays on hover. A card without a cover shows the Skill mark. A card from
+another publisher than OhMyGame ends with who published it (avatar and
+`@publisher`); OhMyGame's have no byline and nothing marks them official.
+Search matches a Skill's id, so a publisher's name finds their Skills. A collection shows
 while one of its Skills is in the chosen category. A card opens in a dialog
 over the cards (`DiscoverDialog`, as on the Plugins page); ← and → step to the
 card before or after it, and Esc or a click outside closes it. In it, what the
@@ -227,13 +234,19 @@ column scrolling by itself. A collection's dialog shows its cover and lists its
 Skills, its main one first; a Skill opens in place there, with the way back.
 **Install collection** installs each of its Skills not there yet, or, when
 all are, asks to replace them. A Skill's dialog shows the Skills it installs
-with and its facts. **Install** picks where: every project or one
-project. Installing
-brings the Skills it links to (`links` in the index), and those they link to,
-except ones installed there already; it fails when the market lacks one.
-**Replace** replaces only the Skill that was opened. It records `{ type: "market", id, version }` as their source with
-a hash of the files as they were installed. A Skill is marked as installed on
-Discover when one of its id is installed somewhere.
+with and its facts, from its publisher and repository on. **Install** picks
+where: every project or one project. Installing brings the Skills it links to
+(`links` in the index), and those they link to, except ones of the same id
+installed there already; it fails when the market lacks one. Where a
+different Skill has one of their names, it asks: **Replace** replaces that
+one, and **Keep both** installs beside it as `<name>-<publisher>`. Where the
+Skill itself is installed there already, only Replace installs it again. The
+paths the Skills link to each other by (`../<name>/` in their Markdown) follow
+the folders they have there, renamed or not, through later installs and
+updates too. It records `{ type: "market", id, version }` as their source with
+a hash of the files as they were installed, and opens the Skill under the
+name it got. A Skill is marked as installed on Discover when one of its id is
+installed somewhere, and Installed shows its source as the market's id.
 
 **Updates:** when the market's version of an installed Skill changes, the
 Installed tab is marked, and the Skill's row and page have **Update**, which asks first
@@ -286,7 +299,8 @@ true }`, which outlasts that switch.
 | `POST /skills/:scope/:name/move` | Moves a Skill to the other scope: `{ project }` is the project it goes to or comes from |
 | `GET /skills/market?locale=` | The market's `{ status: "ok" \| "unavailable" \| "off", stale?, categories, collections, skills }`, in the locale |
 | `GET /skills/market/asset?path=` | A cover or moving preview the index lists |
-| `POST /skills/market/install` | Installs `{ id, scope, project?, replace? }` from the market, with the Skills it links to; with `collection: true`, `id` is a collection's |
+| `GET /skills/market/avatars/:id` | A publisher's GitHub avatar, by GitHub's id for them, for a publisher the index lists |
+| `POST /skills/market/install` | Installs `{ id, scope, project?, replace?, rename? }` from the market, with the Skills it links to; with `collection: true`, `id` is a collection's. A name taken there is refused as `skill-taken`, with `conflicts`: the names a different Skill has, which `rename` installs beside as `<name>-<publisher>` |
 | `POST /skills/market/update` | Replaces `{ id, scope, project?, confirmed? }`, installed from the market, with its newest version |
 | `GET /skills/market/updates` | The market Skills installed anywhere that have a newer version: `{ id, name, scope, project?, version, latest, modified }` |
 | `PUT /projects/:id/skills/:name` | `{ on }` for a Skill for every project, in that project |

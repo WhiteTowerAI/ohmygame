@@ -2930,6 +2930,11 @@ const zhCN: typeof en = {
     lead: "主技能",
     partOf: "属于",
     replaceTitle: "替换 {{name}}？",
+    takenTitle_one: "已有名为 {{name}} 的技能",
+    takenTitle_other: "已有名为 {{names}} 的技能",
+    keepBoth: "保留两者",
+    keepBothHint_one: "保留两者时，新装的改名为 {{name}}。",
+    keepBothHint_other: "保留两者时，新装的改名为 {{names}}。",
   },
   discoverDialog: {
     previous: "上一个",

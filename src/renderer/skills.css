@@ -111,6 +111,25 @@
   -webkit-line-clamp: 2;
 }
 
+.skills-card-publisher {
+  max-width: 100%;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.skills-card-publisher > img {
+  width: 14px;
+  height: 14px;
+}
+
+/* a long handle is cut short, as on plugin cards */
+.skills-card-publisher .plugin-publisher-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .skills-chips {
   display: flex;
   flex-wrap: wrap;

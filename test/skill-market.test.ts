@@ -130,7 +130,17 @@ describe("the Skills market", () => {
       // Another publisher's Skill of the same name is listed too, by its own id.
       { id: "alice/pixel-16", name: "pixel-16", publisher: "alice" },
     ]);
-    expect(listing.skills[2]).toMatchObject({ repository: "alice/skills", avatar: "https://avatars.githubusercontent.com/u/1?v=4" });
+    // A publisher's avatar is GitHub's id for them, served only for one the index lists, from GitHub's host.
+    expect(listing.skills[2]).toMatchObject({ repository: "alice/skills", avatar: "1" });
+    expect(listing.skills[0]!.avatar).toBeUndefined();
+    const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+    network.files.set("https://avatars.githubusercontent.com/u/1?s=96", png);
+    network.files.set("https://avatars.githubusercontent.com/u/2?s=96", png);
+    const avatar = await app.inject({ method: "GET", url: "/skills/market/avatars/1" });
+    expect(avatar.statusCode).toBe(200);
+    expect(avatar.headers["content-type"]).toBe("image/png");
+    expect((await app.inject({ method: "GET", url: "/skills/market/avatars/2" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: "/skills/market/avatars/x" })).statusCode).toBe(400);
     // Helper isn't in the index, so the collection lists only Lead.
     expect(listing.collections).toEqual([{ id: "ohmygame/kit", publisher: "ohmygame", repository: "ohmygame/skills", title: "Kit", description: "Two Skills.", skills: ["ohmygame/lead"] }]);
 
@@ -293,6 +303,55 @@ describe("the Skills market", () => {
     expect((await app.inject({ method: "POST", url: "/skills/market/update", payload: { id: "ohmygame/pixel-16", scope: "project", project: "p1" } })).statusCode).toBe(404);
     expect((await app.inject({ method: "POST", url: "/skills/market/update", payload: { id: "alice/pixel-16", scope: "project", project: "p1" } })).statusCode).toBe(200);
     expect(await read("pixel-16")).toBe(skill("pixel-16", "Alice's newer steps."));
+  });
+
+  it("installs a Skill beside another of its name as <name>-<publisher>, with the paths its Skills link by following, and reinstalls and updates it there", async () => {
+    const { network, refresh } = await setup();
+    const lead = (publisher?: string, body = "Read `../helper/SKILL.md`.") => ({ name: "lead", ...(publisher ? { publisher } : {}), files: { "SKILL.md": skill("lead", body), "notes.md": "See ../helper/notes." }, links: ["helper"] });
+    const helper = (publisher?: string) => ({ name: "helper", ...(publisher ? { publisher } : {}), files: { "SKILL.md": skill("helper", `${publisher ?? "our"} steps.`) } });
+    await network.publish([lead(), helper(), lead("alice"), helper("alice")]);
+    let app = refresh();
+    const install = (body: object) => app.inject({ method: "POST", url: "/skills/market/install", payload: { scope: "global", ...body } });
+    const global = async () => (await app.inject({ method: "GET", url: "/skills" })).json<SkillsView>().global.map(({ name, source }) => [name, source?.type === "market" ? source.id : ""]);
+    expect((await install({ id: "ohmygame/lead" })).statusCode).toBe(201);
+
+    // Alice's Skill and the one it links to have names ours have: taken, by Skills that aren't hers.
+    const taken = await install({ id: "alice/lead" });
+    expect(taken.statusCode).toBe(409);
+    expect(taken.json()).toMatchObject({ code: "skill-taken", conflicts: ["helper", "lead"] });
+    const renamed = await install({ id: "alice/lead", rename: true });
+    expect(renamed.statusCode, renamed.body).toBe(201);
+    expect(renamed.json<{ installed: InstalledSkill[] }>().installed.map(({ name }) => name)).toEqual(["helper-alice", "lead-alice"]);
+    expect(await global()).toEqual([["helper", "ohmygame/helper"], ["helper-alice", "alice/helper"], ["lead", "ohmygame/lead"], ["lead-alice", "alice/lead"]]);
+    // Renamed in its frontmatter, and nothing else.
+    const as = (name: string, text: string) => text.replace(/^name: .*$/m, `name: ${name}`);
+    const read = async (name: string, file = "SKILL.md") => (await app.inject({ method: "GET", url: `/skills/global/${name}/file?path=${file}` })).body;
+    expect(await read("lead-alice")).toBe(as("lead-alice", skill("lead", "Read `../helper-alice/SKILL.md`.")));
+    expect(await read("lead-alice", "notes.md")).toBe("See ../helper-alice/notes.");
+    expect(await read("helper-alice")).toBe(as("helper-alice", skill("helper", "alice steps.")));
+    expect(await read("lead")).toBe(skill("lead", "Read `../helper/SKILL.md`."));
+
+    // There already as itself: only replacing installs it again, in its own folder, still linking to Alice's helper.
+    const again = await install({ id: "alice/lead" });
+    expect(again.json()).toMatchObject({ code: "skill-taken" });
+    expect(again.json().conflicts).toBeUndefined();
+    expect((await install({ id: "alice/lead", replace: true })).statusCode).toBe(201);
+    expect(await read("lead-alice")).toBe(as("lead-alice", skill("lead", "Read `../helper-alice/SKILL.md`.")));
+
+    // Updated where it is, under its name here.
+    await network.publish([lead(), helper(), lead("alice", "Read `../helper/SKILL.md` closely."), helper("alice")]);
+    app = refresh();
+    expect((await app.inject({ method: "GET", url: "/skills/market/updates" })).json()).toMatchObject([{ id: "alice/lead", name: "lead-alice" }]);
+    const updated = await app.inject({ method: "POST", url: "/skills/market/update", payload: { id: "alice/lead", scope: "global" } });
+    expect(updated.statusCode, updated.body).toBe(200);
+    expect(await read("lead-alice")).toBe(as("lead-alice", skill("lead", "Read `../helper-alice/SKILL.md` closely.")));
+    expect((await global()).length).toBe(4);
+
+    // Replacing instead puts Alice's in our folders.
+    await app.inject({ method: "DELETE", url: "/skills/global/lead-alice" });
+    await app.inject({ method: "DELETE", url: "/skills/global/helper-alice" });
+    expect((await install({ id: "alice/lead", replace: true })).statusCode).toBe(201);
+    expect(await global()).toEqual([["helper", "alice/helper"], ["lead", "alice/lead"]]);
   });
 
   it("installs every Skill of a collection, those not there yet, and asks to replace them once all are", async () => {

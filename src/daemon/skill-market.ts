@@ -4,6 +4,7 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { MEDIA_FILE_TYPES, mediaFileInfo } from "../shared/media-files.js";
 import { isMarketId, isSkillName, MARKET_ID_MAX_LENGTH, MARKET_ID_PATTERN, SKILL_ARCHIVE_MAX_BYTES, type MarketSkill, type SkillMarketListing } from "../shared/skills.js";
+import { sniffImageType } from "./image-format.js";
 import { indexImage, isIndexUrl, MarketSource, readLimited } from "./plugin-market.js";
 import type { PluginReleaseKeys } from "./plugin-releases.js";
 
@@ -75,8 +76,10 @@ const SkillIndex = Type.Object({
 });
 type SkillIndex = Static<typeof SkillIndex>;
 
-/** A GitHub avatar, at the one address GitHub serves them from. */
-const GITHUB_AVATAR = /^https:\/\/avatars\.githubusercontent\.com\/u\/[0-9]{1,12}(?:\?v=[0-9]{1,4})?$/;
+/** A GitHub avatar, at the one address GitHub serves them from, and the account's id in it. */
+const GITHUB_AVATAR = /^https:\/\/avatars\.githubusercontent\.com\/u\/([0-9]{1,12})(?:\?v=[0-9]{1,4})?$/;
+/** GitHub serves an avatar at 96 pixels in a few kilobytes. */
+const AVATAR_MAX_BYTES = 256 * 1024;
 
 export class SkillMarketError extends Error {
   constructor(message: string, readonly statusCode = 400) {
@@ -152,8 +155,8 @@ export class SkillMarket {
     if (!index) return { status: "unavailable", categories: [], collections: [], skills: [] };
     const language = locale === "zh-CN" ? "zh-CN" : "en";
     const avatar = (publisher: string) => {
-      const url = Object.hasOwn(index.publishers, publisher) ? index.publishers[publisher]!.avatar : undefined;
-      return url && GITHUB_AVATAR.test(url) ? { avatar: url } : {};
+      const id = avatarId(index, publisher);
+      return id ? { avatar: id } : {};
     };
     // A collection's Skill without a cover of its own shows the collection's.
     const covers = new Map(index.collections.flatMap((collection) => collection.cover ? [[collection.id, collection.cover] as const] : []));
@@ -235,8 +238,31 @@ export class SkillMarket {
   }
 
   /**
+   * A publisher's GitHub avatar, by GitHub's id for them: only one the index
+   * lists, from GitHub's avatar host and nowhere it redirects to.
+   */
+  async avatar(id: string): Promise<{ bytes: Buffer; contentType: string } | undefined> {
+    const index = await this.#source?.current();
+    if (!index || !Object.keys(index.publishers).some((publisher) => avatarId(index, publisher) === id)) return undefined;
+    const key = `avatar:${id}`;
+    let read = this.#assets.get(key);
+    if (!read) {
+      read = this.#read(`https://avatars.githubusercontent.com/u/${id}?s=96`, AVATAR_MAX_BYTES, REQUEST_TIMEOUT_MS, "error").then((bytes) => {
+        const contentType = sniffImageType(bytes);
+        if (!contentType) throw new Error("The avatar isn't a PNG, JPEG or WebP");
+        return { bytes, contentType };
+      });
+      this.#assets.set(key, read);
+      // A failed read is tried again next time.
+      read.catch(() => this.#assets.delete(key));
+      if (this.#assets.size > ASSET_CACHE_LIMIT) this.#assets.delete(this.#assets.keys().next().value!);
+    }
+    return read;
+  }
+
+  /**
    * Downloads Skills and the Skills they link to, but for linked ones whose
-   * folder names `skip` holds, each checked against its signed digest. Fails
+   * ids `skip` holds, each checked against its signed digest. Fails
    * as a whole.
    */
   async download(ids: readonly string[], options: { skip?: ReadonlySet<string>; alone?: boolean } = {}): Promise<MarketDownload[]> {
@@ -256,7 +282,7 @@ export class SkillMarket {
       seen.add(next);
       const skill = installable.get(next);
       if (!skill) throw new SkillMarketError(`${ids.join(", ")} needs ${next}, which the Skills market doesn't offer right now.`, 502);
-      if (ids.includes(next) || !options.skip?.has(skill.name)) wanted.push(skill);
+      if (ids.includes(next) || !options.skip?.has(skill.id)) wanted.push(skill);
       if (!options.alone) queue.push(...(skill.links ?? []));
     }
     return Promise.all(wanted.map(async (skill) => {
@@ -305,4 +331,10 @@ export class SkillMarket {
 
 function sha256(bytes: Buffer | string): string {
   return createHash("sha256").update(bytes).digest("hex");
+}
+
+/** The GitHub id in the avatar the index gives a publisher, if it is GitHub's. */
+function avatarId(index: SkillIndex, publisher: string): string | undefined {
+  const url = Object.hasOwn(index.publishers, publisher) ? index.publishers[publisher]!.avatar : undefined;
+  return url ? GITHUB_AVATAR.exec(url)?.[1] : undefined;
 }

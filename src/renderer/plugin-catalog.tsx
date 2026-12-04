@@ -3,7 +3,7 @@ import { PROJECT_TYPE_IDS, type ProjectType } from "../shared/contracts.js";
 import { OHMYGAME_PUBLISHER, PLUGIN_CATEGORIES, type PluginCategory } from "../shared/plugin-manifest.js";
 import type { MarketPlugin } from "../shared/plugins.js";
 import { PLUGIN_PROJECT_KINDS } from "../shared/project-runtime.js";
-import { readPluginMarketAvatar, readPluginMarketImage } from "./api.js";
+import { readPluginMarketAvatar, readPluginMarketImage, readSkillMarketAvatar } from "./api.js";
 import { language, t } from "./i18n.js";
 import { ExternalLink } from "./icons.js";
 import { PluginMonogram } from "./plugin-icons.js";
@@ -77,45 +77,47 @@ export function useMarketImages(role: "icon" | "screenshot", source: string | un
   return urls;
 }
 
-/** Avatars by GitHub id, read once a run: many plugins share a publisher. */
+/** Avatars by market and GitHub id, read once a run: many plugins and Skills share a publisher. */
 const avatars = new Map<string, Promise<string | null>>();
 /** How many cards show each avatar now; one on screen is never dropped. */
 const avatarUsers = new Map<string, number>();
 const AVATAR_CACHE_LIMIT = 200;
 
-function useMarketAvatar(id: string | undefined): string | null | undefined {
+/** A market publisher's GitHub avatar, by GitHub's id for them, from the plugin or the Skills market that lists it. */
+export function useMarketAvatar(id: string | undefined, market: "plugin" | "skill" = "plugin"): string | null | undefined {
   const generation = useReadyRuntimeGeneration();
   const [url, setUrl] = useState<string | null | undefined>(id ? undefined : null);
   useEffect(() => {
     if (!id) return setUrl(null);
+    const key = `${market}:${id}`;
     // Not the last publisher's face while this one's loads.
     setUrl(undefined);
-    let read = avatars.get(id);
+    let read = avatars.get(key);
     if (!read) {
-      read = readPluginMarketAvatar(id).then((blob) => URL.createObjectURL(blob), () => {
+      read = (market === "skill" ? readSkillMarketAvatar : readPluginMarketAvatar)(id).then((blob) => URL.createObjectURL(blob), () => {
         // Tried again the next time a card shows it.
-        avatars.delete(id);
+        avatars.delete(key);
         return null;
       });
-      avatars.set(id, read);
+      avatars.set(key, read);
       if (avatars.size > AVATAR_CACHE_LIMIT)
         for (const [oldest, old] of avatars) {
-          if (oldest === id || avatarUsers.get(oldest)) continue;
+          if (oldest === key || avatarUsers.get(oldest)) continue;
           avatars.delete(oldest);
           void old.then((made) => { if (made) URL.revokeObjectURL(made); });
           break;
         }
     }
-    avatarUsers.set(id, (avatarUsers.get(id) ?? 0) + 1);
+    avatarUsers.set(key, (avatarUsers.get(key) ?? 0) + 1);
     let live = true;
     void read.then((next) => { if (live) setUrl(next); });
     return () => {
       live = false;
-      const users = (avatarUsers.get(id) ?? 1) - 1;
-      if (users > 0) avatarUsers.set(id, users);
-      else avatarUsers.delete(id);
+      const users = (avatarUsers.get(key) ?? 1) - 1;
+      if (users > 0) avatarUsers.set(key, users);
+      else avatarUsers.delete(key);
     };
-  }, [id, generation]);
+  }, [id, market, generation]);
   return url;
 }
 

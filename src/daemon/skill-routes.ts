@@ -7,6 +7,7 @@ import {
   SKILL_NAME_MAX_LENGTH,
   SKILL_NAME_PATTERN,
   type InstallSkillsRequest,
+  type SkillMarketListing,
   type SkillScope,
   type SkillUpdate,
 } from "../shared/skills.js";
@@ -45,7 +46,8 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
   projects: () => string[];
 }) {
   const failed = (reply: FastifyReply, cause: unknown) => {
-    if (cause instanceof SkillLibraryError && cause.code) return reply.code(cause.statusCode).send({ error: cause.message, code: cause.code });
+    if (cause instanceof SkillLibraryError && cause.code)
+      return reply.code(cause.statusCode).send({ error: cause.message, code: cause.code, ...(cause.names?.length ? { conflicts: cause.names } : {}) });
     if (cause instanceof SkillLibraryError || cause instanceof PluginFileError || cause instanceof SkillMarketError) return reply.code(cause.statusCode).send({ error: cause.message });
     if (cause instanceof WorkspaceError) return reply.code(cause.code === "ENOENT" ? 404 : 400).send({ error: cause.message });
     // An `ohmygame.json` that can't be read is never written over.
@@ -267,11 +269,8 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
     type: "object",
     additionalProperties: false,
     required: ["id", "scope"],
-    properties: { id, scope, project: { type: "string", maxLength: 200 }, replace: { type: "boolean" } },
+    properties: { id, scope, project: { type: "string", maxLength: 200 }, replace: { type: "boolean" }, rename: { type: "boolean" } },
   } as const;
-  const installedNames = async (where: SkillPlace) => new Set((where.scope === "global"
-    ? (await library.list()).global
-    : await library.projectSkills(where.folder)).map((skill) => skill.name));
 
   app.get<{ Querystring: { locale?: string } }>("/skills/market", async (request) =>
     market ? market.listing(request.query.locale) : { status: "off", categories: [], collections: [], skills: [] });
@@ -288,31 +287,69 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
       .send(asset.bytes);
   });
 
-  // Installs a Skill and those it links to that aren't there yet; a Skill of its name is replaced only with `replace`,
-  // and one of theirs never. With `collection`, `id` names a collection, and its Skills not there yet are installed,
-  // or all of them, which asks to replace them, when every one is there.
-  app.post<{ Body: { id: string; collection?: boolean; scope: SkillScope; project?: string; replace?: boolean } }>("/skills/market/install", {
+  app.get<{ Params: { id: string } }>("/skills/market/avatars/:id", {
+    schema: { params: { type: "object", required: ["id"], properties: { id: { type: "string", pattern: "^[0-9]{1,12}$" } } } },
+  }, async (request, reply) => {
+    const avatar = await market?.avatar(request.params.id).catch(() => undefined);
+    if (!avatar) return reply.code(404).send({ error: "Avatar not found" });
+    return reply
+      .type(avatar.contentType)
+      .header("cache-control", "private, max-age=86400")
+      .header("x-content-type-options", "nosniff")
+      .header("content-security-policy", "default-src 'none'; sandbox")
+      .send(avatar.bytes);
+  });
+
+  /**
+   * The folders here of the market's Skills `ids` link to, them included, that
+   * are there under another name: installed beside another Skill of theirs.
+   */
+  const localFolders = (installs: readonly { id: string; name: string }[], ids: readonly string[], listing: SkillMarketListing) => {
+    const links = new Map(listing.skills.map((skill) => [skill.id, skill.links ?? []]));
+    const reached = new Set<string>();
+    for (const queue = [...ids]; queue.length;) {
+      const next = queue.shift()!;
+      if (reached.has(next)) continue;
+      reached.add(next);
+      queue.push(...(links.get(next) ?? []));
+    }
+    const local: Record<string, string> = {};
+    for (const install of installs) {
+      const name = install.id.slice(install.id.indexOf("/") + 1);
+      if (reached.has(install.id) && install.name !== name) local[name] = install.name;
+    }
+    return local;
+  };
+
+  // Installs a Skill and those it links to that aren't there yet. One whose name another Skill has there, or that is
+  // there already itself, is installed only with `replace`, which replaces it, or, for another Skill's name, `rename`,
+  // which installs it beside that one as `<name>-<publisher>`. With `collection`, `id` names a collection, and its Skills not
+  // there yet are installed, or all of them, which asks to replace them, when every one is there.
+  app.post<{ Body: { id: string; collection?: boolean; scope: SkillScope; project?: string; replace?: boolean; rename?: boolean } }>("/skills/market/install", {
     schema: { body: { ...marketBody, properties: { ...marketBody.properties, collection: { type: "boolean" } } } },
   }, async (request, reply) => {
     if (!market) return reply.code(409).send({ error: "The Skills market is off." });
     try {
       const where = await place(request.body.scope, request.body.project);
       const listing = await market.listing(undefined);
-      const present = await installedNames(where);
+      // There already means the same Skill, by id, whatever its folder is called.
+      const installs = await library.marketInstalls(where);
+      const present = new Set(installs.map(({ id }) => id));
       let ids = [request.body.id];
       let collection = listing.skills.find((skill) => skill.id === request.body.id)?.collection;
       if (request.body.collection) {
         const found = listing.collections.find((each) => each.id === request.body.id);
         if (!found) return reply.code(404).send({ error: `The Skills market has no collection ${request.body.id}.` });
-        const names = new Map(listing.skills.map((skill) => [skill.id, skill.name]));
-        const missing = found.skills.filter((id) => !present.has(names.get(id)!));
+        const missing = found.skills.filter((id) => !present.has(id));
         ids = request.body.replace || !missing.length ? found.skills : missing;
         collection = found.id;
       }
       const downloads = await market.download(ids, { skip: present });
-      const requested = downloads.filter((download) => ids.includes(download.id)).map((download) => download.name);
+      const local = localFolders(installs, ids, listing);
       return reply.code(201).send(await library.installMarket(downloads, where, {
-        ...(request.body.replace ? { replace: requested } : {}),
+        ...(request.body.replace ? { replace: downloads.map((download) => local[download.name] ?? download.name) } : {}),
+        ...(request.body.rename ? { rename: true } : {}),
+        ...(Object.keys(local).length ? { local } : {}),
         ...(collection ? { collection } : {}),
       }));
     } catch (cause) {
@@ -328,12 +365,16 @@ export function registerSkillRoutes(app: FastifyInstance, { library, market, pro
     if (!market) return reply.code(409).send({ error: "The Skills market is off." });
     try {
       const where = await place(request.body.scope, request.body.project);
-      const installed = (await library.marketInstalls(where)).find((skill) => skill.id === request.body.id);
+      const installs = await library.marketInstalls(where);
+      const installed = installs.find((skill) => skill.id === request.body.id);
       if (!installed) return reply.code(404).send({ error: `There is no Skill ${request.body.id} from the market here.` });
-      const listed = (await market.listing(undefined)).skills.find((skill) => skill.id === request.body.id);
+      const listing = await market.listing(undefined);
+      const listed = listing.skills.find((skill) => skill.id === request.body.id);
       const downloads = await market.download([request.body.id], { alone: true });
+      const local = localFolders(installs, [request.body.id], listing);
       return await library.installMarket(downloads, where, {
         replace: [installed.name],
+        ...(Object.keys(local).length ? { local } : {}),
         update: { confirmed: request.body.confirmed === true },
         ...(listed?.collection ? { collection: listed.collection } : {}),
       });

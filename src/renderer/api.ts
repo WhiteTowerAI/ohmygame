@@ -1223,9 +1223,20 @@ export async function readMarketAsset(file: string, signal?: AbortSignal): Promi
   return response.blob();
 }
 
-/** Installs a market Skill by id, with the Skills it links to that aren't there yet; or a collection's Skills. */
-export function installMarketSkill(item: { id: string; collection?: boolean }, target: SkillTarget, replace = false): Promise<InstallSkillsResult> {
-  return request("/skills/market/install", { method: "POST", body: JSON.stringify({ ...item, ...target, ...(replace ? { replace } : {}) }) });
+/** A Skills market publisher's GitHub avatar, by GitHub's id for them. */
+export async function readSkillMarketAvatar(id: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetch(apiUrl(`/skills/market/avatars/${encodeURIComponent(id)}`), { headers: runtimeHeaders(), ...(signal ? { signal } : {}) });
+  if (!response.ok) throw await responseError(response);
+  return response.blob();
+}
+
+/**
+ * Installs a market Skill by id, with the Skills it links to that aren't there
+ * yet; or a collection's Skills. Where a Skill of the name is there, `replace`
+ * replaces it, and `rename` installs beside it under the publisher's name.
+ */
+export function installMarketSkill(item: { id: string; collection?: boolean }, target: SkillTarget, choice?: "replace" | "rename"): Promise<InstallSkillsResult> {
+  return request("/skills/market/install", { method: "POST", body: JSON.stringify({ ...item, ...target, ...(choice ? { [choice]: true } : {}) }) });
 }
 
 /** Updates a market Skill by id; one whose files were changed here only once `confirmed` (`skill-changed` otherwise). */
