@@ -8,6 +8,8 @@ import { EntryCatalog } from "./catalog.ts";
 import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./config.ts";
 import { coreEntries } from "./entries/core.ts";
 import { testEntries } from "./entries/testing.ts";
+import { installedVersion, installRoot, updateEntries } from "./update.ts";
+import { ENGINE_VERSION } from "./version.ts";
 import type { Entry } from "./entry.ts";
 import { EventLog } from "./events.ts";
 import { Jobs } from "./jobs.ts";
@@ -16,7 +18,7 @@ import type { EngineModule } from "./module.ts";
 import { createEngineServer, type AskInChat, type RouteHandler } from "./server.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./web.ts";
 
-export const ENGINE_VERSION = "0.1.0-next";
+export { ENGINE_VERSION } from "./version.ts";
 
 export interface EngineOptions {
   home: string;
@@ -36,6 +38,8 @@ export interface EngineOptions {
   fetch?: typeof fetch;
   /** Settings' defaults; by default what the package was built with. */
   defaults?: ConfigDefaults;
+  /** The installed package `omg update` replaces; by default found from where the engine runs. */
+  installRoot?: string;
 }
 
 export interface RunningEngine {
@@ -76,7 +80,11 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     await Promise.race([Promise.all(pending), new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
     clearTimeout(timer);
   };
-  catalog.register(...coreEntries({ version: ENGINE_VERSION, startedAt, jobs, stop: () => void close() }));
+  const root = "installRoot" in options ? options.installRoot : installRoot();
+  const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
+  const updates = updateEntries({ config, root, stop: () => void close(), log });
+  catalog.register(...coreEntries({ version: installedVersion(root), startedAt, jobs, stop: () => void close(), update: updates.available }));
+  catalog.register(...updates.entries);
   catalog.register(...configEntries(config));
   if (options.testEntries) catalog.register(...testEntries());
   if (options.entries) catalog.register(...options.entries);
@@ -93,7 +101,6 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     idleTimer.unref();
   };
 
-  const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
   const callListeners: ((entry: EntryDescriptor, cwd: string | undefined) => void)[] = [];
   const onCall = (entry: EntryDescriptor, cwd: string | undefined) => {
     for (const listener of callListeners)
@@ -147,6 +154,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
 
   async function shutdown(): Promise<void> {
     clearTimeout(idleTimer);
+    updates.stop();
     for (const job of jobs.list()) if (job.status === "running") jobs.cancel(job.id);
     await Promise.allSettled(modules.map((module) => module.stop()));
     await lan.stop();

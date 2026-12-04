@@ -1,8 +1,9 @@
 // Settings (/settings), from the account menu as in OhMyGame: its groups and rows (settings-parts.tsx), on one page
-// because Next has few settings: the language, the default model for each kind of media (`gen.<media>`), the model
-// providers' keys (plugins' keys, as on their plugin page) and where the OhMyGame app is (`legacy.root`). The rest
-// of `omg config` (sign-in and cloud addresses) is for development and stays on the command line. On a paired
-// phone, keys and the app's folder only show: neither belongs on the network.
+// because Next has few settings: the language, the version (and a newer one, when the engine found one), the
+// default model for each kind of media (`gen.<media>`), the model providers' keys (plugins' keys, as on their plugin
+// page) and where the OhMyGame app is (`legacy.root`). The rest of `omg config` (sign-in and cloud addresses) is for
+// development and stays on the command line. On a paired phone, keys and the app's folder only show: neither belongs
+// on the network.
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal } from "../engine.ts";
@@ -62,11 +63,15 @@ export function Settings() {
   const [chosen, setChosen] = useState<Record<string, string | undefined>>({});
   const [providers, setProviders] = useState<Provider[]>();
   const [app, setApp] = useState<string>();
+  const [version, setVersion] = useState<{ current: string; latest?: string }>();
   const [failed, setFailed] = useState<string>();
 
   const load = useCallback(async () => {
     try {
-      const [listed, config, plugins, catalog] = await Promise.all([engine.run("models", {}), engine.run("config_list", {}), engine.run("plugin_list", {}).catch(() => undefined), engine.catalog()]);
+      const [listed, config, plugins, catalog, status] = await Promise.all([engine.run("models", {}), engine.run("config_list", {}), engine.run("plugin_list", {}).catch(() => undefined), engine.catalog(), engine.run("status", {}).catch(() => undefined)]);
+      // The engine looks for a newer version once a day; the page only shows what it found.
+      const found = status?.data as { engineVersion?: string; updateAvailable?: string } | undefined;
+      setVersion(found?.engineVersion ? { current: found.engineVersion, ...(found.updateAvailable ? { latest: found.updateAvailable } : {}) } : undefined);
       // A provider is a plugin with keys whose entries make media.
       const makers = new Set((catalog.entries as { name: string; provides?: string }[]).filter((entry) => entry.provides).map((entry) => entry.name));
       setModels(Object.fromEntries((listed.data as { media: { media: string; models: Listed[] }[] }).media.map((list) => [list.media, list.models])));
@@ -116,6 +121,12 @@ export function Settings() {
               }}
             />
           </Row>
+          {version ? (
+            <Row
+              title={t("settings.version")}
+              description={version.latest ? t("settings.updateAvailable", { latest: version.latest, version: version.current }) : t("settings.newest", { version: version.current })}
+            />
+          ) : null}
         </Group>
         <Group title={t("settings.models")} description={t("settings.modelsHint")}>
           {MEDIA.map((media) => {

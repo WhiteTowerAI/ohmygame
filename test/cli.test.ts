@@ -230,8 +230,13 @@ describe("installed as `bun run package` lays it out", () => {
     copyFileSync(binary, path.join(installed, "bin/omg"));
     symlinkSync(process.execPath, path.join(installed, "lib/omg/node"));
     symlinkSync(path.join(installed, "bin/omg"), path.join(home, "link/omg"));
+    writeFileSync(path.join(installed, "lib/omg/VERSION"), "0.1.0\n");
+    // Where `omg update` looks: a folder here, with a newer version than the installed one.
+    const release = path.join(home, "release");
+    mkdirSync(release);
+    writeFileSync(path.join(release, `omg-${process.platform}-${process.arch}.version`), "9.9.9\n");
 
-    const own = { home: path.join(home, "package-home"), env: { OMG_NODE: "", OMG_ENGINE: "", OMG_CLOUD_URL: "", PATH: "/usr/bin:/bin" } };
+    const own = { home: path.join(home, "package-home"), env: { OMG_NODE: "", OMG_ENGINE: "", OMG_CLOUD_URL: "", OMG_DOWNLOAD_URL: release, PATH: "/usr/bin:/bin" } };
     const omgThere = (...args: string[]) => {
       const result = spawnSync(path.join(home, "link/omg"), args, { cwd: home, encoding: "utf8", env: { ...process.env, OMG_HOME: own.home, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...own.env }, timeout: 30_000 });
       return { code: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
@@ -246,6 +251,8 @@ describe("installed as `bun run package` lays it out", () => {
       expect(omgThere("config", "set", "cloud.url", "https://mine.example.test").stdout).toBe("cloud.url = https://mine.example.test");
       expect(omgThere("config", "get", "cloud.url").stdout).toBe("https://mine.example.test");
       expect(omgThere("config", "unset", "cloud.url").stdout).toBe("cloud.url back to its default, https://cloud.example.test");
+      expect(omgThere("update", "--check").stdout).toBe("omg 9.9.9 is available (this is 0.1.0). `omg update` installs it.");
+      expect(omgThere("status").stdout).toContain("omg 9.9.9 is available: omg update");
     } finally {
       omgThere("stop", "--no-start");
     }

@@ -95,6 +95,9 @@ const zhCN: typeof en = {
   settings: {
     title: "设置",
     general: "通用",
+    version: "版本",
+    newest: "omg {{version}}，已是最新",
+    updateAvailable: "omg {{latest}} 已发布（当前 {{version}}）。运行 omg update 安装。",
     models: "默认模型",
     modelsHint: "omg gen、画布和 Agent 没指定模型时用的。",
     automatic: "自动",

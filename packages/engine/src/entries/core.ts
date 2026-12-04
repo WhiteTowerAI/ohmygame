@@ -8,6 +8,8 @@ export interface CoreOptions {
   jobs: Jobs;
   /** Stops the engine after the current response is sent. */
   stop: () => void;
+  /** A newer version found for this installed package, if any. */
+  update?: () => string | undefined;
 }
 
 /** Running jobs other than the caller's own. */
@@ -34,8 +36,10 @@ export function coreEntries(options: CoreOptions): Entry[] {
       input: Type.Object({}),
       async run(_input, context) {
         const running = othersRunning(options.jobs, context.jobId);
+        const update = options.update?.();
         const data = {
           engineVersion: options.version,
+          ...(update ? { updateAvailable: update } : {}),
           pid: process.pid,
           uptimeMs: Date.now() - options.startedAt,
           jobsRunning: running,
@@ -47,6 +51,7 @@ export function coreEntries(options: CoreOptions): Entry[] {
           `Jobs running: ${running}`,
           `Home: ${context.home}`,
           ...(context.cwd ? [`Folder: ${context.cwd}`] : []),
+          ...(update ? [`omg ${update} is available: omg update`] : []),
         ];
         return { text: lines.join("\n"), data };
       },

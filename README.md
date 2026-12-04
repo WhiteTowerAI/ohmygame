@@ -52,7 +52,9 @@ first build takes minutes).
 app in `~/Applications`), and
 checks the download's SHA-256; `--uninstall` removes it and keeps
 `~/.ohmygame-next`. Until there are releases, point it at a local build:
-`OMG_DOWNLOAD_URL=dist sh install.sh`.
+`OMG_DOWNLOAD_URL=dist sh install.sh`. `omg update` later fetches a newer package from
+the same place (the `update.url` setting), checks it and swaps it in; an
+installed engine looks once a day and `omg status` says when there is one.
 
 ## Layout
 

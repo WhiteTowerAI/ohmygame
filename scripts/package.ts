@@ -1,5 +1,5 @@
-// `bun run package [--out dir] [--desktop] [--no-smoke]`: OhMyGame Next as one folder and a .tar.gz of it (with its
-// SHA-256, for install.sh), for this platform. --desktop adds the desktop shell (apps/desktop).
+// `bun run package [--out dir] [--desktop] [--no-smoke] [--version x.y.z]`: OhMyGame Next as one folder and a .tar.gz
+// of it (with its SHA-256 and version, for install.sh and `omg update`), for this platform. --desktop adds the desktop shell (apps/desktop).
 //
 //   omg-<os>-<arch>/
 //     bin/omg                    the CLI; finds everything below from its real location
@@ -20,8 +20,11 @@ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, re
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { ENGINE_VERSION } from "../packages/engine/src/version.ts";
 
-const { values } = parseArgs({ options: { out: { type: "string" }, desktop: { type: "boolean" }, "no-smoke": { type: "boolean" } } });
+const { values } = parseArgs({ options: { out: { type: "string" }, desktop: { type: "boolean" }, "no-smoke": { type: "boolean" }, version: { type: "string" } } });
+// What `omg update` compares: this package's version, in lib/omg/VERSION and beside the archive.
+const version = values.version ?? ENGINE_VERSION;
 const repo = path.resolve(import.meta.dirname, "..");
 mkdirSync(path.resolve(values.out ?? path.join(repo, "dist")), { recursive: true });
 // Real paths: on macOS the temp folder is behind a symlink, and the CLI resolves its own.
@@ -79,6 +82,7 @@ const defaults = Object.fromEntries(
     .filter(([, variable]) => process.env[variable])
     .map(([key, variable]) => [key, process.env[variable]!]),
 );
+writeFileSync(path.join(root, "lib/omg/VERSION"), `${version}\n`);
 writeFileSync(path.join(engine, "defaults.json"), `${JSON.stringify(defaults, null, 2)}\n`);
 const missing = ["auth.url", "auth.key", "cloud.url"].filter((key) => !(key in defaults));
 if (missing.length) step(`No default for ${missing.join(", ")}: people set them with omg config set.`);
@@ -92,6 +96,7 @@ const archive = path.join(out, `${name}.tar.gz`);
 run("tar", ["-czf", archive, "-C", out, name], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
 // install.sh checks the download against this.
 writeFileSync(`${archive}.sha256`, `${createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
+writeFileSync(path.join(out, `${name}.version`), `${version}\n`);
 
 if (!values["no-smoke"]) smoke();
 
@@ -165,7 +170,7 @@ function smoke() {
   mkdirSync(home);
   const omgPath = path.join(temp, "bin/omg");
   symlinkSync(path.join(root, "bin/omg"), omgPath);
-  const env: NodeJS.ProcessEnv = { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: os.tmpdir(), OMG_HOME: path.join(home, ".ohmygame-next"), OMG_LAN_ADDRESS: "127.0.0.1", OMG_NO_BROWSER: "1" };
+  const env: NodeJS.ProcessEnv = { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: os.tmpdir(), OMG_HOME: path.join(home, ".ohmygame-next"), OMG_LAN_ADDRESS: "127.0.0.1", OMG_NO_BROWSER: "1", OMG_NO_UPDATE_CHECK: "1" };
   const omg = (args: string[], cwd = path.join(temp, "games")) => run(omgPath, args, { cwd, env });
   const webkitData = ["Caches", "WebKit"].map((folder) => path.join(os.homedir(), "Library", folder, "ai.ohmygame.next"));
   const existed = new Set(webkitData.filter((folder) => existsSync(folder)));

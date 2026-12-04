@@ -101,6 +101,7 @@ cp install.sh dist/ && cd dist && python3 -m http.server 8000
 | 10 | 菜单栏图标 › Open in Browser | 默认浏览器打开项目列表，已登录 |
 | 11 | 系统设置里切换浅色和深色 | 窗口跟着变；菜单栏图标在两种模式下都看得清 |
 | 12 | 菜单栏图标 › Quit OhMyGame，再 `omg status` | app 退出；引擎还在跑 |
+| 13 | 开发机上 `bun run package --desktop --version 0.1.1 --out dist`；这台上 `omg config set update.url http://<开发机>:8000`，`omg update` | `Updated omg 0.1.0-next → 0.1.1 …`；再 `omg status` 引擎是新的，`omg update --check` 说已是最新 |
 
 ### 收尾
 

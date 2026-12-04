@@ -46,6 +46,11 @@ export const CONFIG_KEYS = {
     env: "OMG_GAMES_URL",
     builtIn: true,
   },
+  "update.url": {
+    description: "Where `omg update` downloads new versions, as install.sh does: a URL or a folder with omg-<os>-<arch>.tar.gz, its .sha256 and .version",
+    env: "OMG_DOWNLOAD_URL",
+    builtIn: true,
+  },
 } satisfies Record<string, KeySpec>;
 
 export type ConfigKey = keyof typeof CONFIG_KEYS;

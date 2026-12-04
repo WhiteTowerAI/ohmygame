@@ -94,6 +94,9 @@ export default {
   settings: {
     title: "Settings",
     general: "General",
+    version: "Version",
+    newest: "omg {{version}}, the newest",
+    updateAvailable: "omg {{latest}} is out (this is {{version}}). Run omg update to install it.",
     models: "Default models",
     modelsHint: "What omg gen, the canvas and agents use when no model is named.",
     automatic: "Automatic",

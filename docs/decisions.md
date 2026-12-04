@@ -373,3 +373,6 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 游戏 SDK 不在 Next 里重写：引擎依赖 npm 上的 `@ohmygame/game-sdk`（0.0.1），`omg sdk setup` 把它的浏览器客户端（`dist/browser/client.js`，一个文件、不要构建）和给 Agent 的指南复制进游戏，再放一个 `{}` 的 `manifest.json`。分享时，引擎先建游戏拿到 id，再在**上传的副本**里写 `cloud`（游戏服务，OhMyGame 自己的云对应 `https://games.ohmygame.ai/`，或者设置 `games.url`）和 `account`（登录，云地址是 HTTPS 时），指向本机的条目去掉；项目里的文件不动（旧版改的是构建出来的文件夹）。没做：本机的测试游戏服务（旧版内存里的存档、排行榜和按名字登录）、多人房间（要把规则登记到游戏服务）。分享前 SDK 照样能用：存档在浏览器里，排行榜和登录报告不可用。
 
+## 2026-12-05 自己更新：和 install.sh 同一个地方，整个目录换掉
+
+`omg update` 从 `install.sh` 下载的地方（设置 `update.url`，默认 GitHub Releases 的 latest）拿 `omg-<系统>-<架构>.version`，比当前的 `lib/omg/VERSION` 新才下 `.tar.gz` 和 `.sha256`；校验通过后解到安装目录旁边，两次改名换上，失败就原样不动。换完引擎自己停，下一条命令起新的。只换安装目录：游戏和 `~/.ohmygame-next` 不动。从源码跑的引擎只报告，不更新（用 git）。装好的引擎每天看一次，结果放进 `omg status` 和设置页；不弹窗，不自己装。不做增量包和回滚版本：包只有几十 MB，坏了重装。签名要维护者的证书，没做。下载只走 HTTPS，本机和局域网可以 http（真机测试用）。
