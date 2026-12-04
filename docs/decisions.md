@@ -4,6 +4,13 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **The web UI copies OhMyGame's: its tokens, components and layout.**
+  The maintainer saw Next's pages (PawKit components with our own look) and
+  found them too far from what they pictured. Next may replace the app, so
+  it should look and work the same: `src/renderer/ui/` is ported from the
+  main repo and the pages follow the app's shell, project panels, timeline
+  and composer. Replaces "PawKit's React components for the web UI" below.
+
 - **The canvas uses OhMyGame's own canvas files unchanged, and the legacy
   daemon is their only writer while Next generates through it.** Boards,
   documents, tables, the asset registry and generation records stay as the
