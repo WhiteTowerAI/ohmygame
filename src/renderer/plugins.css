@@ -1061,6 +1061,11 @@
   margin-left: var(--space-2);
 }
 
+/* A newer version that needs a newer OhMyGame, under the version. */
+.plugin-props .plugin-version-note {
+  display: block;
+}
+
 .plugin-props a,
 .plugin-add-review a {
   display: inline-flex;

@@ -8,6 +8,7 @@ import { NativeCodeWarning, PluginCapabilityList } from "./plugin-consent-dialog
 import { PluginFilePicker } from "./plugin-file-picker.js";
 import { PluginAddsList, pluginAddRows } from "./plugin-summary.js";
 import { settingsHash } from "./routes.js";
+import { useDesktopUpdate } from "./use-desktop-update.js";
 import { Alert, Button, Checkbox, Dialog, Field, Input, Tabs } from "./ui/index.js";
 
 type SourceKind = "github" | "local";
@@ -48,6 +49,9 @@ export function PluginAddDialog({ listed, source, preview, onClose, onAdded }: {
   const [error, setError] = useState<string>();
   const [issue, setIssue] = useState<"needs-app-update" | "needs-plugin-update" | "official-publisher">();
   const desktop = typeof window !== "undefined" ? window.ohMyGameDesktop : undefined;
+  // Already the newest OhMyGame: the plugin needs one that isn't out yet, so there's nothing to update to.
+  const appUpdate = useDesktopUpdate();
+  const unreleased = issue === "needs-app-update" && appUpdate?.status.type === "up-to-date";
 
   async function run(work: () => Promise<void>): Promise<void> {
     if (busy) return;
@@ -139,7 +143,7 @@ export function PluginAddDialog({ listed, source, preview, onClose, onAdded }: {
           <PluginFilePicker label={t("pluginAdd.packageFile")} inputLabel={t("pluginAdd.packageFile")} chooseLabel={t("pluginAdd.chooseFile")} emptyLabel={t("pluginAdd.noFile")} file={file} accept=".tgz,.tar.gz,application/gzip" disabled={busy} onChange={chooseFile} />
         </> : null}
       </>}
-      {error ? <Alert tone="danger" title={issue === "needs-app-update" ? t("pluginAdd.needsAppUpdate") : issue === "needs-plugin-update" ? t("pluginAdd.needsPluginUpdate") : issue === "official-publisher" ? t("pluginAdd.officialPublisher") : error} action={issue === "needs-app-update" && desktop?.updates ? <Button size="sm" onClick={() => {
+      {error ? <Alert tone="danger" title={unreleased ? t("pluginAdd.needsUnreleasedApp") : issue === "needs-app-update" ? t("pluginAdd.needsAppUpdate") : issue === "needs-plugin-update" ? t("pluginAdd.needsPluginUpdate") : issue === "official-publisher" ? t("pluginAdd.officialPublisher") : error} action={issue === "needs-app-update" && !unreleased && desktop?.updates ? <Button size="sm" onClick={() => {
         window.location.hash = settingsHash("about");
         onClose();
       }}>{t("pluginAdd.updateApp")}</Button> : undefined} /> : null}

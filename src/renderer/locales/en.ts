@@ -2994,6 +2994,7 @@ const en = {
   pluginAdd: {
     updateApp: "Update OhMyGame",
     needsAppUpdate: "This plugin needs a newer version of OhMyGame. Update OhMyGame to use it.",
+    needsUnreleasedApp: "This plugin needs a version of OhMyGame that isn't out yet.",
     needsPluginUpdate: "This plugin was made for an older version of OhMyGame. Its author needs to update it.",
     reading: "Reading the package…",
     menu: "From GitHub or this computer",
@@ -3130,6 +3131,8 @@ const en = {
       other: "Other",
     },
     get: "Get",
+    needsApp: "v{{version}} needs a newer OhMyGame",
+    needsNewerApp: "Needs a newer OhMyGame",
     screenshots: "Screenshots",
     screenshotNumber: "Screenshot {{number}}",
     information: "Information",

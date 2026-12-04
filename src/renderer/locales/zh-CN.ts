@@ -2948,6 +2948,7 @@ const zhCN: typeof en = {
   pluginAdd: {
     updateApp: "更新 OhMyGame",
     needsAppUpdate: "这个插件需要新版 OhMyGame。更新 OhMyGame 后才能使用。",
+    needsUnreleasedApp: "这个插件需要的 OhMyGame 新版本还没发布。",
     needsPluginUpdate: "这个插件是为旧版 OhMyGame 制作的，需要作者更新。",
     reading: "正在读取插件包…",
     menu: "从 GitHub 或本机添加",
@@ -3084,6 +3085,8 @@ const zhCN: typeof en = {
       other: "其他",
     },
     get: "获取",
+    needsApp: "v{{version}} 需要新版 OhMyGame",
+    needsNewerApp: "需要新版 OhMyGame",
     screenshots: "截图",
     screenshotNumber: "截图 {{number}}",
     information: "信息",
