@@ -1,0 +1,28 @@
+# Repository instructions
+
+OhMyGame Next is an experiment: the engine is the product, and the CLI, web
+UI, desktop shell, MCP adapter and third-party clients are equal frontends of
+one public command catalog. Read [docs/plan.zh-CN.md](docs/plan.zh-CN.md)
+before changing anything.
+
+- No compatibility promises: change formats, commands and the protocol freely.
+  Do not write migrations or keep old names.
+- Never touch real data: use `~/.ohmygame-next/` (or a test directory), never
+  the OhMyGame app's data directory except to read it in `dev import-settings`.
+  Do not list test games publicly; publish them unlisted.
+- Everything a frontend does goes through the catalog. A private route is a
+  bug, except for shell capabilities such as windows and dialogs.
+- Every catalog entry declares a risk class: `read`, `write`, `paid`, `public`
+  or `secret`. Secrets never appear in output, logs or `--json`.
+- Each hypothesis keeps its scripts and results in `experiments/<id>/`.
+  Record decisions and their reasons in `docs/decisions.md`.
+- Code, comments and commit messages in English; plans and results in Chinese.
+- Improve as you go, following [docs/evolution.zh-CN.md](docs/evolution.zh-CN.md):
+  a correction becomes a rule here at once; work done twice becomes a Skill in
+  `.claude/skills/` (`.agents/skills` links to it); a rule broken twice becomes
+  a test, check or hook. Write no Skill without first seeing an agent fail
+  without it, and evaluate Skill changes against a baseline.
+- Build UI by [docs/research/frontend.zh-CN.md](docs/research/frontend.zh-CN.md):
+  PawKit's rules, flat surfaces, outlined fields; check dark and light.
+- Read third-party Skills and guides online to learn from them; never
+  download or install them here.

@@ -1,0 +1,111 @@
+//! Finding the engine, and starting it when it is not running.
+
+use crate::output::{CliError, Exit};
+use crate::protocol::{Endpoint, PROTOCOL_VERSION, ENDPOINT_FILE};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use std::{env, fs};
+
+const START_TIMEOUT: Duration = Duration::from_secs(15);
+/// An engine the CLI started stops itself after this many idle minutes.
+const AUTOSTART_IDLE_MINUTES: &str = "30";
+
+/// `OMG_HOME`, or `~/.ohmygame-next`.
+pub fn home() -> PathBuf {
+    if let Some(home) = env::var_os("OMG_HOME").filter(|value| !value.is_empty()) {
+        return PathBuf::from(home);
+    }
+    let user = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).unwrap_or_default();
+    PathBuf::from(user).join(".ohmygame-next")
+}
+
+fn read_endpoint(home: &Path) -> Option<Endpoint> {
+    let text = fs::read_to_string(home.join(ENDPOINT_FILE)).ok()?;
+    serde_json::from_str::<Endpoint>(&text).ok().filter(|endpoint| endpoint.protocol_version == PROTOCOL_VERSION)
+}
+
+fn healthy(endpoint: &Endpoint) -> bool {
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_millis(800)).build();
+    agent.get(&format!("{}/v1/health", endpoint.url)).call().map(|response| response.status() == 200).unwrap_or(false)
+}
+
+/// The running engine's endpoint, starting the engine first when `start` is set.
+pub fn connect(home: &Path, start: bool) -> Result<Endpoint, CliError> {
+    if let Some(endpoint) = read_endpoint(home) {
+        if healthy(&endpoint) {
+            return Ok(endpoint);
+        }
+    }
+    if !start {
+        return Err(CliError::new(Exit::Unavailable, "The engine is not running.").next("omg status"));
+    }
+    spawn(home)?;
+    let deadline = Instant::now() + START_TIMEOUT;
+    while Instant::now() < deadline {
+        if let Some(endpoint) = read_endpoint(home) {
+            if healthy(&endpoint) {
+                return Ok(endpoint);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    Err(CliError::new(
+        Exit::Unavailable,
+        format!("The engine did not start within {} seconds. See {}.", START_TIMEOUT.as_secs(), home.join("run/engine.log").display()),
+    ))
+}
+
+/// Re-reads the endpoint after the engine refused our token (it restarted).
+pub fn reconnect(home: &Path) -> Result<Endpoint, CliError> {
+    connect(home, true)
+}
+
+/// The engine program: `OMG_ENGINE`, the copy installed next to this binary, or the repository's source.
+pub fn engine_entry() -> Option<PathBuf> {
+    if let Some(path) = env::var_os("OMG_ENGINE").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+    if let Ok(exe) = env::current_exe() {
+        let installed = exe.parent().map(|dir| dir.join("../lib/omg/engine/main.mjs"));
+        if let Some(path) = installed.filter(|path| path.exists()) {
+            return Some(path);
+        }
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/engine/src/main.ts");
+    source.exists().then_some(source)
+}
+
+pub fn node() -> String {
+    env::var("OMG_NODE").ok().filter(|value| !value.is_empty()).unwrap_or_else(|| "node".to_owned())
+}
+
+pub fn engine_command(home: &Path) -> Result<Command, CliError> {
+    let entry = engine_entry().ok_or_else(|| {
+        CliError::new(Exit::Unavailable, "Could not find the engine. Set OMG_ENGINE to its main file.")
+    })?;
+    let mut command = Command::new(node());
+    command.arg(entry).arg("serve").arg("--home").arg(home);
+    Ok(command)
+}
+
+fn spawn(home: &Path) -> Result<(), CliError> {
+    fs::create_dir_all(home.join("run")).map_err(|cause| CliError::new(Exit::Unavailable, format!("Could not create {}: {cause}", home.display())))?;
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home.join("run/engine.log"))
+        .map_err(|cause| CliError::new(Exit::Unavailable, format!("Could not open the engine log: {cause}")))?;
+    let mut command = engine_command(home)?;
+    command.arg("--idle-timeout").arg(AUTOSTART_IDLE_MINUTES).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
+    #[cfg(unix)]
+    {
+        // Its own process group, so Ctrl-C in this terminal leaves the engine running.
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command.spawn().map_err(|cause| {
+        CliError::new(Exit::Unavailable, format!("Could not start the engine with {}: {cause}", node())).next("Install Node.js 22 or later, or set OMG_NODE")
+    })?;
+    Ok(())
+}

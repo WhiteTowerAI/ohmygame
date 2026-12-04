@@ -1,0 +1,28 @@
+{
+  "name": "ohmygame-next",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "omg": "cargo run -q --manifest-path crates/omg/Cargo.toml --",
+    "engine": "node packages/engine/src/main.ts serve",
+    "build:cli": "cargo build --release --manifest-path crates/omg/Cargo.toml",
+    "test": "vitest run",
+    "test:cli": "cargo test --manifest-path crates/omg/Cargo.toml",
+    "typecheck": "node node_modules/tsgo/bin/tsc --noEmit",
+    "lint": "oxlint --deny-warnings && cargo clippy -q --manifest-path crates/omg/Cargo.toml -- -D warnings",
+    "check": "bun run typecheck && bun run lint && bun run test:cli && bun run test",
+    "bench": "node experiments/H3/bench.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "oxlint": "1.90.0",
+    "tsgo": "npm:typescript@7.0.2",
+    "vitest": "5.0.5"
+  }
+}

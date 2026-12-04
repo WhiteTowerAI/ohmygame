@@ -1,0 +1,147 @@
+// The public contract between the engine and every frontend. Plain HTTP and
+// JSON so any language can speak it; the Rust CLI re-declares these shapes and
+// end-to-end tests keep both sides in step. Runs in browsers too: no Node imports.
+export const PROTOCOL_VERSION = 1;
+
+/** How much an entry can affect: drives confirmation, budgets and permissions. */
+export const RISKS = ["read", "write", "paid", "public", "secret"] as const;
+export type Risk = (typeof RISKS)[number];
+
+/** `project` entries act on the project the caller's working folder is in. */
+export type Scope = "global" | "project";
+
+/** A JSON Schema object, as produced by typebox. */
+export type JsonSchema = Record<string, unknown>;
+
+/** One capability, as every frontend sees it. */
+export interface EntryDescriptor {
+  /** Unique snake_case name, e.g. `generate_image`. */
+  name: string;
+  /** CLI path in kebab-case words, e.g. `["gen", "image"]`. */
+  command: string[];
+  /** One line, shown in lists. */
+  summary: string;
+  /** Longer help, shown for this entry alone. */
+  description?: string;
+  risk: Risk;
+  scope: Scope;
+  /** Input properties that may be given by position, in order. */
+  positional?: string[];
+  /** An object schema; its properties become CLI flags. */
+  input: JsonSchema;
+  /** Not part of the stable contract yet; may change or go. */
+  experimental?: boolean;
+}
+
+export interface Catalog {
+  protocolVersion: number;
+  engineVersion: string;
+  entries: EntryDescriptor[];
+}
+
+/** What an entry returns. `text` is enough for people and agents; `data` is for `--json`. */
+export interface CallResult {
+  text: string;
+  data?: unknown;
+  /** Files the call wrote, as absolute paths. */
+  files?: string[];
+  /** URLs a person can open. */
+  links?: string[];
+}
+
+export const ERROR_CODES = [
+  "invalid_input",
+  "not_found",
+  "unauthorized",
+  "auth_required",
+  "unavailable",
+  "conflict",
+  "cancelled",
+  "failed",
+] as const;
+export type ErrorCode = (typeof ERROR_CODES)[number];
+
+export interface InputIssue {
+  /** JSON pointer into the input, `/` for the whole object. */
+  path: string;
+  message: string;
+}
+
+export interface ErrorBody {
+  code: ErrorCode;
+  message: string;
+  /** A command that moves things forward, e.g. `omg login`. */
+  next?: string;
+  /** Whether repeating the same call may succeed. */
+  retryable: boolean;
+  /** Every problem with the input, found in one pass. */
+  issues?: InputIssue[];
+}
+
+export type JobStatus = "running" | "succeeded" | "failed" | "cancelled";
+
+export interface JobState {
+  id: string;
+  entry: string;
+  status: JobStatus;
+  startedAt: string;
+  finishedAt?: string;
+  progress?: { message?: string; fraction?: number };
+  result?: CallResult;
+  error?: ErrorBody;
+}
+
+/** What a public entry would do; call again with `yes=1` to do it. */
+export interface ConfirmBody {
+  text: string;
+  data?: unknown;
+}
+
+export type CallResponse =
+  | { ok: true; result: CallResult }
+  | { ok: true; job: JobState }
+  | { ok: false; confirm: ConfirmBody }
+  | { ok: false; error: ErrorBody };
+
+export const EVENT_TYPES = ["engine.ready", "job.started", "job.progress", "job.finished", "catalog.changed"] as const;
+export type EventType = (typeof EVENT_TYPES)[number];
+
+export interface EngineEvent {
+  /** Increasing; resume a stream with `?since=<id>`. */
+  id: number;
+  type: EventType;
+  at: string;
+  data: unknown;
+}
+
+/** Written by a running engine; readable only by its user. */
+export interface Endpoint {
+  protocolVersion: number;
+  url: string;
+  token: string;
+  pid: number;
+  startedAt: string;
+}
+
+/** HTTP status for each response kind; the body is always the envelope. */
+export const HTTP_STATUS = {
+  result: 200,
+  job: 202,
+  confirm: 428,
+  invalid_input: 400,
+  unauthorized: 401,
+  auth_required: 401,
+  not_found: 404,
+  conflict: 409,
+  cancelled: 409,
+  failed: 500,
+  unavailable: 503,
+} as const;
+
+/** Header carrying the caller's working folder, percent-encoded UTF-8. */
+export const CWD_HEADER = "x-omg-cwd";
+
+/** Files under the engine's home (`OMG_HOME`, or `~/.ohmygame-next`). */
+export const ENDPOINT_FILE = "run/endpoint.json";
+export const LOCK_FILE = "run/engine.lock";
+export const CATALOG_FILE = "catalog.json";

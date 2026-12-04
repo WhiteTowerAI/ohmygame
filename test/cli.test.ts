@@ -1,0 +1,117 @@
+// The real `omg` binary against a real engine it starts itself, in a temp home.
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+
+const root = path.resolve(import.meta.dirname, "..");
+const binary = path.join(root, "crates/omg/target/debug/omg");
+let home: string;
+
+function omg(...args: string[]) {
+  const result = spawnSync(binary, args, {
+    cwd: home,
+    encoding: "utf8",
+    env: { ...process.env, OMG_HOME: home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1" },
+    timeout: 30_000,
+  });
+  return { code: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
+}
+
+beforeAll(() => {
+  execFileSync("cargo", ["build", "-q", "--manifest-path", path.join(root, "crates/omg/Cargo.toml")], { stdio: "inherit" });
+  home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-")));
+}, 180_000);
+
+afterAll(() => {
+  if (home) omg("stop", "--no-start");
+});
+
+describe("before the engine runs", () => {
+  test("prints the version and help without starting it", () => {
+    expect(omg("--version")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^omg \S+ \(protocol 1\)$/) });
+    const help = omg();
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("Run `omg status` to start it");
+    expect(existsSync(path.join(home, "run/endpoint.json"))).toBe(false);
+  });
+
+  test("--no-start fails as unavailable", () => {
+    const result = omg("status", "--no-start");
+    expect(result.code).toBe(3);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toMatch(/^error: /);
+  });
+});
+
+describe("with the engine", () => {
+  test("the first command starts the engine and caches its catalog", () => {
+    const status = omg("status");
+    expect(status.code).toBe(0);
+    expect(status.stdout).toContain(`Folder: ${home}`);
+    expect(status.stdout).toContain("Jobs running: 0");
+    expect(existsSync(path.join(home, "catalog.json"))).toBe(true);
+    expect(omg("help").stdout).toContain("test echo");
+  });
+
+  test("flags and positionals become typed input", () => {
+    expect(omg("test", "echo", "hi", "--times", "2", "--loud")).toMatchObject({ code: 0, stdout: "HI\nHI" });
+    const json = JSON.parse(omg("test", "echo", "--tags", "a", "--tags=b", "--json", "--", "--x").stdout);
+    expect(json).toMatchObject({ ok: true, result: { data: { input: { message: "--x", tags: ["a", "b"] } } } });
+    const fromInput = JSON.parse(omg("test", "echo", "hi", "--input", '{"options":{"prefix":"> "}}', "--json").stdout);
+    expect(fromInput.result.data.input.options).toEqual({ prefix: "> " });
+  });
+
+  test("mistakes exit 2 and say what to do next", () => {
+    expect(omg("test", "echo", "x", "--tmes", "2")).toMatchObject({ code: 2, stderr: expect.stringContaining("did you mean --times?") });
+    expect(omg("tset")).toMatchObject({ code: 2, stderr: expect.stringContaining("did you mean `omg test`?") });
+    expect(omg("test", "echo")).toMatchObject({ code: 2, stderr: expect.stringContaining("Missing <message>") });
+    const group = omg("test");
+    expect(group.code).toBe(2);
+    expect(group.stdout).toContain("test slow");
+    // The engine's own validation maps back to flags.
+    const invalid = omg("test", "echo", "x", "--times", "9");
+    expect(invalid.code).toBe(2);
+    expect(invalid.stderr).toContain("--times");
+    expect(invalid.stderr).toContain("next: omg test echo --help");
+  });
+
+  test("help comes from the catalog", () => {
+    const help = omg("test", "echo", "--help");
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("Usage: omg test echo <message> [flags]");
+    expect(help.stdout).toContain("--tone <calm|happy>");
+    expect(JSON.parse(omg("schema", "test", "echo").stdout)).toMatchObject({ name: "test_echo", risk: "read" });
+    expect(omg("__complete", "test", "echo", "--tone", "h").stdout).toBe("happy");
+  });
+
+  test("public entries preview until --yes", () => {
+    const preview = omg("test", "publish", "Moon");
+    expect(preview).toMatchObject({ code: 7, stdout: "Would publish “Moon” publicly." });
+    expect(preview.stderr).toContain("--yes");
+    expect(omg("test", "publish", "Moon", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Published") });
+  });
+
+  test("slow calls return a job that can be waited on", () => {
+    const started = omg("test", "slow", "--ms", "800", "--wait", "0.1", "--json");
+    expect(started.code).toBe(5);
+    const { job, next } = JSON.parse(started.stdout);
+    expect(next).toBe(`omg job wait ${job.id}`);
+    expect(omg("job", "wait", job.id)).toMatchObject({ code: 0, stdout: "Done after 800 ms" });
+  });
+
+  test("engine error codes become exit codes", () => {
+    expect(omg("test", "fail", "--code", "auth_required")).toMatchObject({ code: 4, stderr: expect.stringContaining("next: omg login") });
+    expect(omg("test", "fail", "--code", "unavailable").code).toBe(3);
+    expect(omg("test", "fail", "--code", "failed").code).toBe(1);
+  });
+
+  test("a stopped engine starts again on the next command", () => {
+    const before = JSON.parse(readFileSync(path.join(home, "run/endpoint.json"), "utf8")).pid;
+    expect(omg("stop")).toMatchObject({ code: 0, stdout: "Stopping the engine." });
+    const status = omg("status", "--json");
+    expect(status.code).toBe(0);
+    expect(JSON.parse(status.stdout).result.data.pid).not.toBe(before);
+  });
+});

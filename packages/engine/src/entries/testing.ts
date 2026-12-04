@@ -1,0 +1,77 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { Type } from "typebox";
+import { defineEntry, type Entry } from "../entry.ts";
+import { EngineError } from "../errors.ts";
+
+/** Entries that exercise the protocol in tests; registered only with `OMG_TEST_ENTRIES=1`. */
+export function testEntries(): Entry[] {
+  return [
+    defineEntry({
+      name: "test_echo",
+      command: ["test", "echo"],
+      summary: "Echo the input back",
+      risk: "read",
+      scope: "global",
+      positional: ["message"],
+      input: Type.Object({
+        message: Type.String({ minLength: 1, description: "What to echo" }),
+        times: Type.Integer({ minimum: 1, maximum: 5, default: 1, description: "How many times" }),
+        ratio: Type.Optional(Type.Number({ description: "Any number" })),
+        loud: Type.Optional(Type.Boolean({ description: "Upper-case the message" })),
+        tone: Type.Optional(Type.Union([Type.Literal("calm"), Type.Literal("happy")], { description: "How to say it" })),
+        tags: Type.Optional(Type.Array(Type.String(), { description: "Labels to attach" })),
+        options: Type.Optional(Type.Object({ prefix: Type.String() }, { description: "Nested settings" })),
+      }),
+      async run(input, context) {
+        const message = `${input.options?.prefix ?? ""}${input.loud ? input.message.toUpperCase() : input.message}`;
+        return { text: Array.from({ length: input.times }, () => message).join("\n"), data: { input, cwd: context.cwd ?? null } };
+      },
+    }),
+    defineEntry({
+      name: "test_slow",
+      command: ["test", "slow"],
+      summary: "Take a while, reporting progress",
+      risk: "paid",
+      scope: "global",
+      positional: ["ms"],
+      input: Type.Object({ ms: Type.Integer({ minimum: 0, maximum: 60_000, description: "How long to take" }) }),
+      async run(input, context) {
+        const steps = 4;
+        for (let step = 1; step <= steps; step++) {
+          await sleep(input.ms / steps, undefined, { signal: context.signal });
+          context.progress(`Step ${step} of ${steps}`, step / steps);
+        }
+        return { text: `Done after ${input.ms} ms`, data: { ms: input.ms } };
+      },
+    }),
+    defineEntry({
+      name: "test_publish",
+      command: ["test", "publish"],
+      summary: "Pretend to publish something",
+      risk: "public",
+      scope: "global",
+      positional: ["title"],
+      input: Type.Object({ title: Type.String({ minLength: 1, description: "Its title" }) }),
+      async preview(input) {
+        return { text: `Would publish “${input.title}” publicly.`, data: { title: input.title } };
+      },
+      async run(input) {
+        return { text: `Published “${input.title}”.`, links: ["https://example.invalid/games/test"] };
+      },
+    }),
+    defineEntry({
+      name: "test_fail",
+      command: ["test", "fail"],
+      summary: "Fail with a given error code",
+      risk: "read",
+      scope: "global",
+      positional: ["code"],
+      input: Type.Object({
+        code: Type.Union([Type.Literal("auth_required"), Type.Literal("failed"), Type.Literal("unavailable"), Type.Literal("conflict")]),
+      }),
+      async run(input) {
+        throw new EngineError(input.code, `Failing with ${input.code} on purpose`, input.code === "auth_required" ? { next: "omg login" } : {});
+      },
+    }),
+  ];
+}

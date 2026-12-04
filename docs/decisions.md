@@ -1,0 +1,64 @@
+# Decisions
+
+Newest first. Each entry: the decision, why, and what it replaces.
+
+## 2026-12-04
+
+- **`--json` is output only; `--input` takes JSON input.** Global `--json`
+  (print the engine's answer) and an entry's `--json <object>` (give input)
+  collided. Following gh, `--json` means output. `--input` takes an inline
+  object (starts with `{`), a file, or `-` for stdin. The engine refuses
+  entries whose properties would turn into a global flag (`json`, `yes`,
+  `wait`, `no-start`/`start`, `help`, `version`, `input`) or into the same flag
+  as another property.
+- **Entries get their job id** (`CallContext.jobId`), so `status` and `stop`
+  count other running jobs, not themselves.
+- **The engine re-exports `Type` from typebox.** Entry authors import from the
+  engine only; it also keeps typebox out of every other package's
+  dependencies.
+- **`@omg/client` is browser-safe; `@omg/client/node` finds the local
+  engine.** Starting the engine stays the CLI's job, so the SDK never spawns
+  processes. `client.run()` follows jobs to the end; previews and errors
+  become `ConfirmRequired` and `EngineCallError`.
+- **M0 speed (H3):** warm reads p50 2 ms, cold autostart 184 ms. Both targets
+  are met with room; CI runs the benchmark and fails on a miss.
+
+- **Claude owns the project.** The maintainer handed every decision and
+  long-term upkeep to Claude. Plan questions are now settled here, not asked.
+- **The CLI is Rust; engine, SDK and web stay TypeScript.** Measured in
+  `experiments/cli-runtime`: Rust p50 1.6 ms at 0.8 MB, Go 3 ms at 5.7 MB, a
+  Bun-compiled binary 11 ms at 62 MB, bundled Node 20–37 ms. The CLI is
+  catalog-driven, so new capabilities need no CLI code. A second language also
+  keeps the protocol language-agnostic, which third-party frontends need.
+  Contract drift is caught by end-to-end tests of the Rust CLI against the TS
+  engine. Replaces the earlier "TypeScript for the engine and clients".
+- **Command `omg`, alias `ohmygame`.** Short to type; the npm packages that
+  also use `omg` are niche, and the alias always works.
+- **PawKit's React components for the web UI**, with tokens overridden for
+  flat surfaces and outlined fields.
+
+- **Start an experiment instead of evolving OhMyGame in place.** The
+  maintainer wants an engine-first, AI-native rebuild without compatibility
+  costs; it replaces OhMyGame once mature. Replaces the main repo's
+  `docs/cli-plan.zh-CN.md` draft, which stays there only as reference.
+- **TypeScript for the engine and clients.** Plugins, Pi, provider SDKs, Vite
+  and the game SDK are all JavaScript; the binary carries a JS runtime anyway.
+  Startup time is not the bottleneck: agent turns take seconds.
+- **Plain HTTP and JSON, not MCP or JSON-RPC, as the protocol.** Any client
+  (curl, browser, phone) can use it; MCP becomes an adapter. Codex's sandbox
+  blocks 127.0.0.1 and Unix sockets (codex-cli 0.172.0, measured), so Codex
+  keeps an MCP adapter.
+- **Arguments first, JSON input only for objects.** Microsoft's July 2026
+  experiment found whole-JSON input 4–11× more expensive and less reliable for
+  smaller models.
+- **Default output is short text, `--json` on request.** clig and the CLI
+  Agent Spec disagree; H1 will measure both.
+- **No compatibility with OhMyGame's plugin format.** The maintainer considers
+  it immature and oversized. The legacy bridge keeps old plugins usable
+  meanwhile; H10 designs a smaller extension model.
+- **No Skill without a failing baseline; evaluate Skills with `claude plugin
+  eval`.** Superpowers, skill-creator and Anthropic's docs agree on
+  test-first Skills; Claude Code has no built-in self-improvement loop
+  (anthropics/claude-code#57830 closed as not planned).
+- **PawKit's rules for UI, with the maintainer's overrides.** Flat surfaces
+  without soft shadows, outlined fields.

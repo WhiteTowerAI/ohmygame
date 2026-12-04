@@ -1,0 +1,113 @@
+//! HTTP calls to the engine.
+
+use crate::output::{CliError, Exit};
+use crate::protocol::{Endpoint, CWD_HEADER};
+use serde_json::Value;
+use std::time::Duration;
+
+pub struct Client {
+    endpoint: Endpoint,
+    agent: ureq::Agent,
+}
+
+/// What became of a request.
+pub enum Reply {
+    /// The engine answered; HTTP status and envelope.
+    Answer(u16, Value),
+    /// The connection failed before the request reached the engine.
+    NotSent(String),
+    /// The request may have reached the engine; its outcome is unknown.
+    Lost(String),
+}
+
+impl Client {
+    pub fn new(endpoint: Endpoint, wait: Duration) -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(3))
+            // The engine holds a call for up to `wait`; leave room for the answer.
+            .timeout_read(wait + Duration::from_secs(30))
+            .build();
+        Client { endpoint, agent }
+    }
+
+    pub fn set_endpoint(&mut self, endpoint: Endpoint) {
+        self.endpoint = endpoint;
+    }
+
+    fn request(&self, method: &str, path: &str) -> ureq::Request {
+        let request = self
+            .agent
+            .request(method, &format!("{}{}", self.endpoint.url, path))
+            .set("authorization", &format!("Bearer {}", self.endpoint.token))
+            .set("content-type", "application/json");
+        match std::env::current_dir() {
+            Ok(cwd) => request.set(CWD_HEADER, &percent_encode(&cwd.to_string_lossy())),
+            Err(_) => request,
+        }
+    }
+
+    fn send(&self, request: ureq::Request, body: Option<&str>) -> Reply {
+        let result = match body {
+            Some(body) => request.send_string(body),
+            None => request.call(),
+        };
+        let response = match result {
+            Ok(response) => response,
+            Err(ureq::Error::Status(_, response)) => response,
+            Err(ureq::Error::Transport(transport)) => {
+                let message = transport.to_string();
+                return match transport.kind() {
+                    ureq::ErrorKind::ConnectionFailed | ureq::ErrorKind::Dns | ureq::ErrorKind::InvalidUrl => Reply::NotSent(message),
+                    _ => Reply::Lost(message),
+                };
+            }
+        };
+        let status = response.status();
+        match response.into_string().map(|text| serde_json::from_str::<Value>(&text)) {
+            Ok(Ok(value)) => Reply::Answer(status, value),
+            Ok(Err(cause)) => Reply::Lost(format!("unreadable answer: {cause}")),
+            Err(cause) => Reply::Lost(cause.to_string()),
+        }
+    }
+
+    pub fn call(&self, entry: &str, input: &Value, yes: bool, wait: Duration) -> Reply {
+        let path = format!("/v1/call/{entry}?wait={}{}", wait.as_millis(), if yes { "&yes=1" } else { "" });
+        self.send(self.request("POST", &path), Some(&input.to_string()))
+    }
+
+    pub fn job(&self, id: &str, wait: Duration) -> Reply {
+        self.send(self.request("GET", &format!("/v1/jobs/{}?wait={}", percent_encode(id), wait.as_millis())), None)
+    }
+
+    pub fn cancel(&self, id: &str) -> Reply {
+        self.send(self.request("POST", &format!("/v1/jobs/{}/cancel", percent_encode(id))), Some("{}"))
+    }
+
+    pub fn catalog(&self) -> Result<Value, CliError> {
+        match self.send(self.request("GET", "/v1/catalog"), None) {
+            Reply::Answer(200, value) => Ok(value),
+            Reply::Answer(_, value) => Err(CliError::new(Exit::Unavailable, value["error"]["message"].as_str().unwrap_or("Could not read the catalog").to_owned())),
+            Reply::NotSent(message) | Reply::Lost(message) => Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),
+        }
+    }
+}
+
+/// Percent-encodes everything but unreserved characters, so non-ASCII paths fit in a header.
+pub fn percent_encode(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => encoded.push(byte as char),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn encodes_non_ascii_and_spaces() {
+        assert_eq!(super::percent_encode("/tmp/项目 one"), "/tmp/%E9%A1%B9%E7%9B%AE%20one");
+    }
+}

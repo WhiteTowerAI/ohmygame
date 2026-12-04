@@ -1,0 +1,92 @@
+import { Type } from "typebox";
+import { defineEntry, type Entry } from "../entry.ts";
+import type { Jobs } from "../jobs.ts";
+
+export interface CoreOptions {
+  version: string;
+  startedAt: number;
+  jobs: Jobs;
+  /** Stops the engine after the current response is sent. */
+  stop: () => void;
+}
+
+/** Running jobs other than the caller's own. */
+function othersRunning(jobs: Jobs, self: string | undefined): number {
+  return jobs.list().filter((job) => job.status === "running" && job.id !== self).length;
+}
+
+function duration(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** The engine's own entries: what it is doing, its jobs, and stopping it. */
+export function coreEntries(options: CoreOptions): Entry[] {
+  return [
+    defineEntry({
+      name: "status",
+      command: ["status"],
+      summary: "Show the engine, its jobs and the folder you are in",
+      risk: "read",
+      scope: "global",
+      input: Type.Object({}),
+      async run(_input, context) {
+        const running = othersRunning(options.jobs, context.jobId);
+        const data = {
+          engineVersion: options.version,
+          pid: process.pid,
+          uptimeMs: Date.now() - options.startedAt,
+          jobsRunning: running,
+          home: context.home,
+          cwd: context.cwd ?? null,
+        };
+        const lines = [
+          `Engine ${options.version} · pid ${process.pid} · up ${duration(data.uptimeMs)}`,
+          `Jobs running: ${running}`,
+          `Home: ${context.home}`,
+          ...(context.cwd ? [`Folder: ${context.cwd}`] : []),
+        ];
+        return { text: lines.join("\n"), data };
+      },
+    }),
+    defineEntry({
+      name: "jobs_list",
+      command: ["jobs"],
+      summary: "List running and recent jobs",
+      risk: "read",
+      scope: "global",
+      input: Type.Object({
+        running: Type.Optional(Type.Boolean({ description: "Only jobs still running" })),
+        limit: Type.Integer({ minimum: 1, maximum: 200, default: 20, description: "How many to list" }),
+      }),
+      async run(input) {
+        // Summaries only: a job's result can be large, and this job is in the list itself.
+        const jobs = options.jobs
+          .list()
+          .filter((job) => !input.running || job.status === "running")
+          .slice(0, input.limit)
+          .map(({ id, entry, status, startedAt, finishedAt, progress }) => ({ id, entry, status, startedAt, ...(finishedAt ? { finishedAt } : {}), ...(progress ? { progress } : {}) }));
+        const text = jobs.length
+          ? jobs.map((job) => `${job.id}  ${job.status.padEnd(9)}  ${job.entry}${job.progress?.message ? `  ${job.progress.message}` : ""}`).join("\n")
+          : input.running ? "No jobs running." : "No jobs yet.";
+        return { text, data: { jobs } };
+      },
+    }),
+    defineEntry({
+      name: "engine_stop",
+      command: ["stop"],
+      summary: "Stop the engine; running jobs are cancelled",
+      description: "Stops the engine process. The next command that needs it starts it again.",
+      risk: "write",
+      scope: "global",
+      input: Type.Object({}),
+      async run(_input, context) {
+        const running = othersRunning(options.jobs, context.jobId);
+        setImmediate(options.stop);
+        return { text: running ? `Stopping the engine and cancelling ${running} running job${running === 1 ? "" : "s"}.` : "Stopping the engine.", data: { cancelled: running } };
+      },
+    }),
+  ];
+}

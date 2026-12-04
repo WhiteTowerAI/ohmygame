@@ -1,0 +1,138 @@
+import { timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { CWD_HEADER, HTTP_STATUS, PROTOCOL_VERSION, type CallResponse, type ErrorBody, type JobState } from "@omg/protocol";
+import { Default } from "typebox/value";
+import type { EntryCatalog } from "./catalog.ts";
+import { EngineError, errorBody } from "./errors.ts";
+import type { EventLog } from "./events.ts";
+import type { Jobs } from "./jobs.ts";
+
+const MAX_BODY_BYTES = 10 * 1024 * 1024;
+/** Below Codex's 60-second MCP timeout and Claude Code's 2-minute Bash default. */
+export const DEFAULT_WAIT_MS = 45_000;
+const MAX_WAIT_MS = 5 * 60_000;
+const HEARTBEAT_MS = 15_000;
+
+export interface ServerOptions {
+  catalog: EntryCatalog;
+  jobs: Jobs;
+  events: EventLog;
+  token: string;
+  home: string;
+  /** Called on every request, so an idle engine can stop itself. */
+  onActivity?: () => void;
+}
+
+export function createEngineServer(options: ServerOptions): Server {
+  const expected = Buffer.from(options.token);
+  const authorized = (request: IncomingMessage) => {
+    const header = request.headers.authorization ?? "";
+    const given = Buffer.from(header.startsWith("Bearer ") ? header.slice(7) : "");
+    return given.length === expected.length && timingSafeEqual(given, expected);
+  };
+
+  return createServer((request, response) => {
+    options.onActivity?.();
+    handle(request, response).catch((cause) => {
+      if (!response.headersSent) send(response, statusOf(errorBody(cause)), { ok: false, error: errorBody(cause) });
+      else response.destroy();
+    });
+  });
+
+  async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const url = new URL(request.url ?? "/", "http://engine");
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (parts[0] !== "v1") return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
+    if (request.method === "GET" && parts[1] === "health" && parts.length === 2)
+      return send(response, 200, { ok: true, protocolVersion: PROTOCOL_VERSION, pid: process.pid });
+    if (!authorized(request))
+      return fail(response, new EngineError("unauthorized", "Missing or wrong engine token. The engine may have restarted; read its endpoint again.", { retryable: true }));
+
+    const route = `${request.method} ${parts.slice(1, 2).join("/")}`;
+    if (route === "GET catalog" && parts.length === 2) return send(response, 200, options.catalog.document());
+    if (route === "POST call" && parts.length === 3) return call(request, response, decodeURIComponent(parts[2]!), url);
+    if (route === "GET jobs" && parts.length === 2) return send(response, 200, { ok: true, jobs: options.jobs.list() });
+    if (route === "GET jobs" && parts.length === 3)
+      return sendJob(response, await options.jobs.wait(parts[2]!, waitParameter(url, 0)));
+    if (route === "POST jobs" && parts.length === 4 && parts[3] === "cancel")
+      return sendJob(response, options.jobs.cancel(parts[2]!));
+    if (route === "GET events" && parts.length === 2) return stream(request, response, Number(url.searchParams.get("since") ?? 0) || 0);
+    return fail(response, new EngineError("not_found", `No route ${request.method} ${url.pathname}`));
+  }
+
+  async function call(request: IncomingMessage, response: ServerResponse, name: string, url: URL): Promise<void> {
+    const entry = options.catalog.get(name);
+    if (!entry) return fail(response, new EngineError("not_found", `No entry ${name}`, { next: "omg help" }));
+    const raw = await readBody(request);
+    let input: unknown;
+    try {
+      input = raw.trim() ? JSON.parse(raw) : {};
+    } catch {
+      throw new EngineError("invalid_input", "The request body is not valid JSON");
+    }
+    input = Default(entry.schema, input);
+    options.catalog.validate(entry, input);
+    const cwdHeader = request.headers[CWD_HEADER];
+    const cwd = typeof cwdHeader === "string" && cwdHeader ? decodeURIComponent(cwdHeader) : undefined;
+    const base = { ...(cwd ? { cwd } : {}), home: options.home };
+
+    if (entry.preview && url.searchParams.get("yes") !== "1") {
+      const confirm = await entry.preview(input, { ...base, signal: new AbortController().signal, progress: () => {} });
+      return send(response, HTTP_STATUS.confirm, { ok: false, confirm } satisfies CallResponse);
+    }
+    const state = options.jobs.start(name, (signal, progress, jobId) => entry.run(input, { ...base, signal, progress, jobId }));
+    return sendJob(response, await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS)));
+  }
+
+  function stream(request: IncomingMessage, response: ServerResponse, since: number): void {
+    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+    const write = (event: { id: number; type: string }) => response.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    for (const event of options.events.since(since)) write(event);
+    const unsubscribe = options.events.subscribe(write);
+    const heartbeat = setInterval(() => response.write(": keep-alive\n\n"), HEARTBEAT_MS);
+    request.on("close", () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
+  }
+}
+
+function waitParameter(url: URL, fallback: number): number {
+  const value = url.searchParams.get("wait");
+  if (value === null) return fallback;
+  const ms = Number(value);
+  return Number.isFinite(ms) ? Math.max(0, Math.min(MAX_WAIT_MS, ms)) : fallback;
+}
+
+/** A finished job answers like a direct result; a running one with its state. */
+function sendJob(response: ServerResponse, state: JobState): void {
+  if (state.status === "succeeded" && state.result) return send(response, HTTP_STATUS.result, { ok: true, result: state.result });
+  if (state.status === "running") return send(response, HTTP_STATUS.job, { ok: true, job: state });
+  const error: ErrorBody = state.error ?? { code: "cancelled", message: `Job ${state.id} was cancelled`, retryable: false };
+  return send(response, statusOf(error), { ok: false, error });
+}
+
+function statusOf(error: ErrorBody): number {
+  return HTTP_STATUS[error.code];
+}
+
+function fail(response: ServerResponse, error: EngineError): void {
+  send(response, statusOf(error.toBody()), { ok: false, error: error.toBody() });
+}
+
+function send(response: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(text) });
+  response.end(text);
+}
+
+async function readBody(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY_BYTES) throw new EngineError("invalid_input", "The request body is larger than 10 MB");
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}

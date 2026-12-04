@@ -1,0 +1,10 @@
+{
+  "name": "@omg/engine",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@omg/protocol": "workspace:*",
+    "typebox": "1.3.27"
+  }
+}
