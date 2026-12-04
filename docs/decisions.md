@@ -369,3 +369,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 旧版为每轮的撤销写了一个类 git 的存储（`checkpoints*.ts`，约 4,000 行：提交、树、逐行差异、中断恢复）。Next 只留人用到的：每轮开始前、结束后各记一次项目文件（和 `omg project files` 一样排除 .git、node_modules、dist、.vite、.ohmygame）的 SHA-256，内容按哈希存一份在 `.ohmygame/checkpoints/objects/`，保留最近 30 轮。撤销只动「还是这轮留下的样子」的文件；之后又改过的先列出来，人选保留或覆盖，不选就什么都不动。没有逐行差异：要看改了什么，Agent 和编辑器都能做；以后需要再加。代码在 `packages/engine/src/chat/checkpoints.ts`（约 200 行）。
 
+## 2026-12-05 游戏 SDK：用 npm 上的包，分享时只改上传的那份
+
+游戏 SDK 不在 Next 里重写：引擎依赖 npm 上的 `@ohmygame/game-sdk`（0.0.1），`omg sdk setup` 把它的浏览器客户端（`dist/browser/client.js`，一个文件、不要构建）和给 Agent 的指南复制进游戏，再放一个 `{}` 的 `manifest.json`。分享时，引擎先建游戏拿到 id，再在**上传的副本**里写 `cloud`（游戏服务，OhMyGame 自己的云对应 `https://games.ohmygame.ai/`，或者设置 `games.url`）和 `account`（登录，云地址是 HTTPS 时），指向本机的条目去掉；项目里的文件不动（旧版改的是构建出来的文件夹）。没做：本机的测试游戏服务（旧版内存里的存档、排行榜和按名字登录）、多人房间（要把规则登记到游戏服务）。分享前 SDK 照样能用：存档在浏览器里，排行榜和登录报告不可用。
+

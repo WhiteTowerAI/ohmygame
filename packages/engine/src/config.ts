@@ -41,6 +41,11 @@ export const CONFIG_KEYS = {
     env: "OMG_AUTH_KEY",
     builtIn: true,
   },
+  "games.url": {
+    description: "The game service shared games keep cloud saves and leaderboards on (the game SDK's `cloud`); https://games.ohmygame.ai/ when cloud.url is OhMyGame's own",
+    env: "OMG_GAMES_URL",
+    builtIn: true,
+  },
 } satisfies Record<string, KeySpec>;
 
 export type ConfigKey = keyof typeof CONFIG_KEYS;

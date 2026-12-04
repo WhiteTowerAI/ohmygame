@@ -13,6 +13,7 @@ import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/paths.ts";
 import { Cloud, CloudError } from "./cloud.ts";
 import { buildGame, formatBytes, gameContents, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
+import { gameSdkSetup, gameService, sharedManifest } from "./sdk.ts";
 
 const LISTED = 20;
 
@@ -111,21 +112,30 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         if (contents.source === "unbuilt") throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
       }
       const temporary = await mkdtemp(path.join(os.tmpdir(), "omg-share-"));
+      let made: string | undefined;
       try {
-        context.progress("Packing");
-        const file = path.join(temporary, "game.zip");
-        const zip = { file, ...(await writeZip(contents.folder, contents.files, file)) };
         const before = await earlier(root, user.id, cloudUrl);
         let game = before ? await cloud.game(before.gameId, context.signal) : undefined;
         const again = !!game;
+        // A game with the SDK's manifest names itself in it, so the game is made before it is packed.
+        const sdk = contents.files.some((entry) => entry.path === "manifest.json");
+        if (!game && sdk) made = (game = await cloud.createGame(await gameTitle(root), context.signal)).id;
+        context.progress("Packing");
+        const file = path.join(temporary, "game.zip");
+        const replaced: Record<string, Buffer> = {};
+        if (sdk) replaced["manifest.json"] = (await sharedManifest(contents.folder, { id: game!.id, cloudUrl, gamesUrl: gameService(config.get("games.url").value, cloudUrl) }))!;
+        const zip = { file, ...(await writeZip(contents.folder, contents.files, file, undefined, replaced)) };
         game ??= await cloud.createGame(await gameTitle(root), context.signal);
         context.progress(`Uploading ${formatBytes(zip.bytes)}`);
         const { game: shared, deployment } = await cloud.deploy(game.id, zip, context.signal);
+        made = undefined;
         const link = shared.pageUrl ?? shared.playUrl;
         const state: Shared = { version: 1, cloud: cloudUrl, publisherId: user.id, gameId: shared.id, title: shared.title, url: link, sharedAt: deployment.publishedAt, ...(again && before?.listed ? { listed: true } : {}) };
         await save(root, state);
         return { root, state, again, deployment, playUrl: shared.playUrl, files: contents.files.length, bytes: zip.bytes };
       } catch (cause) {
+        // A game made for this upload that never got a version goes again, so the next try starts clean.
+        if (made) await cloud.deleteGame(made).catch(() => {});
         throw cloudFailure(cause);
       } finally {
         await rm(temporary, { recursive: true, force: true });
@@ -147,6 +157,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       return { root, before };
     };
 
+    catalog.register(gameSdkSetup);
     catalog.register(
       defineEntry({
         name: "share",

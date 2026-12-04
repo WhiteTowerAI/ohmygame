@@ -127,8 +127,8 @@ export async function buildGame(root: string, signal: AbortSignal): Promise<void
 // Formats that are compressed already: stored, not deflated again.
 const STORED = new Set([".avif", ".gif", ".jpeg", ".jpg", ".png", ".webp", ".m4a", ".mp3", ".ogg", ".mp4", ".mov", ".webm", ".woff2", ".zip", ".glb", ".wasm"]);
 
-/** Writes `files` from `folder` as a zip at `out`. Timestamps are fixed, so the same files give the same zip. */
-export async function writeZip(folder: string, files: PackFile[], out: string, maxBytes = MAX_SHARE_BYTES): Promise<{ bytes: number; sha256: string }> {
+/** Writes `files` from `folder` as a zip at `out`, `replaced` ones with other contents. Timestamps are fixed, so the same files give the same zip. */
+export async function writeZip(folder: string, files: PackFile[], out: string, maxBytes = MAX_SHARE_BYTES, replaced: Record<string, Buffer> = {}): Promise<{ bytes: number; sha256: string }> {
   if (files.length > 0xffff) throw new EngineError("invalid_input", `The game has ${files.length} files, more than sharing takes (65,535).`);
   const handle = await open(out, "wx", 0o600);
   const hash = createHash("sha256");
@@ -145,7 +145,7 @@ export async function writeZip(folder: string, files: PackFile[], out: string, m
   const date = (0 << 9) | (1 << 5) | 1;
   try {
     for (const file of files) {
-      const data = await readWhole(path.join(folder, ...file.path.split("/")));
+      const data = replaced[file.path] ?? (await readWhole(path.join(folder, ...file.path.split("/"))));
       const store = STORED.has(path.extname(file.path).toLowerCase());
       const body = store ? data : deflateRawSync(data, { level: 6 });
       const name = Buffer.from(file.path, "utf8");

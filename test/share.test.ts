@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { fakeCloud, FAKE_USER, type FakeCloud } from "./fakes.ts";
 import { buildGame, gameContents, projectModule, shareModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { gameService } from "../packages/engine/src/share/sdk.ts";
 
 let home: string;
 let game: string;
@@ -180,6 +181,35 @@ describe("omg share", () => {
     cloud.games.clear();
     expect((await client().run("share", {}, { yes: true })).text).toContain(`Shared "game": https://ohmygame.example/g/game-2`);
     expect(cloud.seen.filter((request) => request.method === "POST" && request.path === "/v1/games")).toHaveLength(2);
+  });
+
+  test("omg sdk setup adds the game SDK; sharing names the game and its service in the uploaded manifest only", async () => {
+    await client(home).run("project_new", { folder: "game" });
+    const setup = await client().run("sdk_setup", {});
+    expect(setup.data).toMatchObject({ client: "ohmygame/client.js", guide: "ohmygame/AGENT_GUIDE.md", manifest: "manifest.json", madeManifest: true });
+    expect(readFileSync(path.join(game, "ohmygame/client.js"), "utf8")).toContain("@ohmygame/game-sdk");
+    // A local test service from elsewhere never ships.
+    write("manifest.json", JSON.stringify({ name: "Moon", account: { issuer: "http://127.0.0.1:9" } }));
+    process.env.OMG_GAMES_URL = "https://games.example.test";
+    try {
+      await client().run("share", {}, { yes: true });
+    } finally {
+      delete process.env.OMG_GAMES_URL;
+    }
+    expect(cloud.seen.map((request) => `${request.method} ${request.path}`)).toEqual(["POST /v1/games", "POST /v1/games/game-1/deployments"]);
+    const zip = path.join(home, "sdk.zip");
+    writeFileSync(zip, cloud.games.get("game-1")!.deployments[0]!);
+    expect(JSON.parse(execFileSync("unzip", ["-p", zip, "manifest.json"], { encoding: "utf8" }))).toEqual({ name: "Moon", cloud: { serverUrl: "https://games.example.test/", gameId: "game-1" } });
+    expect(JSON.parse(readFileSync(path.join(game, "manifest.json"), "utf8"))).toEqual({ name: "Moon", account: { issuer: "http://127.0.0.1:9" } });
+    expect(zipNames(cloud.games.get("game-1")!.deployments[0]!)).toContain("ohmygame/client.js");
+    // Set up again: the client is copied again, the manifest kept.
+    expect((await client().run("sdk_setup", {})).data).toMatchObject({ madeManifest: false });
+  });
+
+  test("the game service is OhMyGame's for OhMyGame's cloud, the setting otherwise, and only over HTTPS", () => {
+    expect(gameService(undefined, "https://cloud.ohmygame.ai/")).toBe("https://games.ohmygame.ai/");
+    expect(gameService(undefined, "https://cloud.example.test")).toBeUndefined();
+    expect(gameService("http://games.example.test", "https://cloud.ohmygame.ai")).toBeUndefined();
   });
 
   test("unshare deletes the game from the cloud and forgets it here", async () => {

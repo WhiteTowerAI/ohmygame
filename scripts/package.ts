@@ -9,6 +9,7 @@
 //     lib/omg/engine/templates/  what `omg new` copies, with the libraries each template lists already in it
 //     lib/omg/engine/web/        the web UI
 //     lib/omg/engine/node_modules/playwright-core/  as files: bundled, it reads its own files from the build machine
+//     lib/omg/engine/node_modules/@ohmygame/game-sdk/  the game SDK's browser client and guide, for `omg sdk setup`
 //     OhMyGame Next.app          with --desktop, on macOS; bin/omg-desktop elsewhere. Finds bin/omg beside it
 //
 // Why this shape: experiments/H6/RESULT.md. Then it tries the package in a temp home with no Node on the PATH,
@@ -66,10 +67,15 @@ for (const template of readdirSync(path.join(engine, "templates"))) {
 }
 cpSync(path.join(repo, "apps/web/dist"), path.join(engine, "web"), { recursive: true });
 cpSync(realpathSync(path.join(repo, "packages/engine/node_modules/playwright-core")), path.join(engine, "node_modules/playwright-core"), { recursive: true, dereference: true });
+// The game SDK's browser client and guide, which `omg sdk setup` copies into games.
+for (const file of ["dist/browser/client.js", "AGENT_GUIDE.md", "package.json"]) {
+  mkdirSync(path.dirname(path.join(engine, "node_modules/@ohmygame/game-sdk", file)), { recursive: true });
+  copyFileSync(realpathSync(path.join(repo, "packages/engine/node_modules/@ohmygame/game-sdk", file)), path.join(engine, "node_modules/@ohmygame/game-sdk", file));
+}
 
 // Public values (the old app's builds take them from CI variables too), kept out of the repository.
 const defaults = Object.fromEntries(
-  Object.entries({ "auth.url": "OMG_DEFAULT_AUTH_URL", "auth.key": "OMG_DEFAULT_AUTH_KEY", "cloud.url": "OMG_DEFAULT_CLOUD_URL" })
+  Object.entries({ "auth.url": "OMG_DEFAULT_AUTH_URL", "auth.key": "OMG_DEFAULT_AUTH_KEY", "cloud.url": "OMG_DEFAULT_CLOUD_URL", "games.url": "OMG_DEFAULT_GAMES_URL" })
     .filter(([, variable]) => process.env[variable])
     .map(([key, variable]) => [key, process.env[variable]!]),
 );

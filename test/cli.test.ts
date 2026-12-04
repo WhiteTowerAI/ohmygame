@@ -164,6 +164,8 @@ describe("with the engine", () => {
     expect(readFileSync(path.join(home, "phaser-game/vendor/phaser.js"), "utf8")).toContain("Phaser");
     expect(readFileSync(path.join(home, "phaser-game/index.html"), "utf8")).toContain("<title>phaser-game</title>");
     expect(existsSync(path.join(home, "phaser-game/template.json"))).toBe(false);
+    expect(run({ home, cwd: path.join(home, "phaser-game") }, ["sdk", "setup"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Added the game SDK: ohmygame/client.js") });
+    expect(readFileSync(path.join(home, "phaser-game/manifest.json"), "utf8")).toBe("{}\n");
     expect(omg("new", "nothing", "--template", "unity")).toMatchObject({ code: 2, stderr: expect.stringContaining("There is no template unity; there are canvas, phaser, three.") });
     expect(existsSync(path.join(home, "nothing"))).toBe(false);
   });
