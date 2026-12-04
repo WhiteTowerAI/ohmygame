@@ -4,7 +4,7 @@
 // areas are fixed and the chat's width drags. On a phone the panels share one area, the game first.
 import { type CSSProperties, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { ago, fileUrl, isLocal, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
+import { ago, fileUrl, isLocal, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import {
   ChatSquare,
@@ -131,18 +131,29 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   }, [client, fail]);
   const jobs = useGenerating(paid, project.root, loadContents);
 
+  // Asking for the preview again also rebuilds a game a plugin builds (Godot), so reloading asks first; what goes
+  // wrong shows in the game panel, where the game would be.
+  const [previewError, setPreviewError] = useState<string>();
+  const [reloads, setReloads] = useState(0);
+  const loadPreview = useCallback(
+    () =>
+      client.run("preview", {}).then(
+        (result) => {
+          const { url, lanUrl } = result.data as { url: string; lanUrl?: string };
+          // A paired phone can't reach this computer's 127.0.0.1.
+          setPreview(isLocal() ? url : (lanUrl ?? url));
+          setPreviewError(undefined);
+          setReloads((count) => count + 1);
+        },
+        (cause: unknown) => setPreviewError(cause instanceof Error ? cause.message : String(cause)),
+      ),
+    [client],
+  );
   useEffect(() => {
-    void client
-      .run("preview", {})
-      .then((result) => {
-        const { url, lanUrl } = result.data as { url: string; lanUrl?: string };
-        // A paired phone can't reach this computer's 127.0.0.1.
-        setPreview(isLocal() ? url : (lanUrl ?? url));
-      })
-      .catch(fail);
+    void loadPreview();
     void loadPlaytest();
     loadContents();
-  }, [client, loadPlaytest, loadContents, fail]);
+  }, [loadPreview, loadPlaytest, loadContents]);
 
   // Which panels are open, and which one each area shows.
   const [extras, setExtras] = useState<PanelId[]>(() => {
@@ -194,7 +205,32 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     }
     setPlaying(false);
   };
-  const [reloads, setReloads] = useState(0);
+  // The game follows its files: reloaded a moment after they change, or, while an agent is at work, once its turn
+  // ends.
+  useEffect(() => {
+    // onEvents first replays what the page has seen; only what comes after counts.
+    let live = false;
+    let working = false;
+    let pending = false;
+    const refresh = () => {
+      pending = false;
+      loadContents();
+      void loadPreview();
+    };
+    const stop = onEvents((event) => {
+      const data = event.data as { project?: string; status?: string };
+      if (!live || data.project !== project.root) return;
+      if (event.type === "chat.status") {
+        working = data.status === "working" || data.status === "waiting";
+        if (!working && pending) refresh();
+      } else if (event.type === "preview.changed") {
+        if (working) pending = true;
+        else refresh();
+      }
+    });
+    live = true;
+    return stop;
+  }, [project.root, loadContents, loadPreview]);
 
   const [shareWanted, setShareWanted] = useState(false);
   const toggleRail = () =>
@@ -217,7 +253,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 
   const views: Record<BuiltIn, () => ReactNode> = {
     chat: () => <ChatPane state={chat} />,
-    game: () => <GamePanel title={project.name} preview={preview} reloads={reloads} />,
+    game: () => <GamePanel title={project.name} preview={preview} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} />,
     canvas: () => (
       <Suspense fallback={<Spinner size="md" />}>
         <Canvas client={client} root={project.root} phone={narrow} />
@@ -234,7 +270,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         <IconButton size="sm" label={t("game.playtest")} onClick={() => void playtestNow()} disabled={playing}>
           {playing ? <Spinner size="md" /> : <Running size="md" />}
         </IconButton>
-        <IconButton size="sm" label={t("game.reload")} onClick={() => setReloads((count) => count + 1)}>
+        <IconButton size="sm" label={t("game.reload")} onClick={() => void loadPreview()}>
           <RefreshCw size="md" />
         </IconButton>
       </div>
@@ -497,7 +533,13 @@ function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectIn
 }
 
 /** OhMyGame's game panel: the preview filling the panel. */
-function GamePanel({ title, preview, reloads }: { title: string; preview?: string; reloads: number }) {
+function GamePanel({ title, preview, reloads, error, onRetry }: { title: string; preview?: string; reloads: number; error?: string; onRetry: () => void }) {
+  if (error)
+    return (
+      <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
+        <Empty fill title={t("game.notRunning")} description={error} tone="error" action={<Button onClick={onRetry}>{t("game.tryAgain")}</Button>} />
+      </section>
+    );
   return (
     <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
       <div className="coding-workspace-preview-panel">

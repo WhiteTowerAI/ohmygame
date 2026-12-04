@@ -239,6 +239,8 @@ const zhCN: typeof en = {
   game: {
     playtest: "AI 试玩",
     reload: "重新加载预览",
+    notRunning: "游戏没能启动",
+    tryAgain: "重试",
     openInBrowser: "在浏览器中打开",
   },
   playtest: {

@@ -1,9 +1,11 @@
 // Previews: the engine serves a project's folder on 127.0.0.1 so a browser,
 // `omg play` or a phone (later) can open the game. One server per project. A game a plugin builds for the web
 // (project/web.ts) is served from its build, made first when the project changed.
+import { type FSWatcher, watch } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Type } from "typebox";
+import type { PreviewChangedEvent } from "@omg/protocol";
 import { defineEntry } from "../entry.ts";
 import { serveFile } from "../files.ts";
 import type { LanAccess } from "../lan.ts";
@@ -24,6 +26,10 @@ interface Listening {
   url: string;
 }
 
+/** Not the game: the engine's and tools' own folders. A plugin's build lands in .ohmygame, so it can't loop. */
+const NOT_THE_GAME = /^(?:\.ohmygame|\.git|\.godot|\.vite|node_modules)(?:[\\/]|$)/;
+const SETTLE_MS = 400;
+
 export class Previews {
   readonly #servers = new Map<string, Listening>();
   readonly #lanServers = new Map<string, Listening>();
@@ -31,10 +37,14 @@ export class Previews {
   readonly #served = new Map<string, string>();
   readonly #onRequest: () => void;
   readonly #lan: LanAccess | undefined;
+  /** Each previewed project's folder, watched so a page showing the game can reload it. */
+  readonly #watchers = new Map<string, { watcher: FSWatcher; timer?: NodeJS.Timeout; files: Set<string> }>();
+  readonly #onChange: (root: string, files: string[]) => void;
 
-  constructor(onRequest: () => void = () => {}, lan?: LanAccess) {
+  constructor(onRequest: () => void = () => {}, lan?: LanAccess, onChange: (root: string, files: string[]) => void = () => {}) {
     this.#onRequest = onRequest;
     this.#lan = lan;
+    this.#onChange = onChange;
     // Previews follow the engine onto the network and off it.
     lan?.onChange(() => void this.#followLan());
   }
@@ -43,6 +53,7 @@ export class Previews {
     if (folder) this.#served.set(root, folder);
     else this.#served.delete(root);
     if (!this.#servers.has(root)) this.#servers.set(root, await this.#listen(root, "127.0.0.1"));
+    this.#watch(root);
     await this.#openOnLan(root);
     return this.get(root)!;
   }
@@ -62,12 +73,38 @@ export class Previews {
     if (!known) return false;
     this.#servers.delete(root);
     this.#served.delete(root);
+    const watching = this.#watchers.get(root);
+    clearTimeout(watching?.timer);
+    watching?.watcher.close();
+    this.#watchers.delete(root);
     await Promise.all([stop(known), this.#closeOnLan(root)]);
     return true;
   }
 
   async closeAll(): Promise<void> {
     await Promise.all([...this.#servers.keys()].map((root) => this.close(root)));
+  }
+
+  /** Reports the game's files changing, a moment after the last change (an agent writes several at once). */
+  #watch(root: string): void {
+    if (this.#watchers.has(root)) return;
+    try {
+      const state: { watcher: FSWatcher; timer?: NodeJS.Timeout; files: Set<string> } = { watcher: undefined as unknown as FSWatcher, files: new Set() };
+      state.watcher = watch(root, { recursive: true }, (_event, name) => {
+        if (!name || NOT_THE_GAME.test(name)) return;
+        state.files.add(name.split("\\").join("/"));
+        clearTimeout(state.timer);
+        state.timer = setTimeout(() => {
+          const files = [...state.files].sort().slice(0, 20);
+          state.files.clear();
+          this.#onChange(root, files);
+        }, SETTLE_MS);
+      });
+      state.watcher.on("error", () => this.#watchers.delete(root));
+      this.#watchers.set(root, state);
+    } catch {
+      // Not watchable (a network drive): the page's reload button still works.
+    }
   }
 
   async #listen(root: string, address: string, allows?: (request: IncomingMessage) => boolean): Promise<Listening> {
@@ -116,8 +153,8 @@ function stop({ server }: Listening): Promise<void> {
 }
 
 export function previewModule(): EngineModule {
-  return ({ home, catalog, activity, lan }) => {
-    const previews = new Previews(activity, lan);
+  return ({ home, catalog, activity, lan, publish }) => {
+    const previews = new Previews(activity, lan, (project, files) => publish("preview.changed", { project, files } satisfies PreviewChangedEvent));
     catalog.register(
       defineEntry({
         name: "preview",

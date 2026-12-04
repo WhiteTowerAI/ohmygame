@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
+import type { EngineEvent, PreviewChangedEvent } from "../packages/protocol/src/index.ts";
 import { previewModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
@@ -79,6 +80,8 @@ describe("play", () => {
   addEventListener("keyup", (e) => held.delete(e.code));
   setInterval(() => { if (held.has("ArrowLeft")) x--; }, 10);
   console.warn("warming up");
+  // Cancelled by the page itself, as Godot's loader does: not a failed load.
+  const cancel = new AbortController(); fetch("game.wasm", { signal: cancel.signal }).catch(() => {}); cancel.abort();
   window.__OHMYGAME_PLAYTEST__ = () => ({ score, x });
 </script>`;
 
@@ -199,7 +202,7 @@ describe("projects", () => {
   test("files and assets: the game's, and generated media apart", async () => {
     const root = path.join(home, "stocked");
     await client(home).run("project_new", { folder: "stocked" });
-    for (const file of ["assets/hero.png", "sounds/jump.ogg", "node_modules/x/index.js", ".ohmygame/media/generated/slime.png", ".ohmygame/playtest/run/1.png"]) {
+    for (const file of ["assets/hero.png", "sounds/jump.ogg", "node_modules/x/index.js", ".godot/imported/hero.ctex", ".ohmygame/media/generated/slime.png", ".ohmygame/playtest/run/1.png"]) {
       mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
       writeFileSync(path.join(root, file), "x");
     }
@@ -214,4 +217,31 @@ describe("projects", () => {
     expect(assets.text).toContain("In the game (2):");
     expect(assets.text).toContain("Generated (1):");
   });
+});
+
+test("preview.changed says which of a previewed game's files changed, not the engine's own", async () => {
+  await client().run("preview", {});
+  const events: PreviewChangedEvent[] = [];
+  const controller = new AbortController();
+  const listening = (async () => {
+    try {
+      for await (const event of client().events({ signal: controller.signal }) as AsyncIterable<EngineEvent>) if (event.type === "preview.changed") events.push(event.data as PreviewChangedEvent);
+    } catch {
+      // Aborted.
+    }
+  })();
+  // macOS replays the setup's writes to a new watcher; those aren't this test's.
+  await delay(600);
+  events.length = 0;
+  mkdirSync(path.join(game, ".ohmygame", "playtest"), { recursive: true });
+  writeFileSync(path.join(game, ".ohmygame", "playtest", "1.png"), "x");
+  await delay(700);
+  expect(events).toEqual([]);
+  writeFileSync(path.join(game, "src", "main.js"), "console.log(2)");
+  writeFileSync(path.join(game, "index.html"), "<h1>bye</h1>");
+  for (let tries = 0; tries < 300 && !events.length; tries++) await delay(10);
+  await delay(100);
+  expect(events).toEqual([{ project: game, files: ["index.html", "src/main.js"] }]);
+  controller.abort();
+  await listening;
 });

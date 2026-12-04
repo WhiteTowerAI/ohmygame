@@ -123,6 +123,7 @@ export const EVENT_TYPES = [
   "chat.item",
   "chat.delta",
   "canvas.changed",
+  "preview.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -280,3 +281,10 @@ export const WEB_HEADER = "x-omg-web";
 export const ENDPOINT_FILE = "run/endpoint.json";
 export const LOCK_FILE = "run/engine.lock";
 export const CATALOG_FILE = "catalog.json";
+
+/** `preview.changed`: files of a previewed game changed (the engine's own folders aside), a moment after the last. */
+export interface PreviewChangedEvent {
+  project: string;
+  /** Up to 20, relative to the project. */
+  files: string[];
+}

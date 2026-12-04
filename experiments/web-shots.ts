@@ -6,7 +6,8 @@
 // Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first. Sample projects come from `omg new`, and get a
 // playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, and a chat with the test entries' fake agent:
 // an earlier turn written into its record, then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
-// projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole.
+// projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole; with OMG_SHOTS_GODOT=1 there is
+// also space-rocks, a Godot project whose web build fails.
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -24,7 +25,11 @@ const root = path.resolve(import.meta.dirname, "..");
 assertWebBuilt(root);
 const omgBinary = path.join(root, "crates/omg/target/debug/omg");
 const work = mkdtempSync(path.join(os.tmpdir(), "omg-web-shots-"));
-const env = { ...process.env, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1" };
+// A Godot that can't make the web build (no templates, not an official build), for the game panel's error.
+const bin = path.join(work, "bin");
+mkdirSync(bin);
+writeFileSync(path.join(bin, "godot"), `#!/bin/sh\nFAKE_GODOT_VERSION=4.6.1.stable.custom_build FAKE_GODOT_NO_TEMPLATES=1 exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-godot.ts"))} "$@"\n`, { mode: 0o755 });
+const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1" };
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();
 
 try {
@@ -35,6 +40,10 @@ try {
   if (process.env.OMG_SHOTS_EMPTY !== "1") {
     // The example plugins, for /plugins; fal with its key set, the others without.
     for (const plugin of ["fal", "openai", "pixel-sprites"]) omg(["plugin", "add", path.join(root, "plugins", plugin), "--yes"]);
+    if (process.env.OMG_SHOTS_GODOT === "1") {
+      omg(["plugin", "add", path.join(root, "plugins", "godot"), "--yes"]);
+      omg(["new", "space-rocks", "--template", "godot/2d"]);
+    }
     omg(["plugin", "config", "fal", "apiKey", "not-a-real-key"]);
     const game = path.join(work, "meteor-run");
     for (const [file, color] of [

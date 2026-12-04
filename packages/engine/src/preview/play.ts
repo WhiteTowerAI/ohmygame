@@ -117,7 +117,12 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
       if (message.text().includes("GL Driver Message") && message.text().includes("ReadPixels")) return;
       if ((message.type() === "error" || message.type() === "warning") && report.console.length < 50) report.console.push(`${message.type()}: ${message.text()}`);
     });
-    page.on("requestfailed", (request) => report.failedRequests.push(`${request.method()} ${local(request.url())}: ${request.failure()?.errorText ?? "failed"}`));
+    page.on("requestfailed", (request) => {
+      const reason = request.failure()?.errorText ?? "failed";
+      // The page itself cancelled it (Godot's loader drops its first read of the .wasm, for one): not a failed load.
+      if (reason === "net::ERR_ABORTED") return;
+      report.failedRequests.push(`${request.method()} ${local(request.url())}: ${reason}`);
+    });
     page.on("response", (response) => {
       // Browsers ask for a favicon on their own; a game needn't have one.
       if (response.status() >= 400 && new URL(response.url()).pathname !== "/favicon.ico") report.failedRequests.push(`${response.request().method()} ${local(response.url())}: HTTP ${response.status()}`);

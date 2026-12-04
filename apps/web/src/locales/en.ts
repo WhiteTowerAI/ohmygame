@@ -238,6 +238,8 @@ export default {
   game: {
     playtest: "Playtest",
     reload: "Reload preview",
+    notRunning: "The game didn't start",
+    tryAgain: "Try again",
     openInBrowser: "Open in browser",
   },
   playtest: {

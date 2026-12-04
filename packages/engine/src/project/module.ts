@@ -83,7 +83,8 @@ export function projectModule(): EngineModule {
           const name = input.template ?? DEFAULT_TEMPLATE;
           const template = templates.find((candidate) => candidate.name === name);
           if (!template) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
-          const folder = input.folder.replace(/^~(?=\/|$)/, os.homedir());
+          // HOME first: Bun's os.homedir() keeps the HOME it started with, so a test's HOME would be ignored.
+          const folder = input.folder.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir());
           const root = path.resolve(context.cwd ?? process.cwd(), folder);
           const present = await readdir(root).catch((cause: NodeJS.ErrnoException) => {
             if (cause.code === "ENOENT") return [];

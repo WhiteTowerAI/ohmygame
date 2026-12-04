@@ -3,8 +3,8 @@
 import { lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 
-/** Not the game's own files: tools, history and the engine's work. */
-const SKIP = new Set([".git", "node_modules", ".ohmygame", ".DS_Store", "dist", ".vite"]);
+/** Not the game's own files: tools, history, the engine's work and caches (`.godot` is Godot's import cache). */
+const SKIP = new Set([".git", "node_modules", ".ohmygame", ".DS_Store", "dist", ".vite", ".godot"]);
 export const MAX_FILES = 5000;
 
 export interface ProjectFile {
