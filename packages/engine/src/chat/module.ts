@@ -516,6 +516,16 @@ const chatInput = Type.Optional(Type.String({ pattern: "^[a-z0-9]+$", descriptio
 export function chatModule(options: ChatOptions): EngineModule {
   return (context) => {
     const chats = new Chats(options, context);
+    // omg doctor: which agents are here, asked fresh as the chat page does.
+    context.check(() => {
+      const agents = Object.entries(options.drivers).map(([id, driver]) => ({ id, driver, here: driver.installed?.() ?? true }));
+      const here = agents.filter((agent) => agent.here).map((agent) => agent.driver.title);
+      const missing = agents.filter((agent) => !agent.here);
+      if (!here.length) return [{ name: "Agents", status: "fail", detail: "neither is on this computer, so chats can't start", fix: missing.map((agent) => `${agent.driver.title}: ${agent.driver.install?.command ?? agent.driver.install?.url ?? "install it"}`).join("\n  ") }];
+      return [
+        { name: "Agents", status: "ok", detail: `${here.join(", ")}${missing.length ? ` (${missing.map((agent) => agent.driver.title).join(", ")} isn't installed; one is enough)` : ""}` },
+      ];
+    });
     const project = (cwd: string | undefined) => projectRoot(cwd ?? process.cwd());
     // Paid and public calls an agent makes from a chat wait for the person there. A paid one can be allowed for
     // the rest of the chat (H9: three images were three questions); publishing asks every time.

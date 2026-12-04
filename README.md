@@ -32,7 +32,11 @@ cd some/game && bun run omg init && bun run omg gen image "a pixel spaceship"
 ```
 
 The engine keeps its state in `~/.ohmygame-next` (or `OMG_HOME`) and stops
-after 30 idle minutes; `omg stop` stops it now.
+after 30 idle minutes; `omg stop` stops it now. `omg doctor` checks that this
+computer has what Next needs (an agent, a browser for playtests, the programs
+plugins start, a local network address) and says how to fix what it lacks;
+`omg doctor --bundle report.zip` adds the engine's log and settings, tokens and
+keys taken out, to send with a problem report.
 
 `bun run package` builds one folder for this platform, and a `.tar.gz` of it,
 in `dist/`: `bin/omg`, a copy of Node and the bundled engine, which needs

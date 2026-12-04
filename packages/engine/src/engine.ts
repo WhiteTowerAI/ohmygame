@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor } from "@omg/protocol";
@@ -7,14 +7,15 @@ import { Account, accountEntries } from "./account.ts";
 import { EntryCatalog } from "./catalog.ts";
 import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./config.ts";
 import { coreEntries } from "./entries/core.ts";
+import { type CheckSource, doctorEntry } from "./entries/doctor.ts";
 import { testEntries } from "./entries/testing.ts";
 import { installedVersion, installRoot, updateEntries } from "./update.ts";
 import { ENGINE_VERSION } from "./version.ts";
 import type { Entry } from "./entry.ts";
 import { EventLog } from "./events.ts";
 import { Jobs } from "./jobs.ts";
-import { Devices, Lan, lanEntries } from "./lan.ts";
-import type { EngineModule } from "./module.ts";
+import { Devices, Lan, lanAddress, lanEntries } from "./lan.ts";
+import type { Check, EngineModule } from "./module.ts";
 import { createEngineServer, type AskInChat, type RouteHandler } from "./server.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./web.ts";
 
@@ -127,6 +128,10 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     ...(options.lanAddress ? { address: options.lanAddress } : {}),
   });
   catalog.register(...lanEntries(lan));
+  const version = installedVersion(root);
+  const checks: CheckSource[] = [
+    () => [{ name: "Engine", status: "ok", detail: `${version} on ${process.platform}-${process.arch} (Node ${process.versions.node}); its data is in ${home}` }],
+  ];
   try {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -139,7 +144,24 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const { port } = server.address() as AddressInfo;
   url = `http://127.0.0.1:${port}`;
   const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
-  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, publish: (type, data) => void events.publish(type, data), activity: () => touch(), onCall: (listener) => void callListeners.push(listener), route: (name, handler) => void routes.set(name, handler), askInChat: (handler) => void (asker = handler), lan, account }));
+  const modules = (options.modules ?? []).map((module) => module({ home, catalog, config, log, loading, publish: (type, data) => void events.publish(type, data), activity: () => touch(), onCall: (listener) => void callListeners.push(listener), route: (name, handler) => void routes.set(name, handler), askInChat: (handler) => void (asker = handler), lan, account, check: (source) => void checks.push(source) }));
+  checks.push(async () => {
+    const address = (options.lanAddress ?? lanAddress)();
+    const user = account.user();
+    const legacy = config.get("legacy.root").value;
+    const update = updates.available();
+    return [
+      address
+        ? { name: "Local network", status: "ok", detail: `phones on the same network reach this computer at ${address}` }
+        : { name: "Local network", status: "warn", detail: "no local network address, so phones can't pair", fix: "Join a Wi-Fi or wired network, then run omg pair." },
+      { name: "Account", status: "ok", detail: user ? `signed in${user.name ? ` as ${user.name}` : ""}` : "not signed in; only sharing and publishing need it (omg login)" },
+      ...(legacy && !existsSync(path.join(legacy, "package.json")) ? [{ name: "Old app", status: "fail" as const, detail: `legacy.root is ${legacy}, which isn't an OhMyGame checkout`, fix: "omg config unset legacy.root, or set it to the checkout." }] : []),
+      update
+        ? { name: "Updates", status: "warn", detail: `omg ${update} is available`, fix: "omg update" }
+        : { name: "Updates", status: "ok", detail: root ? "no newer version found (looked for daily)" : "running from a source checkout; updates are for installed copies" },
+    ] satisfies Check[];
+  });
+  catalog.register(doctorEntry({ checks, config, version }));
   writeCatalog();
   catalog.onChange = () => {
     writeCatalog();

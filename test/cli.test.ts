@@ -6,6 +6,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { writePicture, writeZip } from "../packages/engine/src/index.ts";
+import { unzip } from "../packages/engine/src/zip.ts";
 import { fakeExamples } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -310,6 +311,50 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "redo", item]).stdout).toBe("Redid 1 file: notes.txt");
     expect(readFileSync(path.join(game, "notes.txt"), "utf8")).toBe("hi");
   });
+
+  test("omg doctor says what this computer lacks, and bundles a report without tokens", async () => {
+    const doctorHome = path.join(home, "doctor-home");
+    const plugin = path.join(doctorHome, "needs-tool");
+    mkdirSync(plugin, { recursive: true });
+    writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify({ name: "needs-tool", version: "0.1.0", description: "Starts a program this computer hasn't got", programs: { "omg-nothere": { about: "get it from example.com", find: ["omg-test-nothere"] } }, entries: "entries.mjs" }));
+    writeFileSync(path.join(plugin, "entries.mjs"), 'export default [{ name: "go", summary: "Go", risk: "read", async run() { return "went"; } }];\n');
+    const env = { OMG_CLAUDE: path.join(doctorHome, "no-claude"), OMG_CODEX: path.join(doctorHome, "no-codex"), OMG_BROWSER: path.join(doctorHome, "no-browser"), OMG_TEST_ENTRIES: "" };
+    const there = (...args: string[]) => run({ home: doctorHome, env }, args);
+    try {
+      expect(there("plugin", "add", plugin, "--yes").code).toBe(0);
+      const report = there("doctor");
+      expect(report.code).toBe(0);
+      expect(report.stdout.split("\n")).toEqual([
+        expect.stringMatching(/^✓ Engine: \S+ on \w+-\w+ \(Node [\d.]+\); its data is in /),
+        "✗ Agents: neither is on this computer, so chats can't start",
+        expect.stringMatching(/^  Claude Code: .+$/),
+        expect.stringMatching(/^  Codex: .+$/),
+        `✗ Playtests: OMG_BROWSER is ${env.OMG_BROWSER}, which isn't there`,
+        "  Point OMG_BROWSER at a Chrome or Chromium, or unset it.",
+        "! Plugin needs-tool: 0.1.0; omg-nothere isn't on this computer, so the entries that start it fail",
+        "  omg-nothere: get it from example.com",
+        "✓ Local network: phones on the same network reach this computer at 127.0.0.1",
+        "✓ Account: not signed in; only sharing and publishing need it (omg login)",
+        "✓ Updates: running from a source checkout; updates are for installed copies",
+        "",
+        "3 things to look at.",
+      ]);
+      // The bundle: the report, the log and the settings, with the engine's token and anything like a key taken out.
+      const token = JSON.parse(readFileSync(path.join(doctorHome, "run/endpoint.json"), "utf8")).token as string;
+      writeFileSync(path.join(doctorHome, "run/engine.log"), `started with ${token}\nfetch failed: Authorization: Bearer abcdefghijklmnopqrstuv\nhttps://x.test/a?token=secretvalue123&page=2\n`, { flag: "a" });
+      const bundled = there("doctor", "--bundle", "report");
+      expect(bundled).toMatchObject({ code: 0, stdout: expect.stringContaining(`Wrote ${path.join(doctorHome, "report.zip")}: this report, the engine's log, and the settings`) });
+      const unpacked = path.join(doctorHome, "unpacked");
+      expect((await unzip(readFileSync(path.join(doctorHome, "report.zip")), unpacked, { maxFiles: 10, maxBytes: 10_000_000 })).sort()).toEqual(["doctor.txt", "engine.log", "settings.txt"]);
+      const log = readFileSync(path.join(unpacked, "engine.log"), "utf8");
+      expect(log).toContain("started with [removed]\nfetch failed: Authorization: Bearer [removed]\nhttps://x.test/a?token=[removed]&page=2");
+      expect(log).not.toContain(token);
+      expect(readFileSync(path.join(unpacked, "settings.txt"), "utf8")).toContain("legacy.root = (unset)");
+      expect(there("doctor", "--bundle", "report.zip")).toMatchObject({ code: 2, stderr: expect.stringContaining("report.zip is already there; give another name.") });
+    } finally {
+      there("stop", "--no-start");
+    }
+  }, 60_000);
 
   test("omg pair shows a QR code and a code; omg devices lists none until one pairs", () => {
     const paired = omg("pair");

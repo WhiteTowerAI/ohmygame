@@ -11,7 +11,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
-import type { EngineModule } from "../module.ts";
+import type { Check, EngineModule } from "../module.ts";
 import { findProject, projectRoot } from "../project/paths.ts";
 import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { Secret } from "../secrets.ts";
@@ -44,7 +44,7 @@ interface Loaded {
 }
 
 export function pluginsModule(): EngineModule {
-  return ({ home, catalog, log, loading }) => {
+  return ({ home, catalog, log, loading, check }) => {
     const folder = path.join(home, "plugins");
     const stateFile = path.join(home, "plugins.json");
     const keys = new Secret(home, "plugin-keys.json", "plugin keys");
@@ -451,6 +451,23 @@ export function pluginsModule(): EngineModule {
         },
       }),
     );
+
+    // omg doctor: each plugin's programs, found or not, and plugins that didn't load.
+    check(async () => {
+      await busy;
+      const state = await readState();
+      const names = Object.keys(state.plugins).sort();
+      if (!names.length) return [{ name: "Plugins", status: "ok", detail: "none installed" }];
+      return names.map((name): Check => {
+        const current = loaded.get(name);
+        const version = state.plugins[name]!.version;
+        if (!current || current.problems.length) return { name: `Plugin ${name}`, status: "fail", detail: `${version} didn't load: ${(current?.problems ?? ["not loaded"]).join("; ")}`, fix: `omg plugin remove ${name}, then add it again.` };
+        const programs = Object.entries(current.manifest.programs).map(([program, spec]) => ({ program, spec, found: findProgram(spec) }));
+        const missing = programs.filter((each) => !each.found);
+        if (missing.length) return { name: `Plugin ${name}`, status: "warn", detail: `${version}; ${missing.map((each) => `${each.program} isn't on this computer`).join(", ")}, so the entries that start it fail`, fix: missing.map((each) => `${each.program}: ${each.spec.about}`).join("; ") };
+        return { name: `Plugin ${name}`, status: "ok", detail: `${version}${programs.length ? `; ${programs.map((each) => `${each.program} at ${each.found}`).join(", ")}` : ""}` };
+      });
+    });
 
     loading(
       exclusive(async () => {

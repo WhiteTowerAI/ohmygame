@@ -5,6 +5,15 @@ import type { AccountAccess } from "./account.ts";
 import type { LanAccess } from "./lan.ts";
 import type { AskInChat, RouteHandler } from "./server.ts";
 
+/** One line of `omg doctor`: something this computer has or lacks, and how to fix it. */
+export interface Check {
+  name: string;
+  status: "ok" | "warn" | "fail";
+  detail: string;
+  /** What to do about it: a command or where to get something. */
+  fix?: string;
+}
+
 /** What a module gets from the engine it extends. */
 export interface ModuleContext {
   home: string;
@@ -28,6 +37,8 @@ export interface ModuleContext {
   lan: LanAccess;
   /** The signed-in account, for calling the cloud. */
   account: AccountAccess;
+  /** Adds checks to `omg doctor`, run each time it is asked. */
+  check(source: () => Check[] | Promise<Check[]>): void;
 }
 
 /** A part of the engine that adds entries and may own processes, such as the legacy bridge. */

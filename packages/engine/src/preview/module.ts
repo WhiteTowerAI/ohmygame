@@ -1,7 +1,7 @@
 // Previews: the engine serves a project's folder on 127.0.0.1 so a browser,
 // `omg play` or a phone (later) can open the game. One server per project. A game a plugin builds for the web
 // (project/web.ts) is served from its build, made first when the project changed.
-import { type FSWatcher, watch } from "node:fs";
+import { existsSync, type FSWatcher, watch } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Type } from "typebox";
@@ -10,6 +10,7 @@ import { defineEntry } from "../entry.ts";
 import { serveFile } from "../files.ts";
 import type { LanAccess } from "../lan.ts";
 import type { EngineModule } from "../module.ts";
+import { BROWSER_HELP, findBrowser } from "./browser.ts";
 import { projectRoot } from "../project/module.ts";
 import { ensurePlayable } from "../project/web.ts";
 import { listPlaytests, parseSteps, play, type PlayReport, STEP_HELP } from "./play.ts";
@@ -153,7 +154,14 @@ function stop({ server }: Listening): Promise<void> {
 }
 
 export function previewModule(): EngineModule {
-  return ({ home, catalog, activity, lan, publish }) => {
+  return ({ home, catalog, activity, lan, publish, check }) => {
+    // omg doctor: playtests need a Chromium.
+    check(() => {
+      const found = findBrowser();
+      if (!found) return [{ name: "Playtests", status: "fail", detail: "no Chromium-based browser, so omg play can't run", fix: BROWSER_HELP }];
+      if (!existsSync(found.path)) return [{ name: "Playtests", status: "fail", detail: `OMG_BROWSER is ${found.path}, which isn't there`, fix: "Point OMG_BROWSER at a Chrome or Chromium, or unset it." }];
+      return [{ name: "Playtests", status: "ok", detail: `the browser at ${found.path}` }];
+    });
     const previews = new Previews(activity, lan, (project, files) => publish("preview.changed", { project, files } satisfies PreviewChangedEvent));
     catalog.register(
       defineEntry({
