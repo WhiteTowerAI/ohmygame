@@ -728,7 +728,7 @@
 
 /* A list's plain marks sit quietly at the end of the name's line, as Installed does in Discover. */
 .plugin-mark-quiet {
-  color: var(--color-text-tertiary);
+  color: var(--color-text-secondary);
   font-size: var(--text-xs);
   font-weight: var(--weight-regular);
 }
