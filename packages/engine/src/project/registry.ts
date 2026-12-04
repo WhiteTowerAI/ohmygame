@@ -24,7 +24,22 @@ const FILE = "projects.json";
 /** Use more often than this is not written down again. */
 const TOUCH_EVERY_MS = 60_000;
 
+const registries = new Map<string, ProjectRegistry>();
+
 export class ProjectRegistry {
+  /** One per home, so every part of the engine writes the same list. */
+  static for(home: string): ProjectRegistry {
+    const key = path.resolve(home);
+    let registry = registries.get(key);
+    if (!registry) registries.set(key, (registry = new ProjectRegistry(home)));
+    return registry;
+  }
+
+  /** When the engine stops: a later engine in this process reads the file afresh. */
+  static release(home: string): void {
+    registries.delete(path.resolve(home));
+  }
+
   readonly #file: string;
   #records: Map<string, ProjectRecord> | undefined;
   /** The file is there but this version can't read it: never write over it. */

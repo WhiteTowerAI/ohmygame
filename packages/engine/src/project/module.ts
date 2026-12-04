@@ -19,7 +19,7 @@ const TEMPLATE = path.join(import.meta.dirname, "template");
 
 export function projectModule(): EngineModule {
   return ({ home, catalog, log, onCall, route }) => {
-    const registry = new ProjectRegistry(home);
+    const registry = ProjectRegistry.for(home);
     // GET /v1/files?root=<project>&path=<file>: files of known projects, for <img> and the like.
     route("files", async (url, response) => {
       const root = url.searchParams.get("root") ?? "";
@@ -176,6 +176,7 @@ export function projectModule(): EngineModule {
       stop: async () => {
         await Promise.all(noting);
         await registry.flush();
+        ProjectRegistry.release(home);
       },
     };
   };

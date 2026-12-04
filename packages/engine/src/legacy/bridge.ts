@@ -1,6 +1,7 @@
 // The legacy bridge: the old daemon's agent tools become catalog entries.
 // Each bridged entry goes away when Next rebuilds that capability (plan §4).
 import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { CallResult, Risk, Scope } from "@omg/protocol";
 import { Type } from "typebox";
@@ -12,6 +13,8 @@ import { LegacyDaemon, sourceCommand, type LegacyRunning } from "./daemon.ts";
 import { copyFile, mkdir } from "node:fs/promises";
 import { cutoutFile, describeCutout } from "../image/module.ts";
 import { findProject, projectRoot } from "../project/module.ts";
+import { ProjectRegistry } from "../project/registry.ts";
+import { describePlan, planImport, runImport } from "./import-app.ts";
 import { defaultAppFolder, importSettings } from "./import-settings.ts";
 import { LegacyMcpClient, type McpTool, type McpToolResult } from "./mcp.ts";
 
@@ -384,6 +387,12 @@ interface CoreOptions {
   launch: () => { command: string[]; cwd: string } | undefined;
 }
 
+/** The app's folder and where copies go, from the input or the defaults. */
+function appFolders(input: { from?: string; into?: string }, cwd: string | undefined): [string, string] {
+  const resolve = (value: string) => path.resolve(cwd ?? process.cwd(), value.replace(/^~(?=$|\/)/, os.homedir()));
+  return [input.from ? resolve(input.from) : defaultAppFolder(), resolve(input.into ?? "~/Games")];
+}
+
 /** Entries the bridge adds besides the old tools. */
 function coreEntries(options: CoreOptions): Entry[] {
   return [
@@ -408,6 +417,41 @@ function coreEntries(options: CoreOptions): Entry[] {
           text: `Copied ${summary.copied.length} items from ${from}.\nLeft out: ${summary.skipped.join(", ") || "nothing"}.\nThe OhMyGame daemon uses them from its next start.`,
           data: summary,
         };
+      },
+    }),
+    defineEntry({
+      name: "app_import",
+      command: ["import"],
+      summary: "Bring the OhMyGame app's projects and settings over",
+      description:
+        "Copies the projects the app kept in its own folder into ordinary folders, lists the ones in your own folders where they are, and copies the model, provider and plugin settings. Shows what it would do without --yes. The app's folder is only read; importing again only brings what is new. The sign-in and the app's chats stay behind.",
+      risk: "write",
+      scope: "global",
+      input: Type.Object({
+        from: Type.Optional(Type.String({ minLength: 1, description: "The app's user data folder; found automatically when left out" })),
+        into: Type.Optional(Type.String({ minLength: 1, description: "Where copied projects go; ~/Games when left out" })),
+      }),
+      preview: async (input, context) => {
+        const plan = await planImport(...appFolders(input, context.cwd), options.home);
+        return { text: describePlan(plan), data: plan };
+      },
+      async run(input, context) {
+        const [from, into] = appFolders(input, context.cwd);
+        if (!existsSync(path.join(from, "data"))) throw new EngineError("not_found", `No OhMyGame data at ${from}.`, { next: "omg import --from <the app's user data folder>" });
+        const plan = await planImport(from, into, options.home);
+        // The daemon must not hold the settings while they change.
+        await options.stop();
+        options.client.reset();
+        const settings = await importSettings(from, options.dataDirectory);
+        const registry = ProjectRegistry.for(options.home);
+        const roots = await runImport(plan, options.home, (root) => registry.record(root, { force: true }));
+        const lines = [
+          `Brought over ${roots.length} project${roots.length === 1 ? "" : "s"}${roots.length ? `: ${roots.map((root) => path.basename(root)).join(", ")}` : ""}.`,
+          ...(plan.skipped.length ? [`Left out ${plan.skipped.length}: ${plan.skipped.map((skipped) => `${skipped.name} (${skipped.why})`).join("; ")}.`] : []),
+          `Copied ${settings.copied.length} settings items; the old app's daemon uses them from its next start.`,
+          "Sign in again with omg login.",
+        ];
+        return { text: lines.join("\n"), data: { projects: roots, skipped: plan.skipped, settings } };
       },
     }),
     defineEntry({

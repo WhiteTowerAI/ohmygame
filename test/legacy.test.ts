@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { EngineClient } from "../packages/client/src/index.ts";
+import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { legacyModule, projectModule, readPicture, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import type { Catalog } from "../packages/protocol/src/index.ts";
 
@@ -220,6 +220,59 @@ describe("importing the app's settings", () => {
     const endpoint = path.join(legacy, "external-mcp/endpoint.json");
     expect(existsSync(endpoint) ? readFileSync(endpoint, "utf8") : "absent").not.toBe("{}");
     expect(result.text).toContain("Left out: .ohmygame-owner-v1.sqlite, external-mcp, library, projects");
+  });
+
+  test("omg import copies the app's own projects out, lists the others where they are, and only takes what is new", async () => {
+    const app = path.join(home, "app");
+    const mine = path.join(home, "my-games", "Dungeon");
+    const ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"];
+    const files: Record<string, string> = {
+      "data/plugin-configuration.json": "{}",
+      [`data/projects/${ids[0]}/project.json`]: JSON.stringify({ version: 2, id: ids[0], type: "web-game", updatedAt: "2026-12-01T00:00:00Z" }),
+      [`data/projects/${ids[0]}/workspace/index.html`]: "<title>Space</title>",
+      [`data/projects/${ids[0]}/workspace/.ohmygame/settings.json`]: JSON.stringify({ version: 1, name: "Space: Rocks" }),
+      [`data/projects/${ids[0]}/workspace/node_modules/lib/index.js`]: "x",
+      [`data/projects/${ids[1]}/project.json`]: JSON.stringify({ version: 2, id: ids[1], type: "general", updatedAt: "2026-12-01T00:00:00Z", workspacePath: mine }),
+      [`data/projects/${ids[2]}/project.json`]: JSON.stringify({ version: 2, id: ids[2], type: "plugin", updatedAt: "2026-12-01T00:00:00Z", workspacePath: path.join(home, "draft") }),
+      ["data/projects/55555555-5555-4555-8555-555555555555/project.json"]: JSON.stringify({ version: 2, id: "55555555-5555-4555-8555-555555555555", type: "web-game", updatedAt: "2026-12-01T00:00:00Z" }),
+      ["data/projects/55555555-5555-4555-8555-555555555555/workspace/.ohmygame/settings.json"]: JSON.stringify({ version: 1, name: "Nothing yet" }),
+      [`data/projects/${ids[3]}/project.json`]: JSON.stringify({ version: 2, id: ids[3], type: "general", updatedAt: "2026-12-01T00:00:00Z", workspacePath: path.join(home, "gone") }),
+    };
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(app, file)), { recursive: true });
+      writeFileSync(path.join(app, file), text);
+    }
+    mkdirSync(mine, { recursive: true });
+    writeFileSync(path.join(mine, "index.html"), "x");
+    const into = path.join(home, "Games");
+    const before = snapshot(app);
+
+    const preview = await client().run("app_import", { from: app, into }).catch((cause: unknown) => cause as ConfirmRequired);
+    expect(preview).toBeInstanceOf(ConfirmRequired);
+    const text = (preview as ConfirmRequired).confirm.text;
+    expect(text).toContain(`Copy 1 project the app kept in its own folder into ${into}`);
+    expect(text).toContain("Space: Rocks → Space Rocks");
+    expect(text).toContain(`Dungeon  ${mine} (adds ohmygame.json, as the app would)`);
+    expect(text).toContain(`gone: its folder is gone (${path.join(home, "gone")})`);
+    expect(text).toContain("draft: a plugin draft, not a game");
+    expect(text).toContain("Nothing yet: it has no files yet");
+    expect(existsSync(into)).toBe(false);
+
+    const done = await client().run("app_import", { from: app, into }, { yes: true });
+    expect(done.text).toContain("Brought over 2 projects: Space Rocks, Dungeon.");
+    expect(snapshot(app)).toEqual(before);
+    const copy = path.join(into, "Space Rocks");
+    expect(readFileSync(path.join(copy, "index.html"), "utf8")).toBe("<title>Space</title>");
+    expect(existsSync(path.join(copy, "node_modules"))).toBe(false);
+    expect(JSON.parse(readFileSync(path.join(copy, "ohmygame.json"), "utf8"))).toEqual({ type: "general" });
+    expect(JSON.parse(readFileSync(path.join(mine, "ohmygame.json"), "utf8"))).toEqual({ type: "general" });
+    const listed = (await client().run("project_list", {})).data as { projects: { root: string }[] };
+    expect(listed.projects.map((project) => project.root).sort()).toEqual([copy, mine].sort());
+    expect(existsSync(path.join(home, "legacy", "plugin-configuration.json"))).toBe(true);
+
+    const again = await client().run("app_import", { from: app, into }, { yes: true });
+    expect(again.text).toContain("Brought over 0 projects.");
+    expect(again.text).toContain(`Space: Rocks (imported before, as ${copy})`);
   });
 
   test("a missing app folder says how to point at it", async () => {
