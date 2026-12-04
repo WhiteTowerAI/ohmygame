@@ -4,6 +4,15 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **The engine holds one account session, signed in by browser (PKCE to
+  `127.0.0.1`) or by emailed code; no device code.** Production Supabase has
+  email, GitHub and Google on; the old desktop app already returns OAuth to a
+  random loopback port, so the allow list takes it. Paired devices use the
+  computer's session, and sign in by emailed code when there is none: a
+  phone can't take a callback to the computer's loopback address. The
+  session lives in `<home>/account.json` (owner only) until M5 moves it to
+  the system keychain. See [H7](../experiments/H7/RESULT.md).
+
 - **Phones pair per device and reach the engine on the local network only
   while one is paired.** `omg pair` starts a listener on this computer's
   private IPv4 address and shows a QR code and an 8-character code (5
