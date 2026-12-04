@@ -22,6 +22,7 @@
     "bench:web": "bun run build:web && node experiments/H3/web.ts",
     "build:web": "bun run --cwd apps/web build",
     "package": "node scripts/package.ts",
+    "release": "node scripts/release.ts",
     "check:desktop": "node scripts/desktop.ts"
   },
   "devDependencies": {

@@ -56,6 +56,16 @@ checks the download's SHA-256; `--uninstall` removes it and keeps
 the same place (the `update.url` setting), checks it and swaps it in; an
 installed engine looks once a day and `omg status` says when there is one.
 
+Releasing: set the version in `packages/engine/src/version.ts` and
+`crates/omg/Cargo.toml`, commit, and push a tag `v<version>`. The Release
+workflow packages macOS (arm64, x64, with the app) and Linux (arm64, x64) and
+puts them, `install.sh` and `SHA256SUMS` on a draft Release. Sign and notarize
+the macOS packages, then publish it: install.sh and `omg update` read the
+newest published Release. `scripts/release.ts` is what the workflow runs; to
+try it here, `bun run release package --tag v<version> --out <folder>`, then
+`bun run release collect <folder> --tag v<version> --platforms darwin-arm64`
+and `OMG_DOWNLOAD_URL=<folder> sh install.sh`.
+
 ## Layout
 
 | Path | What |
@@ -66,7 +76,7 @@ installed engine looks once a day and `omg status` says when there is one.
 | `crates/omg` | The `omg` CLI, generated from the catalog |
 | `apps/web` | The web UI, served by the engine |
 | `apps/desktop` | The desktop shell (Tauri): a window on the web UI and a menu bar icon |
-| `scripts/` | `package.ts`: the folder people install; `desktop.ts`: checks the shell |
+| `scripts/` | `package.ts`: the folder people install; `release.ts`: what a release tag runs; `desktop.ts`: checks the shell |
 | `experiments/` | One folder per hypothesis, with its result |
 | `docs/` | Plan, decisions, research |
 

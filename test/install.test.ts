@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSy
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { ENGINE_VERSION } from "../packages/engine/src/version.ts";
 
 const script = path.resolve(import.meta.dirname, "../install.sh");
 const name = `omg-${process.platform}-${process.arch === "x64" ? "x64" : "arm64"}`;
@@ -25,6 +26,7 @@ function makePackage(version: string, options: { app?: boolean } = {}) {
   const archive = path.join(downloads, `${name}.tar.gz`);
   spawnSync("tar", ["-czf", archive, "-C", path.join(temp, "build"), name], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
   writeFileSync(`${archive}.sha256`, `${createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
+  writeFileSync(path.join(downloads, `${name}.version`), `${version}\n`);
 }
 
 /** sh, and dash where there is one (Debian and Ubuntu's sh): the script must stay plain POSIX. */
@@ -134,5 +136,33 @@ describe.each(shells)("install.sh in %s", (which) => {
   test("a missing package fails before touching anything", () => {
     expect(install()).toMatchObject({ code: 1, stderr: `omg install: No ${name}.tar.gz in ${downloads}.\n` });
     expect(existsSync(path.join(home, ".local"))).toBe(false);
+  });
+});
+
+describe("scripts/release.ts collect, what the Release workflow puts on a Release", () => {
+  const release = (...args: string[]) => spawnSync(process.execPath, [path.resolve(import.meta.dirname, "../scripts/release.ts"), "collect", downloads, ...args], { encoding: "utf8" });
+  const tag = `v${ENGINE_VERSION}`;
+  const platform = name.replace(/^omg-/, "");
+
+  test("checks each package, adds install.sh and SHA256SUMS, and install.sh installs from the result", () => {
+    makePackage(ENGINE_VERSION);
+    expect(release("--tag", tag, "--platforms", platform)).toMatchObject({ status: 0, stdout: `${downloads}: 1 package of ${ENGINE_VERSION}, install.sh and SHA256SUMS\n` });
+    const sums = readFileSync(path.join(downloads, "SHA256SUMS"), "utf8").trim().split("\n");
+    expect(sums.map((line) => line.split("  ")[1])).toEqual([`${name}.tar.gz`, "install.sh"]);
+    expect(sums[0]).toBe(readFileSync(path.join(downloads, `${name}.tar.gz.sha256`), "utf8").trim());
+    shell = "sh";
+    expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed omg ${ENGINE_VERSION} (protocol 1)`) });
+  });
+
+  test("refuses a tag that isn't this version, a package of another version or a damaged one, and a missing platform", () => {
+    makePackage("0.0.1");
+    expect(release("--tag", "v0.0.1", "--platforms", platform)).toMatchObject({ status: 1, stderr: expect.stringContaining(`the tag v0.0.1 doesn't match this checkout: the engine is ${ENGINE_VERSION}`) });
+    expect(release("--tag", tag, "--platforms", platform)).toMatchObject({ status: 1, stderr: `release: ${name}.tar.gz is version 0.0.1, not ${ENGINE_VERSION}.\n` });
+    makePackage(ENGINE_VERSION);
+    writeFileSync(path.join(downloads, `${name}.tar.gz`), "damaged");
+    expect(release("--tag", tag, "--platforms", platform)).toMatchObject({ status: 1, stderr: `release: ${name}.tar.gz doesn't match its .sha256.\n` });
+    makePackage(ENGINE_VERSION);
+    expect(release("--tag", tag)).toMatchObject({ status: 1, stderr: expect.stringMatching(/has no omg-[a-z0-9-]+\.tar\.gz/) });
+    expect(existsSync(path.join(downloads, "SHA256SUMS"))).toBe(false);
   });
 });
