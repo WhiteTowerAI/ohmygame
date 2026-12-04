@@ -1,0 +1,122 @@
+// install.sh against a small stand-in package in a fake HOME: installing, reinstalling over a running copy,
+// a damaged download, someone else's `omg`, and uninstalling. The real package: see docs/plan.zh-CN.md M5 task 3.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+const script = path.resolve(import.meta.dirname, "../install.sh");
+const name = `omg-${process.platform}-${process.arch === "x64" ? "x64" : "arm64"}`;
+let temp: string;
+let home: string;
+let downloads: string;
+let log: string;
+
+/** A package whose `omg` only writes down how it was called. */
+function makePackage(version: string) {
+  const folder = path.join(temp, "build", name);
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(path.join(folder, "bin"), { recursive: true });
+  writeFileSync(path.join(folder, "bin/omg"), `#!/bin/sh\necho "${version} $*" >> "${log}"\n[ "$1" = --version ] && echo "omg ${version} (protocol 1)"\nexit 0\n`);
+  chmodSync(path.join(folder, "bin/omg"), 0o755);
+  const archive = path.join(downloads, `${name}.tar.gz`);
+  spawnSync("tar", ["-czf", archive, "-C", path.join(temp, "build"), name], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  writeFileSync(`${archive}.sha256`, `${createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
+}
+
+/** sh, and dash where there is one (Debian and Ubuntu's sh): the script must stay plain POSIX. */
+const shells = ["sh", ...(existsSync("/bin/dash") ? ["/bin/dash"] : [])];
+let shell = "sh";
+
+function install(...args: string[]) {
+  const result = spawnSync(shell, [script, ...args], {
+    encoding: "utf8",
+    env: { HOME: home, PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", TMPDIR: temp, OMG_DOWNLOAD_URL: downloads },
+  });
+  return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+const data = () => path.join(home, ".local/share/omg");
+const link = (file = "omg") => path.join(home, ".local/bin", file);
+const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+
+beforeEach(() => {
+  temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-install-")));
+  home = path.join(temp, "home");
+  downloads = path.join(temp, "downloads");
+  log = path.join(temp, "calls.log");
+  mkdirSync(home);
+  mkdirSync(downloads);
+});
+
+afterEach(() => rmSync(temp, { recursive: true, force: true }));
+
+describe.each(shells)("install.sh in %s", (which) => {
+  beforeEach(() => {
+    shell = which;
+  });
+
+  test("installs for this user, links omg and ohmygame, and says how to reach them", () => {
+    makePackage("1.0.0");
+    const result = install();
+    expect(result).toMatchObject({ code: 0 });
+    expect(result.stdout).toContain(`Installed omg 1.0.0 (protocol 1) in ${data()}.`);
+    expect(result.stdout).toContain(`${path.join(home, ".local/bin")} is not on your PATH. Add it, then open a new terminal:\n  echo 'export PATH="${path.join(home, ".local/bin")}:$PATH"' >> ~/.zshrc`);
+    for (const file of ["omg", "ohmygame"]) expect(readlinkSync(link(file))).toBe(path.join(data(), "bin/omg"));
+    expect(spawnSync(link("ohmygame"), ["--version"], { encoding: "utf8" }).stdout.trim()).toBe("omg 1.0.0 (protocol 1)");
+    // Nothing left behind in the temp folder but what the test made.
+    expect(spawnSync("ls", [temp], { encoding: "utf8" }).stdout.trim().split("\n").sort()).toEqual(["build", "calls.log", "downloads", "home"]);
+  });
+
+  test("installing again stops the running engine first and replaces the old copy", () => {
+    makePackage("1.0.0");
+    install();
+    makePackage("1.1.0");
+    expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed omg 1.1.0") });
+    expect(calls()).toContain("1.0.0 stop --no-start");
+    expect(existsSync(`${data()}.old`)).toBe(false);
+  });
+
+  test("a damaged download changes nothing", () => {
+    makePackage("1.0.0");
+    install();
+    makePackage("2.0.0");
+    writeFileSync(path.join(downloads, `${name}.tar.gz.sha256`), `${"0".repeat(64)}  ${name}.tar.gz\n`);
+    expect(install()).toMatchObject({ code: 1, stderr: "omg install: The download is damaged (its SHA-256 doesn't match). Nothing was changed.\n" });
+    expect(spawnSync(link(), ["--version"], { encoding: "utf8" }).stdout).toContain("1.0.0");
+    expect(calls()).not.toContain("1.0.0 stop --no-start");
+  });
+
+  test("leaves another program's omg alone", () => {
+    mkdirSync(path.dirname(link()), { recursive: true });
+    writeFileSync(link(), "someone else's\n");
+    makePackage("1.0.0");
+    const result = install();
+    expect(result.stdout).toContain(`Left ${link()} alone: it is another program.`);
+    expect(readFileSync(link(), "utf8")).toBe("someone else's\n");
+    expect(readlinkSync(link("ohmygame"))).toBe(path.join(data(), "bin/omg"));
+    expect(install("--uninstall")).toMatchObject({ code: 0 });
+    expect(readFileSync(link(), "utf8")).toBe("someone else's\n");
+  });
+
+  test("uninstalling removes the program and keeps your games and data", () => {
+    makePackage("1.0.0");
+    install();
+    mkdirSync(path.join(home, ".ohmygame-next"));
+    writeFileSync(path.join(home, ".ohmygame-next/config.json"), "{}");
+    const result = install("--uninstall");
+    expect(result).toMatchObject({ code: 0, stdout: "Removed omg. Your games, and its settings and sign-in in ~/.ohmygame-next, are still there.\n" });
+    expect(calls()).toContain("1.0.0 stop --no-start");
+    expect(existsSync(data())).toBe(false);
+    expect(existsSync(link()) || existsSync(link("ohmygame"))).toBe(false);
+    expect(existsSync(path.join(home, ".ohmygame-next/config.json"))).toBe(true);
+    expect(install("--uninstall")).toMatchObject({ code: 0, stdout: `omg is not installed in ${data()}.\n` });
+  });
+
+  test("a missing package fails before touching anything", () => {
+    expect(install()).toMatchObject({ code: 1, stderr: `omg install: No ${name}.tar.gz in ${downloads}.\n` });
+    expect(existsSync(path.join(home, ".local"))).toBe(false);
+  });
+});

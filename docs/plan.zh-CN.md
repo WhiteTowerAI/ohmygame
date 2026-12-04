@@ -245,7 +245,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 - [x] **1. H6 调研**：Node SEA、`bun build --compile`、带一份 Node 运行时，三种方式各打一次引擎（含 `playwright-core`、`qrcode-generator`、网页界面），比体积、冷启动到 `omg status` 的时间、能不能找到系统 Chrome；看 sharp、ffmpeg、sqlite 以后要用时各自怎么带。写 `experiments/H6/RESULT.md` 和决定。2026-12-04：选「带一份 Node 运行时 + Bun 打成一个 ESM 文件」，下载 41 MB、冷启动 195 ms；playwright-core 作为文件放在旁边。`bun --compile` 更小（29 MB）但引擎换成了 Bun，测试测不到；见 [H6](../experiments/H6/RESULT.md)。
 - [x] **2. 打成一个程序**：按 H6 选的方式，`bun run package` 产出一个目录（`omg` 加引擎加网页），`omg` 从自己旁边找引擎；构建时从环境变量写进 `auth.url`、`auth.key`、`cloud.url` 的默认值（和旧版一样，不进仓库），设置仍然能覆盖。2026-12-04：`dist/omg-<系统>-<架构>/` 和同名 `.tar.gz`（macOS arm64 上 146 MB，压缩后 41 MB）；`omg` 按自己的真实路径找 `lib/omg/node` 和引擎，经符号链接也行；默认值写在引擎旁的 `defaults.json`（`OMG_DEFAULT_*`），`config list` 标「(default)」。打完自动在临时 HOME 里、PATH 没有 Node 的情况下试 `status`、`config`、`new`、`play`、网页。顺手修了：`legacy.root` 指向不存在的文件夹会让引擎崩掉。
-- [ ] **3. 安装脚本**：一条命令装到 `~/.local/bin`（macOS、Linux），能卸载；在系统临时目录的假 HOME 里测装、用、卸。
+- [x] **3. 安装脚本**：一条命令装到 `~/.local/bin`（macOS、Linux），能卸载；在系统临时目录的假 HOME 里测装、用、卸。2026-12-04：`install.sh`（`curl … | sh`，`--uninstall`）：包放 `~/.local/share/omg`，`~/.local/bin` 里链 `omg` 和 `ohmygame`；先校验 SHA-256 再动文件；不改 shell 配置，只打印加 PATH 的那行；别人的 `omg` 不碰；卸载保留 `~/.ohmygame-next`。`test/install.test.ts` 在 sh 和 dash 下各跑 6 个场景；真包在临时假 HOME 里装、`omg new`、`omg play`、卸载都通过。没测：Linux 真机（只用 dash 代替）；默认下载地址假定是 GitHub `WhiteTowerAI/ohmygame-next` 的 releases，发布时再确认。
 - [ ] **4. 系统钥匙串**：会话存进 macOS 钥匙串（`security`）或 Linux 的 Secret Service，拿不到就退回 `account.json`；令牌照旧不出现在任何输出里。
 - [ ] **5. H8 调研**：旧版 98 个 IPC 里哪些必须留在壳里；游戏跑在 Chromium 里时比较 Electron 和 Tauri；写 `experiments/H8/RESULT.md` 和决定。
 - [ ] **6. 桌面壳**：按 H8 做最小的壳：起引擎、打开网页界面、菜单栏图标；代码少于 2,000 行。

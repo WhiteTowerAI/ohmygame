@@ -4,6 +4,13 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-04
 
+- **`install.sh` installs per user and edits nothing it didn't make.** The
+  package goes to `~/.local/share/omg` with links in `~/.local/bin`, so no
+  admin rights; it prints the line to add to the PATH instead of editing
+  shell files, leaves an `omg` that isn't its own link alone, and checks the
+  download's SHA-256 before changing anything. Uninstalling keeps
+  `~/.ohmygame-next`: settings and sign-in are the person's, not the
+  program's. Plain POSIX sh, tested under macOS's sh and dash.
 - **A package's defaults live in `defaults.json` beside the bundled engine,
   under the stored setting and the environment.** Written by `bun run
   package` from `OMG_DEFAULT_*` variables, so the values stay out of the

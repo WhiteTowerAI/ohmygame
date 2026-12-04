@@ -40,6 +40,12 @@ nothing else installed. It then tries the result in a temp home. Set
 `OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY` and `OMG_DEFAULT_CLOUD_URL`
 while building to give the package defaults for the three settings below.
 
+`install.sh` installs a package for the current user (macOS, Linux) into
+`~/.local/share/omg`, links `omg` and `ohmygame` in `~/.local/bin`, and
+checks the download's SHA-256; `--uninstall` removes it and keeps
+`~/.ohmygame-next`. Until there are releases, point it at a local build:
+`OMG_DOWNLOAD_URL=dist sh install.sh`.
+
 ## Layout
 
 | Path | What |

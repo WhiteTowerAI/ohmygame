@@ -1,4 +1,5 @@
-// `bun run package [--out dir] [--no-smoke]`: OhMyGame Next as one folder and a .tar.gz of it, for this platform.
+// `bun run package [--out dir] [--no-smoke]`: OhMyGame Next as one folder and a .tar.gz of it (with its SHA-256,
+// for install.sh), for this platform.
 //
 //   omg-<os>-<arch>/
 //     bin/omg                    the CLI; finds everything below from its real location
@@ -12,6 +13,7 @@
 // Why this shape: experiments/H6/RESULT.md. Then it tries the package in a temp home with no Node on the PATH,
 // through a symlink to bin/omg as the installer makes, and deletes the temp folder.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -71,6 +73,8 @@ step("Packing");
 const archive = path.join(out, `${name}.tar.gz`);
 // No AppleDouble files from macOS's tar.
 run("tar", ["-czf", archive, "-C", out, name], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+// install.sh checks the download against this.
+writeFileSync(`${archive}.sha256`, `${createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
 
 if (!values["no-smoke"]) smoke();
 
