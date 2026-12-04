@@ -7,12 +7,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 
-import { type AgentDriver, chatModule, claudeDriver, codexDriver, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { type AgentDriver, chatModule, claudeDriver, codexDriver, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { describeTool } from "../packages/engine/src/chat/claude.ts";
-import type { ChatItem, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
+import type { ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
+/** A one-pixel PNG. */
+const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const omg = path.join(root, "crates/omg/target/debug/omg");
 
 /** Each agent, its fake, and what differs in what it says. */
@@ -29,6 +31,8 @@ const AGENTS = [
     denied: /Claude Code: Denied: The person said no\.$/,
     spent: /Claude Code: omg said: Done after 10 ms$/,
     refusedSpend: "· Ran omg test slow 10 (failed)",
+    models: ["default", "sonnet"],
+    pictures: (files: string[], sizes: number[]) => `(pictures: image/png ${sizes[0]} B, image/jpeg ${sizes[1]} B)`,
     checkArgs(args: string[]) {
       expect(args.slice(0, 5)).toEqual(["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
       expect(args).toEqual(expect.arrayContaining(["--permission-prompt-tool", "stdio", "--permission-mode", "acceptEdits", "Bash(omg:*)", "--append-system-prompt"]));
@@ -46,6 +50,8 @@ const AGENTS = [
     denied: /Codex: Declined \(decline\)\.$/,
     spent: /Codex: ohmygame said: Done after 10 ms$/,
     refusedSpend: "· Used OhMyGame: test_slow (failed)",
+    models: ["gpt-6.2-sol", "gpt-6.2-astra"],
+    pictures: (files: string[]) => `(pictures: ${files.map((file) => path.basename(file)).join(", ")})`,
     checkArgs(args: string[]) {
       expect(args[0]).toBe("app-server");
       expect(args).toEqual(expect.arrayContaining([`mcp_servers.ohmygame.command=${JSON.stringify(omg)}`, 'mcp_servers.ohmygame.args=["mcp"]', 'mcp_servers.ohmygame.default_tools_approval_mode="approve"']));
@@ -103,7 +109,7 @@ async function sendAndAsk(text: string): Promise<{ question: ChatItem & { kind: 
 describe.each(AGENTS)("$title", (agent) => {
   async function start(command = [process.execPath, path.join(root, "test/fixtures", agent.fake)]) {
     const drivers: Record<string, AgentDriver> = { [agent.name]: agent.driver(command) };
-    engine = await startEngine({ home: path.join(temp, "home"), testEntries: true, modules: [chatModule({ drivers })] });
+    engine = await startEngine({ home: path.join(temp, "home"), testEntries: true, modules: [projectModule(), chatModule({ drivers })] });
     client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
   }
 
@@ -120,6 +126,41 @@ describe.each(AGENTS)("$title", (agent) => {
   afterEach(async () => {
     await engine.close();
     rmSync(temp, { recursive: true, force: true });
+  });
+
+  test("lists its models, starts on one, switches mid-chat, and takes pictures", async () => {
+    const { models } = (await client.run("chat_models", { agent: agent.name })).data as { models: ChatModel[] };
+    expect(models.map((model) => model.id)).toEqual(agent.models);
+    expect(models.filter((model) => model.default).map((model) => model.id)).toEqual([agent.models[0]]);
+
+    const started = (await client.run("chat_start", { agent: agent.name, model: agent.models[1] })).data as ChatSummary;
+    expect(started.model).toBe(agent.models[1]);
+    expect(texts((await send("which model")).items).at(-1)).toBe(`agent:Model: ${agent.models[1]}`);
+    const switched = (await client.run("chat_send", { text: "which model now", model: agent.models[0] })).data as Turn;
+    expect(texts(switched.items).at(-1)).toBe(`agent:Model: ${agent.models[0]}`);
+    expect(switched.chat.model).toBe(agent.models[0]);
+
+    // A file from anywhere (as `omg chat send --images` passes it) and a data: URL (as the web does).
+    const file = path.join(temp, "shot.png");
+    writeFileSync(file, Buffer.from(PNG_1PX, "base64"));
+    const jpeg = Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==", "base64");
+    const sent = (await client.run("chat_send", { text: "look at these", images: [file, `data:image/jpeg;base64,${jpeg.toString("base64")}`] })).data as Turn;
+    const user = sent.items.find((item) => item.kind === "user");
+    expect(user?.kind === "user" && user.images).toEqual([expect.stringMatching(/^\.ohmygame\/chats\/[a-z0-9]+\/files\/\w+-1\.png$/), expect.stringMatching(/-2\.jpg$/)]);
+    const kept = user?.kind === "user" ? user.images!.map((relative) => path.join(project, relative)) : [];
+    expect(kept.map((saved) => readFileSync(saved).length)).toEqual([readFileSync(file).length, jpeg.length]);
+    const reply = texts(sent.items).at(-1)!;
+    expect(reply).toContain(`2 pictures are attached, saved in the project at ${user?.kind === "user" ? user.images!.join(", ") : ""}.`);
+    expect(reply).toContain(agent.pictures(kept, [readFileSync(file).length, jpeg.length]));
+    // The engine's pages can show them; a game's preview can't.
+    const served = await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: project, path: user?.kind === "user" ? user.images![0]! : "" })}`, { headers: { authorization: `Bearer ${engine.token}` } });
+    expect(served.status).toBe(200);
+    expect(served.headers.get("content-type")).toBe("image/png");
+    const record = (await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: project, path: `.ohmygame/chats/${sent.chat.id}.jsonl` })}`, { headers: { authorization: `Bearer ${engine.token}` } })).status;
+    expect(record).toBe(404);
+
+    const refused = await client.run("chat_send", { text: "x", images: [path.join(temp, "notes.txt")] }).catch((cause: EngineCallError) => cause.body);
+    expect(refused).toMatchObject({ code: "invalid_input", message: expect.stringContaining("isn't a PNG, JPEG, WebP or GIF picture") });
   });
 
   test("replies stream in, it starts as the chat needs, and a new process resumes its session", async () => {

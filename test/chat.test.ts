@@ -196,9 +196,14 @@ describe("chats", () => {
     expect((await client.run("chats")).text).toBe('No chats yet. Start one with omg chat send "<message>".');
 
     const turn = await send("secret");
+    const pictured = (await client.run("chat_send", { text: "a picture", images: [`data:image/png;base64,${Buffer.from("png").toString("base64")}`] })).data as { items: ChatItem[] };
+    const picture = pictured.items.find((item) => item.kind === "user");
     const { data } = await client.run("preview");
     const url = (data as { url: string }).url;
     expect((await fetch(new URL(`.ohmygame/chats/${turn.chat.id}.jsonl`, url))).status).toBe(404);
+    // Pictures sent in a chat are for the engine's pages only.
+    expect(picture?.kind === "user" && picture.images?.length).toBe(1);
+    expect((await fetch(new URL(picture?.kind === "user" ? picture.images![0]! : "", url))).status).toBe(404);
     expect((await fetch(new URL("ohmygame.json", url))).status).toBe(200);
   });
 });

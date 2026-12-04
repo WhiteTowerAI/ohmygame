@@ -17,6 +17,8 @@ export interface ChatMeta {
   createdAt: string;
   /** The agent's own session id. */
   session?: string;
+  /** The agent's model, by its id; its default when absent. */
+  model?: string;
 }
 
 export interface StoredChat {

@@ -4,14 +4,21 @@
 //   ask    asks for a yes before going on, and says what it got
 //   slow   writes a line every 20 ms, up to 500, until stopped
 //   crash  quits mid-turn
-// Anything else: it replies "You said: <message>". A resumed session says so in its first reply.
+//   which model  says the model it is on
+// Anything else: it replies "You said: <message>", and how many pictures came with it. A resumed session says so
+// in its first reply. Its models: Fake Small (the default) and Fake Large.
 import type { AgentDriver } from "./driver.ts";
 
 let sessions = 0;
 
 export const fakeDriver: AgentDriver = {
   title: "Fake agent",
+  models: async () => [
+    { id: "fake-small", title: "Fake Small", description: "Quick", default: true },
+    { id: "fake-large", title: "Fake Large", description: "Careful" },
+  ],
   start(options, sink) {
+    let model = options.model ?? "fake-small";
     const session = options.resume ?? `fake-${++sessions}`;
     let resumed = Boolean(options.resume);
     let turn = 0;
@@ -20,7 +27,7 @@ export const fakeDriver: AgentDriver = {
     sink.session(session);
     const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    async function run(text: string): Promise<void> {
+    async function run(text: string, images: string[]): Promise<void> {
       const id = `t${++turn}`;
       stopped = false;
       if (resumed) {
@@ -49,13 +56,21 @@ export const fakeDriver: AgentDriver = {
         }
         return sink.ended(stopped ? { stopped: true } : {});
       }
+      if (text.includes("which model")) {
+        sink.text(id, `Model: ${model}`);
+        return sink.ended({});
+      }
       sink.text(id, "You said: ");
       sink.text(id, text);
+      if (images.length) sink.text(id, ` (with ${images.length === 1 ? "a picture" : `${images.length} pictures`})`);
       sink.ended({});
     }
 
     return {
-      send: (text) => void run(text),
+      send: (message) => {
+        model = message.model ?? model;
+        void run(message.text, message.images);
+      },
       stop: () => {
         stopped = true;
       },

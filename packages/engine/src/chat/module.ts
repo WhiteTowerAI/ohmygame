@@ -3,21 +3,27 @@
 // can answer the agent's questions. One agent process per chat, started when the chat is, stopped after a while
 // with nothing to do; the next message resumes the agent's own session.
 import { randomBytes } from "node:crypto";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ChatAnswer, ChatItem, ChatItemEvent, ChatStatus, ChatStatusEvent, ChatSummary, ChatDeltaEvent } from "@omg/protocol";
+import type { ChatAnswer, ChatItem, ChatItemEvent, ChatModel, ChatStatus, ChatStatusEvent, ChatSummary, ChatDeltaEvent } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule, ModuleContext } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
-import type { AgentDriver, DriverSession } from "./driver.ts";
-import { appendItem, appendMeta, chatExists, createChat, listChats, readChat, type ChatMeta } from "./store.ts";
+import { type AgentDriver, type DriverSession, IMAGE_TYPES } from "./driver.ts";
+import { appendItem, appendMeta, CHATS_FOLDER, chatExists, createChat, listChats, readChat, type ChatMeta } from "./store.ts";
 
-export type { AgentDriver, DriverSession, DriverSink, StartOptions } from "./driver.ts";
+export type { AgentDriver, DriverSession, DriverSink, StartOptions, UserMessage } from "./driver.ts";
 
 /** Without a message, an agent process stops after this long. */
 const IDLE_MS = 10 * 60_000;
 const TITLE_LENGTH = 60;
+/** What agents take per picture (Claude's limit), and how many a message may carry. */
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGES = 4;
+/** How long an agent's list of models is kept before asking it again. */
+const MODELS_TTL_MS = 10 * 60_000;
 
 export interface ChatOptions {
   /** The agents chats can use, by name; the first is the default. */
@@ -58,8 +64,7 @@ class Chat {
   }
 
   summary(): ChatSummary {
-    const { id, agent, title, createdAt } = this.meta;
-    return { id, project: this.project, agent, title, createdAt, updatedAt: this.updatedAt, status: this.status };
+    return { ...summaryOf(this.project, this.meta, this.updatedAt), status: this.status };
   }
 }
 
@@ -68,6 +73,7 @@ export class Chats {
   readonly #idleMs: number;
   readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log">;
   readonly #chats = new Map<string, Chat>();
+  readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]> }>();
 
   constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log">) {
     this.#drivers = options.drivers;
@@ -100,12 +106,29 @@ export class Chats {
     return chat;
   }
 
-  /** Makes a chat and starts its agent, so the first message doesn't wait for the agent to start. */
-  start(project: string, agent = this.agents[0], title = ""): Chat {
+  /** The agent's models, asked once in a while: listing starts the agent's program. */
+  models(agent: string): Promise<ChatModel[]> {
+    const driver = this.#driver(agent);
+    const known = this.#models.get(agent);
+    if (known && Date.now() - known.at < MODELS_TTL_MS) return known.models;
+    const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
+    this.#models.set(agent, { at: Date.now(), models });
+    // A failure is asked again next time.
+    models.catch(() => this.#models.delete(agent));
+    return models;
+  }
+
+  #driver(agent: string | undefined): AgentDriver {
     if (!agent || !this.#drivers[agent])
       throw new EngineError("invalid_input", this.agents.length ? `No agent ${agent}; choose ${this.agents.join(" or ")}.` : "No coding agent can be used for chats yet.");
+    return this.#drivers[agent];
+  }
+
+  /** Makes a chat and starts its agent, so the first message doesn't wait for the agent to start. */
+  start(project: string, agent = this.agents[0], title = "", model?: string): Chat {
+    this.#driver(agent);
     const id = randomBytes(4).toString("hex");
-    const meta = createChat(project, { id, agent, title, createdAt: new Date().toISOString() });
+    const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}) });
     const chat = new Chat(project, meta, [], meta.createdAt);
     this.#chats.set(key(project, id), chat);
     this.#ensureAgent(chat);
@@ -113,8 +136,14 @@ export class Chats {
   }
 
   /** Sends the person's message; resolves when the agent's turn ends, with what changed during it. */
-  async send(chat: Chat, text: string, progress: (message: string) => void, signal: AbortSignal): Promise<{ items: ChatItem[]; error?: string }> {
+  async send(chat: Chat, message: { text: string; images?: string[]; model?: string }, progress: (message: string) => void, signal: AbortSignal): Promise<{ items: ChatItem[]; error?: string }> {
+    const { text } = message;
+    const images = message.images ?? [];
     if (chat.turn) throw new EngineError("conflict", "The agent is still on the last message. Wait for it, or stop it first.", { next: `omg chat stop --chat ${chat.meta.id}` });
+    if (message.model && message.model !== chat.meta.model) {
+      chat.meta.model = message.model;
+      appendMeta(chat.project, chat.meta.id, { model: message.model });
+    }
     if (!chat.meta.title) {
       chat.meta.title = oneLine(text, TITLE_LENGTH);
       appendMeta(chat.project, chat.meta.id, { title: chat.meta.title });
@@ -132,11 +161,11 @@ export class Chats {
         },
       };
     });
-    this.#add(chat, { kind: "user", text });
+    this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}) });
     this.#status(chat, "working");
     const stop = () => this.stop(chat);
     signal.addEventListener("abort", stop, { once: true });
-    agent.session.send(text);
+    agent.session.send({ text, images, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
     try {
       return await finished;
     } finally {
@@ -211,6 +240,7 @@ export class Chats {
       {
         cwd: chat.project,
         ...(chat.meta.session ? { resume: chat.meta.session } : {}),
+        ...(chat.meta.model ? { model: chat.meta.model } : {}),
         env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
       },
       {
@@ -360,15 +390,15 @@ function localTime(iso: string): string {
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
-  const { id, agent, title, createdAt } = meta;
-  return { id, project, agent, title, createdAt, updatedAt, status: "off" };
+  const { id, agent, model, title, createdAt } = meta;
+  return { id, project, agent, ...(model ? { model } : {}), title, createdAt, updatedAt, status: "off" };
 }
 
 /** A chat as text: what people and agents read. */
 export function describeItem(item: ChatItem, agent: string): string {
   switch (item.kind) {
     case "user":
-      return `You: ${item.text}`;
+      return `You: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}`;
     case "agent":
       return `${agent}: ${item.text}`;
     case "tool":
@@ -378,6 +408,40 @@ export function describeItem(item: ChatItem, agent: string): string {
     case "note":
       return `  — ${item.text}`;
   }
+}
+
+/**
+ * Keeps the pictures sent with a message in the chat's folder, `.ohmygame/chats/<id>/files/`: a `data:` URL (from
+ * a browser) or a file (from `omg chat send --images`, relative to `cwd`). Returns where they are now.
+ */
+async function savePictures(project: string, chat: string, cwd: string, images: string[]): Promise<string[]> {
+  if (images.length > MAX_IMAGES) throw new EngineError("invalid_input", `A message takes at most ${MAX_IMAGES} pictures.`);
+  const folder = path.join(project, CHATS_FOLDER, chat, "files");
+  const saved: string[] = [];
+  for (const [index, image] of images.entries()) {
+    let bytes: Buffer;
+    let extension: string;
+    const url = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/.exec(image);
+    if (url) {
+      bytes = Buffer.from(url[2]!, "base64");
+      extension = url[1] === "image/jpeg" ? ".jpg" : `.${url[1]!.slice(6)}`;
+    } else if (image.startsWith("data:")) throw new EngineError("invalid_input", "A picture must be PNG, JPEG, WebP or GIF.");
+    else {
+      const file = path.resolve(cwd, image);
+      extension = path.extname(file).toLowerCase();
+      if (!IMAGE_TYPES[extension]) throw new EngineError("invalid_input", `${image} isn't a PNG, JPEG, WebP or GIF picture.`);
+      const info = await stat(file).catch(() => undefined);
+      if (!info?.isFile()) throw new EngineError("invalid_input", `There is no picture at ${image}.`);
+      if (info.size > MAX_IMAGE_BYTES) throw new EngineError("invalid_input", `${image} is larger than 5 MB; send a smaller picture.`);
+      bytes = await readFile(file);
+    }
+    if (bytes.length > MAX_IMAGE_BYTES) throw new EngineError("invalid_input", "A picture is larger than 5 MB; send a smaller one.");
+    await mkdir(folder, { recursive: true });
+    const target = path.join(folder, `${Date.now().toString(36)}-${index + 1}${extension}`);
+    await writeFile(target, bytes);
+    saved.push(target);
+  }
+  return saved;
 }
 
 const chatInput = Type.Optional(Type.String({ pattern: "^[a-z0-9]+$", description: "Which chat; the project's latest by default (see `omg chats`)" }));
@@ -403,6 +467,7 @@ export function chatModule(options: ChatOptions): EngineModule {
     };
     const agentInput = Type.Optional(Type.String({ description: `Which agent: ${chats.agents.join(", ") || "none yet"}; ${chats.agents[0] ?? "none"} by default` }));
     const titleOf = (agent: string) => options.drivers[agent]?.title ?? agent;
+    const modelInput = Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The agent's model, by its id (see `omg chat models`); kept for the chat's later messages" }));
 
     context.catalog.register(
       defineEntry({
@@ -422,6 +487,28 @@ export function chatModule(options: ChatOptions): EngineModule {
         },
       }),
       defineEntry({
+        name: "chat_models",
+        command: ["chat", "models"],
+        summary: "List the models a chat's agent offers",
+        description: "Asks the agent's own program (no model request, so no cost). Pass one to `omg chat start --model` or `omg chat send --model`.",
+        risk: "read",
+        scope: "global",
+        experimental: true,
+        input: Type.Object({ agent: agentInput }),
+        async run(input) {
+          const agent = input.agent ?? chats.agents[0] ?? "";
+          let models: ChatModel[];
+          try {
+            models = await chats.models(agent);
+          } catch (cause) {
+            if (cause instanceof EngineError) throw cause;
+            throw new EngineError("unavailable", cause instanceof Error ? cause.message : String(cause));
+          }
+          const text = models.length ? models.map((model) => `${model.id.padEnd(16)}  ${model.title}${model.default ? " (default)" : ""}${model.description ? `: ${model.description}` : ""}`).join("\n") : `${titleOf(agent)} lists no models.`;
+          return { text, data: { agent, models } };
+        },
+      }),
+      defineEntry({
         name: "chat_start",
         command: ["chat", "start"],
         summary: "Start a chat with a coding agent in this project",
@@ -429,9 +516,9 @@ export function chatModule(options: ChatOptions): EngineModule {
         risk: "write",
         scope: "project",
         experimental: true,
-        input: Type.Object({ agent: agentInput }),
+        input: Type.Object({ agent: agentInput, model: modelInput }),
         async run(input, call) {
-          const chat = chats.start(await project(call.cwd), input.agent);
+          const chat = chats.start(await project(call.cwd), input.agent, "", input.model);
           return { text: `Started chat ${chat.meta.id} with ${titleOf(chat.meta.agent)}.`, data: chat.summary() };
         },
       }),
@@ -447,13 +534,16 @@ export function chatModule(options: ChatOptions): EngineModule {
         positional: ["text"],
         input: Type.Object({
           text: Type.String({ minLength: 1, description: "The message" }),
+          images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: MAX_IMAGES, description: "Pictures to send with it: files, or data: URLs (PNG, JPEG, WebP, GIF; up to 5 MB each)" })),
           chat: chatInput,
           agent: agentInput,
+          model: modelInput,
         }),
         async run(input, call) {
           const root = await project(call.cwd);
-          const chat = (input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat)) ?? chats.start(root, input.agent);
-          const turn = await chats.send(chat, input.text, (message) => call.progress(message), call.signal);
+          const chat = (input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat)) ?? chats.start(root, input.agent, "", input.model);
+          const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
+          const turn = await chats.send(chat, { text: input.text, images, ...(input.model ? { model: input.model } : {}) }, (message) => call.progress(message), call.signal);
           const agent = titleOf(chat.meta.agent);
           const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent));
           const text = said.length ? said.join("\n") : `${agent} said nothing.`;

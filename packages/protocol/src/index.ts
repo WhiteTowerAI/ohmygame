@@ -135,10 +135,22 @@ export interface ChatSummary {
   project: string;
   /** Which agent, e.g. `claude`. */
   agent: string;
+  /** The agent's model for this chat, by the agent's own id (`chat_models`); the agent's default when absent. */
+  model?: string;
   title: string;
   createdAt: string;
   updatedAt: string;
   status: ChatStatus;
+}
+
+/** A model an agent offers, as `chat_models` lists them. */
+export interface ChatModel {
+  /** The agent's own id for it, e.g. `sonnet` or `gpt-6.2-sol`. */
+  id: string;
+  title: string;
+  description?: string;
+  /** The one the agent uses when none is chosen. */
+  default?: boolean;
 }
 
 /** `waiting`: a confirm item needs an answer. `off`: no agent process right now; the next message starts one. */
@@ -147,7 +159,8 @@ export type ChatAnswer = "yes" | "always" | "no";
 
 /** One thing in a chat. Items keep their id when they change (a tool finishing, a confirm answered). */
 export type ChatItem = { id: string; at: string } & (
-  | { kind: "user"; text: string }
+  /** `images`: pictures sent with it, project-relative, in the chat's own folder (`GET /v1/files` serves them). */
+  | { kind: "user"; text: string; images?: string[] }
   | { kind: "agent"; text: string }
   | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed" }
   /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */

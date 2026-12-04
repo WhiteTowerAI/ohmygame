@@ -6,10 +6,12 @@
 //          the engine, and says what came back
 //   slow   streams a line every 20 ms until turn/interrupt
 //   die    quits with an error
-// Anything else: "You said: <message>". FAKE_CODEX_ARGS names a file to write its arguments to.
+//   which model  says the thread's model (thread/start's, then a turn's)
+// Anything else: "You said: <message>", and the pictures (localImage) if any came. `model/list` gives two models
+// on two pages, as codex-cli 0.172.0 lists them. FAKE_CODEX_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
@@ -26,6 +28,12 @@ let requests = 1000;
 let items = 0;
 let interrupted = false;
 let cwd = process.cwd();
+let model = "gpt-6.2-sol";
+const MODELS = [
+  { id: "gpt-6.2-sol", model: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", description: "Fast, go-to model for coding and everyday work.", hidden: false, isDefault: true },
+  { id: "gpt-6.2-astra", model: "gpt-6.2-astra", displayName: "GPT-6.2-Astra", description: "Our most capable model for complex coding and professional work.", hidden: false, isDefault: false },
+  { id: "gpt-internal", model: "gpt-internal", displayName: "Hidden", hidden: true, isDefault: false },
+];
 
 function ask(method: string, params: Message): Promise<Message> {
   const id = ++requests;
@@ -40,7 +48,7 @@ function say(threadId: string, turnId: string, text: string): void {
   notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: itemId, text } });
 }
 
-async function turn(threadId: string, turnId: string, text: string): Promise<void> {
+async function turn(threadId: string, turnId: string, text: string, pictures: string[]): Promise<void> {
   interrupted = false;
   const done = (status = "completed", error?: string) => notify("turn/completed", { threadId, turn: { id: turnId, status, error: error ? { message: error } : null, items: [] } });
   if (text.includes("die")) {
@@ -84,7 +92,11 @@ async function turn(threadId: string, turnId: string, text: string): Promise<voi
     }
     return done(interrupted ? "interrupted" : "completed");
   }
-  say(threadId, turnId, `You said: ${text}`);
+  if (text.includes("which model")) {
+    say(threadId, turnId, `Model: ${model}`);
+    return done();
+  }
+  say(threadId, turnId, `You said: ${text}${pictures.length ? ` (pictures: ${pictures.join(", ")})` : ""}`);
   done();
 }
 
@@ -104,8 +116,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return reply({ userAgent: "fake-codex/0.172.0" });
     case "initialized":
       return;
+    case "model/list": {
+      // Two pages, to be read through.
+      const page = params.cursor === "2" ? MODELS.slice(2) : MODELS.slice(0, 2);
+      return reply({ data: page, nextCursor: params.cursor === "2" ? null : "2" });
+    }
     case "thread/start": {
       cwd = params.cwd ?? cwd;
+      model = params.model ?? model;
       const id = randomUUID();
       threads.add(id);
       return reply({ thread: { id }, model: "fake", sandbox: params.sandbox, approvalPolicy: params.approvalPolicy, instructions: params.developerInstructions });
@@ -120,8 +138,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const turnId = randomUUID();
       reply({ turn: { id: turnId, status: "inProgress", items: [] } });
       notify("turn/started", { threadId: params.threadId, turn: { id: turnId } });
-      const text = params.input?.[0]?.text ?? "";
-      void turn(params.threadId, turnId, text);
+      model = params.model ?? model;
+      const input: Message[] = params.input ?? [];
+      const text = input.filter((part) => part.type === "text").map((part) => part.text).join("\n");
+      const pictures = input.filter((part) => part.type === "localImage").map((part) => (existsSync(part.path) ? path.basename(part.path) : `missing ${part.path}`));
+      void turn(params.threadId, turnId, text, pictures);
       return;
     }
     case "turn/interrupt":

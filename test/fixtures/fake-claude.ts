@@ -5,7 +5,9 @@
 //   spend  runs `$OMG_BIN test slow 10`, a paid entry, as Claude's Bash tool would, and says what omg printed
 //   slow   streams a line every 20 ms until interrupted
 //   die    quits with an error
-// Anything else: "You said: <message>". FAKE_CLAUDE_ARGS names a file to write its arguments to.
+//   which model  says the model it is on (from --model, then set_model)
+// Anything else: "You said: <message>", and the pictures' types if any came. `initialize` lists two models, as
+// Claude Code 2.1.336 does. FAKE_CLAUDE_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -21,6 +23,11 @@ const out = (message: Message): void => void process.stdout.write(`${JSON.string
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const waiting = new Map<string, (response: Message) => void>();
 let interrupted = false;
+let model = args.includes("--model") ? args[args.indexOf("--model") + 1]! : "default";
+const MODELS = [
+  { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks" },
+  { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5", description: "Most efficient for simpler tasks" },
+];
 let requests = 0;
 let messages = 0;
 
@@ -50,7 +57,7 @@ function ask(request: Message): Promise<Message> {
   return new Promise((resolve) => waiting.set(id, resolve));
 }
 
-async function turn(text: string): Promise<void> {
+async function turn(text: string, pictures: string[]): Promise<void> {
   interrupted = false;
   out({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "fake" });
   if (text.includes("die")) {
@@ -86,7 +93,11 @@ async function turn(text: string): Promise<void> {
     }
     return done(interrupted ? "error_during_execution" : "success");
   }
-  say(`You said: ${text}`);
+  if (text.includes("which model")) {
+    say(`Model: ${model}`);
+    return done();
+  }
+  say(`You said: ${text}${pictures.length ? ` (pictures: ${pictures.join(", ")})` : ""}`);
   done();
 }
 
@@ -94,7 +105,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line) as Message;
   if (message.type === "control_request") {
     if (message.request.subtype === "interrupt") interrupted = true;
-    out({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: {} } });
+    if (message.request.subtype === "set_model") model = message.request.model;
+    const response = message.request.subtype === "initialize" ? { models: MODELS } : message.request.subtype === "set_model" ? { model } : {};
+    out({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
     // An interrupt also answers a question still open, as Claude Code cancels it.
     if (interrupted)
       for (const [id, resolve] of waiting) {
@@ -106,6 +119,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     waiting.delete(message.response.request_id);
     resolve?.(message.response.response);
   } else if (message.type === "user") {
-    void turn(String(message.message.content));
+    const content = message.message.content;
+    const blocks: Message[] = Array.isArray(content) ? content : [{ type: "text", text: content }];
+    const text = blocks.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+    // Pictures come as base64 blocks; say their type and size so tests see what arrived.
+    const pictures = blocks.filter((block) => block.type === "image").map((block) => `${block.source.media_type} ${Buffer.from(block.source.data, "base64").length} B`);
+    void turn(text, pictures);
   }
 });

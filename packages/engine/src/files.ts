@@ -28,8 +28,11 @@ const TYPES: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
 };
 
-/** Serves the file at `url` (a path, maybe with a query) from inside `root`, never outside it, even through symlinks. */
-export async function serveFile(root: string, url: string, response: ServerResponse): Promise<void> {
+/**
+ * Serves the file at `url` (a path, maybe with a query) from inside `root`, never outside it, even through symlinks.
+ * `chatPictures`: also the pictures people sent in chats (for the engine's own pages, not previews).
+ */
+export async function serveFile(root: string, url: string, response: ServerResponse, options: { chatPictures?: boolean } = {}): Promise<void> {
   const fail = (status: number, message: string) => {
     response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
     response.end(message);
@@ -42,7 +45,9 @@ export async function serveFile(root: string, url: string, response: ServerRespo
   }
   let file = path.join(root, pathname);
   // Chats can hold anything a person pasted; frontends read them through the chat entries.
-  if (path.relative(root, file).split(path.sep).slice(0, 2).join("/") === ".ohmygame/chats") return fail(404, "Not found");
+  const parts = path.relative(root, file).split(path.sep);
+  const picture = options.chatPictures && parts.length === 5 && parts[3] === "files";
+  if (parts.slice(0, 2).join("/") === ".ohmygame/chats" && !picture) return fail(404, "Not found");
   // Only files inside the project, even through symlinks.
   const inside = (candidate: string) => candidate === root || candidate.startsWith(`${root}${path.sep}`);
   if (!inside(file)) return fail(404, "Not found");

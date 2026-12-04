@@ -30,7 +30,7 @@ export function projectModule(): EngineModule {
         response.end("Not a known project");
         return;
       }
-      await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response);
+      await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response, { chatPictures: true });
     });
     const remember = (root: string, force = false) => registry.record(root, { force }).catch((cause: unknown) => log(`projects: ${cause instanceof Error ? cause.message : String(cause)}`));
     // Working in a project with any project command makes it known. Stopping waits for these, so none writes after.

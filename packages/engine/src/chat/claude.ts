@@ -4,15 +4,18 @@
 // commands by Claude Code and about spending and publishing by the engine. The person's own Claude Code
 // settings, sign-in and Skills apply.
 import { type ChildProcess, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { type AgentDriver, type DriverSink, findProgram } from "./driver.ts";
+import type { ChatModel } from "@omg/protocol";
+import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType } from "./driver.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
   "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the `omg` command for OhMyGame (generating images and sounds, playtesting with `omg play`; see `omg help`). Run the OhMyGame commands that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask.";
 const STOP_GRACE_MS = 3_000;
+const MODELS_TIMEOUT_MS = 20_000;
 
 type Message = Record<string, any>;
 
@@ -66,9 +69,53 @@ function resultText(content: unknown): string {
   return trimmed.length > 300 ? `${trimmed.slice(0, 299)}…` : trimmed;
 }
 
+/** The arguments every `claude -p` we run takes: stream-json both ways, permission requests to us. */
+const STREAM_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"];
+
+/** Claude Code's models, from its answer to `initialize`: no model request is made. */
+function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, [...first, ...STREAM_ARGS], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+    let stderr = "";
+    const finish = (error?: Error, models?: ChatModel[]) => {
+      clearTimeout(timer);
+      child.kill();
+      if (error) reject(error);
+      else resolve(models!);
+    };
+    const timer = setTimeout(() => finish(new Error("Claude Code didn't list its models in time.")), MODELS_TIMEOUT_MS);
+    child.once("error", (cause) => finish(new Error(`Could not run Claude Code (${program}): ${cause.message}. Install it, or set OMG_CLAUDE to where it is.`)));
+    child.stdin!.on("error", () => {});
+    child.stderr!.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-1_000)));
+    child.once("exit", (code) => finish(new Error(`Claude Code quit (${code}) before listing its models${stderr.trim() ? `: ${stderr.trim().split("\n").at(-1)}` : "."}`)));
+    createInterface({ input: child.stdout! }).on("line", (line) => {
+      let message: Message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (message.type !== "control_response" || message.response?.request_id !== "models") return;
+      if (message.response.subtype !== "success") return finish(new Error(String(message.response.error ?? "Claude Code couldn't list its models.")));
+      const listed: Message[] = Array.isArray(message.response.response?.models) ? message.response.response.models : [];
+      finish(
+        undefined,
+        listed
+          .filter((model) => typeof model.value === "string" && typeof model.displayName === "string")
+          .map((model) => ({ id: model.value, title: model.displayName, ...(typeof model.description === "string" ? { description: model.description } : {}), ...(model.value === "default" ? { default: true } : {}) })),
+      );
+    });
+    child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } })}\n`);
+  });
+}
+
 export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
   return {
     title: "Claude Code",
+    models(start) {
+      const [program, ...first] = options.command ?? [claudePath()];
+      return listModels(program!, first, start);
+    },
     start(start, sink) {
       const [program, ...first] = options.command ?? [claudePath()];
       const args = [
@@ -85,9 +132,10 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         "--disallowedTools", "AskUserQuestion",
         "--append-system-prompt", INSTRUCTIONS,
         ...(start.resume ? ["--resume", start.resume] : []),
+        ...(start.model ? ["--model", start.model] : []),
       ];
       const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
-      return new ClaudeSession(child, program!, start.cwd, sink);
+      return new ClaudeSession(child, program!, start, sink);
     },
   };
 }
@@ -101,6 +149,7 @@ class ClaudeSession {
   /** Messages whose text was streamed. Their complete copy counts blocks differently (no thinking), so it is skipped whole. */
   readonly #streamed = new Set<string>();
   #message = "";
+  #model: string | undefined;
   #busy = false;
   #stopping = false;
   #closing = false;
@@ -108,10 +157,11 @@ class ClaudeSession {
   #stderr = "";
   readonly #exited: Promise<void>;
 
-  constructor(child: ChildProcess, program: string, cwd: string, sink: DriverSink) {
+  constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink) {
     this.#child = child;
     this.#sink = sink;
-    this.#cwd = cwd;
+    this.#cwd = start.cwd;
+    this.#model = start.model;
     child.stdin!.on("error", () => {});
     child.stderr!.on("data", (chunk: Buffer) => {
       this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000);
@@ -145,10 +195,17 @@ class ClaudeSession {
     this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "initialize" } });
   }
 
-  send(text: string): void {
+  send(message: UserMessage): void {
     this.#busy = true;
     this.#stopping = false;
-    this.#write({ type: "user", message: { role: "user", content: text } });
+    // Claude Code takes requests in order, so the turn runs on the new model.
+    if (message.model && message.model !== this.#model) {
+      this.#model = message.model;
+      this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_model", model: message.model } });
+    }
+    const text = message.text + attachedNote(message.images, this.#cwd);
+    const pictures = message.images.map((file) => ({ type: "image", source: { type: "base64", media_type: imageType(file), data: readFileSync(file).toString("base64") } }));
+    this.#write({ type: "user", message: { role: "user", content: pictures.length ? [{ type: "text", text }, ...pictures] : text } });
   }
 
   stop(): void {

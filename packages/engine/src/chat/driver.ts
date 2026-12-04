@@ -4,7 +4,7 @@
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ChatAnswer } from "@omg/protocol";
+import type { ChatAnswer, ChatModel } from "@omg/protocol";
 
 /** What a driver reports while a chat's agent runs. */
 export interface DriverSink {
@@ -22,10 +22,19 @@ export interface DriverSink {
   exited(error?: string): void;
 }
 
+/** The person's message, as a driver gets it. */
+export interface UserMessage {
+  text: string;
+  /** Pictures sent with it, absolute paths inside the project. */
+  images: string[];
+  /** The model for this turn and later ones, by the agent's id; the one it has when absent. */
+  model?: string;
+}
+
 /** A running agent process for one chat. */
 export interface DriverSession {
   /** Starts a turn with the person's message. */
-  send(text: string): void;
+  send(message: UserMessage): void;
   /** Stops the current turn; the process stays for the next message. */
   stop(): void;
   /** Ends the process. */
@@ -39,12 +48,16 @@ export interface StartOptions {
   resume?: string;
   /** Added to the agent's environment. */
   env: Record<string, string>;
+  /** The model to start with, by the agent's id; its default when absent. */
+  model?: string;
 }
 
 export interface AgentDriver {
   /** Shown in the UI, e.g. "Claude Code". */
   title: string;
   start(options: StartOptions, sink: DriverSink): DriverSession;
+  /** The models the agent offers this person, asked without a model request (so without cost). */
+  models(options: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]>;
 }
 
 /**
@@ -56,4 +69,14 @@ export function findProgram(name: string, override: string | undefined, more: st
   const folders = [...(env.PATH ?? "").split(path.delimiter), path.join(os.homedir(), ".local/bin"), ...more, "/opt/homebrew/bin", "/usr/local/bin"];
   for (const folder of folders) if (folder && existsSync(path.join(folder, name))) return path.join(folder, name);
   return name;
+}
+
+/** Picture types a chat takes, by extension; what agents' image inputs accept. */
+export const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
+export const imageType = (file: string): string => IMAGE_TYPES[path.extname(file).toLowerCase()] ?? "image/png";
+
+/** Said after the person's text, so the agent knows where the pictures are kept and can use them as files. */
+export function attachedNote(images: string[], cwd: string): string {
+  if (!images.length) return "";
+  return `\n\n(${images.length === 1 ? "A picture is" : `${images.length} pictures are`} attached, saved in the project at ${images.map((file) => path.relative(cwd, file)).join(", ")}.)`;
 }

@@ -102,7 +102,11 @@ to the project's latest chat; `omg chats`, `omg chat show`, `stop` and
 does on the event stream (`chat.status`, `chat.item`, `chat.delta`); when it
 needs a yes, a `confirm` item waits for whichever frontend answers first
 (`chat_answer`). Chats are kept in the project's `.ohmygame/chats/`, left out
-of git, previews and shares.
+of git, previews and shares. `omg chat models` lists an agent's models (asked
+from its own program, without a model request); `--model` on `chat start` or
+`chat send` picks one for the chat from then on. `--images <file>` (or a
+`data:` URL from a browser, up to 4, 5 MB each) sends pictures; they are kept
+in the chat's folder and the agent is told where.
 
 Claude Code (`--agent claude`, found on the PATH, in `~/.local/bin` or at
 `OMG_CLAUDE`) runs with your own settings and sign-in, in `acceptEdits` mode

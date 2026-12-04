@@ -6,7 +6,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { type AgentDriver, type DriverSink, findProgram, type StartOptions } from "./driver.ts";
+import type { ChatModel } from "@omg/protocol";
+import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote } from "./driver.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =
@@ -53,9 +54,39 @@ const short = (text: unknown) => {
   return trimmed.length > 300 ? `${trimmed.slice(0, 299)}…` : trimmed;
 };
 
+/** Codex's models for this person, from `model/list` on a short-lived app-server: no model request is made. */
+async function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
+  const child = spawn(program, [...first, "app-server"], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+  const failed = new Promise<never>((_resolve, reject) => {
+    child.once("error", (cause) => reject(new Error(`Could not run Codex (${program}): ${cause.message}. Install it, or set OMG_CODEX to where it is.`)));
+    child.once("exit", (code) => reject(new Error(`Codex quit (${code}) before listing its models.`)));
+  });
+  failed.catch(() => {});
+  const session = new CodexSession(child, program, start, { session() {}, text() {}, tool() {}, confirm: async () => "no", ended() {}, exited() {} }, false);
+  try {
+    const models: ChatModel[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const listed = await Promise.race([session.request("model/list", { limit: 100, ...(cursor ? { cursor } : {}) }), failed]);
+      for (const model of Array.isArray(listed.data) ? (listed.data as Message[]) : [])
+        if (typeof model.id === "string" && !model.hidden)
+          models.push({ id: model.id, title: typeof model.displayName === "string" ? model.displayName : model.id, ...(typeof model.description === "string" ? { description: model.description } : {}), ...(model.isDefault ? { default: true } : {}) });
+      cursor = typeof listed.nextCursor === "string" && listed.nextCursor ? listed.nextCursor : undefined;
+      if (!cursor) break;
+    }
+    return models;
+  } finally {
+    await session.close();
+  }
+}
+
 export function codexDriver(options: CodexOptions = {}): AgentDriver {
   return {
     title: "Codex",
+    models(start) {
+      const [program, ...first] = options.command ?? [codexPath()];
+      return listModels(program!, first, start);
+    },
     start(start, sink) {
       const [program, ...first] = options.command ?? [codexPath()];
       const child = spawn(program!, [...first, "app-server", ...mcpSettings(start)], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
@@ -79,7 +110,8 @@ class CodexSession {
   #stderr = "";
   readonly #exited: Promise<void>;
 
-  constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink) {
+  /** `thread`: false for a process that only answers requests, like listing models. */
+  constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, thread = true) {
     this.#child = child;
     this.#sink = sink;
     this.#cwd = start.cwd;
@@ -115,15 +147,19 @@ class CodexSession {
         resolve();
       });
     });
-    this.#ready = this.#open(start);
+    this.#ready = thread ? this.#open(start) : this.#handshake().then(() => "");
     this.#ready.catch(() => {});
   }
 
   /** Starts Codex's side: the handshake, then the chat's thread, resumed when it has one. */
-  async #open(start: StartOptions): Promise<string> {
+  async #handshake(): Promise<void> {
     await this.#request("initialize", { clientInfo: { name: "ohmygame", title: "OhMyGame", version: "0.1.0" }, capabilities: null });
     this.#notify("initialized");
-    const settings = { cwd: start.cwd, approvalPolicy: "on-request", sandbox: "workspace-write", developerInstructions: INSTRUCTIONS };
+  }
+
+  async #open(start: StartOptions): Promise<string> {
+    await this.#handshake();
+    const settings = { cwd: start.cwd, approvalPolicy: "on-request", sandbox: "workspace-write", developerInstructions: INSTRUCTIONS, ...(start.model ? { model: start.model } : {}) };
     let thread: Message | undefined;
     if (start.resume) thread = await this.#request("thread/resume", { threadId: start.resume, ...settings, excludeTurns: true }).catch(() => undefined);
     // A thread Codex no longer has starts over; the chat's record keeps what was said.
@@ -134,12 +170,21 @@ class CodexSession {
     return id;
   }
 
-  send(text: string): void {
+  /** A request once the handshake is done, for a process that only answers requests. */
+  async request(method: string, params: Message): Promise<Message> {
+    await this.#ready;
+    return this.#request(method, params);
+  }
+
+  send(message: UserMessage): void {
     this.#stopWanted = false;
+    const text = message.text + attachedNote(message.images, this.#cwd);
+    const input = [{ type: "text", text, text_elements: [] }, ...message.images.map((file) => ({ type: "localImage", path: file }))];
     void (async () => {
       try {
         const threadId = await this.#ready;
-        const started = await this.#request("turn/start", { threadId, input: [{ type: "text", text, text_elements: [] }] });
+        // A model given for a turn stays the thread's from then on.
+        const started = await this.#request("turn/start", { threadId, input, ...(message.model ? { model: message.model } : {}) });
         this.#turn = started.turn?.id;
         if (this.#stopWanted) this.stop();
       } catch (cause) {
