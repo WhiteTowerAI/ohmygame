@@ -3,20 +3,23 @@
 // entries and the event stream; `omg chat` sees the same chat.
 import type { EngineClient } from "@omg/client";
 import type { ChatAnswer, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
-import { Button, Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger, Spinner } from "@pawkit/ui";
+import { Button, Spinner } from "@pawkit/ui";
 import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ago, onEvents, useNow } from "../engine.ts";
+import { t } from "../i18n.ts";
+import { History, Pencil } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
+import { DropdownMenu, IconButton, Button as UiButton } from "../ui/index.ts";
 
 interface Agent {
   name: string;
   title: string;
 }
 
-/** Menus here are flat, like the other popovers (docs/design.zh-CN.md). */
-const flatMenu = "border border-hairline shadow-none data-[state=open]:animate-none data-[state=closed]:animate-none";
+export type ChatState = ReturnType<typeof useChat>;
 
-export function Chat({ client, root }: { client: EngineClient; root: string }) {
+/** One project's chats: the list, the one shown, what it says, and what can be done with it. */
+export function useChat(client: EngineClient, root: string) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [chats, setChats] = useState<ChatSummary[]>();
   /** The chat shown; undefined while writing the first message of a new one. */
@@ -99,7 +102,6 @@ export function Chat({ client, root }: { client: EngineClient; root: string }) {
   const chat = chats?.find((candidate) => candidate.id === current);
   const agent = chat?.agent ?? newAgent ?? agents[0]?.name;
   const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
-  const busy = status === "working" || status === "waiting";
 
   const send = async (text: string) => {
     setFailed(undefined);
@@ -117,59 +119,84 @@ export function Chat({ client, root }: { client: EngineClient; root: string }) {
       throw cause;
     }
   };
-  const stop = () => void client.run("chat_stop", { chat: current }).catch(fail);
-  const answer = (question: string, reply: ChatAnswer) => void client.run("chat_answer", { question, answer: reply, chat: current }).catch(fail);
+  return {
+    agents,
+    chats,
+    chat,
+    current,
+    open: setCurrent,
+    /** A new chat starts with the next message. */
+    startNew: () => setCurrent(undefined),
+    agent,
+    agentTitle,
+    chooseAgent: setNewAgent,
+    items,
+    status,
+    failed,
+    send,
+    stop: () => void client.run("chat_stop", { chat: current }).catch(fail),
+    answer: (question: string, reply: ChatAnswer) => void client.run("chat_answer", { question, answer: reply, chat: current }).catch(fail),
+  };
+}
 
+/** The chat's tab title: what its first message asked. */
+export function chatTitle(state: ChatState): string {
+  return state.chat?.title || t("chat.newConversation");
+}
+
+/** The chat panel's toolbar, as OhMyGame's: the history and a new conversation. */
+export function ChatActions({ state }: { state: ChatState }) {
+  return (
+    <div className="chat-header-actions">
+      {state.chats && state.chats.length > 0 && (
+        <DropdownMenu
+          placement="bottom-end"
+          items={[
+            { heading: t("chat.history") },
+            ...state.chats.map((option) => ({
+              label: option.title || t("chat.newConversation"),
+              description: ago(option.updatedAt),
+              checked: option.id === state.current,
+              radio: true,
+              onSelect: () => state.open(option.id),
+            })),
+          ]}
+          trigger={(props) => (
+            <IconButton {...props} size="sm" label={t("chat.history")}>
+              <History size="md" />
+            </IconButton>
+          )}
+        />
+      )}
+      <IconButton size="sm" label={t("chat.newConversation")} onClick={state.startNew} disabled={!state.current}>
+        <Pencil size="md" />
+      </IconButton>
+    </div>
+  );
+}
+
+export function ChatPane({ state }: { state: ChatState }) {
+  const { chats, agents, chat, agentTitle, items, status, failed } = state;
+  const busy = status === "working" || status === "waiting";
   if (chats === undefined) return failed ? <p className="text-[13px] text-danger">{failed}</p> : null;
   if (!agents.length) return <p className="py-6 text-center text-[13px] text-fg-2">No coding agent here. Install Claude Code or Codex, then reload.</p>;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col p-3">
       <div className="mb-1 flex items-center gap-1 text-[13px]">
-        <Menu>
-          <MenuTrigger asChild disabled={Boolean(chat)}>
-            <button type="button" className="flex h-7 shrink-0 items-center gap-1 rounded-[7px] px-2 whitespace-nowrap hover:bg-fill disabled:hover:bg-transparent" title={chat ? "Each chat keeps its agent" : undefined}>
+        <DropdownMenu
+          items={agents.map((option) => ({ label: option.title, checked: option.name === state.agent, radio: true, onSelect: () => state.chooseAgent(option.name) }))}
+          trigger={(props) => (
+            <UiButton {...props} variant="ghost" size="sm" disabled={Boolean(chat)} title={chat ? "Each chat keeps its agent" : undefined}>
               {agentTitle}
-              {!chat && <Chevron />}
-            </button>
-          </MenuTrigger>
-          <MenuContent align="start" className={flatMenu}>
-            {agents.map((option) => (
-              <MenuItem key={option.name} onSelect={() => setNewAgent(option.name)}>
-                {option.title}
-              </MenuItem>
-            ))}
-          </MenuContent>
-        </Menu>
-        {chats.length > 0 && (
-          <Menu>
-            <MenuTrigger asChild>
-              <button type="button" className="flex h-7 min-w-0 items-center gap-1 rounded-[7px] px-2 text-fg-2 hover:bg-fill">
-                <span className="truncate">{chat ? chat.title || "New chat" : "New chat"}</span>
-                <Chevron />
-              </button>
-            </MenuTrigger>
-            <MenuContent align="start" className={`${flatMenu} max-h-80 w-72 overflow-auto`}>
-              <MenuLabel>Chats</MenuLabel>
-              {chats.map((option) => (
-                <MenuItem key={option.id} onSelect={() => setCurrent(option.id)} shortcut={ago(option.updatedAt)}>
-                  <span className="truncate">{option.title || "New chat"}</span>
-                </MenuItem>
-              ))}
-            </MenuContent>
-          </Menu>
-        )}
-        <div className="flex-1" />
-        {current && (
-          <Button variant="ghost" size="sm" onClick={() => setCurrent(undefined)}>
-            New chat
-          </Button>
-        )}
+            </UiButton>
+          )}
+        />
       </div>
-      <Log items={items} agentTitle={agentTitle} onAnswer={answer} />
+      <Log items={items} agentTitle={agentTitle} onAnswer={state.answer} />
       {failed && <p className="pb-2 text-[12.5px] text-danger">{failed}</p>}
       {busy && <Working status={status} since={items.findLast((item) => item.kind === "user")?.at} />}
-      <Composer placeholder={`Ask ${agentTitle}…`} busy={busy} onSend={send} onStop={stop} />
+      <Composer placeholder={`Ask ${agentTitle}…`} busy={busy} onSend={state.send} onStop={state.stop} />
     </div>
   );
 }
@@ -353,14 +380,6 @@ function Composer({ placeholder, busy, onSend, onStop }: { placeholder: string; 
         </button>
       )}
     </div>
-  );
-}
-
-function Chevron() {
-  return (
-    <svg viewBox="0 0 10 10" className="size-2.5 text-fg-3" aria-hidden="true">
-      <path d="M2.5 4 5 6.5 7.5 4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
   );
 }
 

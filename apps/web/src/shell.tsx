@@ -153,6 +153,8 @@ export function PageFrame({ active, children }: { active: "projects"; children: 
 }
 
 function SidebarItem({ icon, label, active = false, href, onClick }: { icon: ReactNode; label: string; active?: boolean; href?: string; onClick?: () => void }) {
+  // Collapsed, the label is hidden, so it shows on hover; expanded, a tip would repeat it.
+  const title = useSidebarLayout().collapsed ? label : undefined;
   const content = (
     <>
       <span className="sidebar-item-icon" aria-hidden="true">
@@ -164,12 +166,12 @@ function SidebarItem({ icon, label, active = false, href, onClick }: { icon: Rea
   const className = `sidebar-item${active ? " is-active" : ""}`;
   if (href)
     return (
-      <a href={href} className={className} aria-current={active ? "page" : undefined} title={label} onClick={(event) => follow(event, href)}>
+      <a href={href} className={className} aria-current={active ? "page" : undefined} title={title} onClick={(event) => follow(event, href)}>
         {content}
       </a>
     );
   return (
-    <button type="button" className={className} title={label} onClick={onClick}>
+    <button type="button" className={className} title={title} onClick={onClick}>
       {content}
     </button>
   );

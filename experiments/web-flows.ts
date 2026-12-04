@@ -68,15 +68,15 @@ try {
   await page.fill(".ui-dialog input", path.join(work, "second"));
   await page.click(".ui-dialog button:has-text('Create')");
   await page.waitForURL(/\/p\/second$/);
-  await page.waitForSelector("text=Not played yet.");
+  await page.waitForSelector(".project-name:has-text('second')");
   step(`New project suggests a folder beside the others and opens the new project`);
 
-  await page.click("button:has-text('Playtest')");
-  await page.waitForSelector("text=No errors", { timeout: 60_000 });
-  const shots = await page.locator("section img").count();
+  await page.click("button[aria-label=Playtest]");
+  await page.waitForSelector(".playtest-status:has-text('No errors')", { timeout: 60_000 });
+  const shots = await page.locator(".playtest-shots img").count();
   if (shots !== 3) throw new Error(`Playtest showed ${shots} screenshots, not 3`);
   await page.screenshot({ path: path.join(out, "after-playtest.png") });
-  step("Playtest shows three screenshots and no errors");
+  step("Playtest opens its panel, with three screenshots and no errors");
 
   const field = "textarea[aria-label=Message]";
   await page.waitForSelector("text=Tell Fake agent what to make or change.");
@@ -109,17 +109,17 @@ try {
   await page.waitForSelector("text=You said: from the terminal");
   step("Chat: a message sent with omg chat shows up live");
 
-  await page.click("button:has-text('New chat')");
+  await page.click("button[aria-label='New conversation']");
   await page.waitForSelector("text=Tell Fake agent what to make or change.");
   await page.fill(field, "a second chat");
   await page.press(field, "Enter");
   await page.waitForSelector("text=You said: a second chat");
-  await page.click("button:has-text('a second chat')");
-  await page.waitForSelector("[role=menuitem]:has-text('hello there')");
+  await page.click("button[aria-label='Conversation history']");
+  await page.waitForSelector("[role=menuitemradio]:has-text('hello there')");
   await page.screenshot({ path: path.join(out, "chat-list.png") });
-  await page.click("[role=menuitem]:has-text('hello there')");
+  await page.click("[role=menuitemradio]:has-text('hello there')");
   await page.waitForSelector("text=You said: from the terminal");
-  step("Chat: New chat starts another; the list switches between them");
+  step("Chat: New conversation starts another; the history switches between them");
 
   // The canvas, against the fake old daemon's canvas tools (test/fixtures/fake-legacy-canvas.ts).
   const second = path.join(work, "second");
@@ -177,7 +177,7 @@ try {
   step("Canvas: removing a node removes it and its line from the file");
 
   const slow = spawn(omgBinary, ["test", "slow", "8000"], { cwd: work, env, stdio: "ignore" });
-  await page.click("text=Projects");
+  await page.click(".project-rail .sidebar-brand");
   await page.waitForSelector("text=1 generating", { timeout: 5000 });
   await page.screenshot({ path: path.join(out, "generating.png") });
   await page.waitForSelector("text=1 generating", { state: "detached", timeout: 15_000 });
@@ -186,6 +186,8 @@ try {
 
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
+    // Colours ease into the new scheme (ui/tokens.css): shoot after.
+    await page.waitForTimeout(300);
     await page.click(".sidebar-account");
     await page.waitForSelector("text=Continue with GitHub");
     await page.screenshot({ path: path.join(out, `sign-in-${scheme}.png`) });
@@ -219,13 +221,17 @@ try {
   await page.waitForSelector("text=It won't be listed in the community.");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
+    // Colours ease into the new scheme (ui/tokens.css): shoot after.
+    await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, `share-preview-${scheme}.png`) });
   }
-  await page.click("[data-slot=popover] button:has-text('Share')");
+  await page.click(".share-popover button:has-text('Share')");
   await page.waitForSelector("[aria-label='QR code of the link']");
   if (!(await page.isVisible("text=ohmygame.example/g/game-1"))) throw new Error("The link isn't shown");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
+    // Colours ease into the new scheme (ui/tokens.css): shoot after.
+    await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, `share-done-${scheme}.png`) });
   }
   await page.click("button:has-text('Share this version')");

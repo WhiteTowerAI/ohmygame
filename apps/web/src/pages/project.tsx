@@ -1,10 +1,31 @@
-// One project: the game itself, its last playtest, and beside it a chat with a coding agent, its assets and files.
-import { Button, Spinner, Tabs, TabsContent, TabsList, TabsTrigger } from "@pawkit/ui";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { navigate } from "../app.tsx";
-import { ago, fileUrl, isLocal, listProjects, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
-import { Chat } from "./chat.tsx";
-import { Bar } from "./parts.tsx";
+// One project, in OhMyGame's project frame (project-frame.tsx, panel-layout.tsx): the rail of projects, the title
+// bar with the project's name and Share, and two areas of tabbed panels: the chat on the left, the game, the
+// canvas and whatever else is open beside it. OhMyGame's panels can be dragged between four areas; here the two
+// areas are fixed and the chat's width drags. On a phone the panels share one area, the game first.
+import { type CSSProperties, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BrandLogo } from "../brand/brand-logo.tsx";
+import { fileUrl, isLocal, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
+import { t } from "../i18n.ts";
+import {
+  ChatSquare,
+  Folder,
+  GalleryWide,
+  Gamepad2,
+  Image,
+  PanelToggle,
+  Play,
+  Plus,
+  RefreshCw,
+  Running,
+  Spinner,
+  X,
+  type IconComponent,
+} from "../icons.ts";
+import { follow, PageFrame, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
+import { Button, DropdownMenu, Empty, IconButton, MediaTile } from "../ui/index.ts";
+import { AccountMenu } from "./account.tsx";
+import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
+import { projectTime } from "./projects.tsx";
 
 // With its popover and QR code, after the first screen, as the account is (H3), or at once when clicked before.
 let shareClicked!: () => void;
@@ -15,8 +36,6 @@ const Share = lazy(async () => {
 });
 // React Flow and the canvas load when the canvas is first opened.
 const Canvas = lazy(async () => ({ default: (await import("./canvas.tsx")).Canvas }));
-/** A phone looks at the canvas and runs nodes; moving and connecting them wants a pointer. */
-const narrow = () => window.matchMedia("(max-width: 700px)").matches;
 
 interface Playtest {
   at: string;
@@ -42,58 +61,39 @@ interface ProjectFile {
   size: number;
 }
 
+type PanelId = "chat" | "game" | "canvas" | "playtest" | "assets" | "files";
+/** Opened from the + menu, and closed again; the chat, the game and the canvas always stay. */
+const EXTRAS: PanelId[] = ["playtest", "assets", "files"];
+const PANELS: Record<PanelId, { icon: IconComponent; label: () => string }> = {
+  chat: { icon: ChatSquare, label: () => t("panels.chat") },
+  game: { icon: Gamepad2, label: () => t("panels.game") },
+  canvas: { icon: GalleryWide, label: () => t("panels.canvas") },
+  playtest: { icon: Running, label: () => t("panels.playtest") },
+  assets: { icon: Image, label: () => t("panels.assets") },
+  files: { icon: Folder, label: () => t("panels.files") },
+};
+const EXTRAS_KEY = "ohmygame:project-panels";
+const RAIL_HIDDEN_KEY = "ohmygame:project-rail-hidden";
+const CHAT_WIDTH_KEY = "ohmygame:chat-width";
+
 export function Project({ name, paid }: { name: string; paid: Set<string> }) {
-  const [project, setProject] = useState<ProjectInfo | null>();
-
-  useEffect(() => {
-    void listProjects().then(
-      (projects) => setProject(projects.find((candidate) => candidate.name === name && !candidate.missing) ?? null),
-      () => {},
+  const projects = useProjects();
+  if (!projects) return null;
+  const project = projects.find((candidate) => candidate.name === name && !candidate.missing);
+  if (!project)
+    return (
+      <PageFrame active="projects">
+        <Empty title={t("project.notFound", { name })} />
+      </PageFrame>
     );
-  }, [name]);
-
-  if (project === undefined) return null;
-  return (
-    <div className="mx-auto max-w-[1400px] px-8 pb-12 max-[700px]:px-4">
-      {project ? (
-        <Loaded project={project} paid={paid} />
-      ) : (
-        <>
-          <Bar>
-            <Crumb name={name} />
-            <div className="flex-1" />
-          </Bar>
-          <p className="mt-[120px] text-center text-[13px] text-fg-2">No project called {name} here.</p>
-        </>
-      )}
-    </div>
-  );
+  return <Workspace key={project.root} project={project} projects={projects} paid={paid} />;
 }
 
-function Crumb({ name }: { name: string }) {
-  return (
-    <div className="min-w-0 truncate text-fg-2">
-      <a
-        href="/"
-        aria-label="Projects"
-        className="hover:text-fg"
-        onClick={(event) => {
-          event.preventDefault();
-          navigate("/");
-        }}
-      >
-        {/* On a phone the top bar has no room for the word: the game's name matters more. */}
-        <span className="max-[700px]:hidden">Projects</span>
-        <span className="hidden pr-1 max-[700px]:inline">‹</span>
-      </a>
-      <span className="max-[700px]:hidden">{" / "}</span>
-      <b className="font-semibold text-fg">{name}</b>
-    </div>
-  );
-}
-
-function Loaded({ project, paid }: { project: ProjectInfo; paid: Set<string> }) {
+function Workspace({ project, projects, paid }: { project: ProjectInfo; projects: ProjectInfo[]; paid: Set<string> }) {
   const client = useMemo(() => projectClient(project.root), [project.root]);
+  const { narrow } = useSidebarLayout();
+  // A phone has no room for the rail: hidden until the title bar's button shows it.
+  const [railHidden, setRailHidden] = useState(() => localStorage.getItem(RAIL_HIDDEN_KEY) === "1" || matchMedia("(max-width: 720px)").matches);
   const [preview, setPreview] = useState<string>();
   const [playtest, setPlaytest] = useState<Playtest | null>();
   const [playing, setPlaying] = useState(false);
@@ -102,6 +102,7 @@ function Loaded({ project, paid }: { project: ProjectInfo; paid: Set<string> }) 
   const [files, setFiles] = useState<ProjectFile[]>();
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
+  const chat = useChat(client, project.root);
 
   const loadPlaytest = useCallback(
     () =>
@@ -136,13 +137,47 @@ function Loaded({ project, paid }: { project: ProjectInfo; paid: Set<string> }) 
     loadContents();
   }, [client, loadPlaytest, loadContents, fail]);
 
-  const [shareWanted, setShareWanted] = useState(false);
-  const [view, setView] = useState<"game" | "canvas">("game");
-  const [canvasOpened, setCanvasOpened] = useState(false);
+  // Which panels are open, and which one each area shows.
+  const [extras, setExtras] = useState<PanelId[]>(() => {
+    try {
+      return (JSON.parse(localStorage.getItem(EXTRAS_KEY) ?? "[]") as PanelId[]).filter((id) => EXTRAS.includes(id));
+    } catch {
+      return [];
+    }
+  });
+  const [center, setCenter] = useState<PanelId>("game");
+  const [phoneActive, setPhoneActive] = useState<PanelId>("game");
+  const [mounted, setMounted] = useState(new Set<PanelId>(["chat", "game"]));
+  const show = (id: PanelId) => {
+    setMounted((set) => (set.has(id) ? set : new Set(set).add(id)));
+    if (EXTRAS.includes(id) && !extras.includes(id)) {
+      const next = [...extras, id];
+      setExtras(next);
+      localStorage.setItem(EXTRAS_KEY, JSON.stringify(next));
+    }
+    if (narrow) setPhoneActive(id);
+    else if (id !== "chat") setCenter(id);
+  };
+  const close = (id: PanelId) => {
+    const next = extras.filter((each) => each !== id);
+    setExtras(next);
+    localStorage.setItem(EXTRAS_KEY, JSON.stringify(next));
+    if (center === id) setCenter("game");
+    if (phoneActive === id) setPhoneActive("game");
+  };
+  // Something generating lands in Assets: open it, without taking the place of what is shown.
+  useEffect(() => {
+    if (jobs.length && !extras.includes("assets")) {
+      const next = [...extras, "assets" as const];
+      setExtras(next);
+      setMounted((set) => new Set(set).add("assets"));
+    }
+  }, [jobs.length, extras]);
 
   const playtestNow = async () => {
     setPlaying(true);
     setPlayError(undefined);
+    show("playtest");
     try {
       // Without knowing the controls: watch it for two seconds.
       await client.run("play", { step: ["shot", "wait 1000", "shot", "wait 1000"] });
@@ -152,130 +187,359 @@ function Loaded({ project, paid }: { project: ProjectInfo; paid: Set<string> }) 
     }
     setPlaying(false);
   };
+  const [reloads, setReloads] = useState(0);
+
+  const [shareWanted, setShareWanted] = useState(false);
+  const toggleRail = () =>
+    setRailHidden((hidden) => {
+      if (!narrow) {
+        if (hidden) localStorage.removeItem(RAIL_HIDDEN_KEY);
+        else localStorage.setItem(RAIL_HIDDEN_KEY, "1");
+      }
+      return !hidden;
+    });
+
+  const views: Record<PanelId, () => ReactNode> = {
+    chat: () => <ChatPane state={chat} />,
+    game: () => <GamePanel title={project.name} preview={preview} reloads={reloads} />,
+    canvas: () => (
+      <Suspense fallback={<Spinner size="md" />}>
+        <Canvas client={client} root={project.root} phone={narrow} />
+      </Suspense>
+    ),
+    playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={playtestNow} />,
+    assets: () => <AssetsPanel root={project.root} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} />,
+    files: () => <FilesPanel root={project.root} files={files} />,
+  };
+  const toolbars: Partial<Record<PanelId, ReactNode>> = {
+    chat: <ChatActions state={chat} />,
+    game: (
+      <div className="preview-controls">
+        <IconButton size="sm" label={t("game.playtest")} onClick={() => void playtestNow()} disabled={playing}>
+          {playing ? <Spinner size="md" /> : <Running size="md" />}
+        </IconButton>
+        <IconButton size="sm" label={t("game.reload")} onClick={() => setReloads((count) => count + 1)}>
+          <RefreshCw size="md" />
+        </IconButton>
+      </div>
+    ),
+  };
+  const tab = (id: PanelId): Tab => ({
+    id,
+    // Beside the other panels on a phone, the chat is named by what it is, not by its first message.
+    label: id === "chat" && !narrow ? chatTitle(chat) : PANELS[id].label(),
+    icon: PANELS[id].icon,
+    badge: id === "assets" && jobs.length ? jobs.length : undefined,
+    closable: EXTRAS.includes(id),
+  });
+  const addMenu = (
+    <DropdownMenu
+      placement="bottom-end"
+      items={EXTRAS.map((id) => {
+        const Icon = PANELS[id].icon;
+        return { label: PANELS[id].label(), icon: <Icon size="md" />, onSelect: () => show(id) };
+      })}
+      trigger={(props) => (
+        <IconButton {...props} size="sm" className="dock-add" label={t("panels.add")}>
+          <Plus size="md" />
+        </IconButton>
+      )}
+    />
+  );
+  const area = (name: "left" | "center", ids: PanelId[], active: PanelId, select: (id: PanelId) => void, extra?: ReactNode) => (
+    <DockArea
+      name={name}
+      tabs={ids.map(tab)}
+      active={active}
+      onSelect={(id) => (setMounted((set) => (set.has(id) ? set : new Set(set).add(id))), select(id))}
+      onClose={close}
+      add={name === "center" ? addMenu : undefined}
+      toolbar={toolbars[active]}
+      extra={extra}
+    >
+      {ids.map((id) => (
+        <div key={id} role="tabpanel" aria-label={PANELS[id].label()} className="dock-panel" hidden={id !== active}>
+          {/* Hidden, not unmounted: the game keeps running, the chat keeps following, the canvas keeps its place. */}
+          <div className="dock-mount">
+            <div className="dock-view">{mounted.has(id) || id === active ? views[id]() : null}</div>
+          </div>
+        </div>
+      ))}
+    </DockArea>
+  );
 
   return (
-    <>
-      <Bar>
-        <Crumb name={project.name} />
-        <div className="flex-1" />
-        {preview && (
-          <Button variant="ghost" size="sm" asChild className="max-[700px]:hidden">
-            <a href={preview} target="_blank" rel="noreferrer">
-              Open in browser
-            </a>
-          </Button>
-        )}
-        <Suspense
-          fallback={
-            <Button variant="secondary" onClick={() => (setShareWanted(true), shareClicked())}>
-              Share
-            </Button>
-          }
-        >
-          <Share client={client} openAtFirst={shareWanted} />
-        </Suspense>
-        <Button variant="primary" loading={playing} onClick={playtestNow}>
-          Playtest
-        </Button>
-      </Bar>
-      {failed && <p className="mb-3 text-[13px] text-danger">{failed}</p>}
-      <div className="grid grid-cols-[minmax(0,1fr)_380px] items-start gap-6 max-[900px]:grid-cols-1">
-        <div>
-          <Tabs
-            value={view}
-            onValueChange={(value) => {
-              setView(value as "game" | "canvas");
-              if (value === "canvas") setCanvasOpened(true);
-            }}
-          >
-            <TabsList variant="pill" className="mb-2.5">
-              <TabsTrigger value="game">Game</TabsTrigger>
-              <TabsTrigger value="canvas">Canvas</TabsTrigger>
-            </TabsList>
-          </Tabs>
-          {/* Hidden, not unmounted: the game keeps running and the canvas keeps its place. */}
-          <div className={view === "game" ? undefined : "hidden"}>
-            <div className="aspect-[16/10] overflow-hidden rounded-[10px] bg-black outline -outline-offset-1 outline-hairline">
-              {preview && <iframe src={preview} title={project.name} className="size-full border-0" allow="autoplay; fullscreen; gamepad" />}
+    <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>
+      <Rail current={project} projects={projects} />
+      <header className="project-top">
+        <div className="project-top-start">
+          <div className="project-title-start">
+            <div className="project-title-toggle">
+              <IconButton size="sm" label={railHidden ? t("sidebar.showRail") : t("sidebar.hideRail")} aria-expanded={!railHidden} onClick={toggleRail}>
+                <PanelToggle size="md" />
+              </IconButton>
             </div>
-            <Report root={project.root} playtest={playtest} error={playError} playing={playing} />
+            <div className="project-title-name">
+              <span className="project-name" title={project.root}>
+                <span>{project.name}</span>
+              </span>
+            </div>
           </div>
-          {canvasOpened && (
-            <div className={view === "canvas" ? "h-[calc(100vh-126px)] min-h-[440px] max-[900px]:h-[70vh]" : "hidden"}>
-              <Suspense fallback={<Spinner className="m-6" />}>
-                <Canvas client={client} root={project.root} phone={narrow()} />
-              </Suspense>
-            </div>
-          )}
         </div>
-        {/* As tall as the window beside the game, so the chat's field stays in view; below it on a phone. */}
-        <div className="flex h-[calc(100vh-84px)] min-h-[480px] flex-col rounded-[10px] bg-surface p-3 min-[901px]:sticky min-[901px]:top-3 max-[900px]:h-[75vh]">
-          <Tabs defaultValue="chat" className="flex min-h-0 flex-1 flex-col">
-            <TabsList variant="pill" className="mb-3 w-full [&>*]:flex-1">
-              <TabsTrigger value="chat">Chat</TabsTrigger>
-              <TabsTrigger value="assets">Assets</TabsTrigger>
-              <TabsTrigger value="files">Files</TabsTrigger>
-            </TabsList>
-            {/* Kept while on another tab: the chat keeps following, and what was typed stays. */}
-            <TabsContent value="chat" forceMount className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden">
-              <Chat client={client} root={project.root} />
-            </TabsContent>
-            <TabsContent value="assets" className="min-h-0 flex-1 overflow-y-auto">
-              {jobs.map((job) => (
-                <Job key={job.id} subject={job.subject ?? job.progress?.message ?? "Generating"} startedAt={job.startedAt} />
-              ))}
-              <Assets root={project.root} assets={assets} />
-            </TabsContent>
-            <TabsContent value="files" className="min-h-0 flex-1 overflow-y-auto">
-              <Files root={project.root} files={files} />
-            </TabsContent>
-          </Tabs>
+        <div className="project-top-end">
+          <div className="project-title-end">
+            {failed && (
+              <span className="project-status is-error" title={failed}>
+                {failed}
+              </span>
+            )}
+            {preview && (
+              <span className="project-top-play">
+                <a className="ui-icon-button ui-icon-button-sm" href={preview} target="_blank" rel="noreferrer" aria-label={t("game.openInBrowser")} title={t("game.openInBrowser")}>
+                  <Play size="md" />
+                </a>
+              </span>
+            )}
+            <Suspense
+              fallback={
+                <Button variant="primary" size="sm" onClick={() => (setShareWanted(true), shareClicked())}>
+                  {t("share.button")}
+                </Button>
+              }
+            >
+              <Share client={client} openAtFirst={shareWanted} />
+            </Suspense>
+          </div>
         </div>
+      </header>
+      <div className="project-body">
+        {narrow ? (
+          <div className="dock" style={{ gridTemplateColumns: "minmax(0, 1fr)", gridTemplateRows: "minmax(0, 1fr)" }}>
+            {area("center", ["game", "chat", "canvas", ...extras], phoneActive, setPhoneActive)}
+          </div>
+        ) : (
+          <ChatColumns>
+            {(resizer) => (
+              <>
+                {area("left", ["chat"], "chat", () => {}, resizer)}
+                {area("center", ["game", "canvas", ...extras], center, setCenter)}
+              </>
+            )}
+          </ChatColumns>
+        )}
       </div>
-    </>
+    </div>
   );
 }
 
-function Report({ root, playtest, error, playing }: { root: string; playtest: Playtest | null | undefined; error?: string; playing: boolean }) {
+/** The two areas side by side; the chat's edge drags its width, which is kept. */
+function ChatColumns({ children }: { children: (resizer: ReactNode) => ReactNode }) {
+  const [width, setWidth] = useState(() => Number(localStorage.getItem(CHAT_WIDTH_KEY)) || 380);
+  const dock = useRef<HTMLDivElement>(null);
+  const drag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const left = dock.current!.getBoundingClientRect().left;
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    let latest = width;
+    const move = (moved: PointerEvent) => setWidth((latest = Math.round(Math.min(640, Math.max(280, moved.clientX - left)))));
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      localStorage.setItem(CHAT_WIDTH_KEY, String(latest));
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+  };
+  const resizer = (
+    <div
+      className="dock-resizer dock-resizer-left"
+      role="separator"
+      tabIndex={0}
+      aria-orientation="vertical"
+      aria-label={t("panels.resizeChat")}
+      aria-valuenow={width}
+      onPointerDown={drag}
+      onDoubleClick={() => (setWidth(380), localStorage.removeItem(CHAT_WIDTH_KEY))}
+    />
+  );
+  return (
+    <div
+      ref={dock}
+      className="dock"
+      style={{ gridTemplateColumns: `minmax(160px, ${width}px) minmax(320px, 1fr)`, gridTemplateRows: "minmax(0, 1fr)", gridTemplateAreas: '"left center"' } as CSSProperties}
+    >
+      {children(resizer)}
+    </div>
+  );
+}
+
+interface Tab {
+  id: PanelId;
+  label: string;
+  icon: IconComponent;
+  badge?: number;
+  closable: boolean;
+}
+
+function DockArea({
+  name,
+  tabs,
+  active,
+  onSelect,
+  onClose,
+  add,
+  toolbar,
+  extra,
+  children,
+}: {
+  name: "left" | "center";
+  tabs: Tab[];
+  active: PanelId;
+  onSelect: (id: PanelId) => void;
+  onClose: (id: PanelId) => void;
+  add?: ReactNode;
+  toolbar?: ReactNode;
+  extra?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className={`dock-area dock-area-${name}`} style={{ gridArea: name === "left" ? "left" : undefined }}>
+      <div className={`dock-tabs${tabs.length === 1 ? " is-single" : ""}`}>
+        <div className="dock-tab-list" role="tablist">
+          {tabs.map(({ id, label, icon: Icon, badge, closable }) => (
+            <div key={id} className={`dock-tab${id === active ? " is-active" : ""}`}>
+              <button type="button" role="tab" aria-selected={id === active} tabIndex={id === active ? 0 : -1} className="dock-tab-button" onClick={() => onSelect(id)}>
+                <span className="dock-tab-icon" aria-hidden="true">
+                  <Icon size="md" />
+                </span>
+                <span className="dock-tab-label">{label}</span>
+                {badge ? <span className="dock-tab-badge">{badge}</span> : null}
+              </button>
+              {closable && (
+                <button type="button" className="dock-tab-close" aria-label={t("panels.close", { name: label })} onClick={() => onClose(id)}>
+                  <X size="sm" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+        {add}
+        {toolbar ? (
+          <div className="dock-toolbar">
+            <div className="dock-view-toolbar">{toolbar}</div>
+          </div>
+        ) : null}
+      </div>
+      <div className="dock-body">{children}</div>
+      {extra}
+    </section>
+  );
+}
+
+/** The collapsed sidebar, as OhMyGame's project rail: home, every project, a new one, the account. */
+function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectInfo[] }) {
+  return (
+    <nav className="sidebar project-rail" aria-label={t("sidebar.projectNavigation")}>
+      <div className="sidebar-head">
+        <a href="/" className="sidebar-brand" aria-label={t("sidebar.brandHome")} onClick={(event) => follow(event, "/")}>
+          <BrandLogo size={32} />
+        </a>
+      </div>
+      <div className="sidebar-group sidebar-recent">
+        <div className="sidebar-project-list">
+          {projects
+            .filter((project) => !project.missing)
+            .map((project) => {
+              const here = project.root === current.root;
+              return (
+                <a
+                  key={project.root}
+                  href={projectPath(project)}
+                  className={`sidebar-app${here ? " is-active" : ""}`}
+                  aria-label={project.name}
+                  aria-current={here ? "page" : undefined}
+                  title={project.name}
+                  onClick={(event) => follow(event, projectPath(project))}
+                >
+                  <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} />
+                </a>
+              );
+            })}
+        </div>
+        <a href="/?new" className="sidebar-app sidebar-app-new" aria-label={t("sidebar.newProject")} title={t("sidebar.newProject")} onClick={(event) => follow(event, "/?new")}>
+          <Plus size="md" />
+        </a>
+      </div>
+      <span className="sidebar-spacer" />
+      <div className="sidebar-group">
+        <div className="sidebar-account-row">
+          <AccountMenu avatarSize={28} />
+        </div>
+      </div>
+    </nav>
+  );
+}
+
+/** OhMyGame's game panel: the preview filling the panel. */
+function GamePanel({ title, preview, reloads }: { title: string; preview?: string; reloads: number }) {
+  return (
+    <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
+      <div className="coding-workspace-preview-panel">
+        <div className="viewer-stage viewer-stage-fit">
+          <div className="preview-frame-wrap">
+            {preview && <iframe key={reloads} className="preview-frame" src={preview} title={title} allow="autoplay; fullscreen; gamepad" />}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function PlaytestPanel({ root, playtest, error, playing, onPlaytest }: { root: string; playtest: Playtest | null | undefined; error?: string; playing: boolean; onPlaytest: () => void }) {
   if (playtest === undefined) return null;
+  const button = (
+    <Button variant="secondary" size="sm" disabled={playing} icon={playing ? <Spinner size="sm" /> : <Running size="sm" />} onClick={onPlaytest}>
+      {t("game.playtest")}
+    </Button>
+  );
   if (!playtest)
-    return <p className="mt-4 text-[13px] text-fg-2">{error ?? (playing ? "Playing…" : "Not played yet.")}</p>;
+    return <Empty fill title={playing ? t("playtest.playing") : t("playtest.none")} description={error ?? t("playtest.noneHint")} tone={error ? "error" : undefined} action={playing ? undefined : button} />;
   const problems = [...(playtest.errors ?? []), ...(playtest.failedRequests ?? []), ...(playtest.console ?? []).filter((line) => line.startsWith("error"))];
   const status = playtest.incomplete
-    ? { text: "Did not finish", className: "text-fg-2" }
+    ? { text: t("playtest.incomplete"), tone: "" }
     : playtest.stoppedAt
-      ? { text: "Stopped early", className: "text-danger" }
+      ? { text: t("playtest.stopped"), tone: "is-danger" }
       : problems.length
-        ? { text: `${problems.length} error${problems.length === 1 ? "" : "s"}`, className: "text-danger" }
-        : { text: "No errors", className: "text-success" };
+        ? { text: t(problems.length === 1 ? "playtest.oneError" : "playtest.errors", { count: problems.length }), tone: "is-danger" }
+        : { text: t("playtest.clean"), tone: "is-success" };
   return (
-    <section className="mt-4">
-      <div className="mb-2.5 flex items-center gap-3">
-        <b className="font-semibold">Last playtest</b>
-        <span className={`text-[13px] ${status.className}`}>{status.text}</span>
-        <div className="flex-1" />
-        <span className="text-[13px] text-fg-2">{playing ? "Playing…" : ago(playtest.at)}</span>
+    <div className="playtest scroll-on-hover">
+      <div className="playtest-head">
+        <strong>{t("playtest.last")}</strong>
+        <span className={`playtest-status ${status.tone}`}>{status.text}</span>
+        <span className="playtest-time">{playing ? t("playtest.playing") : projectTime(playtest.at)}</span>
+        {button}
       </div>
-      {error && <p className="mb-2.5 text-[13px] text-danger">{error}</p>}
-      <div className="grid grid-cols-4 gap-2 max-[700px]:grid-cols-2">
+      {error && <p className="playtest-problems is-danger">{error}</p>}
+      <div className="playtest-shots">
         {playtest.screenshots.slice(-4).map((shot) => (
-          <a key={shot} href={fileUrl(root, shot)} target="_blank" rel="noreferrer" className="block aspect-[16/10] overflow-hidden rounded-lg bg-black outline -outline-offset-1 outline-hairline">
-            <img src={fileUrl(root, shot)} alt="" className="size-full object-cover" />
+          <a key={shot} href={fileUrl(root, shot)} target="_blank" rel="noreferrer">
+            <img src={fileUrl(root, shot)} alt="" />
           </a>
         ))}
       </div>
       {(playtest.stoppedAt || problems.length > 0) && (
-        <ul className="mt-2.5 space-y-1 font-mono text-[12.5px] text-danger">
-          {playtest.stoppedAt && <li>Stopped at {playtest.stoppedAt}</li>}
+        <ul className="playtest-problems is-danger">
+          {playtest.stoppedAt && <li>{t("playtest.stoppedAt", { step: playtest.stoppedAt })}</li>}
           {problems.slice(0, 5).map((problem, index) => (
-            <li key={index} className="truncate" title={problem}>
+            <li key={index} title={problem}>
               {problem}
             </li>
           ))}
         </ul>
       )}
-      {playtest.state !== undefined && <p className="mt-2.5 font-mono text-[12.5px] text-fg-2">{describeState(playtest.state)}</p>}
-    </section>
+      {playtest.state !== undefined && <p className="playtest-problems">{describeState(playtest.state)}</p>}
+    </div>
   );
 }
 
@@ -290,64 +554,65 @@ function describeState(state: unknown): string {
 function Job({ subject, startedAt }: { subject: string; startedAt: string }) {
   const seconds = Math.max(0, Math.floor((useNow(true) - Date.parse(startedAt)) / 1000));
   return (
-    <div className="flex min-h-11 items-center gap-2.5 text-[13px]">
-      <Spinner className="size-3.5" />
-      <div className="min-w-0 flex-1 truncate" title={subject}>
+    <div className="asset-job">
+      <Spinner size="sm" />
+      <span className="asset-job-subject" title={subject}>
         {subject}
-      </div>
-      <div className="text-fg-2 tabular-nums">
+      </span>
+      <span className="asset-job-time">
         {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
-      </div>
+      </span>
     </div>
   );
 }
 
-function Assets({ root, assets }: { root: string; assets: Asset[] | undefined }) {
+function AssetsPanel({ root, assets, jobs }: { root: string; assets: Asset[] | undefined; jobs: { id: string; subject: string; startedAt: string }[] }) {
   if (!assets) return null;
-  if (!assets.length) return <p className="py-6 text-center text-[13px] text-fg-2">No pictures, sounds or models yet.</p>;
+  if (!assets.length && !jobs.length) return <Empty fill title={t("assets.none")} description={t("assets.noneHint")} />;
   const group = (title: string, inGame: boolean) => {
     const items = assets.filter((asset) => asset.inGame === inGame);
     if (!items.length) return null;
     return (
-      <>
-        <div className="mt-4 mb-1.5 text-[13px] text-fg-2 first:mt-0">{title}</div>
-        <div className="grid grid-cols-3 gap-2">
+      <section className="asset-group">
+        <h3>{title}</h3>
+        <div className="asset-grid">
           {items.map((asset) => (
-            <a key={asset.path} href={fileUrl(root, asset.path)} target="_blank" rel="noreferrer" className="block min-w-0" title={asset.path}>
-              <div className="checker grid aspect-square place-items-center overflow-hidden rounded-lg">
-                {asset.kind === "image" ? (
-                  <img src={fileUrl(root, asset.path)} alt="" className="size-4/5 object-contain" />
-                ) : (
-                  <span className="text-[12px] text-fg-2 capitalize">{asset.kind}</span>
-                )}
-              </div>
-              <div className="mt-1 truncate text-[12px] text-fg-2">{inGame ? asset.path : asset.path.slice(asset.path.lastIndexOf("/") + 1)}</div>
-            </a>
+            <MediaTile
+              key={asset.path}
+              src={asset.kind === "image" ? fileUrl(root, asset.path) : undefined}
+              category={asset.kind}
+              name={inGame ? asset.path : asset.path.slice(asset.path.lastIndexOf("/") + 1)}
+              meta={size(asset.size)}
+              ratio="1 / 1"
+              onClick={() => open(fileUrl(root, asset.path), "_blank")}
+            />
           ))}
         </div>
-      </>
+      </section>
     );
   };
   return (
-    <>
-      {group("In the game", true)}
-      {group("Generated", false)}
-    </>
+    <div className="assets scroll-on-hover">
+      {jobs.map((job) => (
+        <Job key={job.id} subject={job.subject} startedAt={job.startedAt} />
+      ))}
+      {group(t("assets.inGame"), true)}
+      {group(t("assets.generated"), false)}
+    </div>
   );
 }
 
-interface Folder {
-  folders: Map<string, Folder>;
+interface FolderNode {
+  folders: Map<string, FolderNode>;
   files: ProjectFile[];
 }
 
-function Files({ root, files }: { root: string; files: ProjectFile[] | undefined }) {
+function FilesPanel({ root, files }: { root: string; files: ProjectFile[] | undefined }) {
   const tree = useMemo(() => {
-    const top: Folder = { folders: new Map(), files: [] };
+    const top: FolderNode = { folders: new Map(), files: [] };
     for (const file of files ?? []) {
-      const parts = file.path.split("/");
       let folder = top;
-      for (const part of parts.slice(0, -1)) {
+      for (const part of file.path.split("/").slice(0, -1)) {
         if (!folder.folders.has(part)) folder.folders.set(part, { folders: new Map(), files: [] });
         folder = folder.folders.get(part)!;
       }
@@ -356,21 +621,21 @@ function Files({ root, files }: { root: string; files: ProjectFile[] | undefined
     return top;
   }, [files]);
   if (!files) return null;
-  if (!files.length) return <p className="py-6 text-center text-[13px] text-fg-2">No files yet.</p>;
+  if (!files.length) return <Empty fill title={t("files.none")} />;
   return (
-    <ul className="text-[13px]">
+    <ul className="files scroll-on-hover">
       <FolderRows root={root} folder={tree} depth={0} />
     </ul>
   );
 }
 
-function FolderRows({ root, folder, depth }: { root: string; folder: Folder; depth: number }) {
-  const indent = { paddingLeft: depth * 14 + 6 };
+function FolderRows({ root, folder, depth }: { root: string; folder: FolderNode; depth: number }) {
+  const indent = { paddingLeft: depth * 14 + 8 };
   return (
     <>
       {[...folder.folders].map(([name, inner]) => (
         <li key={name}>
-          <div className="flex h-7 items-center text-fg-2" style={indent}>
+          <div className="files-row is-folder" style={indent}>
             {name}/
           </div>
           <ul>
@@ -380,9 +645,9 @@ function FolderRows({ root, folder, depth }: { root: string; folder: Folder; dep
       ))}
       {folder.files.map((file) => (
         <li key={file.path}>
-          <a href={fileUrl(root, file.path)} target="_blank" rel="noreferrer" className="flex h-7 items-center gap-3 rounded-md pr-1.5 hover:bg-fill" style={indent}>
-            <span className="min-w-0 flex-1 truncate">{file.path.slice(file.path.lastIndexOf("/") + 1)}</span>
-            <span className="text-[12px] text-fg-3 tabular-nums">{size(file.size)}</span>
+          <a href={fileUrl(root, file.path)} target="_blank" rel="noreferrer" className="files-row" style={indent}>
+            <span>{file.path.slice(file.path.lastIndexOf("/") + 1)}</span>
+            <small>{size(file.size)}</small>
           </a>
         </li>
       ))}

@@ -1,13 +1,13 @@
-// "Share" on the project page: the link anyone can play, with a QR code for phones. Sharing reaches other
-// people, so the engine previews it first (a public entry); the button here is the confirmation.
+// "Share" in the project's title bar, where OhMyGame has Publish: the link anyone can play, with a QR code for
+// phones. Sharing reaches other people, so the engine previews it first (a public entry); the button here is the
+// confirmation. Loaded after the first screen (H3), with the QR code.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
-import { Button, Popover, PopoverContent, PopoverTrigger } from "@pawkit/ui";
 import qrcode from "qrcode-generator";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { t } from "../i18n.ts";
+import { Share2, Spinner } from "../icons.ts";
+import { Button, Popover } from "../ui/index.ts";
 import { SignInForm, useUser } from "./account.tsx";
-
-// PawKit's popover without its shadow and motion, until Share takes OhMyGame's (M7 task 3f).
-const flat = "w-72 border border-hairline shadow-none data-[state=open]:animate-none data-[state=closed]:animate-none";
 
 interface Preview {
   title: string;
@@ -33,18 +33,28 @@ function size(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** The title bar's button, before share.tsx has loaded: the same look, and a click opens it once it has. */
+export function ShareButton({ onClick }: { onClick?: () => void }) {
+  return (
+    <Button variant="primary" size="sm" icon={<Share2 size="sm" />} onClick={onClick}>
+      {t("share.button")}
+    </Button>
+  );
+}
+
 /** `openAtFirst`: clicked before this had loaded. */
 export function Share({ client, openAtFirst = false }: { client: EngineClient; openAtFirst?: boolean }) {
   const [open, setOpen] = useState(openAtFirst);
+  const anchor = useRef<HTMLSpanElement>(null);
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button variant="secondary">Share</Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className={`${flat} w-80`}>
-        {open && <SharePanel client={client} />}
-      </PopoverContent>
-    </Popover>
+    <>
+      <span ref={anchor} className="share-anchor">
+        <ShareButton onClick={() => setOpen((value) => !value)} />
+      </span>
+      <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} placement="bottom-end" className="share-popover" label={t("share.button")}>
+        <SharePanel client={client} />
+      </Popover>
+    </>
   );
 }
 
@@ -71,19 +81,20 @@ function SharePanel({ client }: { client: EngineClient }) {
   }, [client, user]);
 
   if (user === undefined) return null;
+  // Signing in happens right here: a dialog would close this.
   if (user === null)
     return (
-      <>
-        <p className="mb-3 text-[13px] text-fg-2">Sign in to share your game.</p>
+      <div className="share-sign-in">
+        <strong className="share-title">{t("share.signInTitle")}</strong>
         <SignInForm />
-      </>
+      </div>
     );
 
   const share = async () => {
-    setBusy("Sharing");
+    setBusy(t("share.sharing"));
     setFailed(undefined);
     try {
-      const { data } = await client.run("share", {}, { yes: true, wait: 0, onProgress: (job) => setBusy(job.progress?.message ?? "Sharing") });
+      const { data } = await client.run("share", {}, { yes: true, wait: 0, onProgress: (job) => setBusy(job.progress?.message ?? t("share.sharing")) });
       const result = data as Shared;
       setShared({ title: result.title, url: result.url, listed: result.listed });
       setPreview((current) => current && { ...current, url: result.url });
@@ -93,31 +104,35 @@ function SharePanel({ client }: { client: EngineClient }) {
     setBusy(undefined);
   };
 
-  if (!preview) return failed ? <p className="text-[13px] text-danger">{failed}</p> : <p className="text-[13px] text-fg-2">Looking at the game…</p>;
-  const contents = preview.source === "unbuilt" ? `Builds with ${preview.build} first.` : `${preview.files.length} file${preview.files.length === 1 ? "" : "s"}, ${size(preview.bytes)}${preview.source === "build" ? `, built with ${preview.build}` : ""}.`;
+  if (!preview) return <p className={failed ? "share-error" : "share-note"}>{failed ?? t("share.looking")}</p>;
+  const contents =
+    preview.source === "unbuilt"
+      ? t("share.buildsFirst", { tool: preview.build ?? "" })
+      : `${t(preview.files.length === 1 ? "share.oneFile" : "share.files", { count: preview.files.length, size: size(preview.bytes) })}${preview.source === "build" ? ` ${t("share.builtWith", { tool: preview.build ?? "" })}` : ""}`;
+  const spinner = busy ? <Spinner size="sm" aria-hidden="true" /> : undefined;
 
   return (
-    <div>
-      <div className="truncate font-medium">{shared?.title ?? preview.title}</div>
+    <div className="share-panel">
+      <strong className="share-title">{shared?.title ?? preview.title}</strong>
       {shared ? (
         <>
           <Link url={shared.url} />
-          <p className="mt-2 text-[13px] text-fg-2">{shared.listed ? "Listed in the community." : "Only people with the link can play it."}</p>
-          <Button variant="secondary" className="mt-3 w-full" loading={!!busy} onClick={share}>
-            Share this version
+          <p className="share-note">{shared.listed ? t("share.listed") : t("share.unlisted")}</p>
+          <Button variant="secondary" disabled={!!busy} aria-busy={busy ? true : undefined} icon={spinner} onClick={share}>
+            {t("share.again")}
           </Button>
         </>
       ) : (
         <>
-          <p className="mt-1 text-[13px] text-fg-2">Anyone with the link can play it. It won't be listed in the community.</p>
-          <p className="mt-1 text-[13px] text-fg-2">{contents}</p>
-          <Button variant="primary" className="mt-3 w-full" loading={!!busy} onClick={share}>
-            Share
+          <p className="share-note">{t("share.explain")}</p>
+          <p className="share-note">{contents}</p>
+          <Button variant="primary" disabled={!!busy} aria-busy={busy ? true : undefined} icon={spinner} onClick={share}>
+            {t("share.button")}
           </Button>
         </>
       )}
-      {busy && <p className="mt-2 text-[13px] text-fg-2">{busy}…</p>}
-      {failed && <p className="mt-2 text-[13px] text-danger">{failed}</p>}
+      {busy && <p className="share-note">{busy}…</p>}
+      {failed && <p className="share-error">{failed}</p>}
     </div>
   );
 }
@@ -131,15 +146,15 @@ function Link({ url }: { url: string }) {
   };
   return (
     <>
-      <div className="mt-3 grid place-items-center rounded-[10px] bg-white p-3">
+      <div className="share-qr">
         <Qr text={url} />
       </div>
-      <div className="mt-3 flex items-center gap-2">
-        <a href={url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-fg-2 hover:text-fg">
+      <div className="share-link">
+        <a href={url} target="_blank" rel="noreferrer">
           {url.replace(/^https?:\/\//, "")}
         </a>
         <Button variant="ghost" size="sm" onClick={copy}>
-          {copied ? "Copied" : "Copy"}
+          {copied ? t("common.copied") : t("common.copy")}
         </Button>
       </div>
     </>
@@ -155,7 +170,7 @@ function Qr({ text }: { text: string }) {
   let d = "";
   for (let row = 0; row < count; row++) for (let column = 0; column < count; column++) if (qr.isDark(row, column)) d += `M${column} ${row}h1v1h-1z`;
   return (
-    <svg viewBox={`0 0 ${count} ${count}`} className="size-[148px]" role="img" aria-label="QR code of the link" shapeRendering="crispEdges">
+    <svg viewBox={`0 0 ${count} ${count}`} width={148} height={148} role="img" aria-label="QR code of the link" shapeRendering="crispEdges">
       <path d={d} fill="#000" />
     </svg>
   );

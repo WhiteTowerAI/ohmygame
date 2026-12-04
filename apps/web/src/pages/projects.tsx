@@ -12,7 +12,12 @@ import { Generating } from "./parts.tsx";
 export function Projects({ paid }: { paid: Set<string> }) {
   const projects = useProjects();
   const [query, setQuery] = useState("");
-  const [creating, setCreating] = useState(false);
+  // The project rail's + comes here as /?new.
+  const [creating, setCreating] = useState(() => {
+    const asked = new URLSearchParams(location.search).has("new");
+    if (asked) history.replaceState(null, "", "/");
+    return asked;
+  });
 
   const shown = projects?.filter((project) => project.name.toLowerCase().includes(query.trim().toLowerCase()));
   return (
