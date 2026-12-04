@@ -47,6 +47,10 @@ the input that reads each node.
 A node's file opens full size, downloads or goes to another project the same
 way in both editors (`src/renderer/canvas-media-viewer.tsx`), and an Asset
 Canvas project's automatic cover follows the board's runs.
+The media toolbar over selected images, videos or audio, and the dialogs its
+tools open, are shared too (`src/renderer/canvas-media-tools.tsx`): what a tool
+makes lands beside its file as one batch, and background removal adds a node
+that reads the picture.
 
 The agent can initialize a canvas when design or asset work needs it, without
 requiring the user to open Design first.
